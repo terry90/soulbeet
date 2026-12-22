@@ -6450,13 +6450,7 @@ impl DesktopStudio {
                             studio.show_notice("No matching library tracks found for radio seed.");
                         } else {
                             let count = radio.len();
-                            studio.handle_player_command(
-                                player,
-                                PlayerCommand::PlayQueue {
-                                    tracks: radio,
-                                    start_index: 0,
-                                },
-                            );
+                            player.play_queue(radio, 0);
                             if studio.controlled_device_id.peek().is_none() {
                                 studio.show_notice(format!(
                                     "Started Track Radio from \"{}\" ({count} tracks)",
@@ -9386,6 +9380,22 @@ fn apply_hydrated_connect_edits(
     player.set_progress(pos, dur);
 }
 
+/// Another device decides what plays here, so what was still being prepared here is void.
+fn note_connect_choice(player: PlayerContext, cmd: &ConnectCommandDto) {
+    if matches!(
+        cmd,
+        ConnectCommandDto::Play
+            | ConnectCommandDto::TogglePlay
+            | ConnectCommandDto::Next
+            | ConnectCommandDto::Previous
+            | ConnectCommandDto::JumpToQueueIndex { .. }
+            | ConnectCommandDto::LoadQueue { .. }
+            | ConnectCommandDto::TransferPlayback { .. }
+    ) {
+        player.music_chosen();
+    }
+}
+
 fn apply_connect_command(
     mut studio: DesktopStudio,
     mut player: PlayerContext,
@@ -9428,10 +9438,12 @@ fn apply_connect_command(
                 }
             }
         } else if player.state_signal().peek().status.is_active() {
+            player.music_chosen();
             studio.apply_local_player_command(player, PlayerCommand::TogglePlayPause);
         }
         return;
     }
+    note_connect_choice(player, &cmd);
 
     // Commands that require async SQLite/HTTP hydration are spawned out of `start_supervised_connect`'s
     // `tokio::select!` loop with a generation guard and mid-await Remote Control Mode check.
@@ -10327,34 +10339,31 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                 match action {
                     MediaKeyAction::Play => {
                         if !player_state.peek().status.is_playing() {
-                            st.handle_player_command(p_ctx, PlayerCommand::TogglePlayPause);
+                            p_ctx.dispatch(PlayerCommand::TogglePlayPause);
                         }
                     }
                     MediaKeyAction::Pause => {
                         if player_state.peek().status.is_playing() {
-                            st.handle_player_command(p_ctx, PlayerCommand::TogglePlayPause);
+                            p_ctx.dispatch(PlayerCommand::TogglePlayPause);
                         }
                     }
                     MediaKeyAction::Toggle => {
-                        st.handle_player_command(p_ctx, PlayerCommand::TogglePlayPause);
+                        p_ctx.dispatch(PlayerCommand::TogglePlayPause);
                     }
                     MediaKeyAction::Other(OsMediaCommand::Player(cmd)) => {
-                        st.handle_player_command(p_ctx, *cmd);
+                        p_ctx.dispatch(*cmd);
                     }
                     MediaKeyAction::Other(OsMediaCommand::SetShuffle(target)) => {
                         if player_state.peek().shuffle != target {
-                            st.handle_player_command(p_ctx, PlayerCommand::ToggleShuffle);
+                            p_ctx.dispatch(PlayerCommand::ToggleShuffle);
                         }
                     }
                     MediaKeyAction::Other(OsMediaCommand::SeekRelative(delta)) => {
                         let cur = *position_secs.peek();
-                        st.handle_player_command(
-                            p_ctx,
-                            PlayerCommand::Seek((cur + delta).max(0.0)),
-                        );
+                        p_ctx.dispatch(PlayerCommand::Seek((cur + delta).max(0.0)));
                     }
                     MediaKeyAction::Other(OsMediaCommand::Stop) => {
-                        st.handle_player_command(p_ctx, PlayerCommand::ClearQueue);
+                        p_ctx.dispatch(PlayerCommand::ClearQueue);
                     }
                     MediaKeyAction::Other(OsMediaCommand::RaiseWindow) => {
                         dioxus_desktop::window().set_focus();
@@ -10377,16 +10386,16 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
             while let Some(action) = rx.recv().await {
                 match action {
                     MiniPlayerAction::TogglePlayPause => {
-                        st.handle_player_command(p_ctx, PlayerCommand::TogglePlayPause);
+                        p_ctx.dispatch(PlayerCommand::TogglePlayPause);
                     }
                     MiniPlayerAction::Next => {
-                        st.handle_player_command(p_ctx, PlayerCommand::Next);
+                        p_ctx.dispatch(PlayerCommand::Next);
                     }
                     MiniPlayerAction::Previous => {
-                        st.handle_player_command(p_ctx, PlayerCommand::Previous);
+                        p_ctx.dispatch(PlayerCommand::Previous);
                     }
                     MiniPlayerAction::Seek(pos) => {
-                        st.handle_player_command(p_ctx, PlayerCommand::Seek(pos));
+                        p_ctx.dispatch(PlayerCommand::Seek(pos));
                     }
                     MiniPlayerAction::Star(track, starred) => {
                         st.star_track(p_ctx, track, starred);
@@ -12768,6 +12777,48 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["star-27", "star-05"]
         );
+    }
+
+    #[test]
+    fn what_another_device_starts_here_counts_as_a_choice_of_music() {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let player = PlayerContext::new(
+                Signal::new(PlayerState::default()),
+                Signal::new(0.0),
+                Signal::new(0.0),
+                Memo::new(|| false),
+                Callback::new(|_| ()),
+            );
+            let mut seen = player.music_choice();
+            let mut chosen = |act: &dyn Fn()| {
+                act();
+                let before = std::mem::replace(&mut seen, player.music_choice());
+                before != seen
+            };
+            let song_ids = vec!["moth".to_string()];
+            for cmd in [
+                ConnectCommandDto::LoadQueue {
+                    song_ids: song_ids.clone(),
+                    start_index: 0,
+                    start_position_ms: 0,
+                    autoplay: true,
+                },
+                ConnectCommandDto::JumpToQueueIndex { index: 2 },
+                ConnectCommandDto::Next,
+            ] {
+                assert!(chosen(&|| note_connect_choice(player, &cmd)), "{cmd:?}");
+            }
+            for cmd in [
+                ConnectCommandDto::SetVolume { volume: 0.4 },
+                ConnectCommandDto::EnqueueLast { song_ids },
+            ] {
+                assert!(!chosen(&|| note_connect_choice(player, &cmd)), "{cmd:?}");
+            }
+            // The command goes to the device under control and changes nothing here.
+            assert!(chosen(&|| player.play_queue(vec![song("moth")], 0)));
+            assert!(chosen(&|| player.set_offline_only(true)));
+        });
     }
 
     #[test]

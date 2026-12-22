@@ -325,6 +325,13 @@ pub fn use_song_list<R: SongRow, F: Future<Output = Option<SongPage<R>>> + 'stat
         });
     });
 
+    let mut pressed = use_hook(|| CopyValue::new((0, None)));
+    use_effect(move || {
+        let choice = player.music_choice();
+        if list.peek().preparing().is_some() && *pressed.peek() != choice {
+            list.write().drop_queue();
+        }
+    });
     let play = use_callback(move |shuffle: bool| {
         let press = match list.write().prepare(shuffle, limits.queue) {
             None => return,
@@ -337,13 +344,7 @@ pub fn use_song_list<R: SongRow, F: Future<Output = Option<SongPage<R>>> + 'stat
             }
             Some(QueuePlan::Collect(press)) => press,
         };
-        let playing = move || {
-            (
-                player.state_signal().peek().queue_generation,
-                player.remote_device_id(),
-            )
-        };
-        let before = playing();
+        pressed.set(player.music_choice());
         spawn(async move {
             let answer = collect(
                 fetch,
@@ -351,13 +352,13 @@ pub fn use_song_list<R: SongRow, F: Future<Output = Option<SongPage<R>>> + 'stat
                 0,
                 limits.queue as u32,
                 limits.request,
-                || list.peek().prepares(&press),
+                || list.peek().prepares(&press) && player.music_choice() == *pressed.peek(),
             )
             .await;
             let Some((run, complete)) = answer else {
                 return;
             };
-            if !list.write().prepared(&press) || playing() != before {
+            if !list.write().prepared(&press) {
                 return;
             }
             let mut songs = run.songs;
@@ -409,7 +410,10 @@ pub fn use_song_list<R: SongRow, F: Future<Output = Option<SongPage<R>>> + 'stat
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{LocalPlayerProvider, SONG_PAGE_SIZE};
+    use crate::{
+        LocalPlayerProvider, PlayerContext, PlayerProvider, PlayerState, PlayerTrack,
+        SONG_PAGE_SIZE,
+    };
     use futures::channel::oneshot;
     use futures::FutureExt;
     use shared::navidrome::LibrarySongItem;
@@ -423,7 +427,7 @@ mod tests {
         list: Option<SongListHandle<LibrarySongItem>>,
         asked: Vec<(SongPageRequest, oneshot::Sender<Answer>)>,
         played: Vec<(usize, bool, bool)>,
-        player: Option<crate::PlayerContext>,
+        player: Option<PlayerContext>,
     }
 
     thread_local! {
@@ -461,6 +465,22 @@ mod tests {
         rsx! {}
     }
 
+    /// Controls another device: its commands are sent there and change nothing here.
+    #[component]
+    fn SongsForTheKitchen() -> Element {
+        let state = use_signal(|| {
+            let mut state = PlayerState::default();
+            state.remote_device_id = Some("kitchen".into());
+            state
+        });
+        let clock = use_signal(|| 0.0);
+        rsx! {
+            PlayerProvider { state, position_secs: clock, duration_secs: clock, on_command: |_| {},
+                Songs {}
+            }
+        }
+    }
+
     fn place(username: &str) -> SongListPlace {
         SongListPlace {
             source: Some(SongSource {
@@ -490,8 +510,12 @@ mod tests {
 
     impl Screen {
         async fn open() -> Self {
+            Self::show(|| rsx! { LocalPlayerProvider { Songs {} } }).await
+        }
+
+        async fn show(app: fn() -> Element) -> Self {
             STAGE.with_borrow_mut(|s| *s = Stage::default());
-            let mut dom = VirtualDom::new(|| rsx! { LocalPlayerProvider { Songs {} } });
+            let mut dom = VirtualDom::new(app);
             dom.rebuild_in_place();
             let mut screen = Self(dom);
             screen.settle().await;
@@ -510,6 +534,12 @@ mod tests {
         async fn act(&mut self, act: impl FnOnce(&mut SongListHandle<LibrarySongItem>)) {
             let mut list = STAGE.with_borrow(|s| s.list).unwrap();
             self.0.in_scope(ScopeId::ROOT, || act(&mut list));
+            self.settle().await;
+        }
+
+        async fn command(&mut self, command: impl FnOnce(PlayerContext)) {
+            let player = STAGE.with_borrow(|s| s.player).unwrap();
+            self.0.in_scope(ScopeId::ROOT, || command(player));
             self.settle().await;
         }
 
@@ -542,8 +572,12 @@ mod tests {
         }
 
         fn songs(&self) -> usize {
+            self.list(|list| list.songs().len())
+        }
+
+        fn list<T>(&self, read: impl FnOnce(&SongList<LibrarySongItem>) -> T) -> T {
             let list = STAGE.with_borrow(|s| s.list).unwrap();
-            self.0.in_scope(ScopeId::ROOT, || list.peek().songs().len())
+            self.0.in_scope(ScopeId::ROOT, || read(&list.peek()))
         }
     }
 
@@ -632,7 +666,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn play_all_gives_up_when_the_question_or_the_player_changes() {
+    async fn play_all_gives_up_when_the_question_changes() {
         let mut screen = Screen::open().await;
         screen.answer(0, page(0, 100, 300)).await;
         screen.act(|list| list.play(false)).await;
@@ -641,19 +675,62 @@ mod tests {
         screen.answer(0, page(200, 100, 300)).await;
         assert_eq!(played(), [], "the order changed");
         screen.answer(0, page(0, 100, 300)).await;
-
-        screen.act(|list| list.play(false)).await;
-        screen
-            .act(|_| {
-                let player = STAGE.with_borrow(|s| s.player).unwrap();
-                player.state_signal().write().queue_generation += 1;
-            })
-            .await;
-        screen.answer(0, page(0, 200, 300)).await;
-        screen.answer(0, page(200, 100, 300)).await;
-        assert_eq!(played(), [], "something else plays by now");
         screen.act(|list| list.play(false)).await;
         assert_eq!(asked().len(), 1, "and the button works again");
+    }
+
+    #[tokio::test]
+    async fn a_late_play_all_never_replaces_what_was_started_after_it() {
+        let here: fn() -> Element = || rsx! { LocalPlayerProvider { Songs {} } };
+        let presses: [(&str, fn(PlayerContext)); 7] = [
+            ("a song", |p| p.play_track(PlayerTrack::default())),
+            ("an album", |p| p.play_queue(vec![PlayerTrack::default()], 0)),
+            ("a mix", |p| p.play_queue_shuffled(vec![PlayerTrack::default()])),
+            ("a song of the queue", |p| p.select_queue_index(0)),
+            ("the next song", |p| p.next()),
+            ("the end of the queue", |p| p.clear_queue()),
+            ("Offline Only", |p| p.set_offline_only(true)),
+        ];
+        for (whose, app) in [("here", here), ("in the kitchen", SongsForTheKitchen)] {
+            for (what, press) in presses {
+                let mut screen = Screen::show(app).await;
+                screen.answer(0, page(0, 100, 300)).await;
+                screen.act(|list| list.play(false)).await;
+                screen.command(press).await;
+                let preparing = screen.list(SongList::preparing);
+                assert_eq!(preparing, None, "{what} {whose}: the button stops working at once");
+                screen.answer(0, page(0, 200, 300)).await;
+                while !asked().is_empty() {
+                    screen.answer(0, page(200, 100, 300)).await;
+                }
+                assert_eq!(played(), [], "{what} {whose}");
+            }
+
+            let mut screen = Screen::show(app).await;
+            screen.answer(0, page(0, 100, 300)).await;
+            screen.act(|list| list.play(true)).await;
+            screen
+                .command(|p| {
+                    p.set_volume(0.4);
+                    p.enqueue_last(PlayerTrack::default());
+                })
+                .await;
+            screen.answer(0, page(0, 200, 300)).await;
+            screen.answer(0, page(200, 100, 300)).await;
+            assert_eq!(played(), [(300, true, false)], "volume and Up next start nothing");
+        }
+    }
+
+    #[tokio::test]
+    async fn play_all_for_one_device_never_starts_on_another() {
+        let mut screen = Screen::show(SongsForTheKitchen).await;
+        screen.answer(0, page(0, 100, 300)).await;
+        screen.act(|list| list.play(false)).await;
+        screen
+            .command(|p| p.state_signal().write().remote_device_id = None)
+            .await;
+        screen.answer(0, page(0, 200, 300)).await;
+        assert_eq!((played(), asked().len()), (vec![], 0));
     }
 
     #[tokio::test]

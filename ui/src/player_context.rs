@@ -209,6 +209,28 @@ pub enum PlayerCommand {
     SetEndlessLoading(bool),
 }
 
+impl PlayerCommand {
+    /// The listener decides what plays from now on, or that nothing does.
+    fn chooses_music(&self) -> bool {
+        matches!(
+            self,
+            Self::PlayTrack(_)
+                | Self::PlayQueue { .. }
+                | Self::LoadQueue { .. }
+                | Self::PlayCollection { .. }
+                | Self::SelectQueueIndex(_)
+                | Self::TogglePlayPause
+                | Self::Next
+                | Self::Previous
+                | Self::ClearQueue
+                | Self::SetOfflineOnly(_)
+        )
+    }
+}
+
+/// How often the listener chose what plays, on this device or on the one it controls.
+static MUSIC_CHOICES: GlobalSignal<u64> = Signal::global(|| 0);
+
 /// Reactive playback state shared across navigation shells, player bars, queues,
 /// and track rows.
 ///
@@ -2317,7 +2339,22 @@ impl PlayerContext {
     }
 
     pub fn dispatch(&self, command: PlayerCommand) {
+        if command.chooses_music() {
+            self.music_chosen();
+        }
         self.dispatcher.call(command);
+    }
+
+    /// Something else plays from now on. Every start passes here: through `dispatch`, or directly
+    /// where a device takes over a queue that another one sent.
+    pub fn music_chosen(&self) {
+        *MUSIC_CHOICES.write() += 1;
+    }
+
+    /// Changes with every choice of the listener and with the device that plays. Songs that are
+    /// still being collected for a press are void once it differs.
+    pub fn music_choice(&self) -> (u64, Option<String>) {
+        (MUSIC_CHOICES(), self.remote_device_id())
     }
 
     pub fn play_track(&self, track: PlayerTrack) {

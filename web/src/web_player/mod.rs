@@ -429,11 +429,6 @@ pub fn WebStudioProvider(children: Element) -> Element {
         }
     });
 
-    #[cfg(feature = "web")]
-    use_hook(move || {
-        *dispatcher_slot.borrow_mut() = Some(dispatcher);
-    });
-
     let player_ctx = PlayerContext::new(
         player_state,
         position_secs,
@@ -442,6 +437,15 @@ pub fn WebStudioProvider(children: Element) -> Element {
         dispatcher,
     )
     .with_queue_notices(notices, controlled_device_id);
+
+    // Media keys and the lock screen start music like the buttons of the page do.
+    #[cfg(feature = "web")]
+    {
+        let from_engine = use_callback(move |cmd: PlayerCommand| player_ctx.dispatch(cmd));
+        use_hook(move || {
+            *dispatcher_slot.borrow_mut() = Some(from_engine);
+        });
+    }
 
     resume::use_recorder(auth, studio, player_ctx);
     player_host::use_endless_effects(auth, studio, playback, connect, dispatcher);

@@ -519,6 +519,11 @@ impl<R: SongRow> SongList<R> {
         self.preparing.is_some_and(|(press, _)| press == load.press)
     }
 
+    /// Something else was chosen to play since the press.
+    pub fn drop_queue(&mut self) {
+        self.preparing = None;
+    }
+
     /// Ends the preparation. `true` when its songs may be played.
     pub fn prepared(&mut self, load: &QueueLoad) -> bool {
         let wanted = self.prepares(load);
