@@ -371,6 +371,52 @@ pub async fn open_rows(
         .collect())
 }
 
+/// A file picked from a search, with its slot as stored.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SentSlot {
+    pub item: DownloadableItem,
+    pub state: JobState,
+    /// None before its backend answered for it.
+    pub row: Option<DownloadProgress>,
+}
+
+/// The slots of `user`'s jobs from the search `search_id`, the newest job first. One that cannot
+/// be read is logged and left out.
+pub async fn sent_slots(
+    db: &SqlitePool,
+    user: &UserId,
+    search_id: &str,
+) -> Result<Vec<SentSlot>, sqlx::Error> {
+    let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT a.candidate, t.state, t.last_row FROM jobs j \
+         JOIN job_tracks t ON t.job_id = j.id \
+         JOIN job_attempts a ON a.job_id = t.job_id AND a.slot = t.slot AND a.n = t.pick_n \
+         WHERE j.search_id = ? AND j.user_id = ? AND a.candidate IS NOT NULL \
+         ORDER BY j.created_at DESC, j.rowid DESC, t.slot",
+    )
+    .bind(search_id)
+    .bind(user.to_string())
+    .fetch_all(db)
+    .await?;
+    let read = |(item, state, row): (String, String, Option<String>)| {
+        Ok::<_, sqlx::Error>(SentSlot {
+            item: json(&item)?,
+            state: state_named(&state)?,
+            row: row.as_deref().map(json).transpose()?,
+        })
+    };
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| match read(row) {
+            Ok(slot) => Some(slot),
+            Err(e) => {
+                warn!("Could not read a slot of search {search_id}: {e}");
+                None
+            }
+        })
+        .collect())
+}
+
 /// The id, state and `wanted` JSON of every job in one of `folder_ids` whose state is not
 /// terminal, a state this version does not know included.
 pub async fn open_wanted_in(

@@ -5,6 +5,7 @@
 mod auto;
 mod cancel;
 mod manual;
+mod sent;
 #[cfg(test)]
 mod test_support;
 
@@ -12,6 +13,7 @@ pub use auto::auto_download;
 pub(crate) use auto::{fail_job, run_search, AutoRun, AUTO_SELECT_SCORE_THRESHOLD};
 pub use cancel::cancel;
 pub use manual::download;
+pub use sent::states_of_sent;
 
 use crate::auth::UserCtx;
 use crate::core::{database_failure, target_unwritable};
@@ -416,8 +418,11 @@ pub(super) async fn queue_and_watch_with_policy(
         let Some(failure) = failed_reason(&results[i].status) else {
             continue;
         };
+        // A busy source is worth another try only once the slot has no other one.
+        let other_source_helps = failure.retry == RetryAdvice::OtherSource
+            || failure.code == FailureCode::TransferRejectedPeerBusy;
         if !fails_over
-            || failure.retry != RetryAdvice::OtherSource
+            || !other_source_helps
             || !pool.has_next(at)
             || TransferRegistry::global().job_cancelled(job)
         {
@@ -1167,6 +1172,47 @@ mod tests {
             .map(|r| (r.source, r.failure.is_some()))
             .collect();
         assert_eq!(shown, vec![("peer_b".to_string(), false)]);
+    }
+
+    #[tokio::test]
+    async fn a_busy_source_is_left_for_the_next_one_and_only_the_last_one_is_told_as_busy() {
+        let send = |script, others: Vec<DownloadableGroup>| async move {
+            let stub = StubBackend::new(script);
+            let backend: Arc<dyn DownloadBackend> = stub.clone();
+            let picked = vec![item("peer_a", "One", "a/01.flac")];
+            let results = enqueue_and_watch(
+                &Ledger::recording().0,
+                &own_ctx(),
+                backend,
+                new_batch("Come Over"),
+                acquisition(picked, others),
+            )
+            .await;
+            (results, stub.requests().len())
+        };
+        let one = item("peer_b", "One", "b/01.flac");
+        let (results, sends) = send(
+            vec![ScriptedOutcome::Busy, ScriptedOutcome::Enqueued],
+            vec![group("peer_b", vec![one], 0.8)],
+        )
+        .await;
+        let results = results.unwrap();
+        assert_eq!(
+            (results[0].source.as_str(), &results[0].status, sends),
+            ("peer_b", &EnqueueStatus::Enqueued, 2)
+        );
+
+        let (alone, sends) = send(vec![ScriptedOutcome::Busy], Vec::new()).await;
+        let status = alone.unwrap().remove(0).status;
+        let failure = failed_reason(&status).unwrap();
+        assert_eq!(
+            (failure.code, failure.retry, sends),
+            (
+                FailureCode::TransferRejectedPeerBusy,
+                RetryAdvice::SameSourceLater,
+                1
+            )
+        );
     }
 
     #[tokio::test]

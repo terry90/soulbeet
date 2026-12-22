@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::failure::{Cause, Failure, Stage};
+use crate::failure::{Cause, Failure, FailureCode, RetryAdvice, Stage};
 use crate::metadata::{Album, Track};
 use crate::transfers::{history_items, transfer_cards};
 use std::collections::BTreeMap;
@@ -656,6 +656,38 @@ impl DownloadProgress {
         }
     }
 
+    /// Why there is nothing of this row's file, once that is certain. None while it may still
+    /// come, and for a file that did come and failed after that.
+    pub fn never_came(&self) -> Option<Failure> {
+        let general = |code, retry, message| Failure::new(code, Stage::Transfer, retry, message);
+        let unnamed = match self.state {
+            DownloadState::Cancelled => general(
+                FailureCode::TransferCancelled,
+                RetryAdvice::NotRetryable,
+                "Cancelled",
+            ),
+            DownloadState::Failed(_) if !self.retryable => general(
+                FailureCode::TransferAborted,
+                RetryAdvice::OtherSource,
+                "Download failed",
+            ),
+            _ => return None,
+        };
+        let failure = self.failure.clone().unwrap_or(unnamed);
+        let came = !matches!(
+            failure.stage,
+            Stage::Input
+                | Stage::Metadata
+                | Stage::LibraryCheck
+                | Stage::SourceSearch
+                | Stage::Enqueue
+                | Stage::Transfer
+                | Stage::FileLookup
+                | Stage::Verify
+        );
+        (!came).then_some(failure)
+    }
+
     /// Whether the server still holds this row's downloaded files for another import.
     pub fn keeps_download(&self) -> bool {
         self.retryable && !self.in_flight()
@@ -1085,6 +1117,28 @@ pub struct QueuedDownload {
     pub item: String,
     pub size: u64,
     pub status: EnqueueStatus,
+}
+
+/// One file of an enqueue request, as the search named it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SentFile {
+    pub source: String,
+    pub item: String,
+}
+
+/// What became of a file of an enqueue request, for a client that never got the answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SentFileState {
+    /// The server was never asked for it.
+    Unknown,
+    /// Its backend did not answer yet.
+    Undecided,
+    /// It is on its way, or it was downloaded.
+    Queued,
+    /// Another batch of the user already downloads it.
+    AlreadyRunning,
+    Refused(Failure),
 }
 
 /// Wrapper for all download-related WebSocket events
