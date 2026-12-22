@@ -377,7 +377,7 @@ fn QueueToolbar(
                         button {
                             r#type: "button",
                             disabled: !can_clear,
-                            class: "relative min-h-[44px] px-[8px] -ml-[8px] rounded-[8px] {WORDS} text-beet-crimson-text enabled:hover:bg-beet-crimson-surface disabled:opacity-40 transition-colors duration-150 cursor-pointer disabled:cursor-default",
+                            class: "relative min-h-[44px] px-[8px] -ml-[8px] rounded-[8px] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-beet-leaf-solid {WORDS} text-beet-crimson-text enabled:hover:bg-beet-crimson-surface disabled:opacity-40 transition-colors duration-150 cursor-pointer disabled:cursor-default",
                             onclick: move |_| on_clear.call(()),
                             "{t.player_clear_up_next()}"
                         }
@@ -385,7 +385,7 @@ fn QueueToolbar(
                         if fit().names_save() {
                             button {
                                 r#type: "button",
-                                class: "min-h-[44px] px-[8px] -ml-[8px] rounded-[8px] inline-flex items-center gap-[6px] {WORDS} text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors duration-150 cursor-pointer",
+                                class: "min-h-[44px] px-[8px] -ml-[8px] rounded-[8px] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-beet-leaf-solid inline-flex items-center gap-[6px] {WORDS} text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors duration-150 cursor-pointer",
                                 onclick: move |_| save.call(()),
                                 IconListPlus { size: 16 }
                                 "{t.playlists_save_playlist_btn()}"

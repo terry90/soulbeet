@@ -660,6 +660,8 @@ fn StudioShellContent() -> Element {
                 }
             }
 
+            ui::UndoNotices { place: ui::UndoPlace::Page, class: "beet-undo-page" }
+
             // Persistent 84px Bottom Player Bar
             StudioPlayerBar {
                 preview_can_count: studio.preview_can_count().filter(|_| {
@@ -721,7 +723,6 @@ fn StudioShellContent() -> Element {
                 needs_attention_count: needs_attention,
             }
 
-            ui::UndoNotices { place: ui::UndoPlace::Page, class: "beet-undo-page" }
             ui::FloatingNotice { notices: studio.notices }
 
             // Track Delete Loading Modal (opens immediately while preview resolves)

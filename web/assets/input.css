@@ -664,17 +664,21 @@ body {
     overflow-wrap: anywhere;
 }
 
-/* The notice with Undo, 16px above whatever is lowest and fixed. A page with a bar of its own
-   sets --beet-page-bar-h on :root to the height of that bar. */
+/* The notice with Undo, 16px above whatever is lowest and fixed. It stands in the column of the
+   window right before the player bar and takes no room there. A page with a bar of its own sets
+   --beet-page-bar-h on :root to the height of that bar. */
 .beet-undo-page {
-    position: fixed;
+    position: relative;
     z-index: 60;
+    flex: none;
+    height: 0;
+}
+.beet-undo-page > * {
+    position: absolute;
     inset-inline: 14px;
+    bottom: calc(16px + var(--beet-page-bar-h, 0px));
     max-width: 448px;
     margin-inline: auto;
-    bottom: calc(
-        var(--beet-bottom-chrome-h) + var(--beet-page-bar-h, 0px) + env(safe-area-inset-bottom, 0px)
-    );
 }
 
 /* A row of the queue shows its tools in the places of its number and length: under a mouse, with

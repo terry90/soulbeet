@@ -6529,12 +6529,17 @@ body {
   overflow-wrap: anywhere;
 }
 .beet-undo-page {
-  position: fixed;
+  position: relative;
   z-index: 60;
+  flex: none;
+  height: 0;
+}
+.beet-undo-page > * {
+  position: absolute;
   inset-inline: 14px;
+  bottom: calc(16px + var(--beet-page-bar-h, 0px));
   max-width: 448px;
   margin-inline: auto;
-  bottom: calc( var(--beet-bottom-chrome-h) + var(--beet-page-bar-h, 0px) + env(safe-area-inset-bottom, 0px) );
 }
 .beet-queue-cell {
   display: grid;

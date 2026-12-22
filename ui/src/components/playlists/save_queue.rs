@@ -118,10 +118,10 @@ mod tests {
     }
 
     /// What the button that saves says now.
-    fn said(html: &str) -> &str {
+    fn said(html: &str) -> String {
         let button = &html[html.find(SUBMIT).unwrap()..];
-        let shown = &button[..button.find("</span>").unwrap()];
-        &shown[shown.rfind('>').unwrap() + 1..]
+        let shown = &button[..button.find("invisible").unwrap()];
+        shown.split('<').filter_map(|tag| Some(tag.split_once('>')?.1)).collect()
     }
 
     fn html(saving: bool, error: Option<&str>, blocked: Option<&str>) -> String {

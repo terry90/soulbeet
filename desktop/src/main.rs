@@ -604,6 +604,8 @@ fn DesktopShell() -> Element {
                 }
             }
 
+            ui::UndoNotices { place: ui::UndoPlace::Page, class: "beet-undo-page" }
+
             // Persistent 84px Studio Bottom Player Bar (+ Desktop Mini-Player Pop-Out)
             StudioPlayerBar {
                 preview_can_count: (studio.preview_can_count)(),
@@ -671,7 +673,6 @@ fn DesktopShell() -> Element {
                 },
             }
 
-            ui::UndoNotices { place: ui::UndoPlace::Page, class: "beet-undo-page" }
             ui::FloatingNotice { notices: studio.notices }
 
             // Shared Add-to-Playlist Picker Modal
