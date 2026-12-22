@@ -625,6 +625,9 @@ class MediaControllerBridge(
         }
         chooseMusic { active ->
             clearPendingSeek(updateRepo = false)
+            if (sourceLabel == AutoBrowseTree.NEW_PICKS_LABEL) {
+                active.sendCustomCommand(AutoCustomActions.COMMAND_HOLD_QUEUE_BEHIND_PICKS, Bundle.EMPTY)
+            }
             if (shuffle == true) {
                 val args = Bundle().apply {
                     putInt(AutoCustomActions.EXTRA_START_INDEX, safeIdx)
@@ -819,6 +822,15 @@ class MediaControllerBridge(
             } else {
                 prepareAndPlayFromCurrentState(active)
             }
+        }
+    }
+
+    /** The pick that plays was tapped again: the queue from before comes back, or playback pauses. */
+    fun leavePicks() {
+        chooseMusic { active ->
+            clearPendingSeek(updateRepo = true)
+            active.sendCustomCommand(AutoCustomActions.COMMAND_LEAVE_PICKS, Bundle.EMPTY)
+            _snapshotTriggerFlow.tryEmit(Unit)
         }
     }
 
