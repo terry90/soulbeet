@@ -46,11 +46,13 @@ Because the identity provider only ever sees `/api/auth/oidc/callback`, adding A
 
 ### QR Device Pairing (`Link a Device`)
 
-Any signed-in user (whether authenticated via OIDC, password, or reverse-proxy header auth) can link a phone or desktop without re-entering their password.
+Any signed-in user (whether authenticated via OIDC, password, or reverse-proxy header auth) can link a phone, computer or TV without re-entering their password.
 
-1. Open **Settings > Account > Link a Device** in the Soulbeet web UI to generate a short-lived QR code and human-readable pairing code (`POST /api/auth/pairing/create`).
+1. Open **Settings > Account > Link a Device** in the web, desktop or Android app to generate a short-lived QR code and human-readable pairing code (`POST /api/auth/pairing/create`).
 2. On **Android**, scan the QR code during Onboarding using the built-in FOSS CameraX + ZXing scanner (or type the pairing code). On **Desktop**, choose **Pairing Code**, then paste the full pairing link or enter the server address and eight-character code.
-3. The native client redeems the code via `POST /api/auth/pairing/redeem`, while the browser polls `GET /api/auth/pairing/status` and shows confirmation (unused codes can be cancelled at any time via `POST /api/auth/pairing/revoke`).
+3. The native client redeems the code via `POST /api/auth/pairing/redeem`, while the app that made the code polls `GET /api/auth/pairing/status` and shows which device signed in (unused codes can be cancelled at any time via `POST /api/auth/pairing/revoke`, and closing the dialog does so).
+
+A code works once and for 90 seconds. The status answers `expires_in_secs` for a code that still waits, so an app can hide it in time without relying on its own clock. Too many codes in a short time answer `429` with `{"reason":"wait","seconds":42}` in the error details.
 
 ## Settings
 
