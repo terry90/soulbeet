@@ -279,7 +279,7 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         std::fs::write(&path, b"mine now").unwrap();
         assert!(matches!(
-            replace_if_same(&path, id, b"new"),
+            replace_if_same_with(&path, id, b"new", || panic!("it must not be swapped at all")),
             Err(ReplaceError::Changed)
         ));
         assert_eq!(std::fs::read(&path).unwrap(), b"mine now");

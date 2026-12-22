@@ -955,6 +955,7 @@ mod tests {
     use async_trait::async_trait;
     use shared::download::DownloadEvent;
     use shared::library_care::{BackfillItemStatus, ReplacementReview, ReplacementReviewRequest};
+    use soulbeet::navidrome::models::NativeSong;
 
     use super::*;
     use crate::core::delete_guard::test_support::Library;
@@ -1834,6 +1835,25 @@ mod tests {
         let done = wait_until_terminal(&shelf.uid).await;
         assert_eq!((done.artwork_written, done.kept_changed), (0, 1));
         assert_eq!(shelf.read("A/cover.jpg"), b"saved meanwhile");
+        clear_for_user(&shelf.uid).await;
+    }
+
+    #[tokio::test]
+    async fn a_song_that_moved_since_the_review_leaves_the_files_beside_its_old_place() {
+        let shelf = Shelf::new("rp-moved").await;
+        let review = all_of(&shelf.review().await);
+        let song = format!("{}-0", shelf.uid);
+        let moved = NativeSong {
+            path: format!("{}/B/x.flac", shelf.uid),
+            ..shelf.lib.record(&song)
+        };
+        std::fs::rename(shelf.at("A/x.flac"), shelf.at("B/x.flac")).unwrap();
+        shelf.lib.fake.file(moved, "al1");
+        shelf.confirm(review).await.unwrap();
+        let done = wait_until_terminal(&shelf.uid).await;
+        assert_eq!((done.artwork_written, done.lyrics_written), (0, 0));
+        assert_eq!((done.kept_changed, done.errors), (2, 0));
+        shelf.untouched();
         clear_for_user(&shelf.uid).await;
     }
 
