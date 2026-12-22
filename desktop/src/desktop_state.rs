@@ -657,11 +657,27 @@ pub struct MiniPlayerSnapshot {
     pub leaving: bool,
     pub status: PlaybackStatus,
     pub notice: Option<ui::PlaybackNotice>,
+    pub device: Option<MiniDevice>,
+    pub undo: Option<MiniUndo>,
     pub position_secs: f64,
     pub duration_secs: f64,
     pub oled_mode: bool,
     pub offline_only: bool,
     pub locale: ui::Locale,
+}
+
+/// Another device that plays while this computer controls it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MiniDevice {
+    pub name: String,
+    pub platform: SharedDevicePlatform,
+}
+
+/// The Drop that can still be taken back, with the deadline of the one Undo host.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MiniUndo {
+    pub notice: ui::UndoNotice,
+    pub title: String,
 }
 
 /// User actions sent from the floating Mini-Player window back to the main Studio controller.
@@ -672,8 +688,11 @@ pub enum MiniPlayerAction {
     Next,
     Previous,
     Seek(f64),
-    Decide(PlayerTrack, SongDecision),
+    Decide(Box<PlayerTrack>, SongDecision),
+    /// The key says which Drop the button stood for, so a late press cannot meet the next one.
+    Undo(String),
     RestoreStudio,
+    ShowDevices,
     Closed(u64),
 }
 
@@ -2507,6 +2526,7 @@ pub struct DesktopStudio {
     pub active_drawer: Signal<Option<DrawerTab>>,
     pub inspected_track: Signal<Option<PlayerTrack>>,
     pub cmdk_open: Signal<bool>,
+    pub devices_open: Signal<bool>,
     pub mini_player_open: Signal<bool>,
     pub mini_window: Signal<Option<DesktopContext>>,
     pub mini_gen: Signal<Arc<AtomicU64>>,
@@ -3427,6 +3447,19 @@ impl DesktopStudio {
             current_track: st.current_track.clone(),
             status: st.status.clone(),
             notice: st.playback_notice(),
+            device: st
+                .remote_device_id
+                .is_some()
+                .then(|| st.remote_device_name.clone())
+                .flatten()
+                .map(|name| MiniDevice {
+                    name,
+                    platform: st.remote_device_platform.unwrap_or(SharedDevicePlatform::Web),
+                }),
+            undo: self.pending_drops.peek().open_drop(self.undo).map(|(notice, title)| MiniUndo {
+                notice,
+                title: title.to_string(),
+            }),
             position_secs: pos,
             duration_secs: dur,
             oled_mode,
@@ -9576,6 +9609,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let active_drawer = use_signal(|| None::<DrawerTab>);
     let inspected_track = use_signal(|| None::<PlayerTrack>);
     let cmdk_open = use_signal(|| false);
+    let devices_open = use_signal(|| false);
     let mini_player_open = use_signal(|| false);
     let mini_window = use_signal(|| None::<DesktopContext>);
     let mini_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
@@ -9759,6 +9793,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         active_drawer,
         inspected_track,
         cmdk_open,
+        devices_open,
         mini_player_open,
         mini_window,
         mini_gen,
@@ -9906,6 +9941,12 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
 
     use_effect(move || {
         let _ = (studio.preview_can_count)();
+        studio.push_mini_snapshot(player_ctx);
+    });
+
+    // A Drop, its Undo and its end change the cover of the mini player.
+    use_effect(move || {
+        let _ = (undo.latest(), pending_drops.read());
         studio.push_mini_snapshot(player_ctx);
     });
 
@@ -10129,9 +10170,17 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                         p_ctx.dispatch(PlayerCommand::Seek(pos));
                     }
                     MiniPlayerAction::Decide(track, decision) => {
-                        st.decide(p_ctx, track, decision);
+                        st.decide(p_ctx, *track, decision);
+                    }
+                    MiniPlayerAction::Undo(key) => {
+                        st.undo.undo(&key);
                     }
                     MiniPlayerAction::RestoreStudio => {
+                        st.close_mini_player();
+                        dioxus_desktop::window().set_focus();
+                    }
+                    MiniPlayerAction::ShowDevices => {
+                        st.devices_open.set(true);
                         st.close_mini_player();
                         dioxus_desktop::window().set_focus();
                     }

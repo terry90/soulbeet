@@ -29,6 +29,7 @@
   "modal.dismiss_notification": "Fermer la notification",
   "modal.undo": "Annuler",
   "undo.dropped": "« {title} » ignoré",
+  "undo.dropped_aria": "Annuler : « {title} » ignoré",
   "undo.deleting": "Suppression de « {title} » de la bibliothèque",
   "undo.hiding": "Masquage de « {title} » de vos mix",
   "undo.restored": "« {title} » rétabli",

@@ -1,20 +1,23 @@
 //! Floating `360×110px` always-on-top frameless Mini-Player window (`dioxus-desktop`).
 //!
-//! Designed per `docs/design/DESIGN.md` §6.3 to sit unobtrusively over an IDE or browser:
-//! - 64×64 rounded artwork + drag-window handle
-//! - Title, Artist, and crisp mono codec badge (`FLAC · 24/96`, `OPUS 160`)
-//! - Prev / Play-Pause / Next transport
-//! - The decision about a Discovery song, or the heart of a library song
-//! - Interactive seekable progress rail (swaps to Soulbeet `seam-light` while loading/buffering)
-//! - Restore Studio & Close buttons with monotonic window generation guard
+//! It never changes its size, and nothing in it moves while a song plays: 12px of room on every
+//! side, the 80px cover, then title, artist with preview and quality, and the buttons. After a Drop
+//! the cover is the Undo button.
+
+use std::rc::Rc;
 
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 use dioxus_desktop::{Config, DesktopContext, LogicalSize, WindowBuilder};
 use ui::{
-    ArtFallbackKind, CoverImage, DecisionSize, DecisionSong, DiscoveryDecision, IconDiscover,
-    IconPictureInPicture2, IconSkipBack, IconSkipForward, IconX, PlayButton, PlaybackNoticeLine,
+    ConnectEqBars, DecisionSize, DecisionSong, DevicePlatformIcon, DiscoveryDecision, IconDiscover,
+    IconPictureInPicture2, IconSkipBack, IconSkipForward, IconX, PendingDropItem, PlayButton,
+    PlaybackNoticeLine, SongDecision,
 };
+
+mod cover;
+
+use cover::Cover;
 
 use crate::assets::StudioAssets;
 use crate::desktop_state::{
@@ -71,7 +74,6 @@ fn MiniPlayerBody(props: MiniPlayerProps) -> Element {
     let core_for_art = bridge.core.clone();
     use_cover_art_asset_handler(move || core_for_art.clone());
 
-    let t = ui::use_i18n();
     let mut locale_ctx = ui::use_locale_context();
     let mut snapshot = use_signal(|| bridge.snapshot_rx.borrow().clone());
     let action_tx = bridge.action_tx.clone();
@@ -112,195 +114,217 @@ fn MiniPlayerBody(props: MiniPlayerProps) -> Element {
         });
     }
 
-    let snap = snapshot();
-    let current = snap.current_track.clone();
-    let preview_hint = ui::i18n::discovery_preview_badge_tooltip(t, snap.preview_can_count);
-    let is_busy = snap.status.is_busy();
-    let notice = snap.notice;
-    let pct = if snap.duration_secs.is_finite() && snap.duration_secs > 0.0 {
-        ((snap.position_secs / snap.duration_secs) * 100.0).clamp(0.0, 100.0)
-    } else {
-        0.0
-    };
+    let undo_tx = action_tx.clone();
+    use_undo_key(move || {
+        if let Some(undo) = snapshot.peek().undo.clone() {
+            let _ = undo_tx.send(MiniPlayerAction::Undo(undo.notice.key));
+        }
+    });
 
-    let tx_prev = action_tx.clone();
-    let tx_toggle = action_tx.clone();
-    let tx_recover = action_tx.clone();
-    let tx_next = action_tx.clone();
-    let tx_restore = action_tx.clone();
-    let tx_decide = action_tx.clone();
-    let tx_seek = action_tx.clone();
-    let max_dur = if snap.duration_secs.is_finite() && snap.duration_secs > 0.0 {
-        snap.duration_secs
-    } else {
-        1.0
-    };
+    rsx! {
+        StudioAssets { include_mix_animations: false }
+        MiniPlayerView {
+            snap: snapshot(),
+            on_action: move |action| {
+                let _ = action_tx.send(action);
+            },
+            on_drag: move |_| dioxus_desktop::window().drag(),
+            // `use_drop` emits `Closed(generation)` once the window closes.
+            on_close: move |_| dioxus_desktop::window().close(),
+        }
+    }
+}
+
+/// Ctrl+Z or Cmd+Z anywhere in this window. A text field keeps it for itself.
+fn use_undo_key(on_undo: impl Fn() + 'static) {
+    let on_undo = use_hook(|| Rc::new(on_undo));
+    use_future(move || {
+        let on_undo = on_undo.clone();
+        async move {
+            let mut keys = document::eval(
+                r#"
+                window.addEventListener("keydown", (evt) => {
+                    const field = document.activeElement?.closest("textarea, select, input:not([type=range]), [contenteditable]");
+                    if (evt.defaultPrevented || evt.repeat || field) return;
+                    // On a Cyrillic keyboard the same key has another letter.
+                    const key = evt.code === "KeyZ" && !/^[a-z]$/i.test(evt.key) ? "z" : evt.key;
+                    dioxus.send([key, evt.ctrlKey || evt.metaKey, evt.shiftKey, evt.altKey]);
+                });
+                "#,
+            );
+            while let Ok((key, ctrl, shift, alt)) = keys.recv::<(String, bool, bool, bool)>().await {
+                if ui::is_undo_chord(&key, ctrl, shift, alt) {
+                    on_undo();
+                }
+            }
+        }
+    });
+}
+
+const WINDOW_BUTTON: &str = "w-6 h-6 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary focus-visible:shadow-[inset_0_0_0_2px_var(--beet-leaf-solid)] cursor-pointer transition-colors";
+const SKIP_BUTTON: &str = "w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high focus-visible:shadow-[inset_0_0_0_2px_var(--beet-leaf-solid)] disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors";
+
+/// The first part of a quality like `FLAC · 16/44.1`, where a Discovery song has little room.
+fn short_quality(badge: &str) -> &str {
+    badge.split(" · ").next().unwrap_or(badge)
+}
+
+/// What the window shows. A rem is 14px in here, so the root sets the spacing in px.
+#[component]
+fn MiniPlayerView(
+    snap: MiniPlayerSnapshot,
+    on_action: EventHandler<MiniPlayerAction>,
+    on_drag: EventHandler<()>,
+    on_close: EventHandler<()>,
+) -> Element {
+    let t = ui::use_i18n();
+    let current = snap.current_track.clone();
+    let idle = current.is_none();
+    let is_busy = snap.status.is_busy();
+    let known_length = snap.duration_secs.is_finite() && snap.duration_secs > 0.0;
+    let max_dur = if known_length { snap.duration_secs } else { 1.0 };
     let clamped_pos = if snap.position_secs.is_finite() {
         snap.position_secs.clamp(0.0, max_dur)
     } else {
         0.0
     };
+    let pct = if known_length { clamped_pos / max_dur * 100.0 } else { 0.0 };
+
+    // Only the window where Drop was pressed says so.
+    let mut dropped_here = use_signal(|| None::<String>);
+    let send = use_callback(move |action: MiniPlayerAction| {
+        if let MiniPlayerAction::Decide(ref track, SongDecision::Drop) = action {
+            dropped_here.set(Some(PendingDropItem::from(&**track).undo_key()));
+        }
+        on_action.call(action);
+    });
+    let said = snap
+        .undo
+        .as_ref()
+        .filter(|undo| dropped_here.read().as_ref() == Some(&undo.notice.key))
+        .map(|undo| format!("{}. {}", undo.notice.message, t.modal_undo()));
+
+    let mut undo_focused = use_signal(|| false);
+    let mut play = use_signal(|| None::<Rc<MountedData>>);
+    let mut restore = use_signal(|| None::<Rc<MountedData>>);
+    let can_undo = snap.undo.is_some();
+    use_effect(use_reactive!(|(can_undo, idle)| {
+        if can_undo || !*undo_focused.peek() {
+            return;
+        }
+        undo_focused.set(false);
+        let next = if idle { restore.peek().clone() } else { play.peek().clone() };
+        if let Some(next) = next {
+            spawn(async move {
+                let _ = next.set_focus(true).await;
+            });
+        }
+    }));
 
     rsx! {
-        StudioAssets { include_mix_animations: false }
-
+        div { class: "sr-only", role: "status", aria_live: "polite", {said} }
         div {
             "data-oled": if snap.oled_mode { "true" } else { "false" },
-            class: "relative w-[360px] h-[110px] bg-beet-surface-low border border-beet-border-default rounded-[8px] overflow-hidden select-none flex flex-col justify-between",
+            class: "[--spacing:4px] relative w-[360px] h-[110px] bg-beet-surface-low border border-beet-border-default rounded-[8px] overflow-hidden select-none flex flex-col justify-between",
 
-            // Top Window Drag Strip + Main Content
             div {
-                class: "flex items-center gap-3 px-2.5 pt-2.5 pb-1.5 flex-1 min-h-0",
+                class: "flex gap-3 px-[11px] pt-[11px] pb-3 flex-1 min-h-0",
                 onmousedown: move |evt| {
                     if evt.trigger_button() == Some(MouseButton::Primary) {
-                        dioxus_desktop::window().drag();
+                        on_drag.call(());
                     }
                 },
 
-                // 64x64 Rounded Album Artwork
-                div { class: "w-16 h-16 rounded-[8px] overflow-hidden bg-beet-surface border border-beet-border-subtle shrink-0 flex items-center justify-center",
-                    CoverImage {
-                        src: current.as_ref().and_then(|t| t.cover_art_url.clone()),
-                        alt: current
-                            .as_ref()
-                            .map(|t| t.title.clone())
-                            .unwrap_or_default(),
-                        img_class: "w-full h-full object-cover pointer-events-none".to_string(),
-                        kind: ArtFallbackKind::Track,
-                        icon_size: 22,
-                    }
+                Cover {
+                    track: current.clone(),
+                    undo: snap.undo.clone(),
+                    focused: undo_focused,
+                    on_undo: move |key| send.call(MiniPlayerAction::Undo(key)),
                 }
 
-                // Right Column: Track Meta + Controls
-                div { class: "flex-1 min-w-0 h-full flex flex-col justify-between",
-                    // Row 1: Title + Codec Badge + Restore / Close
-                    div { class: "flex items-start justify-between gap-1.5 min-w-0",
-                        div { class: "min-w-0 flex-1",
-                            if let Some(ref track) = current {
-                                div { class: "flex items-center gap-1.5 min-w-0",
-                                    p { class: "text-[13px] font-semibold text-beet-text-primary truncate leading-tight",
-                                        "{track.title}"
-                                    }
-                                    if track.is_discovery {
-                                        span {
-                                            role: "img",
-                                            title: "{preview_hint}",
-                                            aria_label: "{preview_hint}",
-                                            class: "inline-flex items-center gap-0.5 max-w-[96px] px-1.5 py-0.5 rounded-full bg-beet-accent-surface text-beet-accent-text tabular-nums-mono text-[11px] font-semibold shrink-0",
-                                            class: if notice.is_some() { "invisible" },
-                                            IconDiscover { size: 10 }
-                                            span { class: "truncate", "{t.player_preview_badge()}" }
-                                        }
-                                    }
-                                }
-                                PlaybackNoticeLine { notice, class: "text-[11px]",
-                                    div { class: "flex items-center gap-1.5 mt-0.5 min-w-0",
-                                        p { class: "text-[11px] text-beet-text-secondary truncate",
-                                            "{track.artist}"
-                                        }
-                                        if let Some(ref badge) = track.codec_badge {
-                                            span { class: "px-1.5 py-0.5 rounded-[6px] bg-beet-surface-high border border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[11px] font-semibold shrink-0",
-                                                "{badge}"
-                                            }
-                                        }
-                                    }
-                                }
-                            } else {
-                                p { class: "text-[13px] font-medium text-beet-text-secondary truncate",
-                                    "Soulbeet Studio"
-                                }
-                                p { class: "text-[11px] text-beet-text-tertiary truncate",
-                                    "{t.player_ready_to_play()}"
-                                }
+                div { class: "flex-1 min-w-0 flex flex-col",
+                    div { class: "flex items-start gap-1 h-4 shrink-0",
+                        if let Some(ref track) = current {
+                            p {
+                                class: "flex-1 min-w-0 -mt-[5px] truncate text-[13px] leading-5 font-semibold text-beet-text-primary",
+                                title: "{track.title}",
+                                "{track.title}"
+                            }
+                        } else {
+                            p { class: "flex-1 min-w-0 -mt-[5px] truncate text-[13px] leading-5 font-medium text-beet-text-secondary",
+                                "Soulbeet Studio"
                             }
                         }
-
-                        // Window Restore & Close buttons (stop mousedown so they don't start drag)
                         div {
-                            class: "flex items-center gap-0.5 shrink-0",
+                            class: "flex shrink-0 -mt-2 -me-2",
                             onmousedown: move |evt| evt.stop_propagation(),
                             button {
                                 r#type: "button",
                                 title: "{t.player_restore_studio_window()}",
                                 aria_label: "{t.player_restore_studio_window()}",
-                                class: "w-6 h-6 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer transition-colors",
-                                onclick: move |_| {
-                                    let _ = tx_restore.send(MiniPlayerAction::RestoreStudio);
-                                },
+                                class: "{WINDOW_BUTTON} hover:text-beet-text-primary hover:bg-beet-surface-high",
+                                onmounted: move |evt| restore.set(Some(evt.data())),
+                                onclick: move |_| on_action.call(MiniPlayerAction::RestoreStudio),
                                 IconPictureInPicture2 { size: 12 }
                             }
                             button {
                                 r#type: "button",
                                 title: "{t.player_close_mini_player()}",
                                 aria_label: "{t.player_close_mini_player()}",
-                                class: "w-6 h-6 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-crimson-text hover:bg-beet-crimson-surface cursor-pointer transition-colors",
-                                onclick: move |_| {
-                                    // `use_drop` emits `Closed(generation)` once the window closes.
-                                    dioxus_desktop::window().close();
-                                },
-                                IconX { size: 13 }
+                                class: "{WINDOW_BUTTON} hover:text-beet-crimson-text hover:bg-beet-crimson-surface",
+                                onclick: move |_| on_close.call(()),
+                                IconX { size: 14 }
                             }
                         }
                     }
 
-                    // Row 2: the play buttons and the decision about the song
-                    div {
-                        class: "flex items-center justify-between gap-2 pt-1",
-                        onmousedown: move |evt| evt.stop_propagation(),
+                    SecondLine { snap: snap.clone(), on_action }
 
-                        // Transport controls
-                        div { class: "flex items-center gap-1",
+                    div {
+                        class: "flex items-center justify-between mt-3 h-8 shrink-0",
+                        onmousedown: move |evt| evt.stop_propagation(),
+                        div { class: "flex items-center gap-2 -ms-2",
                             button {
                                 r#type: "button",
                                 aria_label: "{t.player_previous_track()}",
-                                disabled: current.is_none(),
-                                class: "w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
-                                onclick: move |_| {
-                                    let _ = tx_prev.send(MiniPlayerAction::Previous);
-                                },
+                                disabled: idle,
+                                class: SKIP_BUTTON,
+                                onclick: move |_| on_action.call(MiniPlayerAction::Previous),
                                 IconSkipBack { size: 14 }
                             }
                             PlayButton {
                                 status: snap.status.clone(),
-                                notice,
+                                notice: snap.notice,
                                 song: current.as_ref().map(|t| t.title.clone()).unwrap_or_default(),
                                 icon: 14,
-                                disabled: current.is_none(),
+                                disabled: idle,
                                 class: "w-8 h-8 rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter,transform]",
-                                on_toggle: move |_| {
-                                    let _ = tx_toggle.send(MiniPlayerAction::TogglePlayPause);
-                                },
-                                on_action: move |action| {
-                                    let _ = tx_recover.send(MiniPlayerAction::Recover(action));
-                                },
+                                on_toggle: move |_| on_action.call(MiniPlayerAction::TogglePlayPause),
+                                on_action: move |action| on_action.call(MiniPlayerAction::Recover(action)),
+                                onmounted: move |evt: MountedEvent| play.set(Some(evt.data())),
                             }
                             button {
                                 r#type: "button",
                                 aria_label: "{t.player_next_track()}",
-                                disabled: current.is_none(),
-                                class: "w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
-                                onclick: move |_| {
-                                    let _ = tx_next.send(MiniPlayerAction::Next);
-                                },
+                                disabled: idle,
+                                class: SKIP_BUTTON,
+                                onclick: move |_| on_action.call(MiniPlayerAction::Next),
                                 IconSkipForward { size: 14 }
                             }
                         }
-
-                        if let Some(track) = current.clone() {
+                        if let Some(track) = current {
                             DiscoveryDecision {
                                 song: DecisionSong::from(&track),
                                 size: DecisionSize::Mini,
                                 off: snap.leaving,
-                                on_decide: move |decision| {
-                                    let _ = tx_decide.send(MiniPlayerAction::Decide(track.clone(), decision));
-                                },
+                                on_decide: move |decision| send.call(MiniPlayerAction::Decide(Box::new(track.clone()), decision)),
                             }
                         }
                     }
                 }
             }
 
-            // Bottom Interactive Progress Rail (swaps to Soulbeet seam-light while buffering/loading)
+            // The line turns into the seam light while the song loads.
             div {
                 class: "relative h-[5px] w-full bg-beet-surface-highest shrink-0",
                 onmousedown: move |evt| evt.stop_propagation(),
@@ -317,17 +341,327 @@ fn MiniPlayerBody(props: MiniPlayerProps) -> Element {
                         max: "{max_dur:.1}",
                         step: "0.5",
                         value: "{clamped_pos:.1}",
-                        disabled: current.is_none() || snap.duration_secs <= 0.0,
+                        disabled: idle || snap.duration_secs <= 0.0,
                         aria_label: "{t.player_seek_aria()}",
                         class: "absolute inset-0 w-full h-full opacity-0 cursor-pointer disabled:cursor-default",
                         oninput: move |evt| {
                             if let Ok(next) = evt.value().parse::<f64>() {
-                                let _ = tx_seek.send(MiniPlayerAction::Seek(next));
+                                on_action.call(MiniPlayerAction::Seek(next));
                             }
                         },
                     }
                 }
             }
         }
+    }
+}
+
+/// The artist or the device that plays, with what the song is at the right.
+#[component]
+fn SecondLine(snap: MiniPlayerSnapshot, on_action: EventHandler<MiniPlayerAction>) -> Element {
+    let t = ui::use_i18n();
+    let row = "flex items-center justify-between gap-2 mt-1 h-4 min-w-0 shrink-0";
+    let Some(track) = snap.current_track else {
+        return rsx! {
+            div { class: row,
+                p { class: "text-[11px] leading-4 text-beet-text-tertiary truncate", "{t.player_ready_to_play()}" }
+            }
+        };
+    };
+    let notice = snap.notice.filter(|_| snap.device.is_none());
+    let preview_hint = ui::i18n::discovery_preview_badge_tooltip(t, snap.preview_can_count);
+    let quality = track
+        .codec_badge
+        .as_deref()
+        .filter(|_| snap.device.is_none())
+        .map(|badge| if track.is_discovery { (short_quality(badge), badge) } else { (badge, badge) });
+
+    rsx! {
+        div { class: row,
+            if let Some(ref device) = snap.device {
+                {
+                    let plays = snap.status.is_playing();
+                    let line = if plays {
+                        t.player_playing_on(&device.name)
+                    } else {
+                        t.player_controlling(&device.name)
+                    };
+                    rsx! {
+                        button {
+                            r#type: "button",
+                            title: "{line}",
+                            class: "flex items-center gap-1.5 min-w-0 -ms-0.5 pe-0.5 -my-1 py-1 rounded-[6px] text-[11px] leading-4 font-semibold text-beet-leaf-text focus-visible:shadow-[0_0_0_2px_var(--beet-leaf-solid)] cursor-pointer",
+                            onmousedown: move |evt| evt.stop_propagation(),
+                            onclick: move |_| on_action.call(MiniPlayerAction::ShowDevices),
+                            DevicePlatformIcon { platform: device.platform, size: 12 }
+                            if plays {
+                                ConnectEqBars { height: "h-2" }
+                            }
+                            span { class: "truncate", "{line}" }
+                        }
+                    }
+                }
+            } else {
+                div { class: "flex-1 min-w-0",
+                    PlaybackNoticeLine { notice, class: "text-[11px] leading-4",
+                        p {
+                            class: "text-[11px] leading-4 text-beet-text-secondary truncate",
+                            title: "{track.artist}",
+                            "{track.artist}"
+                        }
+                    }
+                }
+            }
+            if notice.is_none() && (track.is_discovery || quality.is_some()) {
+                div { class: "flex items-center gap-2 shrink-0",
+                    if track.is_discovery {
+                        span {
+                            role: "img",
+                            title: "{preview_hint}",
+                            aria_label: "{preview_hint}",
+                            class: "inline-flex items-center gap-1 h-4 px-1.5 max-w-[96px] leading-none rounded-full bg-beet-accent-surface text-beet-accent-text tabular-nums-mono text-[11px] font-semibold shrink-0",
+                            IconDiscover { size: 10 }
+                            span { class: "truncate", "{t.player_preview_badge()}" }
+                        }
+                    }
+                    if let Some((shown, full)) = quality {
+                        span {
+                            title: (shown != full).then_some(full),
+                            class: "inline-flex items-center h-4 px-[5px] leading-none whitespace-nowrap rounded-[6px] bg-beet-surface-high border border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[11px] font-semibold shrink-0",
+                            "{shown}"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{any::Any, cell::RefCell, rc::Rc};
+
+    use super::*;
+    use crate::desktop_state::{MiniDevice, MiniUndo};
+    use dioxus::core::{AttributeValue, ElementId, Mutation};
+    use dioxus::html::{PlatformEventData, SerializedHtmlEventConverter, SerializedMouseData};
+    use ui::{Locale, PlaybackFailure, PlaybackNotice, PlaybackStatus, PlayerTrack, UndoNotice};
+
+    #[derive(Clone, Default)]
+    struct Shown {
+        snap: MiniPlayerSnapshot,
+        sent: Rc<RefCell<Vec<MiniPlayerAction>>>,
+        drags: Rc<RefCell<usize>>,
+    }
+
+    fn window(shown: &Shown) -> VirtualDom {
+        VirtualDom::new_with_props(
+            |shown: Shown| {
+                let (sent, drags) = (shown.sent.clone(), shown.drags.clone());
+                rsx! {
+                    ui::LocaleProvider { initial_locale: shown.snap.locale, initial_preference: None,
+                        MiniPlayerView {
+                            snap: shown.snap,
+                            on_action: move |action| sent.borrow_mut().push(action),
+                            on_drag: move |_| *drags.borrow_mut() += 1,
+                            on_close: |_| {},
+                        }
+                    }
+                }
+            },
+            shown.clone(),
+        )
+    }
+
+    fn html(snap: &MiniPlayerSnapshot) -> String {
+        let mut dom = window(&Shown { snap: snap.clone(), ..Default::default() });
+        dom.rebuild_in_place();
+        dioxus_ssr::render(&dom)
+    }
+
+    /// Sends `event` to the element whose `aria-label` or `title` is `name`.
+    fn press(shown: &Shown, event: &str, name: &str) {
+        dioxus::html::set_event_converter(Box::new(SerializedHtmlEventConverter));
+        let mut dom = window(shown);
+        let target: ElementId = dom
+            .rebuild_to_vec()
+            .edits
+            .into_iter()
+            .find_map(|edit| match edit {
+                Mutation::SetAttribute { value: AttributeValue::Text(text), id, .. } if text == name => {
+                    Some(id)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no {name}"));
+        let data = PlatformEventData::new(Box::<SerializedMouseData>::default());
+        dom.runtime().handle_event(event, Event::new(Rc::new(data) as Rc<dyn Any>, true), target);
+    }
+
+    fn playing(is_discovery: bool, badge: &str) -> MiniPlayerSnapshot {
+        MiniPlayerSnapshot {
+            current_track: Some(PlayerTrack {
+                id: "s1".into(),
+                discovery_track_id: is_discovery.then(|| "d1".into()),
+                title: "Quiet Antenna".into(),
+                artist: "Vela Norte".into(),
+                codec_badge: Some(badge.into()),
+                is_discovery,
+                ..Default::default()
+            }),
+            status: PlaybackStatus::Playing,
+            position_secs: 61.0,
+            duration_secs: 200.0,
+            locale: Locale::En,
+            ..Default::default()
+        }
+    }
+
+    fn on_kitchen(mut snap: MiniPlayerSnapshot) -> MiniPlayerSnapshot {
+        snap.device = Some(MiniDevice {
+            name: "Kitchen".into(),
+            platform: shared::client::DevicePlatform::Android,
+        });
+        snap
+    }
+
+    fn dropped(mut snap: MiniPlayerSnapshot, title: &str) -> MiniPlayerSnapshot {
+        snap.undo = Some(MiniUndo {
+            notice: UndoNotice {
+                key: "remove:s0".into(),
+                message: format!("Dropped “{title}”"),
+                deadline_ms: ui::monotonic_ms() + 4_000,
+            },
+            title: title.into(),
+        });
+        snap
+    }
+
+    /// The page without the cover, which is the only thing a Drop may change.
+    fn beside_the_cover(html: &str) -> &str {
+        html.split_once("class=\"flex-1 min-w-0 flex flex-col\"").expect("the right column").1
+    }
+
+    #[test]
+    fn every_state_has_the_same_rows_in_the_same_places() {
+        let failed = MiniPlayerSnapshot {
+            notice: Some(PlaybackNotice::Failed(PlaybackFailure::Load)),
+            ..playing(true, "FLAC")
+        };
+        let loading = MiniPlayerSnapshot { status: PlaybackStatus::Loading, ..playing(true, "FLAC") };
+        let states = [
+            playing(true, "OPUS 160"),
+            playing(false, "FLAC · 16/44.1"),
+            on_kitchen(playing(false, "FLAC")),
+            on_kitchen(playing(true, "FLAC")),
+            MiniPlayerSnapshot { leaving: true, ..on_kitchen(playing(true, "FLAC")) },
+            failed,
+            loading,
+            MiniPlayerSnapshot::default(),
+        ];
+        for snap in states {
+            for &locale in Locale::selectable() {
+                let html = html(&MiniPlayerSnapshot { locale, ..snap.clone() });
+                for place in [
+                    "class=\"[--spacing:4px] relative w-[360px] h-[110px] ",
+                    "class=\"flex gap-3 px-[11px] pt-[11px] pb-3 flex-1 min-h-0\"",
+                    "class=\"relative w-20 h-20 shrink-0\"",
+                    "class=\"flex items-start gap-1 h-4 shrink-0\"",
+                    "class=\"flex items-center justify-between gap-2 mt-1 h-4 min-w-0 shrink-0\"",
+                    "class=\"flex items-center justify-between mt-3 h-8 shrink-0\"",
+                    "class=\"flex items-center gap-2 -ms-2\"",
+                    "class=\"relative h-[5px] w-full ",
+                ] {
+                    assert_eq!(html.matches(place).count(), 1, "{place} in {html}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_drop_turns_the_cover_into_undo_and_changes_nothing_else() {
+        let names = [
+            (Locale::En, "Undo: dropped “\u{2068}Paper Lanterns\u{2069}”", "Undo"),
+            (Locale::De, "Rückgängig: „\u{2068}Paper Lanterns\u{2069}“ verworfen", "Rückgängig"),
+            (Locale::Fr, "Annuler : « \u{2068}Paper Lanterns\u{2069} » ignoré", "Annuler"),
+            (Locale::Es, "Deshacer: se descartó «\u{2068}Paper Lanterns\u{2069}»", "Deshacer"),
+            (Locale::Ru, "Отменить: трек «\u{2068}Paper Lanterns\u{2069}» убран", "Отменить"),
+        ];
+        for (locale, name, word) in names {
+            for next in [
+                playing(true, "OPUS 160"),
+                playing(false, "FLAC · 16/44.1"),
+                on_kitchen(playing(false, "FLAC")),
+                MiniPlayerSnapshot::default(),
+            ] {
+                let next = MiniPlayerSnapshot { locale, ..next };
+                let (plain, undo) = (html(&next), html(&dropped(next, "Paper Lanterns")));
+                assert_eq!(beside_the_cover(&plain), beside_the_cover(&undo));
+                assert!(!plain.contains("beet-countdown-edge") && !plain.contains("blur-["));
+                assert!(undo.contains(&format!("aria-label=\"{name}\"")), "{undo}");
+                assert!(undo.contains(&format!("title=\"{name}\"")));
+                assert!(undo.contains(&format!("whitespace-nowrap\">{word}</span></button>")), "{undo}");
+                assert!(undo.contains("animation-delay:-1000ms;"), "{undo}");
+                let first = undo.find("<button").unwrap();
+                assert!(undo[first..].starts_with("<button type=\"button\" title=\"") && undo[first..].contains(name));
+            }
+        }
+    }
+
+    #[test]
+    fn undo_names_its_own_drop_and_is_never_a_drag() {
+        let shown = Shown { snap: dropped(playing(true, "FLAC"), "Paper Lanterns"), ..Default::default() };
+        let name = "Undo: dropped “\u{2068}Paper Lanterns\u{2069}”";
+        press(&shown, "mousedown", name);
+        press(&shown, "click", name);
+        assert_eq!(*shown.sent.borrow(), [MiniPlayerAction::Undo("remove:s0".into())]);
+        assert_eq!(*shown.drags.borrow(), 0);
+    }
+
+    #[test]
+    fn a_discovery_song_has_three_circles_and_room_for_its_artist() {
+        let snap = playing(true, "FLAC · 16/44.1");
+        let page = html(&snap);
+        assert!(page.contains("title=\"FLAC · 16/44.1\"") && page.contains(">FLAC</span>"), "{page}");
+        assert!(page.contains("title=\"Vela Norte\"") && page.contains(">Preview</span>"));
+
+        let shown = Shown { snap, ..Default::default() };
+        let track = shown.snap.current_track.clone().unwrap();
+        for name in ["Drop", "Favorite &\u{a0}keep", "Keep"] {
+            press(&shown, "click", name);
+        }
+        let expected = [SongDecision::Drop, SongDecision::FavoriteAndKeep, SongDecision::Keep]
+            .map(|decision| MiniPlayerAction::Decide(Box::new(track.clone()), decision));
+        assert_eq!(*shown.sent.borrow(), expected);
+
+        let leaving = Shown {
+            snap: MiniPlayerSnapshot { leaving: true, ..shown.snap },
+            ..Default::default()
+        };
+        press(&leaving, "click", "Drop");
+        assert!(leaving.sent.borrow().is_empty(), "dropped already, the other device plays on");
+
+        let own = html(&playing(false, "FLAC · 16/44.1"));
+        assert!(own.contains(">FLAC · 16/44.1</span>") && !own.contains("Preview"), "{own}");
+        // Icon 16 in a button of 28 that reaches 6 px past the right line.
+        assert!(own.contains("size-[28px] -me-[6px]") && !page.contains("-me-[6px]"), "{own}");
+    }
+
+    #[test]
+    fn another_device_stands_in_for_the_artist_and_opens_devices() {
+        let snap = on_kitchen(playing(false, "FLAC"));
+        let page = html(&snap);
+        assert!(page.contains(">Playing on Kitchen</span>") && page.contains("beet-eq-bar"));
+        assert!(!page.contains("Vela Norte") && !page.contains(">FLAC<"), "{page}");
+
+        let shown = Shown { snap, ..Default::default() };
+        press(&shown, "mousedown", "Playing on Kitchen");
+        press(&shown, "click", "Playing on Kitchen");
+        assert_eq!(*shown.sent.borrow(), [MiniPlayerAction::ShowDevices]);
+        assert_eq!(*shown.drags.borrow(), 0);
+
+        let paused = MiniPlayerSnapshot { status: PlaybackStatus::Paused, ..shown.snap };
+        let paused = html(&paused);
+        assert!(paused.contains(">Controlling Kitchen</span>") && !paused.contains("beet-eq-bar"));
     }
 }

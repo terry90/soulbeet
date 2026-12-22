@@ -29,6 +29,7 @@
   "modal.dismiss_notification": "Benachrichtigung ausblenden",
   "modal.undo": "Rückgängig",
   "undo.dropped": "„{title}“ verworfen",
+  "undo.dropped_aria": "Rückgängig: „{title}“ verworfen",
   "undo.deleting": "„{title}“ wird aus der Mediathek gelöscht",
   "undo.hiding": "„{title}“ wird aus deinen Mixen ausgeblendet",
   "undo.restored": "„{title}“ wiederhergestellt",

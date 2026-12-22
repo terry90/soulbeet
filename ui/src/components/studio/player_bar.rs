@@ -542,7 +542,7 @@ pub enum ConnectHubStatus {
 
 /// Renders the matching platform icon for a Soulbeet Connect device.
 #[component]
-pub(super) fn DevicePlatformIcon(
+pub fn DevicePlatformIcon(
     platform: DevicePlatform,
     #[props(default = 15)] size: u32,
     #[props(into, default)] class: String,
@@ -557,10 +557,10 @@ pub(super) fn DevicePlatformIcon(
 
 /// Subtle 3-bar equalizer pulse shown when a Connect device is actively playing.
 #[component]
-pub(super) fn ConnectEqBars() -> Element {
+pub fn ConnectEqBars(#[props(default = "h-3")] height: &'static str) -> Element {
     rsx! {
         span {
-            class: "inline-flex items-end gap-[2px] h-3 shrink-0",
+            class: "inline-flex items-end gap-[2px] {height} shrink-0",
             aria_hidden: "true",
             span { class: "w-[2px] h-full rounded-full bg-beet-leaf-glow beet-eq-bar" }
             span {
@@ -938,6 +938,8 @@ pub fn StudioPlayerBar(
     #[props(default)] route_key: Option<String>,
     #[props(default)] initial_mobile_sheet_open: bool,
     #[props(default)] initial_connect_open: bool,
+    /// Opens Devices from outside the bar.
+    #[props(default)] devices_open: Option<Signal<bool>>,
     #[props(default)] controlled_device_id: Option<String>,
     #[props(default)] on_control_device: Option<EventHandler<Option<String>>>,
     #[props(default)] on_rename_device: Option<EventHandler<String>>,
@@ -960,7 +962,8 @@ pub fn StudioPlayerBar(
                 .is_some_and(|seconds| (1..30).contains(&seconds))
         }
     });
-    let mut connect_open = use_signal(move || initial_connect_open);
+    let own_connect_open = use_signal(move || initial_connect_open);
+    let mut connect_open = devices_open.unwrap_or(own_connect_open);
     let mut now_playing_open = use_signal(move || initial_mobile_sheet_open);
     let own_lyrics_open = use_signal(|| false);
     let mut rating_popover_open = use_signal(|| false);

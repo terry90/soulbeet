@@ -29,6 +29,7 @@
   "modal.dismiss_notification": "Dismiss notification",
   "modal.undo": "Undo",
   "undo.dropped": "Dropped “{title}”",
+  "undo.dropped_aria": "Undo: dropped “{title}”",
   "undo.deleting": "Deleting “{title}” from Library",
   "undo.hiding": "Hiding “{title}” from your mixes",
   "undo.restored": "Restored “{title}”",

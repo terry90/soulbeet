@@ -29,6 +29,7 @@
   "modal.dismiss_notification": "Descartar notificación",
   "modal.undo": "Deshacer",
   "undo.dropped": "Se descartó «{title}»",
+  "undo.dropped_aria": "Deshacer: se descartó «{title}»",
   "undo.deleting": "Eliminando «{title}» de la biblioteca",
   "undo.hiding": "Ocultando «{title}» de tus mix",
   "undo.restored": "Se restauró «{title}»",

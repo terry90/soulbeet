@@ -447,7 +447,7 @@ fn DecisionButtons(
                                     evt.stop_propagation();
                                     press.call((at, face, off));
                                 },
-                                Inside { face, size, form, busy, words: says }
+                                Inside { face, size, form, busy, words: says, alone: stands_alone(size, stage) }
                             }
                         }
                     }
@@ -470,6 +470,12 @@ fn is_running(stage: DecisionStage, face: Face, faces: Faces) -> bool {
         DecisionStage::Saving(_) => face == Face::Keep,
         _ => false,
     }
+}
+
+/// The heart of a library song in the mini player, with nothing beside it: larger, and its ink ends
+/// where the other buttons end.
+fn stands_alone(size: DecisionSize, stage: DecisionStage) -> bool {
+    size == DecisionSize::Mini && stage == DecisionStage::Own
 }
 
 fn circle_size(size: DecisionSize) -> &'static str {
@@ -512,8 +518,14 @@ fn button_class(size: DecisionSize, form: WordForm, stage: DecisionStage, face: 
                 _ if bare => "border-transparent",
                 _ => face.surface(),
             };
+            // The shared ring would be cut off by the edge of the window.
+            let alone = if stands_alone(size, stage) {
+                "-me-[6px] focus-visible:shadow-[inset_0_0_0_2px_var(--beet-leaf-solid)]"
+            } else {
+                ""
+            };
             format!(
-                "group/place {REACH} {reach} {circle} shrink-0 inline-grid place-items-center rounded-full border transition-colors {surface}"
+                "group/place {REACH} {reach} {circle} {alone} shrink-0 inline-grid place-items-center rounded-full border transition-colors {surface}"
             )
         }
     }
@@ -526,11 +538,13 @@ fn Inside(
     form: WordForm,
     busy: bool,
     words: Vec<String>,
+    alone: bool,
 ) -> Element {
     let t = use_i18n();
     let color = face.word_color();
     let (px, class) = match size {
         DecisionSize::Pointer { .. } => (16, "pointer-coarse:size-[18px]"),
+        DecisionSize::Mini if alone => (16, ""),
         DecisionSize::Mini => (14, ""),
         DecisionSize::Finger => (18, ""),
         _ if form == WordForm::Beside => (16, ""),

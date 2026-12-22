@@ -111,6 +111,11 @@
     "context": "Notice with Undo after a Discovery song was dropped",
     "android": "app"
   },
+  "undo.dropped_aria": {
+    "slot": "tooltip",
+    "max_chars": 48,
+    "context": "Tooltip and spoken name of the cover of the desktop mini player while a Drop can be taken back"
+  },
   "undo.deleting": {
     "slot": "android_toast",
     "max_chars": 64,

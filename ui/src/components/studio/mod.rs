@@ -49,7 +49,7 @@ pub use menu::{
 pub use playback_failure::{
     playback_failure_detail, playback_notice_label, PlayButton, PlaybackNoticeLine,
 };
-pub use player_bar::{ConnectHubStatus, StudioPlayerBar};
+pub use player_bar::{ConnectEqBars, ConnectHubStatus, DevicePlatformIcon, StudioPlayerBar};
 pub use right_drawer::{use_is_overlay_viewport, DrawerTab, StudioRightDrawer};
 pub use share_modal::{ShareButton, ShareModal, ShareModalTarget};
 pub use share_people::{ShareOutcome, SharePeople, SharePeopleState, SharePerson};
