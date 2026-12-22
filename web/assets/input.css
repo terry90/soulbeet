@@ -96,7 +96,6 @@
 
     /* Bottom Chrome Clearance (Mobile Nav + Player Bar; adjusts at md/lg breakpoints) */
     --beet-bottom-chrome-h: 164px;
-    --beet-snackbar-stack-h: 68px;
 }
 
 @media (min-width: 48rem) {
@@ -665,8 +664,26 @@ body {
     overflow-wrap: anywhere;
 }
 
+/* The notice with Undo, 16px above whatever is lowest and fixed. A page with a bar of its own
+   sets --beet-page-bar-h on :root to the height of that bar. */
+.beet-undo-page {
+    position: fixed;
+    z-index: 60;
+    inset-inline: 14px;
+    max-width: 448px;
+    margin-inline: auto;
+    bottom: calc(
+        var(--beet-bottom-chrome-h) + var(--beet-page-bar-h, 0px) + env(safe-area-inset-bottom, 0px)
+    );
+}
+
 @media (prefers-reduced-motion: no-preference) {
     .beet-notice { animation: beet-notice-arrive 160ms ease-out; }
+    .beet-undo-in { animation: beet-undo-arrive 160ms ease-out; }
+}
+
+@keyframes beet-undo-arrive {
+    from { opacity: 0; transform: translateY(8px); }
 }
 
 @keyframes beet-notice-arrive {

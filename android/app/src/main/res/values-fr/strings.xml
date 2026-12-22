@@ -1103,6 +1103,10 @@
     <string name="share_added_queue_single">Ajouté à la file</string>
     <string name="share_playing_next_single">À suivre</string>
     <string name="share_target_label">Importer dans Soulbeet</string>
+    <string name="undo_deleting">Suppression de « %1$s » de la bibliothèque</string>
+    <string name="undo_dropped">« %1$s » ignoré</string>
+    <string name="undo_hiding">Masquage de « %1$s » de vos mix</string>
+    <string name="undo_restored">« %1$s » rétabli</string>
     <plurals name="vibe_modal_song_count">
         <item quantity="one">%1$d titre</item>
         <item quantity="other">%1$d titres</item>

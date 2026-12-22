@@ -103,7 +103,6 @@ pub struct ManualChoiceModalState {
 pub struct GuardModalState {
     pub track: PlayerTrack,
     pub preview: DeleteGuardPreview,
-    pub busy: bool,
 }
 
 /// Loading placeholder while `curation_album_guard_preview` evaluates an album's tracks.

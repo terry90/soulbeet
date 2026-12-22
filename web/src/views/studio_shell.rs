@@ -14,7 +14,7 @@ use ui::{
     MultiListenerGuardModal, PaletteCategory, PaletteCommand, SearchPrefill, SearchReset,
     ShareModal, ShortcutsModal, SidebarPlaylistItem, StatusAction, StatusBanner, StudioMobileNav,
     StudioNavSection, StudioPlayerBar, StudioRightDrawer, StudioSidebar, StudioTopBar,
-    TrackRetagModal, UndoSnackbar, WhatsNew,
+    TrackRetagModal, WhatsNew,
 };
 
 use crate::auth::use_auth;
@@ -313,10 +313,10 @@ fn StudioShellContent() -> Element {
     let mut logout_error = use_signal(|| None::<String>);
     let do_logout = move || {
         spawn(async move {
-            // Flush any staged pending-discovery drop and unregister Web Push on the server
+            // Send what Undo still holds back and unregister Web Push on the server
             // (short timeout so offline sign-out never blocks) before ending the session.
             // Only remove the local browser subscription once `auth.logout()` succeeds.
-            studio.flush_pending_drops_now(auth).await;
+            studio.undo.flush().await;
             crate::push_bridge::best_effort_unregister_push_on_server(1500).await;
             let failed = auth.logout().await.err();
             if failed.is_none() {
@@ -427,7 +427,6 @@ fn StudioShellContent() -> Element {
         Vec::new()
     };
 
-    let active_drop = studio.pending_drops.read().active().cloned();
     let current_guard_modal = studio.guard_modal.read().clone();
     let current_guard_loading = studio.guard_modal_loading.read().clone();
     let current_album_guard_modal = studio.album_guard_modal.read().clone();
@@ -722,25 +721,7 @@ fn StudioShellContent() -> Element {
                 needs_attention_count: needs_attention,
             }
 
-            if let Some(drop_item) = active_drop {
-                {
-                    let drop_key = drop_item.key.clone();
-                    rsx! {
-                        div { class: "pointer-events-none fixed bottom-[calc(var(--beet-bottom-chrome-h)+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-50 px-4 w-full max-w-md",
-                            div { class: "pointer-events-auto",
-                                UndoSnackbar {
-                                    message: drop_item.snackbar_message(),
-                                    action_label: t.modal_undo().to_string(),
-                                    duration_ms: 5000,
-                                    key_id: Some(drop_key.clone()),
-                                    on_undo: move |_| studio.undo_pending_drop(player),
-                                    on_dismiss: move |_| studio.dismiss_and_commit_active_drop(auth, drop_key.clone()),
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            ui::UndoNotices { place: ui::UndoPlace::Page, class: "beet-undo-page" }
             ui::FloatingNotice { notices: studio.notices }
 
             // Track Delete Loading Modal (opens immediately while preview resolves)
@@ -780,7 +761,6 @@ fn StudioShellContent() -> Element {
                     preview: modal_state.preview,
                     track_title: modal_state.track.title,
                     track_artist: Some(modal_state.track.artist),
-                    busy: modal_state.busy,
                     on_confirm: move |_| studio.confirm_guard_modal(auth, player),
                     on_cancel: move |_| studio.guard_modal.set(None),
                 }
@@ -967,7 +947,7 @@ fn StudioShellContent() -> Element {
                 }
             }
 
-            // Top-Right Actionable Live Notification Toast (never collides with bottom UndoSnackbar)
+            // Top-Right Actionable Live Notification Toast (never collides with the notice with Undo below)
             LiveNotificationToast {}
 
             // Notifications Inbox Slide-Over Drawer (mounted at shell root, mutually exclusive with Transfers)

@@ -20,6 +20,9 @@ mod player_context;
 pub use player_context::*;
 pub mod resume;
 
+mod undo;
+pub use undo::*;
+
 mod components;
 pub use components::*;
 

@@ -8091,6 +8091,7 @@ dependencies = [
  "futures",
  "gloo-timers",
  "js-sys",
+ "serde",
  "serde_json",
  "shared",
  "soulbeet-i18n",

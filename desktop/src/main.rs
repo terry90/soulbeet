@@ -32,7 +32,7 @@ use ui::{
     IconListMusic, IconLoader, IconMusic, IconPlus, IconShare2, Modal, MultiListenerGuardModal,
     PaletteCategory, PaletteCommand, PlayerTrack, ShareModalTarget, ShortcutsModal,
     StudioMobileNav, StudioNavSection, StudioPlayerBar, StudioRightDrawer, StudioSidebar,
-    StudioTopBar, UndoSnackbar,
+    StudioTopBar,
 };
 
 use crate::assets::StudioAssets;
@@ -159,7 +159,6 @@ fn DesktopShell() -> Element {
     let connect_devices = studio.connect_devices.read().clone();
     let controlled_device_id = studio.controlled_device_id.read().clone();
     let mini_open = (studio.mini_player_open)();
-    let pending_drop_active = studio.pending_drops.read().active().cloned();
     let guard_modal_track = studio.guard_modal_track.read().clone();
     let guard_preview = studio.guard_preview.read().clone();
     let guard_loading = (studio.guard_loading)();
@@ -672,24 +671,7 @@ fn DesktopShell() -> Element {
                 },
             }
 
-            // Keep the actionable Undo control separate from passive confirmations.
-            if let Some(pending) = pending_drop_active {
-                {
-                    let key_id = pending.key.clone();
-                    let msg = pending.snackbar_message();
-                    rsx! {
-                        div { class: "fixed bottom-[152px] lg:bottom-24 left-1/2 -translate-x-1/2 z-50 px-4 w-full max-w-md",
-                            UndoSnackbar {
-                                message: msg,
-                                duration_ms: 5000,
-                                key_id: Some(key_id.clone()),
-                                on_undo: move |_| studio.undo_active_drop(),
-                                on_dismiss: move |_| studio.expire_active_drop(key_id.clone()),
-                            }
-                        }
-                    }
-                }
-            }
+            ui::UndoNotices { place: ui::UndoPlace::Page, class: "beet-undo-page" }
             ui::FloatingNotice { notices: studio.notices }
 
             // Shared Add-to-Playlist Picker Modal

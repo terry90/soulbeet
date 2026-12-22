@@ -304,6 +304,9 @@
   .inset-x-3 {
     inset-inline: calc(var(--spacing) * 3);
   }
+  .inset-x-\[20px\] {
+    inset-inline: 20px;
+  }
   .inset-y-0 {
     inset-block: 0px;
   }
@@ -351,6 +354,9 @@
   }
   .top-16 {
     top: calc(var(--spacing) * 16);
+  }
+  .top-\[4px\] {
+    top: 4px;
   }
   .top-\[8px\] {
     top: 8px;
@@ -424,14 +430,8 @@
   .bottom-\[8px\] {
     bottom: 8px;
   }
-  .bottom-\[152px\] {
-    bottom: 152px;
-  }
   .bottom-\[calc\(168px\+env\(safe-area-inset-bottom\,0px\)\)\] {
     bottom: calc(168px + env(safe-area-inset-bottom,0px));
-  }
-  .bottom-\[calc\(var\(--beet-bottom-chrome-h\)\+env\(safe-area-inset-bottom\,0px\)\)\] {
-    bottom: calc(var(--beet-bottom-chrome-h) + env(safe-area-inset-bottom,0px));
   }
   .bottom-\[var\(--beet-window-edge\,0px\)\] {
     bottom: var(--beet-window-edge,0px);
@@ -3038,6 +3038,9 @@
   .py-\[6px\] {
     padding-block: 6px;
   }
+  .py-\[10px\] {
+    padding-block: 10px;
+  }
   .py-\[12px\] {
     padding-block: 12px;
   }
@@ -3245,6 +3248,9 @@
   }
   .pl-\[5px\] {
     padding-left: 5px;
+  }
+  .pl-\[14px\] {
+    padding-left: 14px;
   }
   .pl-\[calc\(0\.75rem\+env\(safe-area-inset-left\,0px\)\)\] {
     padding-left: calc(0.75rem + env(safe-area-inset-left,0px));
@@ -5625,9 +5631,6 @@
     .lg\:-right-0\.5 {
       right: calc(var(--spacing) * -0.5);
     }
-    .lg\:bottom-24 {
-      bottom: calc(var(--spacing) * 24);
-    }
     .lg\:bottom-\[calc\(6rem\+env\(safe-area-inset-bottom\,0px\)\)\] {
       bottom: calc(6rem + env(safe-area-inset-bottom,0px));
     }
@@ -6020,7 +6023,6 @@
   --beet-ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
   --beet-focus-ring: 0 0 0 2px var(--beet-canvas), 0 0 0 4px var(--beet-leaf-solid);
   --beet-bottom-chrome-h: 164px;
-  --beet-snackbar-stack-h: 68px;
 }
 @media (min-width: 48rem) {
   :root {
@@ -6441,9 +6443,26 @@ body {
   overflow: hidden;
   overflow-wrap: anywhere;
 }
+.beet-undo-page {
+  position: fixed;
+  z-index: 60;
+  inset-inline: 14px;
+  max-width: 448px;
+  margin-inline: auto;
+  bottom: calc( var(--beet-bottom-chrome-h) + var(--beet-page-bar-h, 0px) + env(safe-area-inset-bottom, 0px) );
+}
 @media (prefers-reduced-motion: no-preference) {
   .beet-notice {
     animation: beet-notice-arrive 160ms ease-out;
+  }
+  .beet-undo-in {
+    animation: beet-undo-arrive 160ms ease-out;
+  }
+}
+@keyframes beet-undo-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
   }
 }
 @keyframes beet-notice-arrive {

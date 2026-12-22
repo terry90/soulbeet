@@ -11,6 +11,7 @@ mod session;
 mod studio_context;
 mod sync_ws;
 mod types;
+mod waiting_drops;
 
 #[cfg(test)]
 mod tests;
@@ -168,7 +169,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let outdated = use_signal(|| false);
     let acquire_states = use_signal::<HashMap<String, AcquireTrackState>>(HashMap::new);
     let manual_choice_modal = use_signal(|| None::<ManualChoiceModalState>);
-    let pending_drops = use_signal(PendingDropQueue::new);
+    let pending_drops = use_signal(PendingDropQueue::default);
     let in_flight_triage = use_signal(HashSet::<String>::new);
     let optimistic_kept = use_signal(HashSet::<String>::new);
     let guard_modal = use_signal(|| None::<GuardModalState>);
@@ -178,7 +179,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let deleted_song_ids = use_signal(Vec::<String>::new);
     let deleted_album_ids = use_signal(Vec::<String>::new);
     let playlist_modal = use_signal(|| None::<PlaylistModalState>);
-    let dropped_queue_backup = use_signal(|| None::<(String, usize, PlayerTrack)>);
+    let undo = ui::use_undo_host();
     let share_modal = use_signal(|| None::<ShareModalTarget>);
     let inspected_track = use_signal(|| None::<PlayerTrack>);
     let drawer_tab = use_signal(|| None::<DrawerTab>);
@@ -302,7 +303,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         deleted_song_ids,
         deleted_album_ids,
         playlist_modal,
-        dropped_queue_backup,
+        undo,
         share_modal,
         inspected_track,
         drawer_tab,
@@ -442,6 +443,15 @@ pub fn WebStudioProvider(children: Element) -> Element {
         dispatcher,
     )
     .with_queue_notices(notices, controlled_device_id);
+
+    #[cfg(feature = "web")]
+    crate::beacon::use_page_leave(move || undo.leave());
+    // The socket is up again as soon as the server can be reached.
+    use_effect(move || {
+        if ws_connected() && auth.user_id().is_some() {
+            spawn(studio.send_waiting_drops(auth, player_ctx));
+        }
+    });
 
     resume::use_recorder(auth, studio, player_ctx);
     player_host::use_endless_effects(auth, studio, playback, connect, dispatcher);
@@ -704,6 +714,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
                 let _ = engine.take_pending_restore();
                 player_host::clear_web_audio(engine);
             }
+            undo.withdraw_group(ui::UNDO_REMOVALS);
             dispatcher.call(PlayerCommand::ClearQueue);
             let mut s = studio;
             s.reset_session_slices();

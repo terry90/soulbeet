@@ -1159,6 +1159,10 @@
     <string name="share_added_queue_single">Добавлено в очередь</string>
     <string name="share_playing_next_single">Будет следующим</string>
     <string name="share_target_label">Импорт в Soulbeet</string>
+    <string name="undo_deleting">Удаление «%1$s» из медиатеки</string>
+    <string name="undo_dropped">Трек «%1$s» убран</string>
+    <string name="undo_hiding">Скрытие «%1$s» из ваших миксов</string>
+    <string name="undo_restored">Трек «%1$s» возвращён</string>
     <plurals name="vibe_modal_song_count">
         <item quantity="one">%1$d трек</item>
         <item quantity="few">%1$d трека</item>

@@ -382,7 +382,10 @@ fn QueueTabBody(
                         button {
                             r#type: "button",
                             class: "inline-flex items-center min-h-[36px] px-2.5 rounded-[8px] hover:bg-beet-surface-high text-[12px] font-medium text-beet-text-tertiary hover:text-beet-crimson-text cursor-pointer transition-colors",
-                            onclick: move |_| player.clear_queue(),
+                            onclick: move |_| {
+                                player.clear_up_next();
+                                player.release_endless();
+                            },
                             "{t.player_clear()}"
                         }
                     }
@@ -771,7 +774,10 @@ fn QueueRowItem(
                     aria_label: "{t.player_remove_track_from_queue_aria(&item.title)}",
                     title: "{t.player_remove_from_queue()}",
                     class: "min-w-[28px] min-h-[28px] w-7 h-7 [@media(hover:none)]:min-w-[36px] [@media(hover:none)]:min-h-[36px] [@media(hover:none)]:w-9 [@media(hover:none)]:h-9 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-crimson-text hover:bg-beet-surface-high cursor-pointer shrink-0",
-                    onclick: move |_| player.remove_from_queue(queue_index),
+                    onclick: move |_| {
+                        player.remove_from_queue(queue_index);
+                        player.release_endless();
+                    },
                     IconX { size: 13 }
                 }
             }

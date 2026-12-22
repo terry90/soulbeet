@@ -88,6 +88,42 @@
     "slot": "button",
     "max_chars": 18
   },
+  "undo.dropped": {
+    "slot": "android_toast",
+    "max_chars": 48,
+    "context": "Notice with Undo after a Discovery song was dropped",
+    "android": "app"
+  },
+  "undo.deleting": {
+    "slot": "android_toast",
+    "max_chars": 64,
+    "context": "Notice with Undo. The file is deleted when the five seconds are over",
+    "android": "app"
+  },
+  "undo.hiding": {
+    "slot": "android_toast",
+    "max_chars": 64,
+    "context": "Notice with Undo. The song loses its favorite and gets one star when the five seconds are over",
+    "android": "app"
+  },
+  "undo.restored": {
+    "slot": "android_toast",
+    "max_chars": 48,
+    "context": "Short message after Undo",
+    "android": "app"
+  },
+  "undo.drop_failed": {
+    "context": "The song is back in Discovery"
+  },
+  "undo.delete_failed": {
+    "context": "The file is still there"
+  },
+  "undo.hide_failed": {
+    "context": "The song keeps its favorite and stars"
+  },
+  "undo.drop_waiting": {
+    "context": "The connection failed after the five seconds. Nothing is lost"
+  },
   "modal.ok": {
     "slot": "button",
     "max_chars": 10
