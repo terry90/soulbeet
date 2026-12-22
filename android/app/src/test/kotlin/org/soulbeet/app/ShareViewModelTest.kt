@@ -520,6 +520,29 @@ class ShareViewModelTest {
     }
 
     @Test
+    fun shareHistoryKeepsItsFailureWhileTheSameListIsTriedAgain() = runTest {
+        val h = Harness(this)
+        h.core.getShareHistoryHandler = { _, _, _ -> throw FfiException.Http("Timed out") }
+        h.controller.openShareHistory()
+        advanceUntilIdle()
+        assertEquals("Timed out", h.state.value.shareHistory.error)
+
+        val again = CompletableDeferred<FfiShareHistoryPage>()
+        h.core.getShareHistoryHandler = { _, _, _ -> again.await() }
+        h.controller.refreshShareHistory()
+        assertTrue(h.state.value.shareHistory.isLoading)
+        assertEquals("Timed out", h.state.value.shareHistory.error)
+
+        h.controller.setShareHistoryDirection(FfiShareDirection.OUTGOING)
+        assertNull(h.state.value.shareHistory.error)
+
+        again.complete(FfiShareHistoryPage(entries = emptyList(), nextCursor = null))
+        advanceUntilIdle()
+        assertNull(h.state.value.shareHistory.error)
+        assertFalse(h.state.value.shareHistory.isLoading)
+    }
+
+    @Test
     fun loadAcceptSharesSurfacesErrorAndClearsOnRetrySuccess() = runTest {
         val h = Harness(this)
         h.core.getAcceptSharesHandler = {
