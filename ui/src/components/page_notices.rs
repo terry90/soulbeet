@@ -35,8 +35,8 @@ mod tests {
     use super::*;
     use crate::{use_undo_host, UndoOffer};
 
-    #[test]
-    fn a_message_stands_above_what_can_be_taken_back() {
+    #[tokio::test]
+    async fn a_message_stands_above_what_can_be_taken_back() {
         fn app() -> Element {
             let host = use_undo_host();
             use_hook(move || host.offer(UndoOffer::new("one", "Dropped")));
@@ -46,7 +46,7 @@ mod tests {
         }
         let mut dom = VirtualDom::new(app);
         dom.rebuild_in_place();
-        dom.render_immediate_to_vec();
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
         let html = dioxus_ssr::render(&dom);
         let at = |text: &str| {
             html.find(text)
