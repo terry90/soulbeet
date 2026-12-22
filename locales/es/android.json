@@ -225,8 +225,8 @@
     "other": "+ {count} canciones más"
   },
   "android_plural_share_with_users": {
-    "one": "Compartir con {count} usuario",
-    "other": "Compartir con {count} usuarios"
+    "one": "Compartir ({count})",
+    "other": "Compartir ({count})"
   },
   "android_plural_share_skipped": {
     "one": "Se omitirá {count} canción. {detail}",
@@ -775,7 +775,7 @@
   "android_share_cannot_album": "No se puede compartir este álbum",
   "android_share_cannot_track": "No se puede compartir esta canción",
   "android_share_ineligible_fallback": "Este elemento no se puede compartir desde tu biblioteca personal.",
-  "android_share_no_recipients": "No hay destinatarios disponibles. Otros usuarios necesitan una carpeta de biblioteca y aceptar compartidos.",
+  "android_share_no_recipients": "Otros usuarios necesitan una carpeta de biblioteca y aceptar compartidos.",
   "android_share_skipped_fallback": "Algunas canciones no se pueden compartir y se omitirán.",
   "android_share_recipients_upper": "MIEMBROS DEL HOGAR",
   "android_share_clear_all": "Quitar todos",

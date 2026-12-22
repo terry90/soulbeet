@@ -225,8 +225,8 @@
     "other": "+ {count} weitere Titel"
   },
   "android_plural_share_with_users": {
-    "one": "Mit {count} Person teilen",
-    "other": "Mit {count} Personen teilen"
+    "one": "Teilen ({count})",
+    "other": "Teilen ({count})"
   },
   "android_plural_share_skipped": {
     "one": "{count} Titel wird übersprungen. {detail}",
@@ -775,7 +775,7 @@
   "android_share_cannot_album": "Dieses Album kann nicht geteilt werden",
   "android_share_cannot_track": "Dieser Titel kann nicht geteilt werden",
   "android_share_ineligible_fallback": "Dieses Element kann nicht aus deiner persönlichen Mediathek geteilt werden.",
-  "android_share_no_recipients": "Keine Haushaltsempfänger verfügbar. Andere Nutzer benötigen einen Mediathek-Ordner und aktivierte Freigaben.",
+  "android_share_no_recipients": "Andere Nutzer benötigen einen Mediathek-Ordner und aktivierte Freigaben.",
   "android_share_skipped_fallback": "Einige Titel können nicht geteilt werden und werden übersprungen.",
   "android_share_recipients_upper": "HAUSHALTSMITGLIEDER",
   "android_share_clear_all": "Keine",

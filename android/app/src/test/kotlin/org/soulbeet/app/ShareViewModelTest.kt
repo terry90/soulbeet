@@ -273,6 +273,10 @@ class ShareViewModelTest {
         advanceUntilIdle()
         assertTrue(h.state.value.shareSheet!!.selectedRecipientIds.isEmpty())
         assertEquals("boom", h.state.value.shareSheet!!.recipientsError)
+
+        h.controller.retryLoadShareRecipients()
+        assertTrue(h.state.value.shareSheet!!.isLoadingRecipients)
+        assertEquals("it stays while it is tried again", "boom", h.state.value.shareSheet!!.recipientsError)
     }
 
     @Test

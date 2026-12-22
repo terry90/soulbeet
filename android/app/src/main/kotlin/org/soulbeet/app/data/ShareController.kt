@@ -138,7 +138,6 @@ internal class ShareController(
             state.copy(
                 shareSheet = sheet.copy(
                     isLoadingRecipients = true,
-                    recipientsError = null,
                 ),
             )
         }

@@ -330,8 +330,8 @@
     "other": "Share with {count} users"
   },
   "share.shared_pill": "{count} shared",
-  "share.checking_recipients": "Checking library and recipients...",
   "share.loading_recipients": "Loading recipients...",
+  "share.recipients_failed": "Could not load recipients",
   "share.cannot_share_album": "Cannot share this album",
   "share.cannot_share_track": "Cannot share this track",
   "share.not_eligible": "This item is not eligible for sharing from your personal library.",

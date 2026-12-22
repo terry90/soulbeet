@@ -225,8 +225,8 @@
     "other": "+ {count} autres titres"
   },
   "android_plural_share_with_users": {
-    "one": "Partager avec {count} membre",
-    "other": "Partager avec {count} membres"
+    "one": "Partager ({count})",
+    "other": "Partager ({count})"
   },
   "android_plural_share_skipped": {
     "one": "{count} titre sera ignoré. {detail}",
@@ -775,7 +775,7 @@
   "android_share_cannot_album": "Impossible de partager cet album",
   "android_share_cannot_track": "Impossible de partager ce titre",
   "android_share_ineligible_fallback": "Cet élément ne peut pas être partagé depuis votre bibliothèque personnelle.",
-  "android_share_no_recipients": "Aucun membre disponible. Les autres utilisateurs doivent avoir un dossier bibliothèque et accepter les partages.",
+  "android_share_no_recipients": "Les autres utilisateurs doivent avoir un dossier bibliothèque et accepter les partages.",
   "android_share_skipped_fallback": "Certains titres ne peuvent pas être partagés et seront ignorés.",
   "android_share_recipients_upper": "MEMBRES DU FOYER",
   "android_share_clear_all": "Tout désélectionner",
