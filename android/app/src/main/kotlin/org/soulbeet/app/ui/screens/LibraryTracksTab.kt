@@ -56,6 +56,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -235,7 +237,9 @@ private fun FilterField(text: String, actions: LibraryTracksActions) {
                 imageVector = AppTab.SEARCH.tabIcon(),
                 contentDescription = null,
                 tint = colors.textMuted,
-                modifier = Modifier.size(20.dp),
+                // The label of the field. A description of the field itself would be read out
+                // instead of what is typed.
+                modifier = Modifier.size(20.dp).semantics { this.text = AnnotatedString(name) },
             )
         },
         trailingIcon = {
@@ -271,7 +275,7 @@ private fun FilterField(text: String, actions: LibraryTracksActions) {
                 actions.onSubmit()
             },
         ),
-        modifier = Modifier.fillMaxWidth().semantics { contentDescription = name },
+        modifier = Modifier.fillMaxWidth(),
     )
 }
 

@@ -372,6 +372,25 @@ class LibraryTracksScreenTest {
     }
 
     @Test
+    fun theFieldKeepsItsNameAndReadsOutWhatIsTyped() {
+        open(states.getValue("matching").copy(libraryTrackQuery = "moth"))
+        val field = compose.onNode(hasSetTextAction()).fetchSemanticsNode()
+        assertEquals("moth", field.config[SemanticsProperties.EditableText].text)
+        // A description is read out instead of the typed text, a label together with it.
+        assertEquals(null, field.config.getOrNull(SemanticsProperties.ContentDescription))
+        val label = "Filter tracks by title, artist, or album"
+        assertEquals(listOf(label), field.config[SemanticsProperties.Text].map { it.text })
+
+        compose.runOnIdle {
+            val spoken = root.accessibilityNodeProvider.createAccessibilityNodeInfo(field.id)!!
+            assertEquals("moth", spoken.text.toString())
+            assertEquals(null, spoken.contentDescription)
+        }
+        show(listed)
+        assertEquals(label, compose.onNode(hasSetTextAction()).fetchSemanticsNode().config[SemanticsProperties.Text].first().text)
+    }
+
+    @Test
     fun searchOnTheKeyboardSubmits() {
         open(searching)
         compose.onNode(hasSetTextAction()).performImeAction()
