@@ -345,6 +345,7 @@ export async function openDownloadsPanel(page: Page): Promise<void> {
 export type TransferSection =
   | 'needs-source'
   | 'needs-match'
+  | 'needs-attention'
   | 'failed'
   | 'in-progress'
   | 'completed';
@@ -412,14 +413,17 @@ export async function revealTransferRow(
   return line;
 }
 
-/** Waits until the downloads panel says the song is in the library, opening the album it is in. */
+/** How a song ends that was added. An account without Navidrome has no library that could show it. */
+export const addedWords = /^(In library|Imported)$/;
+
+/** Waits until the downloads panel says the song was added, opening the album it is in. */
 export async function expectInLibrary(
   page: Page,
   remotePath: string,
   timeout = 120_000,
 ): Promise<void> {
   const line = songLine(page, remotePath);
-  await revealed(page, line.getByText('In library', { exact: true }), timeout);
+  await revealed(page, line.getByText(addedWords), timeout);
 }
 
 /** Picks an action of a row from its menu. */
