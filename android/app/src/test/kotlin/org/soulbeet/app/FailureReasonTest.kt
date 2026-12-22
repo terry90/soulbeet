@@ -20,13 +20,12 @@ class FailureReasonTest {
 
     @Test
     fun theWordsOfTheServerAreNeverShown() {
-        val refused = """{"message":"Navidrome refused: code 0","details":{"code":"navidrome_refused"}}"""
-        assertEquals(R.string.errors_code_navidrome_refused, reason(409, refused))
+        assertEquals(R.string.errors_code_navidrome_refused, reason(409, refusal("navidrome_refused")))
         assertEquals(R.string.errors_code_rate_limited, reason(429))
         assertEquals(R.string.errors_session_expired, reason(401))
         assertEquals(R.string.errors_permission_denied, reason(403))
         assertEquals(R.string.errors_try_again, reason(500, "Internal Server Error"))
-        assertEquals(R.string.errors_try_again, reason(409, """{"details":{"code":"new_in_a_later_version"}}"""))
+        assertEquals(R.string.errors_try_again, reason(409, refusal("new_in_a_later_version")))
         assertEquals(R.string.errors_server_unreachable, reason(0))
         // An answer that cannot be read.
         assertEquals(R.string.errors_try_again, reason(200, "<html>"))

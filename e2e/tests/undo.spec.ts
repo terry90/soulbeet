@@ -1,7 +1,7 @@
 // Five seconds to take a removal back, and what the server hears of it.
 
 import { expect, type Page, test } from '@playwright/test';
-import { deleteSong, main, notice, openLibrary, row, undo, visit } from '../helpers/library.js';
+import { deleteSong, main, notice, openLibrary, refusal, row, undo, visit } from '../helpers/library.js';
 
 test('a deletion keeps its five seconds when another deletion or a Drop follows', async ({ context, page }) => {
   const { calls } = await openLibrary(context, page);
@@ -39,7 +39,7 @@ test('Undo brings deleted songs back one after the other and sends nothing', asy
 
 test('a deletion the server refuses brings the song back, with words for listeners', async ({ context, page }) => {
   const library = await openLibrary(context, page);
-  library.refuse = { status: 500, json: { message: 'IO error: /music is read-only', code: 500, details: null } };
+  library.refuse = refusal('IO error: /music is read-only');
   await page.goto('/album/night');
   await deleteSong(page, 'Song 2');
   await expect(row(page, 'Song 2')).toHaveCount(0);

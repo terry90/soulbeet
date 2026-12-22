@@ -658,7 +658,7 @@ class SoulbeetApiClient(
                     val listeners = answer.optJSONArray("other_listeners")?.length() ?: 0
                     true.takeIf { answer.optBoolean("can_delete") || listeners > 0 }
                 } else {
-                    false.takeIf { answer.optJSONObject("details")?.optString("code") == "unknown_handle" }
+                    false.takeIf { refusalCode(answer) == "unknown_handle" }
                 }
             }
         }.getOrNull()

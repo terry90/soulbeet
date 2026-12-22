@@ -34,6 +34,14 @@ export interface Library {
   shared?: boolean;
 }
 
+/** How the server words a failure. With `code` it is a refusal with a reason the client knows. */
+export function refusal(message: string, code?: string) {
+  const status = code ? 409 : 500;
+  const details = code ? { code, stage: 'input', message, cause: null, retry: 'not_retryable', retry_after_seconds: null, user_action: null } : null;
+  const error = { message, code: status, details };
+  return { status, json: { message: `error running server function: ${message}`, code: status, data: { ServerError: error } } };
+}
+
 /** Signs in to a library with one album and three finds in Discovery. */
 export async function openLibrary(context: BrowserContext, page: Page): Promise<Library> {
   const library: Library = { calls: [] };

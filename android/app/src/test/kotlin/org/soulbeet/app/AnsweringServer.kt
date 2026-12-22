@@ -11,6 +11,13 @@ import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.SoulbeetApiClient
 import org.soulbeet.app.data.StoredAuthKind
 
+/** How the server words a refusal with [code]. */
+internal fun refusal(code: String): String {
+    val details = """{"cause":null,"code":"$code","message":"Raw text","retry":"not_retryable","stage":"input"}"""
+    val error = """{"message":"Raw text","code":409,"details":$details}"""
+    return """{"message":"error running server function: Raw text","code":409,"data":{"ServerError":$error}}"""
+}
+
 /** Answers every request alike and keeps the path and body of each. */
 internal class AnsweringServer {
     val sent = mutableListOf<Pair<String, String>>()

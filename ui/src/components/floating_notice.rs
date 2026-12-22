@@ -89,6 +89,13 @@ impl Notices {
         self.post(Message::Status(text));
     }
 
+    /// News nobody waits for. It never replaces a message that is still on screen.
+    pub fn mention(self, text: String) {
+        if self.slot.peek().1.is_none() {
+            self.show(text);
+        }
+    }
+
     pub fn confirm(self, text: String) {
         self.post(Message::Confirmation(text));
     }
@@ -234,6 +241,22 @@ mod tests {
         assert_eq!(html.matches("beet-notice-check").count(), 1);
         assert!(html.contains("Second"));
         assert!(!html.contains("First"));
+    }
+
+    #[test]
+    fn news_nobody_waits_for_never_replaces_a_message() {
+        let mut dom = VirtualDom::new(|| {
+            let notices = use_notices();
+            use_hook(move || {
+                notices.mention("Synced".into());
+                assert_eq!(notices.slot.peek().1, Some(Message::Status("Synced".into())));
+                notices.show("Not deleted".into());
+                notices.mention("Synced".into());
+            });
+            rsx! { FloatingNotice { notices } }
+        });
+        dom.rebuild_in_place();
+        assert!(dioxus_ssr::render(&dom).contains("Not deleted"));
     }
 
     #[test]

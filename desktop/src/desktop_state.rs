@@ -2890,7 +2890,7 @@ async fn server_still_has(
         return ui::still_in_library(Ok(&resp.json().await.ok()?));
     }
     let refusal: serde_json::Value = resp.json().await.ok()?;
-    ui::still_in_library(Err(refusal.get("details")))
+    ui::still_in_library(Err(ui::refusal_details(&refusal)))
 }
 
 /// Drops the last run could not send go on their way.
@@ -7317,7 +7317,7 @@ impl DesktopStudio {
                     studio.refresh_cache_and_playlists().await;
                     studio.spawn_refresh_contextual_mixes();
                     studio.bump_library();
-                    studio.notices.show(format!(
+                    studio.notices.mention(format!(
                         "Synced {} tracks, {} albums, {} playlists",
                         report.tracks_synced, report.albums_synced, report.playlists_synced
                     ));
@@ -13074,7 +13074,9 @@ mod tests {
             shared::failure::RetryAdvice::NotRetryable,
             "Song not found",
         );
-        let refusal = serde_json::json!({ "message": "", "code": 409, "details": failure });
+        let refusal = serde_json::json!({ "message": "", "code": 409, "data": {
+            "ServerError": { "message": "", "code": 409, "details": failure }
+        }});
         let cases = [
             (preview(true), 1, 0),
             (preview(false), 0, 1),

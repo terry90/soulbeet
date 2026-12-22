@@ -8,12 +8,14 @@ import org.soulbeet.app.R
 /** The server answered, but did not do it. [code] is its name for the failure. */
 internal class RefusedException(val status: Int, val code: String?) : IOException("HTTP $status $code") {
     companion object {
-        fun of(status: Int, body: String) = RefusedException(
-            status,
-            runCatching { JSONObject(body).getJSONObject("details").getString("code") }.getOrNull(),
-        )
+        fun of(status: Int, body: String) =
+            RefusedException(status, runCatching { refusalCode(JSONObject(body)) }.getOrNull())
     }
 }
+
+/** The name a server function gives its refusal, from the [answer] it sent. */
+internal fun refusalCode(answer: JSONObject): String? =
+    answer.optJSONObject("data")?.optJSONObject("ServerError")?.optJSONObject("details")?.optString("code")
 
 /** Why it did not work. Never the words of the server or the system, which are English and technical. */
 @StringRes

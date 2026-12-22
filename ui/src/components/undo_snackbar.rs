@@ -36,14 +36,19 @@ pub fn UndoNotices(
             aria_live: "polite",
             aria_atomic: "true",
             class: "pointer-events-none {class}",
-            // A place inside something that is hidden has no width.
-            onresize: move |e: Event<ResizeData>| {
-                let on_screen = e.get_border_box_size().is_ok_and(|size| size.width > 0.0);
-                if *here.peek() != on_screen {
-                    here.set(on_screen);
-                    if on_screen { host.enter(place) } else { host.exit(place) }
-                }
-            },
+            // A place inside something that is hidden has no width. Measured on an element without
+            // children, because on desktop the last report of a removed element can reach a new one
+            // and bubble up from there.
+            div {
+                aria_hidden: "true",
+                onresize: move |e: Event<ResizeData>| {
+                    let on_screen = e.get_border_box_size().is_ok_and(|size| size.width > 0.0);
+                    if *here.peek() != on_screen {
+                        here.set(on_screen);
+                        if on_screen { host.enter(place) } else { host.exit(place) }
+                    }
+                },
+            }
             div { class: "relative",
                 if let Some(gone) = gone {
                     div {
@@ -111,7 +116,7 @@ fn UndoSnackbar(notice: UndoNotice, on_undo: EventHandler<String>) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{use_undo_host, UndoOffer};
+    use crate::{listeners, resize, use_undo_host, UndoOffer};
 
     #[component]
     fn Shell(drawer: bool, #[props(default)] undone: bool) -> Element {
@@ -199,5 +204,31 @@ mod tests {
         assert_eq!(resting.matches("data-undo-rest").count(), 1, "{resting}");
         assert!(resting.contains("pointer-events-auto opacity-0"), "{resting}");
         assert!(!resting.contains("<button"), "{resting}");
+    }
+
+    #[tokio::test]
+    async fn a_place_counts_only_while_it_is_on_screen() {
+        let mut dom = VirtualDom::new_with_props(Shell, ShellProps { drawer: true, undone: false });
+        let places = listeners(&mut dom, "resize");
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        let in_drawer = |dom: &VirtualDom| {
+            let html = dioxus_ssr::render(dom);
+            assert_eq!(html.matches("Removed Cold Frame</p>").count(), 1, "{html}");
+            html.find("drawer").unwrap() < html.find("Removed Cold Frame").unwrap()
+        };
+        assert!(in_drawer(&dom));
+        resize(&mut dom, places[1], 0.0);
+        assert!(!in_drawer(&dom));
+        resize(&mut dom, places[1], 288.0);
+        assert!(in_drawer(&dom));
+    }
+
+    #[tokio::test]
+    async fn the_last_report_of_a_removed_element_does_not_hide_the_notice() {
+        let mut dom = VirtualDom::new_with_props(Shell, ShellProps { drawer: false, undone: false });
+        let undo = listeners(&mut dom, "click")[0];
+        resize(&mut dom, undo, 0.0);
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("Removed Cold Frame</p>"), "{html}");
     }
 }

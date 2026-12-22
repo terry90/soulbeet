@@ -79,11 +79,15 @@ pub fn failure_reason(error: &ServerFnError, t: Translator) -> String {
     reason.to_string()
 }
 
+/// Where the answer of a server function carries the `Failure` of a refusal.
+pub fn refusal_details(answer: &serde_json::Value) -> Option<&serde_json::Value> {
+    answer.pointer("/data/ServerError/details")
+}
+
 /// [`failure_reason`] for a client that reads the answer itself.
 pub fn refusal_reason(status: u16, body: &str, t: Translator) -> String {
-    let details = serde_json::from_str::<serde_json::Value>(body)
-        .ok()
-        .and_then(|mut answer| answer.get_mut("details").map(serde_json::Value::take));
+    let answer = serde_json::from_str(body).unwrap_or_default();
+    let details = refusal_details(&answer).cloned();
     let error = ServerFnError::ServerError {
         message: String::new(),
         code: status,
@@ -314,11 +318,7 @@ mod tests {
         for locale in [Locale::En, Locale::Fr, Locale::Ru] {
             let t = Translator(locale);
             assert_eq!(failure_reason(&refused, t), t.errors_code_navidrome_unreachable());
-            let body = serde_json::json!({
-                "message": raw,
-                "code": 409,
-                "details": { "code": "navidrome_unreachable", "stage": "input", "retry": "not_retryable", "message": raw },
-            });
+            let body = serde_json::json!({ "message": raw, "code": 409, "data": refused });
             assert_eq!(
                 refusal_reason(api::REFUSAL_CODE, &body.to_string(), t),
                 t.errors_code_navidrome_unreachable()

@@ -1,7 +1,7 @@
 // The queue of a playing album: removing, taking back, moving and saving.
 
 import { expect, type Locator, type Page, test } from '@playwright/test';
-import { main, notice, openLibrary, undo } from '../helpers/library.js';
+import { main, notice, openLibrary, refusal, undo } from '../helpers/library.js';
 
 const queue = (page: Page) => page.locator('#queue-panel');
 const titles = (page: Page) => queue(page).locator('[data-queue-play]').allTextContents();
@@ -120,7 +120,7 @@ test('a playlist that could not be saved keeps its name, its buttons and plain w
   await openLibrary(context, page);
   let fail = true;
   await page.route('**/api/playlists/create', (route) => route.fulfill(fail
-    ? { status: 500, json: { message: 'error sending request for url (http://10.1.2.3:4533)', code: 500, details: null } }
+    ? refusal('error sending request for url (http://10.1.2.3:4533)', 'navidrome_unreachable')
     : { json: { id: 'p1', name: 'Evening', comment: '', public: false, song_count: 8, duration: 480 } }));
   await playAlbum(page);
   await queue(page).getByRole('button', { name: 'Save playlist' }).click();
@@ -129,7 +129,7 @@ test('a playlist that could not be saved keeps its name, its buttons and plain w
   const cancel = dialog.getByRole('button', { name: 'Cancel' });
   const before = await place(cancel);
   await dialog.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(dialog.getByRole('alert')).toHaveText('Something went wrong. Try again.');
+  await expect(dialog.getByRole('alert')).toHaveText('Could not reach Navidrome.');
   expect(await place(cancel)).toEqual(before);
   await expect(dialog.getByRole('textbox')).toHaveValue('Evening');
   fail = false;

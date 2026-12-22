@@ -98,8 +98,8 @@ class WaitingRemovalTest {
         assertEquals(true, hasSong(200, """{"can_delete":true}"""))
         assertEquals(true, hasSong(200, """{"can_delete":false,"other_listeners":[{"kind":"playlist"}]}"""))
         assertNull(hasSong(200, """{"can_delete":false,"block_reason":"unreadable"}"""))
-        assertEquals(false, hasSong(409, """{"details":{"code":"unknown_handle"}}"""))
-        assertNull(hasSong(409, """{"details":{"code":"navidrome_unreachable"}}"""))
+        assertEquals(false, hasSong(409, refusal("unknown_handle")))
+        assertNull(hasSong(409, refusal("navidrome_unreachable")))
         assertNull(hasSong(0, ""))
         assertEquals("/api/curation/guard-preview/s2", server.sent.last().first)
     }
