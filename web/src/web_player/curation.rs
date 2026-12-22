@@ -470,10 +470,10 @@ impl WebStudioContext {
             &item,
             removal,
             current_translator(),
-            move || {
+            move |in_queue| {
                 waiting_drops::forget(&user, &undone);
                 studio.unhide_song(&undone, removal);
-                studio.show_toast(current_translator().undo_restored(&undone.title));
+                studio.show_toast(removal.undone(current_translator(), &undone.title, in_queue));
             },
             move |_| async move {
                 match removal {

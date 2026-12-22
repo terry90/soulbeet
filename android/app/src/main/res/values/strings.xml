@@ -1452,6 +1452,7 @@
     <string name="share_recipients_failed">Could not load recipients</string>
     <string name="share_target_label">Import to Soulbeet</string>
     <string name="share_title_album">Share Album</string>
+    <string name="undo_back_in_discover">“%1$s” is back in Discover</string>
     <string name="undo_deleting">Deleting “%1$s” from Library</string>
     <string name="undo_dropped">Dropped “%1$s”</string>
     <string name="undo_hiding">Hiding “%1$s” from your mixes</string>

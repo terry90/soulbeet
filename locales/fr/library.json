@@ -32,6 +32,7 @@
   "undo.deleting": "Suppression de « {title} » de la bibliothèque",
   "undo.hiding": "Masquage de « {title} » de vos mix",
   "undo.restored": "« {title} » rétabli",
+  "undo.back_in_discover": "« {title} » est de retour dans Découvrir",
   "undo.drop_failed": "Impossible d’ignorer « {title} » : {error}",
   "undo.delete_failed": "Impossible de supprimer « {title} » : {error}",
   "undo.hide_failed": "Impossible de masquer « {title} » : {error}",

@@ -5915,9 +5915,9 @@ impl DesktopStudio {
             &item,
             removal,
             self.settings_translator(),
-            move || {
+            move |in_queue| {
                 let t = studio.settings_translator();
-                studio.notices.show(t.undo_restored(&track.title));
+                studio.notices.show(removal.undone(t, &track.title, in_queue));
             },
             move |_| studio.send_removal(player, core, sent, removal),
             move || {

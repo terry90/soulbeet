@@ -6523,13 +6523,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun undoRemoval(action: PendingDropAction) {
         _uiState.update { it.copy(removals = it.removals - action) }
+        // The player forgets the place when another queue takes over.
+        val returnsToQueue = action.undoKey in queueCuts.openCuts.value
         if (action.trackId.isNotBlank()) {
             mediaRepository.removePendingDropTrackId(action.trackId)
             queueCuts.restore(action.undoKey)
         }
         hiddenTriageIds.update { it - setOfNotNull(action.trackId, action.discoveryTrackId) }
         viewModelScope.launch { refreshLibrarySnapshot() }
-        showNotice(LocalizedContext.wrapSaved(appContext).getString(R.string.undo_restored, action.title))
+        val message = if (action.mode == PendingDropMode.DropDiscovery && !returnsToQueue) {
+            R.string.undo_back_in_discover
+        } else {
+            R.string.undo_restored
+        }
+        showNotice(LocalizedContext.wrapSaved(appContext).getString(message, action.title))
     }
 
     fun undo(key: String) {

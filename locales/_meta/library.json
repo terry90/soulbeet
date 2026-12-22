@@ -129,6 +129,12 @@
     "context": "Short message after Undo",
     "android": "app"
   },
+  "undo.back_in_discover": {
+    "slot": "android_toast",
+    "max_chars": 48,
+    "context": "Short message after Undo of a Drop when the queue it was in is gone. Names the page Discover",
+    "android": "app"
+  },
   "undo.drop_failed": {
     "context": "The song is back in Discovery"
   },
