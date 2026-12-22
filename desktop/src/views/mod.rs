@@ -1,5 +1,6 @@
 pub mod activity;
 pub mod discover;
+mod first_songs;
 pub mod home;
 pub mod library;
 mod library_songs;

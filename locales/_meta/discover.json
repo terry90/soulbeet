@@ -211,14 +211,6 @@
       "slskd"
     ]
   },
-  "home.desktop.empty_body": {
-    "slot": "body",
-    "context": "Empty local library hint on Desktop Home",
-    "protected_terms": [
-      "Navidrome",
-      "Soulbeet"
-    ]
-  },
   "endless.reason.sonic_match": {
     "slot": "badge",
     "max_chars": 24,

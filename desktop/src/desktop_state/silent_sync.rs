@@ -3,7 +3,8 @@ use dioxus::prelude::*;
 
 use super::SyncUiStatus;
 
-/// Syncs without a notice and, on success, removes the failure an earlier sync left on the page.
+/// Syncs without a notice. On success it counts like any other sync and removes the failure an
+/// earlier one left on the page.
 /// True when it succeeded and `current` still holds.
 pub(super) async fn sync_silently(
     core: &SoulbeetCore,
@@ -13,9 +14,9 @@ pub(super) async fn sync_silently(
     if core.sync_now(false).await.is_err() || !current() {
         return false;
     }
-    if status.peek().last_error.is_some() {
-        status.write().last_error = None;
-    }
+    let mut status = status.write();
+    status.last_error = None;
+    status.last_sync_unix = Some(chrono::Utc::now().timestamp());
     true
 }
 
@@ -70,6 +71,7 @@ mod tests {
             })
         });
         let shown = || status.peek().last_error.clone();
+        let synced = || status.peek().last_sync_unix.is_some();
 
         assert!(!sync_silently(&core, status, || true).await, "no Navidrome yet");
         assert_eq!(shown().as_deref(), Some("database is locked"));
@@ -85,8 +87,10 @@ mod tests {
         .await;
         assert!(!sync_silently(&core, status, || false).await, "another account is open");
         assert_eq!(shown().as_deref(), Some("database is locked"));
+        assert!(!synced());
 
         assert!(sync_silently(&core, status, || true).await);
         assert_eq!(shown(), None);
+        assert!(synced());
     }
 }

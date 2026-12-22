@@ -38,6 +38,7 @@ use crate::desktop_state::{
 };
 use crate::local_album::{play_local_album, LocalAlbumCard, LocalAlbumDetail};
 use crate::offline_button::OfflineButton;
+use crate::views::first_songs::WaysToStart;
 use crate::views::library_songs::{use_library_songs, LibrarySongsPanel};
 
 const TRACKS_PAGE_SIZE: usize = 100;
@@ -108,7 +109,7 @@ pub fn LibraryView() -> Element {
 
     let mut playlist_form = use_signal(|| None::<PlaylistFormMode>);
     let mut importing = use_signal(|| false);
-    let import_service = use_import_service();
+    let import_service = use_import_service(|| {});
     let mut delete_confirm = use_signal(|| None::<(String, String)>);
 
     let selected_playlist = studio.selected_playlist_id.read().clone();
@@ -370,8 +371,9 @@ pub fn LibraryView() -> Element {
 
                                 if playlists.is_empty() && synth_preparing_mixes.is_empty() {
                                     rsx! {
-                                        p { class: "text-[13px] text-beet-text-tertiary py-4",
-                                            "{t.library_desktop_no_playlists()}"
+                                        div { class: "space-y-[16px] rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-tertiary",
+                                            p { "{t.library_desktop_no_playlists()}" }
+                                            WaysToStart { on_import_playlist: move |()| importing.set(true) }
                                         }
                                     }
                                 } else {
@@ -1071,8 +1073,21 @@ pub fn LibraryView() -> Element {
                         }
                     } else {
                         {
+                            let read = albums_res.read().is_some() && studio.core.read().is_some();
                             let albums = albums_res.read().clone().unwrap_or_default();
                             rsx! {
+                                if read && albums.is_empty() {
+                                    div { class: "space-y-[16px] rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-tertiary",
+                                        p {
+                                            if offline_only {
+                                                "{t.library_desktop_no_offline_tracks()}"
+                                            } else {
+                                                "{t.library_desktop_no_tracks_mirrored()}"
+                                            }
+                                        }
+                                        WaysToStart { on_import_playlist: move |()| importing.set(true) }
+                                    }
+                                }
                                 div { class: "grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-3",
                                     for (album, is_pinned) in albums.iter() {
                                         {
@@ -1317,8 +1332,9 @@ pub fn LibraryView() -> Element {
                             let artists = artists_res.read().clone().unwrap_or_default();
                             if artists.is_empty() {
                                 rsx! {
-                                    div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-tertiary",
-                                        "{t.library_desktop_no_artists()}"
+                                    div { class: "space-y-[16px] rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-tertiary",
+                                        p { "{t.library_desktop_no_artists()}" }
+                                        WaysToStart { on_import_playlist: move |()| importing.set(true) }
                                     }
                                 }
                             } else {
@@ -1361,7 +1377,7 @@ pub fn LibraryView() -> Element {
                     }
                 },
                 LibraryTab::Tracks => rsx! {
-                    LibrarySongsPanel { list: tracks }
+                    LibrarySongsPanel { list: tracks, on_import_playlist: move |()| importing.set(true) }
                 },
                 LibraryTab::Starred => {
                     let starred_opt = starred_res.read().clone().flatten();

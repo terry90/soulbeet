@@ -14,6 +14,7 @@ use ui::{
 };
 
 use crate::desktop_state::{load_library_tracks_page, use_desktop_studio};
+use crate::views::first_songs::{can_start, WaysToStart};
 
 const LIMITS: SongListLimits = SongListLimits {
     request: 500,
@@ -99,7 +100,7 @@ pub(super) fn use_library_songs(open: impl Fn() -> bool + 'static) -> LibrarySon
 }
 
 #[component]
-pub(super) fn LibrarySongsPanel(list: LibrarySongs) -> Element {
+pub(super) fn LibrarySongsPanel(list: LibrarySongs, on_import_playlist: EventHandler<()>) -> Element {
     let t = use_i18n();
     let player = use_player();
     let studio = use_desktop_studio();
@@ -128,6 +129,11 @@ pub(super) fn LibrarySongsPanel(list: LibrarySongs) -> Element {
                         list,
                         waiting: studio.core.read().is_none() && !(studio.local_files_failed)(),
                         ListMessage { icon, title, line, room_for: t.library_load_tracks_failed() }
+                        if can_start(studio, player.offline_only()) {
+                            div { class: "-mt-[32px] pb-[48px]",
+                                WaysToStart { on_import_playlist }
+                            }
+                        }
                     }
                 } else {
                     div {
