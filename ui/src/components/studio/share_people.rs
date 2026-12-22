@@ -557,7 +557,7 @@ mod tests {
         assert_eq!(boxes.len(), 2, "nobody is offered what they have");
         let html = dioxus_ssr::render(&dom);
         assert!(
-            html.contains("Already in library") && html.contains("Select All"),
+            html.contains("Already in library") && html.contains("Select all"),
             "{html}"
         );
         assert!(opening_tag(&html, "id=\"share-people\"").contains("tabindex=\"-1\""));
@@ -579,7 +579,7 @@ mod tests {
         click(&mut dom, all);
         let chosen = shown.chosen.borrow().unwrap();
         assert_eq!(dom.in_scope(ScopeId::APP, || chosen.peek().len()), 3);
-        assert!(dioxus_ssr::render(&dom).contains("Clear All"));
+        assert!(dioxus_ssr::render(&dom).contains("Clear all"));
         click(&mut dom, all);
         assert!(dom.in_scope(ScopeId::APP, || chosen.peek().is_empty()));
     }
