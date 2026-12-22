@@ -1059,34 +1059,6 @@
     "context": "Stands where the number of sources will be",
     "android": "app"
   },
-  "downloads.try_again": {
-    "context": "Asks a service again that did not answer",
-    "android": "app"
-  },
-  "downloads.diag_details": {
-    "context": "Button that opens the details of a source or download",
-    "android": "app"
-  },
-  "downloads.details_for": {
-    "context": "Title of the details, read aloud for the button",
-    "android": "app"
-  },
-  "downloads.label_service": {
-    "context": "Row of the details: Soulseek, Internet Archive and so on",
-    "android": "app"
-  },
-  "downloads.label_source": {
-    "context": "Row of the details: who shares the files",
-    "android": "app"
-  },
-  "downloads.label_size": {
-    "context": "Row of the details",
-    "android": "app"
-  },
-  "downloads.label_speed": {
-    "context": "Row of the details",
-    "android": "app"
-  },
   "modal.select_all": {
     "context": "Ticks every song of a source",
     "android": "app"
