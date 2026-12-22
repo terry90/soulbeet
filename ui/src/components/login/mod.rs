@@ -29,7 +29,7 @@ const USERNAME_ID: &str = "login-username";
 const PASSWORD_ID: &str = "login-password";
 const SUBMIT_ID: &str = "login-submit";
 
-const OTHER_WAY_CLASS: &str = "w-full min-h-[44px] px-[16px] py-[8px] rounded-[8px] bg-beet-surface-high hover:bg-beet-surface-highest border border-beet-border-default hover:border-beet-border-strong text-beet-text-primary font-medium text-[14px] leading-[20px] text-center flex justify-center items-center gap-[8px] aria-busy:pointer-events-none disabled:opacity-60 disabled:pointer-events-none transition-colors cursor-pointer";
+const OTHER_WAY_CLASS: &str = "w-full min-h-[44px] px-[8px] py-[8px] rounded-[8px] bg-beet-surface-high hover:bg-beet-surface-highest border border-beet-border-default hover:border-beet-border-strong text-beet-text-primary font-medium text-[14px] leading-[20px] text-center flex justify-center items-center gap-[8px] aria-busy:pointer-events-none disabled:opacity-60 disabled:pointer-events-none transition-colors cursor-pointer";
 
 /// What the server said about the other ways to sign in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

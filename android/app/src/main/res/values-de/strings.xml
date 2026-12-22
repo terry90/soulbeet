@@ -966,11 +966,11 @@
     <string name="auth_code_refused">Dieser Code gilt nicht mehr. Hol dir einen neuen und versuch es erneut.</string>
     <string name="auth_code_unreadable">Das ist kein Kopplungscode von Soulbeet.</string>
     <string name="auth_key_refused">Soulbeet akzeptiert diesen Schlüssel nicht. Prüfe ihn und versuch es erneut.</string>
-    <string name="auth_loading_options">Anmeldeoptionen werden geladen...</string>
+    <string name="auth_loading_options">Anmeldearten laden...</string>
     <string name="auth_needs_https">Öffne Soulbeet mit https:// in der Adresse und melde dich dort an.</string>
     <string name="auth_no_answer">Unter dieser Adresse antwortet Soulbeet nicht. Prüfe sie und versuch es erneut.</string>
     <string name="auth_options_failed">Andere Anmeldearten konnten nicht geladen werden</string>
-    <string name="auth_refused">Soulbeet kann dich hier nicht anmelden. Frag die Person, die den Server betreibt.</string>
+    <string name="auth_refused">Anmelden geht hier nicht. Frag die Person, die den Server betreibt.</string>
     <string name="auth_retry_options">Erneut laden</string>
     <string name="auth_signing_in">Anmeldung...</string>
     <string name="auth_sso_conflict">Dieser Benutzername ist mit einer anderen SSO-Identität verknüpft.</string>

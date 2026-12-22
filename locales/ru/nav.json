@@ -97,7 +97,7 @@
   "auth.sso_proxy_button": "Войти через единый вход (SSO)",
   "auth.sso_proxy_signing_in": "Вход через SSO...",
   "auth.sso_provider_button": "Войти через {provider}",
-  "auth.loading_options": "Загрузка способов входа...",
+  "auth.loading_options": "Ищем способы входа...",
   "auth.try_again": "Повторить",
   "auth.sign_in_to_continue": "Войдите, чтобы продолжить",
   "auth.unavailable": "Сейчас войти не получается. Попробуйте ещё раз чуть позже.",

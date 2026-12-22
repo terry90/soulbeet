@@ -89,7 +89,7 @@
   "auth.sso_proxy_button": "Se connecter via SSO",
   "auth.sso_proxy_signing_in": "Connexion via SSO...",
   "auth.sso_provider_button": "Se connecter avec {provider}",
-  "auth.loading_options": "Chargement des options de connexion...",
+  "auth.loading_options": "Chargement des options...",
   "auth.try_again": "Réessayer",
   "auth.sign_in_to_continue": "Connectez-vous pour continuer",
   "auth.unavailable": "Connexion impossible pour le moment. Réessayez dans un instant.",

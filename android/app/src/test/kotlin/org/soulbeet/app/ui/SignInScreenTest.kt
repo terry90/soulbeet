@@ -6,12 +6,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsNodeInteraction
@@ -29,6 +31,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
@@ -62,6 +65,7 @@ class SignInScreenTest {
 
     private var language by mutableStateOf("en")
     private var width by mutableIntStateOf(390)
+    private var textSize by mutableFloatStateOf(1f)
     private var connecting by mutableStateOf<SignInPlace?>(null)
     private var failed by mutableStateOf<FailedSignIn?>(null)
     private var oidc by mutableStateOf(NativeOidcUiState())
@@ -77,9 +81,10 @@ class SignInScreenTest {
         CompositionLocalProvider(
             LocalContext provides localized,
             LocalConfiguration provides localized.resources.configuration,
+            LocalDensity provides Density(LocalDensity.current.density, textSize),
         ) {
             SoulbeetTheme {
-                key(language, width) {
+                key(language, width, textSize) {
                     Box(Modifier.width(width.dp)) {
                         OnboardingScreen(
                             initialServerUrl = SERVER,
@@ -208,16 +213,17 @@ class SignInScreenTest {
             "options loading again" to { oidc = options.copy(optionsFailed = true, isProbingOptions = true) },
             "options loaded" to { oidc = options },
         )
-        for (tag in listOf("en", "de", "fr", "es", "ru")) for (dp in listOf(320, 390)) {
+        for (tag in listOf("en", "de", "fr", "es", "ru")) for ((dp, size) in listOf(320 to 1f, 390 to 1f, 320 to 1.3f)) {
             language = tag
             width = dp
+            textSize = size
             compose.waitForIdle()
             unfold()
             val rest = places()
             for ((name, enter) in states) {
                 enter()
                 compose.waitForIdle()
-                assertEquals("$tag $dp $name", rest, places())
+                assertEquals("$tag $dp x$size $name", rest, places())
                 connecting = null
                 failed = null
                 oidc = NativeOidcUiState()

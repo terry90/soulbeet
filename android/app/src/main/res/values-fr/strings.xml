@@ -966,7 +966,7 @@
     <string name="auth_code_refused">Ce code n\'est plus valable. Générez-en un nouveau et réessayez.</string>
     <string name="auth_code_unreadable">Ce n\'est pas un code d\'association Soulbeet.</string>
     <string name="auth_key_refused">Soulbeet n\'accepte pas cette clé. Vérifiez-la et réessayez.</string>
-    <string name="auth_loading_options">Chargement des options de connexion...</string>
+    <string name="auth_loading_options">Chargement des options...</string>
     <string name="auth_needs_https">Ouvrez Soulbeet avec une adresse en https:// pour vous connecter.</string>
     <string name="auth_no_answer">Soulbeet ne répond pas à cette adresse. Vérifiez-la et réessayez.</string>
     <string name="auth_options_failed">Impossible de charger les autres options de connexion</string>

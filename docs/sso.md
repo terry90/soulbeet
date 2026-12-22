@@ -176,6 +176,7 @@ How inbound proxy authentication behaves:
 
 ## Notes
 
+-   **The provider button is missing**: when the login page could not ask Soulbeet for the ways to sign in, it shows **Retry options** in the button's place. The password form works meanwhile.
 -   **Signing out** of Soulbeet does not sign you out of the provider. On a shared computer, sign out at the provider too, or the next person to click **Sign in with ...** gets your account.
 -   **MCP clients**: signing in from an MCP client's authorization page goes back to it afterwards, as a password sign-in does, also after a failed single sign-on: the error page keeps the request. See [mcp.md](mcp.md).
 -   **Changing providers** requires unlinking accounts in **Settings > Users & Libraries**. Set passwords for accounts that lack one, then have listeners sign in with the new provider. Ordinary accounts can link by name or through **Settings > Account**. Admins must link in **Settings > Account**.
