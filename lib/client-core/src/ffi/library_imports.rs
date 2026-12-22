@@ -1,0 +1,481 @@
+//! The library imports for Android.
+
+use std::sync::Arc;
+
+use shared::import_card::{
+    ImportBar, ImportCard, ImportControl, ImportDetails, ImportReason, ImportRefusal, ImportSong,
+    OpenKind, OpenSongs, Sent,
+};
+use shared::import_list::{ImportsLoad, ImportsView};
+use shared::library_import::{LibraryImportBatchStatus, LibraryImportMode};
+
+use super::{
+    AbortOnDrop, FfiImportChoice, FfiMatchChoices, FfiTransferAction, FfiTransferRefusal,
+    SoulbeetCoreHandle,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiImportStatus {
+    Queued,
+    Running,
+    Paused,
+    Completed,
+    Cancelled,
+    Failed,
+}
+
+impl From<LibraryImportBatchStatus> for FfiImportStatus {
+    fn from(v: LibraryImportBatchStatus) -> Self {
+        match v {
+            LibraryImportBatchStatus::Queued => Self::Queued,
+            LibraryImportBatchStatus::Running => Self::Running,
+            LibraryImportBatchStatus::Paused => Self::Paused,
+            LibraryImportBatchStatus::Completed => Self::Completed,
+            LibraryImportBatchStatus::Cancelled => Self::Cancelled,
+            LibraryImportBatchStatus::Failed => Self::Failed,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiImportMode {
+    TagAndOrganize,
+    TagInPlace,
+    RegisterAsIs,
+    EnrichInPlace,
+}
+
+impl From<LibraryImportMode> for FfiImportMode {
+    fn from(v: LibraryImportMode) -> Self {
+        match v {
+            LibraryImportMode::TagAndOrganize => Self::TagAndOrganize,
+            LibraryImportMode::TagInPlace => Self::TagInPlace,
+            LibraryImportMode::RegisterAsIs => Self::RegisterAsIs,
+            LibraryImportMode::EnrichInPlace => Self::EnrichInPlace,
+        }
+    }
+}
+
+/// Which of its songs an import shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiOpenKind {
+    NeedsMatch,
+    Failed,
+}
+
+impl From<OpenKind> for FfiOpenKind {
+    fn from(v: OpenKind) -> Self {
+        match v {
+            OpenKind::NeedsMatch => Self::NeedsMatch,
+            OpenKind::Failed => Self::Failed,
+        }
+    }
+}
+
+impl From<FfiOpenKind> for OpenKind {
+    fn from(v: FfiOpenKind) -> Self {
+        match v {
+            FfiOpenKind::NeedsMatch => Self::NeedsMatch,
+            FfiOpenKind::Failed => Self::Failed,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiImportControl {
+    Pause,
+    Resume,
+    /// Stops what is left. What is imported stays, and no file is deleted.
+    Cancel,
+}
+
+impl From<ImportControl> for FfiImportControl {
+    fn from(v: ImportControl) -> Self {
+        match v {
+            ImportControl::Pause => Self::Pause,
+            ImportControl::Resume => Self::Resume,
+            ImportControl::Cancel => Self::Cancel,
+        }
+    }
+}
+
+impl From<FfiImportControl> for ImportControl {
+    fn from(v: FfiImportControl) -> Self {
+        match v {
+            FfiImportControl::Pause => Self::Pause,
+            FfiImportControl::Resume => Self::Resume,
+            FfiImportControl::Cancel => Self::Cancel,
+        }
+    }
+}
+
+/// Why the server refused what was asked of an import.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiImportRefusal {
+    NoAnswer,
+    /// One import runs at a time.
+    AnotherRunning,
+    Said {
+        reason: FfiTransferRefusal,
+    },
+}
+
+impl From<ImportRefusal> for FfiImportRefusal {
+    fn from(v: ImportRefusal) -> Self {
+        match v {
+            ImportRefusal::NoAnswer => Self::NoAnswer,
+            ImportRefusal::AnotherRunning => Self::AnotherRunning,
+            ImportRefusal::Said(reason) => Self::Said {
+                reason: reason.into(),
+            },
+        }
+    }
+}
+
+/// Why a song of an import needs its listener.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiImportReason {
+    /// The music service did not answer.
+    LookupDown,
+    NoMatch,
+    /// What is left of an album whose other songs are imported.
+    RestOfAlbum,
+    MissingTags,
+    ReleaseUnfit,
+    FolderReadOnly,
+    DiskFull,
+    FilesGone,
+    NoMusic,
+    ImporterBroken,
+    NotAdded,
+}
+
+impl From<ImportReason> for FfiImportReason {
+    fn from(v: ImportReason) -> Self {
+        match v {
+            ImportReason::LookupDown => Self::LookupDown,
+            ImportReason::NoMatch => Self::NoMatch,
+            ImportReason::RestOfAlbum => Self::RestOfAlbum,
+            ImportReason::MissingTags => Self::MissingTags,
+            ImportReason::ReleaseUnfit => Self::ReleaseUnfit,
+            ImportReason::FolderReadOnly => Self::FolderReadOnly,
+            ImportReason::DiskFull => Self::DiskFull,
+            ImportReason::FilesGone => Self::FilesGone,
+            ImportReason::NoMusic => Self::NoMusic,
+            ImportReason::ImporterBroken => Self::ImporterBroken,
+            ImportReason::NotAdded => Self::NotAdded,
+        }
+    }
+}
+
+/// What a song was asked for, until the server answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiImportSent {
+    Import,
+    Remove,
+}
+
+impl From<Sent> for FfiImportSent {
+    fn from(v: Sent) -> Self {
+        match v {
+            Sent::Import => Self::Import,
+            Sent::Remove => Self::Remove,
+        }
+    }
+}
+
+/// One album folder or loose file of an import that needs its listener.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiImportSong {
+    pub id: String,
+    pub title: String,
+    pub is_album: bool,
+    pub files: u64,
+    pub reason: FfiImportReason,
+    pub main: Option<FfiTransferAction>,
+    pub menu: Vec<FfiTransferAction>,
+    /// In how many milliseconds it may be tried again.
+    pub ready_in_ms: Option<u64>,
+    pub choices: FfiMatchChoices,
+    pub sent: Option<FfiImportSent>,
+    pub source_path: String,
+    /// The reason in the words of the server, for the details.
+    pub said: Option<String>,
+    /// What the importer printed, for the details.
+    pub output: Option<String>,
+}
+
+impl FfiImportSong {
+    fn at(song: ImportSong, now: u64) -> Self {
+        Self {
+            id: song.id,
+            title: song.title,
+            is_album: song.is_album,
+            files: song.files,
+            reason: song.reason.into(),
+            main: song.offer.main.and_then(FfiTransferAction::of),
+            menu: (song.offer.menu.into_iter())
+                .filter_map(FfiTransferAction::of)
+                .collect(),
+            ready_in_ms: (song.ready_at)
+                .map(|ready_at| ready_at.saturating_sub(now))
+                .filter(|left| *left > 0),
+            choices: song.choices.into(),
+            sent: song.sent.map(Into::into),
+            source_path: song.source_path,
+            said: song.said,
+            output: song.output,
+        }
+    }
+}
+
+/// The songs of an import that need their listener, of which one is shown at a time.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiOpenSongs {
+    pub kind: FfiOpenKind,
+    pub needs_match: u64,
+    pub failed: u64,
+    /// None while it loads, or when it could not.
+    pub song: Option<FfiImportSong>,
+    /// Its place among those of its kind, from 1.
+    pub place: u64,
+    /// Whether the song after it is on its way.
+    pub is_turning: bool,
+    pub load_refused: Option<FfiImportRefusal>,
+}
+
+impl FfiOpenSongs {
+    fn at(open: OpenSongs, now: u64) -> Self {
+        Self {
+            kind: open.kind.into(),
+            needs_match: open.needs_match,
+            failed: open.failed,
+            song: open.song.map(|song| FfiImportSong::at(song, now)),
+            place: open.place,
+            is_turning: open.is_turning,
+            load_refused: open.load_refused.map(Into::into),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct FfiImportBar {
+    pub percent: u8,
+    pub moves: bool,
+}
+
+impl From<ImportBar> for FfiImportBar {
+    fn from(v: ImportBar) -> Self {
+        Self {
+            percent: v.percent,
+            moves: v.moves,
+        }
+    }
+}
+
+/// What the card itself leaves out.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiImportDetails {
+    pub mode: FfiImportMode,
+    /// As the server writes it, in UTC.
+    pub started: String,
+    pub units: u64,
+    pub files: u64,
+    pub from: String,
+    pub to: String,
+    /// In the words of the server.
+    pub error: Option<String>,
+}
+
+impl From<ImportDetails> for FfiImportDetails {
+    fn from(v: ImportDetails) -> Self {
+        Self {
+            mode: v.mode.into(),
+            started: v.started,
+            units: v.units,
+            files: v.files,
+            from: v.from,
+            to: v.to,
+            error: v.error,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiImportCard {
+    pub id: String,
+    pub from: String,
+    /// Where it goes, unless that is the same folder.
+    pub to: Option<String>,
+    /// When it started, where the list has another import of the same folder.
+    pub started: Option<String>,
+    pub status: FfiImportStatus,
+    /// How many songs and albums are done, of `total`. No total before it is known.
+    pub done: u64,
+    pub total: Option<u64>,
+    pub bar: Option<FfiImportBar>,
+    pub imported: u64,
+    pub skipped: u64,
+    pub already_indexed: u64,
+    /// Pause or resume, whichever it can do.
+    pub control: Option<FfiImportControl>,
+    /// Whether what is left can still be cancelled.
+    pub can_cancel: bool,
+    /// Whether it is over and needs nothing.
+    pub is_settled: bool,
+    /// What it was asked to do, until the server answers.
+    pub asked: Option<FfiImportControl>,
+    /// Nothing is looked up, so what it needs are tags.
+    pub is_register_only: bool,
+    pub open: Option<FfiOpenSongs>,
+    /// Changes when a song its listener dealt with made room for what is shown now.
+    pub turn: u32,
+    pub details: FfiImportDetails,
+}
+
+impl FfiImportCard {
+    fn at(card: ImportCard, now: u64) -> Self {
+        Self {
+            control: card.control().map(Into::into),
+            can_cancel: card.can_cancel(),
+            is_settled: card.is_settled(),
+            id: card.id,
+            from: card.from,
+            to: card.to,
+            started: card.started,
+            status: card.status.into(),
+            done: card.progress.map_or(0, |(done, _)| done),
+            total: card.progress.map(|(_, total)| total),
+            bar: card.bar.map(Into::into),
+            imported: card.imported,
+            skipped: card.skipped,
+            already_indexed: card.already_indexed,
+            asked: card.asked.map(Into::into),
+            is_register_only: card.is_register_only,
+            open: card.open.map(|open| FfiOpenSongs::at(open, now)),
+            turn: card.turn,
+            details: card.details.into(),
+        }
+    }
+}
+
+/// What a screen shows of the imports.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiLibraryImports {
+    /// Whether the imports are known. `cards` are none before that.
+    pub is_known: bool,
+    /// What is shown is old, so nothing on it may be changed.
+    pub is_held: bool,
+    /// The connection is gone, so the server cannot be asked for anything.
+    pub is_offline: bool,
+    /// Newest first.
+    pub cards: Vec<FfiImportCard>,
+    /// How many songs of all imports need their listener.
+    pub open_songs: u32,
+}
+
+impl FfiLibraryImports {
+    pub(crate) fn at(view: ImportsView, now: u64) -> Self {
+        Self {
+            is_known: view.load == ImportsLoad::Known,
+            is_held: view.is_held,
+            is_offline: view.is_offline,
+            cards: (view.cards.into_iter())
+                .map(|card| FfiImportCard::at(card, now))
+                .collect(),
+            open_songs: u32::try_from(view.open_songs).unwrap_or(u32::MAX),
+        }
+    }
+}
+
+#[uniffi::export(callback_interface)]
+pub trait LibraryImportsListener: Send + Sync {
+    fn on_library_imports_changed(&self, imports: FfiLibraryImports);
+}
+
+/// The library imports. A refusal is an answer of its own, so nothing here throws.
+#[uniffi::export]
+impl SoulbeetCoreHandle {
+    /// Tells `listener` what to show, now and after every change, in place of the one before it.
+    pub fn set_library_imports_listener(&self, listener: Option<Box<dyn LibraryImportsListener>>) {
+        let task = listener.map(|listener| {
+            let listener: Arc<dyn LibraryImportsListener> = listener.into();
+            let imports = self.core.library_imports().clone();
+            let mut views = imports.subscribe();
+            views.mark_changed();
+            AbortOnDrop(self.runtime.handle().spawn(async move {
+                while views.changed().await.is_ok() {
+                    let view = views.borrow_and_update().clone();
+                    let view = FfiLibraryImports::at(view, imports.now_ms());
+                    let listener = listener.clone();
+                    let told = tokio::task::spawn_blocking(move || {
+                        listener.on_library_imports_changed(view);
+                    });
+                    if told.await.is_err_and(|error| error.is_panic()) {
+                        tracing::error!("The listener of the library imports panicked");
+                    }
+                }
+            }))
+        });
+        *(self.library_imports_task.lock()).unwrap_or_else(|poisoned| poisoned.into_inner()) = task;
+    }
+
+    /// Whether the imports are on the screen. Only then their songs are read.
+    pub fn show_library_imports(&self, is_shown: bool) {
+        self.core.library_imports().show(is_shown);
+    }
+
+    pub fn show_import_kind(&self, import_id: String, kind: FfiOpenKind) {
+        self.core
+            .library_imports()
+            .show_kind(&import_id, kind.into());
+    }
+
+    /// To the song after the one shown, or the one before it.
+    pub fn turn_import_song(&self, import_id: String, forward: bool) {
+        self.core.library_imports().turn(&import_id, forward);
+    }
+
+    /// Reads the songs of an import that could not be loaded.
+    pub fn read_import_songs_again(&self, import_id: String) {
+        self.core.library_imports().read_again(&import_id);
+    }
+
+    /// Resolves to why the server refused, if it did.
+    pub async fn control_library_import(
+        &self,
+        import_id: String,
+        control: FfiImportControl,
+    ) -> Option<FfiImportRefusal> {
+        let imports = self.core.library_imports();
+        let answer = imports.control(&import_id, control.into()).await;
+        answer.err().map(Into::into)
+    }
+
+    /// Resolves to why the server refused, if it did.
+    pub async fn import_library_song(
+        &self,
+        import_id: String,
+        song_id: String,
+        choice: FfiImportChoice,
+    ) -> Option<FfiImportRefusal> {
+        let imports = self.core.library_imports();
+        let answer = imports.import(&import_id, &song_id, choice.into()).await;
+        answer.err().map(Into::into)
+    }
+
+    /// Takes a song off the list. No file is touched. Resolves to why the server refused, if it
+    /// did.
+    pub async fn remove_library_song(
+        &self,
+        import_id: String,
+        song_id: String,
+    ) -> Option<FfiImportRefusal> {
+        let answer = self
+            .core
+            .library_imports()
+            .remove(&import_id, &song_id)
+            .await;
+        answer.err().map(Into::into)
+    }
+}

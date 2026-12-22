@@ -5469,7 +5469,9 @@ impl DesktopStudio {
                                     );
                                 }
                             }
-                            Ok(TransferEvent::Snapshot(_)) | Ok(TransferEvent::AutoDownload(_)) => {}
+                            Ok(TransferEvent::Snapshot(_))
+                            | Ok(TransferEvent::AutoDownload(_))
+                            | Ok(TransferEvent::LibraryImport(_)) => {}
                             Err(broadcast::error::RecvError::Lagged(skipped)) => {
                                 tracing::warn!(
                                     skipped,

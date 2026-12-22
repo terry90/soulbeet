@@ -44,6 +44,9 @@ use shared::transfers::{
     TransferProblem, TransferRefusal, TransferSection,
 };
 
+mod library_imports;
+pub use library_imports::*;
+
 // ============================================================================
 // Errors
 // ============================================================================
@@ -3484,6 +3487,7 @@ pub struct SoulbeetCoreHandle {
     event_tx: mpsc::Sender<CoreEvent>,
     cache_stats_tx: watch::Sender<Option<FfiCacheStats>>,
     background_tasks: StdMutex<Vec<JoinHandle<()>>>,
+    library_imports_task: StdMutex<Option<AbortOnDrop<()>>>,
 }
 
 impl Drop for SoulbeetCoreHandle {
@@ -3750,7 +3754,8 @@ impl SoulbeetCoreHandle {
                             })
                         }
                         Ok(TransferEvent::Snapshot(_))
-                        | Ok(TransferEvent::DiscoveryProgress(_)) => None,
+                        | Ok(TransferEvent::DiscoveryProgress(_))
+                        | Ok(TransferEvent::LibraryImport(_)) => None,
                         Err(broadcast::error::RecvError::Lagged(skipped)) => {
                             tracing::warn!(
                                 "transfers event channel lagged by {skipped} events; signaling resync"
@@ -3823,6 +3828,7 @@ impl SoulbeetCoreHandle {
                 connect_forwarder_task,
                 transfers_forwarder_task,
             ]),
+            library_imports_task: StdMutex::default(),
         })
     }
 

@@ -14,6 +14,7 @@ use shared::download::{
     MatchChoices, SkipKind,
 };
 use shared::events::{CurationPatch, DomainRevisions, StateDomain};
+use shared::library_import::LibraryImportEvent;
 use shared::navidrome::DiscoveryProgress;
 use shared::notifications::UserNotificationDto;
 use shared::transfers::{
@@ -124,6 +125,7 @@ pub enum TransferEvent {
         resource_id: Option<String>,
     },
     DiscoveryProgress(Box<DiscoveryProgress>),
+    LibraryImport(Box<LibraryImportEvent>),
     Notification {
         notification: Box<UserNotificationDto>,
         rev: u64,
@@ -1010,9 +1012,10 @@ async fn handle_download_event(
         DownloadEvent::Notification { notification, rev } => {
             let _ = events_tx.send(TransferEvent::Notification { notification, rev });
         }
-        DownloadEvent::LibraryImport(_)
-        | DownloadEvent::Build(_)
-        | DownloadEvent::LibraryCareProgress(_) => {}
+        DownloadEvent::LibraryImport(event) => {
+            let _ = events_tx.send(TransferEvent::LibraryImport(event));
+        }
+        DownloadEvent::Build(_) | DownloadEvent::LibraryCareProgress(_) => {}
     }
 }
 
