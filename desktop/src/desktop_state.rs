@@ -69,6 +69,7 @@ use crate::views::ActivityTab;
 mod collections;
 mod history;
 pub(crate) mod lyrics;
+mod one_star;
 mod playlist_imports;
 mod recovery;
 mod silent_sync;
@@ -76,6 +77,7 @@ mod silent_sync;
 pub use collections::{Collections, OfflineCopy, PlaylistAddition};
 use collections::OfflineWork;
 use history::ScrobbleTracker;
+pub use one_star::OneStarSave;
 pub use playlist_imports::use_import_service;
 
 /// Authentication scheme persisted for Soulbeet server calls.
@@ -2517,6 +2519,9 @@ pub struct DesktopStudio {
     pub discovery_progress: Signal<Option<DiscoveryProgress>>,
     pub pending_drops: Signal<PendingDropQueue>,
     pub undo: ui::UndoHost,
+    pub ratings: ui::Ratings,
+    pub one_star: Signal<ui::OneStarDeletion>,
+    pub one_star_save: Signal<OneStarSave>,
     pub in_flight_triage: Signal<HashSet<String>>,
     pub optimistic_kept: Signal<HashSet<String>>,
     pub discovery_generating: Signal<bool>,
@@ -5432,6 +5437,7 @@ impl DesktopStudio {
                                 if domain == StateDomain::Settings {
                                     let previous = studio.config.peek().endless_settings();
                                     studio.sync_endless_settings(player, previous, None, false, None);
+                                    studio.check_one_star();
                                 }
                                 if matches!(
                                     domain,
@@ -6177,91 +6183,6 @@ impl DesktopStudio {
         });
     }
 
-    pub fn rate_track(&mut self, player: PlayerContext, track: PlayerTrack, rating: u8) {
-        let clamped = rating.min(5);
-        let prev_rating = track.rating;
-        let song_id = track.id.clone();
-        let disc_id = track.discovery_track_id.clone();
-
-        // Pure 1-5 rating everywhere (never promotes or drops discovery tracks!)
-        player.state_signal().write().apply_curation_update(
-            &song_id,
-            None,
-            Some(clamped),
-            false,
-        );
-        {
-            let mut inspected = self.inspected_track.write();
-            if let Some(t) = inspected.as_mut() {
-                let matches = (!song_id.is_empty() && t.id == song_id)
-                    || (disc_id.is_some() && t.discovery_track_id == disc_id);
-                if matches {
-                    t.rating = clamped;
-                }
-            }
-        }
-        self.push_mini_snapshot(player);
-
-        let Some(core) = self.core.peek().clone() else {
-            player.state_signal().write().apply_curation_update(
-                &song_id,
-                None,
-                Some(prev_rating),
-                false,
-            );
-            {
-                let mut inspected = self.inspected_track.write();
-                if let Some(t) = inspected.as_mut() {
-                    let matches = (!song_id.is_empty() && t.id == song_id)
-                        || (disc_id.is_some() && t.discovery_track_id == disc_id);
-                    if matches {
-                        t.rating = prev_rating;
-                    }
-                }
-            }
-            self.push_mini_snapshot(player);
-            return;
-        };
-        let mut studio = *self;
-        spawn_studio_task(self.core, async move {
-            if !studio.is_current_core(&core) {
-                return;
-            }
-            let res = core
-                .enqueue_mutation(OutboxMutation::Rate {
-                    song_id: song_id.clone(),
-                    rating: clamped,
-                    discovery_track_id: disc_id.clone(),
-                })
-                .await;
-            if !studio.is_current_core(&core) {
-                return;
-            }
-            if let Err(err) = res {
-                player.state_signal().write().apply_curation_update(
-                    &song_id,
-                    None,
-                    Some(prev_rating),
-                    false,
-                );
-                {
-                    let mut inspected = studio.inspected_track.write();
-                    if let Some(t) = inspected.as_mut() {
-                        let matches = (!song_id.is_empty() && t.id == song_id)
-                            || (disc_id.is_some() && t.discovery_track_id == disc_id);
-                        if matches {
-                            t.rating = prev_rating;
-                        }
-                    }
-                }
-                studio.push_mini_snapshot(player);
-                studio.notices.show(format!("Rating update failed: {err}"));
-                return;
-            }
-            studio.finish_curation(&core, &[]).await;
-        });
-    }
-
     /// A Discovery song leaves at once and can be brought back for five seconds. For a library
     /// song the delete guard asks first, and allows nothing while it is still loading.
     pub fn drop_track(&mut self, player: PlayerContext, track: PlayerTrack) {
@@ -6320,10 +6241,16 @@ impl DesktopStudio {
         }
     }
 
-    /// Without the songs whose Drop or deletion can still be undone or is on its way.
+    /// Without the songs whose Drop or deletion can still be undone or is on its way, and with the
+    /// stars that wait for Undo.
     pub fn without_leaving(self, mut tracks: Vec<PlayerTrack>) -> Vec<PlayerTrack> {
         let leaving = self.pending_drops.read();
         tracks.retain(|track| !leaving.leaves(track));
+        for track in &mut tracks {
+            if let Some(rating) = self.ratings.shown(&track.id) {
+                track.rating = rating;
+            }
+        }
         tracks
     }
 
@@ -8205,6 +8132,7 @@ impl DesktopStudio {
                     studio.in_flight_triage.write().clear();
                     studio.optimistic_kept.write().clear();
                     withdraw_removals(studio.undo);
+                    studio.forget_one_star();
                     studio.pending_drops.set(PendingDropQueue::default());
                     studio.endless_sync.set(EndlessSync::Loading);
                     studio.core.set(Some(core.clone()));
@@ -8320,6 +8248,7 @@ impl DesktopStudio {
         self.endless_settings_gen.peek().fetch_add(1, Ordering::SeqCst);
         // What can still be undone must not enter the shared outbox during a switch of accounts.
         withdraw_removals(self.undo);
+        self.forget_one_star();
         self.pending_drops.set(PendingDropQueue::default());
         self.in_flight_triage.write().clear();
         self.optimistic_kept.write().clear();
@@ -8861,7 +8790,14 @@ fn apply_desktop_remote_curation_patch(
         return;
     }
     let cleared_discovery = patch.kept == Some(true) || patch.dropped == Some(true);
-    let rating = patch.rating.map(|r| r.min(5));
+    if patch.dropped == Some(true) {
+        studio.ratings.forget(song_id);
+    }
+    // One star that waits for Undo is newer than what the server still has.
+    let rating = patch
+        .rating
+        .map(|r| r.min(5))
+        .filter(|rating| studio.ratings.reported(song_id, *rating));
 
     if patch.starred.is_some() || rating.is_some() || cleared_discovery {
         player.state_signal().write().apply_curation_update(
@@ -9959,6 +9895,9 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let discovery_progress = use_signal(|| None::<DiscoveryProgress>);
     let pending_drops = use_signal(PendingDropQueue::default);
     let undo = ui::use_undo_host();
+    let ratings = ui::use_ratings(undo);
+    let one_star = use_signal(ui::OneStarDeletion::default);
+    let one_star_save = use_signal(OneStarSave::default);
     let in_flight_triage = use_signal(HashSet::<String>::new);
     let optimistic_kept = use_signal(HashSet::<String>::new);
     let discovery_generating = use_signal(|| false);
@@ -10143,6 +10082,9 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         discovery_progress,
         pending_drops,
         undo,
+        ratings,
+        one_star,
+        one_star_save,
         in_flight_triage,
         optimistic_kept,
         discovery_generating,
@@ -10232,6 +10174,13 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     )
     .with_queue_notices(notices, controlled_device_id);
     ui::use_queue_undo_host(player_ctx, undo);
+    // Another device may have changed the setting while nothing could be heard of it.
+    use_effect(move || {
+        let known_again = core.read().is_some() || offline_only();
+        if known_again && connect_status() != ui::ConnectHubStatus::Connecting {
+            studio.check_one_star();
+        }
+    });
 
     // The desktop event loop exits with the last window. Drain the final SQLite
     // write here, including when Clear or a paused seek immediately preceded Close.

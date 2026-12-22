@@ -187,6 +187,11 @@ fn DesktopShell() -> Element {
         studio.activity_tab.set(ActivityTab::default());
         studio.active_section.set(section);
     });
+    let open_one_star = use_callback(move |()| {
+        settings_target.set(Some(SettingsTarget::OneStar));
+        studio.active_section.set(StudioNavSection::Settings);
+    });
+    use_context_provider(|| ui::OpenOneStarDeletion(open_one_star));
 
     // Auto-fetch Track Sound Profile (online with offline client-core fallback) whenever
     // the Inspector tab is open and the target track changes.
