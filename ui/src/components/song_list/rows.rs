@@ -5,7 +5,7 @@ use soulbeet_i18n::use_i18n;
 
 use super::focus::{focus_line, PassingButton};
 use super::{SongList, SongListHandle, SongRow};
-use crate::{IconAlertTriangle, IconSearch, ListMessage, SongRowsLoading};
+use crate::{IconAlertTriangle, IconRefreshCw, IconSearch, IconX, ListMessage, SongRowsLoading};
 
 /// Why no song is shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,10 +71,10 @@ pub fn SongListEmpty<R: SongRow>(
         NoSongs::Failed => (failure.clone(), t.modal_retry()),
         NoSongs::NoMatch(text) => (t.library_empty_tracks_query(&text), t.library_clear_filter()),
     };
-    let icon = if failed {
-        rsx! { IconAlertTriangle { size: 28 } }
+    let (icon, action_icon) = if failed {
+        (rsx! { IconAlertTriangle { size: 28 } }, rsx! { IconRefreshCw { size: 16 } })
     } else {
-        rsx! { IconSearch { size: 28 } }
+        (rsx! { IconSearch { size: 28 } }, rsx! { IconX { size: 16 } })
     };
     rsx! {
         div {
@@ -85,6 +85,7 @@ pub fn SongListEmpty<R: SongRow>(
                 icon,
                 title,
                 action,
+                action_icon,
                 on_action: move |()| {
                     if failed {
                         list.retry();

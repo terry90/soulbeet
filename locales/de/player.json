@@ -86,6 +86,11 @@
   "player.heart_reason_refused": "Dein Server hat die Änderung nicht angenommen.",
   "player.heart_reason_unsent": "Dein Server war nicht erreichbar.",
   "player.heart_reason_unsaved": "Er konnte auf diesem Gerät nicht gespeichert werden.",
+  "player.hearts_reason_gone": "Sie sind nicht mehr in deiner Mediathek.",
+  "player.hearts_failed": {
+    "one": "{count} Favorit konnte nicht geändert werden. {reason}",
+    "other": "{count} Favoriten konnten nicht geändert werden. {reason}"
+  },
   "player.heart_kept": "„{title}“ behalten und zu Favoriten hinzugefügt",
   "player.heart_kept_upgrade": "„{title}“ behalten und zu Favoriten hinzugefügt. Eine FLAC-Version folgt.",
   "player.heart_upgrade": "„{title}“ zu Favoriten hinzugefügt. Eine FLAC-Version folgt.",

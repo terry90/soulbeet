@@ -1509,9 +1509,6 @@
   .w-\[52\%\] {
     width: 52%;
   }
-  .w-\[52px\] {
-    width: 52px;
-  }
   .w-\[60\%\] {
     width: 60%;
   }
@@ -1790,6 +1787,9 @@
   }
   .min-w-\[200px\] {
     min-width: 200px;
+  }
+  .min-w-\[max\(24px\,var\(--song-number\,0px\)\)\] {
+    min-width: max(24px, var(--song-number,0px));
   }
   .min-w-fit {
     min-width: fit-content;
@@ -3579,9 +3579,6 @@
   .pr-\[12px\] {
     padding-right: 12px;
   }
-  .pr-\[14px\] {
-    padding-right: 14px;
-  }
   .pr-\[44px\] {
     padding-right: 44px;
   }
@@ -4902,10 +4899,6 @@
     content: var(--tw-content);
     inset-inline: 0px;
   }
-  .after\:-inset-y-\[5px\]::after {
-    content: var(--tw-content);
-    inset-block: calc(5px * -1);
-  }
   .after\:-inset-y-\[13px\]::after {
     content: var(--tw-content);
     inset-block: calc(13px * -1);
@@ -5622,29 +5615,8 @@
     }
   }
   @media (width < 373px) {
-    .max-\[373px\]\:sr-only {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      padding: 0;
-      margin: -1px;
-      overflow: hidden;
-      clip-path: inset(50%);
-      white-space: nowrap;
-      border-width: 0;
-    }
     .max-\[373px\]\:hidden {
       display: none;
-    }
-    .max-\[373px\]\:w-\[36px\] {
-      width: 36px;
-    }
-    .max-\[373px\]\:px-0 {
-      padding-inline: 0px;
-    }
-    .max-\[373px\]\:after\:-inset-x-\[4px\]::after {
-      content: var(--tw-content);
-      inset-inline: calc(4px * -1);
     }
   }
   @media (width < 359px) {
@@ -5728,6 +5700,12 @@
       display: -webkit-box;
       -webkit-box-orient: vertical;
       -webkit-line-clamp: 1;
+    }
+    .sm\:line-clamp-2 {
+      overflow: hidden;
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
     }
     .sm\:block {
       display: block;
@@ -6730,6 +6708,9 @@
       }
     }
   }
+  .\[\&_\*\]\:pointer-events-none * {
+    pointer-events: none;
+  }
   @container (width < 310px) {
     .\@max-\[310px\]\:\[\&_\.inline-grid\]\:hidden .inline-grid {
       display: none;
@@ -7328,7 +7309,7 @@ body {
   display: flex;
   align-items: center;
   gap: 9px;
-  padding: 10px 16px 10px 12px;
+  padding: 10px 16px;
   border: 0;
   border-radius: 22px;
   background: var(--beet-text-primary);
@@ -7339,6 +7320,9 @@ body {
   box-shadow: 0 3px 12px rgb(0 0 0 / 24%);
   pointer-events: none;
   user-select: none;
+}
+.beet-notice:has(> .beet-notice-check) {
+  padding-left: 12px;
 }
 .beet-notice-check {
   display: grid;

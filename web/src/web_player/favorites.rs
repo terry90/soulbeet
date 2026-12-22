@@ -8,10 +8,12 @@ use dioxus::fullstack::RequestError;
 use dioxus::logger::tracing::warn;
 use dioxus::prelude::*;
 use shared::client::{CurationResult, NavidromeSessionInfo, StarTrackRequest};
-use shared::failure::{Cause, Failure, RetryAdvice, Service};
-use ui::{current_translator, Auth, PlayerContext, PlayerTrack};
+use shared::failure::{Failure, FailureCode, RetryAdvice, Service};
+use ui::{
+    current_translator, hearts_back_text, Auth, HeartBack, HeartReason, PlayerContext, PlayerTrack,
+};
 
-use super::hearts::{self, heart_key, Heart};
+use super::hearts::{self, favorite_of, heart_key, Heart};
 use super::studio_context::WebStudioContext;
 use super::types::triage_guard_keys;
 use crate::navidrome_web::fetch_starred_tracks;
@@ -38,12 +40,14 @@ fn failure_of(error: &ServerFnError) -> Option<Failure> {
 }
 
 /// The server or the music server was not reached, or the session ended, so nothing was said
-/// about the song itself.
+/// about the song itself. Soulbeet has no 404 for a song, that is the answer of a proxy while it
+/// restarts.
 fn may_work_later(error: &ServerFnError) -> bool {
-    let later = |code: u16| matches!(code, 401 | 403 | 408 | 429) || code >= 500;
+    let later = |code: u16| matches!(code, 401 | 403 | 404 | 408 | 429) || code >= 500;
     match error {
         ServerFnError::Request(RequestError::Status(_, code)) => later(*code),
-        ServerFnError::Request(_) => true,
+        // Something else than Soulbeet answered, such as the sign-in page of a proxy.
+        ServerFnError::Request(_) | ServerFnError::Deserialization(_) => true,
         ServerFnError::ServerError { code, .. } => {
             later(*code)
                 || failure_of(error)
@@ -236,26 +240,88 @@ impl WebStudioContext {
         if key.is_empty() || (starred && track.is_discovery && is_decided) {
             return;
         }
-        let place = self
-            .starred_tracks
-            .peek()
-            .iter()
-            .position(|song| song.id == key);
-        let open = self.hearts.peek().get(&key).cloned();
-        let ask = self.hearts.write().press(&track, starred, place);
-        if self.hearts.peek().get(&key).is_none() {
+        // A new press decides, whatever Undo still holds back.
+        self.undo.withdraw(&ui::heart_undo_key(&key));
+        if self.press_heart(auth, player, &track, starred)
+            && !player.state_signal().peek().offline_only
+        {
+            let mut studio = *self;
+            self.in_provider(async move {
+                if let Some(back) = studio.send_heart(auth, player, key).await {
+                    studio.tell_hearts_back(&[back]);
+                }
+            });
+        }
+    }
+
+    /// A press in a list of favorites, which the song leaves with its heart. The server hears of
+    /// it when Undo is over.
+    pub fn star_among_favorites(
+        &mut self,
+        auth: Auth,
+        player: PlayerContext,
+        track: PlayerTrack,
+        starred: bool,
+    ) {
+        if starred {
+            self.star_track(auth, player, track, true);
+            return;
+        }
+        let mut studio = *self;
+        let key = heart_key(&track).to_string();
+        self.press_heart(auth, player, &track, false);
+        self.hearts.write().hold(&key);
+        let title = track.title.clone();
+        let (sent, left) = (key.clone(), key.clone());
+        ui::offer_heart_back(
+            self.undo,
+            &key,
+            &title,
+            move || studio.star_track(auth, player, track, true),
+            move || async move {
+                studio.hearts.write().release(&sent);
+                if player.state_signal().peek().offline_only {
+                    return;
+                }
+                if let Some(back) = studio.send_heart(auth, player, sent).await {
+                    studio.tell_hearts_back(&[back]);
+                }
+            },
+            move || {
+                // It is also written down, for a page that opens before this arrives.
+                let request = (studio.hearts.write().release(&left)).map(star_request);
+                if let Some(request) =
+                    request.filter(|_| !player.state_signal().peek().offline_only)
+                {
+                    crate::beacon::send("/api/curation/star", &request);
+                }
+            },
+        );
+    }
+
+    /// Shows a press and writes it down. Whether the server has to be asked now.
+    fn press_heart(
+        &mut self,
+        auth: Auth,
+        player: PlayerContext,
+        track: &PlayerTrack,
+        starred: bool,
+    ) -> bool {
+        let key = heart_key(track);
+        let place = (self.starred_tracks.peek().iter()).position(|song| song.id == key);
+        let open = self.hearts.peek().get(key).cloned();
+        let ask = self.hearts.write().press(track, starred, place);
+        if self.hearts.peek().get(key).is_none() {
             // Taken back before anything was sent.
             if let Some(open) = open {
                 self.release_heart(auth, &open.track);
                 self.take_heart_back(player, &open);
             }
-            return;
+            return false;
         }
-        self.show_heart(player, &track, starred, 0);
-        self.store_heart(auth, &track);
-        if ask && !player.state_signal().peek().offline_only {
-            self.in_provider(self.send_heart(auth, player, key));
-        }
+        self.show_heart(player, track, starred, 0);
+        self.store_heart(auth, track);
+        ask
     }
 
     fn store_heart(&self, auth: Auth, track: &PlayerTrack) {
@@ -335,7 +401,8 @@ impl WebStudioContext {
 
     fn place_in_favorites(&mut self, track: &PlayerTrack, id: &str, starred: bool, place: usize) {
         let there = self.starred_tracks.peek().iter().any(|song| song.id == id);
-        if id.is_empty() || there == starred {
+        // A list that is not known yet does not begin with the one song that was pressed.
+        if id.is_empty() || there == starred || !self.favorites.peek().known {
             return;
         }
         let mut favorites = self.starred_tracks.write();
@@ -343,55 +410,50 @@ impl WebStudioContext {
             favorites.retain(|song| song.id != id);
             return;
         }
-        let mut track = track.clone();
-        track.id = id.to_string();
-        track.starred = true;
-        track.is_discovery = false;
-        track.discovery_track_id = None;
-        track.days_remaining = None;
         let place = place.min(favorites.len());
-        favorites.insert(place, track);
+        favorites.insert(place, favorite_of(track, id));
     }
 
-    /// Asks the server until it has what the listener wants last.
-    async fn send_heart(mut self, auth: Auth, player: PlayerContext, mut key: String) {
-        let Some(user) = auth.peek_user_id() else {
-            return;
-        };
+    /// Asks the server until it has what the listener wants last. Returns a heart that went back.
+    async fn send_heart(
+        mut self,
+        auth: Auth,
+        player: PlayerContext,
+        mut key: String,
+    ) -> Option<HeartBack> {
+        let user = auth.peek_user_id()?;
         let session = *self.session_gen.peek();
         loop {
-            let Some(heart) = self.hearts.write().send(&key) else {
-                return;
-            };
-            let request = StarTrackRequest {
-                song_id: heart.track.id.clone(),
-                starred: heart.wished,
-                discovery_track_id: heart.track.discovery_track_id.clone(),
-            };
-            let answer = auth.call(api::curation_star(request)).await;
+            let heart = self.hearts.write().send(&key)?;
+            let answer = auth.call(api::curation_star(star_request(&heart))).await;
             if session != *self.session_gen.peek() || auth.peek_user_id().as_ref() != Some(&user) {
-                return;
+                return None;
             }
             match answer {
-                Ok(done) => match self.heart_settled(auth, player, &heart, &done) {
-                    Some(next) => key = next,
-                    None => return,
-                },
+                Ok(done) => key = self.heart_settled(auth, player, &heart, &done)?,
                 Err(error) if may_work_later(&error) => {
                     warn!("A heart waits for the server: {error}");
                     self.hearts.write().lost(&key);
-                    return;
+                    return None;
                 }
                 Err(error) => {
                     let back = self.hearts.write().refused(&key);
                     self.release_heart(auth, &heart.track);
-                    if let Some(back) = back {
-                        self.take_heart_back(player, &back);
-                        self.show_toast(refusal_text(&back, &error));
-                    }
-                    return;
+                    let back = back?;
+                    self.take_heart_back(player, &back);
+                    return Some(HeartBack {
+                        title: back.track.title,
+                        starred: back.wished,
+                        reason: refusal(&error),
+                    });
                 }
             }
+        }
+    }
+
+    fn tell_hearts_back(&mut self, hearts: &[HeartBack]) {
+        if let Some(text) = hearts_back_text(current_translator(), hearts) {
+            self.show_toast(text);
         }
     }
 
@@ -412,6 +474,9 @@ impl WebStudioContext {
         };
         let next = self.hearts.write().answered(heart, id);
         self.release_heart(auth, track);
+        if let Some(open) = (next.as_ref()).and_then(|key| self.hearts.peek().get(key).cloned()) {
+            self.store_heart(auth, &open.track);
+        }
         let kept = done.promoted_discovery || (heart.wished && track.is_discovery);
         // A press that is still open shows what the listener wants.
         let starred = match &next {
@@ -519,75 +584,106 @@ impl WebStudioContext {
     }
 
     /// One after the other, and only until one finds that the server is still away.
-    async fn send_waiting_hearts(self, auth: Auth, player: PlayerContext) {
+    async fn send_waiting_hearts(mut self, auth: Auth, player: PlayerContext) {
+        let mut back = Vec::new();
         let waiting = self.hearts.peek().waiting();
         for key in waiting {
             if player.state_signal().peek().offline_only || !self.favorites.peek().known {
-                return;
+                break;
             }
-            self.send_heart(auth, player, key.clone()).await;
+            back.extend(self.send_heart(auth, player, key.clone()).await);
             if self.hearts.peek().waiting().contains(&key) {
-                return;
+                break;
             }
         }
+        self.tell_hearts_back(&back);
     }
 }
 
-fn refusal_text(heart: &Heart, error: &ServerFnError) -> String {
-    let t = current_translator();
-    // The answer of Navidrome for an id it does not know.
-    let is_gone = |cause: &Cause| cause.service == Service::Navidrome && cause.status == Some(70);
-    let reason = match failure_of(error).and_then(|failure| failure.cause) {
-        Some(cause) if is_gone(&cause) => t.player_heart_reason_gone(),
-        _ => t.player_heart_reason_refused(),
-    };
-    if heart.wished {
-        t.player_heart_add_failed(&heart.track.title, reason)
+fn star_request(heart: &Heart) -> StarTrackRequest {
+    StarTrackRequest {
+        song_id: heart.track.id.clone(),
+        starred: heart.wished,
+        discovery_track_id: heart.track.discovery_track_id.clone(),
+    }
+}
+
+fn refusal(error: &ServerFnError) -> HeartReason {
+    let is_gone = failure_of(error).is_some_and(|failure| {
+        // Soulbeet looked for the song in vain, or it went before Navidrome was asked for the heart.
+        failure.code == FailureCode::UnknownHandle
+            || (failure.cause).is_some_and(|cause| {
+                cause.service == Service::Navidrome && cause.status == Some(70)
+            })
+    });
+    if is_gone {
+        HeartReason::Gone
     } else {
-        t.player_heart_remove_failed(&heart.track.title, reason)
+        HeartReason::Refused
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use shared::failure::{FailureCode, Stage};
+    use shared::failure::Stage;
+
+    fn answer(code: u16, failure: Option<Failure>) -> ServerFnError {
+        ServerFnError::ServerError {
+            message: "no".into(),
+            code,
+            details: failure.and_then(|failure| serde_json::to_value(failure).ok()),
+        }
+    }
 
     #[test]
-    fn a_refused_heart_says_why_in_plain_words() {
-        let heart = |wished: bool| {
-            let track = PlayerTrack {
-                id: "a".into(),
-                title: "Undertow".into(),
-                starred: !wished,
-                ..PlayerTrack::default()
-            };
-            let mut hearts = hearts::Hearts::default();
-            hearts.press(&track, wished, None);
-            hearts.get("a").cloned().unwrap()
-        };
-        let refused = |status| {
+    fn a_song_that_is_gone_is_told_from_a_change_that_was_refused() {
+        let gone = Failure::new(
+            FailureCode::UnknownHandle,
+            Stage::Input,
+            RetryAdvice::NotRetryable,
+            "This song is no longer in your library.",
+        );
+        assert_eq!(refusal(&answer(409, Some(gone))), HeartReason::Gone);
+        let navidrome = |status| {
             let message = "Navidrome error 70: data not found";
-            let failure = Failure::new(
+            Failure::new(
                 FailureCode::NavidromeRefused,
                 Stage::LibraryCheck,
                 RetryAdvice::NotRetryable,
                 message,
             )
-            .with_cause(Service::Navidrome, Some(status), message);
-            ServerFnError::ServerError {
-                message: message.into(),
-                code: 409,
-                details: serde_json::to_value(failure).ok(),
-            }
+            .with_cause(Service::Navidrome, Some(status), message)
         };
         assert_eq!(
-            refusal_text(&heart(false), &refused(70)),
-            "Couldn’t remove “Undertow” from favorites. It is no longer in your library."
+            refusal(&answer(409, Some(navidrome(70)))),
+            HeartReason::Gone
         );
         assert_eq!(
-            refusal_text(&heart(true), &refused(50)),
-            "Couldn’t add “Undertow” to favorites. Your server didn’t accept the change."
+            refusal(&answer(409, Some(navidrome(50)))),
+            HeartReason::Refused
         );
+        for failure in [navidrome(70), navidrome(50)] {
+            assert!(!may_work_later(&answer(409, Some(failure))));
+        }
+    }
+
+    #[test]
+    fn what_a_proxy_says_while_soulbeet_restarts_takes_no_heart_back() {
+        assert!(may_work_later(&ServerFnError::Deserialization(
+            "expected value".into()
+        )));
+        for code in [404, 502, 503] {
+            let status = RequestError::Status("not found".into(), code);
+            assert!(may_work_later(&ServerFnError::Request(status)), "{code}");
+            assert!(may_work_later(&answer(code, None)), "{code}");
+        }
+        let away = Failure::new(
+            FailureCode::NavidromeUnreachable,
+            Stage::LibraryCheck,
+            RetryAdvice::SameSourceLater,
+            "Navidrome did not answer.",
+        );
+        assert!(may_work_later(&answer(409, Some(away))));
     }
 }

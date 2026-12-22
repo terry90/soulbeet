@@ -11,8 +11,9 @@ use ui::{
     resolve_playlist_mix_sleeve_slug, use_player, ArtFallbackKind, CollectionActions, ConfirmModal,
     CoverImage, IconChevronLeft, IconCloudCheck, IconCopy, IconDownload, IconListPlus, IconPencil,
     IconPlay, IconRefreshCw, IconShuffle, IconTrash2, LibrarySection, MenuTone, Modal,
-    PlaylistArtwork, PlaylistCategory, PlaylistImportModal, PlaylistLibraryButtons, SectionPicker,
-    StudioMenuDivider, StudioMenuItem, StudioNavSection, TrackRow, TrackRowState, SONG_ROWS,
+    PlaylistArtwork, PlaylistCategory, PlaylistImportModal, PlaylistLibraryButtons, SectionCount,
+    SectionPicker, StripTab, StudioMenuDivider, StudioMenuItem, StudioNavSection, TrackRow,
+    TrackRowState, SONG_ROWS,
 };
 
 fn desktop_playlist_cover_url(pl: &LocalPlaylist) -> Option<String> {
@@ -262,7 +263,7 @@ pub fn LibraryView(
                     page: "library",
                     page_name: t.library_title(),
                     aria_label: t.library_sections_aria(),
-                    sections: SECTIONS.map(|section| (section, None)).to_vec(),
+                    sections: SECTIONS.to_vec(),
                     current: active_tab(),
                     on_select: move |section| active_tab.set(section),
                     beside_for: LibraryTab::Playlists,
@@ -286,6 +287,12 @@ pub fn LibraryView(
             }
 
             // Tab Content
+            div {
+            id: format!("library-panel-{}", active_tab().id()),
+            role: "tabpanel",
+            aria_label: active_tab().label(t),
+            tabindex: "0",
+            class: "focus:outline-none",
             match active_tab() {
                 LibraryTab::Playlists => {
                     let overlaid_mixes = studio.overlaid_contextual_mixes();
@@ -358,7 +365,7 @@ pub fn LibraryView(
                                     rsx! {
                                         if !user_items.is_empty() {
                                             div { class: "space-y-2",
-                                                p { class: "px-1 tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
+                                                p { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
                                                     "{t.nav_your_playlists()}"
                                                 }
                                                 for (item, category) in user_items.iter() {
@@ -399,7 +406,7 @@ pub fn LibraryView(
 
                                         if !mix_items.is_empty() || !synth_preparing_mixes.is_empty() {
                                             div { class: "space-y-2",
-                                                p { class: "px-1 tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
+                                                p { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
                                                     "{t.library_discovery_and_mixes()}"
                                                 }
                                                 for (item, category) in mix_items.iter() {
@@ -1034,6 +1041,9 @@ pub fn LibraryView(
                         {
                             let albums = albums_res.read().clone().unwrap_or_default();
                             rsx! {
+                                if !albums.is_empty() {
+                                    SectionCount { text: t.library_album_count(albums.len() as u64) }
+                                }
                                 div { class: "grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-3",
                                     for (album, is_pinned) in albums.iter() {
                                         {
@@ -1273,6 +1283,7 @@ pub fn LibraryView(
                                 }
                             } else {
                                 rsx! {
+                                    SectionCount { text: t.library_artist_count(artists.len() as u64) }
                                     div { class: "grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-3",
                                         for artist in artists.iter() {
                                             {
@@ -1324,6 +1335,7 @@ pub fn LibraryView(
                 LibraryTab::Stats => rsx! {
                     StatsPanel {}
                 },
+            }
             }
 
             // Create / Edit Playlist Modal

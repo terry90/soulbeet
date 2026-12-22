@@ -187,13 +187,16 @@ pub(super) fn spawn_acquire_request(
 }
 
 impl WebStudioContext {
+    /// The favorites as every list shows and plays them, without what waits for Undo.
     pub fn use_starred_tracks(self) -> Rc<[PlayerTrack]> {
         use_memo(move || {
             let deleted = self.deleted_song_ids.read();
+            let leaving = self.pending_drops.read();
             self.starred_tracks
                 .read()
                 .iter()
                 .filter(|t| !deleted.contains(&t.id))
+                .filter(|t| !is_player_track_hidden_by_pending_drop(&leaving, t))
                 .cloned()
                 .map(|mut track| {
                     self.apply_curation_overrides(&mut track);

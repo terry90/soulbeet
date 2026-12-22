@@ -234,7 +234,11 @@ pub fn StudioSelect(props: StudioSelectProps) -> Element {
     } else {
         "border-beet-border-default hover:border-beet-border-strong hover:bg-beet-surface-high/40 bg-beet-sunken"
     };
-    let option_gap = if sections { "gap-[10px]" } else { "gap-3" };
+    let (trigger_gap, option_gap) = if sections {
+        ("gap-[10px]", "gap-[10px]")
+    } else {
+        ("gap-2", "gap-3")
+    };
     let listbox_align = if props.align_right {
         "right-0 left-auto"
     } else {
@@ -372,7 +376,7 @@ pub fn StudioSelect(props: StudioSelectProps) -> Element {
                 aria_activedescendant: active_descendant,
                 aria_label: props.aria_label.clone(),
                 disabled,
-                class: "w-full {trigger_size} border text-sm text-left flex items-center justify-between gap-2 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none focus-visible:border-beet-leaf-solid/60 {trigger_border}",
+                class: "w-full {trigger_size} border text-sm text-left flex items-center justify-between {trigger_gap} transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none focus-visible:border-beet-leaf-solid/60 {trigger_border}",
                 onclick: move |evt: MouseEvent| {
                     evt.stop_propagation();
                     if disabled || total_options == 0 {

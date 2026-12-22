@@ -2,52 +2,14 @@
 //! they do not.
 
 use std::collections::HashMap;
-use std::rc::Rc;
 
 use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 
-use super::downloads::focus;
-use super::tab_strip::next_tab;
+use super::tab_strip::{TabButton, TabButtons};
 use crate::{SelectOption, StripTab, StudioSelect};
 
-/// Between the tabs and what stands beside them.
-const GAP: f64 = 12.0;
-
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-struct Widths {
-    names: f64,
-    counts: f64,
-    beside: f64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Look {
-    Tabs { counts: bool },
-    List,
-}
-
-impl Widths {
-    /// The names alone decide between tabs and list, so nothing changes when counts arrive.
-    fn look(self, room: f64) -> Look {
-        // Sizes are rounded to fractions of a pixel.
-        let room = room + 0.5;
-        let beside = if self.beside > 0.0 {
-            self.beside + GAP
-        } else {
-            0.0
-        };
-        if self.names <= room {
-            Look::Tabs {
-                counts: self.counts + beside <= room,
-            }
-        } else {
-            Look::List
-        }
-    }
-}
-
-/// Chooses a section. A tab has the id `{page}-tab-{id}` and shows the panel `{page}-panel-{id}`.
+/// Chooses a section. How much is in it stands in the section itself, so no tab ever moves.
 #[component]
 pub fn SectionPicker<T: StripTab>(
     page: &'static str,
@@ -55,8 +17,7 @@ pub fn SectionPicker<T: StripTab>(
     #[props(into)]
     page_name: String,
     #[props(into)] aria_label: String,
-    /// With what is in each of them, once that is known.
-    sections: Vec<(T, Option<String>)>,
+    sections: Vec<T>,
     current: T,
     on_select: Callback<T>,
     /// Buttons of the section `beside_for`. They take the line below where there is no room.
@@ -65,15 +26,15 @@ pub fn SectionPicker<T: StripTab>(
     #[props(default)] beside_for: Option<T>,
 ) -> Element {
     const BAR: &str = "flex items-center gap-[4px] p-[4px] rounded-[12px] border";
-    const TAB: &str = "inline-flex items-center justify-center gap-[6px] shrink-0 h-[36px] px-[11px] rounded-[8px] border text-[13px] font-medium whitespace-nowrap";
+    const TAB: &str = "inline-flex items-center justify-center shrink-0 h-[36px] px-[11px] rounded-[8px] border text-[13px] font-medium whitespace-nowrap";
     let t = use_i18n();
     let mut room = use_signal(|| None::<f64>);
-    let mut widths = use_signal(Widths::default);
-    let mut buttons = use_signal(HashMap::<&'static str, Rc<MountedData>>::new);
+    let mut needed = use_signal(|| 0.0);
+    let buttons: TabButtons = use_signal(HashMap::new);
     let width = |e: &Event<ResizeData>| e.get_border_box_size().map(|size| size.width);
-    let look = use_memo(move || widths().look(room().unwrap_or(f64::INFINITY)));
-    let ids: Vec<T> = sections.iter().map(|(section, _)| *section).collect();
-    let icons = ids.clone();
+    // Sizes are rounded to fractions of a pixel.
+    let fits = use_memo(move || room().is_none_or(|room| needed() <= room + 0.5));
+    let (icons, ids) = (sections.clone(), sections.clone());
 
     rsx! {
         div {
@@ -85,51 +46,29 @@ pub fn SectionPicker<T: StripTab>(
                     room.set(Some(width));
                 }
             },
-            // What the tabs take without and with their counts, measured and never shown.
+            // What the tabs take, measured and never shown.
             div { class: "absolute inset-x-0 h-0 overflow-hidden invisible", aria_hidden: "true",
-                for with_counts in [false, true] {
-                    div {
-                        key: "{with_counts}",
-                        class: "{BAR} w-max border-transparent",
-                        onresize: move |e: Event<ResizeData>| {
-                            if let Ok(width) = width(&e) {
-                                let mut widths = widths.write();
-                                if with_counts {
-                                    widths.counts = width;
-                                } else {
-                                    widths.names = width;
-                                }
-                            }
-                        },
-                        for (section, count) in sections.iter() {
-                            span { key: "{section.id()}", class: "{TAB} border-transparent",
-                                "{section.label(t)}"
-                                if let Some(count) = count.as_ref().filter(|_| with_counts) {
-                                    span { class: "tabular-nums-mono text-[11px]", "{count}" }
-                                }
-                            }
+                div {
+                    class: "{BAR} w-max border-transparent",
+                    onresize: move |e: Event<ResizeData>| {
+                        if let Ok(width) = width(&e) {
+                            needed.set(width);
+                        }
+                    },
+                    for section in sections.iter() {
+                        span { key: "{section.id()}", class: "{TAB} border-transparent",
+                            "{section.label(t)}"
                         }
                     }
                 }
-                if let Some(beside) = &beside {
-                    div {
-                        class: "w-max",
-                        onresize: move |e: Event<ResizeData>| {
-                            if let Ok(width) = width(&e) {
-                                widths.write().beside = width;
-                            }
-                        },
-                        {beside.clone()}
-                    }
-                }
             }
-            match look() {
-                Look::List => rsx! {
+            match fits() {
+                false => rsx! {
                     StudioSelect {
                         value: current.id(),
                         options: sections
                             .iter()
-                            .map(|(section, _)| SelectOption::new(section.id(), section.label(t)))
+                            .map(|section| SelectOption::new(section.id(), section.label(t)))
                             .collect::<Vec<_>>(),
                         aria_label,
                         sections_of: page_name,
@@ -144,44 +83,22 @@ pub fn SectionPicker<T: StripTab>(
                         },
                     }
                 },
-                Look::Tabs { counts } => rsx! {
+                true => rsx! {
                     div {
                         role: "tablist",
                         aria_label,
                         class: "{BAR} w-max bg-beet-surface-low border-beet-border-subtle",
-                        for (nth, (section, count)) in sections.iter().cloned().enumerate() {
-                            button {
+                        for (nth, section) in sections.iter().enumerate() {
+                            TabButton {
                                 key: "{section.id()}",
-                                id: "{page}-tab-{section.id()}",
-                                r#type: "button",
-                                role: "tab",
-                                tabindex: if current == section { "0" } else { "-1" },
-                                aria_selected: if current == section { "true" } else { "false" },
-                                aria_controls: (current == section).then(|| format!("{page}-panel-{}", section.id())),
-                                class: "{TAB} relative before:absolute before:inset-x-0 before:-inset-y-[4px] transition-colors cursor-pointer",
-                                class: if current == section {
-                                    "bg-beet-surface-high border-beet-border-default text-beet-text-primary"
-                                } else {
-                                    "border-transparent text-beet-text-secondary hover:text-beet-text-primary"
-                                },
-                                onmounted: move |e| {
-                                    buttons.write().insert(section.id(), e.data());
-                                },
-                                onclick: move |_| on_select.call(section),
-                                onkeydown: {
-                                    let ids = ids.clone();
-                                    move |e: Event<KeyboardData>| {
-                                        if let Some(next) = next_tab(&e.key(), nth, ids.len()) {
-                                            e.prevent_default();
-                                            on_select.call(ids[next]);
-                                            focus(buttons.peek().get(ids[next].id()).cloned());
-                                        }
-                                    }
-                                },
+                                page,
+                                tabs: sections.clone(),
+                                nth,
+                                current,
+                                on_select,
+                                buttons,
+                                class: TAB,
                                 "{section.label(t)}"
-                                if let Some(count) = count.filter(|_| counts) {
-                                    span { class: "tabular-nums-mono text-[11px] opacity-75", "{count}" }
-                                }
                             }
                         }
                     }
@@ -191,6 +108,14 @@ pub fn SectionPicker<T: StripTab>(
                 {beside}
             }
         }
+    }
+}
+
+/// How much is in the open section, in the line above its grid or list.
+#[component]
+pub fn SectionCount(#[props(into)] text: String) -> Element {
+    rsx! {
+        p { class: "mb-[12px] text-[13px] leading-[18px] text-beet-text-secondary", "{text}" }
     }
 }
 
@@ -238,7 +163,7 @@ mod tests {
                 page: "library",
                 page_name: "Library",
                 aria_label: "Library sections",
-                sections: vec![(Section::Songs, Some("1,444".into())), (Section::Favorites, None)],
+                sections: vec![Section::Songs, Section::Favorites],
                 current: Section::Songs,
                 on_select: |section: Section| CHOSEN.with_borrow_mut(|all| all.push(section.id())),
                 beside: rsx! { button { "New Playlist" } },
@@ -248,48 +173,20 @@ mod tests {
     }
 
     #[test]
-    fn counts_need_room_for_everything_and_never_turn_tabs_into_a_list() {
-        let widths = Widths {
-            names: 600.0,
-            counts: 750.0,
-            beside: 300.0,
-        };
-        assert_eq!(widths.look(1062.0), Look::Tabs { counts: true });
-        assert_eq!(widths.look(1061.0), Look::Tabs { counts: false });
-        assert_eq!(widths.look(600.0), Look::Tabs { counts: false });
-        assert_eq!(widths.look(599.0), Look::List);
-        assert_eq!(
-            Widths {
-                beside: 0.0,
-                ..widths
-            }
-            .look(750.0),
-            Look::Tabs { counts: true }
-        );
-    }
-
-    #[test]
     fn a_narrow_page_has_one_button_with_the_section_that_opens_all_of_them() {
         let mut dom = VirtualDom::new(page);
         let sizes = listeners(&mut dom, "resize");
-        let [room, names, counts, beside] = sizes[..] else {
-            panic!("the row, both copies and what stands beside them")
+        let [room, names] = sizes[..] else {
+            panic!("the row and the names")
         };
         assert!(dioxus_ssr::render(&dom).starts_with("<div class=\"relative flex flex-wrap items-center justify-between gap-x-[12px] gap-y-[16px] invisible"));
-        for (part, width) in [
-            (names, 200.0),
-            (counts, 250.0),
-            (beside, 100.0),
-            (room, 390.0),
-        ] {
-            resize(&mut dom, part, width);
-        }
+        resize(&mut dom, names, 200.0);
+        resize(&mut dom, room, 199.6);
         let wide = dioxus_ssr::render(&dom);
         assert!(
             wide.contains(r#"role="tablist""#) && wide.contains(r#"id="library-tab-songs""#),
             "{wide}"
         );
-        assert!(wide.contains("opacity-75\">1,444<"), "{wide}");
         assert!(!wide.contains("combobox"), "{wide}");
 
         resize(&mut dom, room, 190.0);
@@ -299,11 +196,7 @@ mod tests {
             "{narrow}"
         );
         assert!(narrow.contains(">Library</span>"), "{narrow}");
-        assert_eq!(
-            narrow.matches("New Playlist").count(),
-            2,
-            "measured and shown: {narrow}"
-        );
+        assert_eq!(narrow.matches("New Playlist").count(), 1, "{narrow}");
     }
 
     #[test]

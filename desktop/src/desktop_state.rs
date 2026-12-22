@@ -1174,7 +1174,7 @@ pub async fn load_local_top_genres(core: &SoulbeetCore) -> Vec<String> {
     .unwrap_or_default()
 }
 
-const HOME_STARRED_PREVIEW: i64 = 10;
+pub const HOME_STARRED_PREVIEW: i64 = 10;
 
 pub enum StarredPlay {
     All,
@@ -2555,6 +2555,10 @@ pub struct DesktopStudio {
     pub sound_profile_req_id: Signal<Arc<AtomicU64>>,
     pub notices: ui::Notices,
     pub library_revision: Signal<u64>,
+    /// How many of these a heart alone was the reason for.
+    heart_bumps: Signal<u64>,
+    pub pressed_hearts: Signal<hearts::PressedHearts>,
+    pub refreshing_favorites: Signal<bool>,
     pub mpv_cmd_tx: Signal<Option<mpsc::Sender<MpvCommand>>>,
     pub mpv_error: Signal<Option<String>>,
     pub load_gen: Signal<Arc<AtomicU64>>,
@@ -5109,6 +5113,7 @@ impl DesktopStudio {
                 }
 
                 if became_connected {
+                    studio.drain_outbox_bg();
                     if matches!(*studio.endless_sync.peek(), EndlessSync::Failed | EndlessSync::Unavailable) {
                         studio.retry_endless_settings(player);
                     }
@@ -5438,12 +5443,17 @@ impl DesktopStudio {
                                     studio.refresh_discovery_history();
                                     continue;
                                 }
-                                if let Some(ref patch) = curation_patch {
+                                if let Some(mut patch) = curation_patch {
+                                    if patch.starred.is_some()
+                                        && hearts::is_older(&core, &patch.song_id).await
+                                    {
+                                        patch.starred = None;
+                                    }
                                     apply_desktop_remote_curation_patch(
                                         &mut studio,
                                         player,
                                         &core,
-                                        patch,
+                                        &patch,
                                     );
                                 }
                                 applied_revisions.set(domain, rev);
@@ -5874,6 +5884,10 @@ impl DesktopStudio {
 
     async fn finish_curation(&mut self, core: &Arc<SoulbeetCore>, guard_keys: &[String]) {
         self.bump_library();
+        self.send_curation(core, guard_keys).await;
+    }
+
+    async fn send_curation(&mut self, core: &Arc<SoulbeetCore>, guard_keys: &[String]) {
         self.refresh_outbox_counts().await;
         if !self.is_current_core(core) {
             return;
@@ -6017,7 +6031,14 @@ impl DesktopStudio {
         });
     }
 
-    pub fn star_track(&mut self, player: PlayerContext, track: PlayerTrack, starred: bool) {
+    /// `undone` puts a heart back that was taken off a moment ago.
+    fn press_heart(
+        &mut self,
+        player: PlayerContext,
+        track: PlayerTrack,
+        starred: bool,
+        undone: bool,
+    ) {
         let promoted = starred && track.is_discovery;
         let disc_id = track.discovery_track_id.clone();
         let song_id = track.id.clone();
@@ -6125,6 +6146,7 @@ impl DesktopStudio {
             return;
         };
         let mut studio = *self;
+        let number = self.pressed_hearts.write().press(&track, starred);
         spawn_studio_task(self.core, async move {
             if !studio.is_current_core(&core) {
                 return;
@@ -6140,6 +6162,11 @@ impl DesktopStudio {
                 return;
             }
             if let Err(err) = res {
+                tracing::warn!("Could not save a favorite: {err}");
+                // A newer press of the same song decides.
+                if !studio.pressed_hearts.write().take_back(number) {
+                    return;
+                }
                 if !song_id.is_empty() {
                     player.state_signal().write().apply_curation_update(
                         &song_id,
@@ -6181,12 +6208,11 @@ impl DesktopStudio {
                     }
                 }
                 studio.push_mini_snapshot(player);
-                tracing::warn!("Could not save a favorite: {err}");
                 let t = studio.settings_translator();
-                let reason = t.player_heart_reason_unsaved();
-                studio.notices.show(hearts::heart_failed_text(&track.title, starred, reason, t));
+                studio.notices.show(hearts::unsaved_text(&track, starred, t));
                 return;
             }
+            studio.pressed_hearts.write().saved(number);
             if promoted {
                 player
                     .state_signal()
@@ -6197,8 +6223,14 @@ impl DesktopStudio {
                 let kept = studio.settings_translator().player_heart_kept(&track.title);
                 studio.notices.show(kept);
             }
+            // More than a heart changed, or the song goes back to a place only the local copy knows.
+            if promoted || undone {
+                studio.bump_library();
+            } else {
+                studio.bump_library_for_heart();
+            }
             studio
-                .finish_curation(&core, if promoted { &guard_keys } else { &[] })
+                .send_curation(&core, if promoted { &guard_keys } else { &[] })
                 .await;
         });
     }
@@ -7175,7 +7207,7 @@ impl DesktopStudio {
         self.drain_preview_history(core.clone());
         let mut studio = *self;
         spawn(async move {
-            let _ = core.drain_outbox().await;
+            let _ = core.send_waiting().await;
             studio.refresh_outbox_counts().await;
         });
     }
@@ -8374,7 +8406,7 @@ impl DesktopStudio {
             if let Some(core) = old_core {
                 // The last chance with this session. The rest waits until the account is back.
                 if !core.is_offline_only() {
-                    let _ = tokio::time::timeout(SIGN_OUT_SEND, core.drain_outbox()).await;
+                    let _ = tokio::time::timeout(SIGN_OUT_SEND, core.send_waiting()).await;
                 }
                 core.set_soulbeet_auth(None).await;
                 if let Err(err) = core.clear_locale_state().await {
@@ -8431,6 +8463,8 @@ impl DesktopStudio {
         self.selected_playlist_id.set(None);
         self.selected_album_id.set(None);
         self.selected_artist_id.set(None);
+        self.pressed_hearts.set(Default::default());
+        self.refreshing_favorites.set(false);
         self.inspected_track.set(None);
         self.active_drawer.set(None);
         self.guard_modal_track.set(None);
@@ -10021,6 +10055,9 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let guard_loading = use_signal(|| false);
     let notices = ui::use_notices();
     let library_revision = use_signal(|| 0u64);
+    let heart_bumps = use_signal(|| 0u64);
+    let pressed_hearts = use_signal(hearts::PressedHearts::default);
+    let refreshing_favorites = use_signal(|| false);
     let mpv_cmd_tx = use_signal(|| None::<mpsc::Sender<MpvCommand>>);
     let mpv_error = use_signal(|| None::<String>);
     let load_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
@@ -10211,6 +10248,9 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         sound_profile_req_id,
         notices,
         library_revision,
+        heart_bumps,
+        pressed_hearts,
+        refreshing_favorites,
         mpv_cmd_tx,
         mpv_error,
         load_gen,

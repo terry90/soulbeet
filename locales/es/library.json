@@ -31,6 +31,7 @@
   "undo.dropped": "Se descartó «{title}»",
   "undo.deleting": "Eliminando «{title}» de la biblioteca",
   "undo.hiding": "Ocultando «{title}» de tus mix",
+  "undo.unfavorited": "Se quitó «{title}» de favoritos",
   "undo.restored": "Se restauró «{title}»",
   "undo.drop_failed": "No se pudo descartar «{title}»: {error}",
   "undo.delete_failed": "No se pudo eliminar «{title}»: {error}",
@@ -1456,6 +1457,7 @@
     "one": "{count} álbum",
     "other": "{count} álbumes"
   },
+  "library.album_count_more": "{formatted}+ álbumes",
   "library.artist_count": {
     "one": "{count} artista",
     "other": "{count} artistas"

@@ -76,6 +76,9 @@ pub fn ListStatus(
     /// The place of the list says the same, and a screen reader needs to hear it once.
     #[props(default)]
     said_below: bool,
+    /// The words take a second line on a wide window, too, before they are cut.
+    #[props(default)]
+    in_two_lines: bool,
 ) -> Element {
     let t = use_i18n();
     let busy = tone == ListStatusTone::Busy;
@@ -101,7 +104,10 @@ pub fn ListStatus(
                 // The words are spoken below, once they are settled.
                 aria_hidden: (!busy).then_some("true"),
                 span { class: "sm:hidden line-clamp-2", "{text.phone}" }
-                span { class: "hidden sm:block truncate", "{text.wide}" }
+                span {
+                    class: if in_two_lines { "hidden sm:line-clamp-2" } else { "hidden sm:block truncate" },
+                    "{text.wide}"
+                }
             }
             span { class: "sr-only", role: "status", aria_live: "polite",
                 if !busy && !said_below {

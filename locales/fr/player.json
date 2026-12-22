@@ -86,6 +86,11 @@
   "player.heart_reason_refused": "Votre serveur n’a pas accepté la modification.",
   "player.heart_reason_unsent": "Votre serveur est resté injoignable.",
   "player.heart_reason_unsaved": "Il n’a pas pu être enregistré sur cet appareil.",
+  "player.hearts_reason_gone": "Ils ne sont plus dans votre bibliothèque.",
+  "player.hearts_failed": {
+    "one": "Impossible de modifier {count} favori. {reason}",
+    "other": "Impossible de modifier {count} favoris. {reason}"
+  },
   "player.heart_kept": "« {title} » gardé et ajouté aux favoris",
   "player.heart_kept_upgrade": "« {title} » gardé et ajouté aux favoris. Une version FLAC va suivre.",
   "player.heart_upgrade": "« {title} » ajouté aux favoris. Une version FLAC va suivre.",

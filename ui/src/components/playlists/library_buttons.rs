@@ -1,9 +1,19 @@
 use dioxus::prelude::*;
-use soulbeet_i18n::{use_i18n, Locale};
+use soulbeet_i18n::use_i18n;
 
+use crate::components::song_list::{ToolButton, ONE_LINE, PILL, WORDED};
 use crate::{IconListPlus, IconPlus};
 
-const PILL: &str = "relative shrink-0 inline-flex items-center justify-center gap-[6px] h-[36px] px-[16px] rounded-full border text-[13px] leading-[18px] font-semibold whitespace-nowrap cursor-pointer transition-[color,background-color,border-color,filter] after:absolute after:inset-x-0 after:-inset-y-[5px] disabled:opacity-40 disabled:cursor-not-allowed";
+const GAP: f64 = 8.0;
+/// Widest a round button gets.
+const CIRCLE: f64 = 44.0;
+
+/// Which of the two keep their word in `room`. New Playlist loses its word first, a plus says it too.
+fn words(new: f64, import: f64, room: f64) -> (bool, bool) {
+    // Sizes are rounded to fractions of a pixel.
+    let room = room + 0.5 - GAP;
+    (new + import <= room, CIRCLE + import <= room)
+}
 
 /// New Playlist and Import Playlist, always side by side.
 #[component]
@@ -14,35 +24,63 @@ pub fn PlaylistLibraryButtons(
     #[props(default)]
     disabled: Option<&'static str>,
 ) -> Element {
+    const LOOK: &str = "font-semibold";
     let t = use_i18n();
-    let new = t.playlists_new_title();
-    // Only the English words fit beside each other on the narrowest phones.
-    let (fold, words) = match t.0 {
-        Locale::En => ("", ""),
-        _ => (
-            "max-[373px]:w-[36px] max-[373px]:px-0 max-[373px]:after:-inset-x-[4px]",
-            "max-[373px]:sr-only",
-        ),
-    };
+    let (new, import) = (t.playlists_new_title(), t.playlists_import_title());
+    let mut room = use_signal(|| f64::INFINITY);
+    let mut widths = use_signal(|| [0.0; 2]);
+    let shown = use_memo(move || words(widths()[0], widths()[1], room()));
+    let width = |e: &Event<ResizeData>| e.get_border_box_size().map(|size| size.width);
+    let needed = widths()[0] + GAP + widths()[1];
     rsx! {
-        div { class: "flex items-center gap-[8px]",
-            button {
-                r#type: "button",
-                disabled: disabled.is_some(),
-                title: disabled.unwrap_or(new),
-                class: "{PILL} {fold} border-transparent bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105",
-                onclick: move |_| on_new.call(()),
-                IconPlus { size: 16 }
-                span { class: "{words}", "{new}" }
+        div {
+            class: "relative min-w-0",
+            // As wide as with both words, so that leaving one out makes no new room for it.
+            style: (needed > GAP).then(|| format!("flex: 0 1 {needed}px")),
+            onresize: move |e: Event<ResizeData>| {
+                if let Ok(width) = width(&e) {
+                    room.set(width);
+                }
+            },
+            // The words, measured and never shown.
+            div { class: "absolute inset-x-0 h-0 overflow-hidden invisible", aria_hidden: "true",
+                div { class: "flex w-max",
+                    for (place, word) in [new, import].into_iter().enumerate() {
+                        span {
+                            key: "{place}",
+                            class: "{PILL} {ONE_LINE} {WORDED} {LOOK}",
+                            onresize: move |e: Event<ResizeData>| {
+                                if let Ok(width) = width(&e) {
+                                    widths.write()[place] = width;
+                                }
+                            },
+                            span { class: "w-[16px]" }
+                            "{word}"
+                        }
+                    }
+                }
             }
-            button {
-                r#type: "button",
-                disabled: disabled.is_some(),
-                title: disabled,
-                class: "{PILL} border-beet-accent-solid/45 bg-beet-accent-surface text-beet-accent-text hover:bg-beet-accent-solid hover:text-beet-text-primary",
-                onclick: move |_| on_import.call(()),
-                IconListPlus { size: 16 }
-                "{t.playlists_import_title()}"
+            div { class: "flex items-center gap-[8px]",
+                ToolButton {
+                    word: new,
+                    title: disabled.unwrap_or(new),
+                    worded: shown().0,
+                    held: disabled.is_some(),
+                    working: false,
+                    class: "{LOOK} border-transparent bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105",
+                    onclick: move |()| on_new.call(()),
+                    icon: rsx! { IconPlus { size: 16 } },
+                }
+                ToolButton {
+                    word: import,
+                    title: disabled.unwrap_or(import),
+                    worded: shown().1,
+                    held: disabled.is_some(),
+                    working: false,
+                    class: "{LOOK} border-beet-accent-solid/45 bg-beet-accent-surface text-beet-accent-text hover:bg-beet-accent-solid hover:text-beet-text-primary",
+                    onclick: move |()| on_import.call(()),
+                    icon: rsx! { IconListPlus { size: 16 } },
+                }
             }
         }
     }
@@ -51,41 +89,66 @@ pub fn PlaylistLibraryButtons(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::simple::opening_tag;
+    use crate::{click, listeners, resize};
+    use soulbeet_i18n::{Locale, Translator};
+    use std::cell::Cell;
 
-    fn buttons(locale: Locale, disabled: Option<&'static str>) -> String {
-        let mut dom = VirtualDom::new_with_props(
-            |(locale, disabled): (Locale, Option<&'static str>)| {
+    thread_local! {
+        static PRESSED: Cell<u32> = const { Cell::new(0) };
+    }
+
+    type Props = (Locale, Option<&'static str>);
+
+    fn buttons(locale: Locale, disabled: Option<&'static str>) -> VirtualDom {
+        VirtualDom::new_with_props(
+            |(locale, disabled): Props| {
                 use_context_provider(|| Signal::new(locale));
+                let press = |_| PRESSED.set(PRESSED.get() + 1);
                 rsx! {
-                    PlaylistLibraryButtons { on_new: |_| {}, on_import: |_| {}, disabled }
+                    PlaylistLibraryButtons { on_new: press, on_import: press, disabled }
                 }
             },
             (locale, disabled),
-        );
-        dom.rebuild_in_place();
-        dioxus_ssr::render(&dom)
+        )
     }
 
     #[test]
-    fn a_plus_without_words_keeps_its_name_and_a_tooltip() {
-        for locale in [Locale::De, Locale::Fr, Locale::Es, Locale::Ru] {
-            let html = buttons(locale, None);
-            let name = soulbeet_i18n::Translator(locale).playlists_new_title();
-            assert!(
-                html.contains(&format!("max-[373px]:sr-only\">{name}</span>")),
-                "{html}"
-            );
-            let button = opening_tag(&html, "max-[373px]:w-[36px]");
-            assert!(button.contains(&format!("title=\"{name}\"")), "{button}");
+    fn what_has_no_room_becomes_a_circle_with_its_name() {
+        for locale in [Locale::En, Locale::De, Locale::Fr, Locale::Es, Locale::Ru] {
+            let mut dom = buttons(locale, None);
+            let [room, new, import] = listeners(&mut dom, "resize")[..] else {
+                panic!("the row and both words")
+            };
+            resize(&mut dom, new, 140.0);
+            resize(&mut dom, import, 157.0);
+            let t = Translator(locale);
+            let named = |html: &str| {
+                [t.playlists_new_title(), t.playlists_import_title()]
+                    .map(|name| html.contains(&format!("aria-label=\"{name}\"")))
+            };
+            for (width, circles) in [
+                (305.0, [false, false]),
+                (304.0, [true, false]),
+                (209.0, [true, false]),
+                (208.0, [true, true]),
+            ] {
+                resize(&mut dom, room, width);
+                let html = dioxus_ssr::render(&dom);
+                assert_eq!(named(&html), circles, "{locale:?} in {width}: {html}");
+                assert!(!html.contains("flex-wrap"), "{html}");
+            }
         }
-        assert!(!buttons(Locale::En, None).contains("sr-only"));
     }
 
     #[test]
     fn both_say_why_they_do_not_work() {
-        let html = buttons(Locale::En, Some("Connect a server"));
+        let mut dom = buttons(Locale::En, Some("Connect a server"));
+        for button in listeners(&mut dom, "click") {
+            click(&mut dom, button);
+        }
+        assert_eq!(PRESSED.get(), 0);
+        let html = dioxus_ssr::render(&dom);
         assert_eq!(html.matches("title=\"Connect a server\"").count(), 2);
-        assert_eq!(html.matches("disabled=true").count(), 2);
+        assert_eq!(html.matches("aria-disabled=\"true\"").count(), 2);
     }
 }

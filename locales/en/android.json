@@ -332,7 +332,6 @@
   "android_library_cat_artists": "Artists",
   "android_library_cat_albums": "Albums",
   "android_library_cat_starred": "Favorites",
-  "android_library_cat_discovery": "Discovery",
   "android_library_cat_cached": "Cached",
   "android_library_sort_title": "Title",
   "android_library_sort_artist": "Artist",

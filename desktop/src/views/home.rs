@@ -3,13 +3,15 @@
 use client_core::models::PinTarget;
 use dioxus::prelude::*;
 use ui::{
-    use_i18n, use_player, IconCloudCheck, IconDiscover, IconDownload, IconLibrary, IconPlay,
-    IconRefreshCw, IconShuffle, StudioNavSection, TrackRow, TrackRowState, SONG_ROWS,
+    use_favorite_rows, use_i18n, use_player, IconCloudCheck, IconDiscover, IconDownload,
+    IconLibrary, IconPlay, IconRefreshCw, IconShuffle, StudioNavSection, TrackRow, TrackRowState,
+    SONG_ROWS,
 };
 
 use crate::desktop_state::{
     desktop_cover_art_url, filter_tracks_for_offline_play, load_home_snapshot, load_tracks_for_album,
     load_tracks_for_playlist, use_desktop_studio, DesktopStudio, HomeSnapshot, StarredPlay,
+    HOME_STARRED_PREVIEW,
 };
 use ui::resume::{Card, ResumeCard};
 use ui::PlayerContext;
@@ -115,10 +117,11 @@ pub fn HomeView() -> Element {
         let core = studio.core.read().clone();
         let _rev = (studio.library_revision)();
         let offline = player.offline_only();
+        let began = studio.pressed_hearts.peek().now();
         async move {
             match core {
-                Some(c) => load_home_snapshot(&c, offline).await,
-                None => HomeSnapshot::default(),
+                Some(c) => (load_home_snapshot(&c, offline).await, began),
+                None => (HomeSnapshot::default(), began),
             }
         }
     });
@@ -174,6 +177,7 @@ pub fn HomeView() -> Element {
         let generation = player.state_signal().peek().queue_generation;
         let device = player.remote_device_id();
         spawn(async move {
+            let began = studio.pressed_hearts.peek().now();
             let tracks = crate::desktop_state::load_library_starred_tracks(&core).await;
             let Ok(tracks) = tracks else {
                 studio.notices.show(t.library_favorites_failed().into());
@@ -183,13 +187,16 @@ pub fn HomeView() -> Element {
                 && generation == player.state_signal().peek().queue_generation
                 && device == player.remote_device_id()
             {
+                let tracks = studio.favorites_now(&tracks, began);
                 studio.play_starred(player, tracks, action, t);
             }
         });
     });
 
-    let mut data = snapshot.read().clone().unwrap_or_default();
-    data.starred_tracks = studio.without_leaving(data.starred_tracks);
+    let (mut data, began) = snapshot.read().clone().unwrap_or_default();
+    let mut favorites = studio.favorites_now(&data.starred_tracks, began);
+    favorites.truncate(HOME_STARRED_PREVIEW as usize);
+    let favorite_rows = use_favorite_rows("home-favorites", &favorites);
     data.recent_tracks = studio.without_leaving(data.recent_tracks);
     let sync_st = studio.sync_status.read().clone();
     let current_id = player.current_track().map(|t| t.id);
@@ -334,7 +341,7 @@ pub fn HomeView() -> Element {
             }
 
             // Starred
-            if !data.starred_tracks.is_empty() {
+            if !favorites.is_empty() {
                 section { class: "space-y-3",
                     div { class: "flex flex-wrap items-center justify-between gap-2",
                         h3 { class: "text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary",
@@ -369,9 +376,10 @@ pub fn HomeView() -> Element {
                             }
                         }
                     }
-                    div { class: SONG_ROWS, role: "list",
-                        for track in data.starred_tracks.iter() {
+                    div { id: "home-favorites", class: SONG_ROWS, role: "list", aria_label: t.home_starred_tracks_aria(),
+                        for track in favorites.iter() {
                             {
+                                let rows = favorite_rows.clone();
                                 let song_id = track.id.clone();
                                 let t_star = track.clone();
                                 let t_rate = track.clone();
@@ -399,6 +407,7 @@ pub fn HomeView() -> Element {
                                 rsx! {
                                     TrackRow {
                                         key: "star-{track.id}",
+                                        class: rows.class(&track.id),
                                         title: track.title.clone(),
                                         artist: track.artist.clone(),
                                         album: track.album.clone(),
@@ -410,7 +419,10 @@ pub fn HomeView() -> Element {
                                         on_play: move |_| play_starred.call(StarredPlay::Track(song_id.clone())),
                                         on_keep: move |_| studio.keep_track(player, t_keep.clone()),
                                         on_drop: move |_| studio.drop_track(player, t_drop.clone()),
-                                        on_star: move |next| studio.star_track(player, t_star.clone(), next),
+                                        on_star: move |next| {
+                                            rows.press(&t_star.id);
+                                            studio.star_among_favorites(player, t_star.clone(), next);
+                                        },
                                         on_rate: move |r| studio.rate_track(player, t_rate.clone(), r),
                                         on_share: move |_| studio.open_share_track(&t_share),
                                         on_inspect: move |_| studio.inspect_track(t_inspect.clone()),

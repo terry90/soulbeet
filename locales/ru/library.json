@@ -31,6 +31,7 @@
   "undo.dropped": "Трек «{title}» убран",
   "undo.deleting": "Удаление «{title}» из медиатеки",
   "undo.hiding": "Скрытие «{title}» из ваших миксов",
+  "undo.unfavorited": "Трек «{title}» убран из избранного",
   "undo.restored": "Трек «{title}» возвращён",
   "undo.drop_failed": "Не удалось убрать «{title}»: {error}",
   "undo.delete_failed": "Не удалось удалить «{title}»: {error}",
@@ -1630,6 +1631,7 @@
     "many": "{count} альбомов",
     "other": "{count} альбомов"
   },
+  "library.album_count_more": "{formatted}+ альбомов",
   "library.artist_count": {
     "one": "{count} исполнитель",
     "few": "{count} исполнителя",

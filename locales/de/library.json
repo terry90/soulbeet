@@ -31,6 +31,7 @@
   "undo.dropped": "„{title}“ verworfen",
   "undo.deleting": "„{title}“ wird aus der Mediathek gelöscht",
   "undo.hiding": "„{title}“ wird aus deinen Mixen ausgeblendet",
+  "undo.unfavorited": "„{title}“ aus Favoriten entfernt",
   "undo.restored": "„{title}“ wiederhergestellt",
   "undo.drop_failed": "„{title}“ konnte nicht verworfen werden: {error}",
   "undo.delete_failed": "„{title}“ konnte nicht gelöscht werden: {error}",
@@ -1456,6 +1457,7 @@
     "one": "{count} Album",
     "other": "{count} Alben"
   },
+  "library.album_count_more": "{formatted}+ Alben",
   "library.artist_count": {
     "one": "{count} Künstler",
     "other": "{count} Künstler"

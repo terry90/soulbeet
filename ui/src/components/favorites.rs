@@ -1,15 +1,20 @@
-//! The favorites of a listener on web and desktop: the line above the songs, and what stands in
-//! their place while there are none.
+//! The favorites of a listener on web and desktop: the line above the songs, what stands in their
+//! place while there are none, and what happens when a heart is taken off in the list.
 
-use dioxus::core::ScopeId;
+use std::collections::HashSet;
+use std::future::Future;
+use std::rc::Rc;
+
+use dioxus::core::{queue_effect, schedule_update};
 use dioxus::prelude::*;
 use soulbeet_i18n::format::format_number;
-use soulbeet_i18n::use_i18n;
+use soulbeet_i18n::{use_i18n, Translator};
 
-use super::song_list::{ToolButton, ONE_LINE, PILL, WORDED};
+use super::song_list::{focus_line, ToolButton, ONE_LINE, PILL, WORDED};
 use crate::{
-    ButtonVariant, IconAlertTriangle, IconCloudOff, IconHeart, IconPlay, IconShuffle, ListMessage,
-    ListStatus, ListStatusTone, SongRowsLoading, SONG_ROWS,
+    current_translator, sleep_ms, ButtonVariant, IconAlertTriangle, IconCloudCheck, IconCloudOff,
+    IconHeart, IconPlay, IconRefreshCw, IconSearch, IconSettings, IconShuffle, ListMessage,
+    ListStatus, ListStatusTone, PlayerTrack, SongRowsLoading, UndoHost, UndoOffer, SONG_ROWS,
 };
 
 const GAP: f64 = 8.0;
@@ -22,17 +27,56 @@ const WIDEST_COUNT: u64 = 9999;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 struct Widths {
     count: f64,
+    /// The reason of a failure in two lines.
+    reason: f64,
+    reason_in_one: f64,
+    retry: f64,
     play: f64,
     shuffle: f64,
 }
 
+/// Which buttons keep their word, and whether the reason needs both of its lines.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Words {
+    play: bool,
+    shuffle: bool,
+    retry: bool,
+    in_two_lines: bool,
+}
+
 impl Widths {
-    /// Whether Play All and Shuffle keep their word. Shuffle loses it first.
-    fn words(self, room: f64) -> (bool, bool) {
+    /// The same with a count and with a failure, so that no button changes its shape or place.
+    /// Shuffle loses its word first.
+    fn words(self, room: f64) -> Words {
         // Sizes are rounded to fractions of a pixel.
-        let left = room + 0.5 - self.count - GAP - GAP;
-        (self.play + CIRCLE <= left, self.play + self.shuffle <= left)
+        let room = room + 0.5 - GAP - GAP;
+        let left = room - self.count.max(self.reason + GAP + CIRCLE);
+        let play = self.play + CIRCLE <= left;
+        let shuffle = self.play + self.shuffle <= left;
+        let width = |worded, word| if worded { word } else { CIRCLE };
+        let beside = room - width(play, self.play) - width(shuffle, self.shuffle);
+        Words {
+            play,
+            shuffle,
+            retry: self.reason_in_one + GAP + self.retry <= beside,
+            in_two_lines: self.reason_in_one + GAP + CIRCLE > beside,
+        }
     }
+}
+
+/// `text` in two lines of about the same width.
+fn in_two_lines(text: &str) -> (&str, &str) {
+    let longer = |at: usize| {
+        text[..at]
+            .chars()
+            .count()
+            .max(text[at + 1..].chars().count())
+    };
+    let space = text
+        .match_indices(' ')
+        .map(|(at, _)| at)
+        .min_by_key(|at| longer(*at));
+    space.map_or((text, ""), |at| (&text[..at], &text[at + 1..]))
 }
 
 /// How many favorites there are, Play All and Shuffle. Always there and always as high.
@@ -45,6 +89,9 @@ pub fn FavoritesLine(
     /// The songs shown are older than they should be.
     #[props(default)]
     refresh_failed: bool,
+    /// They are asked for.
+    #[props(default)]
+    busy: bool,
     on_retry: EventHandler<()>,
     /// Plays all of them, shuffled or in their order.
     on_play: EventHandler<bool>,
@@ -55,21 +102,47 @@ pub fn FavoritesLine(
     let words = use_memo(move || widths().words(room()));
     let width = |e: &Event<ResizeData>| e.get_border_box_size().map(|size| size.width);
     let counted = |count| t.library_starred_track_count(count, format_number(t.0, count));
+    let reason = t.library_favorites_refresh_failed();
     let text = if refresh_failed {
-        t.library_favorites_refresh_failed().to_string()
+        reason.to_string()
     } else {
         count.map(counted).unwrap_or_default()
     };
-    let said = if refresh_failed {
-        text.clone()
-    } else {
-        counted(WIDEST_COUNT)
-    };
+    let (first, second) = in_two_lines(reason);
     let samples = [
-        (said, "text-[13px]"),
-        (t.share_play_all().to_string(), "font-semibold"),
-        (t.player_shuffle().to_string(), "font-medium"),
+        ("text-[13px]".to_string(), counted(WIDEST_COUNT), None),
+        ("text-[13px]".to_string(), first.to_string(), Some(second)),
+        ("text-[13px]".to_string(), reason.to_string(), None),
+        (
+            format!("{PILL} {WORDED} font-semibold"),
+            t.modal_retry().to_string(),
+            None,
+        ),
+        (
+            format!("{PILL} {WORDED} font-semibold"),
+            t.share_play_all().to_string(),
+            None,
+        ),
+        (
+            format!("{PILL} {WORDED} font-medium"),
+            t.player_shuffle().to_string(),
+            None,
+        ),
     ];
+    let mut retry_has_focus = use_hook(|| CopyValue::new(false));
+    if !refresh_failed && *retry_has_focus.peek() {
+        retry_has_focus.set(false);
+        queue_effect(focus_line);
+    }
+    // The box ends where the words end, for Retry.
+    let two_lines = (refresh_failed && words().in_two_lines)
+        .then(|| format!("max-width: {}px", widths().reason.ceil()));
+    // Nothing to play has no main button, so that the one that helps stands out.
+    let play_look = if held {
+        ButtonVariant::Secondary.classes().to_string()
+    } else {
+        format!("border-transparent {}", ButtonVariant::Primary.classes())
+    };
 
     rsx! {
         div {
@@ -82,58 +155,73 @@ pub fn FavoritesLine(
             // The words, measured and never shown.
             div { class: "absolute inset-x-0 h-0 overflow-hidden invisible", aria_hidden: "true",
                 div { class: "flex w-max",
-                    for (place, (word, look)) in samples.into_iter().enumerate() {
+                    for (place, (look, word, below)) in samples.into_iter().enumerate() {
                         span {
                             key: "{place}",
-                            class: if place > 0 { "{PILL} {ONE_LINE} {WORDED}" },
-                            class: "shrink-0 whitespace-nowrap {look}",
+                            class: "{ONE_LINE} {look}",
                             onresize: move |e: Event<ResizeData>| {
                                 if let Ok(width) = width(&e) {
                                     let mut widths = widths.write();
                                     match place {
                                         0 => widths.count = width,
-                                        1 => widths.play = width,
+                                        1 => widths.reason = width,
+                                        2 => widths.reason_in_one = width,
+                                        3 => widths.retry = width,
+                                        4 => widths.play = width,
                                         _ => widths.shuffle = width,
                                     }
                                 }
                             },
-                            if place > 0 {
+                            if place > 2 {
                                 span { class: "w-[16px]" }
                             }
                             "{word}"
-                            if place == 0 && refresh_failed {
-                                // Retry and its distance from the words.
-                                span { class: "inline-block w-[52px]" }
+                            if let Some(below) = below {
+                                br {}
+                                "{below}"
                             }
                         }
                     }
                 }
             }
             div { class: "flex items-center gap-[8px] h-[44px]",
-                div {
-                    class: "flex-1 min-w-0",
-                    // Room for the button of the line, whose target reaches past its word.
-                    class: if refresh_failed { "pr-[14px]" },
-                    ListStatus {
-                        text,
-                        tone: if refresh_failed { ListStatusTone::Warning } else { ListStatusTone::Quiet },
-                        on_retry: refresh_failed.then_some(on_retry),
+                div { class: "flex-1 min-w-0 flex items-center gap-[8px]",
+                    div { class: "min-w-0", style: two_lines.clone(),
+                        ListStatus {
+                            text,
+                            in_two_lines: two_lines.is_some(),
+                            tone: if refresh_failed { ListStatusTone::Warning } else { ListStatusTone::Quiet },
+                        }
+                    }
+                    if refresh_failed {
+                        ToolButton {
+                            word: t.modal_retry(),
+                            title: t.modal_retry(),
+                            worded: words().retry,
+                            held: false,
+                            working: busy,
+                            turns: true,
+                            class: "font-semibold border-transparent text-beet-text-primary hover:bg-beet-surface-high",
+                            onclick: on_retry,
+                            on_focus: move |here| retry_has_focus.set(here),
+                            icon: rsx! { IconRefreshCw { size: 16 } },
+                        }
                     }
                 }
                 ToolButton {
                     word: t.share_play_all(),
                     title: t.share_play_all(),
-                    worded: words().0,
+                    worded: words().play,
                     held,
                     working: false,
-                    class: format!("border-transparent {}", ButtonVariant::Primary.classes()),
+                    class: play_look,
                     onclick: move |()| on_play.call(false),
                     icon: rsx! { IconPlay { size: 16, filled: true } },
                 }
                 ToolButton {
                     word: t.player_shuffle(),
                     title: t.player_shuffle(),
-                    worded: words().1,
+                    worded: words().shuffle,
                     held,
                     working: false,
                     class: ButtonVariant::Secondary.classes(),
@@ -145,35 +233,188 @@ pub fn FavoritesLine(
     }
 }
 
-/// How long the place of a song that left takes no press on the heart that moved there.
-const SECOND_PRESS_MS: i64 = 500;
+/// How long a row that slid to where another left cannot be pressed.
+const SLID_MS: u32 = 500;
+/// Pointer and finger pass over everything in the row. Keys do not.
+const PASSED_OVER: &str = "[&_*]:pointer-events-none";
 
-/// A song leaves the favorites with its heart, and the next one stands where it was. The second
-/// press of a double click is not meant for that one.
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) struct LeavingSongs(Signal<Option<(ScopeId, i64)>>);
-
-impl LeavingSongs {
-    /// Whether a press on the heart of the row `song` counts at `now`.
-    pub(crate) fn takes(mut self, song: ScopeId, now: i64) -> bool {
-        let too_soon = |(left, at)| left != song && (0..SECOND_PRESS_MS).contains(&(now - at));
-        if self.0.peek().is_some_and(too_soon) {
-            return false;
+/// The rows that now stand where others were, in the order of the list.
+fn slid(before: &[String], now: &[String]) -> Vec<String> {
+    let there: HashSet<&String> = now.iter().collect();
+    let (mut slid, mut free) = (Vec::new(), 0);
+    for row in before {
+        if !there.contains(row) {
+            free += 1;
+        } else if free > 0 {
+            slid.push(row.clone());
+            free -= 1;
         }
-        self.0.set(Some((song, now)));
-        true
+    }
+    slid
+}
+
+/// The rows of a list that songs leave with their heart. The next row slides to where the last
+/// press was, and the second press of a double click is not meant for that one.
+#[derive(Clone, PartialEq)]
+pub struct FavoriteRows {
+    slid: Rc<HashSet<String>>,
+    pressed: CopyValue<Option<String>>,
+}
+
+impl FavoriteRows {
+    /// How the row of `song` looks now.
+    pub fn class(&self, song: &str) -> &'static str {
+        if self.slid.contains(song) {
+            PASSED_OVER
+        } else {
+            ""
+        }
+    }
+
+    /// The heart of `song` was taken off here. The focus stays in the list when the row leaves.
+    pub fn press(&self, song: &str) {
+        let mut pressed = self.pressed;
+        pressed.set(Some(song.to_string()));
     }
 }
+
+/// `list` is the id of the element that holds the rows of `songs`.
+pub fn use_favorite_rows(list: &'static str, songs: &[PlayerTrack]) -> FavoriteRows {
+    let mut before = use_hook(|| CopyValue::new(Vec::<String>::new()));
+    let mut holds = use_hook(|| CopyValue::new(Vec::<Rc<Vec<String>>>::new()));
+    let mut pressed = use_hook(|| CopyValue::new(None::<String>));
+    let draw_again = use_hook(schedule_update);
+
+    let is_same = before.peek().iter().eq(songs.iter().map(|song| &song.id));
+    if !is_same {
+        let now: Vec<String> = songs.iter().map(|song| song.id.clone()).collect();
+        let moved = Rc::new(slid(&before.peek(), &now));
+        let left = (pressed.peek().as_ref())
+            .filter(|song| !now.contains(song))
+            .and_then(|song| before.peek().iter().position(|row| row == song));
+        before.set(now);
+        if !moved.is_empty() {
+            holds.write().push(moved.clone());
+            spawn(async move {
+                sleep_ms(SLID_MS).await;
+                holds.write().retain(|held| !Rc::ptr_eq(held, &moved));
+                draw_again();
+            });
+        }
+        if let Some(place) = left {
+            pressed.set(None);
+            queue_effect(move || focus_heart(list, place));
+        }
+    }
+    let slid = holds
+        .peek()
+        .iter()
+        .flat_map(|held| held.iter().cloned())
+        .collect();
+    FavoriteRows {
+        slid: Rc::new(slid),
+        pressed,
+    }
+}
+
+/// To the heart that took the place, or to the line above a list that is empty now.
+fn focus_heart(list: &str, place: usize) {
+    document::eval(&format!(
+        r##"requestAnimationFrame(() => {{
+            if (document.activeElement !== document.body) return;
+            const hearts = document.querySelectorAll("#{list} [aria-pressed]");
+            (hearts[{place}] ?? hearts[hearts.length - 1] ?? document.querySelector("[data-list-status]"))
+                ?.focus({{ preventScroll: true }});
+        }});"##
+    ));
+}
+
+/// The id of the list in Library.
+pub const FAVORITE_SONGS: &str = "favorite-songs";
 
 /// The list of the favorites. Its rows leave when their heart is taken off.
 #[component]
 pub fn FavoriteSongs(children: Element) -> Element {
     let t = use_i18n();
-    let pressed = use_signal(|| None);
-    use_context_provider(|| LeavingSongs(pressed));
     rsx! {
-        div { class: SONG_ROWS, role: "list", aria_label: t.library_starred_tracks_aria(), {children} }
+        div {
+            id: FAVORITE_SONGS,
+            class: SONG_ROWS,
+            role: "list",
+            aria_label: t.library_starred_tracks_aria(),
+            {children}
+        }
     }
+}
+
+/// Hearts lose their meaning together when the account changes.
+pub(crate) const UNDO_HEARTS: &str = "hearts";
+
+/// The Undo of a heart that was taken off in a list of favorites.
+pub fn heart_undo_key(song: &str) -> String {
+    format!("heart:{song}")
+}
+
+/// Gives five seconds to put the heart of `song` on again. One of `undone`, `commit` and `leave`
+/// runs, once.
+pub fn offer_heart_back<F: Future<Output = ()> + 'static>(
+    undo: UndoHost,
+    song: &str,
+    title: &str,
+    undone: impl FnOnce() + 'static,
+    commit: impl FnOnce() -> F + 'static,
+    leave: impl FnOnce() + 'static,
+) {
+    let notice = current_translator().undo_unfavorited(title);
+    undo.offer(
+        UndoOffer::new(heart_undo_key(song), notice)
+            .group(UNDO_HEARTS)
+            .on_undo(undone)
+            .on_commit(commit)
+            .on_leave(leave),
+    );
+}
+
+/// Why a heart is as it was before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeartReason {
+    /// The server does not have the song any more.
+    Gone,
+    /// The server did not accept the change.
+    Refused,
+    /// The server could not be reached for so long that it was given up.
+    Unsent,
+    /// It could not be written down here.
+    Unsaved,
+}
+
+/// A heart that went back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeartBack {
+    pub title: String,
+    /// What the listener asked for.
+    pub starred: bool,
+    pub reason: HeartReason,
+}
+
+/// One notice for all hearts that went back at the same time.
+pub fn hearts_back_text(t: Translator, hearts: &[HeartBack]) -> Option<String> {
+    let first = hearts.first()?;
+    let is_common = hearts.iter().all(|heart| heart.reason == first.reason);
+    let reason = match first.reason {
+        // Holds for a song that is gone, too.
+        _ if !is_common => t.player_heart_reason_refused(),
+        HeartReason::Gone if hearts.len() > 1 => t.player_hearts_reason_gone(),
+        HeartReason::Gone => t.player_heart_reason_gone(),
+        HeartReason::Refused => t.player_heart_reason_refused(),
+        HeartReason::Unsent => t.player_heart_reason_unsent(),
+        HeartReason::Unsaved => t.player_heart_reason_unsaved(),
+    };
+    Some(match hearts {
+        [heart] if heart.starred => t.player_heart_add_failed(&heart.title, reason),
+        [heart] => t.player_heart_remove_failed(&heart.title, reason),
+        _ => t.player_hearts_failed(hearts.len() as u64, reason),
+    })
 }
 
 /// Why no favorite is shown.
@@ -216,7 +457,7 @@ pub fn NoFavoritesMessage(
     on_go_online: EventHandler<()>,
 ) -> Element {
     let t = use_i18n();
-    let (title, line, action, icon) = match why {
+    let (title, line, action, icon, action_icon) = match why {
         NoFavorites::Loading => {
             return rsx! {
                 SongRowsLoading { label: t.library_loading_starred_aria() }
@@ -227,24 +468,28 @@ pub fn NoFavoritesMessage(
             t.library_favorites_unlinked_hint(),
             t.library_favorites_connect(),
             rsx! { IconHeart { size: 28 } },
+            rsx! { IconSettings { size: 16 } },
         ),
         NoFavorites::Offline => (
             t.modal_offline_only(),
             t.library_favorites_offline_hint(),
             t.player_go_online(),
             rsx! { IconCloudOff { size: 28 } },
+            rsx! { IconCloudCheck { size: 16 } },
         ),
         NoFavorites::Failed { .. } => (
             t.library_favorites_failed(),
             t.library_favorites_failed_hint(),
             t.modal_retry(),
             rsx! { IconAlertTriangle { size: 28 } },
+            rsx! { IconRefreshCw { size: 16 } },
         ),
         NoFavorites::None => (
             t.library_no_starred_yet(),
             t.library_favorites_none_hint(),
             t.library_favorites_find(),
             rsx! { IconHeart { size: 28 } },
+            rsx! { IconSearch { size: 16 } },
         ),
     };
     rsx! {
@@ -253,6 +498,7 @@ pub fn NoFavoritesMessage(
             title,
             line,
             action,
+            action_icon,
             busy: why == NoFavorites::Failed { busy: true },
             failed: matches!(why, NoFavorites::Failed { .. }),
             on_action: move |()| match why {
@@ -269,20 +515,48 @@ pub fn NoFavoritesMessage(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::undo::tests::with_host;
     use crate::{click, listeners, resize};
+    use dioxus::core::{ElementId, Mutation};
+    use soulbeet_i18n::Locale;
     use std::cell::RefCell;
 
     #[test]
-    fn shuffle_loses_its_word_before_play_all_and_the_count_never_moves_a_button() {
+    fn shuffle_loses_its_word_before_play_all_and_a_failure_moves_no_button() {
         let widths = Widths {
             count: 70.0,
+            reason: 60.0,
+            reason_in_one: 115.0,
+            retry: 80.0,
             play: 100.0,
             shuffle: 104.0,
         };
-        assert_eq!(widths.words(290.0), (true, true));
-        assert_eq!(widths.words(289.0), (true, false));
-        assert_eq!(widths.words(230.0), (true, false));
-        assert_eq!(widths.words(229.0), (false, false));
+        let buttons = |room| {
+            let words = widths.words(room);
+            (words.play, words.shuffle)
+        };
+        // Two lines of the reason and a round Retry take more than the longest count.
+        assert_eq!(buttons(332.0), (true, true));
+        assert_eq!(buttons(331.0), (true, false));
+        assert_eq!(buttons(272.0), (true, false));
+        assert_eq!(buttons(271.0), (false, false));
+
+        let reason = |room| {
+            let words = widths.words(room);
+            (words.in_two_lines, words.retry)
+        };
+        assert_eq!(reason(332.0), (true, false));
+        assert_eq!(reason(387.0), (false, false));
+        assert_eq!(reason(423.0), (false, true));
+    }
+
+    #[test]
+    fn the_reason_breaks_where_both_lines_are_about_as_wide() {
+        assert_eq!(
+            in_two_lines("Couldn’t refresh your favorites"),
+            ("Couldn’t refresh", "your favorites")
+        );
+        assert_eq!(in_two_lines("Нет"), ("Нет", ""));
     }
 
     #[test]
@@ -312,13 +586,14 @@ mod tests {
     }
 
     #[component]
-    fn Line(count: Option<u64>, failed: bool) -> Element {
+    fn Line(count: Option<u64>, failed: bool, #[props(default)] busy: bool) -> Element {
         rsx! {
             FavoritesLine {
                 count,
+                busy,
                 held: count.is_none(),
                 refresh_failed: failed,
-                on_retry: |()| {},
+                on_retry: |()| PRESSED.with_borrow_mut(|all| all.push("retry")),
                 on_play: |_| {},
             }
         }
@@ -340,56 +615,196 @@ mod tests {
             "{failed}"
         );
         assert!(!failed.contains(">7 songs<"), "{failed}");
-        // The words of the buttons make room for Retry too, not only for a long count.
-        assert!(
-            failed.contains("w-[52px]") && !failed.contains("9,999"),
-            "{failed}"
-        );
+        assert!(waiting.contains(">9,999 songs"), "{waiting}");
     }
 
-    #[test]
-    fn the_words_of_the_buttons_go_where_the_line_is_narrow() {
-        let mut dom = VirtualDom::new(|| rsx! { Line { count: 7, failed: false } });
-        let sizes = listeners(&mut dom, "resize");
-        let [room, .., count, play, shuffle] = sizes[..] else {
+    /// The line in `room` pixels, its buttons and what it looks like.
+    fn line_in(room: f64, failed: bool, busy: bool) -> (VirtualDom, Vec<ElementId>, String) {
+        #[component]
+        fn Narrow(failed: bool, busy: bool) -> Element {
+            rsx! { Line { count: 7, failed, busy } }
+        }
+        let mut dom = VirtualDom::new_with_props(Narrow, NarrowProps { failed, busy });
+        let built = dom.rebuild_to_vec().edits;
+        let listening = |event: &str| -> Vec<ElementId> {
+            (built.iter())
+                .filter_map(|edit| match edit {
+                    Mutation::NewEventListener { name, id } if name == event => Some(*id),
+                    _ => None,
+                })
+                .collect()
+        };
+        let sizes = listening("resize");
+        let [line, words @ ..] = &sizes[..] else {
             panic!("the line and what it shows in words")
         };
-        for (part, width) in [
-            (count, 70.0),
-            (play, 100.0),
-            (shuffle, 104.0),
-            (room, 229.0),
-        ] {
-            resize(&mut dom, part, width);
+        let widths = [70.0, 60.0, 115.0, 80.0, 100.0, 104.0];
+        assert_eq!(words.len(), widths.len());
+        for (part, width) in words.iter().zip(widths) {
+            resize(&mut dom, *part, width);
         }
+        resize(&mut dom, *line, room);
         let html = dioxus_ssr::render(&dom);
-        assert!(
-            html.contains(r#"aria-label="Play All""#) && html.contains(r#"aria-label="Shuffle""#),
-            "{html}"
-        );
-        resize(&mut dom, room, 400.0);
-        assert!(!dioxus_ssr::render(&dom).contains(r#"aria-label="Shuffle""#));
+        (dom, listening("click"), html)
     }
 
     #[test]
-    fn the_second_press_of_a_double_click_leaves_the_next_song_alone() {
+    fn a_failure_changes_neither_shape_nor_place_of_play_all_and_shuffle() {
+        let buttons = |html: &str| {
+            let play = html.rfind("Play All").unwrap();
+            html[html[..play].rfind("<button").unwrap()..].to_string()
+        };
+        for room in [260.0, 300.0, 400.0] {
+            let (_, _, count) = line_in(room, false, false);
+            let (_, _, failed) = line_in(room, true, false);
+            assert_eq!(buttons(&count), buttons(&failed), "{room}");
+        }
+        let (_, _, narrow) = line_in(260.0, true, false);
+        for word in ["Play All", "Shuffle", "Retry"] {
+            assert!(
+                narrow.contains(&format!(r#"aria-label="{word}""#)),
+                "{narrow}"
+            );
+        }
+        assert!(narrow.contains("max-width: 60px"), "{narrow}");
+    }
+
+    #[test]
+    fn retry_works_once_and_shows_that_it_does() {
+        let press = |busy| {
+            let (mut dom, buttons, html) = line_in(300.0, true, busy);
+            assert_eq!(buttons.len(), 3);
+            for button in buttons {
+                click(&mut dom, button);
+            }
+            (PRESSED.with_borrow_mut(std::mem::take).len(), html)
+        };
+        let (pressed, html) = press(false);
+        assert!(pressed == 1 && !html.contains("animate-spin"), "{html}");
+        let (pressed, html) = press(true);
+        assert!(pressed == 0 && html.contains("animate-spin"), "{html}");
+    }
+
+    fn ids(ids: &str) -> Vec<String> {
+        ids.chars().map(String::from).collect()
+    }
+
+    #[test]
+    fn only_the_row_that_slid_to_where_another_was_is_passed_over() {
+        assert_eq!(slid(&ids("abcd"), &ids("acd")), ids("c"));
+        assert_eq!(slid(&ids("abcd"), &ids("cd")), ids("cd"));
+        assert_eq!(slid(&ids("abcd"), &ids("bd")), ids("bd"));
+        assert_eq!(slid(&ids("abcd"), &ids("abc")), ids(""));
+        // One that comes back, or in front of a list that shows the first few only.
+        assert_eq!(slid(&ids("acd"), &ids("abcd")), ids(""));
+        assert_eq!(slid(&ids("abc"), &ids("acd")), ids("c"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_next_row_can_be_pressed_half_a_second_after_it_slid() {
         #[component]
         fn Songs() -> Element {
-            let pressed = use_signal(|| None);
-            let songs = LeavingSongs(pressed);
-            let (first, next) = (ScopeId(1), ScopeId(2));
-            assert!(songs.takes(first, 1_000));
-            assert!(
-                songs.takes(first, 1_010),
-                "the same heart may change its mind"
-            );
-            assert!(!songs.takes(next, 1_509));
-            assert!(songs.takes(next, 1_510));
-            // The clock of the computer was set back.
-            assert!(songs.takes(first, 1_000));
-            rsx! {}
+            let mut songs = use_signal(|| "abc".to_string());
+            let shown: Vec<PlayerTrack> = (ids(&songs()).into_iter())
+                .map(|id| PlayerTrack {
+                    id,
+                    ..Default::default()
+                })
+                .collect();
+            let rows = use_favorite_rows("songs", &shown);
+            rsx! {
+                button { onclick: move |_| songs.set("ac".into()) }
+                for song in shown {
+                    p { class: rows.class(&song.id), "{song.id}" }
+                }
+            }
         }
-        VirtualDom::new(Songs).rebuild_in_place();
+        let mut dom = VirtualDom::new(Songs);
+        let leave = listeners(&mut dom, "click")[0];
+        click(&mut dom, leave);
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains(r#"<p class="">a"#), "{html}");
+        assert!(html.contains(r#"pointer-events-none">c"#), "{html}");
+
+        let settled = async {
+            loop {
+                dom.wait_for_work().await;
+                dom.render_immediate(&mut dioxus::core::NoOpMutations);
+            }
+        };
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(520), settled).await;
+        assert!(!dioxus_ssr::render(&dom).contains("pointer-events-none"));
+    }
+
+    #[test]
+    fn a_heart_taken_off_in_the_list_waits_for_undo_with_the_name_of_the_song() {
+        let log = with_host(|host, log, _| async move {
+            let offer = |song: &str| {
+                let (undone, sent, left) = (log.clone(), log.clone(), log.clone());
+                offer_heart_back(
+                    host,
+                    song,
+                    "Dead Air",
+                    move || undone.borrow_mut().push("undone".into()),
+                    move || async move { sent.borrow_mut().push("sent".into()) },
+                    move || left.borrow_mut().push("left".into()),
+                );
+            };
+            offer("s1");
+            let notice = host.latest().unwrap();
+            log.borrow_mut().push(notice.message);
+            host.undo(&heart_undo_key("s1"));
+            offer("s2");
+            sleep_ms(4_900).await;
+            assert!(host.is_open("heart:s2"));
+            sleep_ms(200).await;
+            offer("s3");
+            host.leave();
+            offer("s4");
+            crate::withdraw_removals(host);
+            sleep_ms(6_000).await;
+        });
+        assert_eq!(
+            log,
+            [
+                "Removed “Dead Air” from favorites",
+                "undone",
+                "sent",
+                "left"
+            ]
+        );
+    }
+
+    #[test]
+    fn hearts_that_go_back_together_are_one_notice() {
+        let t = Translator(Locale::En);
+        let back = |starred, reason| HeartBack {
+            title: "Dead Air".into(),
+            starred,
+            reason,
+        };
+        let text = |hearts: &[HeartBack]| hearts_back_text(t, hearts).unwrap();
+        assert_eq!(hearts_back_text(t, &[]), None);
+        let (one, off) = (
+            back(true, HeartReason::Gone),
+            back(false, HeartReason::Refused),
+        );
+        assert_eq!(
+            text(std::slice::from_ref(&one)),
+            t.player_heart_add_failed("Dead Air", t.player_heart_reason_gone())
+        );
+        assert_eq!(
+            text(std::slice::from_ref(&off)),
+            t.player_heart_remove_failed("Dead Air", t.player_heart_reason_refused())
+        );
+        assert_eq!(
+            text(&[one.clone(), one.clone()]),
+            t.player_hearts_failed(2, t.player_hearts_reason_gone())
+        );
+        assert_eq!(
+            text(&[one, off]),
+            t.player_hearts_failed(2, t.player_heart_reason_refused())
+        );
     }
 
     thread_local! {
@@ -431,6 +846,13 @@ mod tests {
             let buttons = listeners(&mut dom, "click");
             assert_eq!(buttons.len(), 1, "{why:?}");
             assert!(dioxus_ssr::render(&dom).contains(title), "{why:?}");
+            // The one thing to do has the main look, with its picture.
+            let html = dioxus_ssr::render(&dom);
+            let button = &html[html.find("<button").unwrap()..];
+            assert!(
+                button.contains("bg-beet-leaf-solid") && button.contains("<svg"),
+                "{why:?}: {button}"
+            );
             click(&mut dom, buttons[0]);
             assert_eq!(PRESSED.with_borrow_mut(std::mem::take), [press]);
         }

@@ -2,8 +2,8 @@
 
 use dioxus::prelude::*;
 use ui::{
-    use_player, FavoriteSongs, FavoritesLine, NoFavorites, NoFavoritesMessage, PlayerTrack,
-    TrackRow, TrackRowState,
+    use_favorite_rows, use_player, FavoriteRows, FavoriteSongs, FavoritesLine, NoFavorites,
+    NoFavoritesMessage, PlayerTrack, TrackRow, TrackRowState, FAVORITE_SONGS,
 };
 
 use crate::auth::use_auth;
@@ -21,6 +21,7 @@ pub(super) fn FavoritesPanel() -> Element {
     let navigator = use_navigator();
     let limit = use_signal(|| PAGE);
     let favorites = studio.use_starred_tracks();
+    let rows = use_favorite_rows(FAVORITE_SONGS, &favorites);
     let state = (studio.favorites)();
     let offline = player.offline_only();
     let held = !favorites
@@ -35,6 +36,7 @@ pub(super) fn FavoritesPanel() -> Element {
                 count: (state.known || !favorites.is_empty()).then_some(favorites.len() as u64),
                 held,
                 refresh_failed: state.failed && !favorites.is_empty() && !offline,
+                busy: state.busy,
                 on_retry: load,
                 on_play: move |shuffled| {
                     let songs: Vec<PlayerTrack> = (playable.iter())
@@ -72,6 +74,7 @@ pub(super) fn FavoritesPanel() -> Element {
                         FavoriteRow {
                             key: "{track.id}",
                             track: track.clone(),
+                            rows: rows.clone(),
                             is_playing: player.is_track_playing(&track.id),
                             on_play: {
                                 let all = favorites.clone();
@@ -87,7 +90,12 @@ pub(super) fn FavoritesPanel() -> Element {
 }
 
 #[component]
-fn FavoriteRow(track: PlayerTrack, is_playing: bool, on_play: EventHandler<()>) -> Element {
+fn FavoriteRow(
+    track: PlayerTrack,
+    rows: FavoriteRows,
+    is_playing: bool,
+    on_play: EventHandler<()>,
+) -> Element {
     let auth = use_auth();
     let player = use_player();
     let mut studio = use_studio();
@@ -116,6 +124,7 @@ fn FavoriteRow(track: PlayerTrack, is_playing: bool, on_play: EventHandler<()>) 
             codec_badge: track.codec_badge.clone(),
             is_playing,
             state,
+            class: rows.class(&track.id),
             on_play: move |_| on_play.call(()),
             on_play_next: move |_| player.enqueue_next(song()),
             on_add_to_queue: move |_| player.enqueue_last(song()),
@@ -125,7 +134,10 @@ fn FavoriteRow(track: PlayerTrack, is_playing: bool, on_play: EventHandler<()>) 
             },
             on_artist_click: move |artist| studio.navigate_to_artist(navigator, artist),
             on_album_click: move |album| studio.navigate_to_album(navigator, album),
-            on_star: move |starred| studio.star_track(auth, player, song(), starred),
+            on_star: move |starred| {
+                rows.press(&song.peek().id);
+                studio.star_among_favorites(auth, player, song(), starred);
+            },
             on_rate: move |rating| studio.rate_track(auth, player, song(), rating),
             on_share: move |_| studio.open_share_track(&song.peek()),
             on_inspect: move |_| studio.inspect_track(auth, song()),

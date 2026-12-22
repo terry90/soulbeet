@@ -86,6 +86,11 @@
   "player.heart_reason_refused": "Your server didn’t accept the change.",
   "player.heart_reason_unsent": "Your server couldn’t be reached.",
   "player.heart_reason_unsaved": "It couldn’t be saved on this device.",
+  "player.hearts_reason_gone": "They are no longer in your library.",
+  "player.hearts_failed": {
+    "one": "Couldn’t change {count} favorite. {reason}",
+    "other": "Couldn’t change {count} favorites. {reason}"
+  },
   "player.heart_kept": "Kept “{title}” and added it to favorites",
   "player.heart_kept_upgrade": "Kept “{title}” and added it to favorites. A FLAC version is on its way.",
   "player.heart_upgrade": "Added “{title}” to favorites. A FLAC version is on its way.",

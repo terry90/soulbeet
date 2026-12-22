@@ -5,9 +5,13 @@ use std::sync::Arc;
 use client_core::SoulbeetCore;
 use dioxus::prelude::*;
 use shared::navidrome::{LibraryStats, TopPlayedTrack};
+use soulbeet_i18n::format::format_number;
 use soulbeet_i18n::use_i18n;
 use ui::dashboard::StatsOverview;
-use ui::{use_player, IconAlertTriangle, ListMessage, PlayerTrack, SongRowsLoading, SONG_ROWS};
+use ui::{
+    use_player, IconAlertTriangle, ListMessage, PlayerTrack, SectionCount, SongRowsLoading,
+    SONG_ROWS,
+};
 
 use super::library_songs::LibrarySong;
 use crate::desktop_state::{load_pending_discovery_tracks, load_tracks_by_ids, use_desktop_studio};
@@ -50,7 +54,9 @@ pub(super) fn DiscoveryPanel() -> Element {
             }
         };
     }
+    let count = songs.len() as u64;
     rsx! {
+        SectionCount { text: t.library_starred_track_count(count, format_number(t.0, count)) }
         div { class: SONG_ROWS, role: "list", aria_label: t.discover_triage_queue_aria(),
             for (nth, track) in songs.iter().enumerate() {
                 LibrarySong {

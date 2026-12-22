@@ -10,8 +10,8 @@ use shared::system::{HealthLevel, NavidromeStatus, SystemHealth};
 use ui::soulbeet_i18n::{use_locale_signal, RichSegment};
 use ui::resume::{Card, ResumeCard};
 use ui::{
-    normalize_mix_slug, partition_discover_mixes, resolve_playlist_mix_sleeve_slug, use_i18n,
-    use_player, use_system_health, DiskImportRequest,
+    normalize_mix_slug, partition_discover_mixes, resolve_playlist_mix_sleeve_slug,
+    use_favorite_rows, use_i18n, use_player, use_system_health, DiskImportRequest,
     DismissedOnboardingStrip, EmptyLibraryWorkbench, IconArrowRight, IconCheck, IconDiscover,
     IconLibrary, IconShieldAlert, IconX, LibraryImportModal, Locale,
     NavidromeOnboardingState, OnboardingTab, OnboardingWarmingRibbon,
@@ -1078,6 +1078,7 @@ fn SessionHome(user_id: String) -> Element {
     let recent_albums = studio.recent_albums.read().clone();
     let playlists = studio.playlists.read().clone();
     let starred = studio.use_starred_tracks();
+    let favorite_rows = use_favorite_rows("home-favorites", &starred[..starred.len().min(10)]);
 
     let points = crate::web_player::resume::use_home_history(auth, player);
     let mut resume_request = use_signal(|| 0u64);
@@ -1553,7 +1554,7 @@ fn SessionHome(user_id: String) -> Element {
                     h2 { class: "text-[18px] font-semibold tracking-[-0.015em] text-beet-text-primary",
                         "{t.home_starred_favorites()}"
                     }
-                    div { class: SONG_ROWS, role: "list", aria_label: "{t.home_starred_tracks_aria()}",
+                    div { id: "home-favorites", class: SONG_ROWS, role: "list", aria_label: "{t.home_starred_tracks_aria()}",
                         for (idx, track) in starred.iter().take(10).enumerate() {
                             {
                                 let all_tracks = starred.clone();
@@ -1564,6 +1565,7 @@ fn SessionHome(user_id: String) -> Element {
                                 let t_star = track.clone();
                                 let t_rate = track.clone();
                                 let t_inspect = track.clone();
+                                let rows = favorite_rows.clone();
                                 let row_state = if offline_only && !track.is_offline_cached {
                                     TrackRowState::OfflineUnavailable
                                 } else {
@@ -1576,6 +1578,7 @@ fn SessionHome(user_id: String) -> Element {
                                 rsx! {
                                     TrackRow {
                                         key: "home-star-{track.id}",
+                                        class: rows.class(&track.id),
                                         title: track.title.clone(),
                                         artist: track.artist.clone(),
                                         album: track.album.clone(),
@@ -1596,7 +1599,10 @@ fn SessionHome(user_id: String) -> Element {
                                         },
                                         on_artist_click: move |artist| studio.navigate_to_artist(nav, artist),
                                         on_album_click: move |album| studio.navigate_to_album(nav, album),
-                                        on_star: move |next| studio.star_track(auth, player, t_star.clone(), next),
+                                        on_star: move |next| {
+                                            rows.press(&t_star.id);
+                                            studio.star_among_favorites(auth, player, t_star.clone(), next);
+                                        },
                                         on_rate: move |r| studio.rate_track(auth, player, t_rate.clone(), r),
                                         on_inspect: move |_| studio.inspect_track(auth, t_inspect.clone()),
                                     }

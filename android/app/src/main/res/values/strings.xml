@@ -220,7 +220,6 @@
     <string name="android_library_cat_albums">Albums</string>
     <string name="android_library_cat_artists">Artists</string>
     <string name="android_library_cat_cached">Cached</string>
-    <string name="android_library_cat_discovery">Discovery</string>
     <string name="android_library_cat_playlists">Playlists</string>
     <string name="android_library_cat_starred">Favorites</string>
     <string name="android_library_cat_tracks">Tracks</string>
@@ -1108,6 +1107,7 @@
         <item quantity="other">%1$s songs</item>
     </plurals>
     <string name="library_stats_failed">Couldn’t load statistics</string>
+    <string name="library_tab_discovery">Discovery</string>
     <string name="library_tab_stats">Stats</string>
     <string name="library_title">Library</string>
     <string name="mix_detail_actions_menu_aria">Mix actions</string>
@@ -1149,6 +1149,11 @@
     <string name="player_heart_reason_unsaved">It couldn’t be saved on this device.</string>
     <string name="player_heart_reason_unsent">Your server couldn’t be reached.</string>
     <string name="player_heart_remove_failed">Couldn’t remove “%1$s” from favorites. %2$s</string>
+    <plurals name="player_hearts_failed">
+        <item quantity="one">Couldn’t change %1$d favorite. %2$s</item>
+        <item quantity="other">Couldn’t change %1$d favorites. %2$s</item>
+    </plurals>
+    <string name="player_hearts_reason_gone">They are no longer in your library.</string>
     <string name="player_lossless">Lossless</string>
     <string name="player_move_down">Move down</string>
     <string name="player_move_song">Move %1$s</string>
@@ -1494,6 +1499,7 @@
     <string name="undo_dropped">Dropped “%1$s”</string>
     <string name="undo_hiding">Hiding “%1$s” from your mixes</string>
     <string name="undo_restored">Restored “%1$s”</string>
+    <string name="undo_unfavorited">Removed “%1$s” from favorites</string>
     <string name="vibe_energy_and_up">%1$s and up</string>
     <string name="vibe_energy_any">Any energy</string>
     <string name="vibe_energy_electric">Electric</string>

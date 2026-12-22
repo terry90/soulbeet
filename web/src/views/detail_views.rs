@@ -11,7 +11,7 @@ use shared::metadata::{AlbumEdition, CatalogAlbumDetail};
 use shared::recommendation::SeedRadioRequest;
 use soulbeet_i18n::{use_i18n, use_locale_signal, Locale, Translator};
 use ui::{
-    format_duration, friendly_error, resolve_playlist_mix_sleeve_slug, use_player,
+    format_duration, friendly_error, number_column, resolve_playlist_mix_sleeve_slug, use_player,
     web_cover_art_url, AlbumEditionsPickerModal, ArtFallbackKind, CollectionActions, ConfirmModal,
     CoverImage, IconChevronLeft, IconCopy, IconDisc3, IconDownload, IconListMusic, IconListPlus, IconLoader,
     IconPencil, IconPlay, IconRadio, IconSearch, IconShare2, IconTrash2, IconUser, IconX, MenuTone,
@@ -677,6 +677,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                             }
                         } else {
                             div { class: SONG_ROWS, role: "list", aria_label: t.library_playlist_tracks_aria(),
+                                style: number_column(display_tracks.len()),
                                 aria_busy: busy_mutation(),
                                 for (idx, track) in display_tracks.iter().enumerate() {
                                     {

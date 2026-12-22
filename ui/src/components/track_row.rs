@@ -1,4 +1,3 @@
-use dioxus::core::current_scope_id;
 use dioxus::prelude::*;
 use shared::download::AcquireAndPlayStage;
 use shared::transfers::TransferProblem;
@@ -12,7 +11,6 @@ use crate::{
     StudioMenuDivider, StudioMenuItem,
 };
 
-use super::favorites::LeavingSongs;
 use super::song_rows::SONG_ROW;
 
 /// The heart and the dots. On a phone their icons stand 8 px from the right end of the target.
@@ -218,6 +216,12 @@ pub fn format_discovery_badge_localized(days_remaining: Option<u32>, t: Translat
     }
 }
 
+/// For the element around the rows of a long numbered list: its numbers are as wide as the largest,
+/// so that every cover stands on one line.
+pub fn number_column(songs: usize) -> String {
+    format!("--song-number: {}ch", songs.max(1).ilog10() + 1)
+}
+
 /// Canonical track-number gutter cell for all numbered track lists.
 ///
 /// Uses a centered, fixed-width (`w-6`, 24px) tabular-nums slot instead of
@@ -239,7 +243,7 @@ pub fn TrackIndex(
 ) -> Element {
     rsx! {
         span {
-            class: if on_margin { "min-w-[24px]" } else { "justify-center min-w-6 w-6 text-center" },
+            class: if on_margin { "min-w-[max(24px,var(--song-number,0px))]" } else { "justify-center min-w-6 w-6 text-center" },
             class: "inline-flex items-center tabular-nums-mono text-[12px] leading-none text-beet-text-tertiary shrink-0 select-none {class}",
             "{number}"
         }
@@ -285,8 +289,6 @@ pub fn TrackRow(
     let t = use_i18n();
     let mut failed_art_url = use_signal(|| None::<String>);
     let menu_open = use_signal(|| false);
-    let row = use_hook(current_scope_id);
-    let leaving = use_hook(try_consume_context::<LeavingSongs>);
 
     let is_offline_unavailable = matches!(state, TrackRowState::OfflineUnavailable);
     let is_acquiring = matches!(
@@ -627,10 +629,7 @@ pub fn TrackRow(
                                     },
                                     onclick: move |evt| {
                                         evt.stop_propagation();
-                                        let now = chrono::Utc::now().timestamp_millis();
-                                        if leaving.is_none_or(|songs| songs.takes(row, now)) {
-                                            star_cb.call(!is_starred);
-                                        }
+                                        star_cb.call(!is_starred);
                                     },
                                     IconHeart { size: 16, filled: is_starred }
                                 }
@@ -1333,6 +1332,13 @@ mod tests {
     }
 
     #[test]
+    fn a_number_is_as_wide_as_the_largest_of_its_list() {
+        for (songs, digits) in [(0, 1), (9, 1), (999, 3), (1_000, 4), (50_000, 5)] {
+            assert_eq!(number_column(songs), format!("--song-number: {digits}ch"));
+        }
+    }
+
+    #[test]
     fn numbers_covers_and_dots_of_a_row_stand_where_its_inside_starts_and_ends() {
         let mut dom = VirtualDom::new(|| {
             rsx! {
@@ -1351,7 +1357,8 @@ mod tests {
         // Inset and border of the row are what a list on a page lets its rows reach past the margin.
         assert!(html.contains("px-[9px] md:px-[12px]") && SONG_ROWS.contains("-mx-[10px] md:-mx-[13px]"), "{html}");
         let number = &html[..html.find(">7<").expect("the number")];
-        assert!(!number[number.rfind("<span").unwrap()..].contains("justify-center"), "{html}");
+        let number = &number[number.rfind("<span").unwrap()..];
+        assert!(!number.contains("justify-center") && number.contains("var(--song-number,0px)"), "{html}");
         assert!(html.contains("-mr-[10px]"), "the dots end past the inside of the row: {html}");
         let loading = dioxus_ssr::render_element(rsx! { SongRowsLoading { label: "Loading" } });
         assert!(html.contains(SONG_ROW) && loading.contains(SONG_ROW), "one size: {loading}");

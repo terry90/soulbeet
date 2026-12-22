@@ -30,7 +30,7 @@ use soulbeet_i18n::{use_i18n, Translator};
 #[cfg(test)]
 use soulbeet_i18n::Locale;
 use ui::{
-    friendly_error, use_pick_notice, use_player, use_system_health, AcquireStageBadge,
+    friendly_error, use_favorite_rows, use_pick_notice, use_player, use_system_health, AcquireStageBadge,
     AlbumEditionsPickerModal, ArtFallbackKind, AutoDownloadSignal, CoverImage, DownloadIcon,
     DownloadOptions, DownloadRowState, FallbackToast, FallbackToastData, IconCheck,
     IconChevronLeft, IconDisc3, IconDownload, IconLoader, IconMusic, IconPlay, IconRefreshCw,
@@ -1693,6 +1693,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         .cloned()
         .collect();
     let starred = studio.use_starred_tracks();
+    let favorite_rows = use_favorite_rows("search-favorites", &starred[..starred.len().min(6)]);
     let detail_snapshot = active_detail.read().clone();
 
     // The bar of the page is as low as the view goes.
@@ -2726,7 +2727,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                     h2 { class: "text-[16px] font-semibold text-beet-text-primary",
                                         "{t.search_recently_starred()}"
                                     }
-                                    div { class: SONG_ROWS, role: "list",
+                                    div { id: "search-favorites", class: SONG_ROWS, role: "list", aria_label: t.search_recently_starred(),
                                         for (idx, track) in starred.iter().take(6).enumerate() {
                                             {
                                                 let queue = starred.clone();
@@ -2736,6 +2737,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                 let t_star = track.clone();
                                                 let t_rate = track.clone();
                                                 let t_inspect = track.clone();
+                                                let rows = favorite_rows.clone();
                                                 let row_state = if offline_only && !track.is_offline_cached {
                                                     TrackRowState::OfflineUnavailable
                                                 } else {
@@ -2748,6 +2750,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                 rsx! {
                                                     TrackRow {
                                                         key: "srch-star-{track.id}",
+                                                        class: rows.class(&track.id),
                                                         title: track.title.clone(),
                                                         artist: track.artist.clone(),
                                                         album: track.album.clone(),
@@ -2767,7 +2770,10 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                         },
                                                         on_artist_click: move |artist| studio.navigate_to_artist(nav, artist),
                                                         on_album_click: move |album| studio.navigate_to_album(nav, album),
-                                                        on_star: move |next| studio.star_track(auth, player, t_star.clone(), next),
+                                                        on_star: move |next| {
+                                                            rows.press(&t_star.id);
+                                                            studio.star_among_favorites(auth, player, t_star.clone(), next);
+                                                        },
                                                         on_rate: move |r| studio.rate_track(auth, player, t_rate.clone(), r),
                                                         on_inspect: move |_| studio.inspect_track(auth, t_inspect.clone()),
                                                     }

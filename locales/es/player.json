@@ -86,6 +86,11 @@
   "player.heart_reason_refused": "Tu servidor no aceptó el cambio.",
   "player.heart_reason_unsent": "No se pudo contactar con tu servidor.",
   "player.heart_reason_unsaved": "No se pudo guardar en este dispositivo.",
+  "player.hearts_reason_gone": "Ya no están en tu biblioteca.",
+  "player.hearts_failed": {
+    "one": "No se pudo cambiar {count} favorito. {reason}",
+    "other": "No se pudieron cambiar {count} favoritos. {reason}"
+  },
   "player.heart_kept": "«{title}» guardada y añadida a favoritos",
   "player.heart_kept_upgrade": "«{title}» guardada y añadida a favoritos. Una versión FLAC está en camino.",
   "player.heart_upgrade": "«{title}» añadida a favoritos. Una versión FLAC está en camino.",

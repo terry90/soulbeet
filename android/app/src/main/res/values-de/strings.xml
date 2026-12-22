@@ -220,7 +220,6 @@
     <string name="android_library_cat_albums">Alben</string>
     <string name="android_library_cat_artists">Künstler</string>
     <string name="android_library_cat_cached">Offline</string>
-    <string name="android_library_cat_discovery">Entdecken</string>
     <string name="android_library_cat_playlists">Playlists</string>
     <string name="android_library_cat_starred">Favoriten</string>
     <string name="android_library_cat_tracks">Titel</string>
@@ -1108,6 +1107,7 @@
         <item quantity="other">%1$s Titel</item>
     </plurals>
     <string name="library_stats_failed">Statistiken konnten nicht geladen werden</string>
+    <string name="library_tab_discovery">Entdecken</string>
     <string name="library_tab_stats">Statistiken</string>
     <string name="library_title">Mediathek</string>
     <string name="mix_detail_actions_menu_aria">Mix-Aktionen</string>
@@ -1149,6 +1149,11 @@
     <string name="player_heart_reason_unsaved">Er konnte auf diesem Gerät nicht gespeichert werden.</string>
     <string name="player_heart_reason_unsent">Dein Server war nicht erreichbar.</string>
     <string name="player_heart_remove_failed">„%1$s“ konnte nicht aus Favoriten entfernt werden. %2$s</string>
+    <plurals name="player_hearts_failed">
+        <item quantity="one">%1$d Favorit konnte nicht geändert werden. %2$s</item>
+        <item quantity="other">%1$d Favoriten konnten nicht geändert werden. %2$s</item>
+    </plurals>
+    <string name="player_hearts_reason_gone">Sie sind nicht mehr in deiner Mediathek.</string>
     <string name="player_lossless">Lossless</string>
     <string name="player_move_down">Nach unten</string>
     <string name="player_move_song">%1$s verschieben</string>
@@ -1494,6 +1499,7 @@
     <string name="undo_dropped">„%1$s“ verworfen</string>
     <string name="undo_hiding">„%1$s“ wird aus deinen Mixen ausgeblendet</string>
     <string name="undo_restored">„%1$s“ wiederhergestellt</string>
+    <string name="undo_unfavorited">„%1$s“ aus Favoriten entfernt</string>
     <string name="vibe_energy_and_up">Ab %1$s</string>
     <string name="vibe_energy_any">Jede Energie</string>
     <string name="vibe_energy_electric">Elektrisch</string>

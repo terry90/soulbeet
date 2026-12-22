@@ -9,6 +9,8 @@
 use serde::{Deserialize, Serialize};
 use ui::PlayerTrack;
 
+use super::session::PersistedPlayerTrack;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Heart {
     /// The song as the server has it.
@@ -20,6 +22,8 @@ pub struct Heart {
     under_way: bool,
     /// The server may have it already, although its answer never came.
     asked: bool,
+    /// Undo can still take it back, so it is not sent yet.
+    held: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -34,6 +38,18 @@ pub fn heart_key(track: &PlayerTrack) -> &str {
         track.discovery_track_id.as_deref().unwrap_or_default()
     } else {
         &track.id
+    }
+}
+
+/// How a song stands among the favorites, where the library has it as `id`.
+pub fn favorite_of(track: &PlayerTrack, id: &str) -> PlayerTrack {
+    PlayerTrack {
+        id: id.to_string(),
+        starred: true,
+        is_discovery: false,
+        discovery_track_id: None,
+        days_remaining: None,
+        ..track.clone()
     }
 }
 
@@ -66,11 +82,13 @@ impl Hearts {
                 place,
                 under_way: false,
                 asked: false,
+                held: false,
             });
             return true;
         };
         let heart = &mut self.open[nth];
         heart.wished = wished;
+        heart.held = false;
         if !heart.asked && heart.track.starred == wished {
             self.open.remove(nth);
             return false;
@@ -78,11 +96,25 @@ impl Hearts {
         !heart.under_way
     }
 
+    /// Keeps the last press back until [`Self::release`] or the next press.
+    pub fn hold(&mut self, key: &str) {
+        if let Some(nth) = self.at(key) {
+            self.open[nth].held = true;
+        }
+    }
+
+    /// Undo is over. None when nothing is left to ask.
+    pub fn release(&mut self, key: &str) -> Option<&Heart> {
+        let nth = self.at(key)?;
+        self.open[nth].held = false;
+        Some(&self.open[nth])
+    }
+
     /// What to ask for now. None while another request does, or when nothing is left to ask.
     pub fn send(&mut self, key: &str) -> Option<Heart> {
         let nth = self.at(key)?;
         let heart = &mut self.open[nth];
-        if heart.under_way {
+        if heart.under_way || heart.held {
             return None;
         }
         heart.under_way = true;
@@ -132,7 +164,7 @@ impl Hearts {
     /// The songs whose press waits for the server.
     pub fn waiting(&self) -> Vec<String> {
         (self.open.iter())
-            .filter(|heart| !heart.under_way)
+            .filter(|heart| !heart.under_way && !heart.held)
             .map(|heart| heart_key(&heart.track).to_string())
             .collect()
     }
@@ -158,6 +190,8 @@ impl Hearts {
                 favorites.retain(|track| track.id != key);
             } else if let Some(track) = shown.iter().find(|track| track.id == key) {
                 favorites.insert(0, track.clone());
+            } else if !heart.track.id.is_empty() {
+                favorites.insert(0, favorite_of(&heart.track, key));
             }
             true
         });
@@ -168,17 +202,19 @@ impl Hearts {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct StoredHeart {
     user_id: String,
-    song_id: String,
-    discovery_track_id: Option<String>,
-    title: String,
-    starred: bool,
+    song: PersistedPlayerTrack,
+    wished: bool,
 }
 
 impl StoredHeart {
+    /// The library may have given a Discovery song its own id since.
     fn is_for(&self, user_id: &str, track: &PlayerTrack) -> bool {
+        let discovery_id = |id: &Option<String>| id.clone().filter(|id| !id.is_empty());
+        let of_discovery = discovery_id(&self.song.discovery_track_id);
         self.user_id == user_id
-            && self.song_id == track.id
-            && self.discovery_track_id == track.discovery_track_id
+            && ((!track.id.is_empty() && self.song.id == track.id)
+                || (of_discovery.is_some()
+                    && of_discovery == discovery_id(&track.discovery_track_id)))
     }
 }
 
@@ -186,14 +222,15 @@ impl StoredHeart {
 struct StoredHearts(Vec<StoredHeart>);
 
 impl StoredHearts {
-    fn remember(&mut self, user_id: &str, heart: &Heart) {
+    /// Writes down what is open of a song. It may go by another id than when it was sent.
+    fn keep(&mut self, user_id: &str, track: &PlayerTrack, open: Option<&Heart>) {
+        self.forget(user_id, track);
+        let Some(heart) = open else { return };
         self.forget(user_id, &heart.track);
         self.0.push(StoredHeart {
             user_id: user_id.to_string(),
-            song_id: heart.track.id.clone(),
-            discovery_track_id: heart.track.discovery_track_id.clone(),
-            title: heart.track.title.clone(),
-            starred: heart.wished,
+            song: PersistedPlayerTrack::from(&heart.track),
+            wished: heart.wished,
         });
     }
 
@@ -201,20 +238,11 @@ impl StoredHearts {
         self.0.retain(|stored| !stored.is_for(user_id, track));
     }
 
-    /// The open presses of one listener, with what little is known about their songs.
+    /// The open presses of one listener.
     fn of_listener(&self, user_id: &str) -> Vec<(PlayerTrack, bool)> {
         (self.0.iter())
             .filter(|stored| stored.user_id == user_id)
-            .map(|stored| {
-                let track = PlayerTrack {
-                    id: stored.song_id.clone(),
-                    title: stored.title.clone(),
-                    is_discovery: stored.discovery_track_id.is_some(),
-                    discovery_track_id: stored.discovery_track_id.clone(),
-                    ..PlayerTrack::default()
-                };
-                (track, stored.starred)
-            })
+            .map(|stored| (stored.song.clone().into_player_track(), stored.wished))
             .collect()
     }
 }
@@ -222,10 +250,7 @@ impl StoredHearts {
 /// Writes the press down until it is settled. None when it is.
 pub(super) fn store(user_id: &str, track: &PlayerTrack, open: Option<&Heart>) {
     let mut hearts = load();
-    match open {
-        Some(heart) => hearts.remember(user_id, heart),
-        None => hearts.forget(user_id, track),
-    }
+    hearts.keep(user_id, track, open);
     save(&hearts);
 }
 
@@ -398,17 +423,117 @@ mod tests {
         for wished in [true, false] {
             hearts.press(&song("a", !wished), wished, None);
             hearts.send("a");
-            stored.remember("anna", hearts.get("a").unwrap());
+            stored.keep("anna", &song("a", false), hearts.get("a"));
         }
-        stored.remember("ben", hearts.get("a").unwrap());
+        stored.keep("ben", &song("a", false), hearts.get("a"));
         let json = serde_json::to_string(&stored).unwrap();
         let mut stored: StoredHearts = serde_json::from_str(&json).unwrap();
         let found = stored.of_listener("anna");
         assert_eq!(found.len(), 1);
         assert_eq!((found[0].0.id.as_str(), found[0].1), ("a", false));
 
-        stored.forget("anna", &song("a", false));
+        stored.keep("anna", &song("a", false), None);
         assert!(stored.of_listener("anna").is_empty());
         assert_eq!(stored.of_listener("ben").len(), 1);
+    }
+
+    #[test]
+    fn a_settled_press_on_a_discovery_song_leaves_nothing_behind() {
+        for id in ["", "x"] {
+            let found = PlayerTrack {
+                discovery_track_id: Some("d".into()),
+                is_discovery: true,
+                ..song(id, false)
+            };
+            let mut hearts = Hearts::default();
+            let mut stored = StoredHearts::default();
+            let key = heart_key(&found).to_string();
+            for wished in [true, false] {
+                hearts.press(&found, wished, None);
+                stored.keep("anna", &found, hearts.get(&key));
+                if wished {
+                    hearts.send(&key);
+                }
+            }
+            let sent = Heart {
+                wished: true,
+                ..hearts.get(&key).cloned().unwrap()
+            };
+            let next = hearts.answered(&sent, "x").unwrap();
+            stored.keep("anna", &sent.track, hearts.get(&next));
+            assert_eq!(stored.0.len(), 1, "off is still to be sent");
+            let sent = hearts.send(&next).unwrap();
+            hearts.answered(&sent, "x");
+            stored.keep("anna", &sent.track, None);
+            assert_eq!(stored, StoredHearts::default(), "{id:?}");
+        }
+    }
+
+    #[test]
+    fn a_waiting_press_comes_back_as_a_whole_row() {
+        let track = PlayerTrack {
+            artist: "Static Harbor".into(),
+            album: Some("Glass Atlas".into()),
+            cover_art_id: Some("al-1".into()),
+            duration_secs: Some(215),
+            ..song("a", false)
+        };
+        let mut hearts = Hearts::default();
+        hearts.press(&track, true, None);
+        let mut stored = StoredHearts::default();
+        stored.keep("anna", &track, hearts.get("a"));
+        let json = serde_json::to_string(&stored).unwrap();
+        let stored: StoredHearts = serde_json::from_str(&json).unwrap();
+
+        let mut later = Hearts::default();
+        let (found, wished) = stored.of_listener("anna").remove(0);
+        later.press(&found, wished, None);
+        let mut favorites = vec![song("b", true)];
+        later.keep_in(&mut favorites, &[]);
+        assert_eq!(ids(&favorites), ["a", "b"]);
+        let row = &favorites[0];
+        assert_eq!((&row.artist, &row.album), (&track.artist, &track.album));
+        assert_eq!(row.duration_secs, track.duration_secs);
+        assert!(row.starred && row.cover_art_url.is_some());
+    }
+
+    #[test]
+    fn a_press_that_undo_can_take_back_is_not_sent_before_it_is_over() {
+        let mut hearts = Hearts::default();
+        let a = song("a", true);
+        hearts.press(&a, false, Some(4));
+        hearts.hold("a");
+        assert!(hearts.waiting().is_empty());
+        assert_eq!(hearts.send("a"), None);
+        let mut read = vec![song("a", true), song("b", true)];
+        hearts.keep_in(&mut read, &[]);
+        assert_eq!(
+            ids(&read),
+            ["b"],
+            "a list that arrives meanwhile leaves it out"
+        );
+
+        // Undo is a press as well, and nothing was asked for.
+        assert!(!hearts.press(&a, true, None));
+        assert_eq!(hearts.get("a"), None);
+
+        hearts.press(&a, false, Some(4));
+        hearts.hold("a");
+        assert!(!hearts.release("a").unwrap().wished);
+        assert_eq!(hearts.waiting(), ["a"]);
+        assert!(!hearts.send("a").unwrap().wished);
+    }
+
+    #[test]
+    fn an_answer_does_not_send_what_still_waits_for_undo() {
+        let mut hearts = Hearts::default();
+        hearts.press(&song("a", false), true, None);
+        let sent = hearts.send("a").unwrap();
+        hearts.press(&song("a", true), false, None);
+        hearts.hold("a");
+        assert_eq!(hearts.answered(&sent, "a").as_deref(), Some("a"));
+        assert_eq!(hearts.send("a"), None);
+        hearts.release("a");
+        assert!(!hearts.send("a").unwrap().wished);
     }
 }

@@ -220,7 +220,6 @@
     <string name="android_library_cat_albums">Albums</string>
     <string name="android_library_cat_artists">Artistes</string>
     <string name="android_library_cat_cached">En cache</string>
-    <string name="android_library_cat_discovery">Découverte</string>
     <string name="android_library_cat_playlists">Playlists</string>
     <string name="android_library_cat_starred">Favoris</string>
     <string name="android_library_cat_tracks">Titres</string>
@@ -1108,6 +1107,7 @@
         <item quantity="other">%1$s titres</item>
     </plurals>
     <string name="library_stats_failed">Impossible de charger les statistiques</string>
+    <string name="library_tab_discovery">Découverte</string>
     <string name="library_tab_stats">Stats</string>
     <string name="library_title">Bibliothèque</string>
     <string name="mix_detail_actions_menu_aria">Actions du mix</string>
@@ -1149,6 +1149,11 @@
     <string name="player_heart_reason_unsaved">Il n’a pas pu être enregistré sur cet appareil.</string>
     <string name="player_heart_reason_unsent">Votre serveur est resté injoignable.</string>
     <string name="player_heart_remove_failed">Impossible de retirer « %1$s » des favoris. %2$s</string>
+    <plurals name="player_hearts_failed">
+        <item quantity="one">Impossible de modifier %1$d favori. %2$s</item>
+        <item quantity="other">Impossible de modifier %1$d favoris. %2$s</item>
+    </plurals>
+    <string name="player_hearts_reason_gone">Ils ne sont plus dans votre bibliothèque.</string>
     <string name="player_lossless">Lossless</string>
     <string name="player_move_down">Descendre</string>
     <string name="player_move_song">Déplacer %1$s</string>
@@ -1494,6 +1499,7 @@
     <string name="undo_dropped">« %1$s » ignoré</string>
     <string name="undo_hiding">Masquage de « %1$s » de vos mix</string>
     <string name="undo_restored">« %1$s » rétabli</string>
+    <string name="undo_unfavorited">« %1$s » retiré des favoris</string>
     <string name="vibe_energy_and_up">%1$s et plus</string>
     <string name="vibe_energy_any">Toute énergie</string>
     <string name="vibe_energy_electric">Électrique</string>

@@ -628,7 +628,6 @@
   "settings.quality.flac_hint_off": "FLAC-Upgrades im Hintergrund sind deaktiviert. Du kannst Upgrades weiterhin manuell unter Aktivität starten oder wiederholen.",
   "settings.quality.flac_hint_kept": "Verlustbehaftete Titel werden erst dann auf Lossless-FLAC aktualisiert, wenn du sie zu Favoriten hinzufügst oder aus Entdecken behältst.",
   "settings.quality.flac_hint_all": "Jeder verlustbehaftete Titel in deiner Mediathek (YouTube Music, Soulseek-MP3, manuelle oder Playlist-Importe) wird automatisch für ein FLAC-Upgrade eingereiht, wobei Favoriten, Bewertungen und Playlists erhalten bleiben.",
-  "settings.quality.flac_invalid": "Wähle Aus, Favoriten oder Alle",
   "settings.quality.view_queue": "Warteschlange ansehen",
   "settings.sharing.title": "Teilen und Bewertungen",
   "settings.sharing.accept_title": "Geteilte Musik annehmen",

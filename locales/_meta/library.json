@@ -124,6 +124,12 @@
     "context": "Notice with Undo. The song loses its favorite and gets one star when the five seconds are over",
     "android": "app"
   },
+  "undo.unfavorited": {
+    "slot": "android_toast",
+    "max_chars": 64,
+    "context": "Notice with Undo after the heart of a song was taken off in a list of favorites",
+    "android": "app"
+  },
   "undo.restored": {
     "slot": "android_toast",
     "max_chars": 48,
@@ -1423,7 +1429,8 @@
   },
   "library.tab_discovery": {
     "slot": "filter_tab",
-    "max_chars": 16
+    "max_chars": 16,
+    "android": "app"
   },
   "library.tab_stats": {
     "slot": "filter_tab",
@@ -1825,6 +1832,9 @@
   },
   "library.album_count": {
     "android": "app"
+  },
+  "library.album_count_more": {
+    "context": "At least this many albums, more can be loaded"
   },
   "library.artist_count": {
     "android": "app"

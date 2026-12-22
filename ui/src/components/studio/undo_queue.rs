@@ -6,6 +6,7 @@ use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use soulbeet_i18n::Translator;
 
+use crate::components::favorites::UNDO_HEARTS;
 use crate::{PlayerContext, PlayerTrack, QueueCut, UndoHost, UndoOffer};
 
 /// The next Drop sends the one before, see [`UndoOffer::alone`].
@@ -161,10 +162,11 @@ impl SongRemovals {
     }
 }
 
-/// Forgets every Drop and deletion that is still open, for a change of account.
+/// Forgets every Drop, deletion and heart that is still open, for a change of account.
 pub fn withdraw_removals(undo: UndoHost) {
     undo.withdraw_group(UNDO_DROPS);
     undo.withdraw_group(UNDO_DELETIONS);
+    undo.withdraw_group(UNDO_HEARTS);
 }
 
 #[cfg(test)]

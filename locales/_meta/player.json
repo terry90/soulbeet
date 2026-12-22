@@ -391,6 +391,14 @@
     "context": "The reason after Could not add or remove a favorite",
     "android": "app"
   },
+  "player.hearts_reason_gone": {
+    "context": "The reason after Could not change several favorites",
+    "android": "app"
+  },
+  "player.hearts_failed": {
+    "context": "Several songs are shown as before. The reason is a sentence",
+    "android": "app"
+  },
   "player.heart_kept": {
     "context": "A Discovery song that got a heart stays in the library"
   },

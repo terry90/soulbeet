@@ -92,6 +92,13 @@
   "player.heart_reason_refused": "Сервер не принял изменение.",
   "player.heart_reason_unsent": "Не удалось связаться с сервером.",
   "player.heart_reason_unsaved": "Не удалось сохранить на этом устройстве.",
+  "player.hearts_reason_gone": "Их больше нет в вашей медиатеке.",
+  "player.hearts_failed": {
+    "one": "Не удалось изменить избранное для {count} трека. {reason}",
+    "few": "Не удалось изменить избранное для {count} треков. {reason}",
+    "many": "Не удалось изменить избранное для {count} треков. {reason}",
+    "other": "Не удалось изменить избранное для {count} трека. {reason}"
+  },
   "player.heart_kept": "Трек «{title}» сохранён и добавлен в избранное",
   "player.heart_kept_upgrade": "Трек «{title}» сохранён и добавлен в избранное. Версия FLAC скоро появится.",
   "player.heart_upgrade": "Трек «{title}» добавлен в избранное. Версия FLAC скоро появится.",

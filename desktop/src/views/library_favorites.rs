@@ -6,8 +6,8 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 use ui::{
-    use_player, FavoriteSongs, FavoritesLine, NoFavorites, NoFavoritesMessage, PlayerTrack,
-    StudioNavSection,
+    use_favorite_rows, use_player, FavoriteSongs, FavoritesLine, NoFavorites, NoFavoritesMessage,
+    PlayerTrack, StudioNavSection, FAVORITE_SONGS,
 };
 
 use super::library_songs::LibrarySong;
@@ -21,6 +21,8 @@ const PAGE: usize = 100;
 struct Favorites {
     /// The sign-in they belong to.
     session: usize,
+    /// By the count of the pressed hearts.
+    began: u64,
     songs: Rc<[PlayerTrack]>,
     /// The server was asked at least once, so that no songs means none.
     known: bool,
@@ -43,9 +45,11 @@ pub(super) fn FavoritesPanel(settings: Signal<Option<SettingsTarget>>) -> Elemen
             .as_ref()
             .map_or(0, |core| Arc::as_ptr(core) as usize)
     };
+    let revision = use_memo(move || studio.favorites_revision());
     let _reading = use_resource(move || {
         let core = studio.core.read().clone();
-        let _ = ((studio.library_revision)(), again());
+        let _ = (revision(), again());
+        let began = studio.pressed_hearts.peek().now();
         async move {
             let Some(core) = core else { return };
             let session = Arc::as_ptr(&core) as usize;
@@ -66,6 +70,7 @@ pub(super) fn FavoritesPanel(settings: Signal<Option<SettingsTarget>>) -> Elemen
                 Ok(songs) => {
                     *read = Favorites {
                         session,
+                        began,
                         songs: songs.into(),
                         known,
                         failed: false,
@@ -91,7 +96,7 @@ pub(super) fn FavoritesPanel(settings: Signal<Option<SettingsTarget>>) -> Elemen
             return Favorites::default();
         }
         Favorites {
-            songs: studio.without_leaving(read.songs.to_vec()).into(),
+            songs: studio.favorites_now(&read.songs, read.began).into(),
             ..read.clone()
         }
     });
@@ -109,15 +114,20 @@ pub(super) fn FavoritesPanel(settings: Signal<Option<SettingsTarget>>) -> Elemen
             .as_ref()
             .map(|server| server.navidrome.is_some()),
     );
-    let why = NoFavorites::why(linked, offline, current.known, failed, sync.syncing);
+    let why = NoFavorites::why(
+        linked,
+        offline,
+        current.known,
+        failed,
+        sync.syncing || (studio.refreshing_favorites)(),
+    );
     let songs = current.songs;
+    let rows = use_favorite_rows(FAVORITE_SONGS, &songs[..songs.len().min(limit())]);
     let known = current.known || !songs.is_empty();
     let playable = songs.clone();
     let retry = move |()| {
         again += 1;
-        if !player.offline_only() {
-            studio.sync_now(false);
-        }
+        studio.refresh_favorites();
     };
 
     rsx! {
@@ -126,6 +136,7 @@ pub(super) fn FavoritesPanel(settings: Signal<Option<SettingsTarget>>) -> Elemen
                 count: known.then_some(songs.len() as u64),
                 held: !songs.iter().any(|track| !offline || track.is_offline_cached),
                 refresh_failed: outdated && !songs.is_empty(),
+                busy: (studio.refreshing_favorites)(),
                 on_retry: retry,
                 on_play: move |shuffled| {
                     let how = if shuffled { StarredPlay::Shuffle } else { StarredPlay::All };
@@ -149,6 +160,7 @@ pub(super) fn FavoritesPanel(settings: Signal<Option<SettingsTarget>>) -> Elemen
                         LibrarySong {
                             key: "{track.id}",
                             track: track.clone(),
+                            among_favorites: rows.clone(),
                             on_play: {
                                 let all = songs.clone();
                                 move |()| {

@@ -174,7 +174,6 @@ pub struct SongList<R> {
     source: Option<SongSource>,
     query: SongQuery,
     shown: Option<Shown<R>>,
-    unfiltered_total: Option<u64>,
     work: Work,
     failure: Option<Failure>,
     /// The request that failed is on its way again.
@@ -201,7 +200,6 @@ impl<R> Default for SongList<R> {
             source: None,
             query: SongQuery::default(),
             shown: None,
-            unfiltered_total: None,
             work: Work::None,
             failure: None,
             retrying: false,
@@ -254,11 +252,6 @@ impl<R: SongRow> SongList<R> {
 
     pub fn total(&self) -> Option<u64> {
         self.shown.as_ref().map(|s| s.run.total)
-    }
-
-    /// How many songs there are without a filter, once that is known.
-    pub fn unfiltered_total(&self) -> Option<u64> {
-        self.unfiltered_total
     }
 
     pub fn has_more(&self) -> bool {
@@ -386,7 +379,6 @@ impl<R: SongRow> SongList<R> {
         if !shown.zip(source.as_ref()).is_some_and(|(a, b)| a.same_account(b)) {
             self.shown = None;
         }
-        self.unfiltered_total = None;
         self.source = source;
     }
 
@@ -495,9 +487,6 @@ impl<R: SongRow> SongList<R> {
         }
         match (work, answer) {
             (Work::More, Some(next)) => {
-                if load.query.text.is_empty() {
-                    self.unfiltered_total = Some(next.total);
-                }
                 if let Some(shown) = &mut self.shown {
                     let run = &mut shown.run;
                     (run.next_offset, run.has_more) = merge_library_song_page(
@@ -511,9 +500,6 @@ impl<R: SongRow> SongList<R> {
             }
             (Work::More, None) => self.more_failed = true,
             (_, Some(run)) => {
-                if load.query.text.is_empty() {
-                    self.unfiltered_total = Some(run.total);
-                }
                 self.more_failed = false;
                 self.changed = self.changed_since;
                 self.shown = self.source.clone().map(|source| Shown {
@@ -657,7 +643,6 @@ mod tests {
             list.line(),
             SongListLine::Count { total: 0, filtered: true }
         );
-        assert_eq!(list.unfiltered_total(), Some(4), "the whole library keeps its count");
     }
 
     #[test]
@@ -769,7 +754,7 @@ mod tests {
         let load = list.start().unwrap();
         list.set_source(Some(source("ben")));
         assert!(list.songs().is_empty());
-        assert_eq!((list.total(), list.unfiltered_total()), (None, None));
+        assert_eq!(list.total(), None);
         list.finish(&load, Some(run(&["moth"], 1)), "14:33".into());
         assert!(list.songs().is_empty());
         answer(&mut list, &["bens"], 1);

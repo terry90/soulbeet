@@ -6,6 +6,7 @@ mod rows;
 mod state;
 mod tools;
 
+pub(crate) use focus::focus_line;
 pub use handle::*;
 pub use rows::*;
 pub use state::*;

@@ -131,6 +131,9 @@ pub(crate) fn ToolButton(
     /// Not usable now. It keeps its size and its place in the order of the keys.
     held: bool,
     working: bool,
+    /// Its own icon turns while it works.
+    #[props(default)]
+    turns: bool,
     /// Another button does the same now. Only its place stays.
     #[props(default)]
     left_out: bool,
@@ -165,7 +168,9 @@ pub(crate) fn ToolButton(
                     focus.call(false);
                 }
             },
-            if working {
+            if working && turns {
+                span { class: "inline-flex animate-spin motion-reduce:animate-none", {icon} }
+            } else if working {
                 IconLoader { size: 16 }
             } else {
                 {icon}
@@ -200,6 +205,12 @@ pub fn SongListTools<R: SongRow>(
     let query = songs.query().clone();
     let preparing = songs.preparing();
     let playable = songs.playable().is_some();
+    // Nothing to play has no main button, so that the one that helps stands out.
+    let play_look = if songs.songs().is_empty() {
+        ButtonVariant::Secondary.classes().to_string()
+    } else {
+        format!("border-transparent {}", ButtonVariant::Primary.classes())
+    };
     let pending = songs.pending();
     let refreshing = songs.refreshing();
     let retries_elsewhere = songs.offers_retry();
@@ -352,7 +363,7 @@ pub fn SongListTools<R: SongRow>(
                         worded: words().play,
                         held: disabled || !playable || preparing == Some(true),
                         working: preparing == Some(false),
-                        class: format!("border-transparent {}", ButtonVariant::Primary.classes()),
+                        class: play_look,
                         onclick: move |_| list.play(false),
                         icon: rsx! { IconPlay { size: 16, filled: true } },
                     }

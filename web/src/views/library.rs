@@ -6,14 +6,16 @@ use std::collections::HashSet;
 use dioxus::prelude::*;
 use shared::navidrome::{LibraryStats, TopPlayedTrack};
 use soulbeet_i18n::format::format_number;
-use soulbeet_i18n::{use_i18n, Locale, Translator};
+#[cfg(test)]
+use soulbeet_i18n::Locale;
+use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
     dashboard::StatsOverview, friendly_error, normalize_mix_slug, resolve_playlist_mix_sleeve_slug,
     use_player, web_cover_art_url, ArtFallbackKind, ConfirmModal, CoverImage, IconFolderInput,
     IconListMusic, IconLoader, IconPencil, IconPlay, IconRefreshCw, IconSearch, IconTrash2, IconX,
     LibraryCareStudio, LibraryImportModal, LibrarySection, MenuTone, PlayerTrack, PlaylistArtwork,
-    PlaylistCategory, PlaylistImportModal, PlaylistLibraryButtons, SectionPicker, SongRowsLoading,
-    StripTab, StudioMenuButton, StudioMenuDivider, StudioMenuItem, TrackRow, TrackRowState,
+    PlaylistCategory, PlaylistImportModal, PlaylistLibraryButtons, SectionCount, SectionPicker,
+    SongRowsLoading, StripTab, StudioMenuButton, StudioMenuDivider, StudioMenuItem, TrackRow, TrackRowState,
     SONG_ROWS,
 };
 
@@ -34,13 +36,6 @@ use crate::Route;
 #[cfg(test)]
 fn format_count(n: u64) -> String {
     format_number(Locale::En, n)
-}
-
-/// The number on the Tracks tab. A filter never changes it.
-fn tracks_badge_text(locale: Locale, unfiltered_total: Option<u64>) -> Option<String> {
-    unfiltered_total
-        .filter(|&n| n > 0)
-        .map(|n| format_number(locale, n))
 }
 
 fn album_sort_label(sort: AlbumListSort, t: Translator) -> &'static str {
@@ -73,19 +68,13 @@ fn merge_album_page(
     (next_offset, has_more)
 }
 
-fn albums_badge_text_localized(locale: Locale, count: usize, has_more: bool) -> Option<String> {
-    if count == 0 {
-        None
-    } else if has_more {
-        Some(format!("{}+", format_number(locale, count as u64)))
+/// `has_more` while only a part of the albums is loaded.
+fn albums_count_text(t: Translator, count: usize, has_more: bool) -> String {
+    if has_more {
+        t.library_album_count_more(format_number(t.0, count as u64))
     } else {
-        Some(format_number(locale, count as u64))
+        t.library_album_count(count as u64)
     }
-}
-
-#[cfg(test)]
-fn albums_badge_text(count: usize, has_more: bool) -> Option<String> {
-    albums_badge_text_localized(Locale::En, count, has_more)
 }
 
 fn empty_albums_message_localized(
@@ -226,7 +215,6 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
     let mut loaded_artists_key = use_signal(|| None::<(String, String)>);
 
     let tracks = use_library_songs(move || active_tab() == LibraryTab::Tracks);
-    let tracks_total = use_memo(move || tracks.read().unfiltered_total());
 
     let load_artists = use_callback(move |()| {
         if player.offline_only() {
@@ -639,14 +627,12 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
         })
         .cloned()
         .collect();
-    let total_playlists_count = playlists.len() + synth_preparing_mixes.len();
     let albums: Vec<_> = albums_list
         .read()
         .iter()
         .filter(|a| !deleted_albums.iter().any(|d| d == &a.id))
         .cloned()
         .collect();
-    let starred = studio.use_starred_tracks();
     let triage = studio.visible_triage_tracks();
 
     // Honor any legacy Left Rail playlist selection by pushing the dedicated route.
@@ -658,21 +644,6 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
     });
 
     let artists = artists_list.read().clone();
-    let count = |songs: usize| (songs > 0).then(|| format_number(t.0, songs as u64));
-    let sections = LibraryTab::ALL.map(|tab| {
-        let count = match tab {
-            LibraryTab::Playlists => count(total_playlists_count).filter(|_| !playlists_loading),
-            LibraryTab::Tracks => tracks_badge_text(t.0, tracks_total()),
-            LibraryTab::Albums => {
-                albums_badge_text_localized(t.0, albums.len(), albums_has_more())
-            }
-            LibraryTab::Artists => count(artists.len()),
-            LibraryTab::Starred => count(starred.len()),
-            LibraryTab::Discovery => count(triage.len()),
-            LibraryTab::Care | LibraryTab::Stats => None,
-        };
-        (tab, count)
-    });
     rsx! {
         div { class: "space-y-6",
             div { class: "mb-[16px]",
@@ -680,7 +651,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                     page: "library",
                     page_name: t.library_title(),
                     aria_label: t.library_sections_aria(),
-                    sections: sections.to_vec(),
+                    sections: LibraryTab::ALL.to_vec(),
                     current: active_tab(),
                     on_select: select_library_tab,
                     beside_for: LibraryTab::Playlists,
@@ -1078,6 +1049,13 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                     "{t.library_no_albums_match(alb_q.trim())}"
                                 }
                             } else {
+                                SectionCount {
+                                    text: albums_count_text(
+                                        t,
+                                        filtered_albums.len(),
+                                        albums_has_more() && alb_q_norm.is_empty(),
+                                    ),
+                                }
                                 div { class: "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4",
                                     for alb in filtered_albums.iter() {
                                         {
@@ -1222,6 +1200,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                     "{t.library_no_artists_match(art_q.trim())}"
                                 }
                             } else {
+                                SectionCount { text: t.library_artist_count(filtered_artists.len() as u64) }
                                 div { class: "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5",
                                     for art in filtered_artists.iter() {
                                         {
@@ -1276,7 +1255,10 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                 "{t.library_no_pending_discovery()}"
                             }
                         } else {
-                            div { class: SONG_ROWS, role: "list",
+                            SectionCount {
+                                text: t.library_starred_track_count(triage.len() as u64, format_number(t.0, triage.len() as u64)),
+                            }
+                            div { class: SONG_ROWS, role: "list", aria_label: t.discover_triage_queue_aria(),
                                 for dt in triage.iter() {
                                     {
                                         let track = studio.track_from_discovery(dt);
@@ -1808,10 +1790,11 @@ mod tests {
     }
 
     #[test]
-    fn albums_badge_text_formats_counts_and_more_indicator() {
-        assert_eq!(albums_badge_text(0, false), None);
-        assert_eq!(albums_badge_text(11, false), Some("11".to_string()));
-        assert_eq!(albums_badge_text(200, true), Some("200+".to_string()));
+    fn the_line_of_the_albums_says_when_there_are_more() {
+        let t = Translator::new(Locale::En);
+        assert_eq!(albums_count_text(t, 1, false), "1 album");
+        assert_eq!(albums_count_text(t, 11, false), "11 albums");
+        assert_eq!(albums_count_text(t, 1200, true), "1,200+ albums");
     }
 
     #[test]
@@ -1831,9 +1814,6 @@ mod tests {
         assert_eq!(format_count(42), "42");
         assert_eq!(format_count(1444), "1,444");
         assert_eq!(format_count(1_234_567), "1,234,567");
-        assert_eq!(tracks_badge_text(Locale::En, None), None);
-        assert_eq!(tracks_badge_text(Locale::En, Some(0)), None);
-        assert_eq!(tracks_badge_text(Locale::En, Some(1444)), Some("1,444".to_string()));
     }
 
     #[test]

@@ -6,9 +6,6 @@ use dioxus::prelude::*;
 /// margin and the surface of a row reaches past it.
 pub const SONG_ROWS: &str = "-mx-[10px] md:-mx-[13px] space-y-[4px]";
 
-/// The same rows inside a card, which keeps its own inset.
-pub const SONG_ROWS_IN_CARD: &str = "space-y-[4px]";
-
 /// Size and inside of a song row, also while its song is on its way.
 pub(crate) const SONG_ROW: &str =
     "flex items-center gap-[12px] px-[9px] md:px-[12px] py-[8px] min-h-[62px] rounded-[8px] border";
@@ -23,10 +20,9 @@ pub fn SongRowsLoading(
     /// The songs will have a number before their cover.
     #[props(default)]
     numbered: bool,
-    #[props(default = SONG_ROWS)] class: &'static str,
 ) -> Element {
     rsx! {
-        div { role: label.is_some().then_some("status"), aria_label: label, class: "{class}",
+        div { role: label.is_some().then_some("status"), aria_label: label, class: SONG_ROWS,
             for row in 0..count {
                 div {
                     key: "{row}",

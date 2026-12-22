@@ -1598,12 +1598,6 @@
     "context": "Library section with the favorites",
     "android": "app"
   },
-  "android_library_cat_discovery": {
-    "slot": "android_category_chip",
-    "max_chars": 18,
-    "context": "Library category chip: Discovery",
-    "android": "app"
-  },
   "android_library_cat_cached": {
     "slot": "android_category_chip",
     "max_chars": 16,

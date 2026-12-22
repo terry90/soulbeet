@@ -220,7 +220,6 @@
     <string name="android_library_cat_albums">Альбомы</string>
     <string name="android_library_cat_artists">Исполнители</string>
     <string name="android_library_cat_cached">В кэше</string>
-    <string name="android_library_cat_discovery">Обзор</string>
     <string name="android_library_cat_playlists">Плейлисты</string>
     <string name="android_library_cat_starred">Избранное</string>
     <string name="android_library_cat_tracks">Треки</string>
@@ -1170,6 +1169,7 @@
         <item quantity="other">%1$s треков</item>
     </plurals>
     <string name="library_stats_failed">Не удалось загрузить статистику</string>
+    <string name="library_tab_discovery">Рекомендации</string>
     <string name="library_tab_stats">Статистика</string>
     <string name="library_title">Медиатека</string>
     <string name="mix_detail_actions_menu_aria">Действия с миксом</string>
@@ -1213,6 +1213,13 @@
     <string name="player_heart_reason_unsaved">Не удалось сохранить на этом устройстве.</string>
     <string name="player_heart_reason_unsent">Не удалось связаться с сервером.</string>
     <string name="player_heart_remove_failed">Не удалось убрать «%1$s» из избранного. %2$s</string>
+    <plurals name="player_hearts_failed">
+        <item quantity="one">Не удалось изменить избранное для %1$d трека. %2$s</item>
+        <item quantity="few">Не удалось изменить избранное для %1$d треков. %2$s</item>
+        <item quantity="many">Не удалось изменить избранное для %1$d треков. %2$s</item>
+        <item quantity="other">Не удалось изменить избранное для %1$d трека. %2$s</item>
+    </plurals>
+    <string name="player_hearts_reason_gone">Их больше нет в вашей медиатеке.</string>
     <string name="player_lossless">Lossless</string>
     <string name="player_move_down">Ниже</string>
     <string name="player_move_song">Переместить %1$s</string>
@@ -1634,6 +1641,7 @@
     <string name="undo_dropped">Трек «%1$s» убран</string>
     <string name="undo_hiding">Скрытие «%1$s» из ваших миксов</string>
     <string name="undo_restored">Трек «%1$s» возвращён</string>
+    <string name="undo_unfavorited">Трек «%1$s» убран из избранного</string>
     <string name="vibe_energy_and_up">%1$s и выше</string>
     <string name="vibe_energy_any">Любая энергия</string>
     <string name="vibe_energy_electric">Драйв</string>

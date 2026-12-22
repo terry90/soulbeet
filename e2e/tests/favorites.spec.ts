@@ -5,7 +5,7 @@
 import { type BrowserContext, expect, type Locator, type Page, test, type WebSocketRoute } from '@playwright/test';
 import { freshSession, loginViaUi, registerUser, uniqueUser } from '../helpers/app.js';
 
-type Answer = 'yes' | 'refused' | 'unreachable' | 'down';
+type Answer = 'yes' | 'refused' | 'unreachable' | 'down' | 'missing';
 type Library = {
   linked: boolean;
   count: number;
@@ -89,8 +89,11 @@ async function signIn(context: BrowserContext, page: Page, start: Partial<Librar
   await page.route('**/api/curation/star', async (route) => {
     const { req } = route.request().postDataJSON() as { req: { song_id: string; starred: boolean } };
     library.hearts.push({ song_id: req.song_id, starred: req.starred });
+    if (route.request().resourceType() === 'ping') return route.fulfill({ status: 200 });
     const verdict = await library.heart();
     if (verdict === 'down') return route.fulfill(down);
+    // What a proxy says while Soulbeet restarts.
+    if (verdict === 'missing') return route.fulfill({ status: 404, contentType: 'text/html', body: '<h1>404 page not found</h1>' });
     if (verdict === 'refused') return route.fulfill(gone);
     if (verdict === 'unreachable') return route.fulfill(unreachable);
     return route.fulfill({
@@ -115,6 +118,10 @@ const list = (page: Page) => main(page).getByRole('list', { name: 'Favorite song
 const rows = (page: Page) => list(page).getByRole('listitem');
 const button = (page: Page, name: string | RegExp) => main(page).getByRole('button', { name, exact: true });
 const heart = (page: Page, n: number) => button(page, `Remove Song ${n} from favorites`);
+/** One bar tells what happened, and Undo in it takes it back. */
+const undo = (page: Page) => page.getByRole('button', { name: 'Undo', exact: true });
+/** Longer than Undo stands. */
+const undone = { timeout: 8_000 };
 const sections = (page: Page) => main(page).getByRole('combobox', { name: 'Library sections' });
 
 const names = ['Playlists', 'Tracks', 'Albums', 'Artists', 'Favorites', 'Discovery', 'Care', 'Stats'];
@@ -223,6 +230,31 @@ for (const [width, height] of [[320, 568], [390, 844]] as const) {
   });
 }
 
+for (const [language, tag, make, bring] of [
+  ['English', 'en', 'New Playlist', 'Import Playlist'], ['Deutsch', 'de', 'Neue Playlist', 'Playlist importieren'],
+  ['Русский', 'ru', 'Новый плейлист', 'Импорт плейлиста'],
+] as const) {
+  test(`both buttons above the playlists share one line at 320 px, ${language}`, async ({ context, page }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await signIn(context, page);
+    if (tag !== 'en') {
+      await page.goto('/settings');
+      await page.getByRole('combobox', { name: 'Display language' }).click();
+      await page.getByRole('option', { name: new RegExp(language) }).click();
+      await expect(page.locator('html')).toHaveAttribute('lang', tag);
+    }
+    await page.goto('/library?tab=playlists');
+    const boxes = async () => [(await button(page, make).boundingBox())!, (await button(page, bring).boundingBox())!];
+    await expect(button(page, make)).toBeVisible();
+    const [first, second] = await boxes();
+    expect([second!.y, second!.height]).toEqual([first!.y, first!.height]);
+    expect(first!.x).toBe(14);
+    expect(first!.x + first!.width).toBeLessThan(second!.x);
+    expect(second!.x + second!.width).toBeLessThanOrEqual(306);
+    for (const box of [first!, second!]) expect(box.width).toBeGreaterThanOrEqual(44);
+  });
+}
+
 test('every section is a tab where all names fit, and the keys go through them', async ({ context, page }) => {
   await signIn(context, page);
   await page.goto('/library?tab=starred');
@@ -230,7 +262,9 @@ test('every section is a tab where all names fit, and the keys go through them',
   await expect(tabs).toHaveCount(names.length);
   await expect(sections(page)).toHaveCount(0);
   const chosen = main(page).getByRole('tablist', { name: 'Library sections' }).getByRole('tab', { selected: true });
-  await expect(chosen).toHaveText(/^Favorites/);
+  // The line under the tabs says how many, so no tab moves when a number comes or changes.
+  await expect(main(page)).toContainText('3 songs');
+  expect((await tabs.allInnerTexts()).map((text) => text.trim())).toEqual(names);
   await chosen.focus();
   for (const [key, name] of [['ArrowRight', 'Discovery'], ['End', 'Stats'], ['ArrowRight', 'Playlists'], ['ArrowLeft', 'Stats'], ['Home', 'Playlists']]) {
     await page.keyboard.press(key!);
@@ -271,33 +305,56 @@ test('nothing is called missing before the connection and the songs are known', 
   await expect(page).toHaveURL(/\/search/);
 });
 
-for (const width of [320, 390]) {
-  test(`songs stay when they cannot be asked for again, and Retry stands beside the reason at ${width} px`, async ({ context, page }) => {
+for (const [width, language] of [[320, 'en'], [390, 'en'], [390, 'de'], [1280, 'en']] as const) {
+  test(`songs stay when they cannot be asked for again, and no button changes for Retry at ${width} px in ${language}`, async ({ context, page }) => {
     await page.setViewportSize({ width, height: 844 });
     const library = await signIn(context, page);
+    if (language === 'de') {
+      await page.goto('/settings');
+      await page.getByRole('combobox', { name: 'Display language' }).click();
+      await page.getByRole('option', { name: /Deutsch/ }).click();
+      await expect(page.locator('html')).toHaveAttribute('lang', 'de');
+    }
+    const [play, mix, again, failed, count, songs] = language === 'de'
+      ? ['Alle abspielen', 'Zufall', 'Erneut versuchen', 'Nicht aktualisiert', '3 Titel', 'Favoriten']
+      : ['Play All', 'Shuffle', 'Retry', 'Couldn’t refresh', '3 songs', 'Favorite songs'];
+    const rows = (page: Page) => main(page).getByRole('list', { name: songs, exact: true }).getByRole('listitem');
+    const places = async () => [await button(page, play!).boundingBox(), await button(page, mix!).boundingBox()];
     await page.goto('/library?tab=starred');
     await expect(rows(page)).toHaveCount(3);
-    const line = (await button(page, 'Shuffle').boundingBox())!;
+    const before = await places();
     library.favorites = () => 'down';
     library.changed();
     const reason = main(page).locator('[data-list-status] p');
-    await expect(reason).toHaveText(/^Couldn’t refresh/);
+    await expect(reason).toHaveText(new RegExp(`^${failed}`));
     await expect(rows(page)).toHaveCount(3);
     await expect(main(page)).not.toContainText('Couldn’t load favorites');
-    // On one line, with everything in the row and nothing past the page margin.
-    expect((await reason.boundingBox())!.height).toBeLessThan(24);
-    expect(await reason.evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true);
-    const shuffle = (await button(page, 'Shuffle').boundingBox())!;
-    expect([shuffle.y, shuffle.x + shuffle.width]).toEqual([line.y, width - 14]);
+    expect(await places()).toEqual(before);
+    // All of the reason can be read, and Retry stands 8 px after it with nothing of Play All in reach.
+    expect(await reason.evaluate((e) => e.scrollWidth <= e.clientWidth && e.scrollHeight <= e.clientHeight)).toBe(true);
+    const words = await reason.evaluate((e) => {
+      const range = document.createRange();
+      range.selectNodeContents(e);
+      return range.getBoundingClientRect().right;
+    });
+    const retry = (await button(page, again!).boundingBox())!;
+    expect(Math.abs(retry.x - words - 8)).toBeLessThanOrEqual(1.5);
+    expect(retry.x + retry.width).toBeLessThanOrEqual(before[0]!.x);
 
     const [late, succeed] = gate<Answer>();
     library.favorites = () => late;
     const asked = library.asked;
-    await button(page, 'Retry').click();
+    await button(page, again!).click();
     await expect.poll(() => library.asked).toBe(asked + 1);
+    // It turns, and a second press asks nothing.
+    await expect(button(page, again!).locator('.animate-spin')).toHaveCount(1);
+    await button(page, again!).click({ force: true });
+    expect(await places()).toEqual(before);
     succeed('yes');
-    await expect(main(page)).toContainText('3 songs');
-    await expect(button(page, 'Retry')).toHaveCount(0);
+    await expect(main(page)).toContainText(count!);
+    await expect(button(page, again!)).toHaveCount(0);
+    expect(library.asked).toBe(asked + 1);
+    expect(await places()).toEqual(before);
   });
 }
 
@@ -326,7 +383,10 @@ test('a heart is taken off at once, asked for once, and an older list does not b
   await expect(rows(page)).toHaveCount(2);
   await expect(main(page)).toContainText('2 songs');
   await expect(heart(page, 1)).toBeVisible();
-  expect(library.hearts).toEqual([{ song_id: 'song-0', starred: false }]);
+  await expect(page.getByText('Removed “Song 0” from favorites')).toBeVisible();
+  expect(library.hearts).toEqual([]);
+  await expect.poll(() => library.hearts, undone).toEqual([{ song_id: 'song-0', starred: false }]);
+  await expect(undo(page)).toHaveCount(0);
   // The list from before the press is still what the server says.
   const asked = library.asked;
   library.changed();
@@ -336,10 +396,9 @@ test('a heart is taken off at once, asked for once, and an older list does not b
   await expect(rows(page)).toHaveCount(2);
 
   library.heart = () => 'refused';
-  await page.waitForTimeout(600);
   await heart(page, 1).click();
   const notice = page.locator('#soulbeet-notice');
-  await expect(notice).toHaveText('Couldn’t remove “Song 1” from favorites. It is no longer in your library.');
+  await expect(notice).toHaveText('Couldn’t remove “Song 1” from favorites. It is no longer in your library.', undone);
   // The reason stands last, so it must not be what a small screen cuts off.
   await page.setViewportSize({ width: 320, height: 720 });
   expect(await notice.locator('.beet-notice-label').evaluate((text) => text.scrollHeight - text.clientHeight)).toBeLessThanOrEqual(1);
@@ -347,22 +406,87 @@ test('a heart is taken off at once, asked for once, and an older list does not b
   await expect(rows(page).first()).toContainText('Song 1');
   await expect(main(page)).toContainText('2 songs');
 
+  // Another place counts at once, however soon it is pressed.
   library.heart = () => 'yes';
-  await page.waitForTimeout(600);
-  await heart(page, 1).click();
-  await page.waitForTimeout(600);
   await heart(page, 2).click();
+  await heart(page, 1).click();
   await expect(main(page)).toContainText('Your favorite songs');
   await expect(button(page, 'Shuffle')).toHaveAttribute('aria-disabled', 'true');
-  expect(library.hearts).toHaveLength(4);
+  await expect.poll(() => library.hearts.length, undone).toBe(4);
 });
 
-for (const [who, why] of [['Soulbeet', 'down'], ['Navidrome', 'unreachable']] as const) {
+test('Undo puts a favorite back where it was, and the server never hears of it', async ({ context, page }) => {
+  const library = await signIn(context, page);
+  await page.goto('/library?tab=starred');
+  await heart(page, 1).click();
+  await expect(rows(page)).toHaveCount(2);
+  // What waits for Undo does not play.
+  await button(page, 'Play All').click();
+  const player = page.getByLabel('Audio player');
+  await expect(player).toContainText('Song 0');
+  await player.getByRole('button', { name: 'Next track' }).first().click();
+  await expect(player).toContainText('Song 2');
+  await undo(page).click();
+  await expect(rows(page).nth(1)).toContainText('Song 1');
+  await expect(heart(page, 1)).toBeVisible();
+  await page.waitForTimeout(6_000);
+  expect(library.hearts).toEqual([]);
+  await expect(rows(page)).toHaveCount(3);
+});
+
+test('two hearts wait for Undo at the same time, each for itself', async ({ context, page }) => {
+  const library = await signIn(context, page);
+  await page.goto('/library?tab=starred');
+  await heart(page, 0).click();
+  await heart(page, 2).click();
+  await expect(rows(page)).toHaveCount(1);
+  await undo(page).click();
+  await expect(rows(page)).toHaveCount(2);
+  await expect(rows(page).last()).toContainText('Song 2');
+  await expect.poll(() => library.hearts, undone).toEqual([{ song_id: 'song-0', starred: false }]);
+  await expect(rows(page)).toHaveCount(2);
+});
+
+for (const [name, path, id] of [['Home', '/', 'home-favorites'], ['Search', '/search', 'search-favorites']] as const) {
+  test(`a favorite taken off in ${name} waits for Undo and spares the next one`, async ({ context, page }) => {
+    const library = await signIn(context, page);
+    await page.goto(path);
+    const favorites = page.locator(`#${id}`).getByRole('listitem');
+    await expect(favorites).toHaveCount(3);
+    await heart(page, 0).dblclick();
+    await expect(favorites).toHaveCount(2);
+    await expect(favorites.first()).toContainText('Song 1');
+    await undo(page).click();
+    await expect(favorites.first()).toContainText('Song 0');
+    await heart(page, 2).click();
+    await expect(favorites).toHaveCount(2);
+    await expect.poll(() => library.hearts, undone).toEqual([{ song_id: 'song-2', starred: false }]);
+  });
+}
+
+test('a heart that waits for Undo is sent when the page closes, and signing out sends it too', async ({ context, page }) => {
+  const library = await signIn(context, page);
+  await page.goto('/library?tab=starred');
+  await heart(page, 1).click();
+  await expect(rows(page)).toHaveCount(2);
+  await page.reload();
+  await expect(rows(page)).toHaveCount(2);
+  await expect.poll(() => library.hearts.length).toBeGreaterThan(0);
+  expect(library.hearts.every((sent) => sent.song_id === 'song-1' && !sent.starred)).toBe(true);
+
+  await heart(page, 2).click();
+  await expect(rows(page)).toHaveCount(1);
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page).toHaveURL(/\/login$/);
+  await expect.poll(() => library.hearts.at(-1)).toEqual({ song_id: 'song-2', starred: false });
+});
+
+for (const [who, why] of [['Soulbeet', 'down'], ['Navidrome', 'unreachable'], ['a proxy in front of it', 'missing']] as const) {
   test(`a heart waits while ${who} cannot be reached, and is sent after the page was opened anew`, async ({ context, page }) => {
     const library = await signIn(context, page, { heart: () => why });
     await page.goto('/library?tab=starred');
     await heart(page, 1).click();
-    await expect.poll(() => library.hearts.length).toBe(1);
+    await expect.poll(() => library.hearts.length, undone).toBe(1);
     // Time for the answer to arrive, which must not bring the song back.
     await page.waitForTimeout(600);
     await expect(rows(page)).toHaveCount(2);
@@ -373,6 +497,48 @@ for (const [who, why] of [['Soulbeet', 'down'], ['Navidrome', 'unreachable']] as
     expect(library.hearts[1]).toEqual({ song_id: 'song-1', starred: false });
   });
 }
+
+test('a Discovery song whose heart was taken off again does not lose a later heart to the old press', async ({ context, page }) => {
+  const library = await signIn(context, page, { count: 0 });
+  await page.route('**/api/vibe/capabilities', (route) => route.fulfill({
+    json: {
+      tier: 'full_audio', analyzed_tracks: 9, full_profile_tracks: 9, total_tracks: 9, indexing_active: false, status_note: null,
+      available_styles: [], available_decades: [], presets: [],
+    },
+  }));
+  await page.route('**/api/vibe/preview', (route) => route.fulfill({
+    json: {
+      matching_count: 1, eligible_total: 9, tier: 'full_audio', summary: '', summary_tags: [], generated_title: '',
+      tracks: [{
+        song_id: 'song-0', discovery_track_id: 'found-0', artist: 'Hollow Pines', title: 'Song 0', album: 'Night Garden',
+        duration_s: 200, owned: false, rating: 0, starred: false, reason: null, culture_bucket: null, suffix: 'flac',
+        content_type: 'audio/flac',
+      }],
+    },
+  }));
+  await page.goto('/discover?panel=mood');
+  await page.getByRole('button', { name: 'Play Song 0' }).click();
+  const player = page.getByRole('contentinfo', { name: 'Audio player' });
+  await expect(player).toContainText('Song 0');
+
+  const [saved, save] = gate<Answer>();
+  library.heart = () => saved;
+  const press = (name: RegExp) => player.getByRole('button', { name }).filter({ visible: true }).first().click();
+  await press(/^Add to favorites/);
+  await expect.poll(() => library.hearts.length).toBe(1);
+  await press(/^Remove from favorites/);
+  save('yes');
+  await expect.poll(() => library.hearts).toEqual([{ song_id: 'song-0', starred: true }, { song_id: 'song-0', starred: false }]);
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('soulbeet.waiting_hearts.v1'))).toBeNull();
+
+  // The song got its heart for good elsewhere.
+  library.count = 3;
+  await page.goto('/library?tab=starred');
+  await expect(rows(page)).toHaveCount(3);
+  await expect(rows(page).first()).toContainText('Song 0');
+  await page.waitForTimeout(600);
+  expect(library.hearts).toHaveLength(2);
+});
 
 test('favorites of one listener never show up for the next one', async ({ context, page }) => {
   const library = await signIn(context, page);

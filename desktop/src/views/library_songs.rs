@@ -8,9 +8,9 @@ use shared::navidrome::LibrarySongSort;
 use soulbeet_i18n::format::format_number;
 use soulbeet_i18n::use_i18n;
 use ui::{
-    use_player, use_song_list, IconCloudOff, IconMusic, ListMessage, PlayerTrack, SongListEmpty,
-    SongListHandle, SongListLimits, SongListMore, SongListPlace, SongListTools, SongPage,
-    SongQueue, SongSource, TrackRow, TrackRowState, SONG_ROWS,
+    use_player, use_song_list, FavoriteRows, IconCloudOff, IconMusic, ListMessage, PlayerTrack,
+    SongListEmpty, SongListHandle, SongListLimits, SongListMore, SongListPlace, SongListTools,
+    SongPage, SongQueue, SongSource, TrackRow, TrackRowState, SONG_ROWS,
 };
 
 use crate::desktop_state::{load_library_tracks_page, use_desktop_studio, TrackMarks};
@@ -180,10 +180,16 @@ pub(super) fn LibrarySong(
     /// The list does not answer what was asked for yet.
     #[props(default)]
     held: bool,
+    /// The list that the song leaves with its heart.
+    #[props(default)]
+    among_favorites: Option<FavoriteRows>,
     on_play: EventHandler<()>,
 ) -> Element {
     let player = use_player();
     let mut studio = use_desktop_studio();
+    let class = among_favorites
+        .as_ref()
+        .map_or("", |rows| rows.class(&track.id));
     let state = if player.offline_only() && !track.is_offline_cached {
         TrackRowState::OfflineUnavailable
     } else if track.is_discovery {
@@ -211,6 +217,7 @@ pub(super) fn LibrarySong(
             codec_badge: track.codec_badge.clone(),
             is_playing: player.is_track_playing(&track.id),
             state,
+            class,
             held,
             on_play,
             on_play_next: can_queue
@@ -221,7 +228,13 @@ pub(super) fn LibrarySong(
             on_album_click: move |name: String| studio.open_album_by_name(name),
             on_keep: move |()| studio.keep_track(player, song()),
             on_drop: move |()| studio.drop_track(player, song()),
-            on_star: move |starred| studio.star_track(player, song(), starred),
+            on_star: move |starred| match &among_favorites {
+                Some(rows) => {
+                    rows.press(&song.peek().id);
+                    studio.star_among_favorites(player, song(), starred);
+                }
+                None => studio.star_track(player, song(), starred),
+            },
             on_rate: move |stars| studio.rate_track(player, song(), stars),
             on_share: move |()| studio.open_share_track(&song.peek()),
             on_inspect: move |()| studio.inspect_track(song()),
