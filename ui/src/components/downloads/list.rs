@@ -669,7 +669,11 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
                     RowEnd::Stop(percent) => rsx! {
                         StopButton {
                             percent,
-                            label: if has_songs { t.downloads_cancel_album() } else { t.downloads_cancel_download() },
+                            label: format!(
+                                "{}: {}",
+                                if has_songs { t.downloads_cancel_album() } else { t.downloads_cancel_download() },
+                                row.title,
+                            ),
                             busy: stops_all,
                             onclick: move |()| act.call(Action::StopDownloads),
                         }
@@ -1461,7 +1465,7 @@ mod tests {
         };
         let page = html(&dom);
         assert!(
-            page.contains("aria-label=\"Cancel album downloads\""),
+            page.contains("aria-label=\"Cancel album downloads: Night Garden\""),
             "{page}"
         );
         crate::click(&mut dom, ring);

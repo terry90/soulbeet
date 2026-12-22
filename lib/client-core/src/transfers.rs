@@ -17,8 +17,8 @@ use shared::events::{CurationPatch, DomainRevisions, StateDomain};
 use shared::navidrome::DiscoveryProgress;
 use shared::notifications::UserNotificationDto;
 use shared::transfers::{
-    attention_count, can_stop, song_name, song_status, transfer_cards, SongStatus, TransferCard,
-    TransferRefusal,
+    attention_count, can_stop, moved_row, song_name, song_status, transfer_cards, SongStatus,
+    TransferCard, TransferRefusal,
 };
 use tokio::net::TcpStream;
 use tokio::sync::{broadcast, watch, Mutex as TokioMutex, RwLock};
@@ -444,28 +444,49 @@ impl TransfersClient {
     /// Stops the downloads of `items`, one after the other. Tells why the server refused one, if
     /// it did.
     pub async fn stop_downloads(&self, items: &[String]) -> CoreResult<()> {
-        let asked: Vec<DownloadProgress> = {
+        let (asked, mut known): (Vec<DownloadProgress>, HashSet<String>) = {
             let rows = &self.inner.read().await.raw_rows;
-            items
-                .iter()
-                .filter_map(|item| rows.get(item).cloned())
-                .collect()
+            let asked = items.iter().filter_map(|item| rows.get(item).cloned());
+            (asked.collect(), rows.keys().cloned().collect())
         };
         let mut stopped = Ok(());
         for row in asked {
-            // It can end while the songs before it are stopped. A new connection empties the list
-            // until the server sends it again, so a missing song has not ended.
-            let row = match self.inner.read().await.raw_rows.get(&row.item) {
-                Some(now) if !can_stop(now) => continue,
-                Some(now) => now.clone(),
-                None => row,
+            let row = match self.row_to_stop(row, &known).await {
+                Some(row) => row,
+                None => continue,
             };
+            known.insert(row.item.clone());
             let answer = self.cancel_download(&row.id, &row.source, row.backend.as_deref());
-            if let Err(refused) = answer.await {
-                stopped = Err(refused);
+            match answer.await {
+                // The server says so itself with its next look at the download only.
+                Ok(()) => {
+                    self.update_rows(|rows| {
+                        if let Some(row) = rows.get_mut(&row.item).filter(|row| can_stop(row)) {
+                            row.state = DownloadState::Cancelled;
+                        }
+                    })
+                    .await
+                }
+                Err(refused) => stopped = Err(refused),
             }
         }
         stopped
+    }
+
+    /// What `asked` is now: it can end, or move to another source, while the songs before it are
+    /// stopped. A new connection empties the list until the server sends it again, so then a
+    /// missing song has not ended.
+    async fn row_to_stop(
+        &self,
+        asked: DownloadProgress,
+        known: &HashSet<String>,
+    ) -> Option<DownloadProgress> {
+        let st = self.inner.read().await;
+        match st.raw_rows.get(&asked.item) {
+            Some(now) => Some(now.clone()).filter(can_stop),
+            None if !st.connected || st.raw_rows.is_empty() => Some(asked),
+            None => moved_row(&st.raw_rows, &asked, known).cloned(),
+        }
     }
 
     /// Cancels an active transfer on the server (`POST /api/downloads/cancel`).
@@ -1818,9 +1839,18 @@ mod tests {
         let ended: fn(&mut Rows) = |rows| {
             rows.get_mut("b.flac").unwrap().state = DownloadState::Imported;
         };
+        let removed: fn(&mut Rows) = |rows| drop(rows.remove("b.flac"));
+        let moved: fn(&mut Rows) = |rows| {
+            if rows.remove("b.flac").is_some() {
+                let row = finished_row("b from another.flac", DownloadState::Queued);
+                rows.insert(row.item.clone(), row);
+            }
+        };
         let disconnected: fn(&mut Rows) = |rows| rows.clear();
         for (change, stopped) in [
             (ended, vec!["a.flac", "c.flac"]),
+            (removed, vec!["a.flac", "c.flac"]),
+            (moved, vec!["a.flac", "b from another.flac", "c.flac"]),
             (disconnected, vec!["a.flac", "b.flac", "c.flac"]),
         ] {
             let songs = ["a.flac", "b.flac", "c.flac"];
@@ -1844,8 +1874,14 @@ mod tests {
                 let _ = axum::serve(listener, app).await;
             });
             client.soulbeet_base_url = Some(server);
+            client.inner.write().await.connected = true;
+            let mut shown = client.subscribe_snapshot();
             client.stop_downloads(&songs.map(String::from)).await.unwrap();
             assert_eq!(*asked.lock().unwrap(), stopped);
+            // The list says so at once, not with the server's next look at the download.
+            let rows = client.inner.read().await.raw_rows.clone();
+            assert!(!rows.values().any(can_stop), "{rows:?}");
+            assert_eq!(shown.borrow_and_update().active_count, 0);
         }
     }
 

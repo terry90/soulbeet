@@ -369,7 +369,7 @@ test('an album is stopped to its end while it moves to Failed, without the songs
     ['01 Cold Frame', first], ['02 Moth Lantern', 'InProgress'], ['03 Wisteria', third], ['04 Undertow', 'Queued'],
   ]);
   send(songs('InProgress', 'InProgress'));
-  await section(page, 'in-progress').getByRole('button', { name: 'Cancel album downloads' }).click();
+  await section(page, 'in-progress').getByRole('button', { name: /^Cancel album downloads/ }).click();
   await expect.poll(() => stops.asked.length).toBe(1);
 
   send(songs({ Failed: 'timed out' }, 'Imported'));
@@ -384,6 +384,37 @@ test('an album is stopped to its end while it moves to Failed, without the songs
   await expect(failed.getByText('still downloading')).toHaveCount(0);
 });
 
+test('an album is stopped with the song that moves to another source meanwhile', async ({ context, page }) => {
+  const stops = await holdStops(page);
+  const send = await openTransfers(context, page);
+  send(album('Night Garden', [['01 Cold Frame', 'InProgress'], ['02 Moth Lantern', 'InProgress'], ['03 Wisteria', 'Queued']]));
+  await section(page, 'in-progress').getByRole('button', { name: /^Cancel album downloads/ }).click();
+  await expect.poll(() => stops.asked.length).toBe(1);
+  send.replace('Night Garden\\02 Moth Lantern.flac', {
+    ...album('Night Garden', [['02 Moth Lantern', 'Queued']])[0]!, item: 'other\\02 Moth Lantern.flac', id: 'moved',
+  });
+  for (let i = 0; i < 3; i++) await stops.answer();
+  await expect.poll(() => stops.asked).toEqual([
+    'Night Garden\\01 Cold Frame.flac', 'moved', 'Night Garden\\03 Wisteria.flac',
+  ]);
+  await expect(section(page, 'in-progress')).toBeHidden();
+});
+
+test('a ring names what it stops', async ({ context, page }) => {
+  const send = await openTransfers(context, page);
+  send([
+    ...album('Copper Season', [['Brass Orchard', 'InProgress'], ['Kiln Weather', 'Queued']]),
+    row('Low Water.flac', 'InProgress'),
+  ]);
+  const card = section(page, 'in-progress');
+  await card.getByRole('button', { expanded: false }).first().click();
+  const names = [
+    'Cancel album downloads: Copper Season', 'Cancel download: Brass Orchard', 'Cancel download: Kiln Weather',
+    'Cancel download: Low Water',
+  ];
+  for (const name of names) await expect(card.getByRole('button', { name, exact: true })).toBeVisible();
+});
+
 test.describe('in German', () => {
   test.use({ locale: 'de' });
 
@@ -392,7 +423,7 @@ test.describe('in German', () => {
     const send = await openTransfers(context, page);
     send([row('Low Water.flac', 'InProgress')]);
     const card = section(page, 'in-progress');
-    await card.getByRole('button', { name: texts('de')['downloads.cancel_download']! }).click();
+    await card.getByRole('button', { name: new RegExp(`^${texts('de')['downloads.cancel_download']!}`) }).click();
     await stops.answer(409, refusal('unknown_handle', 'Download not found'));
     await expect(card.getByText(texts('de')['downloads.refused_moved_on']!)).toBeVisible();
     await expect(page.getByText('Download not found')).toHaveCount(0);

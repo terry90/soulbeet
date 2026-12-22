@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
@@ -9,7 +9,10 @@ use shared::download::{
     apply_discard, begin_import, clear_history, dismiss_rows, undo_import, DownloadProgress,
     DownloadState, ImportChoice, KeptImport, MatchChoices,
 };
-use shared::transfers::{can_stop, history_items, transfer_cards, TransferCard, TransferRefusal};
+use shared::failure::Failure;
+use shared::transfers::{
+    can_stop, history_items, moved_row, transfer_cards, TransferCard, TransferRefusal,
+};
 pub use shared::transfers::{TransferAction, TransferSection};
 use soulbeet_i18n::{use_i18n, Translator};
 
@@ -154,13 +157,23 @@ fn use_page_requests(mut downloads: Panel) -> TransferRequests {
         move |items: Vec<String>| -> Pin<Box<dyn Future<Output = Result<(), String>>>> {
             Box::pin(async move {
                 let mut refused = Ok(());
-                for item in items {
-                    // It can end while the songs before it are stopped, or the list itself can go.
-                    let Some(row) = (downloads.try_peek().ok())
-                        .and_then(|rows| rows.get(&item).filter(|row| can_stop(row)).cloned())
-                    else {
+                let asked: Vec<DownloadProgress> = (downloads.try_peek().iter())
+                    .flat_map(|rows| items.iter().filter_map(|item| rows.get(item).cloned()))
+                    .collect();
+                let mut known: HashSet<String> = (downloads.try_peek().iter())
+                    .flat_map(|rows| rows.keys().cloned())
+                    .collect();
+                for row in asked {
+                    // It can end or move to another source while the songs before it are stopped,
+                    // or the list itself can go.
+                    let Some(row) = (downloads.try_peek().ok()).and_then(|rows| {
+                        let now = (rows.get(&row.item)).or_else(|| moved_row(&rows, &row, &known));
+                        now.filter(|row| can_stop(row)).cloned()
+                    }) else {
                         continue;
                     };
+                    let item = row.item.clone();
+                    known.insert(item.clone());
                     let request = CancelDownloadRequest {
                         id: row.id,
                         source: row.source,

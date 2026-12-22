@@ -1,7 +1,7 @@
 //! What the Transfers list shows, worked out once for every client: the section a download is in,
 //! the line under its name and what may be done with it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -551,6 +551,19 @@ impl TransferCard {
 /// Whether the row's download can still be stopped.
 pub fn can_stop(row: &DownloadProgress) -> bool {
     matches!(row.state, DownloadState::Queued | DownloadState::InProgress)
+}
+
+/// The new row of a song that moved to another source, when `gone` was its row. `known` are the
+/// items that are not new.
+pub fn moved_row<'a>(
+    rows: &'a HashMap<String, DownloadProgress>,
+    gone: &DownloadProgress,
+    known: &HashSet<String>,
+) -> Option<&'a DownloadProgress> {
+    let same = |a: &Option<String>, b: &Option<String>| a.is_some() && a == b;
+    (rows.values())
+        .filter(|row| can_stop(row) && !known.contains(&row.item))
+        .find(|row| same(&row.batch_id, &gone.batch_id) || same(&row.job_id, &gone.job_id))
 }
 
 /// The list, in its order.
