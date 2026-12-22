@@ -121,7 +121,7 @@ pub(crate) fn sign_in_client() -> Result<reqwest::Client, SignInFailure> {
 
 /// A sign-in request that got no answer. The log leaves out its address.
 pub(crate) fn unanswered(e: reqwest::Error) -> SignInFailure {
-    let failure = if e.is_connect() {
+    let failure = if e.is_connect() || e.is_timeout() {
         SignInFailure::NoAnswer
     } else {
         SignInFailure::Unavailable

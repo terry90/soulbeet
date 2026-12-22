@@ -49,13 +49,25 @@ impl Place {
         use SignInFailure::*;
         let mut failures = match self {
             BROWSER => {
-                let mut failures = ["failed", "denied", "not_registered", "conflict", "disabled"]
-                    .map(SignInFailure::of_sso_code)
-                    .to_vec();
-                failures.extend([BrowserStopped, DefaultPassword]);
+                // The last one says the same as DefaultPassword.
+                let mut failures = [
+                    "failed",
+                    "denied",
+                    "not_registered",
+                    "disabled",
+                    "password_change_required",
+                ]
+                .map(SignInFailure::of_sso_code)
+                .to_vec();
+                failures.push(BrowserStopped);
                 failures
             }
-            PAIRING => vec![CodeIncomplete, CodeRefused, CodeUnreadable, DefaultPasswordToPair],
+            PAIRING => vec![
+                CodeIncomplete,
+                CodeRefused,
+                CodeUnreadable,
+                DefaultPasswordToPair,
+            ],
             PASSWORD => vec![Credentials, DefaultPassword],
             Place::Advanced => {
                 vec![Key, DetailsMissing, MusicServerRefused, MusicServerNoAnswer]
@@ -101,6 +113,7 @@ const LABEL_CLASS: &str =
     "block mb-[4px] text-[12px] leading-[16px] font-medium text-beet-text-secondary";
 
 const URL_ID: &str = "desktop-server-url";
+const PAIRING_ID: &str = "desktop-pairing-code";
 const USERNAME_ID: &str = "desktop-login-username";
 const PASSWORD_ID: &str = "desktop-login-password";
 const BROWSER_ID: &str = "desktop-browser-sign-in";
@@ -113,6 +126,18 @@ fn after_render(script: &str) {
 
 fn focus(id: &str) {
     after_render(&format!("document.getElementById('{id}')?.focus()"));
+}
+
+/// Where the listener goes on after a failed sign-in: at the field that has to
+/// change, else at `place`'s own.
+fn field_to_correct(place: Place, failure: SignInFailure) -> Option<&'static str> {
+    match (place, failure) {
+        (_, SignInFailure::Address | SignInFailure::NoAnswer) => Some(URL_ID),
+        (BROWSER, _) => Some(BROWSER_ID),
+        (PASSWORD, _) => Some(PASSWORD_ID),
+        (PAIRING, _) => Some(PAIRING_ID),
+        _ => None,
+    }
 }
 
 /// The message and the button of one way to sign in.
@@ -201,6 +226,7 @@ pub fn SetupView() -> Element {
     let mut asked_again = use_signal(|| false);
     let mut busy = use_signal(|| None::<Place>);
     let mut failure = use_signal(|| None::<(Place, SignInFailure)>);
+    let mut began = use_signal(|| None::<Place>);
     let mut sso_gen = use_signal(|| 0u64);
     let mut sso_cancel = use_signal(|| None::<oneshot::Sender<()>>);
     let mut sso_since = use_signal(|| None::<Instant>);
@@ -247,7 +273,21 @@ pub fn SetupView() -> Element {
     let mut begin = move |place: Place| {
         failure.set(None);
         studio.local_files_failed.set(false);
+        began.set(Some(place));
         busy.set(Some(place));
+    };
+
+    let mut fail = move |place: Place, reason: SignInFailure| {
+        failure.set(Some((place, reason)));
+        // What the server turned down is no use for the next try.
+        match (place, reason) {
+            (PASSWORD, reason) if reason.answered() => login_password.set(String::new()),
+            (PAIRING, SignInFailure::CodeRefused) => pairing_input.set(String::new()),
+            _ => {}
+        }
+        if let Some(id) = field_to_correct(place, reason) {
+            focus(id);
+        }
     };
 
     let mut choose_tab = move |tab: SetupTab| {
@@ -255,6 +295,7 @@ pub fn SetupView() -> Element {
             cancel_browser_sso();
         }
         failure.set(None);
+        studio.local_files_failed.set(false);
         user_chose_tab.set(true);
         active_tab.set(tab);
     };
@@ -272,7 +313,8 @@ pub fn SetupView() -> Element {
     let local_files_failed = *studio.local_files_failed.read();
     let failure_at = move |at: Place| match failure() {
         Some((failed_at, failure)) => (failed_at == at).then_some(failure),
-        None => (local_files_failed && at == place).then_some(SignInFailure::LocalFiles),
+        None => (local_files_failed && at == began().unwrap_or(place))
+            .then_some(SignInFailure::LocalFiles),
     };
 
     let tab_btn_class = |selected: bool| {
@@ -320,10 +362,7 @@ pub fn SetupView() -> Element {
                         apply_native_exchange_to_config(base_cfg, resolved_base, exchanged);
                     studio.connect_with_config(next_cfg, Some(boot), player);
                 }
-                Err(err) => {
-                    failure.set(Some((BROWSER, err)));
-                    focus(BROWSER_ID);
-                }
+                Err(err) => fail(BROWSER, err),
             }
         });
     };
@@ -335,6 +374,10 @@ pub fn SetupView() -> Element {
         }
         let url_hint = soulbeet_url();
         let raw_code = pairing_input();
+        if raw_code.trim().is_empty() {
+            focus(PAIRING_ID);
+            return;
+        }
         let base_cfg = studio.config.peek().clone();
         let device_name = base_cfg.device_name.clone();
         begin(PAIRING);
@@ -348,7 +391,7 @@ pub fn SetupView() -> Element {
                         apply_native_exchange_to_config(base_cfg, resolved_base, exchanged);
                     studio.connect_with_config(next_cfg, Some(boot), player);
                 }
-                Err(err) => failure.set(Some((PAIRING, err))),
+                Err(err) => fail(PAIRING, err),
             }
         });
     };
@@ -391,11 +434,7 @@ pub fn SetupView() -> Element {
             busy.set(None);
             match result {
                 Ok((next, boot)) => studio.connect_with_config(next, boot, player),
-                Err(err) => {
-                    failure.set(Some((PASSWORD, err)));
-                    login_password.set(String::new());
-                    focus(PASSWORD_ID);
-                }
+                Err(err) => fail(PASSWORD, err),
             }
         });
     };
@@ -436,7 +475,7 @@ pub fn SetupView() -> Element {
             busy.set(None);
             match result {
                 Ok(boot) => studio.connect_with_config(next, boot, player),
-                Err(err) => failure.set(Some((Place::Advanced, err))),
+                Err(err) => fail(Place::Advanced, err),
             }
         });
     };
@@ -468,18 +507,19 @@ pub fn SetupView() -> Element {
                 }
 
                 // Shared Server Address
-                div { class: "flex items-center justify-between gap-[8px] min-h-[22px] mb-[4px]",
+                div { class: "flex items-end justify-between gap-[8px] h-[22px] mb-[4px]",
                     label {
                         r#for: URL_ID,
                         class: "text-[12px] leading-[16px] font-medium text-beet-text-secondary",
                         "{t.setup_server_address_label()}"
                     }
                     if let Some(ref provider) = sso_provider {
-                        span { class: "inline-flex items-center h-[22px] px-[10px] min-w-0 rounded-full bg-beet-accent-surface border border-beet-accent-solid/35 tabular-nums-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-beet-accent-text",
+                        // Clear of the ring the field has while it is typed in.
+                        span { class: "-mt-[4px] mb-[4px] inline-flex items-center h-[22px] px-[10px] min-w-0 rounded-full bg-beet-accent-surface border border-beet-accent-solid/35 tabular-nums-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-beet-accent-text",
                             span { class: "truncate", "{t.setup_provider_detected(provider)}" }
                         }
-                    } else if probe() == ServerProbe::Checking {
-                        span { class: "inline-flex items-center gap-[6px] tabular-nums-mono text-[11px] text-beet-text-tertiary",
+                    } else if probe() == ServerProbe::Checking && !loading_again {
+                        span { class: "inline-flex items-center gap-[6px] tabular-nums-mono text-[11px] leading-[16px] text-beet-text-tertiary",
                             IconLoader { size: 12 }
                             span { "{t.setup_checking_server()}" }
                         }
@@ -585,6 +625,7 @@ pub fn SetupView() -> Element {
                                 "."
                             }
                             input {
+                                id: PAIRING_ID,
                                 r#type: "text",
                                 autocapitalize: "characters",
                                 "autocorrect": "off",
@@ -609,7 +650,8 @@ pub fn SetupView() -> Element {
                                     working_label: t.setup_pairing_submitting(),
                                     working: busy() == Some(PAIRING),
                                     failed: failure_at(PAIRING).is_some(),
-                                    disabled: busy() == Some(Place::Advanced) || pairing_input().trim().is_empty(),
+                                    disabled: busy() == Some(Place::Advanced)
+                                        || (pairing_input().trim().is_empty() && failure_at(PAIRING).is_none()),
                                     leading: Some(rsx! { IconQrCode { size: 16 } }),
                                 }
                             }
@@ -642,7 +684,7 @@ pub fn SetupView() -> Element {
                                             id: PASSWORD_ID,
                                             r#type: if show_password() { "text" } else { "password" },
                                             value: "{login_password}",
-                                            placeholder: "••••••••",
+                                            placeholder: "{t.auth_password_placeholder()}",
                                             autocomplete: "current-password",
                                             autocapitalize: "none",
                                             "autocorrect": "off",
@@ -675,14 +717,15 @@ pub fn SetupView() -> Element {
 
                 // Always as high as when it asks to load the options again.
                 div { class: "min-h-[44px] flex items-center justify-between gap-[12px]",
-                    if probe() == ServerProbe::Failed || loading_again {
-                        p { role: "status", class: "min-w-0 text-[13px] leading-[18px] text-beet-text-secondary",
-                            if loading_again {
-                                "{t.auth_loading_options()}"
-                            } else {
-                                "{t.auth_options_failed()}"
-                            }
+                    // Always there, so that a screen reader hears its words change.
+                    p { role: "status", class: "min-w-0 text-[13px] leading-[18px] text-beet-text-secondary",
+                        if loading_again {
+                            "{t.auth_loading_options()}"
+                        } else if probe() == ServerProbe::Failed {
+                            "{t.auth_options_failed()}"
                         }
+                    }
+                    if probe() == ServerProbe::Failed || loading_again {
                         button {
                             r#type: "button",
                             class: "shrink-0 min-h-[44px] inline-flex items-center gap-[8px] text-[13px] font-medium text-beet-text-primary hover:text-beet-leaf-text aria-busy:pointer-events-none transition-colors cursor-pointer",
@@ -865,6 +908,51 @@ pub fn SetupView() -> Element {
                     span { "{t.setup_footer_features()}" }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PLACES: [Place; 4] = [BROWSER, PAIRING, PASSWORD, Place::Advanced];
+
+    #[test]
+    fn the_cursor_goes_to_what_has_to_change() {
+        for place in PLACES {
+            for failure in [SignInFailure::Address, SignInFailure::NoAnswer] {
+                assert_eq!(field_to_correct(place, failure), Some(URL_ID));
+            }
+        }
+        for (place, failure, field) in [
+            (PASSWORD, SignInFailure::Credentials, PASSWORD_ID),
+            (PASSWORD, SignInFailure::Unavailable, PASSWORD_ID),
+            (PASSWORD, SignInFailure::Wait(Some(30)), PASSWORD_ID),
+            (PAIRING, SignInFailure::CodeRefused, PAIRING_ID),
+            (BROWSER, SignInFailure::BrowserStopped, BROWSER_ID),
+        ] {
+            assert_eq!(field_to_correct(place, failure), Some(field), "{failure:?}");
+        }
+    }
+
+    #[test]
+    fn a_place_has_room_for_all_a_server_can_send_a_browser_back_with() {
+        for code in [
+            "failed",
+            "denied",
+            "not_registered",
+            "account_exists",
+            "conflict",
+            "disabled",
+            "password_change_required",
+            "a code of a later server",
+        ] {
+            let failure = SignInFailure::of_sso_code(code);
+            assert!(BROWSER.failures().contains(&failure), "{code}");
+        }
+        for place in PLACES {
+            assert!(place.failures().contains(&SignInFailure::LocalFiles));
         }
     }
 }

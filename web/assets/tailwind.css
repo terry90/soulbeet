@@ -571,6 +571,9 @@
   .-mt-1 {
     margin-top: calc(var(--spacing) * -1);
   }
+  .-mt-\[4px\] {
+    margin-top: calc(4px * -1);
+  }
   .mt-0\.5 {
     margin-top: calc(var(--spacing) * 0.5);
   }
@@ -2036,6 +2039,9 @@
   }
   :where(.divide-beet-border-subtle > :not(:last-child)) {
     border-color: var(--color-beet-border-subtle);
+  }
+  .self-center {
+    align-self: center;
   }
   .self-start {
     align-self: flex-start;

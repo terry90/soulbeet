@@ -220,6 +220,11 @@
     "context": "Sign-in failed because nothing answers at the typed server address",
     "android": "app"
   },
+  "auth.not_answering": {
+    "slot": "sign_in_message",
+    "max_chars": 80,
+    "context": "Sign-in on the website failed because the server gave no answer in time or cannot be reached"
+  },
   "auth.wait_seconds": {
     "slot": "sign_in_message",
     "max_chars": 80,
@@ -270,14 +275,8 @@
   },
   "auth.sso_link_first": {
     "slot": "sign_in_message",
-    "max_chars": 152,
+    "max_chars": 84,
     "context": "Single sign-on worked but belongs to no Soulbeet account. Never says whether an account of that name exists",
-    "android": "app"
-  },
-  "auth.sso_conflict": {
-    "slot": "sign_in_message",
-    "max_chars": 80,
-    "context": "Single sign-on was refused because the name belongs to another identity",
     "android": "app"
   },
   "auth.sso_disabled": {
@@ -344,13 +343,13 @@
   },
   "setup.default_password_error": {
     "slot": "sign_in_message",
-    "max_chars": 160,
+    "max_chars": 76,
     "context": "Sign-in on desktop and Android refused until the default password is changed on the web",
     "android": "app"
   },
   "setup.default_password_pair_error": {
     "slot": "sign_in_message",
-    "max_chars": 160,
+    "max_chars": 76,
     "context": "Pairing on desktop and Android refused until the default password is changed on the web",
     "android": "app"
   },

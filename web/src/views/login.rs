@@ -4,7 +4,9 @@ use std::pin::Pin;
 
 use api::auth::SsoError;
 use api::{get_login_options, login, proxy_login};
+use dioxus::fullstack::RequestError;
 use dioxus::prelude::*;
+use futures::future::{select, Either};
 use ui::{Login, OtherWays, SignInFailure};
 
 use crate::auth::use_auth;
@@ -147,11 +149,27 @@ fn should_auto_proxy_login(
 
 type SignInResult = Pin<Box<dyn Future<Output = Result<(), SignInFailure>>>>;
 
+/// The answer to `request`, or a failure when none comes in time.
+async fn in_time<T>(
+    request: impl Future<Output = Result<T, ServerFnError>>,
+) -> Result<T, ServerFnError> {
+    // As long as the desktop app waits. The page's own rendering needs no limit.
+    #[cfg(feature = "web")]
+    let limit = gloo_timers::future::TimeoutFuture::new(20_000);
+    #[cfg(not(feature = "web"))]
+    let limit = std::future::pending::<()>();
+    match select(std::pin::pin!(request), std::pin::pin!(limit)).await {
+        Either::Left((answer, _)) => answer,
+        Either::Right(_) => Err(RequestError::Timeout("No answer in time".to_string()).into()),
+    }
+}
+
 #[component]
 fn LoginView(failure: Option<SignInFailure>, return_to: Option<String>) -> Element {
     let mut auth = use_auth();
-    // The password form never waits for this, nor depends on its answer.
-    let mut options = use_resource(get_login_options);
+    // The password form stands and can be sent before this is answered. Only
+    // a reverse proxy sign-in that the answer starts holds it back meanwhile.
+    let mut options = use_resource(|| in_time(get_login_options()));
     let asked = matches!(*options.state().read(), UseResourceState::Ready);
     let answer = options.read().as_ref().filter(|_| asked).cloned();
     let other_ways = match &answer {
@@ -189,7 +207,7 @@ fn LoginView(failure: Option<SignInFailure>, return_to: Option<String>) -> Eleme
         attempted.set(true);
         proxy_attempting.set(true);
         spawn(async move {
-            match proxy_login().await {
+            match in_time(proxy_login()).await {
                 Ok(response) => auth.login(response),
                 Err(e) => {
                     // A proxy that vouches for nobody is no news here: the
@@ -208,7 +226,7 @@ fn LoginView(failure: Option<SignInFailure>, return_to: Option<String>) -> Eleme
         move |(username, password): (String, String)| -> SignInResult {
             attempted.set(true);
             Box::pin(async move {
-                let response = login(username, password)
+                let response = in_time(login(username, password))
                     .await
                     .map_err(|e| SignInFailure::of(&e))?;
                 auth.login(response);
@@ -220,7 +238,7 @@ fn LoginView(failure: Option<SignInFailure>, return_to: Option<String>) -> Eleme
     let on_proxy_login = use_callback(move |()| -> SignInResult {
         attempted.set(true);
         Box::pin(async move {
-            let response = proxy_login()
+            let response = in_time(proxy_login())
                 .await
                 .map_err(|e| SignInFailure::of_proxy(&e))?;
             auth.login(response);
@@ -234,7 +252,8 @@ fn LoginView(failure: Option<SignInFailure>, return_to: Option<String>) -> Eleme
             other_ways,
             on_retry_other_ways: move |_| options.restart(),
             sso_provider: known.and_then(|o| o.sso_provider),
-            failure: failure.or(proxy_failure()),
+            sso_failure: failure,
+            proxy_failure: proxy_failure(),
             to_continue: return_to.is_some() || auth.session_ended(),
             return_to,
             proxy_login: proxy_auth_enabled.then_some(on_proxy_login),

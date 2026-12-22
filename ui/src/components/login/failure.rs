@@ -18,6 +18,8 @@ pub enum SignInFailure {
     Refused,
     /// No usable answer: a timeout, a server error or a reply that makes no sense.
     Unavailable,
+    /// The server this page came from cannot be reached, or gave no answer in time.
+    Silent,
     /// Nothing that is Soulbeet answers at the typed address.
     NoAnswer,
     /// The server address is missing or not an address.
@@ -52,7 +54,18 @@ impl SignInFailure {
         Self::NeedsHttps,
         Self::Refused,
         Self::Unavailable,
+        Self::Silent,
+    ];
+
+    /// What a sign-in by a reverse proxy can say, see [`Self::of_proxy`].
+    pub const BY_PROXY: [Self; 7] = [
         Self::Sso(SsoError::Failed),
+        Self::Wait(Some(59)),
+        Self::Wait(Some(900)),
+        Self::Wait(None),
+        Self::NeedsHttps,
+        Self::Refused,
+        Self::Silent,
     ];
 
     pub fn of(error: &ServerFnError) -> Self {
@@ -61,8 +74,17 @@ impl SignInFailure {
                 Self::of_status(*code, details.as_ref())
             }
             ServerFnError::Request(RequestError::Status(_, code)) => Self::of_status(*code, None),
+            ServerFnError::Request(
+                RequestError::Timeout(_) | RequestError::Connect(_) | RequestError::Request(_),
+            ) => Self::Silent,
             _ => Self::Unavailable,
         }
+    }
+
+    /// Whether a server took the sign-in and turned it down. If none did, what
+    /// was typed is not the reason, and a password stays in its field.
+    pub fn answered(self) -> bool {
+        !matches!(self, Self::Silent | Self::NoAnswer | Self::Address)
     }
 
     /// The failure an HTTP status and the server error's `details` stand for.
@@ -106,6 +128,7 @@ impl SignInFailure {
             Self::NeedsHttps => t.auth_needs_https(),
             Self::Refused => t.auth_refused(),
             Self::Unavailable => t.auth_unavailable(),
+            Self::Silent => t.auth_not_answering(),
             Self::NoAnswer => t.auth_no_answer(),
             Self::Address => t.auth_address_needed(),
             Self::DefaultPassword | Self::Sso(SsoError::PasswordChangeRequired) => {
@@ -121,9 +144,10 @@ impl SignInFailure {
             Self::MusicServerNoAnswer => t.auth_music_server_no_answer(),
             Self::Sso(SsoError::Failed) => t.errors_sso_failed(),
             Self::Sso(SsoError::Denied) => t.auth_sso_denied(),
-            // One answer for both, so it never says whether the account exists.
-            Self::Sso(SsoError::NotRegistered | SsoError::AccountExists) => t.auth_sso_link_first(),
-            Self::Sso(SsoError::Conflict) => t.auth_sso_conflict(),
+            // One answer for all, so it never says whether the name is taken.
+            Self::Sso(SsoError::NotRegistered | SsoError::AccountExists | SsoError::Conflict) => {
+                t.auth_sso_link_first()
+            }
             Self::Sso(SsoError::Disabled) => t.auth_sso_disabled(),
             Self::BrowserStopped => t.auth_browser_stopped(),
             Self::LocalFiles => t.auth_local_files_failed(),
@@ -170,8 +194,6 @@ mod tests {
             server_error(503, "Service Unavailable"),
             status_error(502),
             status_error(503),
-            ServerFnError::Request(RequestError::Timeout("slow".into())),
-            ServerFnError::Request(RequestError::Connect("refused".into())),
             ServerFnError::Request(RequestError::Decode("not json".into())),
             ServerFnError::Deserialization("expected value at line 1".into()),
         ] {
@@ -179,6 +201,18 @@ mod tests {
                 SignInFailure::of(&error),
                 SignInFailure::Unavailable,
                 "{error:?}"
+            );
+        }
+        for error in [
+            RequestError::Timeout("slow".into()),
+            RequestError::Connect("refused".into()),
+            RequestError::Request("Failed to fetch https://music.example.com".into()),
+        ] {
+            let failure = SignInFailure::of(&ServerFnError::Request(error));
+            assert_eq!(failure, SignInFailure::Silent);
+            assert_eq!(
+                said(failure),
+                "Soulbeet isn\u{2019}t answering. Check your connection and try again."
             );
         }
         assert_eq!(
@@ -189,6 +223,27 @@ mod tests {
             said(SignInFailure::Credentials),
             "Invalid username or password"
         );
+    }
+
+    #[test]
+    fn a_password_goes_only_when_a_server_turned_it_down() {
+        for turned_down in [
+            SignInFailure::Credentials,
+            SignInFailure::Wait(None),
+            SignInFailure::NeedsHttps,
+            SignInFailure::Refused,
+            SignInFailure::Unavailable,
+            SignInFailure::DefaultPassword,
+        ] {
+            assert!(turned_down.answered(), "{turned_down:?}");
+        }
+        for nobody_there in [
+            SignInFailure::Silent,
+            SignInFailure::NoAnswer,
+            SignInFailure::Address,
+        ] {
+            assert!(!nobody_there.answered(), "{nobody_there:?}");
+        }
     }
 
     #[test]
@@ -245,10 +300,9 @@ mod tests {
         assert_eq!(https, SignInFailure::NeedsHttps);
         assert!(!said(https).contains("example"));
         let not_linked = said(SignInFailure::Sso(SsoError::NotRegistered));
-        assert_eq!(
-            not_linked,
-            said(SignInFailure::Sso(SsoError::AccountExists))
-        );
+        for taken in [SsoError::AccountExists, SsoError::Conflict] {
+            assert_eq!(not_linked, said(SignInFailure::Sso(taken)));
+        }
         assert!(not_linked.contains("Settings > Account"), "{not_linked}");
     }
 
@@ -268,8 +322,13 @@ mod tests {
                 SignInFailure::Refused,
             ),
             (server_error(429, "Too many"), SignInFailure::Wait(None)),
+            (
+                ServerFnError::Request(RequestError::Timeout("slow".into())),
+                SignInFailure::Silent,
+            ),
         ] {
             assert_eq!(SignInFailure::of_proxy(&error), failure);
+            assert!(SignInFailure::BY_PROXY.contains(&failure), "{failure:?}");
         }
     }
 }

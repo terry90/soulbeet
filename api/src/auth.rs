@@ -138,13 +138,15 @@ impl SsoError {
         SsoError::PasswordChangeRequired,
     ];
 
+    /// One code for every sign-in that belongs to no account, whether or not
+    /// its name is taken: the address of the login page shows it.
     pub fn code(self) -> &'static str {
         match self {
             SsoError::Failed => "failed",
             SsoError::Denied => "denied",
-            SsoError::NotRegistered => "not_registered",
-            SsoError::AccountExists => "account_exists",
-            SsoError::Conflict => "conflict",
+            SsoError::NotRegistered | SsoError::AccountExists | SsoError::Conflict => {
+                "not_registered"
+            }
             SsoError::Disabled => "disabled",
             SsoError::PasswordChangeRequired => "password_change_required",
         }
@@ -163,8 +165,12 @@ impl SsoError {
         }
     }
 
-    /// The error a code names; an unknown code is a failure.
+    /// The error a code names; an unknown code is a failure. Older servers
+    /// send a code of its own for a name that is taken.
     pub fn from_code(code: &str) -> Self {
+        if matches!(code, "account_exists" | "conflict") {
+            return SsoError::NotRegistered;
+        }
         Self::ALL
             .into_iter()
             .find(|e| e.code() == code)
@@ -301,10 +307,31 @@ mod sso_error_tests {
     #[test]
     fn codes_name_one_error_and_unknown_ones_fail() {
         for error in SsoError::ALL {
+            let read = SsoError::from_code(error.code());
+            assert_eq!(read.code(), error.code(), "{error:?}");
+        }
+        for error in [
+            SsoError::Failed,
+            SsoError::Denied,
+            SsoError::NotRegistered,
+            SsoError::Disabled,
+            SsoError::PasswordChangeRequired,
+        ] {
             assert_eq!(SsoError::from_code(error.code()), error);
         }
         // A typed or stale /login/error address still says something failed.
         assert_eq!(SsoError::from_code("nonsense"), SsoError::Failed);
+    }
+
+    #[test]
+    fn no_code_tells_whether_a_name_is_taken() {
+        for taken in [SsoError::AccountExists, SsoError::Conflict] {
+            assert_eq!(taken.code(), SsoError::NotRegistered.code());
+        }
+        // What an older server sends says no more.
+        for old in ["account_exists", "conflict"] {
+            assert_eq!(SsoError::from_code(old), SsoError::NotRegistered);
+        }
     }
 
     #[test]
