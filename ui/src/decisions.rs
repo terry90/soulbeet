@@ -266,6 +266,11 @@ impl Decisions {
         }
     }
 
+    /// A key is no pointer that a new song slides under: the next press counts at once.
+    pub fn by_key(mut self) {
+        self.locked_until.set(0);
+    }
+
     fn lock(mut self) {
         self.locked_until.set(monotonic_ms() + NEXT_SONG_LOCK_MS);
     }
@@ -327,17 +332,15 @@ mod tests {
     use super::*;
     use crate::components::simple::testing;
 
-    /// Runs `check` inside a component that provides the store.
+    /// Runs `check` with a store. Not while a component is drawn: a failed assertion would be
+    /// caught there and the test would pass.
     fn with_decisions(check: fn(Decisions)) {
-        let mut dom = VirtualDom::new_with_props(
-            |check: fn(Decisions)| {
-                let decisions = use_decisions_provider();
-                use_hook(|| check(decisions));
-                rsx! {}
-            },
-            check,
-        );
+        let mut dom = VirtualDom::new(|| {
+            use_decisions_provider();
+            rsx! {}
+        });
         dom.rebuild_in_place();
+        dom.in_scope(ScopeId::APP, || check(consume_context::<Decisions>()));
     }
 
     fn ids(id: &str) -> Vec<String> {
@@ -411,6 +414,23 @@ mod tests {
             decisions.locked_until.clone().set(0);
             decisions.place_changed(&song("a"), &song("b"));
             assert!(decisions.is_locked(), "the kept song gave its place away late");
+        });
+    }
+
+    #[test]
+    fn a_key_is_not_held_back_and_still_decides_a_song_once() {
+        with_decisions(|decisions| {
+            assert!(decisions.begin(&ids("a"), SongDecision::Drop));
+            decisions.by_key();
+            assert!(decisions.begin(&ids("b"), SongDecision::Keep));
+            decisions.by_key();
+            assert!(!decisions.begin(&ids("b"), SongDecision::FavoriteAndKeep), "being kept");
+            assert!(!decisions.is_locked(), "nothing was decided");
+        });
+        with_decisions(|decisions| {
+            decisions.by_key();
+            assert!(decisions.begin(&ids("a"), SongDecision::Drop));
+            assert!(decisions.is_locked(), "a click right after the key may miss its song");
         });
     }
 
