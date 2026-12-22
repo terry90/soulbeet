@@ -17,8 +17,8 @@ use shared::events::{CurationPatch, DomainRevisions, StateDomain};
 use shared::navidrome::DiscoveryProgress;
 use shared::notifications::UserNotificationDto;
 use shared::transfers::{
-    attention_count, can_stop, song_name, song_status, transfer_cards, SongStatus, TransferCard,
-    TransferRefusal,
+    attention_count, can_stop, is_active, song_name, song_status, transfer_cards, SongStatus,
+    TransferCard, TransferRefusal,
 };
 use tokio::net::TcpStream;
 use tokio::sync::{broadcast, watch, Mutex as TokioMutex, RwLock};
@@ -1019,9 +1019,9 @@ async fn handle_download_event(
 fn collect_newly_imported(st: &mut TransfersInner) -> Vec<TransferEvent> {
     let mut newly_imported = Vec::new();
     for (key, row) in &st.raw_rows {
-        let ready_in_library = row.state == DownloadState::Imported
-            && !matches!(row.index, Some(IndexState::Waiting) | Some(IndexState::Failed(_)));
-        if ready_in_library && st.reported_imported.insert(key.clone()) {
+        let in_library =
+            row.state == DownloadState::Imported && row.index == Some(IndexState::Listed);
+        if in_library && st.reported_imported.insert(key.clone()) {
             let same_batch = |other: &&DownloadProgress| {
                 row.batch_id.is_some() && other.batch_id == row.batch_id
             };
@@ -1068,11 +1068,15 @@ pub(crate) fn map_transfer_item(row: &DownloadProgress, in_album: bool) -> Trans
     let (artist, title) = song_name(row, in_album);
     let state = match song_status(row) {
         SongStatus::NeedsMatch => TransferState::NeedsMatch,
-        SongStatus::Failed => TransferState::Failed,
+        SongStatus::NeedsAttention | SongStatus::Failed => TransferState::Failed,
         SongStatus::Queued => TransferState::Queued,
         SongStatus::Downloading(_) => TransferState::Downloading,
-        SongStatus::Waiting | SongStatus::Adding => TransferState::Organizing,
-        SongStatus::InLibrary => TransferState::InLibrary,
+        SongStatus::Waiting | SongStatus::Organizing | SongStatus::Adding => {
+            TransferState::Organizing
+        }
+        SongStatus::InLibrary | SongStatus::AlreadyInLibrary | SongStatus::Imported => {
+            TransferState::InLibrary
+        }
         SongStatus::Cancelled => TransferState::Cancelled,
     };
 
@@ -1115,7 +1119,7 @@ pub(crate) fn map_transfer_item(row: &DownloadProgress, in_album: bool) -> Trans
         candidate_count,
         can_cancel: can_stop(row),
         needs_attention: matches!(state, TransferState::NeedsMatch | TransferState::Failed),
-        is_active: row.in_flight(),
+        is_active: is_active(row),
         is_waiting: song_status(row) == SongStatus::Waiting,
     }
 }
@@ -1193,7 +1197,8 @@ mod tests {
     use axum::response::IntoResponse;
     use axum::routing::{get, post};
     use axum::{Json, Router};
-    use shared::download::MatchKind;
+    use shared::download::{LibraryCheck, MatchKind};
+    use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
     use shared::transfers::{history_items, TransferSection};
 
     #[test]
@@ -1273,14 +1278,17 @@ mod tests {
                 let _ = socket.send(AxumWsMsg::Text(snap_frame.into())).await;
 
                 tokio::time::sleep(Duration::from_millis(20)).await;
-                let imported = DownloadProgress::queued(
-                    "dl-1".into(),
-                    "peer1".into(),
-                    "Artist/Album/01 - Song.flac".into(),
-                    1024,
-                )
-                .with_batch("b1".into(), "Artist - Album".into())
-                .with_state(DownloadState::Imported);
+                let imported = DownloadProgress {
+                    index: Some(IndexState::Listed),
+                    ..DownloadProgress::queued(
+                        "dl-1".into(),
+                        "peer1".into(),
+                        "Artist/Album/01 - Song.flac".into(),
+                        1024,
+                    )
+                    .with_batch("b1".into(), "Artist - Album".into())
+                    .with_state(DownloadState::Imported)
+                };
                 let prog_frame =
                     serde_json::to_string(&DownloadEvent::Progress(vec![imported])).unwrap();
                 let _ = socket.send(AxumWsMsg::Text(prog_frame.into())).await;
@@ -1595,7 +1603,10 @@ mod tests {
     #[tokio::test]
     async fn a_failed_song_taken_off_a_finished_album_needs_nobody_any_more() {
         let rows = vec![
-            finished_row("listed.flac", DownloadState::Imported),
+            DownloadProgress {
+                index: Some(IndexState::Listed),
+                ..finished_row("listed.flac", DownloadState::Imported)
+            },
             finished_row(
                 "failed-download.flac",
                 DownloadState::Failed("peer offline".into()),
@@ -1813,6 +1824,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_song_is_announced_once_and_only_when_the_library_lists_it() {
+        let missed = || {
+            IndexState::Failed(Failure::new(
+                FailureCode::IndexNotFoundAfterScan,
+                Stage::Index,
+                RetryAdvice::NotRetryable,
+                "not listed",
+            ))
+        };
+        let row = |index, library_check| DownloadProgress {
+            index,
+            library_check,
+            ..finished_row("song.flac", DownloadState::Imported)
+        };
+        let again = Some(LibraryCheck::Again { last: Some(3) });
+        let (client, _) = client_with(vec![], StatusCode::OK, json!(null)).await;
+        let mut events = client.subscribe_events();
+        for (row, announced) in [
+            (row(None, None), 0),
+            (row(Some(IndexState::Waiting), None), 0),
+            (
+                row(Some(missed()), Some(LibraryCheck::Missed { at: Some(3) })),
+                0,
+            ),
+            (row(Some(missed()), again), 0),
+            (row(Some(IndexState::Listed), None), 1),
+            (row(Some(IndexState::Listed), None), 0),
+        ] {
+            let text = format!("{row:?}");
+            handle_download_event(
+                DownloadEvent::Progress(vec![row]),
+                client.conn_gen.load(Ordering::SeqCst),
+                &client.conn_gen,
+                &client.inner,
+                &client.snapshot_tx,
+                &client.events_tx,
+            )
+            .await;
+            let mut heard = 0;
+            while let Ok(event) = events.try_recv() {
+                heard += usize::from(matches!(event, TransferEvent::Imported { .. }));
+            }
+            assert_eq!(heard, announced, "{text}");
+        }
+    }
+
+    #[tokio::test]
     async fn stopping_an_album_skips_only_the_songs_that_are_known_to_have_ended() {
         type Rows = HashMap<String, DownloadProgress>;
         let ended: fn(&mut Rows) = |rows| {
@@ -1961,7 +2019,6 @@ mod tests {
     async fn ws_forwards_acquire_and_play_and_auto_download_without_flooding_events_with_snapshots()
     {
         use shared::download::{AcquireAndPlayStage, DownloadableGroup, ManualReason};
-        use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 
         async fn ws_handler(ws: WebSocketUpgrade) -> impl IntoResponse {
             ws.on_upgrade(|mut socket: WebSocket| async move {

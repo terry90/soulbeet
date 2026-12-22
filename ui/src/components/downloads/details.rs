@@ -49,7 +49,9 @@ fn results(t: Translator, card: &TransferCard) -> Vec<String> {
     let found = card.results(|_, result| match result {
         SongResult::Failure(failure) => friendly_failure_message(failure, t),
         SongResult::Said(said) => said.to_string(),
+        SongResult::WaitingForScan => t.downloads_result_waiting_scan().to_string(),
         SongResult::InLibrary => t.downloads_state_in_library().to_string(),
+        SongResult::Imported => t.downloads_state_imported().to_string(),
         SongResult::Cancelled => t.downloads_state_cancelled().to_string(),
     });
     let one = found.len() == 1;

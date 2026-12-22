@@ -59,6 +59,7 @@ fn action_label(t: Translator, action: TransferAction) -> &'static str {
         TransferAction::TryAgain => t.downloads_try_again(),
         TransferAction::MatchAgain => t.downloads_match_again(),
         TransferAction::CurrentTags => t.downloads_current_tags(),
+        TransferAction::CheckLibrary => t.downloads_check_library(),
         TransferAction::StopDownloads => t.downloads_cancel_album(),
         TransferAction::Details => t.downloads_diag_details(),
         TransferAction::RemoveFromList => t.downloads_dismiss(),
@@ -79,7 +80,7 @@ fn action_icon(action: TransferAction) -> Element {
     match action {
         TransferAction::ChooseMatch => rsx! { IconListMusic { size: 16 } },
         TransferAction::PickSource => rsx! { IconSlidersHorizontal { size: 16 } },
-        TransferAction::TryAgain | TransferAction::MatchAgain => {
+        TransferAction::TryAgain | TransferAction::MatchAgain | TransferAction::CheckLibrary => {
             rsx! { IconRefreshCw { size: 16 } }
         }
         TransferAction::CurrentTags => rsx! { IconFolderInput { size: 16 } },
@@ -95,6 +96,7 @@ fn section_title(t: Translator, section: TransferSection) -> &'static str {
     match section {
         TransferSection::NeedsSource => t.downloads_needs_source(),
         TransferSection::NeedsMatch => t.downloads_state_needs_match(),
+        TransferSection::NeedsAttention => t.activity_badge_attention(),
         TransferSection::Failed => t.downloads_state_failed(),
         TransferSection::InProgress => t.downloads_state_in_progress(),
         TransferSection::Completed => t.downloads_state_completed(),
@@ -105,6 +107,7 @@ fn section_id(section: TransferSection) -> &'static str {
     match section {
         TransferSection::NeedsSource => "needs-source",
         TransferSection::NeedsMatch => "needs-match",
+        TransferSection::NeedsAttention => "needs-attention",
         TransferSection::Failed => "failed",
         TransferSection::InProgress => "in-progress",
         TransferSection::Completed => "completed",
@@ -322,7 +325,9 @@ fn Section(
         TransferSection::NeedsSource => Some(t.downloads_needs_source_hint()),
         TransferSection::NeedsMatch => Some(t.downloads_needs_match_hint()),
         TransferSection::Completed => Some(t.downloads_clear_history_hint()),
-        TransferSection::Failed | TransferSection::InProgress => None,
+        TransferSection::NeedsAttention | TransferSection::Failed | TransferSection::InProgress => {
+            None
+        }
     };
     // Rows with a button stand by themselves, the others share a card. A shared card is told apart
     // by its place among them, so it stays when its first row goes.
@@ -349,7 +354,9 @@ fn Section(
                 div { class: "flex items-center justify-between gap-[12px]",
                     div { class: "flex items-center gap-[8px] min-w-0",
                         match section {
-                            TransferSection::NeedsSource | TransferSection::NeedsMatch => rsx! {
+                            TransferSection::NeedsSource
+                            | TransferSection::NeedsMatch
+                            | TransferSection::NeedsAttention => rsx! {
                                 IconAlertTriangle { size: 18, class: "text-beet-gold" }
                             },
                             TransferSection::Failed => rsx! {
@@ -717,7 +724,10 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
                             Ring { percent: 25, class: "stroke-beet-accent-text", turning: true }
                         }
                     },
-                    RowEnd::InLibrary => rsx! { InLibrary {} },
+                    RowEnd::InLibrary => rsx! { InLibrary { label: t.downloads_state_in_library() } },
+                    RowEnd::AlreadyInLibrary => rsx! {
+                        InLibrary { label: t.downloads_state_already_in_library() }
+                    },
                     RowEnd::Over(label) => rsx! {
                         span { class: "shrink-0 text-[13px] text-beet-text-secondary", "{label}" }
                     },
@@ -877,9 +887,7 @@ fn StopButton(
 
 /// Only the check stays where the words do not fit: they wrap into a line that is not shown.
 #[component]
-fn InLibrary() -> Element {
-    let t = use_i18n();
-    let label = t.downloads_state_in_library();
+fn InLibrary(label: &'static str) -> Element {
     rsx! {
         span {
             title: label,
@@ -896,13 +904,17 @@ fn Song(song: SongRow, stopping: bool, on_stop: EventHandler<String>) -> Element
     let t = use_i18n();
     let (label, percent) = match song.status {
         SongStatus::NeedsMatch => (t.downloads_state_needs_match().to_string(), None),
+        SongStatus::NeedsAttention => (t.activity_badge_attention().to_string(), None),
         SongStatus::Failed => (t.downloads_state_failed().to_string(), None),
         SongStatus::Queued => (t.downloads_state_queued().to_string(), Some(0)),
         SongStatus::Downloading(percent) => (t.downloads_percent(percent), Some(percent)),
         SongStatus::Waiting => (t.downloads_state_waiting().to_string(), None),
+        SongStatus::Organizing => (t.downloads_state_organizing().to_string(), None),
         SongStatus::Adding => (t.downloads_adding_to_library().to_string(), None),
+        SongStatus::Imported => (t.downloads_state_imported().to_string(), None),
         SongStatus::Cancelled => (t.downloads_state_cancelled().to_string(), None),
-        SongStatus::InLibrary => (String::new(), None),
+        SongStatus::InLibrary => (t.downloads_state_in_library().to_string(), None),
+        SongStatus::AlreadyInLibrary => (t.downloads_state_already_in_library().to_string(), None),
     };
     let SongRow { item, title, .. } = song;
     rsx! {
@@ -911,7 +923,7 @@ fn Song(song: SongRow, stopping: bool, on_stop: EventHandler<String>) -> Element
                 "{title}"
             }
             if song.status == SongStatus::InLibrary {
-                InLibrary {}
+                InLibrary { label: t.downloads_state_in_library() }
             } else {
                 span { class: "text-[13px] text-right text-beet-text-secondary", "{label}" }
             }
@@ -1188,6 +1200,14 @@ mod tests {
         }
     }
 
+    /// Imported, and the library shows it.
+    fn listed(row: DownloadProgress) -> DownloadProgress {
+        DownloadProgress {
+            index: Some(shared::download::IndexState::Listed),
+            ..row.with_state(State::Imported)
+        }
+    }
+
     fn html(dom: &VirtualDom) -> String {
         dioxus_ssr::render(dom)
     }
@@ -1226,7 +1246,7 @@ mod tests {
     #[test]
     fn sections_come_in_one_order_and_only_while_they_have_rows() {
         let mut dom = list(vec![
-            song("Listed.flac", State::Imported),
+            listed(song("Listed.flac", State::Queued)),
             song("Moving.flac", State::Queued),
             song("Broken.flac", State::Failed("timed out".into())),
             kept(song("Unsure.flac", State::ImportSkipped)),
@@ -1258,7 +1278,7 @@ mod tests {
     #[test]
     fn an_unfinished_album_is_one_card_with_its_finished_songs_inside() {
         let (mut dom, clicks) = waiting(vec![
-            track("Night Garden/01 Cold Frame.flac", State::Imported),
+            listed(track("Night Garden/01 Cold Frame.flac", State::Queued)),
             kept(track(
                 "Night Garden/02 Moth Lantern.flac",
                 State::ImportSkipped,
@@ -1708,7 +1728,7 @@ mod tests {
                 "Moth Lantern",
                 "Queued",
                 "Greenhouse Radio",
-                "Adding to library"
+                "Organizing"
             ]
         );
         assert_eq!(songs.len(), 2, "{page}");
@@ -1728,7 +1748,7 @@ mod tests {
         ]);
         let page = html(&dom);
         assert!(
-            page.contains(">The download did not finish ·</span> <span class=\"inline-block\">2 still downloading<"),
+            page.contains(">The download did not finish ·</span> <span class=\"inline-block\">2 still downloading ·</span> <span class=\"inline-block\">1 failed<"),
             "{page}"
         );
         crate::click(&mut dom, clicks[1]);
