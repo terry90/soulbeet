@@ -467,4 +467,34 @@ mod tests {
         );
         assert_eq!(asked.borrow().len(), 1);
     }
+
+    #[test]
+    fn a_second_press_on_check_does_not_ask_again() {
+        let asked = Rc::new(std::cell::Cell::new(0));
+        let mut dom = VirtualDom::new_with_props(
+            |(stored, asked): (SidecarSettings, Rc<std::cell::Cell<u32>>)| {
+                let save: Saver = use_callback(move |_: SidecarSettingsUpdate| {
+                    Box::pin(std::future::pending())
+                        as Pin<Box<dyn Future<Output = Result<SidecarSettings, ServerFnError>>>>
+                });
+                let check: Checker = use_callback(move |()| {
+                    asked.set(asked.get() + 1);
+                    Box::pin(std::future::pending())
+                        as Pin<Box<dyn Future<Output = Result<SidecarReport, ServerFnError>>>>
+                });
+                rsx! { DirectConnectForm { stored, save, check } }
+            },
+            (stored(), asked.clone()),
+        );
+        let check = crate::listeners(&mut dom, "click")[0];
+        crate::click(&mut dom, check);
+        crate::click(&mut dom, check);
+        assert_eq!(asked.get(), 1);
+        let html = dioxus_ssr::render(&dom);
+        let button = &html[html.rfind("<button").unwrap()..];
+        let tag = crate::opening_tag(button, "type=\"button\"");
+        assert!(tag.contains("aria-busy=true"), "{tag}");
+        assert!(!tag.contains(" disabled="), "keeps the focus: {tag}");
+        assert!(tag.contains("aria-disabled:cursor-wait"), "{tag}");
+    }
 }
