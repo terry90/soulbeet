@@ -3,9 +3,9 @@
 <resources>
     <string name="android_app_metadata_loading">Titel-Metadaten werden noch geladen</string>
     <string name="android_app_tap_play_remote">Tippe auf einen Titel für %1$s</string>
-    <string name="android_app_transfers_active_cd">Server-Übertragungen: %1$s aktiv</string>
-    <string name="android_app_transfers_attention_cd">Server-Übertragungen: %1$s zu prüfen</string>
-    <string name="android_app_transfers_both_cd">Server-Übertragungen: %1$s aktiv, %2$s zu prüfen</string>
+    <string name="android_app_transfers_active_cd">Server-Transfers: %1$s aktiv</string>
+    <string name="android_app_transfers_attention_cd">Server-Transfers: %1$s zu prüfen</string>
+    <string name="android_app_transfers_both_cd">Server-Transfers: %1$s aktiv, %2$s zu prüfen</string>
     <string name="android_common_add_to_playlist">Zur Playlist hinzufügen</string>
     <string name="android_common_add_to_queue">Zur Warteschlange</string>
     <string name="android_common_all_caught_up">Alles erledigt</string>
@@ -899,7 +899,7 @@
     <string name="android_topbar_offline_active_cd">Offline-Modus aktiv. Tippen für Online-Modus</string>
     <string name="android_topbar_online_cd">Online. Tippen für Offline-Modus</string>
     <string name="android_topbar_settings_cd">Einstellungen</string>
-    <string name="android_topbar_transfers_cd">Server-Übertragungen</string>
+    <string name="android_topbar_transfers_cd">Server-Transfers</string>
     <string name="android_track_sound_close_cd">Klangprofil schließen</string>
     <string name="android_track_sound_drift">Von hier treiben</string>
     <string name="android_track_sound_drift_cd">Ab %1$s treiben</string>
@@ -914,13 +914,13 @@
     <string name="android_track_sound_tempo">Tempo</string>
     <string name="android_track_sound_title">Klangprofil &amp; Ähnliche</string>
     <string name="android_transfers_connecting">VERBINDET</string>
-    <string name="android_transfers_connecting_msg">Verbindung zu Übertragungen...</string>
+    <string name="android_transfers_connecting_msg">Verbindung zu den Transfers...</string>
     <string name="android_transfers_differs">Abweichung: %1$s</string>
     <string name="android_transfers_disconnected">GETRENNT</string>
     <string name="android_transfers_disconnected_sub">Live-Updates sind pausiert. Verbinde dich neu, um aktive Downloads zu prüfen.</string>
-    <string name="android_transfers_disconnected_title">Von Übertragungen getrennt</string>
+    <string name="android_transfers_disconnected_title">Von den Transfers getrennt</string>
     <string name="android_transfers_empty_sub">Downloads aus Suche, Entdecken oder dem Web erscheinen hier live.</string>
-    <string name="android_transfers_empty_title">Keine aktiven Übertragungen</string>
+    <string name="android_transfers_empty_title">Keine aktiven Transfers</string>
     <string name="android_transfers_match_picker">Trefferauswahl</string>
     <string name="android_transfers_match_picker_sub">Wähle die richtige Ausgabe oder importiere mit vorhandenen Tags.</string>
     <string name="android_transfers_matched_tracks">%1$s/%2$s Titel</string>
@@ -928,7 +928,7 @@
     <string name="android_transfers_no_auto_matches">Keine automatischen Treffer gefunden. Füge unten einen MusicBrainz-Link/ID ein oder wähle „Mit aktuellen Tags importieren“.</string>
     <string name="android_transfers_offline_sub">Gehe wieder online, um aktive Downloads und Treffer zu prüfen.</string>
     <string name="android_transfers_reconnect">Neu verbinden</string>
-    <string name="android_transfers_title">Übertragungen</string>
+    <string name="android_transfers_title">Transfers</string>
     <string name="android_tv_connect_unavailable">Soulbeet Connect ist nicht verfügbar. Verbinde erneut…</string>
     <string name="android_tv_continue">Weiter</string>
     <string name="android_tv_control_hint">Öffne auf dem Handy „Geräte“ und wähle für %1$s „Steuern“.</string>
