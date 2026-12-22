@@ -1,27 +1,37 @@
 package org.soulbeet.app.ui
 
+import android.content.res.Configuration
 import android.os.SystemClock
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.isSelectable
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.requestFocus
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -57,13 +67,17 @@ import org.soulbeet.core.FfiTransferSnapshot
 private const val NO_FIT = "That release does not fit. Choose another match."
 private const val NO_ANSWER = "Could not reach the server. Check your connection."
 private const val WENT_WRONG = "Something went wrong. Try again."
+private const val LINK = "https://musicbrainz.org/release/0b1c"
+
+private const val PORTRAIT = "en-w390dp-h844dp-port-xhdpi"
+private const val LANDSCAPE = "en-w844dp-h390dp-land-xhdpi"
 
 /** SOULBEET_SCREENSHOT_DIR saves the sheet. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [34], qualifiers = "en-w390dp-h844dp-xhdpi")
+@Config(sdk = [34], qualifiers = PORTRAIT)
 class LibraryImportCardsTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     private val state = mutableStateOf(AppUiState())
     private val asked = mutableListOf<String>()
@@ -86,31 +100,39 @@ class LibraryImportCardsTest {
         ).withLibraryImports(imports, SystemClock.elapsedRealtime())
     }
 
+    @Composable
+    private fun Sheet() {
+        SoulbeetTheme {
+            TransfersSheet(
+                state = state.value,
+                onDismiss = {},
+                onStopTransfers = {},
+                onClearHistory = {},
+                onDismissTransfers = {},
+                onReviewDiscard = { _, _ -> asked += "discard" },
+                onCheckDiscardAgain = {},
+                onConfirmDiscard = {},
+                onCloseDiscardReview = {},
+                onFindMatches = {},
+                onCloseMatchPicker = {},
+                onEditMatchDraft = { _, _ -> },
+                onResolveImportChoice = { _, _ -> },
+                importActions = actions,
+            )
+        }
+    }
+
+    /** From one place in the code, or what an activity saved is not found by the next one. */
+    private fun draw() {
+        compose.runOnUiThread { compose.activity.setContent { Sheet() } }
+        compose.focusSheet()
+    }
+
     private fun show(imports: FfiLibraryImports) {
         // Buttons take focus for a keyboard or a remote only.
         InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
         update(imports)
-        compose.setContent {
-            SoulbeetTheme {
-                TransfersSheet(
-                    state = state.value,
-                    onDismiss = {},
-                    onStopTransfers = {},
-                    onClearHistory = {},
-                    onDismissTransfers = {},
-                    onReviewDiscard = { _, _ -> asked += "discard" },
-                    onCheckDiscardAgain = {},
-                    onConfirmDiscard = {},
-                    onCloseDiscardReview = {},
-                    onFindMatches = {},
-                    onCloseMatchPicker = {},
-                    onEditMatchDraft = { _, _ -> },
-                    onResolveImportChoice = { _, _ -> },
-                    importActions = actions,
-                )
-            }
-        }
-        compose.focusSheet()
+        draw()
         asked.clear()
     }
 
@@ -118,6 +140,22 @@ class LibraryImportCardsTest {
         compose.runOnIdle { update(imports) }
         compose.waitForIdle()
     }
+
+    /** Android ends the activity, and a new one of the other shape shows what was kept. */
+    private fun turnThereAndBack(check: () -> Unit) {
+        for ((shape, orientation) in listOf(
+            LANDSCAPE to Configuration.ORIENTATION_LANDSCAPE,
+            PORTRAIT to Configuration.ORIENTATION_PORTRAIT,
+        )) {
+            RuntimeEnvironment.setQualifiers(shape)
+            compose.activityRule.scenario.recreate()
+            draw()
+            assertEquals(orientation, compose.activity.resources.configuration.orientation)
+            check()
+        }
+    }
+
+    private fun askedOfTheServer() = asked.filterNot { it.startsWith("show ") }
 
     private fun named(name: String) = compose.onNodeWithContentDescription(name)
 
@@ -370,6 +408,104 @@ class LibraryImportCardsTest {
         named("Pause import: Incoming").assertDoesNotExist()
         named("Try again: Untitled 07").assertIsDisplayed()
         compose.saveScreen("import-stopped")
+    }
+
+    @Test
+    fun turningThePhoneIsNotLeavingTheImports() {
+        show(libraryImports(running))
+        turnThereAndBack { named("Try again: Greenhouse Radio").performScrollTo().assertIsDisplayed() }
+        assertEquals(listOf("show true", "show true"), asked)
+    }
+
+    private fun assertAMatchStaysOpenWhenThePhoneIsTurned(textSize: Float) {
+        RuntimeEnvironment.setFontScale(textSize)
+        val album = importSong("Night Garden", files = 5, choices = matches(edition("r1"), edition("r2")))
+        show(libraryImports(importCard(open = openSongs(FfiOpenKind.NEEDS_MATCH, album, needsMatch = 1))))
+        named("Choose match: Night Garden").performScrollTo().performClick()
+        compose.onAllNodes(isSelectable())[1].performScrollTo().performClick()
+        compose.onNodeWithText("Other ways to import").performScrollTo().performClick()
+        compose.onNodeWithText("Use a MusicBrainz link").performScrollTo().performClick()
+        named("MusicBrainz release link or ID").performScrollTo().performTextInput(LINK)
+        turnThereAndBack {
+            compose.onAllNodes(isSelectable())[1].assertIsSelected()
+            named("MusicBrainz release link or ID").performScrollTo().assertIsDisplayed().assertTextEquals(LINK)
+            compose.saveScreen("turned-match-$textSize-${compose.activity.resources.configuration.screenWidthDp}")
+        }
+        assertEquals(emptyList<String>(), askedOfTheServer())
+    }
+
+    @Test
+    fun aMatchStaysOpenWithWhatWasTypedWhenThePhoneIsTurned() = assertAMatchStaysOpenWhenThePhoneIsTurned(1f)
+
+    @Test
+    fun aMatchStaysOpenWithWhatWasTypedInLargeTextToo() = assertAMatchStaysOpenWhenThePhoneIsTurned(2f)
+
+    private fun assertTheQuestionStaysOpenWhenThePhoneIsTurned(textSize: Float) {
+        RuntimeEnvironment.setFontScale(textSize)
+        show(libraryImports(importCard()))
+        menuOf("Incoming").performClick()
+        compose.onNodeWithText("Cancel remaining import…").performClick()
+        compose.focusSheet()
+        compose.onNodeWithText("Keep importing").assertIsFocused()
+        turnThereAndBack {
+            compose.saveScreen("turned-question-$textSize-${compose.activity.resources.configuration.screenWidthDp}")
+            compose.onNodeWithText("Cancel remaining import from Incoming?").assertIsDisplayed()
+            compose.onNodeWithText("Cancel remaining import").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+            compose.onNodeWithText("Keep importing").assertIsDisplayed().assertHeightIsAtLeast(48.dp).assertIsFocused()
+        }
+        assertEquals(emptyList<String>(), askedOfTheServer())
+        compose.onNodeWithText("Cancel remaining import").performClick()
+        assertEquals(listOf("CANCEL Incoming"), askedOfTheServer())
+    }
+
+    @Test
+    fun theQuestionStaysOpenWhenThePhoneIsTurned() = assertTheQuestionStaysOpenWhenThePhoneIsTurned(1f)
+
+    @Test
+    fun theQuestionStaysOpenInLargeTextToo() = assertTheQuestionStaysOpenWhenThePhoneIsTurned(2f)
+
+    @Test
+    @Config(qualifiers = "de-w640dp-h320dp-land-xhdpi")
+    fun theQuestionCanBeReadAndAnsweredInLargeTextOnASmallPhoneThatLiesDown() {
+        RuntimeEnvironment.setFontScale(2f)
+        show(libraryImports(importCard()))
+        menuOf("Incoming").performScrollTo().performClick()
+        compose.onNodeWithText("Restlichen Import abbrechen…").performScrollTo().performClick()
+        compose.saveScreen("turned-question-small")
+        val said = compose.onNodeWithText("Soulbeet beendet noch", substring = true)
+        val layouts = mutableListOf<TextLayoutResult>()
+        said.fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+        assertFalse("the question is cut off", layouts.single().didOverflowHeight)
+        for (answer in listOf("Restlichen Import abbrechen", "Weiter importieren")) {
+            compose.onNodeWithText(answer).assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        }
+    }
+
+    private fun assertDetailsStayOpenWhenThePhoneIsTurned(textSize: Float) {
+        RuntimeEnvironment.setFontScale(textSize)
+        show(libraryImports(running))
+        for ((title, detail) in listOf("Incoming" to "/music/library", "Greenhouse Radio" to "/music/Incoming/Greenhouse Radio.flac")) {
+            menuOf(title).performScrollTo().performClick()
+            compose.onNodeWithText("Details").performClick()
+            turnThereAndBack { compose.onNodeWithText(detail).performScrollTo().assertIsDisplayed() }
+            compose.onNodeWithText("Close").performClick()
+            compose.onNodeWithText(detail).assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun theDetailsStayOpenWhenThePhoneIsTurned() = assertDetailsStayOpenWhenThePhoneIsTurned(1f)
+
+    @Test
+    fun theDetailsStayOpenInLargeTextToo() = assertDetailsStayOpenWhenThePhoneIsTurned(2f)
+
+    @Test
+    fun theFocusIsNotTakenAgainWhenThePhoneIsTurned() {
+        show(libraryImports(importCard(open = openSongs(FfiOpenKind.FAILED, failedSong("Low Water"), failed = 1))))
+        named("Try again: Low Water").requestFocus()
+        becomes(libraryImports(importCard(imported = 7, turn = 1)))
+        compose.onNodeWithText("Incoming", substring = true).assertIsFocused()
+        turnThereAndBack { compose.onNodeWithText("Incoming", substring = true).assertIsDisplayed().assertIsNotFocused() }
     }
 
     /** Everything on the left and on the right of a card ends on one line, 14 dp inside it. */

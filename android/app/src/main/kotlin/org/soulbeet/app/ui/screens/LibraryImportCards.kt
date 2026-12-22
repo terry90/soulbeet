@@ -20,8 +20,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Close
@@ -52,6 +54,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -88,6 +91,7 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.ChangingWords
+import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.core.FfiImportCard
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiImportControl
@@ -111,9 +115,11 @@ private val DotsRoom = 36.dp
  */
 @Composable
 internal fun LibraryImports(state: LibraryImportsUiState, actions: LibraryImportActions, modifier: Modifier = Modifier) {
+    val activity = LocalContext.current.findActivity()
     DisposableEffect(actions) {
         actions.show(true)
-        onDispose { actions.show(false) }
+        // Who comes back can find another song in view, so turning the phone is not leaving.
+        onDispose { if (activity?.isChangingConfigurations != true) actions.show(false) }
     }
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val listWidth = maxWidth
@@ -193,7 +199,7 @@ private fun AfterATurn(card: FfiImportCard, hadFocus: Boolean, name: FocusReques
     val first = rememberSaveable { card.turn.toLong() }
     val open = card.open
     if (card.turn.toLong() == first) return
-    LaunchedEffect(card.turn) { if (hadFocus && open == null) name.requestFocus() }
+    LaunchedEffect(card.turn) { if (hadFocus && open == null) name.requestFocusIfPresent() }
     val total = open?.let { it.needsMatch + it.failed }?.takeIf { it > 1uL }
     val now = listOfNotNull(
         arrived(card).joinToString(" · "),
@@ -644,6 +650,7 @@ private fun CancelQuestion(card: FfiImportCard, canConfirm: Boolean, onConfirm: 
                 text = stringResource(R.string.activity_cancel_remaining_text),
                 style = type.bodySm,
                 color = colors.textSecondary,
+                modifier = Modifier.verticalScroll(rememberScrollState()),
             )
         },
         confirmButton = {
@@ -655,7 +662,7 @@ private fun CancelQuestion(card: FfiImportCard, canConfirm: Boolean, onConfirm: 
             ) { isFirst, label, width ->
                 if (isFirst) {
                     CloseButton(label, onClose, width.focusRequester(keep))
-                    LaunchedEffect(Unit) { keep.requestFocus() }
+                    LaunchedEffect(Unit) { keep.requestFocusIfPresent() }
                 } else {
                     SeriousButton(label, { if (canConfirm) onConfirm() }, width.heldBack(!canConfirm))
                 }

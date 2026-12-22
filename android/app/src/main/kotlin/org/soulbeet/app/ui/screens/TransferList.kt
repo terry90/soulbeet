@@ -122,6 +122,7 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.ChangingWords
+import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiSongOffer
 import org.soulbeet.core.FfiTransferAction
@@ -232,7 +233,7 @@ internal fun TransferList(
                                             val focus = remember { FocusRequester() }
                                             LaunchedEffect(focusNext == place) {
                                                 if (focusNext == place) {
-                                                    focus.requestFocus()
+                                                    focus.requestFocusIfPresent()
                                                     onFocused()
                                                 }
                                             }
