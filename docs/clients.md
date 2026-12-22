@@ -14,7 +14,7 @@ If the connection fails before sign-in, check the proxy's TLS log for a shared k
 
 ## Tracks
 
-**Library > Tracks** lists every song. The filter searches while you type, and the line above the songs says how many it found. Until the answer is there, the songs of the search before stay visible but dimmed. **Play All**, **Shuffle** and the songs themselves wait for it, so they never play something you did not ask for. If a search or a refresh fails, the songs stay and the same line offers **Retry**. **Play All** and **Shuffle** take up to 500 songs on the website and 5,000 in the desktop and Android apps.
+**Library > Tracks** lists every song. The filter searches while you type, and the line above the songs says how many it found. Until the answer is there, the songs of the search before stay visible but dimmed. **Play All**, **Shuffle** and the songs themselves wait for it, so they never play something you did not ask for. If a search or a refresh fails, the songs stay and the same line offers **Retry**. **Play All** and **Shuffle** take up to 500 songs on the website and 5,000 in the desktop and Android apps. If you start something else while they are still collecting songs, your newer choice keeps playing.
 
 ## Starred songs
 
