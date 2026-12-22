@@ -93,7 +93,8 @@ fn GuardDialog(
         offers.iter().cloned().chain(working.map(String::from)).collect::<Vec<_>>()
     };
     let leaves = if confirm.is_none() && !checking { t.modal_close() } else { t.modal_cancel() };
-    const TITLE: &str = "text-[17px] font-semibold leading-tight";
+    // The size the window gives every title, so that the room for the others is the same.
+    const TITLE: &str = "text-[18px] font-semibold leading-[24px]";
     const BUTTON: &str = "grow sm:grow-0 max-w-full min-h-[44px] sm:min-h-[36px] px-4 py-2 rounded-[8px]";
 
     rsx! {
