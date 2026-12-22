@@ -147,6 +147,10 @@ pub fn TextInput(props: TextInputProps) -> Element {
         true => props.look.class().to_string(),
         false => format!("{} {}", props.look.class(), props.class),
     };
+    // Every render writes a `value` that is there again, and one of None empties the field.
+    let value: Vec<Attribute> = (props.value.into_iter())
+        .map(|text| Attribute::new("value", text, None, true))
+        .collect();
     let disable_autocorrect =
         props.no_autocorrect || props.kind == FieldKind::Password || props.autofill.is_some();
     rsx! {
@@ -163,7 +167,6 @@ pub fn TextInput(props: TextInputProps) -> Element {
             readonly: props.readonly,
             placeholder: props.placeholder,
             aria_label: props.aria_label,
-            value: props.value,
             initial_value: props.starts_with,
             oninput: move |evt: Event<FormData>| {
                 if let Some(oninput) = oninput {
@@ -180,6 +183,7 @@ pub fn TextInput(props: TextInputProps) -> Element {
                     onmounted.call(evt);
                 }
             },
+            ..value,
         }
     }
 }

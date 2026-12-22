@@ -424,15 +424,18 @@ fn files_without_tags_start_with_the_fields_to_fill_in() {
     assert!(button(&page, "Import with these tags").contains("bg-beet-gold"));
 }
 
-/// The texts that `edits` put into fields.
+/// What `edits` put into fields. No text at all empties one.
 fn written(edits: &[Mutation]) -> Vec<&str> {
     (edits.iter())
         .filter_map(|edit| match edit {
             Mutation::SetAttribute {
                 name: "value" | "initial_value",
-                value: AttributeValue::Text(text),
+                value,
                 ..
-            } => Some(text.as_str()),
+            } => Some(match value {
+                AttributeValue::Text(text) => text.as_str(),
+                _ => "",
+            }),
             _ => None,
         })
         .collect()
