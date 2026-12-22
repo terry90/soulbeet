@@ -35,8 +35,8 @@ use shared::client::{
 };
 use shared::download::{
     AcquireAndPlayEvent, AcquireAndPlayInitialStatus, AcquireAndPlayRequest,
-    AcquireAndPlayResponse, AcquireAndPlayStage, CurationPatch, ImportChoice, MatchChoices,
-    StateDomain,
+    AcquireAndPlayResponse, AcquireAndPlayStage, CurationPatch, DiscardReply, ImportChoice,
+    MatchChoices, StateDomain,
 };
 use shared::endless::{EndlessFeel, EndlessRequest, EndlessTrack, QueueItemOrigin};
 use shared::navidrome::{DiscoveryProgress, GenerationStatus, ProfilePhase};
@@ -5564,17 +5564,55 @@ impl DesktopStudio {
         });
     }
 
-    pub fn discard_server_transfers(&mut self, items: Vec<String>) {
-        let Some(core) = self.core.peek().clone() else {
-            return;
+    /// Takes finished songs off the list of transfers. The server is not asked.
+    pub fn clear_transfer_history(&self, items: Vec<String>) {
+        if let Some(core) = self.core.peek().clone() {
+            spawn(async move {
+                core.clear_transfer_history(&items).await;
+            });
+        }
+    }
+
+    /// Takes transfers that ended with nothing kept off the list. The server is not asked.
+    pub fn dismiss_transfers(&self, items: Vec<String>) {
+        if let Some(core) = self.core.peek().clone() {
+            spawn(async move {
+                core.dismiss_transfers(&items).await;
+            });
+        }
+    }
+
+    pub async fn preview_discard(self, item: String) -> Result<DiscardReply, String> {
+        let core = self.discarding_core()?;
+        let reply = core.preview_discard(&item).await;
+        reply.map_err(|e| self.discard_error(&e))
+    }
+
+    pub async fn discard_downloads(
+        self,
+        item: String,
+        scope: String,
+    ) -> Result<DiscardReply, String> {
+        let core = self.discarding_core()?;
+        let reply = core.discard_downloads(&item, &scope).await;
+        reply.map_err(|e| self.discard_error(&e))
+    }
+
+    fn discarding_core(&self) -> Result<Arc<SoulbeetCore>, String> {
+        let unreachable = || {
+            self.settings_translator()
+                .errors_server_unreachable()
+                .to_string()
         };
-        let studio = *self;
-        spawn(async move {
-            match core.discard_transfers(&items).await {
-                Ok(()) => studio.notices.show("Transfer removed.".into()),
-                Err(err) => studio.notices.show(format!("Could not discard transfer: {err}")),
-            }
-        });
+        self.core.peek().clone().ok_or_else(unreachable)
+    }
+
+    fn discard_error(&self, error: &CoreError) -> String {
+        let t = self.settings_translator();
+        match error {
+            CoreError::Http(_) | CoreError::Offline(_) => t.errors_server_unreachable().into(),
+            _ => t.errors_try_again().into(),
+        }
     }
 
     /// A successful password change can still fail to save the renewed session on disk.

@@ -231,6 +231,108 @@
       "Navidrome"
     ]
   },
+  "downloads.clear_history_n": {
+    "slot": "android_button",
+    "max_chars": 32,
+    "context": "Takes finished songs off the transfers list. Music stays in the library",
+    "android": "app"
+  },
+  "downloads.clear_history_hint": {
+    "context": "Beside Clear history",
+    "android": "app"
+  },
+  "downloads.songs_done_of": {
+    "context": "Finished songs of an album that still has others to finish",
+    "android": "app"
+  },
+  "downloads.dismiss": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "context": "Takes a failed download off the transfers list",
+    "android": "app"
+  },
+  "downloads.state_completed": {
+    "context": "Also the heading over the finished songs",
+    "android": "app"
+  },
+  "downloads.state_failed": {
+    "android": "app"
+  },
+  "downloads.state_cancelled": {
+    "android": "app"
+  },
+  "downloads.in_library_lower": {
+    "context": "The library lists the song",
+    "android": "app"
+  },
+  "downloads.discard_files": {
+    "slot": "android_menu_item",
+    "max_chars": 40,
+    "context": "Opens a review of the exact files before any is deleted",
+    "android": "app"
+  },
+  "downloads.discard_heading": {
+    "android": "app"
+  },
+  "downloads.discard_checking": {
+    "android": "app"
+  },
+  "downloads.discard_title": {
+    "context": "Name is an album or a song",
+    "android": "app"
+  },
+  "downloads.discard_hint": {
+    "android": "app"
+  },
+  "downloads.discard_changed": {
+    "android": "app"
+  },
+  "downloads.discard_keep": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "context": "Closes the review and deletes nothing",
+    "android": "app"
+  },
+  "downloads.discard_confirm": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "context": "Deletes the listed downloaded files",
+    "android": "app"
+  },
+  "downloads.discard_done": {
+    "android": "app"
+  },
+  "downloads.discard_none_title": {
+    "android": "app"
+  },
+  "downloads.discard_none_hint": {
+    "android": "app"
+  },
+  "downloads.discard_none_confirm": {
+    "android": "app"
+  },
+  "downloads.discard_none_done": {
+    "android": "app"
+  },
+  "downloads.discard_left_title": {
+    "android": "app"
+  },
+  "downloads.discard_left_hint": {
+    "android": "app"
+  },
+  "downloads.discard_gone": {
+    "android": "app"
+  },
+  "downloads.discard_unsupported": {
+    "protected_terms": ["Soulbeet"],
+    "android": "app"
+  },
+  "downloads.discard_unconfirmed": {
+    "android": "app"
+  },
+  "downloads.discard_check_again": {
+    "android": "app"
+  },
   "downloads.picker_method": {
     "context": "Accessible name for the import method selector"
   },

@@ -17,7 +17,6 @@
     <string name="android_common_delete">Eliminar</string>
     <string name="android_common_deleting">Eliminando...</string>
     <string name="android_common_description_optional">Descripción (opcional)</string>
-    <string name="android_common_discard">Descartar</string>
     <string name="android_common_done">Listo</string>
     <string name="android_common_download">Descargar</string>
     <string name="android_common_downloaded">Descargado</string>
@@ -593,10 +592,6 @@
         <item quantity="one">%1$d CANCIÓN</item>
         <item quantity="other">%1$d CANCIONES</item>
     </plurals>
-    <plurals name="android_plural_transfers_attention">
-        <item quantity="one">%1$d transferencia requiere tu atención. Toca Elegir coincidencia abajo para terminar la importación.</item>
-        <item quantity="other">%1$d transferencias requieren tu atención. Toca Elegir coincidencia abajo para terminar la importación.</item>
-    </plurals>
     <string name="android_qr_allow_camera">Permitir cámara</string>
     <string name="android_qr_camera_permission">Se necesita acceso a la cámara para escanear tu código QR de Soulbeet. También puedes escribir el código.</string>
     <string name="android_qr_code_label">Código de vinculación</string>
@@ -920,11 +915,10 @@
     <string name="android_track_sound_title">Perfil sonoro y similares</string>
     <string name="android_transfers_cancel_cd">Cancelar transferencia</string>
     <string name="android_transfers_choose_match">Elegir coincidencia</string>
-    <string name="android_transfers_clear_finished">Limpiar terminadas</string>
+    <string name="android_transfers_choose_match_hint">Elige el lanzamiento correcto para añadir estas canciones a tu biblioteca.</string>
     <string name="android_transfers_connecting">CONECTANDO</string>
     <string name="android_transfers_connecting_msg">Conectando con transferencias...</string>
     <string name="android_transfers_differs">Difiere: %1$s</string>
-    <string name="android_transfers_discard_cd">Descartar transferencia</string>
     <string name="android_transfers_disconnected">DESCONECTADO</string>
     <string name="android_transfers_disconnected_sub">Las actualizaciones en vivo están en pausa. Reconecta para ver descargas activas.</string>
     <string name="android_transfers_disconnected_title">Desconectado de transferencias</string>
@@ -933,13 +927,13 @@
     <string name="android_transfers_group_progress">%1$s de %2$s en biblioteca · %3$s%%</string>
     <string name="android_transfers_hide_picker">Ocultar selector</string>
     <string name="android_transfers_import_as_is">Importar tal cual</string>
-    <string name="android_transfers_live">EN VIVO</string>
     <string name="android_transfers_load_matches_error">No se pudieron cargar coincidencias: %1$s</string>
     <string name="android_transfers_loading_matches">Cargando coincidencias...</string>
     <string name="android_transfers_match_picker">Selector de coincidencia</string>
     <string name="android_transfers_match_picker_sub">Elige la edición correcta o importa conservando las etiquetas.</string>
     <string name="android_transfers_matched_tracks">%1$s/%2$s canciones</string>
     <string name="android_transfers_mb_placeholder">Enlace o ID de MusicBrainz</string>
+    <string name="android_transfers_needs_match">Necesita coincidencia</string>
     <string name="android_transfers_no_auto_matches">No se encontraron coincidencias automáticas. Pega un enlace/ID de MusicBrainz abajo o toca Importar tal cual.</string>
     <string name="android_transfers_offline_sub">Vuelve en línea para ver descargas activas y elegir coincidencias.</string>
     <string name="android_transfers_reconnect">Reconectar</string>
@@ -975,6 +969,53 @@
     <string name="android_widget_tap_play_resume">Toca Reproducir para continuar</string>
     <string name="android_widget_your_library">Tu biblioteca</string>
     <string name="app_name">Soulbeet</string>
+    <string name="downloads_clear_history_hint">Al borrar el historial, la música sigue en tu biblioteca.</string>
+    <string name="downloads_clear_history_n">Borrar historial (%1$d)</string>
+    <string name="downloads_discard_changed">Estos archivos cambiaron mientras los revisabas. Vuelve a comprobar la lista.</string>
+    <string name="downloads_discard_check_again">Volver a comprobar</string>
+    <string name="downloads_discard_checking">Comprobando los archivos descargados…</string>
+    <plurals name="downloads_discard_confirm">
+        <item quantity="one">Eliminar %1$d archivo</item>
+        <item quantity="other">Eliminar %1$d archivos</item>
+    </plurals>
+    <plurals name="downloads_discard_done">
+        <item quantity="one">Se eliminó %1$d archivo descargado</item>
+        <item quantity="other">Se eliminaron %1$d archivos descargados</item>
+    </plurals>
+    <string name="downloads_discard_files">Descartar archivos descargados…</string>
+    <string name="downloads_discard_gone">Ya no queda nada pendiente aquí. Estos archivos ya se importaron, se reintentaron o se descartaron.</string>
+    <string name="downloads_discard_heading">Descartar archivos descargados</string>
+    <string name="downloads_discard_hint">Se dejará de buscar coincidencia para estas copias. Las canciones que ya están en tu biblioteca se conservan.</string>
+    <string name="downloads_discard_keep">Conservar archivos</string>
+    <plurals name="downloads_discard_left_hint">
+        <item quantity="one">Se dejó de buscar coincidencia y se eliminó %1$d archivo. Siguen en la carpeta de descargas:</item>
+        <item quantity="other">Se dejó de buscar coincidencia y se eliminaron %1$d archivos. Siguen en la carpeta de descargas:</item>
+    </plurals>
+    <plurals name="downloads_discard_left_title">
+        <item quantity="one">No se pudo eliminar %1$d archivo</item>
+        <item quantity="other">No se pudieron eliminar %1$d archivos</item>
+    </plurals>
+    <string name="downloads_discard_none_confirm">Dejar de buscar</string>
+    <string name="downloads_discard_none_done">Ya no se busca coincidencia para %1$s</string>
+    <string name="downloads_discard_none_hint">No quedan archivos descargados que eliminar. Las canciones que ya están en tu biblioteca se conservan.</string>
+    <string name="downloads_discard_none_title">¿Dejar de buscar coincidencia para %1$s?</string>
+    <plurals name="downloads_discard_title">
+        <item quantity="one">¿Eliminar %1$d archivo descargado de %2$s?</item>
+        <item quantity="other">¿Eliminar %1$d archivos descargados de %2$s?</item>
+    </plurals>
+    <string name="downloads_discard_unconfirmed">El servidor no respondió, así que puede que los archivos ya se hayan eliminado. Vuelve a comprobarlo antes de decidir.</string>
+    <string name="downloads_discard_unsupported">Actualiza Soulbeet en tu servidor para descartar estos archivos. Esta versión no puede mostrarte qué eliminaría, así que no se eliminó nada.</string>
+    <string name="downloads_dismiss">Quitar de la lista</string>
+    <string name="downloads_in_library_lower">En biblioteca</string>
+    <plurals name="downloads_songs_done_of">
+        <item quantity="one">%2$s de %1$d canción</item>
+        <item quantity="other">%2$s de %1$d canciones</item>
+    </plurals>
+    <string name="downloads_state_cancelled">Cancelado</string>
+    <string name="downloads_state_completed">Completado</string>
+    <string name="downloads_state_failed">Fallido</string>
+    <string name="errors_server_unreachable">No se pudo conectar con el servidor. Comprueba tu conexión.</string>
+    <string name="errors_try_again">Algo salió mal. Inténtalo de nuevo.</string>
     <plurals name="guard_album_protected_body">
         <item quantity="one">El álbum seguirá en la biblioteca. Quitarás %1$d canción de tus favoritos y le darás 1 estrella.</item>
         <item quantity="other">El álbum seguirá en la biblioteca. Quitarás las %1$d canciones de tus favoritos y darás 1 estrella a cada una.</item>

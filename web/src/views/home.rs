@@ -2056,6 +2056,7 @@ mod tests {
             job_id: None,
             request: None,
             index: None,
+            cleared: false,
         }
     }
 

@@ -1,12 +1,15 @@
 use dioxus::prelude::*;
-use shared::download::{ImportChoice, MatchChoices};
+use shared::download::{DiscardOutcome, DiscardPreview, ImportChoice, MatchChoices};
 use shared::playlist_import::{
     CommitPlaylistImportRequest, CommitPlaylistImportResponse, ImportJobSummary,
     PlaylistImportPreview,
 };
 
 #[cfg(feature = "server")]
-use crate::{server_fns::failure_error, AuthSession};
+use crate::{
+    server_fns::{failure_error, import_refusal_error},
+    AuthSession,
+};
 
 /// Resolves an external playlist URL (Spotify, YouTube Music, Deezer, or ListenBrainz)
 /// and checks each track against the user's Navidrome library.
@@ -112,13 +115,60 @@ pub async fn decide_playlist_import(
     .map_err(failure_error)
 }
 
-/// Clears all finished (`done`, `failed`, `cancelled`, `dismissed`) playlist import jobs for
-/// the signed-in user and returns the number of jobs removed.
+/// What discarding the download kept for a track would delete, for its listener to look at first.
+#[post("/api/playlists/import/jobs/discard-preview", auth: AuthSession)]
+pub async fn preview_playlist_discard(job_id: String) -> Result<DiscardPreview, ServerFnError> {
+    crate::core::playlists::import::preview_playlist_discard(
+        &crate::core::jobs::runner::ACQUIRE,
+        &auth.0,
+        &job_id,
+    )
+    .await
+    .map_err(import_refusal_error)
+}
+
+/// Discards the download kept for a track, only while `scope`, from `preview_playlist_discard`,
+/// still stands for it.
+#[post("/api/playlists/import/jobs/discard-files", auth: AuthSession)]
+pub async fn discard_playlist_download(
+    job_id: String,
+    scope: String,
+) -> Result<DiscardOutcome, ServerFnError> {
+    // A confirmed discard finishes even if the browser disconnects.
+    let ctx = auth.0.clone();
+    tokio::spawn(async move {
+        crate::core::playlists::import::discard_playlist_download(
+            &crate::core::jobs::runner::ACQUIRE,
+            &ctx,
+            &job_id,
+            &scope,
+        )
+        .await
+    })
+    .await
+    .map_err(crate::server_fns::server_error)?
+    .map_err(import_refusal_error)
+}
+
+/// Takes the finished (`HISTORY_STATES`) playlist imports of the signed-in user off the list and
+/// returns how many. Their songs, downloads and playlist order stay.
 #[post("/api/playlists/import/jobs/clear-finished", auth: AuthSession)]
 pub async fn clear_finished_import_jobs() -> Result<u64, ServerFnError> {
     crate::core::playlists::import::clear_finished_import_jobs(
         &crate::core::jobs::runner::ACQUIRE,
         &auth.0,
+    )
+    .await
+    .map_err(failure_error)
+}
+
+/// Takes one failed playlist import off the list. A retry brings it back.
+#[post("/api/playlists/import/jobs/dismiss", auth: AuthSession)]
+pub async fn dismiss_import_job(job_id: String) -> Result<bool, ServerFnError> {
+    crate::core::playlists::import::dismiss_import_job(
+        &crate::core::jobs::runner::ACQUIRE,
+        &auth.0,
+        &job_id,
     )
     .await
     .map_err(failure_error)

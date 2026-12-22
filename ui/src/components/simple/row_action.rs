@@ -48,7 +48,7 @@ pub fn RowAction(props: RowActionProps) -> Element {
     rsx! {
         button {
             r#type: "button",
-            class: "inline-flex items-center justify-center gap-1.5 min-h-10 py-1.5 px-3.5 max-w-full [overflow-wrap:anywhere] rounded-[8px] border text-[13px] transition-[color,background-color,border-color,filter] duration-150 disabled:opacity-50 {tone} {cursor}",
+            class: "inline-flex items-center justify-center gap-1.5 min-h-11 py-1.5 px-3.5 max-w-full [overflow-wrap:anywhere] rounded-[8px] border text-[13px] transition-[color,background-color,border-color,filter] duration-150 disabled:opacity-50 {tone} {cursor}",
             disabled: props.busy || props.disabled,
             aria_busy: props.busy,
             onclick: move |evt: Event<MouseData>| {

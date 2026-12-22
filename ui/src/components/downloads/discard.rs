@@ -1,0 +1,498 @@
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::Rc;
+
+use dioxus::prelude::*;
+use futures::future::{select, Either};
+use shared::download::{DiscardOutcome, DiscardPreview, DiscardReply, DiscardReport, KeptImport};
+use soulbeet_i18n::use_i18n;
+
+use super::{focus, kept_after};
+use crate::{
+    button_classes, friendly_error, sleep_ms, ButtonShape, ButtonSize, ButtonVariant, IconLoader,
+    Modal, Notices,
+};
+
+/// How long a confirmed discard may go without an answer.
+const ANSWER_WAIT_MS: u32 = 30_000;
+
+pub type DiscardAnswer = Pin<Box<dyn Future<Output = Result<DiscardReply, String>>>>;
+
+/// How a list asks its server about a kept download.
+#[derive(Clone, Copy, PartialEq)]
+pub struct DiscardRequests {
+    /// What discarding the download of this row would delete.
+    pub preview: Callback<String, DiscardAnswer>,
+    /// Discards the download of this row as reviewed, the second being the review's scope.
+    pub discard: Callback<(String, String), DiscardAnswer>,
+}
+
+/// A kept download to review: the key of its row, and what its listener calls it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscardTarget {
+    pub item: String,
+    pub title: String,
+}
+
+/// What the refusal of either request settles. An open page can meet a server without them, which
+/// is asked for nothing else.
+fn settled(error: &ServerFnError) -> Option<DiscardReply> {
+    match error {
+        ServerFnError::ServerError {
+            code: 404 | 405, ..
+        } => Some(DiscardReply::Unsupported),
+        _ => (kept_after(error) == Some(KeptImport::Gone)).then_some(DiscardReply::Gone),
+    }
+}
+
+pub fn read_preview(answer: Result<DiscardPreview, ServerFnError>) -> Result<DiscardReply, String> {
+    match answer {
+        Ok(preview) => Ok(DiscardReply::Review(preview)),
+        Err(error) => settled(&error).ok_or_else(|| friendly_error(&error)),
+    }
+}
+
+/// Only a refusal says that nothing was deleted.
+pub fn read_discard(answer: Result<DiscardOutcome, ServerFnError>) -> Result<DiscardReply, String> {
+    let error = match answer {
+        Ok(outcome) => return Ok(outcome.into()),
+        Err(error) => error,
+    };
+    match (settled(&error), &error) {
+        (Some(reply), _) => Ok(reply),
+        (
+            None,
+            ServerFnError::ServerError {
+                code: 400..=499, ..
+            },
+        ) => Err(friendly_error(&error)),
+        _ => Ok(DiscardReply::Unconfirmed),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Step {
+    Checking,
+    Review {
+        preview: DiscardPreview,
+        /// The server refused the one looked at before.
+        changed: bool,
+    },
+    Deleting(DiscardPreview),
+    /// Matching stopped, with files left on disk.
+    Left(DiscardReport),
+    Gone,
+    Unsupported,
+    Unconfirmed,
+    Refused(String),
+}
+
+impl Step {
+    fn after(answer: Result<DiscardReply, String>, changed: bool) -> Self {
+        match answer {
+            Ok(DiscardReply::Review(preview)) => Self::Review { preview, changed },
+            Ok(DiscardReply::Discarded(report)) => Self::Left(report),
+            Ok(DiscardReply::Gone) => Self::Gone,
+            Ok(DiscardReply::Unsupported) => Self::Unsupported,
+            Ok(DiscardReply::Unconfirmed) => Self::Unconfirmed,
+            Err(reason) => Self::Refused(reason),
+        }
+    }
+}
+
+#[component]
+fn FileNames(names: Vec<String>) -> Element {
+    rsx! {
+        ul {
+            class: "max-h-[38dvh] overflow-y-auto studio-scrollbar rounded-[10px] bg-beet-surface border border-beet-border-subtle divide-y divide-beet-border-subtle",
+            tabindex: "0",
+            for name in names {
+                li {
+                    key: "{name}",
+                    class: "px-3.5 py-2.5 text-[13px] leading-snug text-beet-text-primary [overflow-wrap:anywhere]",
+                    "{name}"
+                }
+            }
+        }
+    }
+}
+
+/// Shows exactly what a discard would delete and deletes nothing before its listener says so. It
+/// sits beside the list, so an update of the row does not take it away.
+#[component]
+pub fn DiscardReview(
+    target: DiscardTarget,
+    requests: DiscardRequests,
+    on_close: EventHandler,
+) -> Element {
+    let t = use_i18n();
+    let notices = try_use_context::<Notices>();
+    let mut step = use_signal(|| Step::Checking);
+    let mut keep = use_signal(|| None::<Rc<MountedData>>);
+
+    let item = target.item.clone();
+    let check = use_callback(move |()| {
+        step.set(Step::Checking);
+        let answer = requests.preview.call(item.clone());
+        spawn(async move { step.set(Step::after(answer.await, false)) });
+    });
+    use_hook(|| check.call(()));
+
+    let DiscardTarget { item, title } = target;
+    let name = title.clone();
+    let discard = use_callback(move |()| {
+        let Step::Review { preview, .. } = step.peek().clone() else {
+            return;
+        };
+        let answer = requests.discard.call((item.clone(), preview.scope.clone()));
+        step.set(Step::Deleting(preview));
+        let name = name.clone();
+        spawn(async move {
+            let answer = match select(answer, Box::pin(sleep_ms(ANSWER_WAIT_MS))).await {
+                Either::Left((answer, _)) => answer,
+                Either::Right(_) => Ok(DiscardReply::Unconfirmed),
+            };
+            match answer {
+                Ok(DiscardReply::Discarded(report)) if report.left.is_empty() => {
+                    if let Some(notices) = notices {
+                        notices.confirm(match report.deleted {
+                            0 => t.downloads_discard_none_done(&name),
+                            deleted => t.downloads_discard_done(deleted as u64),
+                        });
+                    }
+                    on_close.call(());
+                }
+                answer => {
+                    step.set(Step::after(answer, true));
+                    focus(keep.peek().clone());
+                }
+            }
+        });
+    });
+
+    let step = step();
+    let deleting = matches!(step, Step::Deleting(_));
+    let close = move |()| {
+        if !deleting {
+            on_close.call(());
+        }
+    };
+    let heading = match &step {
+        Step::Review { preview, .. } | Step::Deleting(preview) => match preview.files.len() {
+            0 => t.downloads_discard_none_title(&title),
+            files => t.downloads_discard_title(files as u64, &title),
+        },
+        Step::Left(report) => t.downloads_discard_left_title(report.left.len() as u64),
+        _ => t.downloads_discard_heading().to_string(),
+    };
+    let undecided = matches!(
+        step,
+        Step::Checking | Step::Review { .. } | Step::Deleting(_)
+    );
+
+    rsx! {
+        Modal {
+            on_close: close,
+            header: rsx! {
+                h2 { class: "text-base font-semibold text-beet-text-primary font-display leading-snug [overflow-wrap:anywhere]",
+                    "{heading}"
+                }
+            },
+            footer: rsx! {
+                div { class: "flex flex-wrap justify-end gap-2.5 max-sm:[&>button]:flex-1",
+                    button {
+                        r#type: "button",
+                        class: button_classes(ButtonVariant::Secondary, ButtonSize::Lg, ButtonShape::Rounded),
+                        autofocus: true,
+                        disabled: deleting,
+                        onmounted: move |e| keep.set(Some(e.data())),
+                        onclick: move |_| on_close.call(()),
+                        if undecided {
+                            "{t.downloads_discard_keep()}"
+                        } else {
+                            "{t.modal_close()}"
+                        }
+                    }
+                    match &step {
+                        Step::Review { preview, .. } | Step::Deleting(preview) => rsx! {
+                            button {
+                                r#type: "button",
+                                class: button_classes(ButtonVariant::DangerSolid, ButtonSize::Lg, ButtonShape::Rounded),
+                                disabled: deleting,
+                                aria_busy: deleting,
+                                onclick: move |_| discard.call(()),
+                                if deleting {
+                                    IconLoader { size: 15 }
+                                }
+                                if preview.files.is_empty() {
+                                    "{t.downloads_discard_none_confirm()}"
+                                } else {
+                                    "{t.downloads_discard_confirm(preview.files.len() as u64)}"
+                                }
+                            }
+                        },
+                        Step::Unconfirmed | Step::Refused(_) => rsx! {
+                            button {
+                                r#type: "button",
+                                class: button_classes(ButtonVariant::Accent, ButtonSize::Lg, ButtonShape::Rounded),
+                                onclick: move |_| check.call(()),
+                                "{t.downloads_discard_check_again()}"
+                            }
+                        },
+                        _ => rsx! {},
+                    }
+                }
+            },
+            div {
+                class: "space-y-3 text-[14px] leading-relaxed text-beet-text-secondary",
+                aria_live: "polite",
+                match step {
+                    Step::Checking => rsx! {
+                        p { class: "flex items-center gap-2",
+                            IconLoader { size: 14 }
+                            "{t.downloads_discard_checking()}"
+                        }
+                    },
+                    Step::Review { preview, changed } => rsx! {
+                        if changed {
+                            p { class: "text-beet-gold", "{t.downloads_discard_changed()}" }
+                        }
+                        Consequences { files: preview.files }
+                    },
+                    Step::Deleting(preview) => rsx! {
+                        Consequences { files: preview.files }
+                    },
+                    Step::Left(report) => rsx! {
+                        p { "{t.downloads_discard_left_hint(report.deleted as u64)}" }
+                        FileNames { names: report.left }
+                    },
+                    Step::Gone => rsx! { p { "{t.downloads_discard_gone()}" } },
+                    Step::Unsupported => rsx! { p { "{t.downloads_discard_unsupported()}" } },
+                    Step::Unconfirmed => rsx! { p { "{t.downloads_discard_unconfirmed()}" } },
+                    Step::Refused(reason) => rsx! { p { "{reason}" } },
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn Consequences(files: Vec<String>) -> Element {
+    let t = use_i18n();
+    rsx! {
+        if files.is_empty() {
+            p { "{t.downloads_discard_none_hint()}" }
+        } else {
+            p { "{t.downloads_discard_hint()}" }
+            FileNames { names: files }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+    use std::collections::VecDeque;
+
+    thread_local! {
+        static ANSWERS: RefCell<VecDeque<Result<DiscardReply, String>>> =
+            const { RefCell::new(VecDeque::new()) };
+        static ASKED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        static CLOSED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    fn answer(asked: String) -> DiscardAnswer {
+        ASKED.with(|a| a.borrow_mut().push(asked));
+        let next = ANSWERS.with(|a| a.borrow_mut().pop_front());
+        Box::pin(async move {
+            match next {
+                Some(answer) => answer,
+                None => std::future::pending().await,
+            }
+        })
+    }
+
+    fn preview(scope: &str, files: &[&str]) -> DiscardPreview {
+        DiscardPreview {
+            scope: scope.into(),
+            items: vec!["a".into()],
+            files: files.iter().map(|f| f.to_string()).collect(),
+        }
+    }
+
+    /// The dialog once the first of `answers` has come in, and its actions after the close button.
+    struct Dialog {
+        dom: VirtualDom,
+        actions: Vec<dioxus::core::ElementId>,
+    }
+
+    impl Dialog {
+        fn open(answers: impl IntoIterator<Item = Result<DiscardReply, String>>) -> Self {
+            ANSWERS.with(|a| *a.borrow_mut() = answers.into_iter().collect());
+            ASKED.with(|a| a.borrow_mut().clear());
+            CLOSED.with(|c| c.set(false));
+            let mut dom = VirtualDom::new(|| {
+                let requests = DiscardRequests {
+                    preview: use_callback(|item| answer(format!("preview {item}"))),
+                    discard: use_callback(|(item, scope)| {
+                        answer(format!("discard {item} {scope}"))
+                    }),
+                };
+                let target = DiscardTarget {
+                    item: "a".into(),
+                    title: "Night Garden".into(),
+                };
+                rsx! {
+                    if !CLOSED.with(Cell::get) {
+                        DiscardReview { target, requests, on_close: |_| CLOSED.with(|c| c.set(true)) }
+                    }
+                }
+            });
+            // The area around, the panel, the close button, then "Keep files".
+            let mut actions = crate::listeners(&mut dom, "click").split_off(3);
+            actions.extend(crate::settle_and_find(&mut dom, "click"));
+            Self { dom, actions }
+        }
+
+        fn html(&self) -> String {
+            dioxus_ssr::render(&self.dom)
+        }
+
+        fn asked(&self) -> Vec<String> {
+            ASKED.with(|a| a.borrow().clone())
+        }
+    }
+
+    #[test]
+    fn nothing_is_deleted_before_the_named_files_are_confirmed() {
+        let files = ["01 Wisteria.flac", "02 Moth Lantern.flac"];
+        let mut dialog = Dialog::open([Ok(DiscardReply::Review(preview("s1", &files)))]);
+        let html = dialog.html();
+        assert!(
+            html.contains("Delete 2 downloaded files for Night Garden?"),
+            "{html}"
+        );
+        assert!(files.iter().all(|file| html.contains(file)), "{html}");
+        assert!(
+            html.contains("Songs already in your library stay."),
+            "{html}"
+        );
+        let keep = crate::opening_tag(&html, "autofocus");
+        assert!(
+            html[html.find(keep).unwrap()..].contains("Keep files"),
+            "{html}"
+        );
+        assert_eq!(dialog.asked(), ["preview a"]);
+
+        // Twice, while the server has not answered.
+        let delete = dialog.actions[1];
+        crate::click(&mut dialog.dom, delete);
+        crate::click(&mut dialog.dom, delete);
+        assert_eq!(dialog.asked(), ["preview a", "discard a s1"]);
+        assert!(!CLOSED.with(Cell::get));
+    }
+
+    #[test]
+    fn keeping_the_files_asks_for_nothing_more() {
+        let mut dialog = Dialog::open([Ok(DiscardReply::Review(preview("s1", &["01.flac"])))]);
+        let keep = dialog.actions[0];
+        crate::click(&mut dialog.dom, keep);
+        assert!(CLOSED.with(Cell::get));
+        assert_eq!(dialog.asked(), ["preview a"]);
+    }
+
+    #[test]
+    fn a_changed_scope_is_shown_again_before_it_is_deleted() {
+        let mut dialog = Dialog::open([
+            Ok(DiscardReply::Review(preview("s1", &["01.flac"]))),
+            Ok(DiscardReply::Review(preview("s2", &["01.flac", "02.flac"]))),
+        ]);
+        let delete = dialog.actions[1];
+        crate::click(&mut dialog.dom, delete);
+        let html = dialog.html();
+        assert!(html.contains("Delete 2 downloaded files"), "{html}");
+        assert!(html.contains("These files changed"), "{html}");
+        crate::click(&mut dialog.dom, delete);
+        assert_eq!(
+            dialog.asked(),
+            ["preview a", "discard a s1", "discard a s2"]
+        );
+    }
+
+    #[test]
+    fn a_file_that_could_not_be_deleted_is_named() {
+        let mut dialog = Dialog::open([
+            Ok(DiscardReply::Review(preview("s1", &["01.flac", "02.flac"]))),
+            Ok(DiscardReply::Discarded(DiscardReport {
+                items: vec!["a".into()],
+                deleted: 1,
+                left: vec!["02.flac".into()],
+            })),
+        ]);
+        let delete = dialog.actions[1];
+        crate::click(&mut dialog.dom, delete);
+        let html = dialog.html();
+        assert!(html.contains("1 file could not be deleted"), "{html}");
+        assert!(html.contains("1 file was deleted"), "{html}");
+        assert!(
+            html.contains("02.flac") && !html.contains("01.flac"),
+            "{html}"
+        );
+        assert!(
+            !html.contains("Keep files") && !html.contains("Delete 1 file"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn a_server_without_the_review_offers_no_discard() {
+        let dialog = Dialog::open([Ok(DiscardReply::Unsupported)]);
+        let html = dialog.html();
+        assert!(html.contains("Update Soulbeet on your server"), "{html}");
+        assert_eq!(dialog.actions.len(), 1, "only Close");
+        assert_eq!(dialog.asked(), ["preview a"]);
+    }
+
+    #[test]
+    fn an_unanswered_discard_is_checked_before_another_one() {
+        let mut dialog = Dialog::open([
+            Ok(DiscardReply::Review(preview("s1", &["01.flac"]))),
+            Ok(DiscardReply::Unconfirmed),
+            Ok(DiscardReply::Gone),
+        ]);
+        let delete = dialog.actions[1];
+        let check = crate::click_and_find(&mut dialog.dom, delete, "click");
+        let html = dialog.html();
+        assert!(html.contains("may already be deleted"), "{html}");
+        assert_eq!(check.len(), 1, "only Check again");
+        crate::click(&mut dialog.dom, check[0]);
+        assert!(dialog.html().contains("Nothing is waiting here any more"));
+        assert_eq!(dialog.asked(), ["preview a", "discard a s1", "preview a"]);
+    }
+
+    #[test]
+    fn only_an_answer_says_what_became_of_the_files() {
+        let error = |code| ServerFnError::ServerError {
+            message: "no".into(),
+            code,
+            details: None,
+        };
+        for code in [404, 405] {
+            assert_eq!(
+                read_preview(Err(error(code))),
+                Ok(DiscardReply::Unsupported)
+            );
+            assert_eq!(
+                read_discard(Err(error(code))),
+                Ok(DiscardReply::Unsupported)
+            );
+        }
+        assert!(read_discard(Err(error(401))).is_err());
+        assert!(read_preview(Err(error(502))).is_err());
+        let garbled = ServerFnError::Deserialization("eof".into());
+        for lost in [error(502), garbled] {
+            assert_eq!(read_discard(Err(lost)), Ok(DiscardReply::Unconfirmed));
+        }
+    }
+}

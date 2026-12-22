@@ -17,7 +17,6 @@
     <string name="android_common_delete">Delete</string>
     <string name="android_common_deleting">Deleting...</string>
     <string name="android_common_description_optional">Description (optional)</string>
-    <string name="android_common_discard">Discard</string>
     <string name="android_common_done">Done</string>
     <string name="android_common_download">Download</string>
     <string name="android_common_downloaded">Downloaded</string>
@@ -593,10 +592,6 @@
         <item quantity="one">%1$d TRACK</item>
         <item quantity="other">%1$d TRACKS</item>
     </plurals>
-    <plurals name="android_plural_transfers_attention">
-        <item quantity="one">%1$d transfer needs your attention. Tap Choose Match below to finish importing.</item>
-        <item quantity="other">%1$d transfers need your attention. Tap Choose Match below to finish importing.</item>
-    </plurals>
     <string name="android_qr_allow_camera">Allow Camera</string>
     <string name="android_qr_camera_permission">Camera access is needed to scan your Soulbeet QR code. You can also enter the 8-character code manually.</string>
     <string name="android_qr_code_label">Pairing Code</string>
@@ -919,12 +914,11 @@
     <string name="android_track_sound_tempo">Tempo</string>
     <string name="android_track_sound_title">Sound Profile &amp; Similar</string>
     <string name="android_transfers_cancel_cd">Cancel transfer</string>
-    <string name="android_transfers_choose_match">Choose Match</string>
-    <string name="android_transfers_clear_finished">Clear Finished</string>
+    <string name="android_transfers_choose_match">Choose match</string>
+    <string name="android_transfers_choose_match_hint">Choose the right release to add these tracks to your library.</string>
     <string name="android_transfers_connecting">CONNECTING</string>
     <string name="android_transfers_connecting_msg">Connecting to transfers...</string>
     <string name="android_transfers_differs">Differs: %1$s</string>
-    <string name="android_transfers_discard_cd">Discard transfer</string>
     <string name="android_transfers_disconnected">DISCONNECTED</string>
     <string name="android_transfers_disconnected_sub">Live transfer updates are paused. Reconnect to check active downloads.</string>
     <string name="android_transfers_disconnected_title">Disconnected from Transfers</string>
@@ -933,13 +927,13 @@
     <string name="android_transfers_group_progress">%1$s of %2$s in library · %3$s%%</string>
     <string name="android_transfers_hide_picker">Hide Match Picker</string>
     <string name="android_transfers_import_as_is">Import As-Is</string>
-    <string name="android_transfers_live">LIVE</string>
     <string name="android_transfers_load_matches_error">Could not load matches: %1$s</string>
     <string name="android_transfers_loading_matches">Loading release matches...</string>
     <string name="android_transfers_match_picker">Match Picker</string>
     <string name="android_transfers_match_picker_sub">Pick the right release or import keeping existing tags.</string>
     <string name="android_transfers_matched_tracks">%1$s/%2$s tracks</string>
     <string name="android_transfers_mb_placeholder">MusicBrainz link or ID</string>
+    <string name="android_transfers_needs_match">Needs a match</string>
     <string name="android_transfers_no_auto_matches">No automatic release matches found. Paste a MusicBrainz link/ID below or tap Import As-Is.</string>
     <string name="android_transfers_offline_sub">Switch back online to view active downloads and resolve release matches.</string>
     <string name="android_transfers_reconnect">Reconnect</string>
@@ -975,6 +969,53 @@
     <string name="android_widget_tap_play_resume">Tap Play to resume listening</string>
     <string name="android_widget_your_library">Your Library</string>
     <string name="app_name">Soulbeet</string>
+    <string name="downloads_clear_history_hint">Clearing history keeps the music in your library.</string>
+    <string name="downloads_clear_history_n">Clear history (%1$d)</string>
+    <string name="downloads_discard_changed">These files changed while you were looking. Check the list again.</string>
+    <string name="downloads_discard_check_again">Check again</string>
+    <string name="downloads_discard_checking">Checking the downloaded files…</string>
+    <plurals name="downloads_discard_confirm">
+        <item quantity="one">Delete %1$d file</item>
+        <item quantity="other">Delete %1$d files</item>
+    </plurals>
+    <plurals name="downloads_discard_done">
+        <item quantity="one">Deleted %1$d downloaded file</item>
+        <item quantity="other">Deleted %1$d downloaded files</item>
+    </plurals>
+    <string name="downloads_discard_files">Discard downloaded files…</string>
+    <string name="downloads_discard_gone">Nothing is waiting here any more. These files were already imported, retried or discarded.</string>
+    <string name="downloads_discard_heading">Discard downloaded files</string>
+    <string name="downloads_discard_hint">Matching stops for these copies. Songs already in your library stay.</string>
+    <string name="downloads_discard_keep">Keep files</string>
+    <plurals name="downloads_discard_left_hint">
+        <item quantity="one">Matching has stopped and %1$d file was deleted. Still in the download folder:</item>
+        <item quantity="other">Matching has stopped and %1$d files were deleted. Still in the download folder:</item>
+    </plurals>
+    <plurals name="downloads_discard_left_title">
+        <item quantity="one">%1$d file could not be deleted</item>
+        <item quantity="other">%1$d files could not be deleted</item>
+    </plurals>
+    <string name="downloads_discard_none_confirm">Stop matching</string>
+    <string name="downloads_discard_none_done">Stopped matching %1$s</string>
+    <string name="downloads_discard_none_hint">No downloaded files are left to delete. Songs already in your library stay.</string>
+    <string name="downloads_discard_none_title">Stop matching %1$s?</string>
+    <plurals name="downloads_discard_title">
+        <item quantity="one">Delete %1$d downloaded file for %2$s?</item>
+        <item quantity="other">Delete %1$d downloaded files for %2$s?</item>
+    </plurals>
+    <string name="downloads_discard_unconfirmed">The server did not answer, so these files may already be deleted. Check again before you decide.</string>
+    <string name="downloads_discard_unsupported">Update Soulbeet on your server to discard these files. This version cannot show you what it would delete, so nothing was deleted.</string>
+    <string name="downloads_dismiss">Remove from list</string>
+    <string name="downloads_in_library_lower">In library</string>
+    <plurals name="downloads_songs_done_of">
+        <item quantity="one">%2$s of %1$d song</item>
+        <item quantity="other">%2$s of %1$d songs</item>
+    </plurals>
+    <string name="downloads_state_cancelled">Cancelled</string>
+    <string name="downloads_state_completed">Completed</string>
+    <string name="downloads_state_failed">Failed</string>
+    <string name="errors_server_unreachable">Could not reach the server. Check your connection.</string>
+    <string name="errors_try_again">Something went wrong. Try again.</string>
     <plurals name="guard_album_protected_body">
         <item quantity="one">The album stays in the library. You’ll remove %1$d song from your favorites and rate it 1 star.</item>
         <item quantity="other">The album stays in the library. You’ll remove all %1$d songs from your favorites and rate each one 1 star.</item>

@@ -152,7 +152,6 @@
   "android_common_apply": "Anwenden",
   "android_common_use": "Nutzen",
   "android_common_get": "Holen",
-  "android_common_discard": "Verwerfen",
   "android_common_view": "Ansehen",
   "android_common_loading": "Lädt...",
   "android_common_syncing": "Synchronisiere...",
@@ -220,10 +219,6 @@
   "android_plural_remaining": {
     "one": "{count} verbleibend",
     "other": "{count} verbleibend"
-  },
-  "android_plural_transfers_attention": {
-    "one": "{count} Übertragung erfordert deine Aufmerksamkeit. Tippe unten auf Treffer wählen zum Importieren.",
-    "other": "{count} Übertragungen erfordern deine Aufmerksamkeit. Tippe unten auf Treffer wählen zum Importieren."
   },
   "android_plural_more_tracks": {
     "one": "+ {count} weiterer Titel",
@@ -750,10 +745,8 @@
   "android_qr_http_dialog_body": "Dieser QR-Code verbindet über unverschlüsseltes HTTP ({url}) außerhalb eines lokalen Netzes. Nur fortfahren, wenn du der Verbindung vertraust.",
   "android_qr_continue_anyway": "Trotzdem fortfahren",
   "android_transfers_title": "Übertragungen",
-  "android_transfers_live": "LIVE",
   "android_transfers_connecting": "VERBINDET",
   "android_transfers_disconnected": "GETRENNT",
-  "android_transfers_clear_finished": "Fertige leeren",
   "android_transfers_offline_sub": "Gehe wieder online, um aktive Downloads und Treffer zu prüfen.",
   "android_transfers_empty_title": "Keine aktiven Übertragungen",
   "android_transfers_empty_sub": "Downloads aus Suche, Entdecken oder dem Web erscheinen hier live.",
@@ -764,6 +757,8 @@
   "android_transfers_group_progress": "{completed} von {total} in Mediathek · {pct}%",
   "android_transfers_hide_picker": "Treffer ausblenden",
   "android_transfers_choose_match": "Treffer wählen",
+  "android_transfers_needs_match": "Abgleich nötig",
+  "android_transfers_choose_match_hint": "Wähle die richtige Veröffentlichung, um diese Titel zu deiner Mediathek hinzuzufügen.",
   "android_transfers_match_picker": "Trefferauswahl",
   "android_transfers_match_picker_sub": "Wähle die richtige Ausgabe oder importiere mit vorhandenen Tags.",
   "android_transfers_import_as_is": "So importieren",
@@ -774,7 +769,6 @@
   "android_transfers_matched_tracks": "{matched}/{total} Titel",
   "android_transfers_differs": "Abweichung: {fields}",
   "android_transfers_cancel_cd": "Übertragung abbrechen",
-  "android_transfers_discard_cd": "Übertragung verwerfen",
   "android_share_send_to": "An Soulbeet senden",
   "android_share_looking_up": "Geteilter Link wird geprüft...",
   "android_share_starting_playback": "Wiedergabe startet...",

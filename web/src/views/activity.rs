@@ -7,10 +7,10 @@ use std::future::Future;
 use std::pin::Pin;
 
 use api::models::track_share::{LinkMode, ShareDirection, ShareHistoryEntry, ShareOrigin};
-use api::{PlaylistImportDecision, PlaylistImportOutcome};
+use api::PlaylistImportDecision;
 use dioxus::prelude::*;
 use shared::download::{
-    ArchivalUpgradeJob, ArchivalUpgradeStatus, ImportChoice, MatchChoices, MatchKind,
+    ArchivalUpgradeJob, ArchivalUpgradeStatus, DiscardReply, ImportChoice, MatchChoices, MatchKind,
     TriggerArchivalUpgradeRequest,
 };
 use shared::library_import::{
@@ -20,11 +20,12 @@ use shared::library_import::{
 use shared::playlist_import::ImportJobSummary;
 use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
-    dashboard::DeletionHistoryTab, downloads_needs_attention_count, friendly_error, use_player,
-    Chevron, ChoicesLoader, DiscardHandler, IconChevronRight, IconClock, IconDisc3, IconDownload,
-    IconLibrary, IconLoader, IconMusic, IconPause, IconPlay, IconRefreshCw, IconTrash2, IconX,
-    ImportActions, ImportHandler, InlineTransfers, JobDiagnosticsPanel, LibraryImportModal,
-    MatchPicker, MatchPickerFailure,
+    dashboard::DeletionHistoryTab, downloads_needs_attention_count, friendly_error, read_discard,
+    read_preview, use_player, Chevron, ChoicesLoader, DiscardAnswer, DiscardRequests,
+    DiscardReview, DiscardTarget, IconChevronRight, IconClock, IconDisc3, IconDownload,
+    IconLibrary, IconLoader, IconMusic, IconPause, IconPlay, IconRefreshCw, IconX, ImportActions,
+    ImportHandler, InlineTransfers, JobDiagnosticsPanel, LibraryImportModal, MatchPicker,
+    MatchPickerFailure,
 };
 
 use crate::auth::use_auth;
@@ -1079,41 +1080,54 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
         }) as Pin<Box<dyn Future<Output = Result<MatchChoices, MatchPickerFailure>>>>
     });
 
-    let decide = move |job_id: String, decision: PlaylistImportDecision| {
+    let mut set_import_state = move |job_id: &str, state: &str| {
+        if let Some(job) = import_jobs
+            .write()
+            .iter_mut()
+            .find(|job| job.job_id == job_id && job.state == "needs_decision")
+        {
+            job.state = state.into();
+            job.error = None;
+        }
+    };
+    let import_track: ImportHandler = use_callback(move |(job_id, choice): (String, _)| {
         Box::pin(async move {
+            let decision = PlaylistImportDecision::Import(choice);
             let result = auth
                 .call(api::decide_playlist_import(job_id.clone(), decision))
                 .await;
-            if let Ok(outcome) = &result {
-                let state = match outcome {
-                    PlaylistImportOutcome::Importing => "importing",
-                    PlaylistImportOutcome::Dismissed { files_left } => {
-                        if *files_left > 0 {
-                            studio.show_toast(t.errors_code_delete_failed());
-                        }
-                        "dismissed"
-                    }
-                };
-                if let Some(job) = import_jobs
-                    .write()
-                    .iter_mut()
-                    .find(|job| job.job_id == job_id && job.state == "needs_decision")
-                {
-                    job.state = state.into();
-                    job.error = None;
-                }
+            if result.is_ok() {
+                set_import_state(&job_id, "importing");
             }
             load_import_jobs.restart();
             result
                 .map(|_| ())
                 .map_err(|e| MatchPickerFailure::InPicker(friendly_error(&e)))
         }) as Pin<Box<dyn Future<Output = Result<(), MatchPickerFailure>>>>
-    };
-    let import_track: ImportHandler = use_callback(move |(job_id, choice)| {
-        decide(job_id, PlaylistImportDecision::Import(choice))
     });
-    let discard_track: DiscardHandler =
-        use_callback(move |job_id| decide(job_id, PlaylistImportDecision::Discard));
+    let mut reviewing_discard = use_signal(|| None::<DiscardTarget>);
+    let discard_requests = DiscardRequests {
+        preview: use_callback(move |job_id: String| -> DiscardAnswer {
+            Box::pin(async move {
+                let reply = read_preview(auth.call(api::preview_playlist_discard(job_id)).await);
+                if reply == Ok(DiscardReply::Gone) {
+                    load_import_jobs.restart();
+                }
+                reply
+            })
+        }),
+        discard: use_callback(move |(job_id, scope): (String, String)| -> DiscardAnswer {
+            Box::pin(async move {
+                let request = api::discard_playlist_download(job_id.clone(), scope);
+                let reply = read_discard(auth.call(request).await);
+                if matches!(reply, Ok(DiscardReply::Discarded(_))) {
+                    set_import_state(&job_id, "dismissed");
+                }
+                load_import_jobs.restart();
+                reply
+            })
+        }),
+    };
 
     let resolve_import_job =
         use_callback(move |(job_id, candidate_index): (String, Option<usize>)| {
@@ -1168,6 +1182,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
     let active_mutating_batch = mutating_batch();
 
     let import_job_list = import_jobs.read().clone();
+    let import_history = import_job_list.iter().filter(|j| j.is_history()).count();
     let upgrades = studio.archival_upgrades.read().clone();
 
     let transfers_badge = transfers_tab_badge(
@@ -1717,11 +1732,12 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                     }
                                 }
                                 div { class: "flex flex-wrap items-center gap-2",
-                                    if import_job_list.iter().any(|j| !is_active_import_state(&j.state)) {
+                                    if import_history > 0 {
                                         button {
                                             r#type: "button",
                                             disabled: clearing_imports(),
-                                            class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:text-beet-crimson-text hover:bg-beet-crimson-surface hover:border-beet-crimson-text/30 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors",
+                                            title: "{t.downloads_clear_history_hint()}",
+                                            class: "inline-flex items-center gap-2 h-11 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors",
                                             onclick: move |_| {
                                                 if clearing_imports() {
                                                     return;
@@ -1742,14 +1758,13 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                     clearing_imports.set(false);
                                                 });
                                             },
-                                            IconTrash2 { size: 14 }
-                                            span { "{t.activity_clear_finished()}" }
+                                            "{t.downloads_clear_history_n(import_history)}"
                                         }
                                     }
                                     button {
                                         r#type: "button",
                                         disabled: refreshing_imports,
-                                        class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors",
+                                        class: "inline-flex items-center gap-2 h-11 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors",
                                         onclick: move |_| load_import_jobs.restart(),
                                         IconRefreshCw {
                                             size: 14,
@@ -1773,7 +1788,10 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                     "{t.activity_no_playlist_imports()}"
                                 }
                             } else {
-                                div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle divide-y divide-beet-border-subtle",
+                                div {
+                                    class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle divide-y divide-beet-border-subtle outline-none",
+                                    tabindex: "-1",
+                                    "data-focus-list": "",
                                     for job in import_job_list.iter() {
                                         div {
                                             key: "imp-job-{job.job_id}-{job.state}",
@@ -1785,6 +1803,11 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                 let is_resolving = resolving_job().is_some();
                                                 let jid_skip = job.job_id.clone();
                                                 let jid_retry = job.job_id.clone();
+                                                let jid_dismiss = job.job_id.clone();
+                                                let kept = DiscardTarget {
+                                                    item: job.job_id.clone(),
+                                                    title: job.title.clone(),
+                                                };
                                                 let can_retry = matches!(job.state.as_str(), "failed" | "cancelled");
                                                 let summary = rsx! {
                                                     div { class: if job.state == "needs_decision" {
@@ -1844,6 +1867,25 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                                     span { "{t.modal_retry()}" }
                                                                 }
                                                             }
+                                                            if job.state == "failed" {
+                                                                button {
+                                                                    r#type: "button",
+                                                                    disabled: is_resolving,
+                                                                    class: "inline-flex items-center justify-center w-11 h-11 rounded-[8px] text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors",
+                                                                    title: "{t.downloads_dismiss()}",
+                                                                    aria_label: "{t.downloads_dismiss()}",
+                                                                    onclick: move |_| {
+                                                                        let job_id = jid_dismiss.clone();
+                                                                        spawn(async move {
+                                                                            if let Err(e) = auth.call(api::dismiss_import_job(job_id)).await {
+                                                                                studio.show_toast(t.activity_err_update_job(friendly_error(&e)));
+                                                                            }
+                                                                            load_import_jobs.restart();
+                                                                        });
+                                                                    },
+                                                                    IconX { size: 16 }
+                                                                }
+                                                            }
                                                             span { class: "px-2.5 py-1 rounded-full border tabular-nums-mono text-[11px] font-semibold tracking-[0.02em] leading-[1.2] shrink-0 {badge_cls}",
                                                                 "{status_text}"
                                                             }
@@ -1864,7 +1906,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                             details: Some(details.clone()),
                                                             on_load_choices: load_matches,
                                                             on_import: import_track,
-                                                            on_discard: Some(discard_track),
+                                                            on_discard: move |()| reviewing_discard.set(Some(kept.clone())),
                                                         }
                                                     } else {
                                                         {summary}
@@ -2377,6 +2419,13 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                 on_started: move |batch: LibraryImportBatch| {
                     upsert_library_batch(&mut library_batches.write(), batch);
                 },
+            }
+            if let Some(target) = reviewing_discard() {
+                DiscardReview {
+                    target,
+                    requests: discard_requests,
+                    on_close: move |_| reviewing_discard.set(None),
+                }
             }
         }
     }

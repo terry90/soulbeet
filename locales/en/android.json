@@ -152,7 +152,6 @@
   "android_common_apply": "Apply",
   "android_common_use": "Use",
   "android_common_get": "Get",
-  "android_common_discard": "Discard",
   "android_common_view": "View",
   "android_common_loading": "Loading...",
   "android_common_syncing": "Syncing...",
@@ -220,10 +219,6 @@
   "android_plural_remaining": {
     "one": "{count} remaining",
     "other": "{count} remaining"
-  },
-  "android_plural_transfers_attention": {
-    "one": "{count} transfer needs your attention. Tap Choose Match below to finish importing.",
-    "other": "{count} transfers need your attention. Tap Choose Match below to finish importing."
   },
   "android_plural_more_tracks": {
     "one": "+ {count} more track",
@@ -750,10 +745,8 @@
   "android_qr_http_dialog_body": "This QR code connects over plain HTTP ({url}) outside a private local network. Continue only if you trust this connection.",
   "android_qr_continue_anyway": "Continue Anyway",
   "android_transfers_title": "Transfers",
-  "android_transfers_live": "LIVE",
   "android_transfers_connecting": "CONNECTING",
   "android_transfers_disconnected": "DISCONNECTED",
-  "android_transfers_clear_finished": "Clear Finished",
   "android_transfers_offline_sub": "Switch back online to view active downloads and resolve release matches.",
   "android_transfers_empty_title": "No Active Transfers",
   "android_transfers_empty_sub": "Downloads started from Search, Discover, or web will stream here live.",
@@ -763,7 +756,9 @@
   "android_transfers_reconnect": "Reconnect",
   "android_transfers_group_progress": "{completed} of {total} in library · {pct}%",
   "android_transfers_hide_picker": "Hide Match Picker",
-  "android_transfers_choose_match": "Choose Match",
+  "android_transfers_choose_match": "Choose match",
+  "android_transfers_needs_match": "Needs a match",
+  "android_transfers_choose_match_hint": "Choose the right release to add these tracks to your library.",
   "android_transfers_match_picker": "Match Picker",
   "android_transfers_match_picker_sub": "Pick the right release or import keeping existing tags.",
   "android_transfers_import_as_is": "Import As-Is",
@@ -774,7 +769,6 @@
   "android_transfers_matched_tracks": "{matched}/{total} tracks",
   "android_transfers_differs": "Differs: {fields}",
   "android_transfers_cancel_cd": "Cancel transfer",
-  "android_transfers_discard_cd": "Discard transfer",
   "android_share_send_to": "Send to Soulbeet",
   "android_share_looking_up": "Looking up shared link...",
   "android_share_starting_playback": "Starting playback...",

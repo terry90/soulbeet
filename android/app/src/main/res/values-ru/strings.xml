@@ -17,7 +17,6 @@
     <string name="android_common_delete">Удалить</string>
     <string name="android_common_deleting">Удаление...</string>
     <string name="android_common_description_optional">Описание (необязательно)</string>
-    <string name="android_common_discard">Удалить</string>
     <string name="android_common_done">Готово</string>
     <string name="android_common_download">Загрузить</string>
     <string name="android_common_downloaded">Загружен</string>
@@ -631,12 +630,6 @@
         <item quantity="many">%1$d ТРЕКОВ</item>
         <item quantity="other">%1$d ТРЕКА</item>
     </plurals>
-    <plurals name="android_plural_transfers_attention">
-        <item quantity="one">%1$d передача требует внимания. Нажмите «Выбрать совпадение» ниже для завершения импорта.</item>
-        <item quantity="few">%1$d передачи требуют внимания. Нажмите «Выбрать совпадение» ниже для завершения импорта.</item>
-        <item quantity="many">%1$d передач требуют внимания. Нажмите «Выбрать совпадение» ниже для завершения импорта.</item>
-        <item quantity="other">%1$d передачи требуют внимания. Нажмите «Выбрать совпадение» ниже для завершения импорта.</item>
-    </plurals>
     <string name="android_qr_allow_camera">Разрешить камеру</string>
     <string name="android_qr_camera_permission">Для сканирования QR-кода Soulbeet нужен доступ к камере. Также код можно ввести вручную.</string>
     <string name="android_qr_code_label">Код привязки</string>
@@ -960,11 +953,10 @@
     <string name="android_track_sound_title">Звуковой профиль и похожие</string>
     <string name="android_transfers_cancel_cd">Отменить передачу</string>
     <string name="android_transfers_choose_match">Выбрать совпадение</string>
-    <string name="android_transfers_clear_finished">Очистить готовые</string>
+    <string name="android_transfers_choose_match_hint">Выберите правильный релиз, чтобы добавить эти треки в медиатеку.</string>
     <string name="android_transfers_connecting">ПОДКЛЮЧЕНИЕ</string>
     <string name="android_transfers_connecting_msg">Подключение к передачам...</string>
     <string name="android_transfers_differs">Отличия: %1$s</string>
-    <string name="android_transfers_discard_cd">Удалить передачу</string>
     <string name="android_transfers_disconnected">ОТКЛЮЧЕНО</string>
     <string name="android_transfers_disconnected_sub">Обновления в реальном времени на паузе. Переподключитесь для проверки загрузок.</string>
     <string name="android_transfers_disconnected_title">Нет связи с передачами</string>
@@ -973,13 +965,13 @@
     <string name="android_transfers_group_progress">%1$s из %2$s в медиатеке · %3$s%%</string>
     <string name="android_transfers_hide_picker">Скрыть выбор</string>
     <string name="android_transfers_import_as_is">Импорт как есть</string>
-    <string name="android_transfers_live">ОНЛАЙН</string>
     <string name="android_transfers_load_matches_error">Не удалось загрузить совпадения: %1$s</string>
     <string name="android_transfers_loading_matches">Загрузка вариантов релиза...</string>
     <string name="android_transfers_match_picker">Выбор совпадения</string>
     <string name="android_transfers_match_picker_sub">Выберите правильный релиз или импортируйте с текущими тегами.</string>
     <string name="android_transfers_matched_tracks">%1$s/%2$s треков</string>
     <string name="android_transfers_mb_placeholder">Ссылка или ID MusicBrainz</string>
+    <string name="android_transfers_needs_match">Нужен выбор</string>
     <string name="android_transfers_no_auto_matches">Автоматические совпадения не найдены. Вставьте ссылку/ID MusicBrainz ниже или нажмите «Импорт как есть».</string>
     <string name="android_transfers_offline_sub">Выйдите в сеть, чтобы видеть активные загрузки и проверять совпадения.</string>
     <string name="android_transfers_reconnect">Переподключить</string>
@@ -1015,6 +1007,65 @@
     <string name="android_widget_tap_play_resume">Нажмите «Играть», чтобы продолжить</string>
     <string name="android_widget_your_library">Ваша медиатека</string>
     <string name="app_name">Soulbeet</string>
+    <string name="downloads_clear_history_hint">При очистке истории музыка остается в медиатеке.</string>
+    <string name="downloads_clear_history_n">Очистить историю (%1$d)</string>
+    <string name="downloads_discard_changed">Пока вы смотрели, файлы изменились. Проверьте список еще раз.</string>
+    <string name="downloads_discard_check_again">Проверить еще раз</string>
+    <string name="downloads_discard_checking">Проверяем скачанные файлы…</string>
+    <plurals name="downloads_discard_confirm">
+        <item quantity="one">Удалить %1$d файл</item>
+        <item quantity="few">Удалить %1$d файла</item>
+        <item quantity="many">Удалить %1$d файлов</item>
+        <item quantity="other">Удалить %1$d файлов</item>
+    </plurals>
+    <plurals name="downloads_discard_done">
+        <item quantity="one">Удален %1$d скачанный файл</item>
+        <item quantity="few">Удалено %1$d скачанных файла</item>
+        <item quantity="many">Удалено %1$d скачанных файлов</item>
+        <item quantity="other">Удалено %1$d скачанных файлов</item>
+    </plurals>
+    <string name="downloads_discard_files">Удалить скачанные файлы…</string>
+    <string name="downloads_discard_gone">Здесь больше ничего не ожидает решения. Эти файлы уже импортированы, отправлены повторно или удалены.</string>
+    <string name="downloads_discard_heading">Удаление скачанных файлов</string>
+    <string name="downloads_discard_hint">Подбор совпадений для этих копий прекратится. Треки, которые уже в медиатеке, останутся.</string>
+    <string name="downloads_discard_keep">Оставить файлы</string>
+    <plurals name="downloads_discard_left_hint">
+        <item quantity="one">Подбор прекращен, удален %1$d файл. В папке загрузок остались:</item>
+        <item quantity="few">Подбор прекращен, удалено %1$d файла. В папке загрузок остались:</item>
+        <item quantity="many">Подбор прекращен, удалено %1$d файлов. В папке загрузок остались:</item>
+        <item quantity="other">Подбор прекращен, удалено %1$d файлов. В папке загрузок остались:</item>
+    </plurals>
+    <plurals name="downloads_discard_left_title">
+        <item quantity="one">Не удалось удалить %1$d файл</item>
+        <item quantity="few">Не удалось удалить %1$d файла</item>
+        <item quantity="many">Не удалось удалить %1$d файлов</item>
+        <item quantity="other">Не удалось удалить %1$d файлов</item>
+    </plurals>
+    <string name="downloads_discard_none_confirm">Прекратить подбор</string>
+    <string name="downloads_discard_none_done">Подбор для «%1$s» прекращен</string>
+    <string name="downloads_discard_none_hint">Скачанных файлов больше нет. Треки, которые уже в медиатеке, останутся.</string>
+    <string name="downloads_discard_none_title">Прекратить подбор для «%1$s»?</string>
+    <plurals name="downloads_discard_title">
+        <item quantity="one">Удалить %1$d скачанный файл для «%2$s»?</item>
+        <item quantity="few">Удалить %1$d скачанных файла для «%2$s»?</item>
+        <item quantity="many">Удалить %1$d скачанных файлов для «%2$s»?</item>
+        <item quantity="other">Удалить %1$d скачанных файлов для «%2$s»?</item>
+    </plurals>
+    <string name="downloads_discard_unconfirmed">Сервер не ответил, возможно, файлы уже удалены. Проверьте еще раз, прежде чем решать.</string>
+    <string name="downloads_discard_unsupported">Чтобы удалить эти файлы, обновите Soulbeet на сервере. Эта версия не может показать, что будет удалено, поэтому ничего не удалено.</string>
+    <string name="downloads_dismiss">Убрать из списка</string>
+    <string name="downloads_in_library_lower">В медиатеке</string>
+    <plurals name="downloads_songs_done_of">
+        <item quantity="one">%2$s из %1$d трека</item>
+        <item quantity="few">%2$s из %1$d треков</item>
+        <item quantity="many">%2$s из %1$d треков</item>
+        <item quantity="other">%2$s из %1$d треков</item>
+    </plurals>
+    <string name="downloads_state_cancelled">Отменено</string>
+    <string name="downloads_state_completed">Завершено</string>
+    <string name="downloads_state_failed">Ошибка</string>
+    <string name="errors_server_unreachable">Не удалось подключиться к серверу. Проверьте соединение.</string>
+    <string name="errors_try_again">Что-то пошло не так. Попробуйте ещё раз.</string>
     <plurals name="guard_album_protected_body">
         <item quantity="one">Альбом останется в медиатеке. Вы уберёте из избранного %1$d трек и поставите ему 1 звезду.</item>
         <item quantity="few">Альбом останется в медиатеке. Вы уберёте из избранного %1$d трека и поставите каждому 1 звезду.</item>

@@ -173,7 +173,6 @@
   "settings.desktop.activity.mb_placeholder": "MusicBrainz-Release-/Aufnahme-Link oder ID einfügen...",
   "settings.desktop.activity.apply_link": "Anwenden",
   "settings.desktop.activity.cancel_transfer": "Transfer abbrechen",
-  "settings.desktop.activity.discard_transfer": "Transfer verwerfen",
   "settings.desktop.activity.pending_offline_title": "Ausstehende Offline-Änderungen",
   "settings.desktop.activity.pending_offline_empty": "Alle Offline-Änderungen sind synchronisiert. Scrobbles, Favoriten und Bewertungen sind aktuell.",
   "settings.desktop.activity.retries_count": {

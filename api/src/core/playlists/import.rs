@@ -5,12 +5,12 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 use shared::backends::{delivery, Delivery};
-use shared::download::MatchChoices;
+use shared::download::{DiscardOutcome, DiscardPreview, ImportRefusal, KeptImport, MatchChoices};
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::playlist_import::{
     CommitPlaylistImportRequest, CommitPlaylistImportResponse, ExternalPlaylist,
     ImportJobCandidate, ImportJobSummary, ImportMatchStatus, ImportPreviewTrack,
-    PlaylistImportPreview, PlaylistImportTarget, ResolvedShareUrl,
+    PlaylistImportPreview, PlaylistImportTarget, ResolvedShareUrl, HISTORY_STATES,
 };
 use soulbeet::playlist_import::share_url::{resolve_share_text, ResolvedExternalShare};
 use soulbeet::playlist_import::{resolve_playlist_url, PlaylistImportError, MAX_PLAYLIST_TRACKS};
@@ -35,9 +35,7 @@ use crate::core::library::{find, navidrome_for, MatchKind, Reference};
 use crate::core::sources::{candidate_id, parse_candidate_id};
 use crate::import_queue::RetryKey;
 use crate::ledger::store;
-use crate::ledger::{
-    BatchOrigin, JobKind, JobOptions, JobState, Pick, SourceFilters, TERMINAL_SQL,
-};
+use crate::ledger::{BatchOrigin, JobKind, JobOptions, JobState, Pick, SourceFilters};
 use crate::server_fns::download::failover::MAX_SOURCES_PER_TRACK;
 use crate::server_fns::{PlaylistImportDecision, PlaylistImportOutcome};
 use crate::services::NavidromeLookupError;
@@ -699,24 +697,91 @@ pub(crate) async fn decide_playlist_import(
     result.map_err(|e| e.failure)
 }
 
-/// Hides the current revision of each finished import. A playlist may still need the job's
-/// result, even if it belongs to a different batch or has not yet stored its order.
+/// `waiting_track`, for a discard: a track that waits no more has nothing kept.
+async fn kept_track<'a>(
+    acquire: &Acquire,
+    ctx: &UserCtx,
+    job_id: &'a str,
+) -> Result<RetryKey<'a>, ImportRefusal> {
+    let kept = |failure: Failure| ImportRefusal {
+        kept: match failure.code {
+            FailureCode::UnknownHandle => KeptImport::Gone,
+            _ => KeptImport::Kept,
+        },
+        failure,
+    };
+    waiting_track(acquire, ctx, job_id).await.map_err(kept)
+}
+
+/// What discarding the download kept for a track would delete.
+pub(crate) async fn preview_playlist_discard(
+    acquire: &Acquire,
+    ctx: &UserCtx,
+    job_id: &str,
+) -> Result<DiscardPreview, ImportRefusal> {
+    let key = kept_track(acquire, ctx, job_id).await?;
+    acquire.queue.preview_discard(&ctx.id(), key).await
+}
+
+/// Discards the download kept for a track while `scope` still stands for it.
+pub(crate) async fn discard_playlist_download(
+    acquire: &Acquire,
+    ctx: &UserCtx,
+    job_id: &str,
+    scope: &str,
+) -> Result<DiscardOutcome, ImportRefusal> {
+    let key = kept_track(acquire, ctx, job_id).await?;
+    let outcome = acquire
+        .queue
+        .discard_reviewed(&ctx.id(), key, scope)
+        .await?;
+    // The files are gone by now, whatever the ledger says.
+    if let Err(e) = acquire.ledger.applied().await {
+        warn!("Could not confirm the discarded playlist import {job_id}: {e}");
+    }
+    Ok(outcome)
+}
+
+/// Takes every import that is history off the list.
 pub(crate) async fn clear_finished_import_jobs(
     acquire: &Acquire,
     ctx: &UserCtx,
 ) -> Result<u64, Failure> {
-    let user_id = ctx.id().to_string();
-    let cleared = sqlx::query(&format!(
+    hide_import_jobs(acquire, ctx, &HISTORY_STATES, None).await
+}
+
+/// Takes one failed import off the list, until it is retried.
+pub(crate) async fn dismiss_import_job(
+    acquire: &Acquire,
+    ctx: &UserCtx,
+    job_id: &str,
+) -> Result<bool, Failure> {
+    let hidden = hide_import_jobs(acquire, ctx, &["failed"], Some(job_id)).await?;
+    Ok(hidden > 0)
+}
+
+/// Hides the current revision of each import in one of `states`, or of `only`. A playlist may
+/// still need the job's result, even if it belongs to a different batch or has not yet stored its
+/// order.
+async fn hide_import_jobs(
+    acquire: &Acquire,
+    ctx: &UserCtx,
+    states: &[&str],
+    only: Option<&str>,
+) -> Result<u64, Failure> {
+    let states = states.join("', '");
+    let hidden = sqlx::query(&format!(
         "UPDATE jobs SET import_cleared_seq = user_seq \
-         WHERE user_id = ? AND state IN {TERMINAL_SQL} AND import_cleared_seq IS NOT user_seq \
-           AND batch_id IN (SELECT id FROM batches WHERE user_id = ? AND origin = 'import')"
+         WHERE user_id = ?1 AND state IN ('{states}') AND import_cleared_seq IS NOT user_seq \
+           AND id = COALESCE(?2, id) \
+           AND batch_id IN (SELECT id FROM batches WHERE user_id = ?1 AND origin = 'import')"
     ))
-    .bind(&user_id)
-    .bind(&user_id)
+    .bind(ctx.id().to_string())
+    .bind(only)
     .execute(&acquire.db)
     .await
     .map_err(|e| database_failure(Stage::Input, e))?;
-    Ok(cleared.rows_affected())
+    Ok(hidden.rows_affected())
 }
 
 /// Retry the library scan for a song already imported. For a failed or cancelled
@@ -1042,7 +1107,7 @@ mod tests {
             .execute(&acq.db)
             .await
             .unwrap();
-        assert_eq!(clear_finished_import_jobs(&acq, &ctx).await.unwrap(), 1);
+        assert_eq!(clear_finished_import_jobs(&acq, &ctx).await.unwrap(), 0);
         retry_import_job(&acq, &ctx, &job).await.unwrap();
         let after = view_of(&acq, &job).await;
         assert_eq!(after.job.state, JobState::Indexing);
@@ -1136,6 +1201,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn clearing_playlist_history_leaves_every_track_that_still_needs_someone() {
+        use crate::core::jobs::test_support::{
+            batch_of_downloads, fail_slot, index_failed_track_job, settle_done, view_of,
+        };
+        use crate::core::sources::server_restarted_search;
+
+        let (acq, _effects) = Acquire::for_alice().await;
+        let ctx = test_ctx("alice");
+        let (_, jobs) = batch_of_downloads(&acq, 4).await;
+        let missed_scan = index_failed_track_job(&acq).await;
+        sqlx::query("UPDATE batches SET origin = 'import' WHERE user_id = 'alice'")
+            .execute(&acq.db)
+            .await
+            .unwrap();
+        settle_done(&acq, &jobs[0], HOLY.0).await;
+        acq.ledger.record(crate::ledger::JobEvent::Ended {
+            job: jobs[1].clone(),
+            state: JobState::Cancelled,
+            failure: None,
+        });
+        fail_slot(&acq, &jobs[2], server_restarted_search()).await;
+
+        assert_eq!(clear_finished_import_jobs(&acq, &ctx).await.unwrap(), 2);
+        let mut left: Vec<String> = (list_import_jobs(&acq, &ctx).await.unwrap().into_iter())
+            .map(|job| job.job_id)
+            .collect();
+        left.sort();
+        let mut unresolved = vec![jobs[2].clone(), jobs[3].clone(), missed_scan];
+        unresolved.sort();
+        assert_eq!(left, unresolved);
+
+        // One by one, only a failed track goes, and only for its owner.
+        let bob = test_ctx("bob");
+        assert!(!dismiss_import_job(&acq, &bob, &jobs[2]).await.unwrap());
+        assert!(!dismiss_import_job(&acq, &ctx, &jobs[3]).await.unwrap());
+        assert!(dismiss_import_job(&acq, &ctx, &jobs[2]).await.unwrap());
+        let left = list_import_jobs(&acq, &ctx).await.unwrap();
+        assert!(left.len() == 2 && left.iter().all(|job| job.job_id != jobs[2]));
+        assert_eq!(view_of(&acq, &jobs[2]).await.job.state, JobState::Failed);
+    }
+
+    #[tokio::test]
     async fn cancelled_and_failed_imports_without_usable_results_expire_and_settle_empty() {
         use crate::core::jobs::test_support::{batch_of_downloads, fail_slot, index_failed_track_job};
         use crate::core::sources::server_restarted_search;
@@ -1165,7 +1272,7 @@ mod tests {
             failure: None,
         });
         fail_slot(&acq, &jobs[1], server_restarted_search()).await;
-        assert_eq!(clear_finished_import_jobs(&acq, &ctx).await.unwrap(), 3);
+        assert_eq!(clear_finished_import_jobs(&acq, &ctx).await.unwrap(), 1);
 
         let expiry = chrono::Utc::now().timestamp() + JOB_KEPT_SECS;
         assert_eq!(acq.ledger.prune(expiry - 60).await.unwrap().jobs, 0);
@@ -1250,6 +1357,44 @@ mod tests {
             .await
             .is_err());
         assert_eq!(effects.importer().calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_playlist_download_is_discarded_only_as_its_owner_reviewed_it() {
+        use crate::core::jobs::test_support::{kept_track_job_with, no_match_with_files, view_of};
+        use shared::download::DiscardOutcome;
+
+        let (acq, effects) = Acquire::for_alice().await;
+        let (alice, bob) = (test_ctx("alice"), test_ctx("bob"));
+        let job = kept_track_job_with(&acq, &effects, no_match_with_files(2)).await;
+        let kept = view_of(&acq, &job).await.slots[0].kept.clone().unwrap();
+        // Not a playlist's track yet.
+        let refused = preview_playlist_discard(&acq, &alice, &job)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.kept, KeptImport::Gone);
+        sqlx::query("UPDATE batches SET origin = 'import'")
+            .execute(&acq.db)
+            .await
+            .unwrap();
+        assert!(preview_playlist_discard(&acq, &bob, &job).await.is_err());
+        let shown = preview_playlist_discard(&acq, &alice, &job).await.unwrap();
+        assert_eq!(shown.files, ["01 - Song Number 1.flac"]);
+
+        let discard = |ctx, scope| discard_playlist_download(&acq, ctx, &job, scope);
+        assert!(discard(&bob, &shown.scope).await.is_err());
+        let stale = discard(&alice, "another review").await;
+        assert_eq!(stale, Ok(DiscardOutcome::Changed(shown.clone())));
+        assert!(kept.files[0].exists());
+        let done = discard(&alice, &shown.scope).await;
+        assert!(matches!(done, Ok(DiscardOutcome::Discarded(r)) if r.deleted == 1));
+        assert!(!kept.files[0].exists());
+        assert_eq!(
+            store::job_state(&acq.db, &job).await,
+            Some(JobState::Dismissed)
+        );
+        let again = discard(&alice, &shown.scope).await.unwrap_err();
+        assert_eq!(again.kept, KeptImport::Gone);
     }
 
     #[tokio::test]

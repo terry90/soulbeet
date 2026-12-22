@@ -173,7 +173,6 @@
   "settings.desktop.activity.mb_placeholder": "Paste a MusicBrainz release/recording link or ID...",
   "settings.desktop.activity.apply_link": "Apply Link",
   "settings.desktop.activity.cancel_transfer": "Cancel transfer",
-  "settings.desktop.activity.discard_transfer": "Discard transfer",
   "settings.desktop.activity.pending_offline_title": "Pending Offline Changes",
   "settings.desktop.activity.pending_offline_empty": "All offline changes are synced. Scrobbles, favorites, and ratings are up to date.",
   "settings.desktop.activity.retries_count": {

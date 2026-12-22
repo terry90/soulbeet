@@ -26,13 +26,16 @@ pub struct Props {
 }
 
 /// Builds the open-modal JS snippet: opens the native `<dialog>`, saves the return focus
-/// element, and focuses the first `[autofocus]` descendant if present before falling back
-/// to the scrollable modal body.
+/// element with its place in a `[data-focus-list]`, and focuses the first `[autofocus]`
+/// descendant if present before falling back to the scrollable modal body.
 fn modal_open_script(id: &str) -> String {
     format!(
         r#"const dialog = document.getElementById("{id}");
         if (dialog && !dialog.open) {{
-            window["{id}-return"] = document.activeElement;
+            const back = document.activeElement;
+            const list = back?.closest("[data-focus-list]");
+            const at = list ? [...list.children].findIndex((row) => row.contains(back)) : -1;
+            window["{id}-return"] = {{ back, list, at }};
             dialog.showModal();
             const autoTarget = dialog.querySelector("[autofocus]");
             if (autoTarget && typeof autoTarget.focus === "function") {{
@@ -41,6 +44,24 @@ fn modal_open_script(id: &str) -> String {
                 document.getElementById("{id}-body")?.focus({{ preventScroll: true }});
             }}
         }}"#
+    )
+}
+
+/// Gives focus back to where it was before opening. If the dialog's action took that row off its
+/// list, focus goes to the one now in its place.
+fn modal_close_script(id: &str) -> String {
+    format!(
+        r#"const dialog = document.getElementById("{id}");
+        if (dialog && dialog.open) dialog.close();
+        const {{ back, list, at }} = window["{id}-return"] ?? {{}};
+        delete window["{id}-return"];
+        back?.focus({{ preventScroll: true }});
+        if (list) setTimeout(() => {{
+            if (document.activeElement !== document.body) return;
+            const row = list.children[Math.min(at, list.children.length - 1)];
+            const next = row?.querySelector("button:not([disabled]), a[href]") ?? list;
+            next.focus({{ preventScroll: true }});
+        }}, 50);"#
     )
 }
 
@@ -74,13 +95,7 @@ pub fn Modal(props: Props) -> Element {
                 if let Some(notices) = notices {
                     notices.close_dialog(&id);
                 }
-                document::eval(&format!(
-                    r#"const dialog = document.getElementById("{id}");
-                    if (dialog && dialog.open) dialog.close();
-                    const back = window["{id}-return"];
-                    delete window["{id}-return"];
-                    back?.focus({{ preventScroll: true }});"#
-                ));
+                document::eval(&modal_close_script(&id));
             }
         });
     }
@@ -254,6 +269,20 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("aria-label=\"Close\""), "{html}");
+    }
+
+    #[test]
+    fn focus_goes_to_the_next_row_when_the_dialog_took_its_own_off_the_list() {
+        let open = modal_open_script("modal-42");
+        assert!(open.contains(r#"closest("[data-focus-list]")"#), "{open}");
+        let close = modal_close_script("modal-42");
+        let back = close.find("back?.focus(").unwrap();
+        let next = close.find("next.focus(").unwrap();
+        assert!(back < next, "{close}");
+        assert!(
+            close.contains("document.activeElement !== document.body"),
+            "{close}"
+        );
     }
 
     #[test]

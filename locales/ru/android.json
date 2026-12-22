@@ -160,7 +160,6 @@
   "android_common_apply": "Применить",
   "android_common_use": "Выбрать",
   "android_common_get": "Скачать",
-  "android_common_discard": "Удалить",
   "android_common_view": "Открыть",
   "android_common_loading": "Загрузка...",
   "android_common_syncing": "Синхронизация...",
@@ -250,12 +249,6 @@
     "few": "Осталось {count}",
     "many": "Осталось {count}",
     "other": "Осталось {count}"
-  },
-  "android_plural_transfers_attention": {
-    "one": "{count} передача требует внимания. Нажмите «Выбрать совпадение» ниже для завершения импорта.",
-    "few": "{count} передачи требуют внимания. Нажмите «Выбрать совпадение» ниже для завершения импорта.",
-    "many": "{count} передач требуют внимания. Нажмите «Выбрать совпадение» ниже для завершения импорта.",
-    "other": "{count} передачи требуют внимания. Нажмите «Выбрать совпадение» ниже для завершения импорта."
   },
   "android_plural_more_tracks": {
     "one": "Ещё {count} трек",
@@ -798,10 +791,8 @@
   "android_qr_http_dialog_body": "Этот QR-код использует незашифрованный HTTP ({url}) вне локальной сети. Продолжайте, только если доверяете соединению.",
   "android_qr_continue_anyway": "Всё равно продолжить",
   "android_transfers_title": "Загрузки",
-  "android_transfers_live": "ОНЛАЙН",
   "android_transfers_connecting": "ПОДКЛЮЧЕНИЕ",
   "android_transfers_disconnected": "ОТКЛЮЧЕНО",
-  "android_transfers_clear_finished": "Очистить готовые",
   "android_transfers_offline_sub": "Выйдите в сеть, чтобы видеть активные загрузки и проверять совпадения.",
   "android_transfers_empty_title": "Нет активных передач",
   "android_transfers_empty_sub": "Загрузки из Поиска, Обзора или веб-версии будут отображаться здесь в реальном времени.",
@@ -812,6 +803,8 @@
   "android_transfers_group_progress": "{completed} из {total} в медиатеке · {pct}%",
   "android_transfers_hide_picker": "Скрыть выбор",
   "android_transfers_choose_match": "Выбрать совпадение",
+  "android_transfers_needs_match": "Нужен выбор",
+  "android_transfers_choose_match_hint": "Выберите правильный релиз, чтобы добавить эти треки в медиатеку.",
   "android_transfers_match_picker": "Выбор совпадения",
   "android_transfers_match_picker_sub": "Выберите правильный релиз или импортируйте с текущими тегами.",
   "android_transfers_import_as_is": "Импорт как есть",
@@ -822,7 +815,6 @@
   "android_transfers_matched_tracks": "{matched}/{total} треков",
   "android_transfers_differs": "Отличия: {fields}",
   "android_transfers_cancel_cd": "Отменить передачу",
-  "android_transfers_discard_cd": "Удалить передачу",
   "android_share_send_to": "Отправить в Soulbeet",
   "android_share_looking_up": "Проверяем ссылку...",
   "android_share_starting_playback": "Запуск воспроизведения...",

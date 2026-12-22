@@ -49,6 +49,7 @@ import org.soulbeet.app.data.DeleteGuardPreviewUi
 import org.soulbeet.app.data.DeviceAudioStorage
 import org.soulbeet.app.data.DevicePairingController
 import org.soulbeet.app.data.DevicePairingUiState
+import org.soulbeet.app.data.DiscardReviewUiState
 import org.soulbeet.app.data.DiscoverStudioMode
 import org.soulbeet.app.data.DiscoveryCacheStore
 import org.soulbeet.app.data.DiscoveryProgressUi
@@ -78,6 +79,7 @@ import org.soulbeet.app.data.SoulbeetApiClient
 import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.app.data.TrackLyricsData
 import org.soulbeet.app.data.TrackSoundSeedUi
+import org.soulbeet.app.data.TransferCleanupController
 import org.soulbeet.app.data.UserCultureProfileUi
 import org.soulbeet.app.data.VibeFilterUi
 import org.soulbeet.app.data.VibePresetUi
@@ -709,6 +711,7 @@ data class AppUiState(
     val transferSnapshot: FfiTransferSnapshot? = null,
     val isConnectingTransfersWs: Boolean = false,
     val matchPickerState: MatchPickerUiState? = null,
+    val discardReview: DiscardReviewUiState? = null,
     val showChangePasswordDialog: Boolean = false,
     val passwordChangeInFlight: Boolean = false,
     val passwordChangeError: String? = null,
@@ -1271,6 +1274,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         updateState = { transform -> _uiState.update(transform) },
         coreProvider = { SoulbeetCoreProvider.getOrNull() },
         onNotice = { msg, isError -> showNotice(msg, isError = isError) },
+    )
+
+    private val transferCleanupController = TransferCleanupController(
+        scope = viewModelScope,
+        readState = { _uiState.value },
+        updateState = { transform -> _uiState.update(transform) },
+        coreProvider = { SoulbeetCoreProvider.getOrNull() },
+        onDiscarded = { title, deleted ->
+            val resources = LocalizedContext.wrapSaved(appContext).resources
+            showNotice(
+                if (deleted == 0) {
+                    resources.getString(R.string.downloads_discard_none_done, title)
+                } else {
+                    resources.getQuantityString(R.plurals.downloads_discard_done, deleted, deleted)
+                },
+            )
+        },
     )
 
     private val devicePairingController = DevicePairingController(apiClient = apiClient)
@@ -2350,6 +2370,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 transferSnapshot = if (next) null else state.transferSnapshot,
                 isConnectingTransfersWs = if (next) false else state.isConnectingTransfersWs,
                 matchPickerState = if (next) null else state.matchPickerState,
+                discardReview = if (next) null else state.discardReview,
                 isSearchingRemote = if (next) false else state.isSearchingRemote,
                 remoteSearchError = if (next) null else state.remoteSearchError,
                 remoteAlbumDetail = if (next) null else state.remoteAlbumDetail,
@@ -3048,24 +3069,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun discardTransfers(items: List<String>) {
-        if (items.isEmpty()) return
-        val core = SoulbeetCoreProvider.getOrNull() ?: return
-        viewModelScope.launch {
-            val res = withContext(Dispatchers.IO) {
-                runCatching { core.discardTransfers(items) }
-            }
-            res.fold(
-                onSuccess = {
-                    _uiState.update { it.copy(matchPickerState = null) }
-                    showNotice("Transfers cleared")
-                },
-                onFailure = { err ->
-                    showNotice(err.localizedMessage ?: "Could not discard transfers", isError = true)
-                },
-            )
-        }
-    }
+    fun clearTransferHistory(items: List<String>) = transferCleanupController.clearHistory(items)
+
+    fun dismissTransfers(items: List<String>) = transferCleanupController.dismiss(items)
+
+    fun reviewDiscard(item: String, title: String) = transferCleanupController.openReview(item, title)
+
+    fun checkDiscardAgain() = transferCleanupController.checkAgain()
+
+    fun confirmDiscard() = transferCleanupController.confirm()
+
+    fun closeDiscardReview() = transferCleanupController.closeReview()
 
     fun openChangePasswordDialog() {
         _uiState.update {

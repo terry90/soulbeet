@@ -813,8 +813,13 @@
   "downloads.loading_active": "Aktive Transfers werden geladen...",
   "downloads.empty_drawer_hint": "Gestartete Downloads erscheinen hier mit Live-Fortschritt.",
   "downloads.empty_inline_hint": "Über die Suche gestartete Downloads erscheinen hier mit Live-Fortschritt und Abgleich.",
-  "downloads.clear_completed_n": "Abgeschlossene leeren ({count})",
-  "downloads.clear_completed": "Abgeschlossene leeren",
+  "downloads.clear_history_n": "Verlauf leeren ({count})",
+  "downloads.clear_history_hint": "Beim Leeren des Verlaufs bleibt die Musik in deiner Mediathek.",
+  "downloads.songs_done_of": {
+    "one": "{done} von {count} Titel",
+    "other": "{done} von {count} Titeln"
+  },
+  "downloads.dismiss": "Aus der Liste entfernen",
   "downloads.state_queued": "Eingereiht",
   "downloads.state_downloading": "Lädt herunter",
   "downloads.state_downloaded": "Heruntergeladen",
@@ -846,8 +851,40 @@
   "downloads.queued_pos_source": "Warteschlange #{pos} bei Quelle",
   "downloads.queued_at_source": "In Warteschlange bei Quelle",
   "downloads.queued_pos": "Warteschlange #{pos}",
-  "downloads.confirm_delete": "Löschen bestätigen",
-  "downloads.discard": "Verwerfen",
+  "downloads.discard_files": "Heruntergeladene Dateien verwerfen…",
+  "downloads.discard_heading": "Heruntergeladene Dateien verwerfen",
+  "downloads.discard_checking": "Heruntergeladene Dateien werden geprüft…",
+  "downloads.discard_title": {
+    "one": "{count} heruntergeladene Datei für {name} löschen?",
+    "other": "{count} heruntergeladene Dateien für {name} löschen?"
+  },
+  "downloads.discard_hint": "Diese Kopien werden nicht mehr zugeordnet. Titel in deiner Mediathek bleiben erhalten.",
+  "downloads.discard_changed": "Diese Dateien haben sich inzwischen geändert. Prüfe die Liste noch einmal.",
+  "downloads.discard_keep": "Dateien behalten",
+  "downloads.discard_confirm": {
+    "one": "{count} Datei löschen",
+    "other": "{count} Dateien löschen"
+  },
+  "downloads.discard_done": {
+    "one": "{count} heruntergeladene Datei gelöscht",
+    "other": "{count} heruntergeladene Dateien gelöscht"
+  },
+  "downloads.discard_none_title": "{name} nicht mehr zuordnen?",
+  "downloads.discard_none_hint": "Es sind keine heruntergeladenen Dateien mehr zu löschen. Titel in deiner Mediathek bleiben erhalten.",
+  "downloads.discard_none_confirm": "Nicht mehr zuordnen",
+  "downloads.discard_none_done": "{name} wird nicht mehr zugeordnet",
+  "downloads.discard_left_title": {
+    "one": "{count} Datei konnte nicht gelöscht werden",
+    "other": "{count} Dateien konnten nicht gelöscht werden"
+  },
+  "downloads.discard_left_hint": {
+    "one": "Die Zuordnung wurde beendet und {count} Datei gelöscht. Noch im Download-Ordner:",
+    "other": "Die Zuordnung wurde beendet und {count} Dateien gelöscht. Noch im Download-Ordner:"
+  },
+  "downloads.discard_gone": "Hier wartet nichts mehr. Diese Dateien wurden bereits importiert, erneut versucht oder verworfen.",
+  "downloads.discard_unsupported": "Aktualisiere Soulbeet auf deinem Server, um diese Dateien zu verwerfen. Diese Version kann nicht anzeigen, was gelöscht würde, daher wurde nichts gelöscht.",
+  "downloads.discard_unconfirmed": "Der Server hat nicht geantwortet. Die Dateien sind möglicherweise schon gelöscht. Prüfe es, bevor du entscheidest.",
+  "downloads.discard_check_again": "Erneut prüfen",
   "downloads.tech_details": "Technische Details",
   "downloads.label_service": "Dienst:",
   "downloads.label_source": "Quelle:",
@@ -941,7 +978,6 @@
   "downloads.picker_musicbrainz": "MusicBrainz",
   "downloads.picker_edit_tags": "Tags ändern",
   "downloads.picker_differences": "Unterschiede · {fields}",
-  "downloads.picker_discard_hint": "Die heruntergeladenen Dateien werden gelöscht.",
   "downloads.picker_import_singletons": "Titel einzeln importieren",
   "downloads.picker_suggested": "Vorgeschlagene Treffer",
   "downloads.picker_import_match": "Mit diesem Treffer importieren",
@@ -958,7 +994,6 @@
   "downloads.picker_artist_req": "Künstler (erforderlich)",
   "downloads.picker_title_req": "Titel (erforderlich)",
   "downloads.picker_album_opt": "Album (optional)",
-  "downloads.picker_discard_files": "Verwerfen & Dateien löschen",
   "search.sources_btn": "Quellen suchen",
   "search.direct_escape_toggle": "Nicht gefunden? Quellen direkt durchsuchen",
   "search.direct_escape_heading": "Download-Quellen direkt durchsuchen",
@@ -1304,7 +1339,6 @@
     "other": "{count} abgeschlossene Importe geleert"
   },
   "activity.clear_failed": "Leeren fehlgeschlagen: {err}",
-  "activity.clear_finished": "Abgeschlossene leeren",
   "activity.loading_playlist_imports": "Playlist-Importe werden geladen...",
   "activity.no_playlist_imports": "Noch keine Playlist-Importe. Importiere eine Playlist von Spotify, YouTube Music, Deezer oder ListenBrainz aus der Mediathek.",
   "activity.job_retry_queued": "Import-Auftrag zur Wiederholung eingereiht",

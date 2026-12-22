@@ -138,7 +138,7 @@ async function expectImportActions(row: Locator, offered: boolean) {
   const count = offered ? 1 : 0;
   await expect(row.getByRole('button', { name: /^(Show|Hide) matches/ })).toHaveCount(count);
   await expect(moreActions(row)).toHaveCount(count);
-  for (const name of ['Retry import', 'Import as-is', 'Discard']) {
+  for (const name of ['Retry import', 'Import as-is', 'Discard downloaded files…']) {
     await expect(row.getByRole('button', { name, exact: true })).toHaveCount(0);
   }
 }
@@ -237,19 +237,31 @@ test('a skipped row shows the reason, the kept folder and the beets output', asy
   await expect(row.getByText(/^Kept in .*Vesper Bells \[[0-9a-z]{8}\]/)).toBeVisible();
   await expect(row.locator('pre')).not.toBeEmpty();
 
+  // It is no history, and an older app that clears it all the same leaves it to be retried.
+  const clearHistory = drawer(page).getByRole('button', { name: /^Clear history/ });
+  await expect(clearHistory).toHaveCount(0);
+  const [share] = sharesOf(vesperBells);
+  const forget = await context.request.post('/api/downloads/forget-retries', {
+    data: { items: [share!.remotePath] },
+  });
+  expect(forget.ok()).toBeTruthy();
+
   await setMbMode('normal');
   await row.getByRole('button', { name: 'Retry import' }).click();
   await expect(row.getByText('In Library', { exact: true })).toBeVisible({ timeout: 120_000 });
-  await expectFileAppears(
-    importedTrackPath(
-      folder.name,
-      vesperBells.artist,
-      vesperBells.title,
-      vesperBells.tracks[0]!.title,
-      'flac',
-    ),
-    30_000,
+  const imported = importedTrackPath(
+    folder.name,
+    vesperBells.artist,
+    vesperBells.title,
+    vesperBells.tracks[0]!.title,
+    'flac',
   );
+  await expectFileAppears(imported, 30_000);
+
+  await clearHistory.click();
+  await expect(row).toHaveCount(0);
+  await expect(clearHistory).toHaveCount(0);
+  await expectFileAppears(imported, 1_000);
 });
 
 test('a skipped row imports with the match picked from what beets found', async ({
@@ -453,24 +465,37 @@ test('playlist decisions use the kept download even without the Transfers socket
   await expect(suggestions(pick).getByRole('radio', { name: title })).toBeChecked();
   expect(choices).toEqual([second.job_id]);
   await moreActions(skip).click();
-  const discard = skip.getByRole('button', { name: 'Discard' });
+  const discard = skip.getByRole('button', { name: 'Discard downloaded files…' });
   await discard.focus();
   await page.keyboard.press('Escape');
   await expect(moreActions(skip)).toBeFocused();
   await expect(discard).toHaveCount(0);
+  const discarded = first.title === cinderPsalm.title ? cinderPsalm : ashLullaby;
+  const keptFiles = () =>
+    listFilesRecursive(downloadsDirOnHost)
+      .map((path) => basename(path))
+      .filter((name) => name.includes(discarded.tracks[0]!.title));
+  const kept = keptFiles();
+  expect(kept).toHaveLength(1);
   await moreActions(skip).click();
-  await skip.getByRole('button', { name: 'Discard' }).click();
-  await skip.getByRole('button', { name: 'Cancel' }).click();
-  expect(decisions).toEqual([]);
-  await skip.getByRole('button', { name: 'Discard' }).click();
-  await skip.getByRole('button', { name: 'Confirm delete' }).click();
+  await discard.click();
+  const review = page.getByRole('dialog');
+  await expect(review.getByRole('listitem')).toHaveText(kept);
+  await expect(review.getByRole('button', { name: 'Keep files' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(review).toHaveCount(0);
+  await expect(discard).toBeFocused();
+  expect(keptFiles()).toEqual(kept);
+  await discard.click();
+  await review.getByRole('button', { name: 'Delete 1 file' }).click();
   await expect(skip.getByText('Dismissed')).toBeVisible();
-  await expect(skip.getByRole('button', { name: 'Discard' })).toHaveCount(0);
+  await expect(discard).toHaveCount(0);
+  expect(keptFiles()).toEqual([]);
   await expect(imports.getByRole('group').first()).toHaveAccessibleName(second.title);
   await expect(suggestions(pick).getByRole('radio', { name: title })).toBeChecked();
   await pick.getByRole('button', { name: 'Import with this match' }).click();
   await expect(pick.getByText('Imported', { exact: true })).toBeVisible({ timeout: 90_000 });
-  expect(decisions).toEqual([first.job_id, second.job_id]);
+  expect(decisions).toEqual([second.job_id]);
   expect(choices).toHaveLength(1);
   await expect.poll(async () => {
     const response = await subsonicAs(user, 'getPlaylist', { id: result.playlist_id });

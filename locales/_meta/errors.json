@@ -37,6 +37,12 @@
     "max_chars": 72,
     "context": "Banner shown when the user's session returns HTTP 401"
   },
+  "errors.try_again": {
+    "android": "app"
+  },
+  "errors.server_unreachable": {
+    "android": "app"
+  },
   "errors.invalid_credentials": {
     "slot": "error_banner",
     "max_chars": 64,

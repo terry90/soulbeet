@@ -38,6 +38,7 @@ import org.soulbeet.core.FfiConnectQueueItem
 import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiDevicePlatform
+import org.soulbeet.core.FfiDiscardReply
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiDownloadOutcome
 import org.soulbeet.core.FfiActiveDiscoveryPlay
@@ -1609,7 +1610,11 @@ class ConnectRemoteControlTest {
             deletedTrackIds.addAll(songIds)
             return songIds.size.toULong()
         }
-        override suspend fun discardTransfers(items: List<String>) = Unit
+        override suspend fun clearTransferHistory(items: List<String>): UInt = 0u
+        override suspend fun discardDownloads(item: String, scope: String): FfiDiscardReply =
+            throw UnsupportedOperationException()
+        override suspend fun dismissTransfers(items: List<String>): UInt = 0u
+        override suspend fun previewDiscard(item: String): FfiDiscardReply = throw UnsupportedOperationException()
         override suspend fun disconnectTransfersWs() = Unit
         override suspend fun disconnectWs() = Unit
         override suspend fun downloadRemoteAlbum(album: FfiOnlineAlbumMatch): String = throw UnsupportedOperationException()

@@ -16,7 +16,7 @@ pub use prune::start_library_prune;
 pub use reaper::{reap_orphaned_downloads_in, start_orphan_reaper, ReapReport};
 pub(crate) use retry::{stamp_tags_on_files, RetryKey};
 pub use retry::{
-    discard_import_for, forget_retries, forget_terminal_retries, import_choices_for,
+    discard_import_for, discard_reviewed_for, import_choices_for, preview_discard_for,
     retry_import_for, Discarded, FileLeft,
 };
 pub(crate) use rows::import_failure;
@@ -1829,9 +1829,7 @@ impl Shared {
                         ..job.clone()
                     });
                     // Clear old retry entries for the already-imported rows.
-                    let rec_imp = self
-                        .retries
-                        .record_with_attention(&Arc::new(settled_job.clone()), false, false);
+                    let rec_imp = self.retries.record(&Arc::new(settled_job.clone()), false);
 
                     let done_imp_rows = rows_for_done(&imp_rows, &settled_job, &outcome);
                     if let Some(import) = settled_job.stored() {
@@ -1863,9 +1861,7 @@ impl Shared {
                         deferred_kept = Some(kept_job);
                         deferred_emit = Some((user_id, all_rows));
                     } else {
-                        let rec_skip = self
-                            .retries
-                            .record_with_attention(&kept_job, has_remaining, true);
+                        let rec_skip = self.retries.record(&kept_job, has_remaining);
                         dropped.extend(rec_skip.dropped);
                         evicted.extend(rec_skip.evicted);
                         self.deps
@@ -1891,9 +1887,7 @@ impl Shared {
                         deferred_kept = Some(kept_job.clone());
                         (Vec::new(), Vec::new())
                     } else {
-                        let rec = self
-                            .retries
-                            .record_with_attention(&kept_job, has_remaining, true);
+                        let rec = self.retries.record(&kept_job, has_remaining);
                         (rec.evicted, rec.dropped)
                     };
                     if let Some(owner) = &kept_job.owner {
@@ -1952,9 +1946,7 @@ impl Shared {
             if deferred_kept.is_some() || deferred_emit.is_some() {
                 let _emit = self.emit_lock.lock().await;
                 if let Some(kept_job) = deferred_kept {
-                    let rec = self
-                        .retries
-                        .record_with_attention(&kept_job, has_remaining, true);
+                    let rec = self.retries.record(&kept_job, has_remaining);
                     self.dismiss(rec.dropped);
                     evicted.extend(rec.evicted);
                 }
@@ -1975,15 +1967,6 @@ impl Shared {
             last_run,
             ..job.clone()
         });
-        let needs_attention = keep
-            && matches!(
-                outcome.result.outcome,
-                ImportOutcome::Skipped(_)
-                    | ImportOutcome::Failed {
-                        kind: FailKind::AsIsMissingTags | FailKind::ChoiceInvalid,
-                        ..
-                    }
-            );
         let copy_only_imported = job.cleanup_root.is_some()
             && job.placement == ImportPlacement::CopyOnly
             && matches!(outcome.result.outcome, ImportOutcome::Imported { .. });
@@ -1994,9 +1977,7 @@ impl Shared {
         // DownloadState::Imported so callers never observe stale staging files.
         let (evicted, deferred_emit) = {
             let _emit = self.emit_lock.lock().await;
-            let recorded = self
-                .retries
-                .record_with_attention(&job, keep, needs_attention);
+            let recorded = self.retries.record(&job, keep);
             let mut deferred_emit = None;
             if let Some(owner) = &job.owner {
                 let rows = rows_for_done(&owner.rows, &job, &outcome);
@@ -3391,31 +3372,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn clearing_a_kept_row_dismisses_its_slot() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (queue, stub, deps) = queue(StubImporter::new());
-        stub.script(no_match(1));
-        finish(
-            queue
-                .submit(owned(
-                    job(file(tmp.path(), "dl/a.flac"), &tmp.path().join("lib")),
-                    &alice(),
-                    &["a"],
-                ))
-                .await,
-        )
-        .await;
-        queue.forget_retries(&alice(), &["a".to_string()]);
-        assert_eq!(
-            deps.ledger_events().last(),
-            Some(&JobEvent::Dismiss(vec![JobSlot {
-                job: "j1".into(),
-                slot: 0
-            }]))
-        );
-    }
-
-    #[tokio::test]
     async fn a_skipped_duplicate_of_an_mcp_job_is_not_kept_and_its_copy_is_deleted() {
         let tmp = tempfile::tempdir().unwrap();
         let (queue, stub, deps) = queue(StubImporter::new());
@@ -3524,7 +3480,7 @@ mod tests {
             nothing_to_retry()
         );
         let discarded = queue.discard(&alice(), "a").await.unwrap();
-        assert_eq!(discarded.job.sources, vec![source.clone()]);
+        assert_eq!(discarded.items, ["a"]);
         assert_eq!(discarded.files_left, vec![]);
         assert!(!source.exists() && !tmp.path().join("dl/X [1f2e3d4c]").exists());
         assert!(tmp.path().join("dl").exists());

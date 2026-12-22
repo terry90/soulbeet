@@ -175,7 +175,6 @@
   "settings.desktop.activity.mb_placeholder": "Вставьте ссылку или ID релиза/записи MusicBrainz...",
   "settings.desktop.activity.apply_link": "Применить",
   "settings.desktop.activity.cancel_transfer": "Отменить загрузку",
-  "settings.desktop.activity.discard_transfer": "Удалить загрузку",
   "settings.desktop.activity.pending_offline_title": "Ожидающие офлайн-изменения",
   "settings.desktop.activity.pending_offline_empty": "Все офлайн-изменения синхронизированы. Скробблы, избранное и оценки актуальны.",
   "settings.desktop.activity.retries_count": {

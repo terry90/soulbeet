@@ -34,7 +34,7 @@ use crate::transfers::{
 };
 use crate::{ActiveDiscoveryPlay, SoulbeetCore};
 use shared::download::{
-    AcquireAndPlayEvent, AcquireAndPlayStage, AsIsTagOverrides, AutoDownloadEvent,
+    AcquireAndPlayEvent, AcquireAndPlayStage, AsIsTagOverrides, AutoDownloadEvent, DiscardReply,
     DownloadableGroup, ImportChoice, ManualReason, MatchCandidate, MatchChoices, MatchKind,
     TrackFit,
 };
@@ -2306,7 +2306,12 @@ pub struct FfiTransferItem {
     pub candidate_count: Option<u32>,
     pub can_retry: bool,
     pub can_cancel: bool,
+    /// The server keeps its downloaded files, which only a confirmed discard deletes.
     pub can_discard: bool,
+    /// "Clear history" takes it off the list.
+    pub can_clear: bool,
+    /// No history, but its listener may take it off the list.
+    pub can_dismiss: bool,
     pub needs_attention: bool,
     pub is_active: bool,
 }
@@ -2334,6 +2339,8 @@ impl From<TransferItem> for FfiTransferItem {
             can_retry: v.can_retry,
             can_cancel: v.can_cancel,
             can_discard: v.can_discard,
+            can_clear: v.can_clear,
+            can_dismiss: v.can_dismiss,
             needs_attention: v.needs_attention,
             is_active: v.is_active,
         }
@@ -2345,6 +2352,9 @@ pub struct FfiTransferGroup {
     pub group_id: String,
     pub batch_id: Option<String>,
     pub label: String,
+    pub title: String,
+    pub artist: String,
+    /// The rows on the list. The counts below also cover those cleared from an unfinished album.
     pub items: Vec<FfiTransferItem>,
     pub progress: f64,
     pub active_count: u32,
@@ -2353,6 +2363,12 @@ pub struct FfiTransferGroup {
     pub total_count: u32,
     pub can_pick_match: bool,
     pub match_item_key: Option<String>,
+    /// The `item` whose kept download a discard of this group is about.
+    pub discard_item_key: Option<String>,
+    /// Every row on the list is finished history.
+    pub is_history: bool,
+    /// Nothing of the group moves or is kept, and some of it is no history.
+    pub can_dismiss: bool,
     pub status_label: String,
 }
 
@@ -2362,6 +2378,8 @@ impl From<TransferGroup> for FfiTransferGroup {
             group_id: v.group_id,
             batch_id: v.batch_id,
             label: v.label,
+            title: v.title,
+            artist: v.artist,
             items: v.items.into_iter().map(Into::into).collect(),
             progress: v.progress,
             active_count: v.active_count,
@@ -2370,6 +2388,9 @@ impl From<TransferGroup> for FfiTransferGroup {
             total_count: v.total_count,
             can_pick_match: v.can_pick_match,
             match_item_key: v.match_item_key,
+            discard_item_key: v.discard_item_key,
+            is_history: v.is_history,
+            can_dismiss: v.can_dismiss,
             status_label: v.status_label,
         }
     }
@@ -2392,6 +2413,45 @@ impl From<TransferSnapshot> for FfiTransferSnapshot {
             groups: v.groups.into_iter().map(Into::into).collect(),
             active_count: v.active_count,
             needs_attention_count: v.needs_attention_count,
+        }
+    }
+}
+
+/// Where a discard of a kept download stands (`DiscardReply`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiDiscardReply {
+    /// To be looked at before `scope` confirms it. `items` are the rows it stops, `files` the
+    /// names of what it deletes.
+    Review {
+        scope: String,
+        items: Vec<String>,
+        files: Vec<String>,
+    },
+    /// `left` names the files still on disk.
+    Discarded { deleted: u32, left: Vec<String> },
+    /// The server keeps nothing for it any more.
+    Gone,
+    /// The server cannot say first what it would delete, so nothing is asked of it.
+    Unsupported,
+    /// No answer came back, so the files may or may not be deleted.
+    Unconfirmed,
+}
+
+impl From<DiscardReply> for FfiDiscardReply {
+    fn from(v: DiscardReply) -> Self {
+        match v {
+            DiscardReply::Review(preview) => Self::Review {
+                scope: preview.scope,
+                items: preview.items,
+                files: preview.files,
+            },
+            DiscardReply::Discarded(report) => Self::Discarded {
+                deleted: u32::try_from(report.deleted).unwrap_or(u32::MAX),
+                left: report.left,
+            },
+            DiscardReply::Gone => Self::Gone,
+            DiscardReply::Unsupported => Self::Unsupported,
+            DiscardReply::Unconfirmed => Self::Unconfirmed,
         }
     }
 }
@@ -5078,11 +5138,44 @@ impl SoulbeetCoreHandle {
         .await
     }
 
-    pub async fn discard_transfers(&self, items: Vec<String>) -> Result<(), FfiError> {
+    /// Takes those of `items` that are finished history off the list. Asks the server nothing.
+    pub async fn clear_transfer_history(&self, items: Vec<String>) -> Result<u32, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move { Ok(core.clear_transfer_history(&items).await) })
+            .await
+    }
+
+    /// Takes those of `items` off the list that ended with nothing kept, such as failed downloads.
+    /// Asks the server nothing.
+    pub async fn dismiss_transfers(&self, items: Vec<String>) -> Result<u32, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move { Ok(core.dismiss_transfers(&items).await) })
+            .await
+    }
+
+    /// What discarding the download kept for `item` would delete.
+    pub async fn preview_discard(&self, item: String) -> Result<FfiDiscardReply, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move {
+            core.preview_discard(&item)
+                .await
+                .map(Into::into)
+                .map_err(FfiError::from)
+        })
+        .await
+    }
+
+    /// Discards the download kept for `item` as reviewed: `scope` is the review's.
+    pub async fn discard_downloads(
+        &self,
+        item: String,
+        scope: String,
+    ) -> Result<FfiDiscardReply, FfiError> {
         let core = self.core.clone();
         self.run_async_uninterruptible(async move {
-            core.discard_transfers(&items)
+            core.discard_downloads(&item, &scope)
                 .await
+                .map(Into::into)
                 .map_err(FfiError::from)
         })
         .await

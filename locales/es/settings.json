@@ -173,7 +173,6 @@
   "settings.desktop.activity.mb_placeholder": "Pega un enlace o ID de edición/grabación de MusicBrainz...",
   "settings.desktop.activity.apply_link": "Aplicar",
   "settings.desktop.activity.cancel_transfer": "Cancelar transferencia",
-  "settings.desktop.activity.discard_transfer": "Descartar transferencia",
   "settings.desktop.activity.pending_offline_title": "Cambios sin conexión pendientes",
   "settings.desktop.activity.pending_offline_empty": "Todos los cambios sin conexión están sincronizados. Scrobbles, favoritos y valoraciones están al día.",
   "settings.desktop.activity.retries_count": {

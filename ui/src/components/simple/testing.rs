@@ -59,6 +59,12 @@ pub(crate) fn click_and_find(
     let data = PlatformEventData::new(Box::<SerializedMouseData>::default());
     let event = Event::new(Rc::new(data) as Rc<dyn Any>, true);
     dom.runtime().handle_event("click", event, target);
+    settle_and_find(dom, name)
+}
+
+/// Runs what is pending and returns the elements it rendered that listen for `name`, in document
+/// order.
+pub(crate) fn settle_and_find(dom: &mut VirtualDom, name: &str) -> Vec<ElementId> {
     let mut found = Vec::new();
     loop {
         let rendered = dom.render_immediate_to_vec();

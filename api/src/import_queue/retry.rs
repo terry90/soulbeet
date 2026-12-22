@@ -8,11 +8,14 @@ use super::{
     IMPORT_QUEUE,
 };
 use crate::auth::UserId;
+use crate::core::acquire::discardable;
 use crate::core::discovery::Replace;
 use crate::ledger::{self, JobEvent};
+use sha2::{Digest, Sha256};
 use shared::download::{
-    AsIsTagOverrides, DownloadEvent, DownloadProgress, DownloadState, ImportChoice, ImportRefusal,
-    JobSlot, KeptImport, MatchChoices, MatchKind,
+    AsIsTagOverrides, DiscardOutcome, DiscardPreview, DiscardReport, DownloadEvent,
+    DownloadProgress, DownloadState, ImportChoice, ImportRefusal, JobSlot, KeptImport,
+    MatchChoices, MatchKind,
 };
 use shared::failure::{Failure, FailureCode, RetryAdvice, Service, Stage};
 use soulbeet::tags::{read_tags, write_tags_checked, WantedTags};
@@ -59,10 +62,10 @@ fn promises_lock_retry(rows: &[DownloadProgress]) -> bool {
     })
 }
 
-/// A kept import discarded: the job, and its files the OS refused to delete.
+/// A kept import discarded: its rows' items, and its files that were not deleted.
 #[derive(Debug)]
 pub struct Discarded {
-    pub job: ImportJob,
+    pub items: Vec<String>,
     pub files_left: Vec<FileLeft>,
 }
 
@@ -73,24 +76,20 @@ pub struct FileLeft {
     pub failure: Failure,
 }
 
-/// The OS refused to delete a file of a discarded import (`e`): a person removes it.
-fn not_deleted(e: &std::io::Error) -> Failure {
+/// A file of a discarded import was not deleted (`cause`): a person removes it.
+fn not_deleted(cause: &str) -> Failure {
     Failure::new(
         FailureCode::DeleteFailed,
         Stage::Import,
         RetryAdvice::NeedsUser,
         "Soulbeet could not delete this downloaded file; it stays on disk",
     )
-    .with_cause(Service::Filesystem, None, e.to_string())
+    .with_cause(Service::Filesystem, None, cause.to_string())
 }
 
 struct Kept {
     /// Order of recording, for dropping the oldest complete job.
     seq: u64,
-    /// True when the job is actively waiting for user resolution (e.g., skipped
-    /// import, partial import skip, missing tags) and must not be silently
-    /// forgotten by "Clear completed".
-    needs_attention: bool,
     /// Shared by all rows of the job.
     job: Arc<ImportJob>,
 }
@@ -124,11 +123,80 @@ impl RetryKey<'_> {
 }
 
 impl Kept {
+    fn row(&self, item: &str) -> Option<&DownloadProgress> {
+        let owner = self.job.owner.as_ref()?;
+        owner.rows.iter().find(|row| row.item == item)
+    }
+
     /// The ledger slot of the job's row for `item`.
     fn slot(&self, item: &str) -> Option<JobSlot> {
-        let owner = self.job.owner.as_ref()?;
-        owner.rows.iter().find(|row| row.item == item)?.job.clone()
+        self.row(item)?.job.clone()
     }
+
+    /// Whether taking `job` takes this entry too: both hold the same downloads.
+    fn goes_with(&self, job: &ImportJob) -> bool {
+        self.job.sources == job.sources
+            && self.job.files == job.files
+            && self.job.stamps == job.stamps
+    }
+}
+
+/// A kept import with all that a discard of it takes.
+#[derive(Clone)]
+struct Held {
+    job: Arc<ImportJob>,
+    /// The rows still kept for these downloads, by item: not one a later job took over.
+    rows: Vec<DownloadProgress>,
+    /// The job's files that no other kept import needs.
+    files: Vec<PathBuf>,
+}
+
+impl Held {
+    fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.job, &other.job) && self.rows == other.rows && self.files == other.files
+    }
+
+    fn items(&self) -> Vec<String> {
+        self.rows.iter().map(|row| row.item.clone()).collect()
+    }
+
+    /// The files a discard deletes now, and what its person is shown and confirms.
+    async fn review(&self, user: &UserId) -> (Vec<PathBuf>, DiscardPreview) {
+        let originals = self.job.originals();
+        let files = match &self.job.cleanup_root {
+            Some(root) => discardable(&self.files, root, &originals).await,
+            None => vec![],
+        };
+        let stamped: Vec<_> = files
+            .iter()
+            .map(|file| (file, originals.get(file)))
+            .collect();
+        let slots: Vec<_> = self.rows.iter().map(|row| (&row.item, &row.job)).collect();
+        let holds = format!("{:?}", (user, slots, &self.job.cleanup_root, stamped));
+        let preview = DiscardPreview {
+            scope: format!("{:x}", Sha256::digest(holds)),
+            items: self.items(),
+            files: names(&files, &files),
+        };
+        (files, preview)
+    }
+}
+
+/// Each of `files` as its person knows it, below the folder all of `among` share.
+fn names(files: &[PathBuf], among: &[PathBuf]) -> Vec<String> {
+    let shared = among.first().and_then(|first| {
+        first
+            .ancestors()
+            .skip(1)
+            .find(|folder| among.iter().all(|file| file.starts_with(folder)))
+    });
+    files
+        .iter()
+        .map(|file| {
+            let name = shared.and_then(|folder| file.strip_prefix(folder).ok());
+            name.unwrap_or(file).display().to_string()
+        })
+        .collect()
 }
 
 impl ImportJob {
@@ -184,17 +252,7 @@ impl RetryStore {
     /// oldest complete job (all of its rows together) so albums are never
     /// sliced in half. Returns dismissed slots and evicted whole jobs so their
     /// staged files can be deleted outside the lock.
-    #[cfg(test)]
     pub(super) fn record(&self, job: &Arc<ImportJob>, keep: bool) -> Recorded {
-        self.record_with_attention(job, keep, false)
-    }
-
-    pub(super) fn record_with_attention(
-        &self,
-        job: &Arc<ImportJob>,
-        keep: bool,
-        needs_attention: bool,
-    ) -> Recorded {
         let Some(owner) = &job.owner else {
             return Recorded::default();
         };
@@ -208,7 +266,6 @@ impl RetryStore {
             let before = if keep {
                 let kept = Kept {
                     seq,
-                    needs_attention,
                     job: job.clone(),
                 };
                 user.insert(row.item.clone(), kept)
@@ -288,10 +345,7 @@ impl RetryStore {
         let job = kept.job.clone();
         let mut dropped = vec![];
         user.retain(|item, kept| {
-            if kept.job.sources != job.sources
-                || kept.job.files != job.files
-                || kept.job.stamps != job.stamps
-            {
+            if !kept.goes_with(&job) {
                 return true;
             }
             dropped.extend(kept.slot(item).filter(|slot| !job.has_slot(slot)));
@@ -308,45 +362,26 @@ impl RetryStore {
         Some(key.find(store.users.get(owner)?)?.job.clone())
     }
 
-    /// Drops the kept jobs of `items` and returns the slots of their rows.
-    fn forget(&self, owner: &UserId, items: &[String]) -> Vec<JobSlot> {
-        let mut store = self.store();
-        let Some(user) = store.users.get_mut(owner) else {
-            return vec![];
-        };
-        let dropped = items
-            .iter()
-            .filter_map(|item| user.remove(item)?.slot(item))
+    /// What taking the job of `key` takes with it.
+    fn held(&self, owner: &UserId, key: RetryKey<'_>) -> Option<Held> {
+        let store = self.store();
+        let user = store.users.get(owner)?;
+        let job = key.find(user)?.job.clone();
+        let mut rows: Vec<DownloadProgress> = (user.iter())
+            .filter(|(_, kept)| kept.goes_with(&job))
+            .filter_map(|(item, kept)| kept.row(item).cloned())
             .collect();
-        if user.is_empty() {
-            store.users.remove(owner);
-        }
-        dropped
-    }
-
-    /// Drops only non-attention entries from `items` so "Clear completed" never
-    /// hides active skipped or needs-attention imports.
-    fn forget_terminal(&self, owner: &UserId, items: &[String]) -> Vec<JobSlot> {
-        let mut store = self.store();
-        let Some(user) = store.users.get_mut(owner) else {
-            return vec![];
-        };
-        let mut dropped = Vec::new();
-        for item in items {
-            if user
-                .get(item)
-                .is_some_and(|kept| kept.needs_attention)
-            {
-                continue;
-            }
-            if let Some(slot) = user.remove(item).and_then(|kept| kept.slot(item)) {
-                dropped.push(slot);
-            }
-        }
-        if user.is_empty() {
-            store.users.remove(owner);
-        }
-        dropped
+        rows.sort_by(|a, b| a.item.cmp(&b.item));
+        let elsewhere: HashSet<&PathBuf> = (store.users.iter())
+            .flat_map(|(id, user)| user.values().map(move |kept| (id, kept)))
+            .filter(|(id, kept)| *id != owner || !kept.goes_with(&job))
+            .flat_map(|(_, kept)| kept.job.files.iter().chain(&kept.job.sources))
+            .collect();
+        let files = (job.files.iter())
+            .filter(|file| !elsewhere.contains(file))
+            .cloned()
+            .collect();
+        Some(Held { job, rows, files })
     }
 }
 
@@ -621,10 +656,7 @@ impl ImportQueue {
                 Arc::make_mut(&mut kept_original).stamps = job.stamps;
                 let evicted = {
                     let _emit = self.shared.emit_lock.lock().await;
-                    self.shared
-                        .retries
-                        .record_with_attention(&kept_original, true, true)
-                        .evicted
+                    self.shared.retries.record(&kept_original, true).evicted
                 };
                 self.shared.cleanup_evicted(evicted).await;
                 return Err(ImportRefusal {
@@ -656,24 +688,10 @@ impl ImportQueue {
         shown: &[DownloadProgress],
     ) -> Result<(), ImportRefusal> {
         job.check_kept_input().await?;
-        let needs_attention = shown.iter().any(|row| {
-            matches!(row.state, DownloadState::ImportSkipped)
-                || row.failure.as_ref().is_some_and(|f| {
-                    matches!(
-                        f.code,
-                        FailureCode::ImportNoMatch
-                            | FailureCode::ImportAsIsMissingTags
-                            | FailureCode::ImportChoiceInvalid
-                    )
-                })
-        }) || job.choices.is_some();
         let job = Arc::new(job);
         let evicted = {
             let _emit = self.shared.emit_lock.lock().await;
-            let recorded = self
-                .shared
-                .retries
-                .record_with_attention(&job, true, needs_attention);
+            let recorded = self.shared.retries.record(&job, true);
             self.shared.dismiss(recorded.dropped);
             let wait = self.shared.lock_waits.get(job.lock_retries).copied();
             if let Some(wait) = wait.filter(|_| promises_lock_retry(shown)) {
@@ -733,61 +751,131 @@ impl ImportQueue {
         user: &UserId,
         key: RetryKey<'_>,
     ) -> Result<Discarded, ImportRefusal> {
-        let job = {
+        let held = {
             let _emit = self.shared.emit_lock.lock().await;
-            let (job, (), dropped) = self.shared.retries.take(user, key, |_| Ok(()))?;
-            let own = job.owner.iter().flat_map(|owner| &owner.rows);
-            let mut slots: Vec<JobSlot> = own.filter_map(|row| row.job.clone()).collect();
-            slots.extend(dropped);
-            self.shared.dismiss(slots);
-            if let Some(owner) = &job.owner {
-                let cancelled: Vec<DownloadProgress> = owner
-                    .rows
-                    .iter()
-                    .map(|row| DownloadProgress {
-                        retryable: false,
-                        local_path: None,
-                        ..row.clone().without_failure().with_state(DownloadState::Cancelled)
-                    })
-                    .collect();
-                self.shared
-                    .deps
-                    .emit(&owner.user_id, DownloadEvent::Progress(cancelled))
-                    .await;
-            }
-            Arc::unwrap_or_clone(job)
+            let held = self.held_by(user, key)?;
+            self.stop(user, key, &held).await?;
+            held
         };
-        let mut files_left = Vec::new();
-        if let Some(root) = &job.cleanup_root {
-            for (path, e) in job.discard_staged(&job.files, root).await {
-                warn!(
-                    "Could not delete the discarded import {}: {e}",
-                    path.display()
-                );
-                // A file gone already is not left, nor is a folder left behind.
-                if e.kind() != std::io::ErrorKind::NotFound && job.files.contains(&path) {
-                    files_left.push(FileLeft {
-                        path,
-                        failure: not_deleted(&e),
-                    });
+        let files_left = self.delete_downloads(&held.job, &held.files).await;
+        Ok(Discarded {
+            items: held.items(),
+            files_left,
+        })
+    }
+
+    /// What a discard of the kept job of `key` would delete now, for its person to look at.
+    pub(crate) async fn preview_discard(
+        &self,
+        user: &UserId,
+        key: RetryKey<'_>,
+    ) -> Result<DiscardPreview, ImportRefusal> {
+        Ok(self.held_by(user, key)?.review(user).await.1)
+    }
+
+    /// `discard_by`, only of what the person confirmed: while `scope` is still the one
+    /// `preview_discard` gives, and nothing outside its files.
+    pub(crate) async fn discard_reviewed(
+        &self,
+        user: &UserId,
+        key: RetryKey<'_>,
+        scope: &str,
+    ) -> Result<DiscardOutcome, ImportRefusal> {
+        let held = self.held_by(user, key)?;
+        let (files, preview) = held.review(user).await;
+        if preview.scope != scope {
+            return Ok(DiscardOutcome::Changed(preview));
+        }
+        let changed = {
+            let _emit = self.shared.emit_lock.lock().await;
+            // The files were read outside the lock.
+            let now = self.held_by(user, key)?;
+            match now.is(&held) {
+                true => {
+                    self.stop(user, key, &held).await?;
+                    None
                 }
+                false => Some(now),
+            }
+        };
+        if let Some(now) = changed {
+            return Ok(DiscardOutcome::Changed(now.review(user).await.1));
+        }
+        let left: Vec<PathBuf> = (self.delete_downloads(&held.job, &files).await)
+            .into_iter()
+            .map(|file| file.path)
+            .collect();
+        Ok(DiscardOutcome::Discarded(DiscardReport {
+            items: preview.items,
+            deleted: files.len() - left.len(),
+            left: names(&left, &files),
+        }))
+    }
+
+    fn held_by(&self, user: &UserId, key: RetryKey<'_>) -> Result<Held, ImportRefusal> {
+        (self.shared.retries)
+            .held(user, key)
+            .ok_or_else(nothing_to_retry)
+    }
+
+    /// Takes `held`, the kept job of `key`, out of the store, dismisses its slots and tells its
+    /// person's rows. Under the emit lock, as `held` was read.
+    async fn stop(
+        &self,
+        user: &UserId,
+        key: RetryKey<'_>,
+        held: &Held,
+    ) -> Result<(), ImportRefusal> {
+        let (job, (), dropped) = self.shared.retries.take(user, key, |_| Ok(()))?;
+        let own = job.owner.iter().flat_map(|owner| &owner.rows);
+        let mut slots: Vec<JobSlot> = own.filter_map(|row| row.job.clone()).collect();
+        slots.extend(dropped);
+        self.shared.dismiss(slots);
+        let cancelled: Vec<DownloadProgress> = (held.rows.iter().cloned())
+            .map(|row| DownloadProgress {
+                retryable: false,
+                local_path: None,
+                ..row.without_failure().with_state(DownloadState::Cancelled)
+            })
+            .collect();
+        self.shared
+            .deps
+            .emit(user, DownloadEvent::Progress(cancelled))
+            .await;
+        Ok(())
+    }
+
+    /// Deletes `files` of a stopped `job`, except any an import needs since. Those still on disk.
+    async fn delete_downloads(&self, job: &ImportJob, files: &[PathBuf]) -> Vec<FileLeft> {
+        let Some(root) = &job.cleanup_root else {
+            return vec![];
+        };
+        let needed = self.shared.active_staging_paths();
+        let (keep, delete): (Vec<PathBuf>, Vec<PathBuf>) = files
+            .iter()
+            .cloned()
+            .partition(|file| needed.contains(file));
+        let mut left: Vec<FileLeft> = keep
+            .into_iter()
+            .map(|path| FileLeft {
+                path,
+                failure: not_deleted("another import needs it"),
+            })
+            .collect();
+        for (path, e) in job.discard_staged(&delete, root).await {
+            warn!(
+                "Could not delete the discarded import {}: {e}",
+                path.display()
+            );
+            // A file gone already is not left, nor is a folder left behind.
+            if e.kind() != std::io::ErrorKind::NotFound && delete.contains(&path) {
+                left.push(FileLeft {
+                    path,
+                    failure: not_deleted(&e.to_string()),
+                });
             }
         }
-        Ok(Discarded { job, files_left })
-    }
-
-    /// Drops the kept jobs of `items` and dismisses their slots (D5).
-    pub fn forget_retries(&self, user: &UserId, items: &[String]) {
-        let dropped = self.shared.retries.forget(user, items);
-        self.shared.dismiss(dropped);
-    }
-
-    /// Drops only non-attention entries from `items` (for "Clear completed"):
-    /// active skipped and needs-attention jobs stay kept and their staged files
-    /// are never touched.
-    pub fn forget_terminal_retries(&self, user: &UserId, items: &[String]) {
-        let dropped = self.shared.retries.forget_terminal(user, items);
-        self.shared.dismiss(dropped);
+        left
     }
 }
 
@@ -1249,16 +1337,28 @@ pub async fn discard_import_for(user: &UserId, item: &str) -> Result<Discarded, 
     IMPORT_QUEUE.discard(user, item).await
 }
 
-pub fn forget_retries(user: &UserId, items: &[String]) {
-    IMPORT_QUEUE.forget_retries(user, items);
+pub async fn preview_discard_for(
+    user: &UserId,
+    item: &str,
+) -> Result<DiscardPreview, ImportRefusal> {
+    IMPORT_QUEUE
+        .preview_discard(user, RetryKey::Item(item))
+        .await
 }
 
-pub fn forget_terminal_retries(user: &UserId, items: &[String]) {
-    IMPORT_QUEUE.forget_terminal_retries(user, items);
+pub async fn discard_reviewed_for(
+    user: &UserId,
+    item: &str,
+    scope: &str,
+) -> Result<DiscardOutcome, ImportRefusal> {
+    IMPORT_QUEUE
+        .discard_reviewed(user, RetryKey::Item(item), scope)
+        .await
 }
 
 #[cfg(test)]
 mod tests {
+    use super::RetryKey;
     use crate::auth::UserId;
     use crate::import_queue::choice::{
         files_gone, no_choices, not_an_id, nothing_to_retry, unknown_candidate,
@@ -1270,11 +1370,12 @@ mod tests {
     use crate::import_queue::{ImportJob, ImportMode, ImportQueue};
     use crate::ledger::{JobEvent, JobState as LedgerState};
     use shared::download::{
-        AsIsTagOverrides, DownloadProgress, DownloadState, ImportChoice, JobSlot, KeptImport,
-        MatchChoices, MatchKind,
+        AsIsTagOverrides, DiscardOutcome, DiscardReport, DownloadProgress, DownloadState,
+        ImportChoice, JobSlot, KeptImport, MatchChoices, MatchKind,
     };
     use shared::failure::FailureCode;
     use soulbeet::{DriverChoice, FailKind, ImportResult};
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -1723,7 +1824,10 @@ mod tests {
                 }
                 "evict" => {
                     let evicted = queue.kept(&alice(), "a").unwrap();
-                    queue.forget_retries(&alice(), &["a".into()]);
+                    let taken = |_: &ImportJob| Ok(());
+                    (queue.shared.retries)
+                        .take(&alice(), RetryKey::Item("a"), taken)
+                        .unwrap();
                     queue.shared.cleanup_evicted(vec![evicted]).await;
                 }
                 _ => {
@@ -2145,38 +2249,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn forget_drops_entries() {
-        let tmp = tempfile::tempdir().unwrap();
-        let lib = tmp.path().join("lib");
-        let (queue, stub, _) = queue(StubImporter::new());
-        for item in ["a", "b"] {
-            stub.script(ImportResult::failed(
-                FailKind::Beets,
-                "beets exited with code 1".into(),
-            ));
-            let failing = owned(
-                job(file(tmp.path(), &format!("dl/{item}.flac")), &lib),
-                &alice(),
-                &[item],
-            );
-            finish(queue.submit(failing).await).await;
-        }
-
-        queue.forget_retries(&bob(), &["b".into()]);
-        queue.forget_retries(&alice(), &["a".into()]);
-
-        assert_eq!(
-            queue.retry(&alice(), "a", ImportChoice::Auto).await,
-            Err(nothing_to_retry())
-        );
-        assert_eq!(
-            queue.retry(&bob(), "b", ImportChoice::Auto).await,
-            Err(nothing_to_retry())
-        );
-        assert_eq!(queue.retry(&alice(), "b", ImportChoice::Auto).await, Ok(()));
-    }
-
     /// Minimal valid 1-frame silent FLAC for testing tag stamping end-to-end.
     fn minimal_flac() -> Vec<u8> {
         let mut out = b"fLaC".to_vec();
@@ -2394,39 +2466,239 @@ mod tests {
         assert_eq!(seen[2].0, vec![f2]);
     }
 
-    #[tokio::test]
-    async fn forget_terminal_retries_never_hides_active_skipped_items() {
-        let tmp = tempfile::tempdir().unwrap();
-        let lib = tmp.path().join("lib");
-        let (queue, stub, _) = queue(StubImporter::new());
-
+    /// An album kept for `user` with a match to pick: its files under `folder`, one row each.
+    async fn kept_album(
+        queue: &ImportQueue,
+        stub: &StubImporter,
+        root: &Path,
+        user: &UserId,
+        files: &[&str],
+    ) -> Vec<PathBuf> {
+        let paths: Vec<PathBuf> = files.iter().map(|name| file(root, name)).collect();
+        let mut album = owned(job(root.join("album"), &root.join("lib")), user, files);
+        album.mode = ImportMode::Album;
+        album.files = paths.clone();
+        album.cleanup_root = Some(root.to_path_buf());
         stub.script(no_match(2));
-        let skipped_job = owned(
-            job(file(tmp.path(), "dl/skipped.flac"), &lib),
-            &alice(),
-            &["skipped"],
-        );
-        finish(queue.submit(skipped_job).await).await;
+        finish(queue.submit(album).await).await;
+        paths
+    }
 
-        stub.script(ImportResult::failed(
-            FailKind::Beets,
-            "beets exited with code 1".into(),
-        ));
-        let failed_job = owned(
-            job(file(tmp.path(), "dl/failed.flac"), &lib),
-            &alice(),
-            &["failed"],
-        );
-        finish(queue.submit(failed_job).await).await;
+    #[tokio::test]
+    async fn a_reviewed_discard_deletes_what_was_shown_and_nothing_else() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (queue, stub, deps) = queue(StubImporter::new());
+        let names = [
+            "album/CD1/01.flac",
+            "album/CD1/02.flac",
+            "album/CD2/01.flac",
+        ];
+        let files = kept_album(&queue, &stub, tmp.path(), &alice(), &names).await;
+        let neighbour = file(tmp.path(), "album/CD1/someone else.flac");
+        let song = file(tmp.path(), "lib/Night Garden/01.flac");
+        let key = RetryKey::Item(names[1]);
 
-        queue.forget_terminal_retries(&alice(), &["skipped".into(), "failed".into()]);
-
-        // Active skipped import stays kept; non-attention failed entry was dropped.
-        assert!(queue.import_choices(&alice(), "skipped").is_ok());
         assert_eq!(
-            queue.import_choices(&alice(), "failed"),
+            queue.preview_discard(&bob(), key).await.unwrap_err(),
+            nothing_to_retry()
+        );
+        let preview = queue.preview_discard(&alice(), key).await.unwrap();
+        assert_eq!(preview.items, names);
+        assert_eq!(preview.files, ["CD1/01.flac", "CD1/02.flac", "CD2/01.flac"]);
+        assert!(files.iter().all(|file| file.exists()));
+        assert!(queue.import_choices(&alice(), names[0]).is_ok());
+
+        let confirm = |user: UserId| {
+            let (queue, scope) = (&queue, &preview.scope);
+            async move { queue.discard_reviewed(&user, key, scope).await }
+        };
+        assert_eq!(confirm(bob()).await, Err(nothing_to_retry()));
+        // Pressed twice, it runs once.
+        let (first, second) = tokio::join!(confirm(alice()), confirm(alice()));
+        let report = DiscardReport {
+            items: names.map(String::from).into(),
+            deleted: 3,
+            left: vec![],
+        };
+        let (done, refused) = match first.is_ok() {
+            true => (first, second),
+            false => (second, first),
+        };
+        assert_eq!(done, Ok(DiscardOutcome::Discarded(report)));
+        assert_eq!(refused, Err(nothing_to_retry()));
+        assert!(!files.iter().any(|file| file.exists()));
+        assert!(neighbour.exists() && song.exists());
+        let last = deps.rows_for(&alice()).pop().unwrap();
+        assert!(last
+            .iter()
+            .all(|row| row.state == DownloadState::Cancelled && !row.retryable));
+        assert_eq!(last.len(), 3);
+        assert_eq!(stub.calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_discard_is_refused_once_a_file_shown_is_another_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (queue, stub, _) = queue(StubImporter::new());
+        let names = ["album/01.flac", "album/02.flac"];
+        let files = kept_album(&queue, &stub, tmp.path(), &alice(), &names).await;
+        let key = RetryKey::Item(names[0]);
+        let shown = queue.preview_discard(&alice(), key).await.unwrap();
+
+        std::fs::rename(&files[1], tmp.path().join("original.flac")).unwrap();
+        std::fs::write(&files[1], b"another download").unwrap();
+        let answer = queue.discard_reviewed(&alice(), key, &shown.scope).await;
+        let Ok(DiscardOutcome::Changed(now)) = answer else {
+            panic!("{answer:?}")
+        };
+        assert_eq!(now.files, ["01.flac"]);
+        assert!(files.iter().all(|file| file.exists()));
+        assert!(queue.import_choices(&alice(), names[0]).is_ok());
+
+        // Confirmed again, the file that took its place stays.
+        let answer = queue.discard_reviewed(&alice(), key, &now.scope).await;
+        assert!(matches!(answer, Ok(DiscardOutcome::Discarded(r)) if r.deleted == 1));
+        assert!(!files[0].exists());
+        assert_eq!(std::fs::read(&files[1]).unwrap(), b"another download");
+    }
+
+    #[tokio::test]
+    async fn a_song_kept_again_since_is_left_out_of_the_old_albums_discard() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (queue, stub, deps) = queue(StubImporter::new());
+        let names = ["album/01.flac", "album/02.flac"];
+        let files = kept_album(&queue, &stub, tmp.path(), &alice(), &names).await;
+        let key = RetryKey::Item(names[0]);
+        let shown = queue.preview_discard(&alice(), key).await.unwrap();
+
+        // The same song and path, kept by an import of its own.
+        stub.script(no_match(1));
+        let mut later = owned(
+            job(files[1].clone(), &tmp.path().join("lib")),
+            &alice(),
+            &[names[1]],
+        );
+        later.owner.as_mut().unwrap().rows[0].job = Some(JobSlot {
+            job: "j2".into(),
+            slot: 0,
+        });
+        later.cleanup_root = Some(tmp.path().to_path_buf());
+        finish(queue.submit(later).await).await;
+
+        let answer = queue.discard_reviewed(&alice(), key, &shown.scope).await;
+        let Ok(DiscardOutcome::Changed(now)) = answer else {
+            panic!("{answer:?}")
+        };
+        assert_eq!(now.items, names[..1]);
+        assert_eq!(now.files, ["01.flac"]);
+        assert!(files.iter().all(|file| file.exists()));
+
+        let answer = queue.discard_reviewed(&alice(), key, &now.scope).await;
+        assert!(matches!(answer, Ok(DiscardOutcome::Discarded(_))));
+        assert!(!files[0].exists() && files[1].exists());
+        assert!(queue.import_choices(&alice(), names[1]).is_ok());
+        let last = deps.rows_for(&alice()).pop().unwrap();
+        assert_eq!(last.iter().map(|r| &r.item).collect::<Vec<_>>(), [names[0]]);
+    }
+
+    #[tokio::test]
+    async fn a_file_another_listener_still_waits_on_is_not_deleted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (queue, stub, _) = queue(StubImporter::new());
+        let names = ["album/01.flac", "album/02.flac"];
+        let files = kept_album(&queue, &stub, tmp.path(), &alice(), &names).await;
+        stub.script(no_match(1));
+        let theirs = owned(
+            job(files[1].clone(), &tmp.path().join("bob")),
+            &bob(),
+            &[names[1]],
+        );
+        finish(queue.submit(theirs).await).await;
+
+        let key = RetryKey::Item(names[1]);
+        let shown = queue.preview_discard(&alice(), key).await.unwrap();
+        assert_eq!(shown.items, names);
+        assert_eq!(shown.files, ["01.flac"]);
+        let answer = queue.discard_reviewed(&alice(), key, &shown.scope).await;
+        assert!(matches!(answer, Ok(DiscardOutcome::Discarded(_))));
+        assert!(!files[0].exists() && files[1].exists());
+        assert!(queue.import_choices(&bob(), names[1]).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_retry_that_came_first_wins_over_a_discard() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (queue, stub, deps) = queue(StubImporter::new());
+        let names = ["album/01.flac", "album/02.flac"];
+        let files = kept_album(&queue, &stub, tmp.path(), &alice(), &names).await;
+        let (key, alice) = (RetryKey::Item(names[0]), alice());
+        let shown = queue.preview_discard(&alice, key).await.unwrap();
+
+        let (retried, discarded) = tokio::join!(
+            queue.retry(&alice, names[1], ImportChoice::Auto),
+            queue.discard_reviewed(&alice, key, &shown.scope),
+        );
+        assert_eq!(retried, Ok(()));
+        assert_eq!(discarded, Err(nothing_to_retry()));
+        until_imported(&deps, names[0]).await;
+        assert!(files.iter().all(|file| file.exists()));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_discard_names_each_file_it_could_not_delete() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (queue, stub, _) = queue(StubImporter::new());
+        let names = ["album/CD1/01.flac", "album/CD2/01.flac"];
+        let files = kept_album(&queue, &stub, tmp.path(), &alice(), &names).await;
+        let key = RetryKey::Item(names[0]);
+        let shown = queue.preview_discard(&alice(), key).await.unwrap();
+
+        let locked = tmp.path().join("album/CD2");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let answer = queue.discard_reviewed(&alice(), key, &shown.scope).await;
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let report = DiscardReport {
+            items: names.map(String::from).into(),
+            deleted: 1,
+            left: vec!["CD2/01.flac".into()],
+        };
+        assert_eq!(answer, Ok(DiscardOutcome::Discarded(report)));
+        assert!(!files[0].exists() && files[1].exists());
+        // Its matching stopped all the same.
+        assert_eq!(
+            queue.preview_discard(&alice(), key).await,
             Err(nothing_to_retry())
         );
+    }
+
+    /// Files Soulbeet did not download, such as an upload's, are not its to delete.
+    #[tokio::test]
+    async fn a_kept_import_of_other_files_only_stops() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (queue, stub, _) = queue(StubImporter::new());
+        let source = file(tmp.path(), "mine/a.flac");
+        stub.script(no_match(1));
+        let kept = owned(
+            job(source.clone(), &tmp.path().join("lib")),
+            &alice(),
+            &["a"],
+        );
+        finish(queue.submit(kept).await).await;
+
+        let key = RetryKey::Item("a");
+        let shown = queue.preview_discard(&alice(), key).await.unwrap();
+        assert!(shown.files.is_empty());
+        let answer = queue.discard_reviewed(&alice(), key, &shown.scope).await;
+        let report = DiscardReport {
+            items: vec!["a".into()],
+            deleted: 0,
+            left: vec![],
+        };
+        assert_eq!(answer, Ok(DiscardOutcome::Discarded(report)));
+        assert!(source.exists());
     }
 
     #[test]

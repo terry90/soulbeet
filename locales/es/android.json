@@ -152,7 +152,6 @@
   "android_common_apply": "Aplicar",
   "android_common_use": "Usar",
   "android_common_get": "Obtener",
-  "android_common_discard": "Descartar",
   "android_common_view": "Ver",
   "android_common_loading": "Cargando...",
   "android_common_syncing": "Sincronizando...",
@@ -220,10 +219,6 @@
   "android_plural_remaining": {
     "one": "{count} restante",
     "other": "{count} restantes"
-  },
-  "android_plural_transfers_attention": {
-    "one": "{count} transferencia requiere tu atención. Toca Elegir coincidencia abajo para terminar la importación.",
-    "other": "{count} transferencias requieren tu atención. Toca Elegir coincidencia abajo para terminar la importación."
   },
   "android_plural_more_tracks": {
     "one": "+ {count} canción más",
@@ -750,10 +745,8 @@
   "android_qr_http_dialog_body": "Este código QR conecta por HTTP sin cifrar ({url}) fuera de tu red local. Continúa solo si confías en esta conexión.",
   "android_qr_continue_anyway": "Continuar de todos modos",
   "android_transfers_title": "Transferencias",
-  "android_transfers_live": "EN VIVO",
   "android_transfers_connecting": "CONECTANDO",
   "android_transfers_disconnected": "DESCONECTADO",
-  "android_transfers_clear_finished": "Limpiar terminadas",
   "android_transfers_offline_sub": "Vuelve en línea para ver descargas activas y elegir coincidencias.",
   "android_transfers_empty_title": "Sin transferencias activas",
   "android_transfers_empty_sub": "Las descargas iniciadas desde Buscar, Descubrir o la web aparecerán aquí en vivo.",
@@ -764,6 +757,8 @@
   "android_transfers_group_progress": "{completed} de {total} en biblioteca · {pct}%",
   "android_transfers_hide_picker": "Ocultar selector",
   "android_transfers_choose_match": "Elegir coincidencia",
+  "android_transfers_needs_match": "Necesita coincidencia",
+  "android_transfers_choose_match_hint": "Elige el lanzamiento correcto para añadir estas canciones a tu biblioteca.",
   "android_transfers_match_picker": "Selector de coincidencia",
   "android_transfers_match_picker_sub": "Elige la edición correcta o importa conservando las etiquetas.",
   "android_transfers_import_as_is": "Importar tal cual",
@@ -774,7 +769,6 @@
   "android_transfers_matched_tracks": "{matched}/{total} canciones",
   "android_transfers_differs": "Difiere: {fields}",
   "android_transfers_cancel_cd": "Cancelar transferencia",
-  "android_transfers_discard_cd": "Descartar transferencia",
   "android_share_send_to": "Enviar a Soulbeet",
   "android_share_looking_up": "Buscando enlace compartido...",
   "android_share_starting_playback": "Iniciando reproducción...",

@@ -813,8 +813,13 @@
   "downloads.loading_active": "Cargando transferencias activas...",
   "downloads.empty_drawer_hint": "Las descargas que inicies aparecerán aquí con progreso en vivo.",
   "downloads.empty_inline_hint": "Las descargas iniciadas desde Buscar aparecen aquí con progreso y controles de coincidencia.",
-  "downloads.clear_completed_n": "Limpiar completadas ({count})",
-  "downloads.clear_completed": "Limpiar completadas",
+  "downloads.clear_history_n": "Borrar historial ({count})",
+  "downloads.clear_history_hint": "Al borrar el historial, la música sigue en tu biblioteca.",
+  "downloads.songs_done_of": {
+    "one": "{done} de {count} canción",
+    "other": "{done} de {count} canciones"
+  },
+  "downloads.dismiss": "Quitar de la lista",
   "downloads.state_queued": "En cola",
   "downloads.state_downloading": "Descargando",
   "downloads.state_downloaded": "Descargado",
@@ -846,8 +851,40 @@
   "downloads.queued_pos_source": "En cola #{pos} en fuente",
   "downloads.queued_at_source": "En cola en la fuente",
   "downloads.queued_pos": "En cola #{pos}",
-  "downloads.confirm_delete": "Confirmar eliminación",
-  "downloads.discard": "Descartar",
+  "downloads.discard_files": "Descartar archivos descargados…",
+  "downloads.discard_heading": "Descartar archivos descargados",
+  "downloads.discard_checking": "Comprobando los archivos descargados…",
+  "downloads.discard_title": {
+    "one": "¿Eliminar {count} archivo descargado de {name}?",
+    "other": "¿Eliminar {count} archivos descargados de {name}?"
+  },
+  "downloads.discard_hint": "Se dejará de buscar coincidencia para estas copias. Las canciones que ya están en tu biblioteca se conservan.",
+  "downloads.discard_changed": "Estos archivos cambiaron mientras los revisabas. Vuelve a comprobar la lista.",
+  "downloads.discard_keep": "Conservar archivos",
+  "downloads.discard_confirm": {
+    "one": "Eliminar {count} archivo",
+    "other": "Eliminar {count} archivos"
+  },
+  "downloads.discard_done": {
+    "one": "Se eliminó {count} archivo descargado",
+    "other": "Se eliminaron {count} archivos descargados"
+  },
+  "downloads.discard_none_title": "¿Dejar de buscar coincidencia para {name}?",
+  "downloads.discard_none_hint": "No quedan archivos descargados que eliminar. Las canciones que ya están en tu biblioteca se conservan.",
+  "downloads.discard_none_confirm": "Dejar de buscar",
+  "downloads.discard_none_done": "Ya no se busca coincidencia para {name}",
+  "downloads.discard_left_title": {
+    "one": "No se pudo eliminar {count} archivo",
+    "other": "No se pudieron eliminar {count} archivos"
+  },
+  "downloads.discard_left_hint": {
+    "one": "Se dejó de buscar coincidencia y se eliminó {count} archivo. Siguen en la carpeta de descargas:",
+    "other": "Se dejó de buscar coincidencia y se eliminaron {count} archivos. Siguen en la carpeta de descargas:"
+  },
+  "downloads.discard_gone": "Ya no queda nada pendiente aquí. Estos archivos ya se importaron, se reintentaron o se descartaron.",
+  "downloads.discard_unsupported": "Actualiza Soulbeet en tu servidor para descartar estos archivos. Esta versión no puede mostrarte qué eliminaría, así que no se eliminó nada.",
+  "downloads.discard_unconfirmed": "El servidor no respondió, así que puede que los archivos ya se hayan eliminado. Vuelve a comprobarlo antes de decidir.",
+  "downloads.discard_check_again": "Volver a comprobar",
   "downloads.tech_details": "Detalles técnicos",
   "downloads.label_service": "Servicio:",
   "downloads.label_source": "Fuente:",
@@ -941,7 +978,6 @@
   "downloads.picker_musicbrainz": "MusicBrainz",
   "downloads.picker_edit_tags": "Editar etiquetas",
   "downloads.picker_differences": "Diferencias · {fields}",
-  "downloads.picker_discard_hint": "Se eliminarán los archivos descargados.",
   "downloads.picker_import_singletons": "Importar pistas por separado",
   "downloads.picker_suggested": "Coincidencias sugeridas",
   "downloads.picker_import_match": "Importar con esta coincidencia",
@@ -958,7 +994,6 @@
   "downloads.picker_artist_req": "Artista (obligatorio)",
   "downloads.picker_title_req": "Título (obligatorio)",
   "downloads.picker_album_opt": "Álbum (opcional)",
-  "downloads.picker_discard_files": "Descartar y borrar archivos",
   "search.sources_btn": "Buscar fuentes",
   "search.direct_escape_toggle": "¿No lo encontraste? Buscar fuentes directamente",
   "search.direct_escape_heading": "Buscar fuentes de descarga directamente",
@@ -1304,7 +1339,6 @@
     "other": "Se limpiaron {count} importaciones finalizadas"
   },
   "activity.clear_failed": "Error al limpiar: {err}",
-  "activity.clear_finished": "Limpiar finalizadas",
   "activity.loading_playlist_imports": "Cargando importaciones de playlists...",
   "activity.no_playlist_imports": "Aún no hay importaciones de playlists. Importa una desde Spotify, YouTube Music, Deezer o ListenBrainz en Biblioteca.",
   "activity.job_retry_queued": "Importación en cola para reintentar",

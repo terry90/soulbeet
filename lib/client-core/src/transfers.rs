@@ -8,8 +8,9 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use shared::download::{
-    apply_snapshot, AcquireAndPlayEvent, AutoDownloadEvent, DownloadEvent, DownloadProgress,
-    DownloadState, ImportChoice, IndexState, MatchChoices, SkipKind,
+    apply_discard, apply_snapshot, batch_album, clear_history, dismiss_rows, AcquireAndPlayEvent,
+    AutoDownloadEvent, DiscardOutcome, DiscardReply, DownloadEvent, DownloadProgress,
+    DownloadState, ImportChoice, ImportRefusal, IndexState, KeptImport, MatchChoices, SkipKind,
 };
 use shared::events::{CurationPatch, DomainRevisions, StateDomain};
 use shared::navidrome::DiscoveryProgress;
@@ -76,7 +77,12 @@ pub struct TransferItem {
     pub candidate_count: Option<u32>,
     pub can_retry: bool,
     pub can_cancel: bool,
+    /// The server keeps its downloaded files, which only a confirmed discard deletes.
     pub can_discard: bool,
+    /// "Clear history" takes it off the list (`DownloadProgress::is_history`).
+    pub can_clear: bool,
+    /// No history, but its listener may take it off the list (`DownloadProgress::can_dismiss`).
+    pub can_dismiss: bool,
     pub needs_attention: bool,
     pub is_active: bool,
 }
@@ -87,6 +93,10 @@ pub struct TransferGroup {
     pub group_id: String,
     pub batch_id: Option<String>,
     pub label: String,
+    /// The album, or the song of a single one.
+    pub title: String,
+    pub artist: String,
+    /// The rows on the list. The counts below also cover those cleared from an unfinished album.
     pub items: Vec<TransferItem>,
     pub progress: f64,
     pub active_count: u32,
@@ -96,6 +106,12 @@ pub struct TransferGroup {
     pub can_pick_match: bool,
     /// Representative `item` key in this group for loading/submitting Match Picker choices.
     pub match_item_key: Option<String>,
+    /// The `item` whose kept download a discard of this group is about.
+    pub discard_item_key: Option<String>,
+    /// Every row on the list is finished history.
+    pub is_history: bool,
+    /// Nothing of the group moves or is kept, and some of it is no history.
+    pub can_dismiss: bool,
     pub status_label: String,
 }
 
@@ -518,108 +534,92 @@ impl TransfersClient {
         self.post_unit(&url, &body).await
     }
 
-    /// Discards or forgets transfer rows on the server and removes them from the local snapshot.
-    ///
-    /// Retryable skipped or failed imports are discarded via `POST /api/downloads/discard`
-    /// (with `{ "item": key }`, which deletes staged files on disk and returns all sibling keys
-    /// for the discarded job; falls back to `POST /api/downloads/forget-retries` on older servers
-    /// that return 404/405). Terminal rows use `POST /api/downloads/forget-retries`.
-    pub async fn discard_transfers(&self, items: &[String]) -> CoreResult<()> {
-        let cleaned: Vec<String> = items
-            .iter()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
-        if cleaned.is_empty() {
-            return Ok(());
-        }
+    /// Takes those of `items` that are finished history off the list, and returns how many. The
+    /// server is not asked: it keeps no list of them, and every kept download stays kept.
+    pub async fn clear_history(&self, items: &[String]) -> u32 {
+        let cleared = self.update_rows(|rows| clear_history(rows, items)).await;
+        u32::try_from(cleared).unwrap_or(u32::MAX)
+    }
 
-        let (retryable_items, mut forget_items): (Vec<String>, Vec<String>) = {
-            let st = self.inner.read().await;
-            let mut retryable = Vec::new();
-            let mut forget = Vec::new();
-            for key in &cleaned {
-                let is_kept_retry = st.raw_rows.get(key).is_some_and(|row| {
-                    row.retryable
-                        && matches!(
-                            row.state,
-                            DownloadState::ImportSkipped | DownloadState::Failed(_)
-                        )
-                        && row.skip != Some(SkipKind::AlreadyInLibrary)
-                });
-                if is_kept_retry {
-                    retryable.push(key.clone());
-                } else {
-                    forget.push(key.clone());
-                }
-            }
-            (retryable, forget)
+    /// Takes those of `items` off the list that ended with nothing kept, such as failed downloads,
+    /// and returns how many. The server is not asked.
+    pub async fn dismiss(&self, items: &[String]) -> u32 {
+        let dismissed = self.update_rows(|rows| dismiss_rows(rows, items)).await;
+        u32::try_from(dismissed).unwrap_or(u32::MAX)
+    }
+
+    /// Asks what discarding the download kept for `item` would delete
+    /// (`POST /api/downloads/discard-preview`).
+    pub async fn preview_discard(&self, item: &str) -> CoreResult<DiscardReply> {
+        let url = self.endpoint_url("/api/downloads/discard-preview")?;
+        let body = json!({ "item": item });
+        let resp = self.authorized_post(&url).await.json(&body).send().await?;
+        if !resp.status().is_success() {
+            return self.discard_refused(item, resp).await;
+        }
+        Ok(DiscardReply::Review(resp.json().await?))
+    }
+
+    /// Discards the download kept for `item` as its listener reviewed it, `scope` being the
+    /// preview's (`POST /api/downloads/discard-files`).
+    pub async fn discard_downloads(&self, item: &str, scope: &str) -> CoreResult<DiscardReply> {
+        let url = self.endpoint_url("/api/downloads/discard-files")?;
+        let body = json!({ "item": item, "scope": scope });
+        let resp = match self.authorized_post(&url).await.json(&body).send().await {
+            Ok(resp) => resp,
+            // The request never left.
+            Err(e) if e.is_connect() => return Err(e.into()),
+            Err(_) => return Ok(DiscardReply::Unconfirmed),
         };
-
-        let mut removed_keys: HashSet<String> = HashSet::new();
-        let mut discard_unsupported = false;
-
-        if !retryable_items.is_empty() {
-            let discard_url = self.endpoint_url("/api/downloads/discard")?;
-            for key in retryable_items {
-                if removed_keys.contains(&key) {
-                    continue;
-                }
-                if discard_unsupported {
-                    forget_items.push(key);
-                    continue;
-                }
-                let resp = self
-                    .authorized_post(&discard_url)
-                    .await
-                    .json(&json!({ "item": key }))
-                    .send()
-                    .await?;
-
-                let status = resp.status();
-                if status.as_u16() == 404 || status.as_u16() == 405 {
-                    discard_unsupported = true;
-                    forget_items.push(key);
-                } else if status.is_success() {
-                    if let Ok(siblings) = resp.json::<Vec<String>>().await {
-                        for sibling in siblings {
-                            removed_keys.insert(sibling);
-                        }
-                    }
-                    removed_keys.insert(key);
-                } else {
-                    let body = extract_server_error(resp.text().await.unwrap_or_default());
-                    return Err(CoreError::ServerHttp {
-                        status: status.as_u16(),
-                        body,
-                    });
-                }
-            }
+        if resp.status().is_server_error() {
+            return Ok(DiscardReply::Unconfirmed);
         }
-
-        let remaining_forget: Vec<String> = forget_items
-            .into_iter()
-            .filter(|k| !removed_keys.contains(k))
-            .collect();
-        if !remaining_forget.is_empty() {
-            let forget_url = self.endpoint_url("/api/downloads/forget-retries")?;
-            self.post_unit(&forget_url, &json!({ "items": remaining_forget }))
-                .await?;
-            for key in remaining_forget {
-                removed_keys.insert(key);
-            }
+        if !resp.status().is_success() {
+            return self.discard_refused(item, resp).await;
         }
-
-        let snap = {
-            let mut st = self.inner.write().await;
-            for key in &removed_keys {
-                st.raw_rows.remove(key);
-                st.reported_imported.remove(key);
-            }
-            build_snapshot(st.connected, &st.raw_rows)
+        let Ok(outcome) = resp.json::<DiscardOutcome>().await else {
+            return Ok(DiscardReply::Unconfirmed);
         };
-        let _ = self.snapshot_tx.send(snap);
-        Ok(())
+        let reply = DiscardReply::from(outcome);
+        self.update_rows(|rows| apply_discard(rows, item, &reply))
+            .await;
+        Ok(reply)
+    }
+
+    /// A server without the reviewed discard answers 404 or 405. Nothing else is tried on it: its
+    /// own discard deletes unseen.
+    async fn discard_refused(
+        &self,
+        item: &str,
+        resp: reqwest::Response,
+    ) -> CoreResult<DiscardReply> {
+        let status = resp.status().as_u16();
+        let body = resp.text().await.unwrap_or_default();
+        match status {
+            404 | 405 => Ok(DiscardReply::Unsupported),
+            409 if refusal_kept(&body) == Some(KeptImport::Gone) => {
+                self.update_rows(|rows| apply_discard(rows, item, &DiscardReply::Gone))
+                    .await;
+                Ok(DiscardReply::Gone)
+            }
+            _ => Err(CoreError::ServerHttp {
+                status,
+                body: extract_server_error(body),
+            }),
+        }
+    }
+
+    async fn update_rows<T>(
+        &self,
+        change: impl FnOnce(&mut HashMap<String, DownloadProgress>) -> T,
+    ) -> T {
+        let mut guard = self.inner.write().await;
+        let st = &mut *guard;
+        let changed = change(&mut st.raw_rows);
+        let rows = &st.raw_rows;
+        st.reported_imported.retain(|item| rows.contains_key(item));
+        let _ = self.snapshot_tx.send(build_snapshot(st.connected, rows));
+        changed
     }
 
     /// Changes the authenticated user's password via `POST /api/users/password`.
@@ -1004,7 +1004,19 @@ pub(crate) fn build_snapshot(
     connected: bool,
     raw_rows: &HashMap<String, DownloadProgress>,
 ) -> TransferSnapshot {
-    let mut items: Vec<TransferItem> = raw_rows.values().map(map_transfer_item).collect();
+    let mut items: Vec<TransferItem> = (raw_rows.values())
+        .filter(|row| !row.cleared)
+        .map(map_transfer_item)
+        .collect();
+    let mut cleared: HashMap<&str, Vec<TransferItem>> = HashMap::new();
+    for row in raw_rows.values().filter(|row| row.cleared) {
+        if let Some(batch) = row.batch_id.as_deref() {
+            cleared
+                .entry(batch)
+                .or_default()
+                .push(map_transfer_item(row));
+        }
+    }
     items.sort_by(|a, b| {
         transfer_sort_rank(a)
             .cmp(&transfer_sort_rank(b))
@@ -1044,26 +1056,36 @@ pub(crate) fn build_snapshot(
                         })
                         .unwrap_or_else(|| "Transfer".to_string())
                 });
-            let total_count = u32::try_from(group_items.len()).unwrap_or(u32::MAX);
-            let active_count = u32::try_from(
-                group_items.iter().filter(|i| i.is_active).count(),
-            )
-            .unwrap_or(u32::MAX);
-            let needs_attention_count = u32::try_from(
-                group_items.iter().filter(|i| i.needs_attention).count(),
-            )
-            .unwrap_or(u32::MAX);
+            let artist = group_items
+                .first()
+                .map(|i| i.artist.clone())
+                .unwrap_or_default();
+            let title = match group_items.as_slice() {
+                [only] if only.batch_label.is_none() => only.title.clone(),
+                _ => batch_album(&label).to_string(),
+            };
+            let taken_off = batch_id.as_deref().and_then(|batch| cleared.get(batch));
+            let all_items: Vec<&TransferItem> = group_items
+                .iter()
+                .chain(taken_off.into_iter().flatten())
+                .collect();
+            let total_count = u32::try_from(all_items.len()).unwrap_or(u32::MAX);
+            let active_count = u32::try_from(group_items.iter().filter(|i| i.is_active).count())
+                .unwrap_or(u32::MAX);
+            let needs_attention_count =
+                u32::try_from(group_items.iter().filter(|i| i.needs_attention).count())
+                    .unwrap_or(u32::MAX);
             let completed_count = u32::try_from(
-                group_items
+                all_items
                     .iter()
                     .filter(|i| i.state == TransferState::InLibrary)
                     .count(),
             )
             .unwrap_or(u32::MAX);
-            let progress = if group_items.is_empty() {
+            let progress = if all_items.is_empty() {
                 0.0
             } else {
-                let sum: f64 = group_items
+                let sum: f64 = all_items
                     .iter()
                     .map(|i| match i.state {
                         TransferState::InLibrary => 100.0,
@@ -1071,13 +1093,17 @@ pub(crate) fn build_snapshot(
                         _ => i.progress.clamp(0.0, 100.0),
                     })
                     .sum();
-                (sum / group_items.len() as f64).clamp(0.0, 100.0)
+                (sum / all_items.len() as f64).clamp(0.0, 100.0)
             };
             let match_item_key = group_items
                 .iter()
                 .find(|i| i.can_retry)
                 .map(|i| i.item.clone());
             let can_pick_match = match_item_key.is_some();
+            let discard_item_key = match_item_key.clone().or_else(|| {
+                let kept = group_items.iter().find(|i| i.can_discard)?;
+                Some(kept.item.clone())
+            });
             let status_label = if needs_attention_count > 0 {
                 if group_items
                     .iter()
@@ -1112,10 +1138,16 @@ pub(crate) fn build_snapshot(
                 "Finished".to_string()
             };
 
+            let is_history = group_items.iter().all(|i| i.can_clear);
+            let can_dismiss =
+                !is_history && group_items.iter().all(|i| i.can_clear || i.can_dismiss);
+
             TransferGroup {
                 group_id,
                 batch_id,
                 label,
+                title,
+                artist,
                 items: group_items,
                 progress,
                 active_count,
@@ -1124,6 +1156,9 @@ pub(crate) fn build_snapshot(
                 total_count,
                 can_pick_match,
                 match_item_key,
+                discard_item_key,
+                is_history,
+                can_dismiss,
                 status_label,
             }
         })
@@ -1234,7 +1269,6 @@ fn map_transfer_item(row: &DownloadProgress) -> TransferItem {
     let is_active = row.in_flight();
     let can_cancel = matches!(row.state, DownloadState::Queued | DownloadState::InProgress);
     let can_retry = row.retryable && matches!(state, TransferState::NeedsMatch | TransferState::Failed);
-    let can_discard = !is_active;
 
     TransferItem {
         id: row.id.clone(),
@@ -1256,7 +1290,9 @@ fn map_transfer_item(row: &DownloadProgress) -> TransferItem {
         candidate_count,
         can_retry,
         can_cancel,
-        can_discard,
+        can_discard: row.keeps_download(),
+        can_clear: row.is_history(),
+        can_dismiss: row.can_dismiss(),
         needs_attention,
         is_active,
     }
@@ -1357,6 +1393,14 @@ fn extract_auth_cookie_from_headers(headers: &reqwest::header::HeaderMap) -> Opt
         }
     }
     None
+}
+
+/// Whether the import a request was refused for is still kept, from the refusal's body.
+fn refusal_kept(body: &str) -> Option<KeptImport> {
+    let mut answer: Value = serde_json::from_str(body).ok()?;
+    let details = answer.pointer_mut("/data/ServerError/details")?.take();
+    let refusal: ImportRefusal = serde_json::from_value(details).ok()?;
+    Some(refusal.kept)
 }
 
 fn extract_server_error(raw: String) -> String {
@@ -1495,11 +1539,6 @@ mod tests {
             StatusCode::OK
         }
 
-        async fn forget_handler(Json(payload): Json<Value>) -> StatusCode {
-            assert_eq!(payload["items"], json!(["Artist/Album/01 - Song.flac"]));
-            StatusCode::OK
-        }
-
         async fn password_handler(Json(payload): Json<Value>) -> impl IntoResponse {
             assert_eq!(payload["current_password"], "old-pass");
             assert_eq!(payload["password"], "new-pass");
@@ -1518,7 +1557,6 @@ mod tests {
             .route("/api/downloads/cancel", post(cancel_handler))
             .route("/api/downloads/import-choices", post(choices_handler))
             .route("/api/downloads/retry-import", post(retry_handler))
-            .route("/api/downloads/forget-retries", post(forget_handler))
             .route("/api/users/password", post(password_handler));
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1564,10 +1602,8 @@ mod tests {
             .resolve_import_choice("Artist/Album/01 - Song.flac", ImportChoice::AsIs)
             .await
             .unwrap();
-        client
-            .discard_transfers(&["Artist/Album/01 - Song.flac".to_string()])
-            .await
-            .unwrap();
+        let finished = ["Artist/Album/01 - Song.flac".to_string()];
+        assert_eq!(client.clear_history(&finished).await, 1);
         assert!(client.snapshot().await.items.is_empty());
 
         let renewed = client
@@ -1637,85 +1673,314 @@ mod tests {
         server.abort();
     }
 
-    #[tokio::test]
-    async fn discard_transfers_uses_singular_discard_for_retryable_and_forget_for_terminal() {
-        use std::sync::atomic::AtomicUsize;
+    fn finished_row(item: &str, state: DownloadState) -> DownloadProgress {
+        DownloadProgress::queued(item.into(), "peer".into(), item.into(), 100)
+            .with_batch("b1".into(), "Hollow Pines - Night Garden".into())
+            .with_state(state)
+    }
 
-        let discard_calls = Arc::new(AtomicUsize::new(0));
-        let forget_calls = Arc::new(AtomicUsize::new(0));
+    /// An album with every kind of ending: only the first two songs are finished history.
+    fn mixed_album() -> Vec<DownloadProgress> {
+        let kept = |item: &str, state| DownloadProgress {
+            retryable: true,
+            ..finished_row(item, state)
+        };
+        vec![
+            DownloadProgress {
+                index: Some(IndexState::Listed),
+                ..finished_row("listed.flac", DownloadState::Imported)
+            },
+            DownloadProgress {
+                skip: Some(SkipKind::AlreadyInLibrary),
+                ..finished_row("owned.flac", DownloadState::ImportSkipped)
+            },
+            DownloadProgress {
+                index: Some(IndexState::Waiting),
+                ..finished_row("adding.flac", DownloadState::Imported)
+            },
+            finished_row("queued.flac", DownloadState::Queued),
+            kept("needs-match.flac", DownloadState::ImportSkipped),
+            kept(
+                "failed-import.flac",
+                DownloadState::Failed("beets exited".into()),
+            ),
+            DownloadProgress {
+                skip: Some(SkipKind::AlreadyInLibrary),
+                ..kept("owned-copy-kept.flac", DownloadState::ImportSkipped)
+            },
+            finished_row(
+                "failed-download.flac",
+                DownloadState::Failed("peer offline".into()),
+            ),
+        ]
+    }
 
-        let dc = discard_calls.clone();
-        let fc = forget_calls.clone();
-
-        let app = Router::new()
-            .route(
-                "/api/downloads/discard",
-                post(move |Json(payload): Json<Value>| {
-                    let dc = dc.clone();
-                    async move {
-                        dc.fetch_add(1, Ordering::SeqCst);
-                        assert_eq!(payload["item"], "Album/01.flac");
-                        Json(json!(["Album/01.flac", "Album/02.flac"]))
-                    }
-                }),
-            )
-            .route(
-                "/api/downloads/forget-retries",
-                post(move |Json(payload): Json<Value>| {
-                    let fc = fc.clone();
-                    async move {
-                        fc.fetch_add(1, Ordering::SeqCst);
-                        assert_eq!(payload["items"], json!(["Done/01.flac"]));
-                        Json(json!(null))
-                    }
-                }),
-            );
-
+    /// A client holding `rows`, of a server that answers every request with `status` and
+    /// `body` and records its path.
+    async fn client_with(
+        rows: Vec<DownloadProgress>,
+        status: StatusCode,
+        body: Value,
+    ) -> (TransfersClient, Arc<StdMutex<Vec<String>>>) {
+        let requests = Arc::new(StdMutex::new(Vec::new()));
+        let seen = requests.clone();
+        let app = Router::new().fallback(move |uri: axum::http::Uri| {
+            seen.lock().unwrap().push(uri.path().to_string());
+            let answer = (status, Json(body.clone()));
+            async move { answer }
+        });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
+        tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
+        let client = TransfersClient::new(
+            crate::test_http_client(),
+            Some(format!("http://{addr}")),
+            Arc::new(RwLock::new(Some(SoulbeetAuth::Bearer("jwt".into())))),
+        );
+        client.inner.write().await.raw_rows = rows
+            .into_iter()
+            .map(|row| (row.item.clone(), row))
+            .collect();
+        (client, requests)
+    }
 
-        let auth = Arc::new(RwLock::new(Some(SoulbeetAuth::SessionCookie(
-            "jwt-1".into(),
-        ))));
-        let client =
-            TransfersClient::new(crate::test_http_client(), Some(format!("http://{addr}")), auth);
-        {
-            let mut st = client.inner.write().await;
-            let mut s1 =
-                DownloadProgress::queued("1".into(), "peer".into(), "Album/01.flac".into(), 100)
-                    .with_state(DownloadState::ImportSkipped)
-                    .with_batch("b1".into(), "Artist - Album".into());
-            s1.retryable = true;
-            let mut s2 =
-                DownloadProgress::queued("2".into(), "peer".into(), "Album/02.flac".into(), 100)
-                    .with_state(DownloadState::ImportSkipped)
-                    .with_batch("b1".into(), "Artist - Album".into());
-            s2.retryable = true;
-            let done =
-                DownloadProgress::queued("3".into(), "peer".into(), "Done/01.flac".into(), 100)
-                    .with_state(DownloadState::Imported);
-            st.raw_rows.insert(s1.item.clone(), s1);
-            st.raw_rows.insert(s2.item.clone(), s2);
-            st.raw_rows.insert(done.item.clone(), done);
+    #[tokio::test]
+    async fn clearing_history_asks_the_server_for_nothing_and_keeps_unfinished_work() {
+        for status in [StatusCode::OK, StatusCode::NOT_FOUND] {
+            let (client, requests) = client_with(mixed_album(), status, json!([])).await;
+            let snapshot = client.snapshot().await;
+            let listed = |may: fn(&TransferItem) -> bool| -> Vec<String> {
+                let items = snapshot.items.iter().filter(|i| may(i));
+                items.map(|i| i.item.clone()).collect()
+            };
+            assert_eq!(listed(|i| i.can_clear), ["listed.flac", "owned.flac"]);
+            // Even asked for every row there is.
+            assert_eq!(client.clear_history(&listed(|_| true)).await, 2);
+
+            assert_eq!(*requests.lock().unwrap(), Vec::<String>::new());
+            let mut left: Vec<String> = (client.snapshot().await.items.into_iter())
+                .map(|i| i.item)
+                .collect();
+            left.sort();
+            assert_eq!(
+                left,
+                [
+                    "adding.flac",
+                    "failed-download.flac",
+                    "failed-import.flac",
+                    "needs-match.flac",
+                    "owned-copy-kept.flac",
+                    "queued.flac",
+                ]
+            );
         }
+    }
+
+    #[tokio::test]
+    async fn an_album_keeps_its_total_once_its_finished_songs_are_cleared() {
+        let (client, _) = client_with(mixed_album(), StatusCode::OK, json!(null)).await;
+        let before = client.snapshot().await.groups.remove(0);
+        assert_eq!(
+            (before.title.as_str(), before.artist.as_str()),
+            ("Night Garden", "Hollow Pines")
+        );
+        assert_eq!((before.completed_count, before.total_count), (3, 8));
+        assert_eq!(
+            before.discard_item_key.as_deref(),
+            Some("failed-import.flac")
+        );
 
         client
-            .discard_transfers(&[
-                "Album/01.flac".to_string(),
-                "Album/02.flac".to_string(),
-                "Done/01.flac".to_string(),
-            ])
+            .clear_history(&["listed.flac".into(), "owned.flac".into()])
+            .await;
+        let after = client.snapshot().await.groups.remove(0);
+        assert_eq!(after.items.len(), 6);
+        assert_eq!((after.completed_count, after.total_count), (3, 8));
+        assert_eq!(after.progress, before.progress);
+    }
+
+    #[tokio::test]
+    async fn only_a_row_with_nothing_kept_is_dismissed() {
+        let (client, requests) = client_with(mixed_album(), StatusCode::OK, json!(null)).await;
+        let every: Vec<String> = mixed_album().into_iter().map(|row| row.item).collect();
+        assert_eq!(client.dismiss(&every).await, 1);
+        let snapshot = client.snapshot().await;
+        assert_eq!(snapshot.items.len(), 7);
+        assert!(snapshot
+            .items
+            .iter()
+            .all(|i| i.item != "failed-download.flac"));
+        assert!(!snapshot.groups[0].can_dismiss && !snapshot.groups[0].is_history);
+        assert!(requests.lock().unwrap().is_empty());
+    }
+
+    fn items(snapshot: &TransferSnapshot) -> Vec<&str> {
+        let mut items: Vec<&str> = snapshot.items.iter().map(|i| i.item.as_str()).collect();
+        items.sort();
+        items
+    }
+
+    #[tokio::test]
+    async fn a_discard_takes_off_only_the_rows_the_server_stopped() {
+        let preview = json!({
+            "scope": "s1",
+            "items": ["needs-match.flac", "queued.flac"],
+            "files": ["01 Wisteria.flac", "02 Moth Lantern.flac"],
+        });
+        let (client, requests) = client_with(mixed_album(), StatusCode::OK, preview.clone()).await;
+        let reply = client.preview_discard("needs-match.flac").await.unwrap();
+        let DiscardReply::Review(shown) = reply else {
+            panic!("{reply:?}")
+        };
+        assert_eq!((shown.scope.as_str(), shown.files.len()), ("s1", 2));
+        assert_eq!(client.snapshot().await.items.len(), 8);
+        assert_eq!(
+            *requests.lock().unwrap(),
+            ["/api/downloads/discard-preview"]
+        );
+
+        // Its files changed since: another review, and nothing leaves the list.
+        let (client, _) =
+            client_with(mixed_album(), StatusCode::OK, json!({ "Changed": preview })).await;
+        let reply = client
+            .discard_downloads("needs-match.flac", "s0")
             .await
             .unwrap();
+        assert!(matches!(reply, DiscardReply::Review(now) if now.scope == "s1"));
+        assert_eq!(client.snapshot().await.items.len(), 8);
 
-        assert_eq!(discard_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(forget_calls.load(Ordering::SeqCst), 1);
-        assert!(client.snapshot().await.items.is_empty());
+        // "queued.flac" downloads again by now, so it stays.
+        let done = json!({ "Discarded": {
+            "items": ["needs-match.flac", "queued.flac"],
+            "deleted": 1,
+            "left": ["02 Moth Lantern.flac"],
+        }});
+        let (client, requests) = client_with(mixed_album(), StatusCode::OK, done).await;
+        let reply = client
+            .discard_downloads("needs-match.flac", "s1")
+            .await
+            .unwrap();
+        assert!(matches!(reply, DiscardReply::Discarded(r) if (r.deleted, r.left.len()) == (1, 1)));
+        assert_eq!(
+            items(&client.snapshot().await),
+            [
+                "adding.flac",
+                "failed-download.flac",
+                "failed-import.flac",
+                "listed.flac",
+                "owned-copy-kept.flac",
+                "owned.flac",
+                "queued.flac",
+            ]
+        );
+        assert_eq!(*requests.lock().unwrap(), ["/api/downloads/discard-files"]);
+    }
 
-        server.abort();
+    #[tokio::test]
+    async fn a_server_without_the_reviewed_discard_is_asked_for_nothing_else() {
+        for status in [StatusCode::NOT_FOUND, StatusCode::METHOD_NOT_ALLOWED] {
+            let (client, requests) = client_with(mixed_album(), status, json!(null)).await;
+            let kept = "needs-match.flac";
+            let preview = client.preview_discard(kept).await.unwrap();
+            assert_eq!(preview, DiscardReply::Unsupported);
+            let discard = client.discard_downloads(kept, "s1").await.unwrap();
+            assert_eq!(discard, DiscardReply::Unsupported);
+            assert_eq!(
+                *requests.lock().unwrap(),
+                [
+                    "/api/downloads/discard-preview",
+                    "/api/downloads/discard-files"
+                ]
+            );
+            let snapshot = client.snapshot().await;
+            assert_eq!(snapshot.items.len(), 8);
+            assert!(snapshot.items.iter().any(|i| i.item == kept && i.can_retry));
+        }
+    }
+
+    /// As the server words it.
+    fn refusal(kept: &str) -> Value {
+        json!({
+            "message": "error running server function: Nothing to retry",
+            "code": 409,
+            "data": { "ServerError": {
+                "message": "Nothing to retry",
+                "code": 409,
+                "details": {
+                    "failure": {
+                        "code": "unknown_handle",
+                        "stage": "input",
+                        "message": "Nothing to retry",
+                        "retry": "not_retryable",
+                    },
+                    "kept": kept,
+                },
+            }},
+        })
+    }
+
+    #[tokio::test]
+    async fn a_discard_another_decision_beat_offers_nothing_more_and_keeps_the_row() {
+        let conflict = StatusCode::CONFLICT;
+        let (client, _) = client_with(mixed_album(), conflict, refusal("Gone")).await;
+        let reply = client
+            .discard_downloads("needs-match.flac", "s1")
+            .await
+            .unwrap();
+        assert_eq!(reply, DiscardReply::Gone);
+        let snapshot = client.snapshot().await;
+        let row = snapshot
+            .items
+            .iter()
+            .find(|i| i.item == "needs-match.flac")
+            .unwrap();
+        assert!(!row.can_retry && !row.can_discard);
+
+        let (client, _) = client_with(mixed_album(), conflict, refusal("Kept")).await;
+        assert!(client
+            .discard_downloads("needs-match.flac", "s1")
+            .await
+            .is_err());
+        let snapshot = client.snapshot().await;
+        assert!(snapshot
+            .items
+            .iter()
+            .any(|i| i.item == "needs-match.flac" && i.can_discard));
+    }
+
+    #[tokio::test]
+    async fn a_discard_with_no_clear_answer_is_unconfirmed_and_keeps_every_row() {
+        let garbled = (StatusCode::OK, json!("proxy page"));
+        let gateway = (StatusCode::BAD_GATEWAY, json!(null));
+        for (status, body) in [garbled, gateway] {
+            let (client, _) = client_with(mixed_album(), status, body).await;
+            let reply = client
+                .discard_downloads("needs-match.flac", "s1")
+                .await
+                .unwrap();
+            assert_eq!(reply, DiscardReply::Unconfirmed);
+            assert_eq!(client.snapshot().await.items.len(), 8);
+        }
+
+        // Cut off after the request arrived, then not reached at all.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let cut = tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _ = socket.read(&mut [0; 1024]).await;
+        });
+        let client = TransfersClient::new(
+            crate::test_http_client(),
+            Some(format!("http://{addr}")),
+            Arc::new(RwLock::new(None)),
+        );
+        let reply = client.discard_downloads("a", "s1").await.unwrap();
+        assert_eq!(reply, DiscardReply::Unconfirmed);
+        cut.await.unwrap();
+        assert!(client.discard_downloads("a", "s1").await.is_err());
     }
 
     #[tokio::test]

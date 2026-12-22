@@ -815,12 +815,6 @@
     "context": "Compact download source CTA label",
     "android": "app"
   },
-  "android_common_discard": {
-    "slot": "android_button",
-    "max_chars": 16,
-    "context": "Discard failed transfer button label",
-    "android": "app"
-  },
   "android_common_view": {
     "slot": "android_button",
     "max_chars": 14,
@@ -1029,12 +1023,6 @@
     "slot": "android_subtitle",
     "max_chars": 28,
     "context": "Endless refill threshold remaining count",
-    "android": "app"
-  },
-  "android_plural_transfers_attention": {
-    "slot": "android_banner",
-    "max_chars": 140,
-    "context": "Transfers banner when manual match selection is needed",
     "android": "app"
   },
   "android_plural_more_tracks": {
@@ -4101,12 +4089,6 @@
     "context": "Server transfers sheet title",
     "android": "app"
   },
-  "android_transfers_live": {
-    "slot": "android_badge",
-    "max_chars": 14,
-    "context": "Transfers WebSocket connected badge",
-    "android": "app"
-  },
   "android_transfers_connecting": {
     "slot": "android_badge",
     "max_chars": 16,
@@ -4117,12 +4099,6 @@
     "slot": "android_badge",
     "max_chars": 16,
     "context": "Transfers WebSocket disconnected badge",
-    "android": "app"
-  },
-  "android_transfers_clear_finished": {
-    "slot": "android_button",
-    "max_chars": 24,
-    "context": "Clear finished transfers button",
     "android": "app"
   },
   "android_transfers_offline_sub": {
@@ -4183,6 +4159,15 @@
     "slot": "android_button",
     "max_chars": 24,
     "context": "Expand match picker button",
+    "android": "app"
+  },
+  "android_transfers_needs_match": {
+    "slot": "status",
+    "context": "State of downloaded music that waits for its listener to pick a release",
+    "android": "app"
+  },
+  "android_transfers_choose_match_hint": {
+    "context": "Above the button that opens the releases to choose from",
     "android": "app"
   },
   "android_transfers_match_picker": {
@@ -4249,12 +4234,6 @@
     "slot": "android_a11y",
     "max_chars": 28,
     "context": "Accessibility label to cancel active transfer",
-    "android": "app"
-  },
-  "android_transfers_discard_cd": {
-    "slot": "android_a11y",
-    "max_chars": 28,
-    "context": "Accessibility label to discard transfer",
     "android": "app"
   },
   "android_share_send_to": {

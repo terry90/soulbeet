@@ -152,7 +152,6 @@
   "android_common_apply": "Appliquer",
   "android_common_use": "Choisir",
   "android_common_get": "Prendre",
-  "android_common_discard": "Supprimer",
   "android_common_view": "Voir",
   "android_common_loading": "Chargement...",
   "android_common_syncing": "Synchronisation...",
@@ -220,10 +219,6 @@
   "android_plural_remaining": {
     "one": "{count} restant",
     "other": "{count} restants"
-  },
-  "android_plural_transfers_attention": {
-    "one": "{count} transfert requiert votre attention. Touchez Choisir correspondance ci-dessous pour terminer l'import.",
-    "other": "{count} transferts requièrent votre attention. Touchez Choisir correspondance ci-dessous pour terminer l'import."
   },
   "android_plural_more_tracks": {
     "one": "+ {count} autre titre",
@@ -750,10 +745,8 @@
   "android_qr_http_dialog_body": "Ce code QR se connecte en HTTP non chiffré ({url}) hors réseau local. Continuez uniquement si vous faites confiance à cette connexion.",
   "android_qr_continue_anyway": "Continuer quand même",
   "android_transfers_title": "Transferts",
-  "android_transfers_live": "EN DIRECT",
   "android_transfers_connecting": "CONNEXION",
   "android_transfers_disconnected": "DÉCONNECTÉ",
-  "android_transfers_clear_finished": "Effacer terminés",
   "android_transfers_offline_sub": "Revenez en ligne pour suivre les téléchargements actifs et valider les correspondances.",
   "android_transfers_empty_title": "Aucun transfert actif",
   "android_transfers_empty_sub": "Les téléchargements lancés depuis Recherche, Découvrir ou le web s'affichent ici en direct.",
@@ -764,6 +757,8 @@
   "android_transfers_group_progress": "{completed} sur {total} en biblio · {pct}%",
   "android_transfers_hide_picker": "Masquer les choix",
   "android_transfers_choose_match": "Choisir un album",
+  "android_transfers_needs_match": "À associer",
+  "android_transfers_choose_match_hint": "Choisissez la bonne édition pour ajouter ces titres à votre bibliothèque.",
   "android_transfers_match_picker": "Sélection de correspondance",
   "android_transfers_match_picker_sub": "Choisissez la bonne édition ou importez en gardant les tags existants.",
   "android_transfers_import_as_is": "Importer tel quel",
@@ -774,7 +769,6 @@
   "android_transfers_matched_tracks": "{matched}/{total} titres",
   "android_transfers_differs": "Différences : {fields}",
   "android_transfers_cancel_cd": "Annuler le transfert",
-  "android_transfers_discard_cd": "Supprimer le transfert",
   "android_share_send_to": "Envoyer vers Soulbeet",
   "android_share_looking_up": "Analyse du lien partagé...",
   "android_share_starting_playback": "Lancement de la lecture...",

@@ -17,7 +17,6 @@
     <string name="android_common_delete">Supprimer</string>
     <string name="android_common_deleting">Suppression...</string>
     <string name="android_common_description_optional">Description (facultatif)</string>
-    <string name="android_common_discard">Supprimer</string>
     <string name="android_common_done">Terminé</string>
     <string name="android_common_download">Télécharger</string>
     <string name="android_common_downloaded">Téléchargé</string>
@@ -593,10 +592,6 @@
         <item quantity="one">%1$d TITRE</item>
         <item quantity="other">%1$d TITRES</item>
     </plurals>
-    <plurals name="android_plural_transfers_attention">
-        <item quantity="one">%1$d transfert requiert votre attention. Touchez Choisir correspondance ci-dessous pour terminer l\'import.</item>
-        <item quantity="other">%1$d transferts requièrent votre attention. Touchez Choisir correspondance ci-dessous pour terminer l\'import.</item>
-    </plurals>
     <string name="android_qr_allow_camera">Autoriser la caméra</string>
     <string name="android_qr_camera_permission">L\'accès à la caméra est requis pour scanner le code QR Soulbeet. Vous pouvez aussi saisir le code à 8 caractères.</string>
     <string name="android_qr_code_label">Code d\'association</string>
@@ -920,11 +915,10 @@
     <string name="android_track_sound_title">Profil sonore et similaires</string>
     <string name="android_transfers_cancel_cd">Annuler le transfert</string>
     <string name="android_transfers_choose_match">Choisir un album</string>
-    <string name="android_transfers_clear_finished">Effacer terminés</string>
+    <string name="android_transfers_choose_match_hint">Choisissez la bonne édition pour ajouter ces titres à votre bibliothèque.</string>
     <string name="android_transfers_connecting">CONNEXION</string>
     <string name="android_transfers_connecting_msg">Connexion aux transferts...</string>
     <string name="android_transfers_differs">Différences : %1$s</string>
-    <string name="android_transfers_discard_cd">Supprimer le transfert</string>
     <string name="android_transfers_disconnected">DÉCONNECTÉ</string>
     <string name="android_transfers_disconnected_sub">Le suivi en direct est en pause. Reconnectez-vous pour voir les téléchargements actifs.</string>
     <string name="android_transfers_disconnected_title">Déconnecté des transferts</string>
@@ -933,13 +927,13 @@
     <string name="android_transfers_group_progress">%1$s sur %2$s en biblio · %3$s%%</string>
     <string name="android_transfers_hide_picker">Masquer les choix</string>
     <string name="android_transfers_import_as_is">Importer tel quel</string>
-    <string name="android_transfers_live">EN DIRECT</string>
     <string name="android_transfers_load_matches_error">Impossible de charger les correspondances : %1$s</string>
     <string name="android_transfers_loading_matches">Chargement des éditions...</string>
     <string name="android_transfers_match_picker">Sélection de correspondance</string>
     <string name="android_transfers_match_picker_sub">Choisissez la bonne édition ou importez en gardant les tags existants.</string>
     <string name="android_transfers_matched_tracks">%1$s/%2$s titres</string>
     <string name="android_transfers_mb_placeholder">Lien ou ID MusicBrainz</string>
+    <string name="android_transfers_needs_match">À associer</string>
     <string name="android_transfers_no_auto_matches">Aucune correspondance automatique. Collez un lien ou ID MusicBrainz ci-dessous ou touchez Importer tel quel.</string>
     <string name="android_transfers_offline_sub">Revenez en ligne pour suivre les téléchargements actifs et valider les correspondances.</string>
     <string name="android_transfers_reconnect">Reconnecter</string>
@@ -975,6 +969,53 @@
     <string name="android_widget_tap_play_resume">Touchez Lecture pour reprendre</string>
     <string name="android_widget_your_library">Votre bibliothèque</string>
     <string name="app_name">Soulbeet</string>
+    <string name="downloads_clear_history_hint">Effacer l\'historique ne retire aucune musique de votre bibliothèque.</string>
+    <string name="downloads_clear_history_n">Effacer l\'historique (%1$d)</string>
+    <string name="downloads_discard_changed">Ces fichiers ont changé entre-temps. Vérifiez à nouveau la liste.</string>
+    <string name="downloads_discard_check_again">Vérifier à nouveau</string>
+    <string name="downloads_discard_checking">Vérification des fichiers téléchargés…</string>
+    <plurals name="downloads_discard_confirm">
+        <item quantity="one">Supprimer %1$d fichier</item>
+        <item quantity="other">Supprimer %1$d fichiers</item>
+    </plurals>
+    <plurals name="downloads_discard_done">
+        <item quantity="one">%1$d fichier téléchargé supprimé</item>
+        <item quantity="other">%1$d fichiers téléchargés supprimés</item>
+    </plurals>
+    <string name="downloads_discard_files">Supprimer les fichiers téléchargés…</string>
+    <string name="downloads_discard_gone">Plus rien n\'attend ici. Ces fichiers ont déjà été importés, relancés ou supprimés.</string>
+    <string name="downloads_discard_heading">Supprimer les fichiers téléchargés</string>
+    <string name="downloads_discard_hint">Ces copies ne seront plus associées. Les titres déjà dans votre bibliothèque restent.</string>
+    <string name="downloads_discard_keep">Garder les fichiers</string>
+    <plurals name="downloads_discard_left_hint">
+        <item quantity="one">L\'association est arrêtée et %1$d fichier a été supprimé. Encore dans le dossier de téléchargement :</item>
+        <item quantity="other">L\'association est arrêtée et %1$d fichiers ont été supprimés. Encore dans le dossier de téléchargement :</item>
+    </plurals>
+    <plurals name="downloads_discard_left_title">
+        <item quantity="one">%1$d fichier n\'a pas pu être supprimé</item>
+        <item quantity="other">%1$d fichiers n\'ont pas pu être supprimés</item>
+    </plurals>
+    <string name="downloads_discard_none_confirm">Ne plus associer</string>
+    <string name="downloads_discard_none_done">%1$s ne sera plus associé</string>
+    <string name="downloads_discard_none_hint">Il ne reste aucun fichier téléchargé à supprimer. Les titres déjà dans votre bibliothèque restent.</string>
+    <string name="downloads_discard_none_title">Ne plus associer %1$s ?</string>
+    <plurals name="downloads_discard_title">
+        <item quantity="one">Supprimer %1$d fichier téléchargé pour %2$s ?</item>
+        <item quantity="other">Supprimer %1$d fichiers téléchargés pour %2$s ?</item>
+    </plurals>
+    <string name="downloads_discard_unconfirmed">Le serveur n\'a pas répondu. Ces fichiers sont peut-être déjà supprimés. Vérifiez avant de décider.</string>
+    <string name="downloads_discard_unsupported">Mettez à jour Soulbeet sur votre serveur pour supprimer ces fichiers. Cette version ne peut pas montrer ce qu\'elle supprimerait, donc rien n\'a été supprimé.</string>
+    <string name="downloads_dismiss">Retirer de la liste</string>
+    <string name="downloads_in_library_lower">En bibliothèque</string>
+    <plurals name="downloads_songs_done_of">
+        <item quantity="one">%2$s titre sur %1$d</item>
+        <item quantity="other">%2$s titres sur %1$d</item>
+    </plurals>
+    <string name="downloads_state_cancelled">Annulé</string>
+    <string name="downloads_state_completed">Terminé</string>
+    <string name="downloads_state_failed">Échec</string>
+    <string name="errors_server_unreachable">Impossible de joindre le serveur. Vérifiez votre connexion.</string>
+    <string name="errors_try_again">Une erreur est survenue. Réessayez.</string>
     <plurals name="guard_album_protected_body">
         <item quantity="one">L’album reste dans la bibliothèque. Vous retirerez %1$d titre de vos favoris et lui donnerez 1 étoile.</item>
         <item quantity="other">L’album reste dans la bibliothèque. Vous retirerez les %1$d titres de vos favoris et donnerez 1 étoile à chacun.</item>

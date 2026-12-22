@@ -17,7 +17,6 @@
     <string name="android_common_delete">Löschen</string>
     <string name="android_common_deleting">Wird gelöscht...</string>
     <string name="android_common_description_optional">Beschreibung (optional)</string>
-    <string name="android_common_discard">Verwerfen</string>
     <string name="android_common_done">Fertig</string>
     <string name="android_common_download">Herunterladen</string>
     <string name="android_common_downloaded">Geladen</string>
@@ -593,10 +592,6 @@
         <item quantity="one">%1$d TITEL</item>
         <item quantity="other">%1$d TITEL</item>
     </plurals>
-    <plurals name="android_plural_transfers_attention">
-        <item quantity="one">%1$d Übertragung erfordert deine Aufmerksamkeit. Tippe unten auf Treffer wählen zum Importieren.</item>
-        <item quantity="other">%1$d Übertragungen erfordern deine Aufmerksamkeit. Tippe unten auf Treffer wählen zum Importieren.</item>
-    </plurals>
     <string name="android_qr_allow_camera">Kamera erlauben</string>
     <string name="android_qr_camera_permission">Kamerazugriff wird benötigt, um deinen Soulbeet-QR-Code zu scannen. Du kannst den Code auch manuell eingeben.</string>
     <string name="android_qr_code_label">Kopplungscode</string>
@@ -920,11 +915,10 @@
     <string name="android_track_sound_title">Klangprofil &amp; Ähnliche</string>
     <string name="android_transfers_cancel_cd">Übertragung abbrechen</string>
     <string name="android_transfers_choose_match">Treffer wählen</string>
-    <string name="android_transfers_clear_finished">Fertige leeren</string>
+    <string name="android_transfers_choose_match_hint">Wähle die richtige Veröffentlichung, um diese Titel zu deiner Mediathek hinzuzufügen.</string>
     <string name="android_transfers_connecting">VERBINDET</string>
     <string name="android_transfers_connecting_msg">Verbindung zu Übertragungen...</string>
     <string name="android_transfers_differs">Abweichung: %1$s</string>
-    <string name="android_transfers_discard_cd">Übertragung verwerfen</string>
     <string name="android_transfers_disconnected">GETRENNT</string>
     <string name="android_transfers_disconnected_sub">Live-Updates sind pausiert. Verbinde dich neu, um aktive Downloads zu prüfen.</string>
     <string name="android_transfers_disconnected_title">Von Übertragungen getrennt</string>
@@ -933,13 +927,13 @@
     <string name="android_transfers_group_progress">%1$s von %2$s in Mediathek · %3$s%%</string>
     <string name="android_transfers_hide_picker">Treffer ausblenden</string>
     <string name="android_transfers_import_as_is">So importieren</string>
-    <string name="android_transfers_live">LIVE</string>
     <string name="android_transfers_load_matches_error">Treffer konnten nicht geladen werden: %1$s</string>
     <string name="android_transfers_loading_matches">Veröffentlichungen werden geladen...</string>
     <string name="android_transfers_match_picker">Trefferauswahl</string>
     <string name="android_transfers_match_picker_sub">Wähle die richtige Ausgabe oder importiere mit vorhandenen Tags.</string>
     <string name="android_transfers_matched_tracks">%1$s/%2$s Titel</string>
     <string name="android_transfers_mb_placeholder">MusicBrainz-Link oder ID</string>
+    <string name="android_transfers_needs_match">Abgleich nötig</string>
     <string name="android_transfers_no_auto_matches">Keine automatischen Treffer gefunden. Füge unten einen MusicBrainz-Link/ID ein oder tippe auf So importieren.</string>
     <string name="android_transfers_offline_sub">Gehe wieder online, um aktive Downloads und Treffer zu prüfen.</string>
     <string name="android_transfers_reconnect">Neu verbinden</string>
@@ -975,6 +969,53 @@
     <string name="android_widget_tap_play_resume">Tippe auf Abspielen zum Fortsetzen</string>
     <string name="android_widget_your_library">Deine Mediathek</string>
     <string name="app_name">Soulbeet</string>
+    <string name="downloads_clear_history_hint">Beim Leeren des Verlaufs bleibt die Musik in deiner Mediathek.</string>
+    <string name="downloads_clear_history_n">Verlauf leeren (%1$d)</string>
+    <string name="downloads_discard_changed">Diese Dateien haben sich inzwischen geändert. Prüfe die Liste noch einmal.</string>
+    <string name="downloads_discard_check_again">Erneut prüfen</string>
+    <string name="downloads_discard_checking">Heruntergeladene Dateien werden geprüft…</string>
+    <plurals name="downloads_discard_confirm">
+        <item quantity="one">%1$d Datei löschen</item>
+        <item quantity="other">%1$d Dateien löschen</item>
+    </plurals>
+    <plurals name="downloads_discard_done">
+        <item quantity="one">%1$d heruntergeladene Datei gelöscht</item>
+        <item quantity="other">%1$d heruntergeladene Dateien gelöscht</item>
+    </plurals>
+    <string name="downloads_discard_files">Heruntergeladene Dateien verwerfen…</string>
+    <string name="downloads_discard_gone">Hier wartet nichts mehr. Diese Dateien wurden bereits importiert, erneut versucht oder verworfen.</string>
+    <string name="downloads_discard_heading">Heruntergeladene Dateien verwerfen</string>
+    <string name="downloads_discard_hint">Diese Kopien werden nicht mehr zugeordnet. Titel in deiner Mediathek bleiben erhalten.</string>
+    <string name="downloads_discard_keep">Dateien behalten</string>
+    <plurals name="downloads_discard_left_hint">
+        <item quantity="one">Die Zuordnung wurde beendet und %1$d Datei gelöscht. Noch im Download-Ordner:</item>
+        <item quantity="other">Die Zuordnung wurde beendet und %1$d Dateien gelöscht. Noch im Download-Ordner:</item>
+    </plurals>
+    <plurals name="downloads_discard_left_title">
+        <item quantity="one">%1$d Datei konnte nicht gelöscht werden</item>
+        <item quantity="other">%1$d Dateien konnten nicht gelöscht werden</item>
+    </plurals>
+    <string name="downloads_discard_none_confirm">Nicht mehr zuordnen</string>
+    <string name="downloads_discard_none_done">%1$s wird nicht mehr zugeordnet</string>
+    <string name="downloads_discard_none_hint">Es sind keine heruntergeladenen Dateien mehr zu löschen. Titel in deiner Mediathek bleiben erhalten.</string>
+    <string name="downloads_discard_none_title">%1$s nicht mehr zuordnen?</string>
+    <plurals name="downloads_discard_title">
+        <item quantity="one">%1$d heruntergeladene Datei für %2$s löschen?</item>
+        <item quantity="other">%1$d heruntergeladene Dateien für %2$s löschen?</item>
+    </plurals>
+    <string name="downloads_discard_unconfirmed">Der Server hat nicht geantwortet. Die Dateien sind möglicherweise schon gelöscht. Prüfe es, bevor du entscheidest.</string>
+    <string name="downloads_discard_unsupported">Aktualisiere Soulbeet auf deinem Server, um diese Dateien zu verwerfen. Diese Version kann nicht anzeigen, was gelöscht würde, daher wurde nichts gelöscht.</string>
+    <string name="downloads_dismiss">Aus der Liste entfernen</string>
+    <string name="downloads_in_library_lower">In Mediathek</string>
+    <plurals name="downloads_songs_done_of">
+        <item quantity="one">%2$s von %1$d Titel</item>
+        <item quantity="other">%2$s von %1$d Titeln</item>
+    </plurals>
+    <string name="downloads_state_cancelled">Abgebrochen</string>
+    <string name="downloads_state_completed">Abgeschlossen</string>
+    <string name="downloads_state_failed">Fehlgeschlagen</string>
+    <string name="errors_server_unreachable">Der Server ist nicht erreichbar. Prüfe deine Verbindung.</string>
+    <string name="errors_try_again">Etwas ist schiefgelaufen. Versuch es erneut.</string>
     <plurals name="guard_album_protected_body">
         <item quantity="one">Das Album bleibt in der Mediathek. Du entfernst %1$d Song aus deinen Favoriten und bewertest ihn mit 1 Stern.</item>
         <item quantity="other">Das Album bleibt in der Mediathek. Du entfernst alle %1$d Songs aus deinen Favoriten und bewertest jeden mit 1 Stern.</item>

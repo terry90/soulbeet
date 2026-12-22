@@ -1252,13 +1252,34 @@ impl SoulbeetCore {
         self.transfers.resolve_import_choice(item, choice).await
     }
 
-    pub async fn discard_transfers(&self, items: &[String]) -> CoreResult<()> {
+    pub async fn clear_transfer_history(&self, items: &[String]) -> u32 {
+        self.transfers.clear_history(items).await
+    }
+
+    pub async fn dismiss_transfers(&self, items: &[String]) -> u32 {
+        self.transfers.dismiss(items).await
+    }
+
+    pub async fn preview_discard(&self, item: &str) -> CoreResult<shared::download::DiscardReply> {
         if self.is_offline_only() {
             return Err(CoreError::Offline(
-                "discard transfers disabled in offline_only mode".into(),
+                "discarding downloads disabled in offline_only mode".into(),
             ));
         }
-        self.transfers.discard_transfers(items).await
+        self.transfers.preview_discard(item).await
+    }
+
+    pub async fn discard_downloads(
+        &self,
+        item: &str,
+        scope: &str,
+    ) -> CoreResult<shared::download::DiscardReply> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(
+                "discarding downloads disabled in offline_only mode".into(),
+            ));
+        }
+        self.transfers.discard_downloads(item, scope).await
     }
 
     pub async fn change_password(

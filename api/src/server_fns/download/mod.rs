@@ -2,7 +2,8 @@ use dioxus::fullstack::{WebSocketOptions, Websocket};
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use shared::download::{
-    DownloadEvent, DownloadableItem, ImportChoice, MatchChoices, QueuedDownload,
+    DiscardOutcome, DiscardPreview, DownloadEvent, DownloadableItem, ImportChoice, MatchChoices,
+    QueuedDownload,
 };
 
 #[cfg(feature = "server")]
@@ -440,27 +441,46 @@ pub async fn import_choices(item: String) -> Result<MatchChoices, ServerFnError>
     crate::import_queue::import_choices_for(&auth.0.id(), &item).map_err(import_refusal_error)
 }
 
-/// Discards a kept skipped or failed import, dismissing its ledger slots and
-/// deleting its staged files on disk. Returns the item keys of every row
-/// belonging to the discarded job so the client can remove sibling rows too.
-#[post("/api/downloads/discard", auth: AuthSession)]
-pub async fn discard_import_retry(item: String) -> Result<Vec<String>, ServerFnError> {
-    let discarded = crate::import_queue::discard_import_for(&auth.0.id(), &item)
+/// What discarding the kept import of `item` would delete, for its listener to look at first.
+#[post("/api/downloads/discard-preview", auth: AuthSession)]
+pub async fn preview_discard(item: String) -> Result<DiscardPreview, ServerFnError> {
+    crate::import_queue::preview_discard_for(&auth.0.id(), &item)
         .await
-        .map_err(import_refusal_error)?;
-    let removed_items = discarded
-        .job
-        .owner
-        .map(|owner| owner.rows.into_iter().map(|row| row.item).collect())
-        .unwrap_or_else(|| vec![item]);
-    Ok(removed_items)
+        .map_err(import_refusal_error)
 }
 
-/// Drops the stored imports of terminal rows the user cleared. Active skipped
-/// or needs-attention imports are never forgotten by "Clear completed".
-#[post("/api/downloads/forget-retries", auth: AuthSession)]
+/// Stops the kept import of `item` and deletes its downloaded files, only while `scope`, from
+/// `preview_discard`, still stands for them.
+#[post("/api/downloads/discard-files", auth: AuthSession)]
+pub async fn discard_downloads(
+    item: String,
+    scope: String,
+) -> Result<DiscardOutcome, ServerFnError> {
+    // A confirmed discard finishes even if the client disconnects.
+    let user = auth.0.id();
+    tokio::spawn(
+        async move { crate::import_queue::discard_reviewed_for(&user, &item, &scope).await },
+    )
+    .await
+    .map_err(crate::server_fns::server_error)?
+    .map_err(import_refusal_error)
+}
+
+/// Discards a kept import with no review, for apps older than `discard_downloads`. Returns the
+/// item keys of every row it stopped.
+#[post("/api/downloads/discard", auth: AuthSession)]
+pub async fn discard_import_retry(item: String) -> Result<Vec<String>, ServerFnError> {
+    crate::import_queue::discard_import_for(&auth.0.id(), &item)
+        .await
+        .map(|discarded| discarded.items)
+        .map_err(import_refusal_error)
+}
+
+/// Older apps call this when they clear finished songs. Each keeps its own list, and every kept
+/// import stays kept.
+#[post("/api/downloads/forget-retries", _: AuthSession)]
 pub async fn forget_import_retries(items: Vec<String>) -> Result<(), ServerFnError> {
-    crate::import_queue::forget_terminal_retries(&auth.0.id(), &items);
+    tracing::debug!("Kept every import behind {} cleared rows", items.len());
     Ok(())
 }
 

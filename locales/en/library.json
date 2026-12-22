@@ -813,8 +813,13 @@
   "downloads.loading_active": "Loading active transfers...",
   "downloads.empty_drawer_hint": "Downloads you start appear here with live progress.",
   "downloads.empty_inline_hint": "Downloads started from Search appear here with live progress and match controls.",
-  "downloads.clear_completed_n": "Clear completed ({count})",
-  "downloads.clear_completed": "Clear completed",
+  "downloads.clear_history_n": "Clear history ({count})",
+  "downloads.clear_history_hint": "Clearing history keeps the music in your library.",
+  "downloads.songs_done_of": {
+    "one": "{done} of {count} song",
+    "other": "{done} of {count} songs"
+  },
+  "downloads.dismiss": "Remove from list",
   "downloads.state_queued": "Queued",
   "downloads.state_downloading": "Downloading",
   "downloads.state_downloaded": "Downloaded",
@@ -846,8 +851,40 @@
   "downloads.queued_pos_source": "Queued #{pos} at source",
   "downloads.queued_at_source": "Queued at source",
   "downloads.queued_pos": "Queued #{pos}",
-  "downloads.confirm_delete": "Confirm delete",
-  "downloads.discard": "Discard",
+  "downloads.discard_files": "Discard downloaded files…",
+  "downloads.discard_heading": "Discard downloaded files",
+  "downloads.discard_checking": "Checking the downloaded files…",
+  "downloads.discard_title": {
+    "one": "Delete {count} downloaded file for {name}?",
+    "other": "Delete {count} downloaded files for {name}?"
+  },
+  "downloads.discard_hint": "Matching stops for these copies. Songs already in your library stay.",
+  "downloads.discard_changed": "These files changed while you were looking. Check the list again.",
+  "downloads.discard_keep": "Keep files",
+  "downloads.discard_confirm": {
+    "one": "Delete {count} file",
+    "other": "Delete {count} files"
+  },
+  "downloads.discard_done": {
+    "one": "Deleted {count} downloaded file",
+    "other": "Deleted {count} downloaded files"
+  },
+  "downloads.discard_none_title": "Stop matching {name}?",
+  "downloads.discard_none_hint": "No downloaded files are left to delete. Songs already in your library stay.",
+  "downloads.discard_none_confirm": "Stop matching",
+  "downloads.discard_none_done": "Stopped matching {name}",
+  "downloads.discard_left_title": {
+    "one": "{count} file could not be deleted",
+    "other": "{count} files could not be deleted"
+  },
+  "downloads.discard_left_hint": {
+    "one": "Matching has stopped and {count} file was deleted. Still in the download folder:",
+    "other": "Matching has stopped and {count} files were deleted. Still in the download folder:"
+  },
+  "downloads.discard_gone": "Nothing is waiting here any more. These files were already imported, retried or discarded.",
+  "downloads.discard_unsupported": "Update Soulbeet on your server to discard these files. This version cannot show you what it would delete, so nothing was deleted.",
+  "downloads.discard_unconfirmed": "The server did not answer, so these files may already be deleted. Check again before you decide.",
+  "downloads.discard_check_again": "Check again",
   "downloads.tech_details": "Technical details",
   "downloads.label_service": "Service:",
   "downloads.label_source": "Source:",
@@ -941,7 +978,6 @@
   "downloads.picker_musicbrainz": "MusicBrainz",
   "downloads.picker_edit_tags": "Edit tags",
   "downloads.picker_differences": "Differences · {fields}",
-  "downloads.picker_discard_hint": "This deletes the downloaded files.",
   "downloads.picker_import_singletons": "Import tracks separately",
   "downloads.picker_suggested": "Suggested matches",
   "downloads.picker_import_match": "Import with this match",
@@ -958,7 +994,6 @@
   "downloads.picker_artist_req": "Artist (required)",
   "downloads.picker_title_req": "Title (required)",
   "downloads.picker_album_opt": "Album (optional)",
-  "downloads.picker_discard_files": "Discard & delete files",
   "search.sources_btn": "Search sources",
   "search.direct_escape_toggle": "Didn't find it? Search sources directly",
   "search.direct_escape_heading": "Search download sources directly",
@@ -1304,7 +1339,6 @@
     "other": "Cleared {count} finished import jobs"
   },
   "activity.clear_failed": "Clear failed: {err}",
-  "activity.clear_finished": "Clear Finished",
   "activity.loading_playlist_imports": "Loading playlist imports...",
   "activity.no_playlist_imports": "No playlist imports yet. Import a Spotify, YouTube Music, Deezer, or ListenBrainz playlist from Library to follow track matching and downloads here.",
   "activity.job_retry_queued": "Import job queued for retry",

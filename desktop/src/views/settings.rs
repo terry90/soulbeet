@@ -4,6 +4,7 @@
 mod discovery;
 
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -15,9 +16,10 @@ use dioxus::prelude::*;
 use shared::download::{ImportChoice, MatchCandidate, MatchChoices};
 use shared::endless::EndlessFeel;
 use ui::{
-    use_player, IconActivity, IconCheck, IconChevronDown, IconChevronUp, IconDownload, IconLoader,
-    IconLogOut, IconPictureInPicture2, IconRefreshCw, IconShare2, IconShieldAlert, IconTrash2,
-    IconX,
+    use_player, DiscardAnswer, DiscardRequests, DiscardReview, DiscardTarget, IconActivity,
+    IconCheck, IconChevronDown, IconChevronUp, IconDownload, IconLoader, IconLogOut,
+    IconMoreHorizontal, IconPictureInPicture2, IconRefreshCw, IconShare2, IconShieldAlert,
+    IconTrash2, IconX, MenuTriggerRef, StudioMenu,
 };
 
 use crate::audio_mpv::ReplayGainMode;
@@ -74,6 +76,79 @@ pub(crate) fn transfer_group_status_label(
         t.downloads_state_cancelled()
     } else {
         t.downloads_state_queued()
+    }
+}
+
+/// Heads the transfers that are over. Clearing them is about the list only.
+#[component]
+fn CompletedHeading(history: Vec<String>, on_clear: EventHandler<Vec<String>>) -> Element {
+    let t = ui::use_i18n();
+    let count = history.len();
+    rsx! {
+        div { class: "pt-3 space-y-1",
+            div { class: "flex flex-wrap items-center justify-between gap-x-3 gap-y-2",
+                h4 { class: "text-[15px] font-semibold text-beet-text-primary",
+                    "{t.downloads_state_completed()}"
+                }
+                if count > 0 {
+                    button {
+                        r#type: "button",
+                        class: "inline-flex items-center justify-center min-h-11 px-4 rounded-full border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
+                        onclick: move |_| on_clear.call(history.clone()),
+                        "{t.downloads_clear_history_n(count)}"
+                    }
+                }
+            }
+            if count > 0 {
+                p { class: "text-[13px] text-beet-text-secondary", "{t.downloads_clear_history_hint()}" }
+            }
+        }
+    }
+}
+
+#[component]
+fn KeptDownloadMenu(title: String, on_discard: EventHandler) -> Element {
+    let t = ui::use_i18n();
+    let mut open = use_signal(|| false);
+    let mut trigger = use_signal(|| None::<MenuTriggerRef>);
+    rsx! {
+        div { class: "relative shrink-0",
+            button {
+                r#type: "button",
+                aria_haspopup: "menu",
+                aria_expanded: if open() { "true" } else { "false" },
+                aria_label: t.track_row_actions_for(&title),
+                title: t.track_row_actions_for(&title),
+                class: "size-11 rounded-full inline-flex items-center justify-center bg-beet-surface-high border border-beet-border-subtle text-beet-text-secondary hover:text-beet-text-primary cursor-pointer",
+                onmounted: move |e| trigger.set(Some(MenuTriggerRef(e.data()))),
+                onclick: move |_| open.toggle(),
+                IconMoreHorizontal { size: 16 }
+            }
+            if open() {
+                StudioMenu {
+                    aria_label: t.track_row_actions_for(&title),
+                    trigger_el: trigger(),
+                    on_close: move |_| open.set(false),
+                    button {
+                        r#type: "button",
+                        role: "menuitem",
+                        class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] min-h-11 text-[13px] text-beet-crimson-text hover:bg-beet-crimson-surface text-left cursor-pointer transition-colors",
+                        onclick: move |_| {
+                            open.set(false);
+                            spawn(async move {
+                                // The review gives focus back to where it was.
+                                if let Some(MenuTriggerRef(trigger)) = trigger() {
+                                    let _ = trigger.set_focus(true).await;
+                                }
+                                on_discard.call(());
+                            });
+                        },
+                        IconTrash2 { size: 14 }
+                        span { "{t.downloads_discard_files()}" }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -262,7 +337,41 @@ pub fn ActivityView() -> Element {
     let mut picker_choices = use_signal(|| None::<MatchChoices>);
     let mut picker_mb_input = use_signal(String::new);
 
+    // The groups that are over come last, under the way to clear their songs.
+    let first_over = (transfers_snap.groups.iter())
+        .position(|group| group.needs_attention_count == 0 && group.active_count == 0)
+        .unwrap_or(transfers_snap.groups.len());
+    let history: Vec<String> = (transfers_snap.items.iter())
+        .filter(|item| item.can_clear)
+        .map(|item| item.item.clone())
+        .collect();
+    let mut transfer_list = use_signal(|| None::<Rc<MountedData>>);
+    // The buttons that take rows off the list go with them.
+    let focus_list = move || {
+        ui::restore_focus_to_trigger(transfer_list.peek().clone().map(MenuTriggerRef));
+    };
+    let clear_history = use_callback(move |items: Vec<String>| {
+        studio.clear_transfer_history(items);
+        focus_list();
+    });
+    let mut reviewing = use_signal(|| None::<DiscardTarget>);
+    let discard_requests = DiscardRequests {
+        preview: use_callback(move |item| -> DiscardAnswer {
+            Box::pin(studio.preview_discard(item))
+        }),
+        discard: use_callback(move |(item, scope)| -> DiscardAnswer {
+            Box::pin(studio.discard_downloads(item, scope))
+        }),
+    };
+
     rsx! {
+        if let Some(target) = reviewing() {
+            DiscardReview {
+                target,
+                requests: discard_requests,
+                on_close: move |_| reviewing.set(None),
+            }
+        }
         div { class: "p-6 space-y-6 max-w-4xl mx-auto",
             div { class: "flex flex-wrap items-center justify-between gap-3",
                 div { class: "min-w-0 flex-1",
@@ -360,30 +469,6 @@ pub fn ActivityView() -> Element {
                             }
                         }
                     }
-                    if !transfers_snap.items.is_empty() {
-                        {
-                            let finished_items: Vec<String> = transfers_snap
-                                .items
-                                .iter()
-                                .filter(|i| i.can_discard)
-                                .map(|i| i.item.clone())
-                                .collect();
-                            if !finished_items.is_empty() {
-                                rsx! {
-                                    button {
-                                        r#type: "button",
-                                        disabled: offline_only,
-                                        class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-[12px] text-beet-text-secondary hover:text-beet-text-primary whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45",
-                                        onclick: move |_| studio.discard_server_transfers(finished_items.clone()),
-                                        IconTrash2 { size: 13 }
-                                        span { "{t.activity_clear_finished()}" }
-                                    }
-                                }
-                            } else {
-                                rsx! {}
-                            }
-                        }
-                    }
                 }
 
                 if !has_server {
@@ -399,8 +484,12 @@ pub fn ActivityView() -> Element {
                         "{t.settings_desktop_activity_no_transfers()}"
                     }
                 } else {
-                    div { class: "space-y-3",
-                        for group in transfers_snap.groups.iter() {
+                    div {
+                        class: "space-y-3 outline-none",
+                        tabindex: "-1",
+                        "data-focus-list": "",
+                        onmounted: move |e| transfer_list.set(Some(e.data())),
+                        for (nth, group) in transfers_snap.groups.iter().enumerate() {
                             {
                                 let group: &TransferGroup = group;
                                 let gid = group.group_id.clone();
@@ -422,19 +511,26 @@ pub fn ActivityView() -> Element {
                                 let group_status_label = transfer_group_status_label(group, t);
                                 let match_item_for_btn = group.match_item_key.clone();
                                 let gid_for_picker = gid.clone();
-                                let group_discard_items: Vec<String> = group
+                                let discard_target = group.discard_item_key.clone().map(|item| DiscardTarget {
+                                    item,
+                                    title: group.title.clone(),
+                                });
+                                let dismissable: Vec<String> = group
                                     .items
                                     .iter()
-                                    .filter(|i| i.can_discard)
+                                    .filter(|i| group.can_dismiss && i.can_dismiss)
                                     .map(|i| i.item.clone())
                                     .collect();
                                 rsx! {
+                                    Fragment { key: "tr-grp-{gid}",
+                                    if nth == first_over {
+                                        CompletedHeading { history: history.clone(), on_clear: clear_history }
+                                    }
                                     div {
-                                        key: "tr-grp-{gid}",
                                         class: if group.needs_attention_count > 0 {
-                                            "rounded-[12px] bg-beet-surface border border-beet-gold/35 overflow-hidden"
+                                            "rounded-[12px] bg-beet-surface border border-beet-gold/35"
                                         } else {
-                                            "rounded-[12px] bg-beet-surface border border-beet-border-subtle overflow-hidden"
+                                            "rounded-[12px] bg-beet-surface border border-beet-border-subtle"
                                         },
                                         // Group Card Header
                                         div { class: "p-4 space-y-2.5",
@@ -499,13 +595,21 @@ pub fn ActivityView() -> Element {
                                                             }
                                                         }
                                                     }
-                                                    if !group_discard_items.is_empty() && group.active_count == 0 {
+                                                    if let Some(target) = discard_target {
+                                                        KeptDownloadMenu {
+                                                            title: target.title.clone(),
+                                                            on_discard: move |_| reviewing.set(Some(target.clone())),
+                                                        }
+                                                    }
+                                                    if !dismissable.is_empty() {
                                                         button {
                                                             r#type: "button",
-                                                            class: "inline-flex items-center gap-1 h-8 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer",
-                                                            onclick: move |_| studio.discard_server_transfers(group_discard_items.clone()),
-                                                            IconTrash2 { size: 12 }
-                                                            span { "{t.downloads_discard()}" }
+                                                            class: "inline-flex items-center h-11 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer",
+                                                            onclick: move |_| {
+                                                                studio.dismiss_transfers(dismissable.clone());
+                                                                focus_list();
+                                                            },
+                                                            "{t.downloads_dismiss()}"
                                                         }
                                                     }
                                                     if group.items.len() > 2 && group.needs_attention_count == 0 {
@@ -688,7 +792,6 @@ pub fn ActivityView() -> Element {
                                                         let item_id = item.id.clone();
                                                         let item_src = item.source.clone();
                                                         let item_backend = item.backend.clone();
-                                                        let item_key_discard = item.item.clone();
                                                         let speed_str = format_transfer_speed(item.speed_bps, t.locale());
                                                         let pct_item = item.progress.round().clamp(0.0, 100.0) as u32;
                                                         rsx! {
@@ -729,15 +832,6 @@ pub fn ActivityView() -> Element {
                                                                             IconX { size: 12 }
                                                                             span { "{t.settings_cancel()}" }
                                                                         }
-                                                                    } else if item.can_discard && group.items.len() == 1 {
-                                                                        button {
-                                                                            r#type: "button",
-                                                                            title: "{t.settings_desktop_activity_discard_transfer()}",
-                                                                            aria_label: "{t.settings_desktop_activity_discard_transfer()}",
-                                                                            class: "w-7 h-7 rounded-full inline-flex items-center justify-center bg-beet-surface-high border border-beet-border-subtle text-beet-text-secondary hover:text-beet-text-primary cursor-pointer",
-                                                                            onclick: move |_| studio.discard_server_transfers(vec![item_key_discard.clone()]),
-                                                                            IconTrash2 { size: 12 }
-                                                                        }
                                                                     }
                                                                 }
                                                             }
@@ -747,8 +841,12 @@ pub fn ActivityView() -> Element {
                                             }
                                         }
                                     }
+                                    }
                                 }
                             }
+                        }
+                        if first_over == transfers_snap.groups.len() && !history.is_empty() {
+                            CompletedHeading { history: history.clone(), on_clear: clear_history }
                         }
                     }
                 }

@@ -3,26 +3,29 @@ use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 
-use dioxus::logger::tracing::warn;
 use dioxus::prelude::*;
 use shared::download::{
-    DownloadProgress, DownloadState, ImportChoice, ImportRefusal, IndexState, KeptImport,
-    MatchChoices,
+    apply_discard, batch_album, clear_history, dismiss_rows, DownloadProgress, DownloadState,
+    ImportChoice, ImportRefusal, KeptImport, MatchChoices,
 };
 use soulbeet_i18n::use_i18n;
 
 mod diagnostics;
+mod discard;
 mod item;
 mod picker;
 use api::CancelDownloadRequest;
 pub use diagnostics::JobDiagnosticsPanel;
-pub use item::{DiscardHandler, ImportActions, ImportHandler};
+pub use discard::{
+    read_discard, read_preview, DiscardAnswer, DiscardRequests, DiscardReview, DiscardTarget,
+};
 use item::{DownloadAlbumCard, DownloadItem};
+pub use item::{ImportActions, ImportHandler};
 pub use picker::{ChoicesLoader, MatchPicker};
 
 use crate::{
-    friendly_error, Auth, IconArrowRight, IconDownload, IconLoader, IconRefreshCw,
-    IconShieldAlert, IconSparkles, IconX,
+    friendly_error, Auth, IconArrowRight, IconDownload, IconLoader, IconRefreshCw, IconShieldAlert,
+    IconSparkles, IconX,
 };
 
 /// Lightweight UI representation of an active or attention-needing Instant Play (`Acquire & Play`)
@@ -165,23 +168,6 @@ fn AcquireTransfersSection(
     }
 }
 
-/// Whether clicking "Clear completed" may remove `file` from the transfers list.
-/// Active in-flight transfers and retryable skipped/failed items needing user
-/// attention are never cleared by "Clear completed".
-fn is_clearable(file: &DownloadProgress) -> bool {
-    match file.state {
-        DownloadState::Queued
-        | DownloadState::InProgress
-        | DownloadState::Completed
-        | DownloadState::ImportQueued(_)
-        | DownloadState::Importing => false,
-        DownloadState::Imported => file.index != Some(IndexState::Waiting),
-        DownloadState::ImportSkipped => !file.retryable || item::is_already_in_library(file),
-        DownloadState::Failed(_) => !file.retryable,
-        DownloadState::Cancelled => true,
-    }
-}
-
 /// Grouped display entry in the transfers list: multi-track album batches collapse
 /// into one card while standalone tracks remain individual cards.
 #[derive(Debug, Clone, PartialEq)]
@@ -204,9 +190,13 @@ impl DownloadEntry {
 
     fn is_in_flight(&self) -> bool {
         match self {
-            Self::Single(row) => row_is_processing(row),
-            Self::AlbumBatch { rows, .. } => rows.iter().any(row_is_processing),
+            Self::Single(row) => row.in_flight(),
+            Self::AlbumBatch { rows, .. } => rows.iter().any(DownloadProgress::in_flight),
         }
+    }
+
+    fn is_over(&self) -> bool {
+        self.sort_priority() == 2
     }
 
     fn sort_priority(&self) -> u8 {
@@ -343,7 +333,6 @@ struct TransferActions {
     cancel_download: item::CancelHandler,
     import_again: item::ImportHandler,
     load_choices: ChoicesLoader,
-    discard_import: DiscardHandler,
 }
 
 fn use_transfer_actions(mut downloads_signal: Signal<HashMap<String, DownloadProgress>>) -> TransferActions {
@@ -397,50 +386,181 @@ fn use_transfer_actions(mut downloads_signal: Signal<HashMap<String, DownloadPro
             })
         },
     );
-    let discard_import: DiscardHandler = use_callback(
-        move |item: String| -> Pin<Box<dyn Future<Output = Result<(), Failure>>>> {
-            Box::pin(async move {
-                match call_with_auth(auth, api::discard_import_retry(item.clone())).await {
-                    Ok(removed_items) => {
-                        let mut map = downloads_signal.write();
-                        for key in removed_items {
-                            map.remove(&key);
-                        }
-                        map.remove(&item);
-                        Ok(())
-                    }
-                    Err(e) => Err(fail(&item, &e, false)),
-                }
-            })
-        },
-    );
 
     TransferActions {
         cancel_download,
         import_again,
         load_choices,
-        discard_import,
     }
 }
 
-fn clear_finished_rows(
+fn use_discard_requests(
     mut downloads: Signal<HashMap<String, DownloadProgress>>,
-    auth: Option<Auth>,
-) {
-    let mut cleared = Vec::new();
-    downloads.write().retain(|item, file| {
-        let clear = is_clearable(file);
-        if clear {
-            cleared.push(item.clone());
+) -> DiscardRequests {
+    let auth = try_use_context::<Auth>();
+    DiscardRequests {
+        preview: use_callback(move |item: String| -> DiscardAnswer {
+            Box::pin(async move {
+                let answer = call_with_auth(auth, api::preview_discard(item.clone())).await;
+                let reply = read_preview(answer)?;
+                apply_discard(&mut downloads.write(), &item, &reply);
+                Ok(reply)
+            })
+        }),
+        discard: use_callback(move |(item, scope): (String, String)| -> DiscardAnswer {
+            Box::pin(async move {
+                let answer =
+                    call_with_auth(auth, api::discard_downloads(item.clone(), scope)).await;
+                let reply = read_discard(answer)?;
+                apply_discard(&mut downloads.write(), &item, &reply);
+                Ok(reply)
+            })
+        }),
+    }
+}
+
+/// The songs that are over in an album that still has others to finish or decide.
+#[component]
+fn PartlyDone(title: String, done: usize, total: usize) -> Element {
+    let t = use_i18n();
+    let status = match done {
+        0 => t.downloads_state_cancelled().to_string(),
+        done => t.downloads_songs_done_of(total as u64, done),
+    };
+    rsx! {
+        div { class: "flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 rounded-[12px] bg-beet-surface border border-beet-border-subtle px-4 py-3",
+            span { class: "min-w-0 text-[14px] font-medium text-beet-text-primary [overflow-wrap:anywhere]", "{title}" }
+            span { class: "text-[13px] text-beet-text-secondary", "{status}" }
         }
-        !clear
+    }
+}
+
+/// What needs its listener, then what is moving, then what is over with the way to clear it.
+#[component]
+fn TransferList(
+    downloads: Signal<HashMap<String, DownloadProgress>>,
+    entries: Vec<DownloadEntry>,
+    acquire_items: Vec<AcquireTransferRow>,
+    on_pick_acquire_source: Option<EventHandler<String>>,
+    on_retry_acquire: Option<EventHandler<String>>,
+    on_dismiss_acquire: Option<EventHandler<String>>,
+    on_discard: EventHandler<DiscardTarget>,
+) -> Element {
+    let t = use_i18n();
+    let actions = use_transfer_actions(downloads);
+    // The buttons that take rows off the list go with them.
+    let mut list = use_signal(|| None::<Rc<MountedData>>);
+    let on_dismiss = use_callback(move |items: Vec<String>| {
+        dismiss_rows(&mut downloads.write(), &items);
+        focus(list.peek().clone());
     });
-    if !cleared.is_empty() {
-        spawn(async move {
-            if let Err(e) = call_with_auth(auth, api::forget_import_retries(cleared)).await {
-                warn!("Could not drop import retries for cleared rows: {e}");
+
+    let history: Vec<String> = (downloads.read().values())
+        .filter(|row| row.is_history())
+        .map(|row| row.item.clone())
+        .collect();
+    let (over, open): (Vec<_>, Vec<_>) = entries.into_iter().partition(DownloadEntry::is_over);
+    let partly_done: Vec<(String, String, usize, usize)> = open
+        .iter()
+        .filter_map(|entry| match entry {
+            DownloadEntry::AlbumBatch {
+                batch_id,
+                label,
+                rows,
+            } => {
+                let over: Vec<_> = rows.iter().filter(|row| row.is_history()).collect();
+                let done = over
+                    .iter()
+                    .filter(|row| row.state != DownloadState::Cancelled)
+                    .count();
+                let album = batch_album(label).to_string();
+                (!over.is_empty()).then(|| (batch_id.clone(), album, done, rows.len()))
             }
-        });
+            DownloadEntry::Single(_) => None,
+        })
+        .collect();
+
+    let card = move |entry: &DownloadEntry| match entry {
+        DownloadEntry::AlbumBatch {
+            batch_id,
+            label,
+            rows,
+        } => rsx! {
+            DownloadAlbumCard {
+                key: "batch-{batch_id}",
+                batch_id: batch_id.clone(),
+                label: label.clone(),
+                rows: rows.clone(),
+                on_cancel: actions.cancel_download,
+                on_import: actions.import_again,
+                on_load_choices: actions.load_choices,
+                on_discard,
+                on_dismiss,
+            }
+        },
+        DownloadEntry::Single(file) => rsx! {
+            DownloadItem {
+                key: "{file.item}",
+                file: (**file).clone(),
+                on_cancel: actions.cancel_download,
+                on_import: actions.import_again,
+                on_load_choices: actions.load_choices,
+                on_discard,
+                on_dismiss,
+            }
+        },
+    };
+
+    rsx! {
+        div {
+            class: "space-y-3 outline-none",
+            tabindex: "-1",
+            "data-focus-list": "",
+            onmounted: move |e| list.set(Some(e.data())),
+            AcquireTransfersSection {
+                items: acquire_items,
+                on_pick_source: on_pick_acquire_source,
+                on_retry: on_retry_acquire,
+                on_dismiss: on_dismiss_acquire,
+            }
+            for entry in open.iter() {
+                {card(entry)}
+            }
+            if !over.is_empty() || !history.is_empty() {
+                section { "data-testid": "completed-transfers", class: "space-y-3 pt-3",
+                    div { class: "flex flex-wrap items-center justify-between gap-x-3 gap-y-2",
+                        h3 { class: "text-[15px] font-semibold text-beet-text-primary",
+                            "{t.downloads_state_completed()}"
+                        }
+                        if !history.is_empty() {
+                            button {
+                                r#type: "button",
+                                class: "inline-flex items-center justify-center min-h-11 px-4 rounded-full border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
+                                onclick: {
+                                    let history = history.clone();
+                                    move |_| {
+                                        clear_history(&mut downloads.write(), &history);
+                                        focus(list.peek().clone());
+                                    }
+                                },
+                                "{t.downloads_clear_history_n(history.len())}"
+                            }
+                        }
+                    }
+                    for entry in over.iter() {
+                        {card(entry)}
+                    }
+                    for (batch_id, title, done, total) in partly_done {
+                        PartlyDone { key: "done-{batch_id}", title, done, total }
+                    }
+                    if !history.is_empty() {
+                        p { class: "text-[13px] text-beet-text-secondary leading-relaxed",
+                            "{t.downloads_clear_history_hint()}"
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -543,7 +663,6 @@ pub struct DownloadsProps {
 #[component]
 pub fn Downloads(mut props: DownloadsProps) -> Element {
     let t = use_i18n();
-    let auth = try_use_context::<Auth>();
     let downloads_snapshot = props.downloads.read().clone();
     let entries = group_entries_with_fallback(&downloads_snapshot, t.downloads_album_fallback());
 
@@ -569,12 +688,9 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
         .values()
         .filter(|f| matches!(f.state, DownloadState::Imported) || item::is_already_in_library(f))
         .count();
-    let clearable_count = downloads_snapshot
-        .values()
-        .filter(|f| is_clearable(f))
-        .count();
 
-    let actions = use_transfer_actions(props.downloads);
+    let requests = use_discard_requests(props.downloads);
+    let mut reviewing = use_signal(|| None::<DiscardTarget>);
 
     // Keys and screen readers start in the drawer once it opens, and go
     // back to the toggle when it closes (including via external Escape):
@@ -681,59 +797,23 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
                 }
               }
             } else {
-              AcquireTransfersSection {
-                items: props.acquire_items.clone(),
-                on_pick_source: props.on_pick_acquire_source,
-                on_retry: props.on_retry_acquire,
-                on_dismiss: props.on_dismiss_acquire,
-              }
-
-              for entry in entries.iter() {
-                match entry {
-                  DownloadEntry::AlbumBatch { batch_id, label, rows } => rsx! {
-                    DownloadAlbumCard {
-                      key: "batch-{batch_id}",
-                      batch_id: batch_id.clone(),
-                      label: label.clone(),
-                      rows: rows.clone(),
-                      on_cancel: actions.cancel_download,
-                      on_import: actions.import_again,
-                      on_load_choices: actions.load_choices,
-                      on_discard: Some(actions.discard_import),
-                    }
-                  },
-                  DownloadEntry::Single(file) => rsx! {
-                    DownloadItem {
-                      key: "{file.item}",
-                      file: (**file).clone(),
-                      on_cancel: actions.cancel_download,
-                      on_import: actions.import_again,
-                      on_load_choices: actions.load_choices,
-                      on_discard: Some(actions.discard_import),
-                    }
-                  },
-                }
+              TransferList {
+                downloads: props.downloads,
+                entries,
+                acquire_items: props.acquire_items.clone(),
+                on_pick_acquire_source: props.on_pick_acquire_source,
+                on_retry_acquire: props.on_retry_acquire,
+                on_dismiss_acquire: props.on_dismiss_acquire,
+                on_discard: move |target| reviewing.set(Some(target)),
               }
             }
           }
 
-          // Footer
-          div { class: "px-4 py-3 border-t border-beet-border-subtle shrink-0 flex items-center gap-2",
-            button {
-              r#type: "button",
-              disabled: clearable_count == 0,
-              class: "flex-1 h-10 px-4 rounded-[10px] bg-beet-surface border border-beet-border-subtle text-beet-text-secondary text-[13px] font-medium transition-colors cursor-pointer enabled:hover:bg-beet-surface-high enabled:hover:border-beet-border-default enabled:hover:text-beet-text-primary disabled:opacity-40 disabled:cursor-not-allowed",
-              onclick: move |_| clear_finished_rows(props.downloads, auth),
-              if clearable_count > 0 {
-                "{t.downloads_clear_completed_n(clearable_count)}"
-              } else {
-                "{t.downloads_clear_completed()}"
-              }
-            }
-            if let Some(open_activity) = props.on_open_activity {
+          if let Some(open_activity) = props.on_open_activity {
+            div { class: "px-4 py-3 border-t border-beet-border-subtle shrink-0 flex",
               button {
                 r#type: "button",
-                class: "inline-flex items-center justify-center gap-1.5 h-10 px-3.5 rounded-[10px] bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[13px] font-medium transition-colors cursor-pointer shrink-0",
+                class: "flex-1 inline-flex items-center justify-center gap-1.5 h-11 px-3.5 rounded-[10px] bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[13px] font-medium transition-colors cursor-pointer",
                 onclick: move |_| {
                   close_drawer();
                   open_activity.call(());
@@ -744,6 +824,10 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
             }
           }
         }
+      }
+      // Outside the drawer, whose Escape would close it as well.
+      if let Some(target) = reviewing() {
+        DiscardReview { target, requests, on_close: move |_| reviewing.set(None) }
       }
     }
 }
@@ -760,7 +844,6 @@ pub fn InlineTransfers(
     #[props(default = true)] loaded: bool,
 ) -> Element {
     let t = use_i18n();
-    let auth = try_use_context::<Auth>();
     let downloads_snapshot = downloads.read().clone();
     let entries = group_entries_with_fallback(&downloads_snapshot, t.downloads_album_fallback());
 
@@ -784,31 +867,16 @@ pub fn InlineTransfers(
         .values()
         .filter(|f| matches!(f.state, DownloadState::Imported) || item::is_already_in_library(f))
         .count();
-    let clearable_count = downloads_snapshot
-        .values()
-        .filter(|f| is_clearable(f))
-        .count();
 
-    let actions = use_transfer_actions(downloads);
+    let requests = use_discard_requests(downloads);
+    let mut reviewing = use_signal(|| None::<DiscardTarget>);
 
     rsx! {
         div { class: "space-y-3",
-            if processing_count > 0 || imported_count > 0 || clearable_count > 0 {
-                div { class: "flex flex-wrap items-center justify-between gap-2.5",
-                    TransferStatusChips {
-                        processing_count,
-                        imported_count,
-                        inline: true,
-                    }
-                    if clearable_count > 0 {
-                        button {
-                            r#type: "button",
-                            class: "inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-[10px] bg-beet-surface-high/80 border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest hover:border-beet-border-strong transition-colors cursor-pointer",
-                            onclick: move |_| clear_finished_rows(downloads, auth),
-                            "{t.downloads_clear_completed_n(clearable_count)}"
-                        }
-                    }
-                }
+            TransferStatusChips {
+                processing_count,
+                imported_count,
+                inline: true,
             }
 
             if needs_attention_count > 0 {
@@ -830,42 +898,19 @@ pub fn InlineTransfers(
                     }
                 }
             } else {
-                div { class: "space-y-3",
-                    AcquireTransfersSection {
-                        items: acquire_items,
-                        on_pick_source: on_pick_acquire_source,
-                        on_retry: on_retry_acquire,
-                        on_dismiss: on_dismiss_acquire,
-                    }
-
-                    for entry in entries.iter() {
-                        match entry {
-                            DownloadEntry::AlbumBatch { batch_id, label, rows } => rsx! {
-                                DownloadAlbumCard {
-                                    key: "inline-batch-{batch_id}",
-                                    batch_id: batch_id.clone(),
-                                    label: label.clone(),
-                                    rows: rows.clone(),
-                                    on_cancel: actions.cancel_download,
-                                    on_import: actions.import_again,
-                                    on_load_choices: actions.load_choices,
-                                    on_discard: Some(actions.discard_import),
-                                }
-                            },
-                            DownloadEntry::Single(file) => rsx! {
-                                DownloadItem {
-                                    key: "inline-{file.item}",
-                                    file: (**file).clone(),
-                                    on_cancel: actions.cancel_download,
-                                    on_import: actions.import_again,
-                                    on_load_choices: actions.load_choices,
-                                    on_discard: Some(actions.discard_import),
-                                }
-                            },
-                        }
-                    }
+                TransferList {
+                    downloads,
+                    entries,
+                    acquire_items,
+                    on_pick_acquire_source,
+                    on_retry_acquire,
+                    on_dismiss_acquire,
+                    on_discard: move |target| reviewing.set(Some(target)),
                 }
             }
+        }
+        if let Some(target) = reviewing() {
+            DiscardReview { target, requests, on_close: move |_| reviewing.set(None) }
         }
     }
 }
@@ -1022,9 +1067,9 @@ mod tests {
             let return_focus_to = use_signal(|| Some(Rc::new(MountedData::new(Toggle))));
             rsx! { Downloads { is_open, downloads, return_focus_to } }
         });
-        // The backdrop, the close button, then the footer's clear button.
+        // The backdrop, then the close button.
         let clicks = crate::listeners(&mut dom, "click");
-        assert_eq!(clicks.len(), 3);
+        assert_eq!(clicks.len(), 2);
         for (closer, focused) in [(clicks[1], 1), (clicks[0], 2)] {
             crate::click(&mut dom, closer);
             assert_eq!(TOGGLE_FOCUSED.with(|f| f.get()), focused);
@@ -1343,30 +1388,165 @@ mod tests {
         assert_eq!(row, kept_skip());
     }
 
+    thread_local! {
+        static LIST: std::cell::RefCell<Option<Signal<HashMap<String, DownloadProgress>>>> =
+            const { std::cell::RefCell::new(None) };
+        static REVIEWED: std::cell::RefCell<Vec<DiscardTarget>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    fn listed(rows: Vec<DownloadProgress>) -> VirtualDom {
+        VirtualDom::new_with_props(
+            |rows: Vec<DownloadProgress>| {
+                let downloads = use_signal(|| {
+                    (rows.iter().map(|row| (row.item.clone(), row.clone())))
+                        .collect::<HashMap<_, _>>()
+                });
+                use_hook(|| LIST.with(|list| *list.borrow_mut() = Some(downloads)));
+                rsx! {
+                    TransferList {
+                        downloads,
+                        entries: group_entries(&downloads.read()),
+                        acquire_items: vec![],
+                        on_discard: |target| REVIEWED.with(|r| r.borrow_mut().push(target)),
+                    }
+                }
+            },
+            rows,
+        )
+    }
+
+    fn left(dom: &VirtualDom) -> Vec<String> {
+        dom.in_runtime(|| {
+            let list = LIST.with(|list| list.borrow().unwrap());
+            let mut items: Vec<String> = list.peek().keys().cloned().collect();
+            items.sort();
+            items
+        })
+    }
+
+    /// One album with a song listed, one owned with its copy kept, one waiting for a match and one
+    /// failed, then single songs of every ending.
+    fn every_ending() -> Vec<DownloadProgress> {
+        let of_album = |item: &str, state, skip, retryable| DownloadProgress {
+            skip,
+            retryable,
+            ..row(item, state)
+                .1
+                .with_batch("b1".into(), "Hollow Pines - Night Garden".into())
+        };
+        use DownloadState::*;
+        vec![
+            of_album("album/listed", Imported, None, false),
+            of_album("album/match", ImportSkipped, None, true),
+            of_album("album/failed", Failed("peer offline".into()), None, false),
+            DownloadProgress {
+                skip: Some(shared::download::SkipKind::AlreadyInLibrary),
+                retryable: true,
+                ..row("owned copy kept", ImportSkipped).1
+            },
+            row("downloading", InProgress).1,
+            row("failed", Failed("peer offline".into())).1,
+            row("listed", Imported).1,
+            row("cancelled", Cancelled).1,
+        ]
+    }
+
     #[test]
-    fn clear_completed_never_clears_retryable_skipped_or_failed_items() {
-        let skipped_retryable = kept_skip();
-        assert!(!is_clearable(&skipped_retryable));
-
-        let failed_retryable = DownloadProgress {
-            retryable: true,
-            ..row("f", DownloadState::Failed("beets exited".into())).1
+    fn no_single_click_takes_an_unfinished_song_off_the_list() {
+        let every = {
+            let mut items: Vec<String> = every_ending().into_iter().map(|row| row.item).collect();
+            items.sort();
+            items
         };
-        assert!(!is_clearable(&failed_retryable));
+        let clicks = crate::listeners(&mut listed(every_ending()), "click").len();
+        let mut changes = Vec::new();
+        for nth in 0..clicks {
+            let mut dom = listed(every_ending());
+            let target = crate::listeners(&mut dom, "click")[nth];
+            crate::click(&mut dom, target);
+            let left = left(&dom);
+            let taken: Vec<String> = (every.iter().filter(|i| !left.contains(i)))
+                .cloned()
+                .collect();
+            if !taken.is_empty() {
+                changes.push((taken, dioxus_ssr::render(&dom)));
+            }
+        }
+        changes.sort_by_key(|(taken, _)| taken.len());
+        let taken: Vec<&Vec<String>> = changes.iter().map(|(taken, _)| taken).collect();
+        // A failed download goes by itself. Only the songs with nothing left to do go together.
+        assert_eq!(
+            taken,
+            [
+                &vec!["failed".to_string()],
+                &vec!["cancelled".into(), "listed".into()]
+            ]
+        );
 
-        let waiting_index = DownloadProgress {
-            index: Some(IndexState::Waiting),
-            ..row("i", DownloadState::Imported).1
+        // The album still counts the song cleared from it, and no longer offers to clear it.
+        let cleared = &changes[1].1;
+        assert!(cleared.contains("1/3 tracks in library"), "{cleared}");
+        assert!(cleared.contains("Show 2 tracks"), "{cleared}");
+        assert!(!cleared.contains("Clear history"), "{cleared}");
+        // The review of the copy kept for an owned song was only opened.
+        let reviewed = REVIEWED.with(|r| r.borrow().clone());
+        assert_eq!(reviewed.len(), 1, "{reviewed:?}");
+        assert_eq!(reviewed[0].item, "owned copy kept");
+    }
+
+    #[test]
+    fn clear_history_counts_finished_songs_and_hides_at_none() {
+        let html = |rows| {
+            let mut dom = listed(rows);
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom)
         };
-        assert!(!is_clearable(&waiting_index));
+        let some = html(every_ending());
+        assert!(some.contains("Clear history (3)"), "{some}");
+        assert!(
+            some.contains("Clearing history keeps the music in your library."),
+            "{some}"
+        );
+        assert!(some.contains("1 of 3 songs"), "{some}");
+        let open = html(vec![kept_skip(), row("q", DownloadState::Queued).1]);
+        assert!(
+            !open.contains("Clear history") && !open.contains("Completed"),
+            "{open}"
+        );
+    }
 
-        // Terminal completed/cancelled/non-retryable items ARE clearable.
-        assert!(is_clearable(&row("done", DownloadState::Imported).1));
-        assert!(is_clearable(&row("c", DownloadState::Cancelled).1));
-        assert!(is_clearable(
-            &row("f2", DownloadState::Failed("peer offline".into())).1
-        ));
-        assert!(is_clearable(&row("dup", DownloadState::ImportSkipped).1));
+    #[test]
+    fn an_album_names_the_songs_it_still_keeps_files_of() {
+        let of_album = |item: &str, state, retryable| DownloadProgress {
+            retryable,
+            ..row(item, state)
+                .1
+                .with_batch("b1".into(), "Hollow Pines - Night Garden".into())
+        };
+        let mut dom = listed(vec![
+            of_album(
+                "Night Garden\\01 Cold Frame.flac",
+                DownloadState::ImportSkipped,
+                true,
+            ),
+            of_album(
+                "Night Garden\\02 Greenhouse Radio.flac",
+                DownloadState::ImportSkipped,
+                true,
+            ),
+            of_album(
+                "Night Garden\\03 Moth Lantern.flac",
+                DownloadState::Imported,
+                false,
+            ),
+        ]);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(
+            html.contains(">01 Cold Frame · 02 Greenhouse Radio<"),
+            "{html}"
+        );
     }
 
     #[test]

@@ -659,10 +659,7 @@ pub(crate) async fn discard_files_with_stamps(
                 let removed = if let Some(stamps) = stamps {
                     let original = stamps.get(file).copied();
                     tokio::task::spawn_blocking(move || {
-                        let metadata = std::fs::symlink_metadata(&path)?;
-                        if original.is_none() || FileStamp::from_metadata(&metadata) != original {
-                            return Err(std::io::Error::other("Download changed before cleanup"));
-                        }
+                        check_unchanged(&path, original)?;
                         std::fs::remove_file(path)
                     })
                     .await
@@ -693,6 +690,38 @@ pub(crate) async fn discard_files_with_stamps(
         }
     }
     failed
+}
+
+fn check_unchanged(path: &Path, original: Option<FileStamp>) -> std::io::Result<()> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    match original.is_some() && FileStamp::from_metadata(&metadata) == original {
+        true => Ok(()),
+        false => Err(std::io::Error::other("Download changed before cleanup")),
+    }
+}
+
+/// Which of `files` `discard_files_with_stamps` would delete now.
+pub(crate) async fn discardable(
+    files: &[PathBuf],
+    base: &Path,
+    stamps: &HashMap<PathBuf, FileStamp>,
+) -> Vec<PathBuf> {
+    let Ok(real_base) = tokio::fs::canonicalize(base).await else {
+        return vec![];
+    };
+    let mut found = Vec::new();
+    for file in files {
+        let Ok(Download::At { folder, name }) = download_in(file, &real_base).await else {
+            continue;
+        };
+        let original = stamps.get(file).copied();
+        let unchanged =
+            tokio::task::spawn_blocking(move || check_unchanged(&folder.join(name), original));
+        if matches!(unchanged.await, Ok(Ok(()))) {
+            found.push(file.clone());
+        }
+    }
+    found
 }
 
 /// Where a download is on disk.

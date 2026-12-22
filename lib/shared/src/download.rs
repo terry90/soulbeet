@@ -505,6 +505,9 @@ pub struct DownloadProgress {
     /// For an imported row, whether Navidrome lists its file; None before its wait and without Navidrome
     #[serde(default)]
     pub index: Option<IndexState>,
+    /// Off the list while others of its album stay on it, so the album keeps its total.
+    #[serde(skip)]
+    pub cleared: bool,
 }
 
 /// Whether Navidrome lists an imported row's file.
@@ -571,6 +574,7 @@ impl DownloadProgress {
             job_id: None,
             request: None,
             index: None,
+            cleared: false,
         }
     }
 
@@ -654,6 +658,33 @@ impl DownloadProgress {
             }
         }
     }
+
+    /// Whether the server still holds this row's downloaded files for another import.
+    pub fn keeps_download(&self) -> bool {
+        self.retryable && !self.in_flight()
+    }
+
+    /// The one rule for what "Clear history" takes off the list, on every client: a song with
+    /// nothing left to finish, decide or lose.
+    pub fn is_history(&self) -> bool {
+        self.is_over()
+            && match self.state {
+                DownloadState::Imported => self.failure.is_none(),
+                DownloadState::ImportSkipped => self.skip == Some(SkipKind::AlreadyInLibrary),
+                DownloadState::Cancelled => true,
+                _ => false,
+            }
+    }
+
+    /// Whether this row is no history but its listener may still take it off the list, such as a
+    /// failed download: nothing of it is kept.
+    pub fn can_dismiss(&self) -> bool {
+        self.is_over() && !self.is_history()
+    }
+
+    fn is_over(&self) -> bool {
+        !self.cleared && !self.in_flight() && !self.keeps_download()
+    }
 }
 
 /// Applies `rows`, a `DownloadEvent::Snapshot`, to the panel's rows. A row the panel holds in
@@ -666,6 +697,142 @@ pub fn apply_snapshot(
     panel.retain(|_, row| !row.in_flight());
     for row in rows {
         panel.insert(row.item.clone(), row);
+    }
+}
+
+/// The album of a batch label, which reads "Artist - Album" when both are known.
+pub fn batch_album(label: &str) -> &str {
+    label
+        .split_once(" - ")
+        .map_or(label, |(_, album)| album)
+        .trim()
+}
+
+/// Takes those of `items` that are history now off the panel. Only the panel changes: no
+/// download, kept import or library file does. Returns how many were taken off.
+pub fn clear_history(
+    panel: &mut std::collections::HashMap<String, DownloadProgress>,
+    items: &[String],
+) -> usize {
+    take_off(panel, items, DownloadProgress::is_history)
+}
+
+/// Takes those of `items` off the panel that ended with nothing kept and are no history. Only the
+/// panel changes. Returns how many were taken off.
+pub fn dismiss_rows(
+    panel: &mut std::collections::HashMap<String, DownloadProgress>,
+    items: &[String],
+) -> usize {
+    take_off(panel, items, DownloadProgress::can_dismiss)
+}
+
+fn take_off(
+    panel: &mut std::collections::HashMap<String, DownloadProgress>,
+    items: &[String],
+    may: fn(&DownloadProgress) -> bool,
+) -> usize {
+    let mut taken = 0;
+    for item in items {
+        if let Some(row) = panel.get_mut(item).filter(|row| may(row)) {
+            row.cleared = true;
+            taken += 1;
+        }
+    }
+    drop_cleared(panel);
+    taken
+}
+
+/// A cleared row stays only for the total of an album with others still on the list.
+fn drop_cleared(panel: &mut std::collections::HashMap<String, DownloadProgress>) {
+    let shown: std::collections::HashSet<String> = panel
+        .values()
+        .filter(|row| !row.cleared)
+        .filter_map(|row| row.batch_id.clone())
+        .collect();
+    panel.retain(|_, row| {
+        !row.cleared
+            || row
+                .batch_id
+                .as_ref()
+                .is_some_and(|batch| shown.contains(batch))
+    });
+}
+
+/// What discarding a kept import would delete, as the server holds it now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscardPreview {
+    /// Stands for exactly these rows and files. Sent back to confirm, it is refused once either
+    /// has changed.
+    pub scope: String,
+    /// Every row whose import stops with it.
+    pub items: Vec<String>,
+    /// The files it deletes, by name.
+    pub files: Vec<String>,
+}
+
+/// A discard that went through.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscardReport {
+    /// Every row whose import stopped.
+    pub items: Vec<String>,
+    pub deleted: usize,
+    /// The files still on disk, by name.
+    pub left: Vec<String>,
+}
+
+/// The server's answer to a confirmed discard.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DiscardOutcome {
+    /// Nothing was touched: the rows or files are no longer the ones confirmed.
+    Changed(DiscardPreview),
+    Discarded(DiscardReport),
+}
+
+/// Where a client stands after asking to discard a kept import.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiscardReply {
+    /// To be looked at before anything is deleted.
+    Review(DiscardPreview),
+    Discarded(DiscardReport),
+    /// The server keeps nothing for it any more.
+    Gone,
+    /// The server cannot say first what it would delete, so nothing is asked of it.
+    Unsupported,
+    /// No answer came back, so the files may or may not be deleted.
+    Unconfirmed,
+}
+
+impl From<DiscardOutcome> for DiscardReply {
+    fn from(outcome: DiscardOutcome) -> Self {
+        match outcome {
+            DiscardOutcome::Changed(preview) => Self::Review(preview),
+            DiscardOutcome::Discarded(report) => Self::Discarded(report),
+        }
+    }
+}
+
+/// Brings the panel in line with the answer to a discard of `item`: the rows it stopped go, except
+/// one downloading again since, and a row whose download is gone offers nothing more on it.
+pub fn apply_discard(
+    panel: &mut std::collections::HashMap<String, DownloadProgress>,
+    item: &str,
+    reply: &DiscardReply,
+) {
+    match reply {
+        DiscardReply::Discarded(report) => {
+            for item in &report.items {
+                if panel.get(item).is_some_and(|row| !row.in_flight()) {
+                    panel.remove(item);
+                }
+            }
+            drop_cleared(panel);
+        }
+        DiscardReply::Gone => {
+            if let Some(row) = panel.get_mut(item).filter(|row| row.keeps_download()) {
+                row.retryable = false;
+            }
+        }
+        DiscardReply::Review(_) | DiscardReply::Unsupported | DiscardReply::Unconfirmed => {}
     }
 }
 
@@ -1309,6 +1476,134 @@ mod tests {
             serde_json::from_value::<ManualReason>(incomplete_wire).unwrap(),
             incomplete
         );
+    }
+
+    fn row(item: &str, batch: Option<&str>, state: DownloadState) -> DownloadProgress {
+        DownloadProgress {
+            batch_id: batch.map(str::to_string),
+            ..DownloadProgress::queued(item.into(), "peer".into(), item.into(), 1).with_state(state)
+        }
+    }
+
+    fn panel(rows: Vec<DownloadProgress>) -> std::collections::HashMap<String, DownloadProgress> {
+        rows.into_iter()
+            .map(|row| (row.item.clone(), row))
+            .collect()
+    }
+
+    fn failure() -> Failure {
+        Failure::new(
+            FailureCode::ImportBeetsFailed,
+            Stage::Import,
+            RetryAdvice::SameSourceLater,
+            "stopped",
+        )
+    }
+
+    #[test]
+    fn history_is_only_what_has_nothing_left_to_finish_decide_or_lose() {
+        use DownloadState::*;
+        let imported = |index| DownloadProgress {
+            index,
+            ..row("a", None, Imported)
+        };
+        let skipped = |skip| DownloadProgress {
+            skip: Some(skip),
+            ..row("a", None, ImportSkipped)
+        };
+        let owned = skipped(SkipKind::AlreadyInLibrary);
+        for over in [
+            imported(None),
+            imported(Some(IndexState::Listed)),
+            owned.clone(),
+            row("a", None, Cancelled),
+        ] {
+            assert!(over.is_history() && !over.can_dismiss(), "{over:?}");
+            let kept = DownloadProgress {
+                retryable: true,
+                ..over
+            };
+            assert!(!kept.is_history() && !kept.can_dismiss(), "{kept:?}");
+        }
+        for unresolved in [
+            row("a", None, Failed("peer offline".into())),
+            skipped(SkipKind::NothingToImport),
+            skipped(SkipKind::NoMatch { candidates: None }),
+            row("a", None, ImportSkipped),
+            imported(None).with_failure(failure()),
+        ] {
+            assert!(
+                !unresolved.is_history() && unresolved.can_dismiss(),
+                "{unresolved:?}"
+            );
+        }
+        for moving in [
+            row("a", None, Queued),
+            row("a", None, InProgress),
+            row("a", None, Completed),
+            row("a", None, ImportQueued(1)),
+            row("a", None, Importing),
+            imported(Some(IndexState::Waiting)),
+        ] {
+            assert!(!moving.is_history() && !moving.can_dismiss(), "{moving:?}");
+        }
+    }
+
+    #[test]
+    fn clearing_checks_each_row_again_and_keeps_an_unfinished_albums_total() {
+        use DownloadState::*;
+        let mut rows = panel(vec![
+            row("album/1", Some("b"), Imported),
+            row("album/2", Some("b"), InProgress),
+            row("single", None, Imported),
+            row("other/1", Some("c"), Imported),
+        ]);
+        // Reviewed as finished, downloading again by the time it is cleared.
+        rows.insert("single".into(), row("single", None, Queued));
+        let items: Vec<String> = ["album/1", "single", "other/1", "missing"]
+            .map(String::from)
+            .into();
+        assert_eq!(clear_history(&mut rows, &items), 2);
+        assert!(rows["album/1"].cleared && !rows["single"].cleared);
+        assert!(!rows.contains_key("other/1"));
+        assert_eq!(clear_history(&mut rows, &items), 0);
+
+        // The album goes with its last row.
+        rows.insert("album/2".into(), row("album/2", Some("b"), Imported));
+        assert_eq!(clear_history(&mut rows, &["album/2".into()]), 1);
+        assert_eq!(rows.keys().collect::<Vec<_>>(), ["single"]);
+    }
+
+    #[test]
+    fn a_dismissed_row_is_one_with_nothing_kept() {
+        let failed = row("a", None, DownloadState::Failed("peer offline".into()));
+        let kept = DownloadProgress {
+            retryable: true,
+            ..failed.clone()
+        };
+        let mut rows = panel(vec![kept]);
+        assert_eq!(dismiss_rows(&mut rows, &["a".into()]), 0);
+        rows.insert("a".into(), failed);
+        assert_eq!(dismiss_rows(&mut rows, &["a".into()]), 1);
+        assert!(rows.is_empty());
+    }
+
+    #[test]
+    fn a_discard_leaves_a_song_downloading_again() {
+        let stopped = row("a", Some("album"), DownloadState::Cancelled);
+        let again = row("b", None, DownloadState::InProgress);
+        let cleared = DownloadProgress {
+            cleared: true,
+            ..row("c", Some("album"), DownloadState::Imported)
+        };
+        let mut rows = panel(vec![stopped, again, cleared]);
+        let report = DiscardReport {
+            items: vec!["a".into(), "b".into()],
+            deleted: 2,
+            left: vec![],
+        };
+        apply_discard(&mut rows, "a", &DiscardReply::Discarded(report));
+        assert_eq!(rows.keys().collect::<Vec<_>>(), ["b"]);
     }
 
     /// Stats and file facts stored before a field was added still read.

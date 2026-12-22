@@ -2,13 +2,16 @@ use std::future::Future;
 use std::pin::Pin;
 
 use dioxus::prelude::*;
-use shared::download::{DownloadProgress, DownloadState, ImportChoice, IndexState, SkipKind};
+use shared::download::{
+    batch_album, DownloadProgress, DownloadState, ImportChoice, IndexState, SkipKind,
+};
 use soulbeet_i18n::format::format_bytes;
 use soulbeet_i18n::{use_i18n, Translator};
 #[cfg(test)]
 use soulbeet_i18n::Locale;
 
 use super::diagnostics::JobDiagnosticsPanel;
+use super::discard::DiscardTarget;
 use super::picker::{ChoicesLoader, MatchPicker};
 use super::MatchPickerFailure as Failure;
 use crate::{
@@ -177,9 +180,6 @@ pub type CancelHandler =
 pub type ImportHandler =
     Callback<(String, ImportChoice), Pin<Box<dyn Future<Output = Result<(), Failure>>>>>;
 
-/// Discards a kept skipped/failed import and deletes its staged files.
-pub type DiscardHandler = Callback<String, Pin<Box<dyn Future<Output = Result<(), Failure>>>>>;
-
 fn waiting_text_t(t: Translator, ahead: u32) -> String {
     t.downloads_state_waiting_ahead(ahead)
 }
@@ -192,6 +192,16 @@ pub(crate) fn shows_retry(row: &DownloadProgress) -> bool {
         DownloadState::ImportSkipped | DownloadState::Failed(_)
     ) && !is_already_in_library(row)
         && row.retryable
+}
+
+/// The rows of an album that can only be taken off the list, once nothing of it moves or is kept.
+fn dismissable(rows: &[&DownloadProgress]) -> Vec<String> {
+    if !rows.iter().all(|row| row.can_dismiss() || row.is_history()) {
+        return Vec::new();
+    }
+    (rows.iter().filter(|row| row.can_dismiss()))
+        .map(|row| row.item.clone())
+        .collect()
 }
 
 /// Aggregate progress and status breakdown for a grouped multi-track album batch.
@@ -399,34 +409,26 @@ fn queue_status_text_t(t: Translator, file: &DownloadProgress) -> Option<String>
     }
 }
 
-/// Confirmation is scoped to the open actions. Closing them cancels it.
+/// Opens the review of a discard. By itself it deletes nothing.
 #[component]
-fn DiscardDownload(busy: bool, on_confirm: Callback<()>) -> Element {
+fn DiscardAction(#[props(default)] busy: bool, on_discard: EventHandler) -> Element {
     let t = use_i18n();
-    let mut confirming = use_signal(|| false);
     rsx! {
-        if confirming() {
-            div { class: "basis-full flex flex-wrap items-center gap-2 text-[13px] text-beet-text-secondary",
-                span { "{t.downloads_picker_discard_hint()}" }
-                RowAction {
-                    busy,
-                    variant: RowActionVariant::Danger,
-                    onclick: move |_| {
-                        confirming.set(false);
-                        on_confirm.call(());
-                    },
-                    "{t.downloads_confirm_delete()}"
-                }
-                RowAction { busy, onclick: move |_| confirming.set(false), "{t.modal_cancel()}" }
-            }
-        } else {
-            RowAction {
-                busy,
-                variant: RowActionVariant::Danger,
-                onclick: move |_| confirming.set(true),
-                "{t.downloads_discard()}"
-            }
+        RowAction {
+            busy,
+            variant: RowActionVariant::Danger,
+            onclick: move |_| on_discard.call(()),
+            "{t.downloads_discard_files()}"
         }
+    }
+}
+
+/// Takes rows that ended with nothing kept, such as failed downloads, off the list.
+#[component]
+fn DismissAction(items: Vec<String>, on_dismiss: EventHandler<Vec<String>>) -> Element {
+    let t = use_i18n();
+    rsx! {
+        RowAction { onclick: move |_| on_dismiss.call(items.clone()), "{t.downloads_dismiss()}" }
     }
 }
 
@@ -438,24 +440,20 @@ pub fn ImportActions(
     #[props(default)] batch_label: Option<String>,
     on_load_choices: ChoicesLoader,
     on_import: ImportHandler,
-    #[props(default)] on_discard: Option<DiscardHandler>,
+    /// Opens the review of its discard.
+    #[props(default)]
+    on_discard: Option<EventHandler>,
     summary: Option<Element>,
     details: Option<Element>,
 ) -> Element {
     let mut busy = use_signal(|| false);
     let mut notice = use_signal(|| None::<String>);
     let target = item.clone();
-    let submit = use_callback(move |choice: Option<ImportChoice>| {
+    let submit = use_callback(move |choice: ImportChoice| {
         if *busy.peek() {
             return;
         }
-        let request = match choice {
-            Some(choice) => on_import.call((target.clone(), choice)),
-            None => {
-                let Some(discard) = on_discard else { return };
-                discard.call(target.clone())
-            }
-        };
+        let request = on_import.call((target.clone(), choice));
         busy.set(true);
         notice.set(None);
         spawn(async move {
@@ -473,14 +471,14 @@ pub fn ImportActions(
             item,
             busy: busy(),
             on_load: on_load_choices,
-            on_choose: move |choice| submit.call(Some(choice)),
+            on_choose: submit,
             notice,
             batch_label,
             summary,
             details,
             more: Some(rsx! {
-                if on_discard.is_some() {
-                    DiscardDownload { busy: busy(), on_confirm: move |_| submit.call(None) }
+                if let Some(on_discard) = on_discard {
+                    DiscardAction { busy: busy(), on_discard }
                 }
             }),
         }
@@ -569,7 +567,8 @@ pub fn DownloadAlbumCard(
     on_cancel: CancelHandler,
     on_import: ImportHandler,
     on_load_choices: ChoicesLoader,
-    #[props(default)] on_discard: Option<DiscardHandler>,
+    on_discard: EventHandler<DiscardTarget>,
+    on_dismiss: EventHandler<Vec<String>>,
 ) -> Element {
     let t = use_i18n();
     let mut expanded = use_signal(|| false);
@@ -590,6 +589,25 @@ pub fn DownloadAlbumCard(
         .find(|r| r.state == DownloadState::ImportSkipped && shows_retry(r))
         .or_else(|| rows.iter().find(|r| shows_retry(r)))
         .cloned();
+
+    let title = batch_album(&label).to_string();
+    // The server says which files a discard covers, so any row of the kept download will do.
+    let discard_target = shared_retry_row
+        .as_ref()
+        .or_else(|| rows.iter().find(|r| r.keeps_download()))
+        .map(|r| DiscardTarget {
+            item: r.item.clone(),
+            title: title.clone(),
+        });
+    let shown: Vec<&DownloadProgress> = rows.iter().filter(|r| !r.cleared).collect();
+    let dismissable = dismissable(&shown);
+    let undecided: Vec<&str> = (rows.iter().filter(|r| r.keeps_download()))
+        .map(|r| {
+            let file = r.item.rsplit(['/', '\\']).next().unwrap_or(&r.item);
+            file.rsplit_once('.').map_or(file, |(name, _)| name)
+        })
+        .collect();
+    let undecided = undecided.join(" · ");
 
     let cancel_fingerprint: Vec<(String, DownloadState)> = rows
         .iter()
@@ -672,8 +690,7 @@ pub fn DownloadAlbumCard(
                         }
                         div { class: "min-w-0 flex-1",
                             div {
-                                class: "text-[14px] font-semibold text-beet-text-primary truncate leading-snug",
-                                title: "{label}",
+                                class: "text-[14px] font-semibold text-beet-text-primary leading-snug [overflow-wrap:anywhere]",
                                 "{label}"
                             }
                             div { class: "text-[12px] text-beet-text-secondary mt-0.5 leading-snug",
@@ -760,6 +777,12 @@ pub fn DownloadAlbumCard(
                     }
                 }
 
+                if !undecided.is_empty() && !is_expanded {
+                    div { class: "text-[13px] text-beet-text-primary leading-relaxed line-clamp-3 [overflow-wrap:anywhere]",
+                        "{undecided}"
+                    }
+                }
+
                 if let Some((note_class, msg)) = active_note {
                     div { class: "text-[13px] {note_class} break-words leading-snug", "{msg}" }
                 }
@@ -779,11 +802,19 @@ pub fn DownloadAlbumCard(
                         on_load_choices,
                         on_import,
                         details: Some(details.clone()),
-                        on_discard,
+                        on_discard: discard_target.clone().map(|target| {
+                            EventHandler::new(move |()| on_discard.call(target.clone()))
+                        }),
                     }
                 }
 
                 if shared_retry_row.is_none() {
+                    if let Some(target) = discard_target {
+                        DiscardAction { on_discard: move |_| on_discard.call(target.clone()) }
+                    }
+                    if !dismissable.is_empty() {
+                        DismissAction { items: dismissable, on_dismiss }
+                    }
                     {details}
                 }
             }
@@ -798,9 +829,9 @@ pub fn DownloadAlbumCard(
                     onclick: move |_| expanded.toggle(),
                     span {
                         if is_expanded {
-                            "{t.downloads_hide_n_tracks(total as u64)}"
+                            "{t.downloads_hide_n_tracks(shown.len() as u64)}"
                         } else {
-                            "{t.downloads_show_n_tracks(total as u64)}"
+                            "{t.downloads_show_n_tracks(shown.len() as u64)}"
                         }
                     }
                     if is_expanded {
@@ -812,7 +843,7 @@ pub fn DownloadAlbumCard(
 
                 if is_expanded {
                     div { class: "px-4 pb-2 bg-beet-surface-low/35",
-                        for file in rows.iter() {
+                        for file in shown {
                             DownloadItem {
                                 key: "{file.item}",
                                 file: file.clone(),
@@ -820,6 +851,7 @@ pub fn DownloadAlbumCard(
                                 on_import,
                                 on_load_choices,
                                 on_discard,
+                                on_dismiss,
                                 suppress_shared_import_actions: shared_retry_row.is_some(),
                                 nested: true,
                             }
@@ -837,7 +869,8 @@ pub fn DownloadItem(
     on_cancel: CancelHandler,
     on_import: ImportHandler,
     on_load_choices: ChoicesLoader,
-    #[props(default)] on_discard: Option<DiscardHandler>,
+    on_discard: EventHandler<DiscardTarget>,
+    on_dismiss: EventHandler<Vec<String>>,
     #[props(default)] suppress_shared_import_actions: bool,
     #[props(default)] nested: bool,
 ) -> Element {
@@ -887,6 +920,17 @@ pub fn DownloadItem(
         Some(normal_parts[normal_parts.len() - 2].clone())
     } else {
         None
+    };
+
+    let discard_target = DiscardTarget {
+        item: file.item.clone(),
+        title: match file.batch_label.as_deref().map(batch_album) {
+            Some(album) if !album.is_empty() => album.to_string(),
+            _ => path.file_stem().map_or_else(
+                || display_name.clone(),
+                |stem| stem.to_string_lossy().into_owned(),
+            ),
+        },
     };
 
     let retry_row = (shows_retry(&file) && !suppress_shared_import_actions).then_some(&file);
@@ -1045,11 +1089,21 @@ pub fn DownloadItem(
             on_load_choices,
             on_import,
             details: Some(details.clone()),
-            on_discard,
+            on_discard: {
+                let target = discard_target.clone();
+                move |()| on_discard.call(target.clone())
+            },
           }
         }
         if retry_row.is_none() {
-            {details}
+          // An album's rows leave these to its card.
+          if file.keeps_download() && !nested {
+            DiscardAction { on_discard: move |_| on_discard.call(discard_target.clone()) }
+          }
+          if file.can_dismiss() && !nested {
+            DismissAction { items: vec![file.item.clone()], on_dismiss }
+          }
+          {details}
         }
       }
     }
@@ -1165,7 +1219,16 @@ mod tests {
                     Box::pin(async { Err(Failure::OnRow) })
                         as Pin<Box<dyn Future<Output = Result<MatchChoices, Failure>>>>
                 });
-                rsx! { DownloadItem { file, on_cancel, on_import, on_load_choices } }
+                rsx! {
+                    DownloadItem {
+                        file,
+                        on_cancel,
+                        on_import,
+                        on_load_choices,
+                        on_discard: |_| {},
+                        on_dismiss: |_| {},
+                    }
+                }
             },
             file,
         );
@@ -1301,9 +1364,6 @@ mod tests {
                     Box::pin(async { Err(Failure::OnRow) })
                         as Pin<Box<dyn Future<Output = Result<MatchChoices, Failure>>>>
                 });
-                let on_discard: DiscardHandler = Callback::new(|_: String| {
-                    Box::pin(async { Ok(()) }) as Pin<Box<dyn Future<Output = Result<(), Failure>>>>
-                });
                 rsx! {
                     DownloadAlbumCard {
                         batch_id: "batch-1".to_string(),
@@ -1312,7 +1372,8 @@ mod tests {
                         on_cancel,
                         on_import,
                         on_load_choices,
-                        on_discard: Some(on_discard),
+                        on_discard: |_| {},
+                        on_dismiss: |_| {},
                     }
                 }
             },
