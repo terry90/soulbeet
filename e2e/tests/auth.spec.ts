@@ -1,6 +1,7 @@
 import type { Page, Route } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 import { gapBetween, loginViaApi, loginViaUi, registerUser, uniqueUser } from '../helpers/app.js';
+import { slowConnection } from '../helpers/late-answers.js';
 
 test('unauthenticated visitors are redirected to login', async ({ page }) => {
   await page.goto('/');
@@ -161,6 +162,113 @@ test('a server that does not answer leaves the password where it is', async ({ p
   await expect(password(page)).toHaveValue('something');
   await expect(page.getByRole('button', { name: 'Try again', exact: true })).toBeVisible();
   expect(await places(page)).toEqual(atRest);
+});
+
+const signedInAs = (page: Page) =>
+  page.evaluate(async () => {
+    const response = await fetch('/api/auth/me');
+    return response.ok ? ((await response.json()) as { username: string } | null)?.username : undefined;
+  });
+
+test('an answer that comes after the page gave up signs nobody in', async ({ page }) => {
+  const user = uniqueUser('auth-late');
+  await registerUser(page.context().request, user);
+  await page.context().clearCookies();
+  const slow = await slowConnection(['/api/auth/login']);
+  try {
+    await page.clock.install();
+    await page.goto(`${slow.url}/login`);
+    await username(page).fill(user.username);
+    await password(page).fill(user.password);
+    await password(page).press('Enter');
+    const late = await slow.answer();
+    await page.clock.fastForward(20_000);
+    await expect(page.getByRole('alert')).toHaveText('Soulbeet isn’t answering. Check your connection and try again.');
+
+    await late.release();
+    await page.waitForTimeout(500);
+    expect(await signedInAs(page)).toBeUndefined();
+    expect(await page.context().cookies()).toEqual([]);
+    expect(late.abandoned).toBe(true);
+    await expect(page).toHaveURL(/\/login$/);
+  } finally {
+    slow.close();
+  }
+});
+
+test('an answer that comes too late never replaces who signed in since', async ({ page }) => {
+  const [first, second] = [uniqueUser('auth-first'), uniqueUser('auth-second')];
+  await registerUser(page.context().request, first);
+  await registerUser(page.context().request, second);
+  await page.context().clearCookies();
+  const slow = await slowConnection(['/api/auth/login']);
+  try {
+    await page.clock.install();
+    await page.goto(`${slow.url}/login`);
+    await username(page).fill(first.username);
+    await password(page).fill(first.password);
+    await password(page).press('Enter');
+    const late = await slow.answer();
+    await page.clock.fastForward(20_000);
+    await expect(page.getByRole('alert')).toBeVisible();
+
+    slow.speedUp();
+    await username(page).fill(second.username);
+    await password(page).fill(second.password);
+    await password(page).press('Enter');
+    await expect(page).toHaveURL(`${slow.url}/`);
+    await late.release();
+    await page.waitForTimeout(500);
+    expect(await signedInAs(page)).toBe(second.username);
+  } finally {
+    slow.close();
+  }
+});
+
+test('a sign-in ends with the page it was sent from', async ({ page }) => {
+  const user = uniqueUser('auth-left');
+  await registerUser(page.context().request, user);
+  await page.context().clearCookies();
+  const slow = await slowConnection(['/api/auth/login']);
+  try {
+    await page.goto(`${slow.url}/login/error/denied`);
+    await username(page).fill(user.username);
+    await password(page).fill(user.password);
+    await password(page).press('Enter');
+    const late = await slow.answer();
+    // Another page of the app, without loading it anew.
+    await page.evaluate(() => {
+      history.pushState(null, '', '/login');
+      dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
+    await late.release();
+    await page.waitForTimeout(500);
+    expect(await signedInAs(page)).toBeUndefined();
+  } finally {
+    slow.close();
+  }
+});
+
+test('both reverse proxy sign-ins are taken back when no answer comes', async ({ page }) => {
+  const slow = await slowConnection(['/api/auth/proxy-login']);
+  try {
+    await page.clock.install();
+    await page.route('**/api/auth/options', (route) =>
+      route.fulfill({ json: { sso_provider: null, proxy_auth_enabled: true } }),
+    );
+    // The first starts by itself, the second with the button.
+    await page.goto(`${slow.url}/login`);
+    for (const nth of [0, 1]) {
+      const late = await slow.answer(nth);
+      await page.clock.fastForward(20_000);
+      await expect(page.getByRole('alert')).toHaveText('Soulbeet isn’t answering. Check your connection and try again.');
+      await expect.poll(() => late.abandoned).toBe(true);
+      if (nth === 0) await page.getByRole('button', { name: 'Try again', exact: true }).click();
+    }
+  } finally {
+    slow.close();
+  }
 });
 
 test('sign-in options that never come can be asked for again', async ({ page }) => {

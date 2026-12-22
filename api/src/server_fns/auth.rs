@@ -333,6 +333,25 @@ pub(crate) enum NavidromeAuthResult {
     NotConfigured,
 }
 
+/// How long a sign-in waits for Navidrome. The website and the apps give up on
+/// a sign-in after 20 seconds, and the answer has to reach them before.
+#[cfg(feature = "server")]
+const SIGN_IN_NAVIDROME_LIMIT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// Navidrome's verdict for a sign-in. One that hangs counts as one that is
+/// down, so an account's own password still signs in.
+#[cfg(feature = "server")]
+async fn for_a_sign_in(
+    verdict: impl std::future::Future<Output = NavidromeAuthResult>,
+) -> NavidromeAuthResult {
+    tokio::time::timeout(SIGN_IN_NAVIDROME_LIMIT, verdict)
+        .await
+        .unwrap_or_else(|_| {
+            tracing::warn!("Navidrome gave no verdict in time during a sign-in");
+            NavidromeAuthResult::Unreachable
+        })
+}
+
 /// Try to authenticate against this server's Navidrome with the given
 /// credentials.
 #[cfg(feature = "server")]
@@ -691,7 +710,7 @@ pub async fn login(username: String, password: String) -> Result<AuthResponse, S
         username,
         &password,
         Instant::now,
-        try_navidrome_auth(username, &password),
+        for_a_sign_in(try_navidrome_auth(username, &password)),
     )
     .await?;
 
@@ -1341,7 +1360,7 @@ pub async fn proxy_login() -> Result<AuthResponse, ServerFnError> {
     let rename_allowed = CONFIG.navidrome_url().is_none();
     let navidrome_proxy_header_configured = CONFIG.navidrome_proxy_user_header().is_some();
 
-    let navidrome_status = match try_navidrome_proxy_auth(&username).await {
+    let navidrome_status = match for_a_sign_in(try_navidrome_proxy_auth(&username)).await {
         NavidromeAuthResult::Success => NavidromeStatus::Connected,
         NavidromeAuthResult::AuthFailed => NavidromeStatus::InvalidCredentials,
         NavidromeAuthResult::Unreachable => NavidromeStatus::Offline,
@@ -2502,6 +2521,23 @@ mod tests {
             .expect("the refusal is logged");
         assert!(refused.contains(r"eve\nINFO"), "{refused}");
         assert!(lines.iter().all(|line| !line.contains('\n')), "{lines:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sign_in_does_not_wait_long_for_a_navidrome_that_hangs() {
+        // Takes the connection and never answers.
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", silent.local_addr().unwrap());
+
+        let asked = tokio::time::Instant::now();
+        let password = for_a_sign_in(navidrome_auth_at(&url, "ann", "right")).await;
+        assert!(matches!(password, NavidromeAuthResult::Unreachable));
+        assert!(asked.elapsed().as_secs() < 10, "{:?}", asked.elapsed());
+
+        let asked = tokio::time::Instant::now();
+        let proxy = for_a_sign_in(navidrome_proxy_auth_at(&url, "Remote-User", "ann")).await;
+        assert!(matches!(proxy, NavidromeAuthResult::Unreachable));
+        assert!(asked.elapsed().as_secs() < 10, "{:?}", asked.elapsed());
     }
 
     #[tokio::test]

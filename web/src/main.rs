@@ -23,6 +23,7 @@ mod fonts;
 mod navidrome_web;
 mod push_bridge;
 mod shortcuts;
+mod sign_in;
 mod views;
 mod web_player;
 #[cfg(any(feature = "web", test))]

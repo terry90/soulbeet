@@ -3,14 +3,14 @@ use std::future::Future;
 use std::pin::Pin;
 
 use api::auth::SsoError;
-use api::{get_login_options, login, proxy_login};
+use api::get_login_options;
 use dioxus::fullstack::RequestError;
 use dioxus::prelude::*;
 use futures::future::{select, Either};
 use ui::{Login, OtherWays, SignInFailure};
 
 use crate::auth::use_auth;
-use crate::Route;
+use crate::{sign_in, Route};
 
 /// The query of `Route::LoginReturnPage`: the authorize request that sent
 /// the browser to sign in, exactly as the server encoded it with
@@ -149,7 +149,8 @@ fn should_auto_proxy_login(
 
 type SignInResult = Pin<Box<dyn Future<Output = Result<(), SignInFailure>>>>;
 
-/// The answer to `request`, or a failure when none comes in time.
+/// The answer to `request`, or a failure when none comes in time. The request
+/// is dropped then, which takes a sign-in back.
 async fn in_time<T>(
     request: impl Future<Output = Result<T, ServerFnError>>,
 ) -> Result<T, ServerFnError> {
@@ -207,7 +208,7 @@ fn LoginView(failure: Option<SignInFailure>, return_to: Option<String>) -> Eleme
         attempted.set(true);
         proxy_attempting.set(true);
         spawn(async move {
-            match in_time(proxy_login()).await {
+            match in_time(sign_in::with_proxy()).await {
                 Ok(response) => auth.login(response),
                 Err(e) => {
                     // A proxy that vouches for nobody is no news here: the
@@ -226,7 +227,7 @@ fn LoginView(failure: Option<SignInFailure>, return_to: Option<String>) -> Eleme
         move |(username, password): (String, String)| -> SignInResult {
             attempted.set(true);
             Box::pin(async move {
-                let response = in_time(login(username, password))
+                let response = in_time(sign_in::with_password(username, password))
                     .await
                     .map_err(|e| SignInFailure::of(&e))?;
                 auth.login(response);
@@ -238,7 +239,7 @@ fn LoginView(failure: Option<SignInFailure>, return_to: Option<String>) -> Eleme
     let on_proxy_login = use_callback(move |()| -> SignInResult {
         attempted.set(true);
         Box::pin(async move {
-            let response = in_time(proxy_login())
+            let response = in_time(sign_in::with_proxy())
                 .await
                 .map_err(|e| SignInFailure::of_proxy(&e))?;
             auth.login(response);
