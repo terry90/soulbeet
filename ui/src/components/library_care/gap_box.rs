@@ -10,6 +10,7 @@ use shared::library_care::{
 };
 use soulbeet_i18n::{use_i18n, Translator};
 
+use super::focus::{catch_focus, focus_soon};
 use crate::{
     button_classes, ButtonShape, ButtonSize, ButtonVariant, ChangingWords, Checkbox, IconCheck,
     IconChevronRight, IconDisc3, IconMic2, IconMoreHorizontal, MenuTriggerRef, StudioMenu,
@@ -683,23 +684,6 @@ fn MenuItem(label: &'static str, on_press: EventHandler) -> Element {
             "{label}"
         }
     }
-}
-
-/// Moves the focus to an element that the current change is about to draw.
-pub(super) fn focus_soon(id: &str) {
-    document::eval(&format!(
-        r#"requestAnimationFrame(() => document.getElementById("{id}")?.focus({{ preventScroll: true }}))"#
-    ));
-}
-
-/// Takes the focus if the current change removes what had it.
-pub(super) fn catch_focus(id: &str) {
-    document::eval(&format!(
-        r#"requestAnimationFrame(() => {{
-            if (!document.activeElement || document.activeElement === document.body)
-                document.getElementById("{id}")?.focus({{ preventScroll: true }});
-        }})"#
-    ));
 }
 
 #[cfg(test)]

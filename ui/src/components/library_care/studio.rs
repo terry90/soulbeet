@@ -12,9 +12,9 @@ use shared::library_care::{
 use shared::system::ReadinessSeverity;
 use soulbeet_i18n::use_i18n;
 
+use super::focus::{element, focus_soon, once};
 use super::gap_box::{
-    focus_soon, Act, Facts, GapBox, Gaps, Pair, DOTS_ID, ROW, ROW_ACTIVE, ROW_COUNT, ROW_NAME,
-    TITLE_ID,
+    Act, Facts, GapBox, Gaps, Pair, DOTS_ID, ROW, ROW_ACTIVE, ROW_COUNT, ROW_NAME, TITLE_ID,
 };
 use super::loaded::{reason, use_loaded};
 use super::press_guard::use_press_guard;
@@ -757,23 +757,26 @@ const PANE: &str = r#"let pane = document.getElementById("library-care")?.parent
 
 /// A tool starts at its top, wherever the page was.
 fn remember_place() {
-    document::eval(&format!(
-        r#"{PANE}
-        window.careTop = pane.scrollTop;
-        requestAnimationFrame(() => {{
-            const page = document.getElementById("library-care")?.getBoundingClientRect();
-            const over = page ? page.top - Math.max(0, pane.getBoundingClientRect().top) : 0;
-            if (over < 0) pane.scrollTop += over;
-        }});"#
-    ));
+    document::eval(&format!("{PANE} window.careTop = pane.scrollTop;"));
+    once(
+        &element(TOOL_TITLE_ID),
+        &format!(
+            r#"{PANE}
+            const page = document.getElementById("library-care").getBoundingClientRect();
+            const over = page.top - Math.max(0, pane.getBoundingClientRect().top);
+            if (over < 0) pane.scrollTop += over;"#
+        ),
+    );
 }
 
 fn return_to_place(row_id: &str) {
-    document::eval(&format!(
-        r#"{PANE}
-        requestAnimationFrame(() => {{
+    once(
+        &format!("!{}", element(TOOL_TITLE_ID)),
+        &format!(
+            r#"{PANE}
             pane.scrollTop = window.careTop ?? 0;
-            document.getElementById("{row_id}")?.focus({{ preventScroll: true }});
-        }});"#
-    ));
+            {}?.focus({{ preventScroll: true }});"#,
+            element(row_id)
+        ),
+    );
 }

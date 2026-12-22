@@ -2,6 +2,7 @@
 //! and Plain-English System Readiness checklist.
 
 mod batch_delete_modal;
+mod focus;
 mod gap_box;
 mod loaded;
 #[cfg(test)]

@@ -8,7 +8,7 @@ use shared::library_care::{
 };
 use soulbeet_i18n::{use_i18n, Translator};
 
-use super::gap_box::catch_focus;
+use super::focus::catch_focus;
 use super::loaded::{failure_in, reason};
 use super::press_guard::use_press_guard;
 use super::server::{is_older, CareApi};
