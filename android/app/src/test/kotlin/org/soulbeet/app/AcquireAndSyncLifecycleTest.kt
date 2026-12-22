@@ -655,13 +655,18 @@ class AcquireAndSyncLifecycleTest {
         vm.openDownloadOptions(sampleOnlineAlbum())
         assertNotNull(vm.sourcePicks.shown.value)
 
-        vm.toggleOfflineOnly()
-        advanceUntilIdle()
-        assertNull(vm.sourcePicks.shown.value)
-        assertTrue(core.picks.opened.single().isClosed)
-        vm.openDownloadOptions(sampleOnlineAlbum())
-        assertNull(vm.sourcePicks.shown.value)
-        assertEquals("Connect online to download", vm.uiState.value.notice?.message)
+        vm.toggleOfflineOnly().join()
+        try {
+            advanceUntilIdle()
+            assertNull(vm.sourcePicks.shown.value)
+            assertTrue(core.picks.opened.single().isClosed)
+            vm.openDownloadOptions(sampleOnlineAlbum())
+            assertNull(vm.sourcePicks.shown.value)
+            assertEquals("Connect online to download", vm.uiState.value.notice?.message)
+        } finally {
+            // It is saved, and every test reads the same preferences.
+            vm.toggleOfflineOnly().join()
+        }
     }
 
     @Test
