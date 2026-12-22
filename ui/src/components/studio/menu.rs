@@ -96,9 +96,11 @@ pub fn StudioMenu(
             },
             div {
                 "data-menu-surface": "",
-                class: "absolute {popover_class} flex flex-col p-[6px] rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl group-data-[form=sheet]/menu:rounded-t-[16px] group-data-[form=sheet]/menu:rounded-b-none group-data-[form=sheet]/menu:border-x-0 group-data-[form=sheet]/menu:border-b-0 md:group-data-[form=sheet]/menu:border group-data-[form=sheet]/menu:pb-[calc(16px+env(safe-area-inset-bottom,0px))] md:group-data-[form=sheet]/menu:rounded-b-[16px] md:group-data-[form=sheet]/menu:pb-[16px]",
+                // A press beside the entries keeps the focus in the menu.
+                tabindex: "-1",
+                class: "absolute {popover_class} outline-none flex flex-col p-[6px] rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl group-data-[form=sheet]/menu:rounded-t-[16px] group-data-[form=sheet]/menu:rounded-b-none group-data-[form=sheet]/menu:border-x-0 group-data-[form=sheet]/menu:border-b-0 md:group-data-[form=sheet]/menu:border group-data-[form=sheet]/menu:pb-0 md:group-data-[form=sheet]/menu:rounded-b-[16px]",
                 onclick: move |evt: MouseEvent| evt.stop_propagation(),
-                div { id: "{id}-title", class: "hidden group-data-[form=sheet]/menu:block shrink-0 -mx-[6px] mb-[6px] pl-[16px] pr-[56px] pt-[10px] pb-[12px] border-b border-beet-border-default",
+                div { id: "{id}-title", class: "hidden group-data-[form=sheet]/menu:block shrink-0 mx-[10px] mb-[6px] pr-[40px] pt-[10px] pb-[12px] border-b border-beet-border-default",
                     if let Some(subtitle) = subtitle.filter(|s| !s.is_empty()) {
                         p { class: "text-[13px] leading-[18px] text-beet-text-secondary truncate", "{subtitle}" }
                     }
@@ -110,7 +112,8 @@ pub fn StudioMenu(
                     role: "menu",
                     aria_label: "{aria_label}",
                     tabindex: "-1",
-                    class: "min-h-0 outline-none group-data-[form=sheet]/menu:overflow-y-auto studio-scrollbar",
+                    // The room under the last entry is as high as the fade that says there is more.
+                    class: "min-h-0 outline-none [--menu-end:calc(16px+env(safe-area-inset-bottom,0px))] md:[--menu-end:16px] group-data-[form=sheet]/menu:pb-[var(--menu-end)] group-data-[form=sheet]/menu:[mask-image:linear-gradient(to_bottom,black_calc(100%-var(--menu-end)),transparent)] group-data-[form=sheet]/menu:overflow-y-auto studio-scrollbar",
                     {children}
                 }
             }
@@ -220,7 +223,9 @@ pub enum MenuTone {
 pub fn StudioMenuItem(
     icon: Element,
     #[props(into)] label: String,
-    #[props(default)] hint: Option<String>,
+    /// Under the label. Of an entry that is off it says why.
+    #[props(default)]
+    hint: Option<String>,
     /// Stands at the right end, where its place is kept while it is empty.
     #[props(default)]
     count: Option<String>,
@@ -239,14 +244,14 @@ pub fn StudioMenuItem(
             r#type: "button",
             role: "menuitem",
             disabled,
-            class: "w-full flex items-start gap-[12px] px-[10px] py-[12px] group-data-[form=sheet]/menu:py-[14px] rounded-[8px] text-left text-[14px] leading-[20px] font-medium {text_tone} hover:bg-beet-surface-highest focus-visible:bg-beet-surface-highest focus-visible:ring-inset transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent",
+            class: "group/item w-full flex items-start gap-[12px] px-[10px] py-[12px] group-data-[form=sheet]/menu:py-[14px] rounded-[8px] text-left text-[14px] leading-[20px] font-medium {text_tone} hover:bg-beet-surface-highest focus-visible:bg-beet-surface-highest focus-visible:ring-inset transition-colors cursor-pointer disabled:cursor-not-allowed disabled:hover:bg-transparent",
             onclick: move |_| {
                 close.call(());
                 on_pick.call(());
             },
-            span { class: "h-[20px] inline-flex items-center shrink-0 {icon_tone}", {icon} }
+            span { class: "h-[20px] inline-flex items-center shrink-0 group-disabled/item:opacity-50 {icon_tone}", {icon} }
             span { class: "min-w-0 flex-1",
-                span { class: "block", "{label}" }
+                span { class: "block group-disabled/item:opacity-50", "{label}" }
                 if let Some(hint) = hint {
                     span { class: "block text-[12px] leading-[17px] font-normal text-beet-text-secondary", "{hint}" }
                 }

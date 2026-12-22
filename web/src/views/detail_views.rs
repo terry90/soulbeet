@@ -1115,6 +1115,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                             StudioMenuItem {
                                                 icon: rsx! { IconDisc3 { size: 16 } },
                                                 label: t.search_editions_btn(),
+                                                hint: offline_only.then(|| t.discover_offline_only_active().to_string()),
                                                 count: editions_count,
                                                 tone: MenuTone::Accent,
                                                 disabled: offline_only,
@@ -1125,6 +1126,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                         StudioMenuItem {
                                             icon: rsx! { IconTrash2 { size: 16 } },
                                             label: t.guard_delete_album_btn(),
+                                            hint: offline_only.then(|| t.discover_offline_only_active().to_string()),
                                             tone: MenuTone::Danger,
                                             disabled: offline_only || display_tracks.is_empty(),
                                             on_pick: move |()| {

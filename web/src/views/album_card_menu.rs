@@ -34,6 +34,7 @@ pub fn AlbumCardMenu(
             StudioMenuItem {
                 icon: rsx! { IconTrash2 { size: 16 } },
                 label: t.guard_delete_album_btn(),
+                hint: offline.then(|| t.discover_offline_only_active().to_string()),
                 tone: MenuTone::Danger,
                 disabled: offline,
                 on_pick: move |()| studio.drop_album(auth, id.clone(), name.clone(), artist.clone()),

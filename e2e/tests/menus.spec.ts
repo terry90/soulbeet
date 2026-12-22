@@ -185,8 +185,14 @@ test('a menu without room above or below becomes a sheet and goes back', async (
       expect(box.y).toBeGreaterThanOrEqual(14);
       if (width < 768) expect(box.y + box.height).toBe(height);
       await expect(dialog.getByRole('button', { name: 'Close' }).locator('svg')).toBeInViewport({ ratio: 1 });
+      await page.getByRole('menu').evaluate((menu) => menu.scrollTo(0, menu.scrollHeight));
       const row = (await last.boundingBox())!;
       expect(row.height).toBe(48);
+      // The line under the title is inset like the one above the last entry.
+      const lines = await page.locator('[data-menu-surface] [role="separator"], [data-menu-surface] [id$="-title"]')
+        .evaluateAll((all) => all.map((line) => [line.getBoundingClientRect().left, line.getBoundingClientRect().right]));
+      expect.soft(lines).toEqual([lines[0], lines[0]]);
+      expect.soft(lines[0]![0]! - box.x).toBeCloseTo(width < 768 ? 16 : 17, 0);
       expect(box.y + box.height - row.y - row.height).toBeCloseTo(width < 768 ? 16 : 17, 0);
     }
   }
@@ -194,6 +200,103 @@ test('a menu without room above or below becomes a sheet and goes back', async (
   await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
   await expect(page.getByRole('menu')).toHaveCount(0);
   await expect(dots).toBeFocused();
+});
+
+test('a sheet that does not show every entry says so, and stays where it was scrolled to', async ({ context, page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await openLibrary(context, page);
+  await page.goto('/playlist/p');
+  await page.getByRole('main').getByRole('button', { name: 'More actions for Song 1', exact: true }).click();
+  const [menu, last] = [page.getByRole('menu'), page.getByRole('menuitem').last()];
+  const places = async () => {
+    const [box, row, word] = [await menu.boundingBox(), await last.boundingBox(), await last.locator('span span').boundingBox()];
+    return { end: box!.y + box!.height, row: row!.y + row!.height, word: word! };
+  };
+  await expect(page.getByRole('dialog')).toHaveCount(1);
+  const before = await places();
+  expect.soft(before.end, 'the entries run to the lower edge').toBe(640);
+  expect(before.row, 'there is more').toBeGreaterThan(640);
+  expect.soft(before.word.y + before.word.height / 2, 'its word is seen').toBeLessThan(640 - 4);
+
+  await menu.evaluate((all) => { all.scrollTop = all.scrollHeight; });
+  const after = await places();
+  expect.soft(after.end - after.row).toBeCloseTo(16, 0);
+
+  await page.setViewportSize({ width: 568, height: 320 });
+  await menu.evaluate((all) => { all.scrollTop = 150; });
+  await page.setViewportSize({ width: 568, height: 340 });
+  await page.waitForTimeout(200);
+  expect(await menu.evaluate((all) => all.scrollTop)).toBe(150);
+});
+
+test('rating a song from its menu gives focus back, and the stars end where the line does', async ({ context, page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openAlbum(context, page);
+  const dots = page.getByRole('main').getByRole('button', { name: 'More actions for Song 1', exact: true });
+  const star = page.getByRole('group').getByRole('radio', { name: /4/ });
+
+  await dots.click();
+  const [ink, line] = [await star.locator('xpath=../*[last()]').locator('svg').boundingBox(), await page.getByRole('separator').first().boundingBox()];
+  // The star fills 20 of the 24 units of its drawing.
+  expect.soft(ink!.x + ink!.width * (22 / 24)).toBeCloseTo(line!.x + line!.width, 0);
+  await star.click();
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  await expect(dots).toBeFocused();
+
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Shift+Tab');
+  await expect(page.getByRole('radio').and(page.locator(':focus'))).toHaveCount(1);
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  await expect(dots).toBeFocused();
+});
+
+test('a press beside the entries leaves the keys to the menu', async ({ context, page }) => {
+  for (const [width, height] of [[1280, 800], [390, 360]] as const) {
+    await page.setViewportSize({ width, height });
+    if (width === 1280) await openAlbum(context, page);
+    const dots = page.getByRole('main').getByRole('button', { name: 'More actions for Song 1', exact: true });
+    await dots.click();
+    const sheet = height === 360;
+    const beside = [page.getByText('Rate', { exact: true }), ...(sheet ? [page.getByRole('dialog').getByText('Song 1', { exact: true })] : [])];
+    for (const word of beside) {
+      await word.click();
+      await expect(page.getByRole('menu')).toHaveCount(1);
+      await page.keyboard.press('q');
+      await page.keyboard.press('ArrowDown');
+      await expect(page.getByRole('menuitem').first()).toBeFocused();
+    }
+    // A single key on a star does not reach the page either.
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('q');
+    await beside[0]!.click();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    await expect(dots).toBeFocused();
+    await expect(page.getByRole('complementary').getByText('Up Next')).toHaveCount(0);
+  }
+});
+
+test('the dots of a shared song open the same menu', async ({ context, page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openLibrary(context, page);
+  await page.route('**/api/shares/batch/**', (route) => route.fulfill({ json: {
+    batch_id: 'b', sender_username: 'friend', is_recipient: true, created_at: '2026-12-12T12:00:00Z', is_album: false,
+    tracks: songs.slice(0, 3).map(({ id, title, artist, album }) => ({
+      share_id: `share-${id}`, title, artist, album, song_id: id, status: 'ready',
+    })),
+  } }));
+  await page.goto('/shared/b');
+  const rows = page.getByRole('dialog').getByText('Song 2', { exact: true });
+  const before = await rows.boundingBox();
+  const dots = page.getByRole('button', { name: 'More actions for Song 1', exact: true });
+  await dots.click();
+  await expect(page.getByRole('menuitem')).toHaveText(['Play Next', 'Add to Queue']);
+  expect(await rows.boundingBox()).toEqual(before);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  await expect(dots).toBeFocused();
+  await expect(rows).toBeVisible();
 });
 
 test('the whole album goes to the queue once, and a closed playlist dialog gives focus back', async ({ context, page }) => {
@@ -205,6 +308,7 @@ test('the whole album goes to the queue once, and a closed playlist dialog gives
   await dots.click();
   await page.getByRole('menuitem', { name: 'Add to Queue' }).click();
   await expect(page.getByRole('menu')).toHaveCount(0);
+  await expect(page.getByRole('status').filter({ hasText: /queue/i })).toHaveCount(1);
   await page.getByRole('button', { name: 'Toggle Queue' }).click();
   await expect(page.getByRole('complementary').getByText('Song 24', { exact: true })).toHaveCount(1);
 
@@ -215,6 +319,29 @@ test('the whole album goes to the queue once, and a closed playlist dialog gives
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(dots).toBeFocused();
   expect(asked).toEqual([]);
+});
+
+test('editions are asked for once, when somebody wants to see them', async ({ context, page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const dots = await openAlbum(context, page);
+  let asked = 0;
+  await page.route('**/api/metadata/editions', (route) => {
+    asked += 1;
+    return route.fulfill({ json: [
+      { id: 'e1', title: 'Night Garden', year: '2016', country: 'FR', disambiguation: null, track_count: 24, format: 'CD', release_group_id: 'g' },
+    ] });
+  });
+  await dots.click();
+  expect(asked).toBe(0);
+  for (const again of [false, true]) {
+    if (again) await dots.click();
+    await page.getByRole('menuitem', { name: /^Editions/ }).click();
+    const picker = page.getByRole('dialog');
+    await expect(picker.getByText('FR', { exact: false }).first()).toBeVisible();
+    expect(asked).toBe(1);
+    await picker.getByRole('button', { name: 'Close' }).click();
+    await expect(picker).toHaveCount(0);
+  }
 });
 
 test('a menu closes when its button goes away, and focus moves to what took its place', async ({ context, page }) => {
@@ -251,6 +378,32 @@ test('a menu closes when its button goes away, and focus moves to what took its 
   await page.setViewportSize({ width: 700, height: 700 });
   await expect(page.getByRole('menu')).toHaveCount(0);
 });
+
+for (const [width, locale, size] of [[320, 'de', 100], [320, 'ru', 100], [390, 'de', 150], [1280, 'ru', 100]] as const) {
+  test.describe(`${width} px in ${locale} with text at ${size} percent`, () => {
+    test.use({ locale, viewport: { width, height: 844 } });
+
+    test('every word of a menu is whole', async ({ context, page }) => {
+      await openLibrary(context, page);
+      await page.goto('/album/night');
+      await page.addStyleTag({ content: `html { font-size: ${size}% }` });
+      await expect(page.locator('html')).toHaveAttribute('lang', locale);
+      const dots = page.getByRole('main').locator('button[aria-haspopup="menu"]');
+      for (const menu of ['of the album', 'of a song']) {
+        await dots.nth(menu === 'of a song' ? 1 : 0).click();
+        const box = (await page.locator('[data-menu-surface]').boundingBox())!;
+        expect(box.x, menu).toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width, menu).toBeLessThanOrEqual(width);
+        const cut = await page.getByRole('menuitem').evaluateAll((all) => all.flatMap((entry) => [entry, ...Array.from(entry.querySelectorAll('span'))])
+          .filter((part) => part.scrollWidth > part.clientWidth + 1 && getComputedStyle(part).display !== 'inline')
+          .map((part) => part.textContent));
+        expect(cut, menu).toEqual([]);
+        await page.keyboard.press('Escape');
+        await expect(page.getByRole('menu')).toHaveCount(0);
+      }
+    });
+  });
+}
 
 /** The buttons under the title, from left to right. */
 const buttonRow = (page: Page) =>
