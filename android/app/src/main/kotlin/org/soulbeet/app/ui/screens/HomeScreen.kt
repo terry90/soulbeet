@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import org.soulbeet.app.AppTab
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.QuickResumeItem
+import org.soulbeet.app.DecisionSong
 import org.soulbeet.app.R
 import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.partitionDiscoverMixes
@@ -85,7 +86,6 @@ fun HomeScreen(
     onOpenTriage: () -> Unit,
     onOpenPlaylist: (FfiPlaylist) -> Unit,
     onPlayTrack: (FfiTrack) -> Unit,
-    onStarTrack: (FfiTrack) -> Unit,
     onAddToPlaylist: (FfiTrack) -> Unit,
     onShareTrack: (FfiTrack) -> Unit,
     onPlayNextTrack: ((FfiTrack) -> Unit)? = null,
@@ -449,11 +449,9 @@ fun HomeScreen(
                         isPlaying = state.playback.currentTrackId == track.id,
                         isOfflineCached = isCached,
                         isUnavailableOffline = state.config.offlineOnly && !isCached,
-                        isPendingDiscovery = track.isDiscovery,
-                        isStarred = track.starred,
+                        song = DecisionSong.of(track),
                         userRating = track.userRating.toInt(),
                         onClick = { onPlayTrack(track) },
-                        onStarClick = { onStarTrack(track) },
                         onAddToPlaylistClick = { onAddToPlaylist(track) },
                         onShareClick = if (!track.isDiscovery) ({ onShareTrack(track) }) else null,
                         onPlayNextClick = onPlayNextTrack?.let { cb -> { cb(track) } },

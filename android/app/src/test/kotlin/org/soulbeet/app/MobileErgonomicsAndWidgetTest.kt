@@ -114,7 +114,7 @@ class MobileErgonomicsAndWidgetTest {
         val artworkDp = computeNowPlayingArtworkSizeDp(
             availableWidthDp = 320f,
             availableHeightDp = 210f,
-            isPendingDiscovery = true,
+            hasLineBelow = true,
         )
         assertTrue("Artwork should stay cleanly visible on compact screens", artworkDp in 150f..200f)
     }

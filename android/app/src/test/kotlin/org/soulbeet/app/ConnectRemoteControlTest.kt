@@ -1608,7 +1608,8 @@ class ConnectRemoteControlTest {
         override suspend fun connectWs(heartbeatIntervalSecs: ULong) = Unit
         override suspend fun coverArtLocalPath(coverArtId: String): String? = null
         override fun coverArtLocalPathSync(coverArtId: String): String? = null
-        override suspend fun deadLetterOutbox(): List<FfiOutboxRow> = emptyList()
+        var refusedMutations: List<FfiOutboxRow> = emptyList()
+        override suspend fun deadLetterOutbox(): List<FfiOutboxRow> = refusedMutations
         override suspend fun deleteAlbumLocal(albumId: String): Boolean = false
         override suspend fun deletePlaylistLocal(playlistId: String): Boolean = false
         override suspend fun deleteTracksLocal(songIds: List<String>): ULong {

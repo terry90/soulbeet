@@ -2314,6 +2314,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             } else {
                 null
             }
+            if (decisionLock.isClosed) return@future SessionResult(SessionError.ERROR_INVALID_STATE)
             val boundAction = displayed.claim(action, localTrackId)
                 ?: return@future SessionResult(SessionError.ERROR_INVALID_STATE)
             try {
@@ -2366,6 +2367,8 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         }
         return SessionResult(SessionResult.RESULT_SUCCESS)
     }
+
+    private val decisionLock = SongDecisionLock()
 
     private suspend fun handleTrackAction(
         session: MediaSession,
@@ -2441,6 +2444,11 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 )
             },
             onSkipToNext = ::skip,
+            onRemoveTrackFromQueue = { trackId ->
+                val copies = QueueCutter.indicesOf(currentPlayer, QueuePick.Copies(trackId))
+                changeQueue(currentPlayer) { QueueCutter.cut(currentPlayer, copies) }
+                currentPlayer.mediaItemCount > 0
+            },
             onStartTrackRadio = { seedTrackId ->
                 startArtistRadioForTrack(core, seedTrackId, radioRequest)
             },
@@ -2450,6 +2458,11 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         )
 
         val result = handler.handle(action)
+        if (result.resultCode == SessionResult.RESULT_SUCCESS &&
+            (action == AutoCustomActions.ACTION_DROP_DISCOVERY || action == AutoCustomActions.ACTION_DISLIKE_SKIP)
+        ) {
+            decisionLock.close()
+        }
         if (result.resultCode != SessionResult.RESULT_SUCCESS && isCurrent()) {
             val message = result.extras.getString(AutoCustomActions.EXTRA_ERROR_MESSAGE)
                 ?: "I couldn’t save that change. Try again in a moment."

@@ -428,76 +428,16 @@
     "context": "Accessibility description for collapsing the Now Playing sheet",
     "android": "app"
   },
-  "android_player_playing_from": {
-    "slot": "android_eyebrow",
-    "max_chars": 24,
-    "context": "Small uppercase header above the playback source name in Now Playing",
-    "android": "app"
-  },
   "android_player_remote_control": {
     "slot": "android_eyebrow",
     "max_chars": 24,
     "context": "Small uppercase header in Now Playing when controlling a remote device",
     "android": "app"
   },
-  "android_player_star_cd": {
-    "slot": "android_a11y",
-    "max_chars": 24,
-    "context": "Accessibility description for starring/favoriting a track",
-    "android": "app"
-  },
-  "android_player_unstar_cd": {
-    "slot": "android_a11y",
-    "max_chars": 28,
-    "context": "Accessibility description for removing a track from favorites",
-    "android": "app"
-  },
-  "android_player_star_and_keep_cd": {
-    "slot": "android_a11y",
-    "max_chars": 32,
-    "context": "Accessibility description for starring and keeping a discovery track",
-    "android": "app"
-  },
-  "android_player_keep_discovery_cd": {
-    "slot": "android_a11y",
-    "max_chars": 32,
-    "context": "Accessibility description for mini player Keep discovery button",
-    "android": "app"
-  },
   "android_player_remove_library_cd": {
     "slot": "android_a11y",
     "max_chars": 32,
     "context": "Accessibility description for removing a track from the library",
-    "android": "app"
-  },
-  "android_player_add_playlist_cd": {
-    "slot": "android_a11y",
-    "max_chars": 32,
-    "context": "Accessibility description for adding a track to a playlist",
-    "android": "app"
-  },
-  "android_player_share_cd": {
-    "slot": "android_a11y",
-    "max_chars": 24,
-    "context": "Accessibility description for sharing a track",
-    "android": "app"
-  },
-  "android_player_track_radio_cd": {
-    "slot": "android_a11y",
-    "max_chars": 32,
-    "context": "Accessibility description for starting track radio",
-    "android": "app"
-  },
-  "android_curation_drop": {
-    "slot": "android_curation_pill",
-    "max_chars": 14,
-    "context": "Discovery curation pill button label to drop/discard a track",
-    "android": "app"
-  },
-  "android_curation_keep": {
-    "slot": "android_curation_pill",
-    "max_chars": 14,
-    "context": "Discovery curation pill button label to keep a track",
     "android": "app"
   },
   "android_sleep_timer_title": {
@@ -1350,24 +1290,6 @@
     "slot": "android_section_title",
     "max_chars": 28,
     "context": "Fresh Discovery section heading",
-    "android": "app"
-  },
-  "android_discover_pending_upper": {
-    "slot": "android_badge",
-    "max_chars": 24,
-    "context": "Pending discovery tracks uppercase badge",
-    "android": "app"
-  },
-  "android_discover_syncing_upper": {
-    "slot": "android_badge",
-    "max_chars": 22,
-    "context": "Syncing uppercase status badge",
-    "android": "app"
-  },
-  "android_discover_loading_upper": {
-    "slot": "android_badge",
-    "max_chars": 20,
-    "context": "Loading uppercase status badge",
     "android": "app"
   },
   "android_discover_syncing_tracks": {
@@ -4206,18 +4128,6 @@
     "context": "Accessibility label for star rating badge",
     "android": "app"
   },
-  "android_comp_keep_upper": {
-    "slot": "android_badge",
-    "max_chars": 12,
-    "context": "Swipe reveal label: Keep",
-    "android": "app"
-  },
-  "android_comp_drop_upper": {
-    "slot": "android_badge",
-    "max_chars": 12,
-    "context": "Swipe reveal label: Drop",
-    "android": "app"
-  },
   "android_comp_not_cached": {
     "slot": "android_subtitle",
     "max_chars": 44,
@@ -4234,18 +4144,6 @@
     "slot": "android_badge",
     "max_chars": 14,
     "context": "Track row acquire uppercase pill",
-    "android": "app"
-  },
-  "android_comp_drop_discovery_cd": {
-    "slot": "android_a11y",
-    "max_chars": 36,
-    "context": "Accessibility label for drop discovery icon button",
-    "android": "app"
-  },
-  "android_comp_keep_discovery_cd": {
-    "slot": "android_a11y",
-    "max_chars": 36,
-    "context": "Accessibility label for keep discovery icon button",
     "android": "app"
   },
   "android_comp_track_options_cd": {

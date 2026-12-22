@@ -144,13 +144,10 @@ class LibraryTracksScreenTest {
                         onTogglePin = { _, _ -> },
                         onPlayQueue = { _, _, _ -> },
                         onPlayTriageCard = {},
-                        onStarTrack = { asked += "star ${it.id}" },
                         onRemoveTrack = {},
                         onAddToPlaylist = { asked += "playlist ${it.id}" },
                         onShareTrack = {},
                         onCreatePlaylist = { _, _ -> },
-                        onKeepDiscovery = {},
-                        onDropDiscovery = {},
                         onLibraryTrackQueryChange = {
                             asked += "type $it"
                             state.value = state.value.copy(libraryTrackQuery = it)

@@ -39,7 +39,9 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -63,6 +65,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AppTab
 import org.soulbeet.app.AppUiState
+import org.soulbeet.app.LocalSongDecisions
+import org.soulbeet.app.SongDecisions
 import org.soulbeet.app.UiNotice
 import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.buildPlaybackSnapshotFromState
@@ -152,13 +156,14 @@ class PlaybackSeekBarTest {
 
     private lateinit var playerView: View
 
-    private fun showMiniPlayer(width: Dp = 390.dp, name: String = "Test song"): List<String> {
+    private fun showMiniPlayer(width: Dp = 390.dp, name: String = "Test song", artist: String = ""): List<String> {
         val actions = mutableListOf<String>()
+        val decisions = SongDecisions { song, decision -> actions.add("$decision ${song.trackId}") }
         compose.setContent {
             SoulbeetTheme {
-                val playback = MediaPlaybackUiState(currentTrackId = track.value, title = name, durationMs = 180_000L)
+                val playback = MediaPlaybackUiState(currentTrackId = track.value, title = name, artist = artist, durationMs = 180_000L)
                 playerView = LocalView.current
-                MiniPlayer(
+                CompositionLocalProvider(LocalSongDecisions provides decisions) { MiniPlayer(
                     state = AppUiState(playback = playback),
                     playbackPositionMs = position,
                     artAuthority = "test",
@@ -169,9 +174,8 @@ class PlaybackSeekBarTest {
                     onSkipNext = { actions.add("next") },
                     onSkipPrevious = { actions.add("previous") },
                     onSeekTo = { seeks.add(it) },
-                    onContextAction = { actions.add("favorite") },
                     modifier = Modifier.width(width).padding(top = 96.dp),
-                )
+                ) }
             }
         }
         return actions
@@ -222,7 +226,7 @@ class PlaybackSeekBarTest {
                                 onArtworkTint = onArtworkTint,
                                 onExpand = {}, onOpenConnect = {}, onTogglePlayPause = {}, onRecover = {},
                                 onSeekTo = { seeks.add(it) },
-                                onSkipNext = {}, onSkipPrevious = {}, onContextAction = {},
+                                onSkipNext = {}, onSkipPrevious = {},
                             )
                         }
                     },
@@ -313,7 +317,7 @@ class PlaybackSeekBarTest {
                         StudioBottomPanel(AppTab.LIBRARY, {}, "test", null, true) { tint ->
                             MiniPlayer(
                                 state, position, "test", onExpand = {}, onOpenConnect = {}, onTogglePlayPause = {}, onRecover = {},
-                                onSeekTo = {}, onSkipNext = {}, onSkipPrevious = {}, onContextAction = {}, onArtworkTint = tint,
+                                onSeekTo = {}, onSkipNext = {}, onSkipPrevious = {}, onArtworkTint = tint,
                             )
                         }
                     },
@@ -364,7 +368,7 @@ class PlaybackSeekBarTest {
         assertTrue("The device label should light up on press", lit.isNotEmpty())
         assertTrue("The empty end of the row should stay clear", lit.last() < target.right - target.width / 8)
         device.performTouchInput { cancel() }
-        assertTrue(idle.sameAs(sample()))
+        assertLooksLike(idle, sample())
         compose.onRoot().performTouchInput { click(row.center) }
         compose.runOnIdle { assertEquals(1, taps) }
     }
@@ -433,9 +437,17 @@ class PlaybackSeekBarTest {
             compose.onNodeWithContentDescription(description).performTouchInput { click(center) }
         }
         compose.runOnIdle {
-            assertEquals(listOf("favorite", "play"), actions)
+            assertEquals(listOf("FAVORITE ${track.value}", "play"), actions)
             assertTrue(seeks.isEmpty())
         }
+    }
+
+    private fun assertLooksLike(before: Bitmap, now: Bitmap) {
+        val other = (0 until now.height).flatMap { y -> (0 until now.width).filter { x -> now.getPixel(x, y) != before.getPixel(x, y) }.map { x -> x to y } }
+        assertTrue(
+            "${other.size} other pixels in ${other.minOfOrNull { it.first }}..${other.maxOfOrNull { it.first }}, ${other.minOfOrNull { it.second }}..${other.maxOfOrNull { it.second }}",
+            other.isEmpty(),
+        )
     }
 
     private fun sample(): Bitmap {
@@ -477,7 +489,7 @@ class PlaybackSeekBarTest {
         assertWholeRow()
         compose.runOnIdle { assertTrue(actions.isEmpty()) }
         root.performTouchInput { cancel() }
-        assertTrue(idle.sameAs(sample()))
+        assertLooksLike(idle, sample())
         compose.runOnIdle { assertTrue(actions.isEmpty()) }
 
         root.performTouchInput {
@@ -487,17 +499,17 @@ class PlaybackSeekBarTest {
         }
         assertWholeRow()
         root.performTouchInput { up() }
-        assertTrue(idle.sameAs(sample()))
+        assertLooksLike(idle, sample())
         compose.runOnIdle { assertTrue(actions.isEmpty()) }
 
         root.performTouchInput { down(title.center); moveTo(play.center) }
         assertWholeRow()
         root.performTouchInput { up() }
-        assertTrue(idle.sameAs(sample()))
+        assertLooksLike(idle, sample())
         root.performTouchInput { down(play.center); moveTo(title.center) }
         assertWholeRow()
         root.performTouchInput { up() }
-        assertTrue(idle.sameAs(sample()))
+        assertLooksLike(idle, sample())
         compose.runOnIdle {
             assertEquals(listOf("previous", "next"), actions)
             assertTrue(seeks.isEmpty())
@@ -514,7 +526,7 @@ class PlaybackSeekBarTest {
         val play = compose.onNodeWithContentDescription("Play").fetchSemanticsNode().boundsInRoot
         root.performTouchInput { down(title.center); moveTo(play.center) }
         compose.runOnIdle { track.value = "second" }
-        assertTrue(idle.sameAs(sample()))
+        assertLooksLike(idle, sample())
         root.performTouchInput { up() }
         compose.runOnIdle { assertTrue(actions.isEmpty()) }
 
@@ -530,15 +542,17 @@ class PlaybackSeekBarTest {
     @OptIn(ExperimentalTestApi::class)
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun miniPlayerHoverStaysOnTheVisibleTrackOrTheIndividualAction() {
-        val actions = showMiniPlayer()
-        val root = compose.onRoot()
+        val actions = showMiniPlayer(artist = "Duo")
+        // The words of a button show in a window of their own.
+        val root = compose.onAllNodes(isRoot()).onFirst()
         val art = compose.onNodeWithTag("MiniPlayerArtwork", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         val title = compose.onNodeWithText("Test song", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         val play = compose.onNodeWithContentDescription("Play").fetchSemanticsNode().boundsInRoot
         val cast = compose.onNodeWithContentDescription("Connect devices").fetchSemanticsNode().boundsInRoot
         val heart = compose.onNodeWithContentDescription("Favorite").fetchSemanticsNode().boundsInRoot
-        val blank = Offset((title.right + cast.left) / 2, art.center.y)
         val dp = compose.density.density
+        // Right of the highlight, which ends 12 dp after the title.
+        val blank = Offset((title.right + 12 * dp + cast.left) / 2, art.center.y)
 
         val idle = sample()
         fun changed(image: Bitmap, x: Float, y: Float) =
@@ -554,15 +568,21 @@ class PlaybackSeekBarTest {
         assertTrue(!changed(track, blank.x, blank.y))
         assertTrue(!changed(track, play.left + 5 * dp, play.center.y))
         root.performMouseInput { moveTo(blank) }
-        assertTrue(idle.sameAs(sample()))
+        assertLooksLike(idle, sample())
 
         val buttons = listOf(cast, heart, play)
         for (button in buttons) {
             root.performMouseInput { moveTo(button.center) }
+            // The mark on the button before needs a moment to go.
+            compose.mainClock.advanceTimeBy(1_000)
             val image = sample()
             assertTrue(!changed(image, art.left - 7 * dp, art.center.y))
             for (target in buttons) {
-                assertEquals(button == target, changed(image, target.left + 5 * dp, target.center.y))
+                assertEquals(
+                    "${buttons.indexOf(target)} while the pointer is on ${buttons.indexOf(button)}",
+                    button == target,
+                    changed(image, target.left + 5 * dp, target.center.y),
+                )
                 assertTrue(!changed(image, target.left, target.center.y))
             }
         }
@@ -590,7 +610,7 @@ class PlaybackSeekBarTest {
         assertTrue(end in (title.right + 10 * scale).toInt() until cast.left.toInt())
         root.performMouseInput { moveTo(Offset(cast.left - scale, cast.center.y)) }
         compose.mainClock.advanceTimeBy(300)
-        assertTrue(idle.sameAs(sample()))
+        assertLooksLike(idle, sample())
     }
 
     @Test
@@ -600,7 +620,7 @@ class PlaybackSeekBarTest {
             compose.onNodeWithContentDescription(description).performTouchInput { click(center) }
         }
         compose.runOnIdle {
-            assertEquals(listOf("connect", "favorite", "play"), actions)
+            assertEquals(listOf("connect", "FAVORITE ${track.value}", "play"), actions)
             assertTrue(seeks.isEmpty())
         }
     }
