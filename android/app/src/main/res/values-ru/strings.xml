@@ -1173,6 +1173,8 @@
     <string name="guard_check_failed">Не удалось проверить альбом. Ничего не удалено.</string>
     <string name="guard_checking_album">Проверка файлов альбома...</string>
     <string name="guard_checking_album_body">Проверка треков на диске и в плейлистах...</string>
+    <string name="guard_checking_file">Проверка файла в медиатеке...</string>
+    <string name="guard_checking_file_body">Проверка статуса файла и плейлистов...</string>
     <string name="guard_hide_from_mixes">Скрыть из миксов</string>
     <string name="guard_protected_body">Трек останется в медиатеке. Вы уберёте его из избранного и поставите ему 1 звезду.</string>
     <string name="library_added_to_playlist_toast">Добавлено в «%1$s»</string>

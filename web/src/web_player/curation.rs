@@ -630,35 +630,30 @@ impl WebStudioContext {
         }
         let mut studio = *self;
         let song_id = track.id.clone();
-        studio.guard_modal.set(None);
-        studio.guard_modal_loading.set(Some(track.clone()));
+        studio.guard_modal.set(Some(GuardModalState {
+            track,
+            preview: None,
+            busy: false,
+        }));
         spawn(async move {
-            match auth.call(api::curation_guard_preview(song_id)).await {
+            let checked = auth.call(api::curation_guard_preview(song_id.clone())).await;
+            // Cancelled, or another song is asked for by now.
+            if !studio
+                .guard_modal
+                .peek()
+                .as_ref()
+                .is_some_and(|asked| asked.track.id == song_id && asked.preview.is_none())
+            {
+                return;
+            }
+            match checked {
                 Ok(preview) => {
-                    // Respect user cancelling the loading modal before preview returned.
-                    if studio
-                        .guard_modal_loading
-                        .peek()
-                        .as_ref()
-                        .is_some_and(|t| t.id == track.id)
-                    {
-                        studio.guard_modal_loading.set(None);
-                        studio.guard_modal.set(Some(GuardModalState {
-                            track,
-                            preview,
-                            busy: false,
-                        }));
+                    if let Some(asked) = studio.guard_modal.write().as_mut() {
+                        asked.preview = Some(preview);
                     }
                 }
                 Err(e) => {
-                    if studio
-                        .guard_modal_loading
-                        .peek()
-                        .as_ref()
-                        .is_some_and(|t| t.id == track.id)
-                    {
-                        studio.guard_modal_loading.set(None);
-                    }
+                    studio.guard_modal.set(None);
                     studio.show_toast(format!("Guard check failed: {}", friendly_error(&e)));
                 }
             }
@@ -743,11 +738,11 @@ impl WebStudioContext {
         let Some(current_modal) = self.guard_modal.peek().clone() else {
             return;
         };
-        if current_modal.busy {
+        let Some(preview) = current_modal.preview.filter(|_| !current_modal.busy) else {
             return;
-        }
+        };
 
-        let mode = classify_guard_mode(&current_modal.preview);
+        let mode = classify_guard_mode(&preview);
         if mode == GuardModalMode::HardBlocked {
             self.guard_modal.set(None);
             return;
@@ -825,7 +820,7 @@ impl WebStudioContext {
                                 if let Some(m) = studio.guard_modal.write().as_mut() {
                                     m.busy = false;
                                     if let Some(updated_preview) = res.guard_preview {
-                                        m.preview = updated_preview;
+                                        m.preview = Some(updated_preview);
                                     }
                                 }
                                 studio.show_toast(res.message);

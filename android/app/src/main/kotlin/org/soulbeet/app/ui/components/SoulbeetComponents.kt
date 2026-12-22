@@ -77,7 +77,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -124,9 +123,9 @@ import kotlinx.coroutines.withContext
 import org.soulbeet.app.AlbumDeletionUi
 import org.soulbeet.app.PinDownloadProgress
 import org.soulbeet.app.R
+import org.soulbeet.app.SongRemovalUi
 import org.soulbeet.media.PinDownloadPhase
 import org.soulbeet.app.data.ContextualMixUi
-import org.soulbeet.app.data.DeleteGuardPreviewUi
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.data.PendingDropAction
 import org.soulbeet.app.data.PendingDropMode
@@ -1616,17 +1615,22 @@ fun SlimSeasonalHeroStrip(
 }
 
 /**
- * Multi-Listener Delete Guard bottom sheet shown before removing any permanent library track.
+ * Multi-Listener Delete Guard bottom sheet shown before removing any permanent library track,
+ * from the check of the song to its answer.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MultiListenerGuardSheet(
-    preview: DeleteGuardPreviewUi,
+    removal: SongRemovalUi,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
+    val preview = removal.preview
+    val dropMode = preview?.toPendingDropMode()
+    val isHardDelete = dropMode == PendingDropMode.DeleteFromLibrary
+    val isDiscoveryDrop = dropMode == PendingDropMode.DropDiscovery
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
@@ -1636,21 +1640,25 @@ fun MultiListenerGuardSheet(
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp)
-                .padding(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+        RemovalContent(
+            actions = {
+                val offers = mapOf(
+                    PendingDropMode.DropDiscovery to stringResource(R.string.android_guard_drop_track_btn),
+                    PendingDropMode.DeleteFromLibrary to stringResource(R.string.android_guard_delete_track_btn),
+                    PendingDropMode.UnstarAndHide to stringResource(R.string.guard_hide_from_mixes),
+                )
+                RemovalActions(
+                    offers = offers.values.toList(),
+                    label = offers[dropMode],
+                    checking = preview == null,
+                    destructive = isHardDelete || isDiscoveryDrop,
+                    onDismiss = onDismiss,
+                    onConfirm = onConfirm,
+                )
+            },
         ) {
-            val dropMode = preview.toPendingDropMode()
-            val isHardDelete = dropMode == PendingDropMode.DeleteFromLibrary
-            val isDiscoveryDrop = dropMode == PendingDropMode.DropDiscovery
-            val householdListeners = preview.otherListeners.filter { it.isHouseholdListenerProtection }
-            val otherBlocks = preview.otherListeners.filterNot { it.isHouseholdListenerProtection }
+            val (householdListeners, otherBlocks) =
+                preview?.otherListeners.orEmpty().partition { it.isHouseholdListenerProtection }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1669,15 +1677,20 @@ fun MultiListenerGuardSheet(
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Shield,
-                        contentDescription = null,
-                        tint = if (isHardDelete || isDiscoveryDrop) colors.crimsonText else colors.leafText,
-                    )
+                    if (preview == null) {
+                        CheckingMark()
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.Shield,
+                            contentDescription = null,
+                            tint = if (isHardDelete || isDiscoveryDrop) colors.crimsonText else colors.leafText,
+                        )
+                    }
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     val sheetTitle = stringResource(
                         when {
+                            preview == null -> R.string.guard_checking_file
                             isDiscoveryDrop -> R.string.android_guard_drop_title
                             isHardDelete -> R.string.android_guard_remove_title
                             householdListeners.isNotEmpty() -> R.string.android_guard_shared_title
@@ -1690,7 +1703,7 @@ fun MultiListenerGuardSheet(
                         color = colors.textPrimary,
                     )
                     Text(
-                        text = "${preview.trackTitle} · ${preview.trackArtist}",
+                        text = "${removal.title} · ${removal.artist}",
                         style = type.bodySm,
                         color = colors.textSecondary,
                         maxLines = 1,
@@ -1700,6 +1713,14 @@ fun MultiListenerGuardSheet(
             }
 
             when {
+                // With the room of what a song of one listener gets, so that the heading stays.
+                preview == null -> ChangingWords(
+                    words = listOf(stringResource(R.string.android_guard_hard_delete_body)),
+                    showing = stringResource(R.string.guard_checking_file_body),
+                    style = type.bodySm.copy(color = colors.textSecondary),
+                    contentAlignment = Alignment.TopStart,
+                )
+
                 isDiscoveryDrop -> {
                     Text(
                         text = stringResource(R.string.android_guard_drop_body),
@@ -1813,60 +1834,81 @@ fun MultiListenerGuardSheet(
                     color = colors.textSecondary,
                 )
             }
-
-            RemovalActions(
-                label = stringResource(
-                    when (dropMode) {
-                        PendingDropMode.DropDiscovery -> R.string.android_guard_drop_track_btn
-                        PendingDropMode.DeleteFromLibrary -> R.string.android_guard_delete_track_btn
-                        PendingDropMode.UnstarAndHide -> R.string.guard_hide_from_mixes
-                    },
-                ),
-                destructive = isHardDelete || isDiscoveryDrop,
-                onDismiss = onDismiss,
-                onConfirm = onConfirm,
-            )
         }
     }
 }
 
+/** What is found scrolls, the buttons below it keep their place at the lower edge. */
+@Composable
+private fun RemovalContent(actions: @Composable () -> Unit, findings: @Composable ColumnScope.() -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .imePadding()
+            .padding(horizontal = 24.dp)
+            .padding(bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            content = findings,
+        )
+        actions()
+    }
+}
+
+@Composable
+private fun CheckingMark() {
+    val colors = LocalSoulbeetColors.current
+    CircularProgressIndicator(
+        modifier = Modifier.size(24.dp),
+        strokeWidth = 2.dp,
+        color = colors.leafText,
+        trackColor = colors.surfaceHighest,
+    )
+}
+
+/**
+ * Cancel and the button that removes. Both have the room of everything they can say from the start:
+ * Cancel never moves, and nothing else comes to its place when the check answers.
+ *
+ * @param offers everything the second button can offer.
+ * @param label what it offers now. Its room stays empty without.
+ */
 @Composable
 private fun RemovalActions(
+    offers: List<String>,
     label: String?,
+    checking: Boolean,
     destructive: Boolean,
     busy: Boolean = false,
-    /** Keeps the place of the second button without offering it. */
-    checking: Boolean = false,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
+    val cancel = stringResource(R.string.android_common_cancel)
+    val close = stringResource(R.string.android_common_close)
+    val deleting = stringResource(R.string.android_common_deleting)
+    val applying = stringResource(R.string.modal_applying)
     HorizontalDivider(color = colors.borderSubtle)
-    if (label == null) {
-        OutlinedButton(
-            onClick = onDismiss,
-            enabled = !busy,
-            shape = SoulbeetShapes.full,
-            border = BorderStroke(1.dp, colors.borderDefault),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-        ) {
-            Text(stringResource(R.string.android_common_close), style = type.body, color = colors.textPrimary)
-        }
-        return
-    }
-
     EqualWidthActions(fillWidth = true, reverseWhenStacked = true) {
         TextButton(
             onClick = onDismiss,
             enabled = !busy,
             modifier = Modifier.heightIn(min = 48.dp),
         ) {
-            Text(stringResource(R.string.android_common_cancel), style = type.body, color = colors.textSecondary)
+            ChangingWords(
+                words = listOf(cancel, close),
+                showing = if (label == null && !checking) close else cancel,
+                style = type.body.copy(color = colors.textSecondary),
+            )
         }
         Button(
             onClick = onConfirm,
-            enabled = !busy && !checking,
+            enabled = !busy && label != null,
             shape = SoulbeetShapes.full,
             colors = ButtonDefaults.buttonColors(
                 containerColor = if (destructive) colors.crimsonSolid else colors.accentSolid,
@@ -1874,21 +1916,30 @@ private fun RemovalActions(
             ),
             contentPadding = PaddingValues(10.dp),
             modifier = Modifier
-                .then(if (checking) Modifier.alpha(0f).clearAndSetSemantics {} else Modifier)
+                .then(if (label == null) Modifier.alpha(0f).clearAndSetSemantics {} else Modifier)
                 .widthIn(min = 192.dp)
                 .heightIn(min = 48.dp),
         ) {
-            Text(
-                text = when {
+            ChangingWords(
+                words = offers + deleting + applying,
+                showing = when {
+                    label == null -> ""
                     !busy -> label
-                    destructive -> stringResource(R.string.android_common_deleting)
-                    else -> stringResource(R.string.modal_applying)
+                    destructive -> deleting
+                    else -> applying
                 },
-                modifier = Modifier.fillMaxWidth(),
-                style = type.body,
-                textAlign = TextAlign.Center,
+                style = type.body.copy(textAlign = TextAlign.Center),
             )
         }
+    }
+}
+
+@Composable
+private fun RemovalCount(label: Int, count: String, color: Color) {
+    val type = LocalSoulbeetTypography.current
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(stringResource(label), style = type.bodySm, color = color)
+        Text(count, style = type.monoSm, color = color)
     }
 }
 
@@ -1919,6 +1970,9 @@ fun AlbumDeleteGuardSheet(
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
+    // Null while the server checks the album. Nothing can be confirmed before.
+    val preview = deletion.preview
+    val isDestructive = preview != null && (preview.isDeleteAll || preview.isPartialDelete)
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
@@ -1928,19 +1982,33 @@ fun AlbumDeleteGuardSheet(
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp)
-                .padding(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+        RemovalContent(
+            actions = {
+                val deleteAlbum = stringResource(R.string.android_library_delete_album)
+                val hide = stringResource(R.string.guard_hide_from_mixes)
+                RemovalActions(
+                    // Up to three digits, which differ in width.
+                    offers = listOf(deleteAlbum, hide) + (1..9).map {
+                        pluralStringResource(R.plurals.android_plural_delete_tracks, it * 111, it * 111)
+                    },
+                    label = when {
+                        preview == null || preview.isHardBlocked -> null
+                        preview.isDeleteAll -> deleteAlbum
+                        preview.isPartialDelete -> pluralStringResource(
+                            R.plurals.android_plural_delete_tracks,
+                            preview.removableTracks,
+                            preview.removableTracks,
+                        )
+                        else -> hide
+                    },
+                    checking = preview == null,
+                    destructive = isDestructive,
+                    busy = busy,
+                    onDismiss = onDismiss,
+                    onConfirm = onConfirm,
+                )
+            },
         ) {
-            // Null while the server checks the album. Nothing can be confirmed before.
-            val preview = deletion.preview
-            val isDestructive = preview != null && (preview.isDeleteAll || preview.isPartialDelete)
             val sizeSuffix = if (preview != null && preview.deletableBytes > 0L) {
                 " (${formatAlbumBytes(preview.deletableBytes)})"
             } else {
@@ -1961,12 +2029,7 @@ fun AlbumDeleteGuardSheet(
                     contentAlignment = Alignment.Center,
                 ) {
                     if (preview == null) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(24.dp),
-                            strokeWidth = 2.dp,
-                            color = colors.leafText,
-                            trackColor = colors.surfaceHighest,
-                        )
+                        CheckingMark()
                     } else {
                         Icon(
                             imageVector = if (isDestructive) Icons.Filled.DeleteOutline else Icons.Filled.Shield,
@@ -2004,22 +2067,27 @@ fun AlbumDeleteGuardSheet(
             }
 
             if (preview == null) {
-                // About as high as what an album of one listener gets, so that the heading stays.
-                Text(
-                    text = stringResource(R.string.guard_checking_album_body),
-                    style = type.bodySm,
-                    color = colors.textSecondary,
-                    modifier = Modifier.heightIn(min = 124.dp),
-                )
-                RemovalActions(
-                    label = stringResource(R.string.android_library_delete_album),
-                    destructive = true,
-                    busy = false,
-                    checking = true,
-                    onDismiss = onDismiss,
-                    onConfirm = {},
-                )
-                return@Column
+                Box {
+                    // The room of what an album of one listener gets, so that the heading stays.
+                    Column(
+                        modifier = Modifier.alpha(0f).clearAndSetSemantics {},
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.android_guard_album_delete_all_body, "00", "00", " (000.0 MB)"),
+                            style = type.bodySm,
+                        )
+                        Box(Modifier.padding(14.dp)) {
+                            RemovalCount(R.string.android_guard_row_perm_delete, "00 (000.0 MB)", colors.crimsonText)
+                        }
+                    }
+                    Text(
+                        text = stringResource(R.string.guard_checking_album_body),
+                        style = type.bodySm,
+                        color = colors.textSecondary,
+                    )
+                }
+                return@RemovalContent
             }
 
             val bodyCopy = when {
@@ -2062,40 +2130,16 @@ fun AlbumDeleteGuardSheet(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (preview.deletableTracks > 0) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(stringResource(R.string.android_guard_row_perm_delete), style = type.bodySm, color = colors.crimsonText)
-                                Text("${preview.deletableTracks}$sizeSuffix", style = type.monoSm, color = colors.crimsonText)
-                            }
+                            RemovalCount(R.string.android_guard_row_perm_delete, "${preview.deletableTracks}$sizeSuffix", colors.crimsonText)
                         }
                         if (preview.pendingDiscoveryTracks > 0) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(stringResource(R.string.android_guard_row_drop_staging), style = type.bodySm, color = colors.textPrimary)
-                                Text("${preview.pendingDiscoveryTracks}", style = type.monoSm, color = colors.textPrimary)
-                            }
+                            RemovalCount(R.string.android_guard_row_drop_staging, "${preview.pendingDiscoveryTracks}", colors.textPrimary)
                         }
                         if (preview.protectedTracks > 0) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(stringResource(R.string.android_guard_row_kept_hide), style = type.bodySm, color = colors.leafText)
-                                Text("${preview.protectedTracks}", style = type.monoSm, color = colors.leafText)
-                            }
+                            RemovalCount(R.string.android_guard_row_kept_hide, "${preview.protectedTracks}", colors.leafText)
                         }
                         if (preview.hardBlockedTracks > 0) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(stringResource(R.string.android_guard_row_unavailable), style = type.bodySm, color = colors.textMuted)
-                                Text("${preview.hardBlockedTracks}", style = type.monoSm, color = colors.textMuted)
-                            }
+                            RemovalCount(R.string.android_guard_row_unavailable, "${preview.hardBlockedTracks}", colors.textMuted)
                         }
                     }
                 }
@@ -2162,23 +2206,6 @@ fun AlbumDeleteGuardSheet(
                     }
                 }
             }
-
-            RemovalActions(
-                label = when {
-                    preview.isHardBlocked -> null
-                    preview.isDeleteAll -> stringResource(R.string.android_library_delete_album)
-                    preview.isPartialDelete -> pluralStringResource(
-                        R.plurals.android_plural_delete_tracks,
-                        preview.removableTracks,
-                        preview.removableTracks,
-                    )
-                    else -> stringResource(R.string.guard_hide_from_mixes)
-                },
-                destructive = isDestructive,
-                busy = busy,
-                onDismiss = onDismiss,
-                onConfirm = onConfirm,
-            )
         }
     }
 }

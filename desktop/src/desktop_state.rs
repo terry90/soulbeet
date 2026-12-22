@@ -7333,7 +7333,7 @@ impl DesktopStudio {
             "Inspecting household listener protection…".into(),
         )));
         let mut studio = *self;
-        spawn(async move {
+        spawn_studio_task(self.guard_loading, async move {
             let encoded_id = percent_encode_param(&song_id);
             let url = format!(
                 "{}/api/curation/guard-preview/{encoded_id}",

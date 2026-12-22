@@ -171,7 +171,6 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let in_flight_triage = use_signal(HashSet::<String>::new);
     let optimistic_kept = use_signal(HashSet::<String>::new);
     let guard_modal = use_signal(|| None::<GuardModalState>);
-    let guard_modal_loading = use_signal(|| None::<PlayerTrack>);
     let album_guard_modal = use_signal(|| None::<AlbumDeletion>);
     let deleted_song_ids = use_signal(Vec::<String>::new);
     let deleted_album_ids = use_signal(Vec::<String>::new);
@@ -294,7 +293,6 @@ pub fn WebStudioProvider(children: Element) -> Element {
         in_flight_triage,
         optimistic_kept,
         guard_modal,
-        guard_modal_loading,
         album_guard_modal,
         deleted_song_ids,
         deleted_album_ids,

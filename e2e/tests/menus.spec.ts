@@ -349,7 +349,7 @@ test('deleting an album checks first, and a check nobody waits for any more chan
   const ask = async () => {
     await dots.click();
     await page.getByRole('menuitem', { name: 'Delete Album' }).click();
-    await expect(page.getByRole('dialog')).toContainText('Checking album files');
+    await expect(page.getByRole('dialog').getByRole('heading')).toHaveText('Checking album files...');
   };
 
   await ask();
@@ -363,7 +363,7 @@ test('deleting an album checks first, and a check nobody waits for any more chan
   await ask();
   await expect.poll(() => answers.length).toBe(1);
   answers.shift()!();
-  await expect(page.getByRole('dialog')).toContainText('Album protected by other listeners');
+  await expect(page.getByRole('dialog').getByRole('heading')).toHaveText('Album protected by other listeners');
   await expect(page.getByRole('dialog').getByRole('button', { name: /^Delete/ })).toHaveCount(0);
   await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
   await expect(dots).toBeFocused();
@@ -377,29 +377,110 @@ test('deleting an album checks first, and a check nobody waits for any more chan
   expect(deletions).toEqual([]);
 });
 
-for (const width of [390, 1280]) {
-  test(`the check of an album and its answer share one place at ${width} px`, async ({ context, page }) => {
-    await page.setViewportSize({ width, height: 844 });
-    const dots = await openAlbum(context, page);
-    let answer = () => {};
-    const waiting = new Promise<void>((resolve) => { answer = resolve; });
-    await page.route('**/api/curation/album-guard-preview/night', async (route) => {
-      await waiting;
-      return route.fulfill({ json: {
-        album_id: 'night', album_name: 'Night Garden', artist: 'Hollow Pines', total_tracks: 4, deletable_tracks: 4,
-        pending_discovery_tracks: 0, protected_tracks: 0, hard_blocked_tracks: 0, deletable_bytes: 118_000_000,
-      } });
+/** What the check of an album or a song can find, and the button that comes with it. */
+const nobody = { is_pending_discovery: false, other_listeners: [], own_playlists: [], block_reason: null };
+const someone = { kind: 'other_listener_mark', summary: 'Someone else starred it' };
+const noSong = {
+  album_id: 'night', album_name: 'Night Garden', artist: 'Hollow Pines', total_tracks: 24, deletable_tracks: 0,
+  pending_discovery_tracks: 0, protected_tracks: 0, hard_blocked_tracks: 0, deletable_bytes: 0,
+};
+const removals = [
+  {
+    what: 'an album', entry: 'Delete Album', check: '**/api/curation/album-guard-preview/night', drop: '/api/curation/drop-album',
+    answers: [
+      ['Delete Album', { ...noSong, deletable_tracks: 24, deletable_bytes: 118_000_000 }],
+      ['Delete 12 Tracks', {
+        ...noSong, deletable_tracks: 12, protected_tracks: 9, hard_blocked_tracks: 3, deletable_bytes: 59_000_000,
+        own_playlists: ['Slow Evenings', 'Rain'], other_listeners: Array(12).fill(someone), block_reasons: ['The file is in use'],
+      }],
+      ['Hide from my mixes', { ...noSong, protected_tracks: 24, other_listeners: [someone] }],
+      [null, { ...noSong, hard_blocked_tracks: 24, block_reasons: ['The file is not inside one of your library folders'] }],
+    ],
+  },
+  {
+    what: 'a song', entry: 'Delete from Library', check: '**/api/curation/guard-preview/s0', drop: '/api/curation/drop',
+    answers: [
+      ['Delete Permanently', { ...nobody, song_id: 's0', can_delete: true, sole_owner: true }],
+      ['Drop Track', { ...nobody, song_id: 's0', is_pending_discovery: true, can_delete: true, sole_owner: true }],
+      ['Hide from my mixes', { ...nobody, song_id: 's0', can_delete: false, sole_owner: false, other_listeners: Array(12).fill(someone) }],
+      [null, { ...nobody, song_id: 's0', can_delete: false, sole_owner: false, block_reason: 'The file is not inside one of your library folders' }],
+    ],
+  },
+] as const;
+
+for (const { what, entry, check, drop, answers } of removals) {
+  for (const width of [320, 390, 1280]) {
+    test(`Cancel of ${what} to delete keeps its place whatever the check finds at ${width} px`, async ({ context, page }) => {
+      await page.setViewportSize({ width, height: 844 });
+      const albumDots = await openAlbum(context, page);
+      const dots = what === 'an album' ? albumDots
+        : page.getByRole('main').getByRole('button', { name: 'More actions for Song 1', exact: true });
+      let [release, found]: [() => void, unknown] = [() => {}, null];
+      await page.route(check, async (route) => {
+        await new Promise<void>((resolve) => { release = resolve; });
+        return route.fulfill({ json: found });
+      });
+      const sent: string[] = [];
+      page.on('request', (request) => {
+        if (/\/api\/curation\/(drop|star|rate)/.test(request.url())) sent.push(request.url());
+      });
+
+      const dialog = page.getByRole('dialog');
+      const title = dialog.getByRole('heading');
+      const body = dialog.locator('[id$="-body"]');
+      const actions = body.locator('+ div').getByRole('button');
+      const ask = async () => {
+        await dots.click();
+        await page.getByRole('menuitem', { name: entry }).click();
+        await expect(title).toHaveText(/^Checking/);
+        await dialog.evaluate((all) => Promise.all(all.getAnimations({ subtree: true })
+          .filter((move) => move.effect?.getTiming().iterations === 1).map((move) => move.finished)));
+      };
+      const places = async () => ({ panel: await body.locator('..').boundingBox(), cancel: await actions.first().boundingBox() });
+      const middle = (box: { x: number; y: number; width: number; height: number }) =>
+        [box.x + box.width / 2, box.y + box.height / 2] as const;
+
+      let red = [0, 0] as readonly [number, number];
+      for (const [button, answer] of answers) {
+        found = answer;
+        await ask();
+        await expect(actions).toHaveCount(1);
+        await actions.first().focus();
+        const before = await places();
+        release();
+        await expect(title).not.toHaveText(/^Checking/);
+        expect(await places(), `${button}`).toEqual(before);
+        await expect(actions.first()).toBeFocused();
+        await expect(actions).toHaveText(button ? ['Cancel', button] : ['Close'], { useInnerText: true });
+        if (button) red = middle((await actions.last().boundingBox())!);
+        // Somebody who meant Cancel while the album was checked and presses now.
+        await page.mouse.click(...middle(before.cancel!));
+        await expect(dialog).toHaveCount(0);
+        expect(sent, `${button}`).toEqual([]);
+      }
+
+      // The room of the red button is empty until there is something to delete.
+      [, found] = answers[0];
+      await ask();
+      await page.mouse.click(...red);
+      await expect(title).toHaveText(/^Checking/);
+      release();
+      await expect(actions).toHaveCount(2);
+
+      // It stays where it is while it works and after it failed.
+      const before = await places();
+      let fail = () => {};
+      await page.route(`**${drop}`, async (route) => {
+        await new Promise<void>((resolve) => { fail = resolve; });
+        return route.fulfill({ status: 500, json: { message: 'offline' } });
+      });
+      await actions.last().click();
+      await expect(actions.last()).toHaveText('Deleting...', { useInnerText: true });
+      expect(await places()).toEqual(before);
+      await expect.poll(() => sent.length).toBe(1);
+      fail();
+      await expect(actions.last()).toHaveText(answers[0][0], { useInnerText: true });
+      expect(await places()).toEqual(before);
     });
-    await dots.click();
-    await page.getByRole('menuitem', { name: 'Delete Album' }).click();
-    const dialog = page.getByRole('dialog');
-    await expect(dialog).toContainText('Checking album files');
-    await dialog.evaluate((panel) => Promise.all(panel.getAnimations().map((move) => move.finished)));
-    const before = await dialog.boundingBox();
-    answer();
-    await expect(dialog.getByRole('button', { name: 'Delete Album' })).toBeVisible();
-    const after = await dialog.boundingBox();
-    expect(Math.abs(after!.y - before!.y)).toBeLessThanOrEqual(1);
-    expect(Math.abs(after!.height - before!.height)).toBeLessThanOrEqual(1);
-  });
+  }
 }

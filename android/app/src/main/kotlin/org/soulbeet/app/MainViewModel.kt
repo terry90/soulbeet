@@ -306,6 +306,14 @@ data class AlbumDeletionUi(
     val preview: AlbumDeleteGuardPreviewUi? = null,
 )
 
+/** A song the listener asked to remove. [preview] is null while the server checks who else listens to it. */
+data class SongRemovalUi(
+    val songId: String,
+    val title: String,
+    val artist: String,
+    val preview: DeleteGuardPreviewUi? = null,
+)
+
 /** The editions of an album of the library. */
 data class AlbumEditionsUi(
     val albumId: String,
@@ -746,7 +754,7 @@ data class AppUiState(
     val deletingPlaylistId: String? = null,
     val remoteAlbumDetail: RemoteAlbumDetailUi? = null,
     val remoteArtistDetail: RemoteArtistDetailUi? = null,
-    val guardSheetPreview: DeleteGuardPreviewUi? = null,
+    val songRemoval: SongRemovalUi? = null,
     val albumDeletion: AlbumDeletionUi? = null,
     val albumDeleteInFlight: Boolean = false,
     val pendingDrop: PendingDropAction? = null,
@@ -1244,6 +1252,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var inlinePreviewJob: Job? = null
     private val inlinePreviewGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var containerDetailJob: Job? = null
+    private var songGuardPreviewJob: Job? = null
     private var albumGuardPreviewJob: Job? = null
     private val albumGuardPreviewGen = java.util.concurrent.atomic.AtomicLong(0L)
     private val containerDetailGeneration = java.util.concurrent.atomic.AtomicLong(0L)
@@ -6532,11 +6541,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /**
-     * Initiates Multi-Listener Delete Guard inspection before removing a permanent library track.
-     */
+    /** Opens the removal sheet at once. It offers nothing before the server has checked the song. */
     fun requestLibraryTrackRemoval(songId: String, title: String, artist: String) {
-        viewModelScope.launch {
+        val asked = SongRemovalUi(songId, title, artist)
+        songGuardPreviewJob?.cancel()
+        _uiState.update { it.copy(songRemoval = asked) }
+        songGuardPreviewJob = viewModelScope.launch {
             val cfg = _uiState.value.config
             fun fallback(reason: Int) = DeleteGuardPreviewUi(
                 songId = songId,
@@ -6559,12 +6569,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     fallback(R.string.android_guard_check_failed)
                 }
             }
-            _uiState.update { it.copy(guardSheetPreview = preview) }
+            // Cancelled, or another song is asked for by now.
+            _uiState.update { if (it.songRemoval === asked) it.copy(songRemoval = asked.copy(preview = preview)) else it }
         }
     }
 
     fun dismissGuardSheet() {
-        _uiState.update { it.copy(guardSheetPreview = null) }
+        songGuardPreviewJob?.cancel()
+        songGuardPreviewJob = null
+        _uiState.update { it.copy(songRemoval = null) }
     }
 
     /** Opens the deletion sheet at once. It offers nothing before the server has checked the album. */
@@ -6788,7 +6801,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun confirmGuardedRemoval(preview: DeleteGuardPreviewUi) {
-        _uiState.update { it.copy(guardSheetPreview = null) }
+        _uiState.update { it.copy(songRemoval = null) }
         val mode = preview.toPendingDropMode()
         if (preview.songId.isNotBlank()) {
             mediaRepository.addPendingDropTrackId(preview.songId)

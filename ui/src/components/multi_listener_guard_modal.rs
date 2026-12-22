@@ -2,7 +2,7 @@ use dioxus::prelude::*;
 use shared::client::{AlbumDeleteGuardPreview, DeleteGuardPreview, ListenerProtectionKind};
 use soulbeet_i18n::{format as i18n_format, use_i18n, Locale, Translator};
 
-use crate::{IconLoader, IconShieldAlert, IconTrash2, Modal};
+use crate::{ChangingWords, IconLoader, IconShieldAlert, IconTrash2, Modal};
 
 /// Explicit modal decision mode derived from [`DeleteGuardPreview`] aligned with
 /// `api/src/core/curation.rs`.
@@ -60,49 +60,127 @@ pub fn protection_kind_label_localized(
     }
 }
 
+/// The frame of both dialogs, from the check to its answer. Title, findings and buttons have the
+/// room of every answer from the start: Cancel never moves, and nothing else comes to its place.
 #[component]
-fn RemovalActions(
-    label: Option<String>,
+fn GuardDialog(
+    title: String,
+    /// Everything the title can say.
+    titles: Vec<&'static str>,
+    /// What is to be deleted, below the title.
+    subject: String,
+    #[props(default)] checking: bool,
     destructive: bool,
+    /// The word of the button that acts. Its room stays empty without one.
+    confirm: Option<String>,
+    /// Everything that button can offer.
+    offers: Vec<String>,
     busy: bool,
+    /// The height the findings get, as classes. Longer ones scroll.
+    room: &'static str,
     on_confirm: EventHandler<()>,
     on_cancel: EventHandler<()>,
+    children: Element,
 ) -> Element {
     let t = use_i18n();
-    let Some(label) = label else {
-        return rsx! {
-            div { class: "flex justify-end",
-                button {
-                    r#type: "button",
-                    disabled: busy,
-                    class: "min-h-11 sm:min-h-9 px-4 rounded-[8px] bg-beet-surface-highest border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-50 disabled:pointer-events-none text-[13px] font-semibold transition-colors cursor-pointer",
-                    onclick: move |_| on_cancel.call(()),
-                    "{t.modal_close()}"
-                }
-            }
-        };
+    let cancel = move || {
+        if !busy {
+            on_cancel.call(());
+        }
     };
-    let text = match (busy, destructive) {
-        (false, _) => label.as_str(),
-        (true, true) => t.modal_deleting(),
-        (true, false) => t.modal_applying(),
+    let words = || {
+        let working = [t.modal_deleting(), t.modal_applying()];
+        offers.iter().cloned().chain(working.map(String::from)).collect::<Vec<_>>()
     };
+    let leaves = if confirm.is_none() && !checking { t.modal_close() } else { t.modal_cancel() };
+    const TITLE: &str = "text-[17px] font-semibold leading-tight";
+    const BUTTON: &str = "grow sm:grow-0 max-w-full min-h-[44px] sm:min-h-[36px] px-4 py-2 rounded-[8px]";
+
     rsx! {
-        div { class: "flex flex-wrap-reverse items-center justify-end gap-2 text-[13px]",
-            button {
-                r#type: "button",
-                disabled: busy,
-                class: "grow sm:grow-0 min-h-11 sm:min-h-9 px-4 py-2 rounded-[8px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-50 disabled:pointer-events-none transition-colors cursor-pointer",
-                onclick: move |_| on_cancel.call(()),
-                "{t.modal_cancel()}"
-            }
-            button {
-                r#type: "button",
-                disabled: busy,
-                class: "grow sm:grow-0 min-h-11 sm:min-h-9 max-w-full px-4 py-2 rounded-[8px] font-semibold text-beet-text-primary hover:brightness-110 disabled:opacity-50 disabled:pointer-events-none transition-[filter] cursor-pointer",
-                class: if destructive { "bg-beet-crimson-solid" } else { "bg-beet-accent-solid" },
-                onclick: move |_| on_confirm.call(()),
-                "{text}"
+        Modal {
+            on_close: move |_| cancel(),
+            header: rsx! {
+                div { class: "flex items-center gap-3",
+                    div {
+                        class: "w-9 h-9 rounded-[8px] flex items-center justify-center shrink-0",
+                        class: if checking {
+                            "bg-beet-surface-high text-beet-text-secondary"
+                        } else if destructive {
+                            "bg-beet-crimson-surface text-beet-crimson-text"
+                        } else {
+                            "bg-beet-gold-surface text-beet-gold"
+                        },
+                        if checking {
+                            IconLoader { size: 18 }
+                        } else if destructive {
+                            IconTrash2 { size: 18 }
+                        } else {
+                            IconShieldAlert { size: 18 }
+                        }
+                    }
+                    div { class: "grid min-w-0 items-center",
+                        div { class: "col-start-1 row-start-1 min-w-0",
+                            h2 { class: "{TITLE} text-beet-text-primary", "{title}" }
+                            p { class: "mt-[2px] text-[13px] leading-[20px] text-beet-text-secondary truncate",
+                                "{subject}"
+                            }
+                        }
+                        for (index, other) in titles.into_iter().enumerate() {
+                            p {
+                                key: "{index}",
+                                class: "invisible col-start-1 row-start-1 min-w-0 pb-[22px] {TITLE}",
+                                aria_hidden: "true",
+                                "{other}"
+                            }
+                        }
+                    }
+                }
+            },
+            footer: rsx! {
+                div { class: "flex flex-wrap-reverse items-center justify-end gap-2 text-[13px]",
+                    button {
+                        r#type: "button",
+                        aria_disabled: busy,
+                        class: "{BUTTON} font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high aria-disabled:opacity-50 aria-disabled:pointer-events-none transition-colors cursor-pointer",
+                        onclick: move |_| cancel(),
+                        ChangingWords {
+                            words: vec![t.modal_cancel().to_string(), t.modal_close().to_string()],
+                            showing: leaves,
+                        }
+                    }
+                    if let Some(label) = confirm {
+                        button {
+                            r#type: "button",
+                            aria_busy: busy,
+                            aria_disabled: busy,
+                            class: "{BUTTON} font-semibold text-beet-text-primary hover:brightness-110 aria-disabled:opacity-50 aria-disabled:pointer-events-none transition-[filter] cursor-pointer",
+                            class: if destructive { "bg-beet-crimson-solid" } else { "bg-beet-accent-solid" },
+                            onclick: move |_| {
+                                if !busy {
+                                    on_confirm.call(());
+                                }
+                            },
+                            ChangingWords {
+                                words: words(),
+                                showing: match (busy, destructive) {
+                                    (false, _) => label,
+                                    (true, true) => t.modal_deleting().to_string(),
+                                    (true, false) => t.modal_applying().to_string(),
+                                },
+                            }
+                        }
+                    } else {
+                        div { class: "{BUTTON} font-semibold", aria_hidden: "true",
+                            ChangingWords { words: words(), showing: "" }
+                        }
+                    }
+                }
+            },
+
+            // Stays while its words change, so that the answer is read out as well.
+            div { role: "status", class: "{room}",
+                // Longer findings reach over the end of the room and need the space below them again.
+                div { class: "pb-10 space-y-4 text-[14px] leading-[1.5]", {children} }
             }
         }
     }
@@ -110,14 +188,15 @@ fn RemovalActions(
 
 /// Accessible multi-listener deletion guard dialog powered by [`DeleteGuardPreview`].
 ///
-/// Handles all 4 curation guard states cleanly:
+/// While the song is checked (`preview: None`) it offers nothing but `Cancel`, then one of the 4
+/// curation guard states:
 /// 1. `PendingDiscovery`: drops staged track from discovery queue (`Drop Track`).
 /// 2. `PermanentDelete`: sole-owner permanent removal from disk (`Delete Permanently`).
 /// 3. `ListenerProtected`: lists protecting listeners and preserves disk file while hiding the song from personal mixes.
 /// 4. `HardBlocked`: displays blocking reason calmly with a single `Close` button.
 #[component]
 pub fn MultiListenerGuardModal(
-    preview: DeleteGuardPreview,
+    preview: Option<DeleteGuardPreview>,
     track_title: String,
     #[props(default)] track_artist: Option<String>,
     #[props(default)] busy: bool,
@@ -125,149 +204,133 @@ pub fn MultiListenerGuardModal(
     on_cancel: EventHandler<()>,
 ) -> Element {
     let t = use_i18n();
-    let mode = classify_guard_mode(&preview);
+    let mode = preview.as_ref().map(classify_guard_mode);
 
     let track_label = match track_artist.as_deref().filter(|a| !a.trim().is_empty()) {
         Some(artist) => format!("{track_title} · {artist}"),
         None => track_title.clone(),
     };
 
-    let heading = match mode {
-        GuardModalMode::PendingDiscovery => t.guard_drop_title(),
-        GuardModalMode::PermanentDelete => t.guard_delete_title(),
-        GuardModalMode::ListenerProtected => t.guard_protected_title(),
-        GuardModalMode::HardBlocked => t.guard_unavailable_title(),
-    };
-
-    let is_destructive = matches!(
-        mode,
-        GuardModalMode::PendingDiscovery | GuardModalMode::PermanentDelete
-    );
-
-    let confirm_label = match mode {
-        GuardModalMode::PendingDiscovery => Some(t.guard_drop_btn().to_string()),
-        GuardModalMode::PermanentDelete => Some(t.guard_delete_btn().to_string()),
-        GuardModalMode::ListenerProtected => Some(t.guard_hide_from_mixes().to_string()),
-        GuardModalMode::HardBlocked => None,
+    let (heading, confirm_label) = match mode {
+        None => (t.guard_checking_file(), None),
+        Some(GuardModalMode::PendingDiscovery) => (t.guard_drop_title(), Some(t.guard_drop_btn())),
+        Some(GuardModalMode::PermanentDelete) => (t.guard_delete_title(), Some(t.guard_delete_btn())),
+        Some(GuardModalMode::ListenerProtected) => {
+            (t.guard_protected_title(), Some(t.guard_hide_from_mixes()))
+        }
+        Some(GuardModalMode::HardBlocked) => (t.guard_unavailable_title(), None),
     };
 
     rsx! {
-        Modal {
-            on_close: move |_| {
-                if !busy {
-                    on_cancel.call(());
-                }
-            },
-            header: rsx! {
-                div { class: "flex items-center gap-3",
-                    div {
-                        class: if is_destructive {
-                            "w-9 h-9 rounded-[8px] bg-beet-crimson-surface text-beet-crimson-text flex items-center justify-center shrink-0"
-                        } else {
-                            "w-9 h-9 rounded-[8px] bg-beet-gold-surface text-beet-gold flex items-center justify-center shrink-0"
-                        },
-                        if is_destructive {
-                            IconTrash2 { size: 18 }
-                        } else {
-                            IconShieldAlert { size: 18 }
-                        }
-                    }
-                    div { class: "min-w-0",
-                        h2 { class: "text-[17px] font-semibold text-beet-text-primary leading-tight",
-                            "{heading}"
-                        }
-                        p { class: "text-[13px] text-beet-text-secondary truncate mt-0.5",
-                            "{track_label}"
-                        }
-                    }
-                }
-            },
-            footer: rsx! {
-                RemovalActions {
-                    label: confirm_label,
-                    destructive: is_destructive,
-                    busy,
-                    on_confirm,
-                    on_cancel,
-                }
-            },
+        GuardDialog {
+            title: heading,
+            titles: vec![
+                t.guard_checking_file(),
+                t.guard_drop_title(),
+                t.guard_delete_title(),
+                t.guard_protected_title(),
+                t.guard_unavailable_title(),
+            ],
+            subject: track_label,
+            checking: mode.is_none(),
+            destructive: matches!(
+                mode,
+                Some(GuardModalMode::PendingDiscovery | GuardModalMode::PermanentDelete)
+            ),
+            confirm: confirm_label.map(String::from),
+            offers: [t.guard_drop_btn(), t.guard_delete_btn(), t.guard_hide_from_mixes()]
+                .map(String::from)
+                .to_vec(),
+            busy,
+            room: "h-[126px] sm:h-[104px]",
+            on_confirm,
+            on_cancel,
 
-            // Modal body
-            div { class: "space-y-4 text-[14px] leading-[1.5]",
-                match mode {
-                    GuardModalMode::PendingDiscovery => rsx! {
-                        p { class: "text-beet-text-secondary",
-                            "{t.guard_drop_body()}"
-                        }
-                    },
-                    GuardModalMode::PermanentDelete => rsx! {
-                        p { class: "text-beet-text-secondary",
-                            "{t.guard_delete_body()}"
-                        }
-                        if !preview.own_playlists.is_empty() {
-                            div { class: "p-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle space-y-1.5",
-                                p { class: "text-[11px] tabular-nums-mono font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                                    "{t.guard_also_in_playlists()}"
-                                }
-                                ul { class: "space-y-1 text-[13px] text-beet-text-primary",
-                                    for playlist in preview.own_playlists.iter() {
-                                        li { key: "{playlist}", "• {playlist}" }
-                                    }
-                                }
-                            }
-                        }
-                    },
-                    GuardModalMode::ListenerProtected => rsx! {
-                        p { class: "text-beet-text-secondary",
-                            "{t.guard_protected_body()}"
-                        }
-                        ul {
-                            class: "space-y-2",
-                            aria_label: t.guard_listeners_aria(),
-                            for (idx, item) in preview.other_listeners.iter().enumerate() {
-                                li {
-                                    key: "{idx}-{item.summary}",
-                                    class: "flex items-start justify-between gap-3 p-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle",
-                                    span { class: "text-[13px] text-beet-text-primary",
-                                        "{item.summary}"
-                                    }
-                                    span { class: "shrink-0 px-2 py-0.5 rounded-full bg-beet-surface-highest text-beet-text-tertiary tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider",
-                                        "{protection_kind_label_localized(item.kind, t)}"
-                                    }
-                                }
-                            }
-                        }
-                    },
-                    GuardModalMode::HardBlocked => rsx! {
-                        p { class: "text-beet-text-secondary",
-                            "{t.guard_unavailable_body()}"
-                        }
-                        if let Some(reason) = preview.block_reason.as_deref().filter(|r| !r.trim().is_empty()) {
-                            div { class: "p-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle text-[13px] text-beet-text-primary",
-                                "{reason}"
-                            }
-                        }
-                        if !preview.other_listeners.is_empty() {
-                            ul {
-                                class: "space-y-2",
-                                aria_label: t.guard_reasons_aria(),
-                                for (idx, item) in preview.other_listeners.iter().enumerate() {
-                                    li {
-                                        key: "{idx}-{item.summary}",
-                                        class: "flex items-start justify-between gap-3 p-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle",
-                                        span { class: "text-[13px] text-beet-text-primary",
-                                            "{item.summary}"
-                                        }
-                                        span { class: "shrink-0 px-2 py-0.5 rounded-full bg-beet-surface-highest text-beet-text-tertiary tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider",
-                                            "{protection_kind_label_localized(item.kind, t)}"
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    },
-                }
+            if let Some(preview) = preview {
+                SongGuardFindings { preview }
+            } else {
+                p { class: "text-beet-text-secondary", "{t.guard_checking_file_body()}" }
             }
+        }
+    }
+}
+
+#[component]
+fn SongGuardFindings(preview: DeleteGuardPreview) -> Element {
+    let t = use_i18n();
+    rsx! {
+        match classify_guard_mode(&preview) {
+            GuardModalMode::PendingDiscovery => rsx! {
+                p { class: "text-beet-text-secondary",
+                    "{t.guard_drop_body()}"
+                }
+            },
+            GuardModalMode::PermanentDelete => rsx! {
+                p { class: "text-beet-text-secondary",
+                    "{t.guard_delete_body()}"
+                }
+                if !preview.own_playlists.is_empty() {
+                    div { class: "p-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle space-y-1.5",
+                        p { class: "text-[11px] tabular-nums-mono font-semibold uppercase tracking-wider text-beet-text-tertiary",
+                            "{t.guard_also_in_playlists()}"
+                        }
+                        ul { class: "space-y-1 text-[13px] text-beet-text-primary",
+                            for playlist in preview.own_playlists.iter() {
+                                li { key: "{playlist}", "• {playlist}" }
+                            }
+                        }
+                    }
+                }
+            },
+            GuardModalMode::ListenerProtected => rsx! {
+                p { class: "text-beet-text-secondary",
+                    "{t.guard_protected_body()}"
+                }
+                ul {
+                    class: "space-y-2",
+                    aria_label: t.guard_listeners_aria(),
+                    for (idx, item) in preview.other_listeners.iter().enumerate() {
+                        li {
+                            key: "{idx}-{item.summary}",
+                            class: "flex items-start justify-between gap-3 p-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle",
+                            span { class: "text-[13px] text-beet-text-primary",
+                                "{item.summary}"
+                            }
+                            span { class: "shrink-0 px-2 py-0.5 rounded-full bg-beet-surface-highest text-beet-text-tertiary tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider",
+                                "{protection_kind_label_localized(item.kind, t)}"
+                            }
+                        }
+                    }
+                }
+            },
+            GuardModalMode::HardBlocked => rsx! {
+                p { class: "text-beet-text-secondary",
+                    "{t.guard_unavailable_body()}"
+                }
+                if let Some(reason) = preview.block_reason.as_deref().filter(|r| !r.trim().is_empty()) {
+                    div { class: "p-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle text-[13px] text-beet-text-primary",
+                        "{reason}"
+                    }
+                }
+                if !preview.other_listeners.is_empty() {
+                    ul {
+                        class: "space-y-2",
+                        aria_label: t.guard_reasons_aria(),
+                        for (idx, item) in preview.other_listeners.iter().enumerate() {
+                            li {
+                                key: "{idx}-{item.summary}",
+                                class: "flex items-start justify-between gap-3 p-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle",
+                                span { class: "text-[13px] text-beet-text-primary",
+                                    "{item.summary}"
+                                }
+                                span { class: "shrink-0 px-2 py-0.5 rounded-full bg-beet-surface-highest text-beet-text-tertiary tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider",
+                                    "{protection_kind_label_localized(item.kind, t)}"
+                                }
+                            }
+                        }
+                    }
+                }
+            },
         }
     }
 }
@@ -330,97 +393,57 @@ pub fn AlbumDeleteGuardModal(
         format!("{album_name} · {artist}")
     };
 
-    let heading = match mode {
-        None => t.guard_checking_album(),
-        Some(AlbumGuardModalMode::DeleteAll) => t.guard_album_delete_all_title(),
-        Some(AlbumGuardModalMode::PartialDelete) => t.guard_album_delete_partial_title(),
-        Some(AlbumGuardModalMode::ProtectAll) => t.guard_album_protected_title(),
-        Some(AlbumGuardModalMode::HardBlocked) => t.guard_unavailable_title(),
-    };
-
-    let is_destructive = matches!(
-        mode,
-        Some(AlbumGuardModalMode::DeleteAll | AlbumGuardModalMode::PartialDelete)
-    );
-
     let removable = preview
         .as_ref()
         .map_or(0, |found| found.deletable_tracks + found.pending_discovery_tracks);
-    let confirm_label = match mode {
-        Some(AlbumGuardModalMode::DeleteAll) => Some(t.guard_delete_album_btn().to_string()),
-        Some(AlbumGuardModalMode::PartialDelete) => {
-            Some(t.guard_delete_n_tracks_btn(removable as u64))
+    let (heading, confirm_label) = match mode {
+        None => (t.guard_checking_album(), None),
+        Some(AlbumGuardModalMode::DeleteAll) => {
+            (t.guard_album_delete_all_title(), Some(t.guard_delete_album_btn().to_string()))
         }
-        Some(AlbumGuardModalMode::ProtectAll) => Some(t.guard_hide_from_mixes().to_string()),
-        Some(AlbumGuardModalMode::HardBlocked) | None => None,
+        Some(AlbumGuardModalMode::PartialDelete) => (
+            t.guard_album_delete_partial_title(),
+            Some(t.guard_delete_n_tracks_btn(removable as u64)),
+        ),
+        Some(AlbumGuardModalMode::ProtectAll) => {
+            (t.guard_album_protected_title(), Some(t.guard_hide_from_mixes().to_string()))
+        }
+        Some(AlbumGuardModalMode::HardBlocked) => (t.guard_unavailable_title(), None),
     };
+    // Up to three digits, which differ in width.
+    let counts = (1..=9).map(|digit| t.guard_delete_n_tracks_btn(digit * 111));
 
     rsx! {
-        Modal {
-            on_close: move |_| {
-                if !busy {
-                    on_cancel.call(());
-                }
-            },
-            header: rsx! {
-                div { class: "flex items-center gap-3",
-                    div {
-                        class: "w-9 h-9 rounded-[8px] flex items-center justify-center shrink-0",
-                        class: if mode.is_none() {
-                            "bg-beet-surface-high text-beet-text-secondary"
-                        } else if is_destructive {
-                            "bg-beet-crimson-surface text-beet-crimson-text"
-                        } else {
-                            "bg-beet-gold-surface text-beet-gold"
-                        },
-                        if mode.is_none() {
-                            IconLoader { size: 18 }
-                        } else if is_destructive {
-                            IconTrash2 { size: 18 }
-                        } else {
-                            IconShieldAlert { size: 18 }
-                        }
-                    }
-                    div { class: "min-w-0",
-                        h2 { class: "text-[17px] font-semibold text-beet-text-primary leading-tight",
-                            "{heading}"
-                        }
-                        p { class: "text-[13px] text-beet-text-secondary truncate mt-0.5",
-                            "{album_label}"
-                        }
-                    }
-                }
-            },
-            footer: rsx! {
-                if mode.is_none() {
-                    div { class: "flex justify-end",
-                        button {
-                            r#type: "button",
-                            class: "grow sm:grow-0 min-h-11 sm:min-h-9 px-4 py-2 rounded-[8px] text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
-                            onclick: move |_| on_cancel.call(()),
-                            "{t.modal_cancel()}"
-                        }
-                    }
-                } else {
-                    RemovalActions {
-                        label: confirm_label,
-                        destructive: is_destructive,
-                        busy,
-                        on_confirm,
-                        on_cancel,
-                    }
-                }
-            },
+        GuardDialog {
+            title: heading,
+            titles: vec![
+                t.guard_checking_album(),
+                t.guard_album_delete_all_title(),
+                t.guard_album_delete_partial_title(),
+                t.guard_album_protected_title(),
+                t.guard_unavailable_title(),
+            ],
+            subject: album_label,
+            checking: mode.is_none(),
+            destructive: matches!(
+                mode,
+                Some(AlbumGuardModalMode::DeleteAll | AlbumGuardModalMode::PartialDelete)
+            ),
+            confirm: confirm_label,
+            offers: [t.guard_delete_album_btn(), t.guard_hide_from_mixes()]
+                .map(String::from)
+                .into_iter()
+                .chain(counts)
+                .collect::<Vec<_>>(),
+            busy,
+            room: "h-[190px] sm:h-[150px]",
+            on_confirm,
+            on_cancel,
 
             if let Some(preview) = preview {
                 AlbumGuardFindings { preview }
             } else {
-                // As high as the usual answer, so the buttons stay where they are.
-                p {
-                    role: "status",
-                    class: "min-h-[139px] sm:min-h-[104px] text-[14px] leading-[1.5] text-beet-text-secondary",
-                    "{t.guard_checking_album_body()}"
-                }
+                p { class: "text-beet-text-secondary", "{t.guard_checking_album_body()}" }
             }
         }
     }
@@ -552,9 +575,32 @@ mod tests {
     use super::*;
     use shared::client::ListenerProtection;
 
-    fn render_modal(preview: DeleteGuardPreview) -> String {
+    /// The page without the words that only keep room for others.
+    fn seen(html: &str) -> String {
+        let shown = html.split('<').map(|part| match part.split_once('>') {
+            Some((tag, _)) if tag.contains("aria-hidden=\"true\"") => format!("<{tag}>"),
+            _ => format!("<{part}"),
+        });
+        shown.collect()
+    }
+
+    /// The words of the buttons at the end.
+    fn buttons(html: &str) -> Vec<String> {
+        let all = html.split("<button").skip(1).filter_map(|rest| rest.split("</button>").next());
+        let words = all.map(|button| {
+            button.split('>').skip(1).filter_map(|part| part.split('<').next()).collect::<String>()
+        });
+        words.filter(|words| !words.is_empty()).collect()
+    }
+
+    /// The buttons as they are built: what decides about their size.
+    fn footer(html: &str) -> &str {
+        &html[html.find("flex-wrap-reverse").expect("a row of buttons")..]
+    }
+
+    fn render_modal(preview: Option<DeleteGuardPreview>) -> String {
         let mut dom = VirtualDom::new_with_props(
-            |preview: DeleteGuardPreview| {
+            |preview: Option<DeleteGuardPreview>| {
                 rsx! {
                     MultiListenerGuardModal {
                         preview,
@@ -569,6 +615,10 @@ mod tests {
         );
         dom.rebuild_in_place();
         dioxus_ssr::render(&dom)
+    }
+
+    fn render_song(preview: DeleteGuardPreview) -> String {
+        seen(&render_modal(Some(preview)))
     }
 
     #[test]
@@ -640,7 +690,7 @@ mod tests {
     #[test]
     fn renders_all_four_guard_variants_cleanly_in_ssr() {
         // 1. Pending discovery
-        let html_disc = render_modal(DeleteGuardPreview {
+        let html_disc = render_song(DeleteGuardPreview {
             song_id: "d1".into(),
             is_pending_discovery: true,
             discovery_track_id: Some("dt1".into()),
@@ -651,10 +701,10 @@ mod tests {
             block_reason: None,
         });
         assert!(html_disc.contains("Drop from discovery?"), "{html_disc}");
-        assert!(html_disc.contains("Drop Track"), "{html_disc}");
+        assert_eq!(buttons(&html_disc), ["Cancel", "Drop Track"]);
 
         // 2. Permanent delete
-        let html_perm = render_modal(DeleteGuardPreview {
+        let html_perm = render_song(DeleteGuardPreview {
             song_id: "s1".into(),
             is_pending_discovery: false,
             discovery_track_id: None,
@@ -665,11 +715,11 @@ mod tests {
             block_reason: None,
         });
         assert!(html_perm.contains("Delete permanently?"), "{html_perm}");
-        assert!(html_perm.contains("Delete Permanently"), "{html_perm}");
+        assert_eq!(buttons(&html_perm), ["Cancel", "Delete Permanently"]);
         assert!(html_perm.contains("Late Night"), "{html_perm}");
 
         // 3. Listener protected
-        let html_shared = render_modal(DeleteGuardPreview {
+        let html_shared = render_song(DeleteGuardPreview {
             song_id: "s2".into(),
             is_pending_discovery: false,
             discovery_track_id: None,
@@ -690,11 +740,11 @@ mod tests {
             html_shared.contains("Marie starred and rated 5★"),
             "{html_shared}"
         );
-        assert!(html_shared.contains(">Hide from my mixes</button>"), "{html_shared}");
+        assert_eq!(buttons(&html_shared), ["Cancel", "Hide from my mixes"]);
         assert!(html_shared.contains("1 star"), "{html_shared}");
 
         // 4. Hard-blocked (Close only, no confirm action)
-        let html_blocked = render_modal(DeleteGuardPreview {
+        let html_blocked = render_song(DeleteGuardPreview {
             song_id: "s3".into(),
             is_pending_discovery: false,
             discovery_track_id: None,
@@ -715,18 +765,16 @@ mod tests {
             html_blocked.contains("Enable ReportRealPath in Navidrome"),
             "{html_blocked}"
         );
-        assert!(html_blocked.contains(">Close</button>"), "{html_blocked}");
-        assert!(
-            !html_blocked.contains("Delete Permanently"),
-            "{html_blocked}"
-        );
-        assert!(
-            !html_blocked.contains("Hide from my mixes"),
-            "{html_blocked}"
-        );
+        assert_eq!(buttons(&html_blocked), ["Close"]);
+
+        // 5. Nothing is offered while the song is checked
+        let html_checking = seen(&render_modal(None));
+        assert!(html_checking.contains("Checking library file"), "{html_checking}");
+        assert!(html_checking.contains("Midnight City · M83"), "{html_checking}");
+        assert_eq!(buttons(&html_checking), ["Cancel"]);
     }
 
-    fn render_album_modal(preview: AlbumDeleteGuardPreview) -> String {
+    fn render_deletion(preview: Option<AlbumDeleteGuardPreview>, busy: bool) -> String {
         let mut dom = VirtualDom::new_with_props(
             |deletion: AlbumDeletion| {
                 rsx! {
@@ -734,40 +782,66 @@ mod tests {
                 }
             },
             AlbumDeletion {
-                album_id: preview.album_id.clone(),
-                album_name: preview.album_name.clone(),
-                artist: preview.artist.clone(),
-                preview: Some(preview),
-                busy: false,
+                album_id: "al1".into(),
+                album_name: "Night Garden".into(),
+                artist: "Hollow Pines".into(),
+                preview,
+                busy,
             },
         );
         dom.rebuild_in_place();
         dioxus_ssr::render(&dom)
     }
 
+    fn render_album_modal(preview: AlbumDeleteGuardPreview) -> String {
+        seen(&render_deletion(Some(preview), false))
+    }
+
     #[test]
     fn an_album_is_named_while_it_is_checked_and_offers_no_deletion_yet() {
-        let mut dom = VirtualDom::new(|| {
-            rsx! {
-                AlbumDeleteGuardModal {
-                    deletion: AlbumDeletion {
-                        album_id: "al1".into(),
-                        album_name: "Night Garden".into(),
-                        artist: "Hollow Pines".into(),
-                        preview: None,
-                        busy: false,
-                    },
-                    on_confirm: |_| {},
-                    on_cancel: |_| {},
-                }
-            }
-        });
-        dom.rebuild_in_place();
-        let html = dioxus_ssr::render(&dom);
+        let html = seen(&render_deletion(None, false));
         assert!(html.contains("Checking album files"), "{html}");
         assert!(html.contains("Night Garden · Hollow Pines"), "{html}");
-        assert!(html.contains(">Cancel</button>"), "{html}");
+        assert_eq!(buttons(&html), ["Cancel"]);
         assert!(!html.contains("Delete"), "{html}");
+    }
+
+    #[test]
+    fn cancel_is_the_same_and_the_room_beside_it_as_wide_whatever_the_check_finds() {
+        let found = |deletable_tracks, protected_tracks, hard_blocked_tracks| AlbumDeleteGuardPreview {
+            album_id: "al1".into(),
+            album_name: "Night Garden".into(),
+            artist: "Hollow Pines".into(),
+            total_tracks: 24,
+            deletable_tracks,
+            pending_discovery_tracks: 0,
+            protected_tracks,
+            hard_blocked_tracks,
+            deletable_bytes: 0,
+            other_listeners: vec![],
+            own_playlists: vec![],
+            block_reasons: vec![],
+            tracks: vec![],
+        };
+        let words = |html: &str| {
+            let mut words: Vec<_> = footer(html)
+                .split('<')
+                .filter_map(|part| Some(part.split_once('>')?.1.to_string()))
+                .filter(|word| !word.is_empty())
+                .collect();
+            words.sort();
+            words.dedup();
+            words
+        };
+        let checking = render_deletion(None, false);
+        let answers = [found(24, 0, 0), found(12, 9, 3), found(0, 24, 0), found(0, 0, 24)];
+        for (answer, busy) in answers.into_iter().flat_map(|answer| [(answer.clone(), false), (answer, true)]) {
+            let html = render_deletion(Some(answer.clone()), busy);
+            let new = words(&html).into_iter().filter(|word| !words(&checking).contains(word));
+            let count = format!("Delete {} Tracks", answer.deletable_tracks);
+            assert!(new.clone().all(|word| word == count), "{:?}", new.collect::<Vec<_>>());
+            assert!(words(&checking).iter().all(|word| words(&html).contains(word)), "{html}");
+        }
     }
 
     #[test]
@@ -788,7 +862,7 @@ mod tests {
             tracks: vec![],
         });
         assert!(delete_all.contains("Delete album permanently?"), "{delete_all}");
-        assert!(delete_all.contains("Delete Album"), "{delete_all}");
+        assert_eq!(buttons(&delete_all), ["Cancel", "Delete Album"]);
         assert!(delete_all.contains("250.0 MB"), "{delete_all}");
         assert!(delete_all.contains("Roadtrip"), "{delete_all}");
 
@@ -811,7 +885,7 @@ mod tests {
             tracks: vec![],
         });
         assert!(partial.contains("Delete album tracks?"), "{partial}");
-        assert!(partial.contains("Delete 5 Tracks"), "{partial}");
+        assert_eq!(buttons(&partial), ["Cancel", "Delete 5 Tracks"]);
         assert!(partial.contains("Bob starred 3 tracks"), "{partial}");
 
         let protected = AlbumDeleteGuardPreview {
@@ -837,7 +911,7 @@ mod tests {
             protect_all.contains("Album protected by other listeners"),
             "{protect_all}"
         );
-        assert!(protect_all.contains(">Hide from my mixes</button>"), "{protect_all}");
+        assert_eq!(buttons(&protect_all), ["Cancel", "Hide from my mixes"]);
         assert!(protect_all.contains("1 star"), "{protect_all}");
 
         let mixed = render_album_modal(AlbumDeleteGuardPreview {
@@ -864,7 +938,6 @@ mod tests {
             tracks: vec![],
         });
         assert!(blocked.contains("Deletion unavailable"), "{blocked}");
-        assert!(blocked.contains(">Close</button>"), "{blocked}");
-        assert!(!blocked.contains("Delete Album"), "{blocked}");
+        assert_eq!(buttons(&blocked), ["Close"]);
     }
 }
