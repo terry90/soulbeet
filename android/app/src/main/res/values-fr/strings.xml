@@ -585,9 +585,9 @@
     <string name="android_settings_advanced_summary">Historique, volume et file d\'attente</string>
     <string name="android_settings_allow_notifs">Autoriser les notifications</string>
     <string name="android_settings_auto_controls">Raccourci Android Auto</string>
-    <string name="android_settings_auto_controls_sub">Selon vos réglages, une note d\'une étoile peut publier votre avis ou supprimer le titre.</string>
+    <string name="android_settings_auto_controls_sub">« 1★ et passer » peut supprimer le titre si la suppression à une étoile est activée. Sur un nouveau titre, ce bouton devient « Ignorer ». Aucune annulation dans la voiture, la notification ou le widget.</string>
     <string name="android_settings_auto_download">Téléchargements automatiques</string>
-    <string name="android_settings_auto_one_star">1★ et ignorer</string>
+    <string name="android_settings_auto_one_star">1★ et passer</string>
     <string name="android_settings_auto_track_radio">Radio du titre</string>
     <string name="android_settings_autopin_drive">Mix Route</string>
     <string name="android_settings_autopin_drive_sub">Garde votre mix de trajet prêt hors ligne</string>
@@ -869,7 +869,7 @@
     <string name="android_widget_sign_in_sub">Touchez pour relier votre bibliothèque</string>
     <string name="android_widget_sign_in_title">Se connecter à Soulbeet</string>
     <string name="android_widget_star">Favori</string>
-    <string name="android_widget_starred">Favori</string>
+    <string name="android_widget_starred">En favori</string>
     <string name="android_widget_tap_play_resume">Touchez Lecture pour reprendre</string>
     <string name="android_widget_your_library">Votre bibliothèque</string>
     <string name="app_name">Soulbeet</string>
@@ -901,6 +901,8 @@
         <item quantity="one">Trop de tentatives. Réessayez dans %1$d seconde.</item>
         <item quantity="other">Trop de tentatives. Réessayez dans %1$d secondes.</item>
     </plurals>
+    <string name="discover_new_picks_heading">Nouveaux titres</string>
+    <string name="discover_pick_of">%1$s sur %2$d</string>
     <string name="discover_preview_pending">Ce titre est encore en cours d\'ajout. Il pourra être lu dans un instant.</string>
     <string name="discover_saved_living_mix_toast">Mix évolutif « %1$s » enregistré</string>
     <string name="downloads_adding_to_library">Ajout à la bibliothèque</string>
@@ -1087,7 +1089,11 @@
         <item quantity="one">%1$d titre retiré</item>
         <item quantity="other">%1$d titres retirés</item>
     </plurals>
+    <string name="player_days_left_short">%1$d j rest.</string>
     <string name="player_disc_badge">DÉC</string>
+    <string name="player_discovery_badge">Découverte</string>
+    <string name="player_discovery_badge_urgent">Découverte · %1$s</string>
+    <string name="player_drop">Ignorer</string>
     <string name="player_earlier">Précédents</string>
     <string name="player_endless_finding">Recherche des titres suivants...</string>
     <string name="player_endless_finding_short">Recherche de titres…</string>
@@ -1095,16 +1101,27 @@
     <string name="player_endless_paused_repeat">En pause tant que la répétition est active</string>
     <string name="player_endless_paused_short">En pause : répétition</string>
     <string name="player_endless_toggle_aria">Lecture continue</string>
+    <string name="player_expires_today">Expire aujourd\'hui</string>
+    <string name="player_favorite_and_keep">Favori et garder</string>
+    <string name="player_favorite_failed">Impossible de modifier le favori « %1$s » : %2$s</string>
+    <string name="player_favorite_short">Favori</string>
+    <string name="player_favorited">En favori</string>
+    <string name="player_keep">Garder</string>
+    <string name="player_keep_failed">Impossible de garder « %1$s » : %2$s</string>
+    <string name="player_kept">Gardé</string>
     <string name="player_lossless">Lossless</string>
     <string name="player_move_down">Descendre</string>
     <string name="player_move_song">Déplacer %1$s</string>
     <string name="player_move_up">Monter</string>
     <string name="player_on_device_badge">Sur %1$s</string>
+    <string name="player_playing_from">Lecture depuis</string>
     <string name="player_queue_empty_hint">Lancez un titre pour démarrer une nouvelle file.</string>
     <string name="player_queue_empty_remote_hint">Lancez un titre, un album ou un mix pour écouter sur %1$s.</string>
     <string name="player_queue_empty_remote_title">La file d\'attente sur %1$s est vide</string>
     <string name="player_queue_empty_title">La file d\'attente est vide</string>
+    <string name="player_radio">Radio</string>
     <string name="player_refresh_songs">Changer les titres</string>
+    <string name="player_remove">Retirer</string>
     <string name="player_remove_from_queue">Retirer de la file</string>
     <string name="player_remove_track_from_queue_aria">Retirer %1$s de la file</string>
     <string name="player_removed_song">%1$s retiré</string>

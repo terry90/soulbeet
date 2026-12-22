@@ -19,6 +19,9 @@ pub fn ChangingWords(
     /// the place as one.
     #[props(default)]
     icon: Option<Element>,
+    /// Between icon and word.
+    #[props(default = "mr-[8px]")]
+    icon_gap: &'static str,
     /// How shorter words lie in the place, as grid classes.
     #[props(default = "place-items-center")]
     align: &'static str,
@@ -33,16 +36,21 @@ pub fn ChangingWords(
     };
     rsx! {
         span { class: "grid min-w-0 {align}",
-            Words { before: before(&showing), shown: true, text: showing.clone() }
+            Words { before: before(&showing), icon_gap, shown: true, text: showing.clone() }
             for (index, word) in hidden.enumerate() {
-                Words { key: "{index}", before: before(&word), text: word.clone() }
+                Words { key: "{index}", before: before(&word), icon_gap, text: word.clone() }
             }
         }
     }
 }
 
 #[component]
-fn Words(text: String, before: Option<Element>, #[props(default)] shown: bool) -> Element {
+fn Words(
+    text: String,
+    before: Option<Element>,
+    icon_gap: &'static str,
+    #[props(default)] shown: bool,
+) -> Element {
     rsx! {
         span {
             class: "col-start-1 row-start-1 min-w-0",
@@ -51,7 +59,7 @@ fn Words(text: String, before: Option<Element>, #[props(default)] shown: bool) -
             if let Some(before) = &before {
                 // In the line, not beside it, so that it stays with words that need two lines. Its
                 // middle is that of a capital.
-                span { class: "mr-[8px] inline-grid size-[16px] place-items-center align-[calc(0.35em-8px)]",
+                span { class: "{icon_gap} inline-grid size-[16px] place-items-center align-[calc(0.35em-8px)]",
                     if shown {
                         {before}
                     }
@@ -82,6 +90,7 @@ mod tests {
                 showing: showing.into(),
                 working: working.map(str::to_string),
                 icon,
+                icon_gap: "mr-[8px]",
                 align: "place-items-center",
             },
         );

@@ -621,7 +621,7 @@
     <string name="android_settings_advanced_summary">История, громкость и очередь</string>
     <string name="android_settings_allow_notifs">Разрешить уведомления</string>
     <string name="android_settings_auto_controls">Кнопка в Android Auto</string>
-    <string name="android_settings_auto_controls_sub">В зависимости от настроек оценка в одну звезду может привести к публикации отзыва или удалению трека.</string>
+    <string name="android_settings_auto_controls_sub">«1★ и дальше» может удалить трек, если включено удаление по одной звезде. Для нового трека это кнопка «Убрать». В машине, уведомлении и виджете отменить нельзя.</string>
     <string name="android_settings_auto_download">Автозагрузка</string>
     <string name="android_settings_auto_one_star">1★ и дальше</string>
     <string name="android_settings_auto_track_radio">Радио по треку</string>
@@ -941,6 +941,8 @@
         <item quantity="many">Слишком много попыток. Повторите через %1$d секунд.</item>
         <item quantity="other">Слишком много попыток. Повторите через %1$d секунды.</item>
     </plurals>
+    <string name="discover_new_picks_heading">Новые треки</string>
+    <string name="discover_pick_of">%1$s из %2$d</string>
     <string name="discover_preview_pending">Этот трек ещё добавляется. Скоро его можно будет включить.</string>
     <string name="discover_saved_living_mix_toast">Живой микс «%1$s» сохранен</string>
     <string name="downloads_adding_to_library">Добавление в медиатеку</string>
@@ -1143,7 +1145,11 @@
         <item quantity="many">Убрано %1$d треков</item>
         <item quantity="other">Убрано %1$d трека</item>
     </plurals>
+    <string name="player_days_left_short">%1$d дн.</string>
     <string name="player_disc_badge">ОБЗОР</string>
+    <string name="player_discovery_badge">Обзор</string>
+    <string name="player_discovery_badge_urgent">Обзор · %1$s</string>
+    <string name="player_drop">Убрать</string>
     <string name="player_earlier">Ранее</string>
     <string name="player_endless_finding">Подбираем следующие треки...</string>
     <string name="player_endless_finding_short">Подбираем треки…</string>
@@ -1151,16 +1157,27 @@
     <string name="player_endless_paused_repeat">На паузе, пока включён повтор</string>
     <string name="player_endless_paused_short">На паузе из-за повтора</string>
     <string name="player_endless_toggle_aria">Автоподбор в конце очереди</string>
+    <string name="player_expires_today">Истекает сегодня</string>
+    <string name="player_favorite_and_keep">В избранное и оставить</string>
+    <string name="player_favorite_failed">Не удалось изменить избранное «%1$s»: %2$s</string>
+    <string name="player_favorite_short">В избранное</string>
+    <string name="player_favorited">В избранном</string>
+    <string name="player_keep">Оставить</string>
+    <string name="player_keep_failed">Не удалось оставить «%1$s»: %2$s</string>
+    <string name="player_kept">Оставлено</string>
     <string name="player_lossless">Lossless</string>
     <string name="player_move_down">Ниже</string>
     <string name="player_move_song">Переместить %1$s</string>
     <string name="player_move_up">Выше</string>
     <string name="player_on_device_badge">На %1$s</string>
+    <string name="player_playing_from">Сейчас играет из</string>
     <string name="player_queue_empty_hint">Включите трек, чтобы начать новую очередь.</string>
     <string name="player_queue_empty_remote_hint">Включите любой трек, альбом или микс, чтобы слушать на %1$s.</string>
     <string name="player_queue_empty_remote_title">Очередь на %1$s пуста</string>
     <string name="player_queue_empty_title">Очередь пуста</string>
+    <string name="player_radio">Радио</string>
     <string name="player_refresh_songs">Подобрать другие</string>
+    <string name="player_remove">Удалить</string>
     <string name="player_remove_from_queue">Убрать из очереди</string>
     <string name="player_remove_track_from_queue_aria">Убрать «%1$s» из очереди</string>
     <string name="player_removed_song">Убрано: %1$s</string>

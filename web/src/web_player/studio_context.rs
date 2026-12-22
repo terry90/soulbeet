@@ -39,7 +39,7 @@ use super::sync_ws::{apply_acquire_response, AcquireEffect};
 use super::triage::{triage_press, TriagePress};
 use super::types::{
     acquire_key, count_acquire_needs_attention, discovery_track_days_remaining,
-    is_player_track_hidden_by_pending_drop, AcquireTrackState, ConnectUiAction,
+    is_player_track_hidden_by_pending_drop, pick_ids, AcquireTrackState, ConnectUiAction,
     GuardModalState, LiveNotificationToastState, ManualChoiceModalState, PlaylistModalState,
     SharedBatchModalRequest, TrackCurationOverride,
 };
@@ -77,8 +77,7 @@ pub struct WebStudioContext {
     pub acquire_states: Signal<HashMap<String, AcquireTrackState>>,
     pub manual_choice_modal: Signal<Option<ManualChoiceModalState>>,
     pub pending_drops: Signal<PendingDropQueue>,
-    pub in_flight_triage: Signal<HashSet<String>>,
-    pub optimistic_kept: Signal<HashSet<String>>,
+    pub decisions: ui::Decisions,
     pub guard_modal: Signal<Option<GuardModalState>>,
     pub album_guard_modal: Signal<Option<AlbumDeletion>>,
     pub deleted_song_ids: Signal<Vec<String>>,
@@ -88,6 +87,8 @@ pub struct WebStudioContext {
     pub share_modal: Signal<Option<ShareModalTarget>>,
     pub inspected_track: Signal<Option<PlayerTrack>>,
     pub drawer_tab: Signal<Option<DrawerTab>>,
+    /// The full player of a phone shows the lyrics in the place of the cover.
+    pub sheet_lyrics: Signal<bool>,
     pub cmdk_open: Signal<bool>,
     pub shortcuts_modal_open: Signal<bool>,
     pub retag_modal_song_id: Signal<Option<String>>,
@@ -535,6 +536,7 @@ impl WebStudioContext {
         self.recent_albums.set(Vec::new());
         self.starred_tracks.set(Vec::new());
         self.pending_drops.set(PendingDropQueue::default());
+        self.decisions.end_all();
         self.triage_tracks.set(Vec::new());
         self.triage_loaded_for.set(None);
         self.active_play.set(None);
@@ -719,22 +721,20 @@ impl WebStudioContext {
 
     /// Pending rolling discovery tracks for core Triage surfaces, excluding seasonal pack tracks
     /// (which are managed via their seasonal playlist and calendar auto-expiry) as well as any
-    /// items optimistically hidden in the 5s Undo queue or optimistically kept while awaiting
-    /// server confirmation.
+    /// items optimistically hidden in the 5s Undo queue, kept or being kept.
     pub fn visible_triage_tracks(&self) -> Vec<DiscoveryTrack> {
         let pending = self.pending_drops.read();
-        let kept = self.optimistic_kept.read();
         self.triage_tracks
             .read()
             .iter()
             .filter(|t| {
                 !t.is_seasonal()
                     && !pending.is_hidden(&t.id)
-                    && !kept.contains(&t.id)
                     && t.song_id
                         .as_deref()
                         .filter(|s| !s.is_empty())
-                        .is_none_or(|sid| !pending.is_hidden(sid) && !kept.contains(sid))
+                        .is_none_or(|sid| !pending.is_hidden(sid))
+                    && !self.decisions.leaves_picks(&pick_ids(t))
             })
             .cloned()
             .collect()

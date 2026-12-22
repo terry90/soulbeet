@@ -29,6 +29,12 @@
     "context": "Android Auto custom action to keep a discovery track",
     "android": "media"
   },
+  "auto_action_drop": {
+    "slot": "auto_action",
+    "max_chars": 16,
+    "context": "Android Auto custom action to drop a discovery track",
+    "android": "media"
+  },
   "auto_action_skip": {
     "slot": "auto_action",
     "max_chars": 16,
@@ -37,13 +43,13 @@
   },
   "auto_action_star": {
     "slot": "auto_action",
-    "max_chars": 16,
+    "max_chars": 24,
     "context": "Android Auto custom action to star the current track",
     "android": "media"
   },
   "auto_action_unstar": {
     "slot": "auto_action",
-    "max_chars": 18,
+    "max_chars": 24,
     "context": "Android Auto custom action to remove star from the current track",
     "android": "media"
   },
@@ -1034,13 +1040,13 @@
   "android_widget_star": {
     "slot": "android_widget",
     "max_chars": 16,
-    "context": "Widget unstarred button label",
+    "context": "Widget button that makes the song a favorite",
     "android": "app"
   },
   "android_widget_starred": {
     "slot": "android_widget",
     "max_chars": 16,
-    "context": "Widget starred button label",
+    "context": "Widget button of a song that is a favorite",
     "android": "app"
   },
   "android_notif_channel_shared_music": {
@@ -3083,8 +3089,8 @@
   },
   "android_settings_auto_controls_sub": {
     "slot": "android_option_sub",
-    "max_chars": 128,
-    "context": "Android Auto secondary action description",
+    "max_chars": 260,
+    "context": "Warning under the Android Auto shortcut while 1 star and skip is chosen",
     "android": "app"
   },
   "android_settings_auto_one_star": {
