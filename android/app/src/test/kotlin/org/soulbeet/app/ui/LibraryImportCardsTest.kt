@@ -51,7 +51,12 @@ import org.soulbeet.core.FfiImportSent
 import org.soulbeet.core.FfiImportStatus
 import org.soulbeet.core.FfiLibraryImports
 import org.soulbeet.core.FfiOpenKind
+import org.soulbeet.core.FfiTransferAction
 import org.soulbeet.core.FfiTransferSnapshot
+
+private const val NO_FIT = "That release does not fit. Choose another match."
+private const val NO_ANSWER = "Could not reach the server. Check your connection."
+private const val WENT_WRONG = "Something went wrong. Try again."
 
 /** SOULBEET_SCREENSHOT_DIR saves the sheet. */
 @RunWith(RobolectricTestRunner::class)
@@ -245,12 +250,12 @@ class LibraryImportCardsTest {
 
         compose.runOnIdle {
             actions.editMatches(importSong("Night Garden")) { it.copy(asked = ImportWay.MATCH) }
-            val refusal = LibraryImportRefusal(FfiImportReason.NO_MATCH, "Choose another match")
+            val refusal = LibraryImportRefusal(FfiImportReason.NO_MATCH, NO_FIT)
             val imports = state.value.libraryImports
             state.value = state.value.copy(libraryImports = imports.copy(refusals = mapOf("Night Garden" to refusal)))
         }
         val import = compose.onNodeWithText("Import selected edition").performScrollTo().at()
-        assertTrue(compose.onNodeWithText("Choose another match").at().top > import.bottom)
+        assertTrue(compose.onNodeWithText(NO_FIT).at().top > import.bottom)
         compose.saveScreen("import-picker-refused")
     }
 
@@ -338,26 +343,32 @@ class LibraryImportCardsTest {
             state.value = state.value.copy(
                 libraryImports = imports.copy(
                     refusals = mapOf(
-                        "import-Incoming" to LibraryImportRefusal(FfiImportStatus.RUNNING, "Not paused"),
-                        "Greenhouse Radio" to LibraryImportRefusal(FfiImportReason.LOOKUP_DOWN, "Not imported"),
+                        "import-Incoming" to LibraryImportRefusal(FfiImportStatus.RUNNING, NO_ANSWER),
+                        "Greenhouse Radio" to LibraryImportRefusal(FfiImportReason.LOOKUP_DOWN, WENT_WRONG),
                     ),
                 ),
             )
         }
-        assertTrue(compose.onNodeWithText("Not paused").at().bottom < named("Failed, 1, Incoming").at().top)
-        assertTrue(compose.onNodeWithText("Not imported").at().top > named("Try again: Greenhouse Radio").at().bottom)
+        assertTrue(compose.onNodeWithText(NO_ANSWER).at().bottom < named("Failed, 1, Incoming").at().top)
+        assertTrue(compose.onNodeWithText(WENT_WRONG).at().top > named("Try again: Greenhouse Radio").at().bottom)
         compose.saveScreen("import-refused")
     }
 
     @Test
     fun aStoppedImportWithoutMatchingAsksForTags() {
-        val song = importSong("Untitled 07", FfiImportReason.MISSING_TAGS)
+        val song = importSong(
+            "Untitled 07",
+            FfiImportReason.MISSING_TAGS,
+            main = FfiTransferAction.TRY_AGAIN,
+            menu = listOf(FfiTransferAction.DETAILS, FfiTransferAction.REMOVE_FROM_LIST),
+        )
         val open = openSongs(FfiOpenKind.NEEDS_MATCH, song, needsMatch = 1)
-        show(libraryImports(importCard(FfiImportStatus.FAILED, open, done = 3, isRegisterOnly = true)))
+        show(libraryImports(importCard(FfiImportStatus.FAILED, open, done = 3, imported = 2, isRegisterOnly = true)))
         compose.onNodeWithText("Failed · 3 of 12 processed").assertIsDisplayed()
         compose.onNodeWithText("The import stopped").assertIsDisplayed()
         compose.onNodeWithText("Needs tags").assertIsDisplayed()
         named("Pause import: Incoming").assertDoesNotExist()
+        named("Try again: Untitled 07").assertIsDisplayed()
         compose.saveScreen("import-stopped")
     }
 
