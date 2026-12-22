@@ -93,6 +93,9 @@ internal class TrackActionBindings(
 @OptIn(UnstableApi::class)
 object AutoCustomActions {
 
+    /** Connection hint of the controller behind the app's own screens. */
+    const val HINT_APP_SCREENS: String = "org.soulbeet.media.hint.APP_SCREENS"
+
     const val ACTION_KEEP_DISCOVERY: String = "org.soulbeet.media.action.KEEP_DISCOVERY"
     const val ACTION_SKIP_DISCOVERY: String = "org.soulbeet.media.action.SKIP_DISCOVERY"
     const val ACTION_DROP_DISCOVERY: String = "org.soulbeet.media.action.DROP_DISCOVERY"

@@ -131,6 +131,10 @@ class SoulbeetMediaRepository {
     private val _pendingDropTrackIds = MutableStateFlow<Set<String>>(emptySet())
     val pendingDropTrackIds: StateFlow<Set<String>> = _pendingDropTrackIds.asStateFlow()
 
+    /** Told when somebody chooses what plays in the car, on a headset, the notification or the widget. */
+    @Volatile
+    var onMusicChosen: (() -> Unit)? = null
+
     private val _mixesSyncVersion = MutableStateFlow(0L)
     val mixesSyncVersion: StateFlow<Long> = _mixesSyncVersion.asStateFlow()
 

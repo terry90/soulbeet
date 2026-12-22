@@ -2087,6 +2087,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 Player.COMMAND_CHANGE_MEDIA_ITEMS,
                 -> supersedePlayback()
             }
+            // The app's own screens tell it at the press.
+            val isAppScreen = controller.connectionHints.getBoolean(AutoCustomActions.HINT_APP_SCREENS)
+            if (!isAppScreen && choosesMusic(playerCommand)) repository.onMusicChosen?.invoke()
             return SessionResult.RESULT_SUCCESS
         }
 
@@ -2356,6 +2359,13 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     ): SessionResult {
         val target = displayed.context ?: return SessionResult(SessionError.ERROR_INVALID_STATE)
         val currentPlayer = player ?: return SessionResult(SessionError.ERROR_INVALID_STATE)
+        when (action) {
+            AutoCustomActions.ACTION_START_RADIO,
+            AutoCustomActions.ACTION_SKIP_DISCOVERY,
+            AutoCustomActions.ACTION_DROP_DISCOVERY,
+            AutoCustomActions.ACTION_DISLIKE_SKIP,
+            -> repository.onMusicChosen?.invoke()
+        }
         val radioRequest = if (action == AutoCustomActions.ACTION_START_RADIO) {
             supersedePlayback(queueReplaced = true)
         } else {
@@ -3492,6 +3502,24 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
 
             else -> SessionResult(SessionError.ERROR_NOT_SUPPORTED)
         }
+    }
+
+    /**
+     * Every press on a headset, the lock screen, the notification, the widget or in the car. Endless,
+     * a call and the skip of a song that needs a connection act on the player itself, not here.
+     */
+    private fun choosesMusic(playerCommand: Int): Boolean = when (playerCommand) {
+        Player.COMMAND_PLAY_PAUSE,
+        Player.COMMAND_STOP,
+        Player.COMMAND_SEEK_TO_NEXT,
+        Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+        Player.COMMAND_SEEK_TO_PREVIOUS,
+        Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+        Player.COMMAND_SEEK_TO_MEDIA_ITEM,
+        Player.COMMAND_SET_MEDIA_ITEM,
+        Player.COMMAND_CHANGE_MEDIA_ITEMS,
+        -> true
+        else -> false
     }
 
     private fun isQueueCustomAction(action: String): Boolean =
