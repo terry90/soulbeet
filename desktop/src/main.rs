@@ -1773,7 +1773,6 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
 
     rsx! {
         Modal {
-            grows: true,
             on_close: move |_| {
                 if !*sharing.peek() {
                     on_close.call(());

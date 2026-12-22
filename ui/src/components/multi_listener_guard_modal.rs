@@ -88,7 +88,7 @@ fn RemovalActions(
         (true, false) => t.modal_applying(),
     };
     rsx! {
-        div { class: "flex flex-wrap items-center justify-end gap-2 text-[13px]",
+        div { class: "flex flex-wrap-reverse items-center justify-end gap-2 text-[13px]",
             button {
                 r#type: "button",
                 disabled: busy,
