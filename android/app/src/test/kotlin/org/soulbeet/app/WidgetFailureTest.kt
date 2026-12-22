@@ -7,10 +7,19 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.TextView
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathMeasure
+import androidx.compose.ui.graphics.PathOperation
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.graphics.vector.VectorPath
+import androidx.compose.ui.graphics.vector.toPath
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.glance.appwidget.ExperimentalGlanceRemoteViewsApi
 import androidx.glance.appwidget.GlanceRemoteViews
+import androidx.glance.appwidget.SizeMode
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -22,6 +31,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.soulbeet.app.widget.SoulbeetGlanceWidget
 import org.soulbeet.app.widget.SoulbeetWidgetContent
 import org.soulbeet.app.widget.SoulbeetWidgetPrefs
 import org.soulbeet.app.widget.SoulbeetWidgetUpdater
@@ -110,7 +120,9 @@ class WidgetFailureTest {
     @Test
     fun everyCauseOffersWhatHelps() {
         assertNotNull(draw("trying", PlaybackNotice.Trying, 250).named("Pause"))
-        assertNotNull(draw("retrying", PlaybackNotice.Retrying, 250).text("Retry"))
+        val retrying = draw("retrying", PlaybackNotice.Retrying, 250)
+        assertNotNull("the pill keeps its size", retrying.text("Retry"))
+        assertNotNull("a press pauses", retrying.named("Pause"))
         val offlineOnly = draw("offline-only", PlaybackNotice.Failed(PlaybackFailure.OFFLINE_ONLY), 250)
         assertNotNull(offlineOnly.named("Go online"))
         assertNull(offlineOnly.text("Retry"))
@@ -123,6 +135,24 @@ class WidgetFailureTest {
     fun aNarrowMiddleKeepsTheCircle() {
         assertNull(draw("ru-failed", load, 250).text("Повторить"))
         assertNotNull(draw("ru-failed", load, 360).text("Повторить"))
+    }
+
+    @Test
+    fun theWidgetIsDrawnAgainForItsNewSize() {
+        assertEquals(SizeMode.Exact, SoulbeetGlanceWidget().sizeMode)
+    }
+
+    @Test
+    fun theGearIsTheOneOfTheApp() {
+        val app = Icons.Outlined.Settings.root.filterIsInstance<VectorPath>().single().pathData.toPath()
+        val xml = context.resources.getXml(R.drawable.ic_widget_settings)
+        while (xml.name != "path") xml.next()
+        val data = xml.getAttributeValue("http://schemas.android.com/apk/res/android", "pathData")
+        val widget = PathParser().parsePathString(data).toPath()
+        val difference = Path.combine(PathOperation.Xor, app, widget)
+        val measured = PathMeasure().apply { setPath(difference, false) }
+        assertEquals(app.getBounds(), widget.getBounds())
+        assertTrue("${measured.length}", measured.length < 0.5f)
     }
 
     @Test

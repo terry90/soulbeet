@@ -151,6 +151,7 @@ import org.soulbeet.app.ui.screens.SharedBatchSheet
 import org.soulbeet.app.ui.screens.TrackSoundSheet
 import org.soulbeet.app.ui.screens.TransfersSheet
 import org.soulbeet.media.FailureAction
+import org.soulbeet.media.PlaybackNotice
 import kotlin.math.abs
 
 @Composable
@@ -1504,8 +1505,12 @@ internal fun MiniPlayer(
     var playerHeightPx by remember { mutableIntStateOf(0) }
 
     BoxWithConstraints(modifier.fillMaxWidth().padding(horizontal = 12.dp).testTag("MiniPlayerCard")) {
-        val showConnect = !state.config.offlineOnly && maxWidth > 300.dp &&
-            !(notice.hidesSongTools && maxWidth < 336.dp)
+        // The message has to be read whole. Below 390 dp it needs the room of the Cast button and
+        // below 360 dp that of the heart too, and just above 390 dp a slightly smaller size.
+        val messageWidth = maxWidth.takeIf { notice.hidesSongTools }
+        val heartKeepsRoom = messageWidth == null || messageWidth >= 336.dp
+        val smallMessage = messageWidth != null && messageWidth >= 366.dp && messageWidth < 376.dp
+        val showConnect = !state.config.offlineOnly && maxWidth > 300.dp && (messageWidth == null || messageWidth >= 366.dp)
         val compact = maxWidth <= 276.dp
         val trackPadding = if (maxHeight < 480.dp) 6.dp else 8.dp
         val topPadding = if (isRemote && maxHeight >= 480.dp) 12.dp else 6.dp
@@ -1597,14 +1602,15 @@ internal fun MiniPlayer(
                             color = colors.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            // The reason below is read with the title.
+                            modifier = Modifier.testTag("MiniPlayerTitle")
+                                .then(if (notice is PlaybackNotice.Failed) Modifier.clearAndSetSemantics {} else Modifier),
                         )
                         val artistStyle = if (compact) type.bodySm.copy(fontSize = 12.sp, lineHeight = 16.sp) else type.bodySm
                         PlaybackNoticeLine(
                             notice = notice,
-                            // The row reads the title already.
-                            song = "",
-                            style = artistStyle,
-                            waitingColor = MiniPlayerSecondary,
+                            song = pb.title,
+                            style = if (smallMessage) artistStyle.copy(fontSize = 12.sp) else artistStyle,
                             announce = !state.showNowPlayingSheet,
                         ) {
                             Row(
@@ -1672,7 +1678,9 @@ internal fun MiniPlayer(
                     }
                 }
 
-                if (pb.currentTrackId != null && !notice.hidesSongTools) {
+                if (notice.hidesSongTools) {
+                    if (heartKeepsRoom) Spacer(Modifier.width(48.dp))
+                } else if (pb.currentTrackId != null) {
                     key(pb.currentTrackId, controlledDevice?.deviceId, pb.isPendingDiscovery) {
                         MiniPlayerButton(
                             rowActive = rowActive,

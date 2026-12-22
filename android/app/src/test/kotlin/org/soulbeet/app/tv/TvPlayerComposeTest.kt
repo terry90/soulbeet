@@ -2,6 +2,7 @@ package org.soulbeet.app.tv
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.view.View
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -23,6 +24,7 @@ import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -30,6 +32,7 @@ import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -143,6 +146,69 @@ class TvPlayerComposeTest {
     }
 
     @Test
+    fun nextKeepsTheFocusWhenItLeavesAFailedSong() {
+        showPlayer()
+        val focused = { compose.onNode(isFocused() and hasClickAction()) }
+        for ((key, name) in listOf(Key.DirectionRight to "next", Key.DirectionLeft to "previous")) {
+            compose.runOnIdle {
+                actions.clear()
+                state.value = state.value.copy(
+                    playback = song.copy(notice = PlaybackNotice.Failed(PlaybackFailure.LOAD), isPlaying = false),
+                )
+            }
+            compose.waitForIdle()
+            compose.onNode(hasContentDescription("Retry Paper Lanterns") and hasClickAction()).assertIsFocused()
+                .performKeyInput { pressKey(key) }
+            focused().performKeyInput { pressKey(Key.DirectionCenter) }
+            compose.runOnIdle {
+                state.value = state.value.copy(playback = song.copy(currentTrackId = "b", title = "Quiet Antenna"))
+            }
+            compose.waitForIdle()
+            focused().performKeyInput { pressKey(Key.DirectionCenter) }
+            compose.runOnIdle { assertEquals(listOf(name, name), actions) }
+        }
+    }
+
+    @Test
+    fun theTvAsksForTheServerWhereItCanBeConnected() {
+        showPlayer()
+        compose.runOnIdle {
+            state.value = state.value.copy(
+                playback = song.copy(notice = PlaybackNotice.Failed(PlaybackFailure.NO_SERVER), isPlaying = false),
+            )
+        }
+        compose.onNodeWithText("No server connected").assertIsDisplayed()
+        compose.onNodeWithContentDescription(
+            "Paper Lanterns. Connect your music server on your phone or computer to play this song.",
+        ).assertIsDisplayed()
+    }
+
+    @Test
+    fun aRemovedSongDimsTheWholeButtonAndKeepsTheRing() {
+        showPlayer()
+        fun colors(name: String): Pair<Int, Int> {
+            compose.waitForIdle()
+            val at = compose.onNode(hasContentDescription(name) and hasClickAction()).getBoundsInRoot()
+            val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+            compose.runOnUiThread { view.draw(Canvas(bitmap)) }
+            fun pixel(xDp: Float, yDp: Float) =
+                bitmap.getPixel((xDp * compose.density.density).toInt(), (yDp * compose.density.density).toInt())
+            val middle = (at.left + at.right).value / 2
+            // The ring stands around the circle that is pressed.
+            return pixel(middle, at.top.value + 6f) to pixel(middle, at.top.value - 4f)
+        }
+        val playing = colors("Pause")
+        compose.runOnIdle {
+            state.value = state.value.copy(
+                playback = song.copy(notice = PlaybackNotice.Failed(PlaybackFailure.MISSING), isPlaying = false),
+            )
+        }
+        val removed = colors("Play")
+        assertTrue("half the green", Color.green(removed.first) < Color.green(playing.first) * 3 / 4)
+        assertEquals("the ring", playing.second, removed.second)
+    }
+
+    @Test
     fun aSongThatDoesNotLoadOffersRetryUnderOkAndMovesNothing() {
         showPlayer()
         fun button(name: String) = compose.onNode(hasContentDescription(name) and hasClickAction())
@@ -173,9 +239,9 @@ class TvPlayerComposeTest {
         val retry = button("Retry Paper Lanterns")
         retry.assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
         play(PlaybackNotice.Retrying)
-        assertEquals(before, places("Retrying…"))
+        assertEquals(before, places("Pause"))
         capture("retrying")
-        button("Retrying…").assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
+        button("Pause").assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
 
         play(PlaybackNotice.Failed(PlaybackFailure.MISSING))
         capture("missing")

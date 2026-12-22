@@ -138,9 +138,9 @@ class SoulbeetMediaRepository {
     val mixesSyncVersion: StateFlow<Long> = _mixesSyncVersion.asStateFlow()
 
     // Only an open app can show it, so a late reader gets nothing.
-    private val _skippedToSaved = MutableSharedFlow<String>(extraBufferCapacity = 1)
-    /** The title of a song that was left for a saved one. */
-    val skippedToSaved: SharedFlow<String> = _skippedToSaved.asSharedFlow()
+    private val _skippedToSaved = MutableSharedFlow<SkippedSong>(extraBufferCapacity = 1)
+    /** A song that was left for a saved one. */
+    val skippedToSaved: SharedFlow<SkippedSong> = _skippedToSaved.asSharedFlow()
 
     private val _localeVersion = MutableStateFlow(0L)
     val localeVersion: StateFlow<Long> = _localeVersion.asStateFlow()
@@ -482,10 +482,16 @@ class SoulbeetMediaRepository {
 
     fun setOfflineOnly(offlineOnly: Boolean) {
         _playbackState.update { it.copy(offlineOnly = offlineOnly) }
+        if (!offlineOnly) forgetFailure(PlaybackFailure.OFFLINE_ONLY)
     }
 
-    fun reportSkippedToSaved(title: String) {
-        _skippedToSaved.tryEmit(title)
+    /** [cause] stopped being true, so the song waits for Play like any other. */
+    fun forgetFailure(cause: PlaybackFailure) {
+        _playbackState.update { if (it.notice == PlaybackNotice.Failed(cause)) it.copy(notice = null) else it }
+    }
+
+    fun reportSkippedToSaved(song: SkippedSong) {
+        _skippedToSaved.tryEmit(song)
     }
 
     /** While another device plays, a failure from here is not shown. */

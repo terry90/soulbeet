@@ -22,12 +22,13 @@ import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.Image
 import androidx.glance.ImageProvider
+import androidx.glance.LocalSize
 import androidx.glance.action.Action
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.CircularProgressIndicator
 import androidx.glance.appwidget.GlanceAppWidget
-import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
+import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.appwidget.cornerRadius
@@ -89,15 +90,19 @@ class SoulbeetGlanceWidget : GlanceAppWidget() {
     override val stateDefinition: GlanceStateDefinition<Preferences> =
         PreferencesGlanceStateDefinition
 
+    // The word on the Retry button depends on the width, also after the widget was resized.
+    override val sizeMode: SizeMode = SizeMode.Exact
+
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val localizedContext = LocalizedContext.wrap(context, LocalizedContext.readSavedLocaleTag(context))
-        val widthDp = AppWidgetManager.getInstance(context)
-            .getAppWidgetOptions(GlanceAppWidgetManager(context).getAppWidgetId(id))
-            .getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH)
         provideContent {
             val prefs = currentState<Preferences>()
             val snapshot = SoulbeetWidgetPrefs.readSnapshot(prefs)
-            SoulbeetWidgetContent(context = localizedContext, snapshot = snapshot, widthDp = widthDp)
+            SoulbeetWidgetContent(
+                context = localizedContext,
+                snapshot = snapshot,
+                widthDp = LocalSize.current.width.value.toInt(),
+            )
         }
     }
 }
@@ -399,7 +404,7 @@ private fun WidgetPlayButton(
         val word = context.getString(MediaR.string.errors_retry)
         val pill = 48 + textWidthDp(context, word, 13f) <= middleDp
         val name = when {
-            waiting -> context.getString(MediaR.string.player_retrying)
+            waiting -> context.getString(R.string.android_player_pause_cd)
             snapshot.title.isNotBlank() -> context.getString(MediaR.string.player_retry_song, snapshot.title)
             else -> word
         }

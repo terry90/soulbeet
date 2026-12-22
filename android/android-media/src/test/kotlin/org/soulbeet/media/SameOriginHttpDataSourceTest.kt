@@ -254,9 +254,11 @@ class SameOriginHttpDataSourceTest {
         assertEquals(PlaybackException.ERROR_CODE_IO_NO_PERMISSION, error.reason)
         assertEquals(C.TIME_UNSET, PlaybackErrorPolicy.getRetryDelayMsFor(loadErrorInfo(error)))
         val playback = PlaybackException("Stream refused", error, error.reason)
-        assertFalse(PlaybackErrorPolicy.shouldRetry(playback))
-        assertFalse(PlaybackErrorPolicy.shouldSkipToCachedTrack(playback, offline = false))
-        assertFalse(PlaybackErrorPolicy.shouldSkipToCachedTrack(playback, offline = true))
+        for (online in listOf(true, false)) {
+            val failure = playbackFailureOf(playback, offlineOnly = false, online = online)
+            assertFalse(PlaybackErrorPolicy.shouldRetry(failure))
+            assertFalse(PlaybackErrorPolicy.shouldSkipToCachedTrack(playback, failure, offline = !online))
+        }
     }
 
     @Test
@@ -286,8 +288,9 @@ class SameOriginHttpDataSourceTest {
         )
         val playback = PlaybackException("Timed out", exception, exception.reason)
         assertTrue(PlaybackErrorPolicy.getRetryDelayMsFor(loadErrorInfo(exception)) >= 0L)
-        assertTrue(PlaybackErrorPolicy.shouldRetry(playback))
-        assertTrue(PlaybackErrorPolicy.shouldSkipToCachedTrack(playback, offline = false))
+        val failure = playbackFailureOf(playback, offlineOnly = false, online = true)
+        assertTrue(PlaybackErrorPolicy.shouldRetry(failure))
+        assertTrue(PlaybackErrorPolicy.shouldSkipToCachedTrack(playback, failure, offline = false))
     }
 
     private fun rangeServer() = TinyHttpServer { req ->

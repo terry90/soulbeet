@@ -1,5 +1,7 @@
 package org.soulbeet.app.ui.components
 
+import android.os.SystemClock
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -13,6 +15,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -36,9 +39,12 @@ import org.soulbeet.media.FailureAction
 import org.soulbeet.media.PlaybackNotice
 import org.soulbeet.media.R as MediaR
 
-/** Song tools make room while there is something to press, and until the press has worked. */
+/** The song cannot be rated or kept until it plays again. */
 internal val PlaybackNotice?.hidesSongTools: Boolean
     get() = this != null && this != PlaybackNotice.Trying
+
+/** The end of a double click on Retry is no second press. */
+internal const val DOUBLE_PRESS_MS = 500L
 
 internal val FailureAction.icon: ImageVector
     get() = when (this) {
@@ -61,8 +67,8 @@ internal fun PlaybackNoticeLine(
     song: String,
     style: TextStyle,
     modifier: Modifier = Modifier,
-    waitingColor: Color = LocalSoulbeetColors.current.textSecondary,
     maxLines: Int = 1,
+    @StringRes detail: Int? = null,
     announce: Boolean = true,
     line: @Composable () -> Unit,
 ) {
@@ -71,7 +77,7 @@ internal fun PlaybackNoticeLine(
         return
     }
     val failed = notice is PlaybackNotice.Failed
-    val sentence = stringResource(notice.detail)
+    val sentence = stringResource(detail ?: notice.detail)
     val spoken = if (failed && song.isNotBlank()) "$song. $sentence" else sentence
     Layout(
         modifier = modifier,
@@ -80,7 +86,7 @@ internal fun PlaybackNoticeLine(
             Text(
                 text = stringResource(notice.label),
                 style = style.copy(fontWeight = FontWeight.Medium),
-                color = if (failed) LocalSoulbeetColors.current.crimsonText else waitingColor,
+                color = LocalSoulbeetColors.current.run { if (failed) crimsonText else textSecondary },
                 maxLines = maxLines,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.semantics {
@@ -107,27 +113,36 @@ internal class PlayControl(
     val action: FailureAction?,
     val waiting: Boolean,
     val enabled: Boolean,
+    private val lastAttempt: LastAttempt,
 ) {
     val alpha: Float get() = if (enabled) 1f else 0.5f
 
     fun press(onToggle: () -> Unit, onRecover: (FailureAction) -> Unit) {
+        val now = SystemClock.uptimeMillis()
         when {
-            !enabled || waiting -> Unit
-            action != null -> onRecover(action)
+            !enabled || now - lastAttempt.pressedAtMs < DOUBLE_PRESS_MS -> Unit
+            action != null -> {
+                lastAttempt.pressedAtMs = now
+                onRecover(action)
+            }
             else -> onToggle()
         }
     }
 }
 
+/** When the listener last asked for another attempt. */
+internal class LastAttempt {
+    var pressedAtMs = -DOUBLE_PRESS_MS
+}
+
 @Composable
 internal fun playControl(notice: PlaybackNotice?, song: String, showPause: Boolean): PlayControl {
-    val pause = notice == PlaybackNotice.Trying || (notice == null && showPause)
-    val action = (notice as? PlaybackNotice.Failed)?.cause?.action
     val waiting = notice == PlaybackNotice.Retrying
+    val pause = waiting || notice == PlaybackNotice.Trying || (notice == null && showPause)
+    val action = (notice as? PlaybackNotice.Failed)?.cause?.action
     return PlayControl(
         icon = action?.icon ?: if (pause) Icons.Filled.Pause else Icons.Filled.PlayArrow,
         label = when {
-            waiting -> stringResource(MediaR.string.player_retrying)
             action == FailureAction.RETRY && song.isNotBlank() -> stringResource(MediaR.string.player_retry_song, song)
             action != null -> stringResource(action.label)
             pause -> stringResource(R.string.android_player_pause_cd)
@@ -136,6 +151,7 @@ internal fun playControl(notice: PlaybackNotice?, song: String, showPause: Boole
         action = action,
         waiting = waiting,
         enabled = action != null || notice !is PlaybackNotice.Failed,
+        lastAttempt = remember { LastAttempt() },
     )
 }
 

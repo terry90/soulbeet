@@ -1,6 +1,7 @@
 package org.soulbeet.media
 
 import android.content.Context
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Bundle
@@ -31,6 +32,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowNetworkCapabilities
+import org.robolectric.util.ReflectionHelpers
 import org.soulbeet.core.FfiDownloadOutcome
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiPersistedPlaybackSession
@@ -41,6 +43,8 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 @OptIn(UnstableApi::class)
@@ -230,7 +234,7 @@ class PlaybackRecoveryTest {
         }
         val said = mutableListOf<String>()
         val scope = CoroutineScope(Dispatchers.Unconfined)
-        scope.launch { repository.skippedToSaved.collect(said::add) }
+        scope.launch { repository.skippedToSaved.collect { said += it.title } }
         playing("a", "b") { player ->
             assertTrue(waitFor { player.isPlaying })
             assertEquals("b", player.currentMediaItem?.mediaId)
@@ -266,6 +270,68 @@ class PlaybackRecoveryTest {
             waitFor(20_000L) { false }
             assertEquals("repeat does not start it over", "c", player.currentMediaItem?.mediaId)
             assertTrue(notice is PlaybackNotice.Failed)
+        }
+    }
+
+    @Test
+    fun aMissingServerIsSaidAtOnceAndNoSongIsLeftForIt() {
+        setOnline(true)
+        core.offlineTracks += saved("b", wav())
+        failWith(FfiException.NotConfigured("navidrome credentials"))
+        playing("a", "b") { player ->
+            val seen = mutableSetOf<PlaybackNotice>()
+            assertTrue(waitFor { notice?.let(seen::add); notice is PlaybackNotice.Failed })
+            assertEquals(setOf<PlaybackNotice>(PlaybackNotice.Failed(PlaybackFailure.NO_SERVER)), seen)
+            waitFor(20_000L) { false }
+            assertEquals("a", player.currentMediaItem?.mediaId)
+            assertEquals("asked once", 1, opens.get())
+        }
+    }
+
+    private fun callTakesTheSound(player: Player) {
+        val manager = ApplicationProvider.getApplicationContext<Context>().getSystemService(AudioManager::class.java)
+        val request = checkNotNull(shadowOf(manager).lastAudioFocusRequest).audioFocusRequest
+        var silenced = false
+        player.addListener(object : Player.Listener {
+            override fun onPlaybackSuppressionReasonChanged(reason: Int) {
+                if (reason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) silenced = true
+            }
+        })
+        ReflectionHelpers.callInstanceMethod<AudioManager.OnAudioFocusChangeListener>(
+            request, "getOnAudioFocusChangeListener",
+        ).onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        assertTrue(waitFor { silenced })
+    }
+
+    @Test
+    fun aSongThatFailsDuringACallIsReadyForOnePressAfterwards() {
+        setOnline(true)
+        val answer = CountDownLatch(1)
+        core.playbackSourceHandler = { _, _ ->
+            opens.incrementAndGet()
+            answer.await(20, TimeUnit.SECONDS)
+            throw unreachable
+        }
+        playing("a", "b") { player ->
+            assertTrue(waitFor { opens.get() > 0 })
+            callTakesTheSound(player)
+            answer.countDown()
+            assertTrue(waitFor { notice == PlaybackNotice.Failed(PlaybackFailure.SERVER) })
+            assertFalse("the next press plays", player.playWhenReady)
+        }
+    }
+
+    @Test
+    fun aCallDuringTheWaitEndsTheAttemptWithItsReason() {
+        setOnline(true)
+        failWith(unreachable)
+        playing("a", "b") { player ->
+            assertTrue(waitFor { notice == PlaybackNotice.Trying })
+            callTakesTheSound(player)
+            assertTrue(waitFor { notice == PlaybackNotice.Failed(PlaybackFailure.SERVER) })
+            val asked = opens.get()
+            waitFor(20_000L) { false }
+            assertEquals(asked, opens.get())
         }
     }
 

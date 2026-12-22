@@ -19,6 +19,7 @@
     <string name="player_failed_missing_detail">Этого трека больше нет в вашей медиатеке.</string>
     <string name="player_failed_no_server">Сервер не подключён</string>
     <string name="player_failed_no_server_detail">Подключите музыкальный сервер в настройках, чтобы слушать этот трек.</string>
+    <string name="player_failed_no_server_tv">Подключите музыкальный сервер на телефоне или компьютере, чтобы слушать этот трек.</string>
     <string name="player_failed_offline">Нет соединения</string>
     <string name="player_failed_offline_detail">У этого устройства нет соединения.</string>
     <string name="player_failed_offline_only">Не сохранено здесь</string>
@@ -28,6 +29,7 @@
     <string name="player_go_online">Выйти в сеть</string>
     <string name="player_retry_song">Повторить: %1$s</string>
     <string name="player_retrying">Загружаем снова…</string>
+    <string name="player_skipped_broken">%1$s: не удалось воспроизвести. Играет сохранённый трек.</string>
     <string name="player_skipped_to_saved">%1$s: не сохранено здесь. Играет сохранённый трек.</string>
     <string name="player_trying_again">Пробуем снова…</string>
     <string name="search_open_settings">Открыть настройки</string>

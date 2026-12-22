@@ -69,6 +69,7 @@ import org.soulbeet.media.FailureAction
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.PlaybackFailure
 import org.soulbeet.media.PlaybackNotice
+import org.soulbeet.media.R as MediaR
 
 internal fun AppUiState.tvNextTrack(): FfiTrack? {
     val index = playback.currentIndex
@@ -136,6 +137,8 @@ internal fun TvPlayer(
                     PlaybackNoticeLine(
                         notice = pb.notice,
                         song = pb.title,
+                        detail = MediaR.string.player_failed_no_server_tv
+                            .takeIf { pb.notice == PlaybackNotice.Failed(PlaybackFailure.NO_SERVER) },
                         style = artistStyle,
                         modifier = Modifier.padding(top = if (compact) 2.dp else 6.dp),
                         maxLines = if (showAlbum) 2 else 1,
@@ -222,11 +225,13 @@ private fun TvTransport(
             // A control that is off keeps the focus, or the remote has no place to start from.
             modifier = Modifier.focusRequester(center).semantics { if (!play.enabled) disabled() },
             primary = true,
-        ) { tint -> PlayControlIcon(play, tint, if (play.action == null) 34.dp else 30.dp, Modifier.alpha(play.alpha)) }
+            alpha = play.alpha,
+        ) { tint -> PlayControlIcon(play, tint, if (play.action == null) 34.dp else 30.dp) }
         TvSkip(Icons.Filled.SkipNext, stringResource(R.string.android_player_next_cd), onNext)
     }
+    LaunchedEffect(center) { center.requestFocus() }
     // OK on the remote tries again, without looking for the button first.
-    LaunchedEffect(center, play.action != null) { center.requestFocus() }
+    LaunchedEffect(play.action != null) { if (play.action != null) center.requestFocus() }
 }
 
 @Composable
@@ -239,6 +244,7 @@ private fun TvControl(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     primary: Boolean = false,
+    alpha: Float = 1f,
     icon: @Composable (tint: Color) -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
@@ -249,6 +255,7 @@ private fun TvControl(
             .onFocusChanged { focused = it.isFocused }
             .border(2.dp, if (focused) colors.textPrimary else Color.Transparent, CircleShape)
             .padding(5.dp)
+            .alpha(alpha)
             .clip(CircleShape)
             .background(if (focused) colors.leafSolid else Color.Transparent)
             .clickable(role = Role.Button, onClick = onClick),

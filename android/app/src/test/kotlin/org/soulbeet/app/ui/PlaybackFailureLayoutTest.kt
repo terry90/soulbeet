@@ -52,6 +52,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowSystemClock
 import org.soulbeet.app.AppTab
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.R
@@ -64,6 +65,7 @@ import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.PlaybackFailure
 import org.soulbeet.media.PlaybackNotice
 import java.io.File
+import java.time.Duration
 import org.soulbeet.media.R as MediaR
 
 /** A song that does not play borrows places in the player. SOULBEET_SCREENSHOT_DIR saves each. */
@@ -86,13 +88,15 @@ class PlaybackFailureLayoutTest {
 
     private fun text(id: Int, vararg args: Any) = RuntimeEnvironment.getApplication().getString(id, *args)
     private val pause get() = text(R.string.android_player_pause_cd)
+    private val heart get() = text(R.string.android_player_star_cd)
+    private val devices get() = text(R.string.android_topbar_connect_cd)
     private val retry get() = text(MediaR.string.player_retry_song, song.title)
     private val load = PlaybackNotice.Failed(PlaybackFailure.LOAD)
 
     private val notices: Map<PlaybackNotice, String>
         get() = buildMap {
             put(PlaybackNotice.Trying, pause)
-            put(PlaybackNotice.Retrying, text(MediaR.string.player_retrying))
+            put(PlaybackNotice.Retrying, pause)
             for (cause in PlaybackFailure.entries) {
                 val name = when (cause.action) {
                     FailureAction.RETRY -> retry
@@ -158,7 +162,11 @@ class PlaybackFailureLayoutTest {
         }
         compose.waitForIdle()
         compose.mainClock.advanceTimeBy(700)
+        later()
     }
+
+    /** Long enough that the next press is no double click. */
+    private fun later() = ShadowSystemClock.advanceBy(Duration.ofMillis(600))
 
     private fun capture(name: String) {
         val dir = System.getenv("SOULBEET_SCREENSHOT_DIR") ?: return
@@ -191,14 +199,15 @@ class PlaybackFailureLayoutTest {
 
     private fun checkBar(language: String) {
         showBar()
-        for (size in listOf(320, 360, 390)) {
+        for (size in listOf(320, 360, 390, 400)) {
             width.value = size.dp
             play(null)
             fun places(control: String) = listOf(
-                byTag("MiniPlayerArtwork"), byText(song.title), byTag("MiniPlayerRail"), byTag("StudioBottomPanel"),
-                button(control),
+                byTag("MiniPlayerArtwork"), byTag("MiniPlayerTitle"), byTag("MiniPlayerRail"), byTag("StudioBottomPanel"), button(control),
             ).map { it.getUnclippedBoundsInRoot() }
             val before = places(pause)
+            val hearts = button(heart).getUnclippedBoundsInRoot()
+            val cast = if (size >= 360) button(devices).getUnclippedBoundsInRoot() else null
             val artist = byText(song.artist).getUnclippedBoundsInRoot()
             if (language != "ru") capture("bar-$language-$size-playing")
             for ((notice, control) in notices) {
@@ -208,11 +217,23 @@ class PlaybackFailureLayoutTest {
                 val words = message(notice)
                 val at = words.getUnclippedBoundsInRoot()
                 assertEquals(artist.left, at.left)
-                assertEquals(artist.top, at.top)
-                assertEquals(artist.bottom, at.bottom)
+                // Beside the Cast button the letters are a little smaller, around the same middle.
+                assertEquals((artist.top + artist.bottom).value / 2, (at.top + at.bottom).value / 2, 0.5f)
                 assertFalse("$language $size ${text(notice.label)} is cut", words.cut())
-                val button = if (size == 360 || notice == PlaybackNotice.Trying) null else before.last().left
-                if (button != null && size == 320) assertTrue(at.right + 8.dp <= button)
+                val tools = notice == PlaybackNotice.Trying
+                val castStays = size >= 390 || (size == 360 && tools)
+                if (castStays) {
+                    assertEquals("$language $size $notice", cast, button(devices).getUnclippedBoundsInRoot())
+                } else {
+                    button(devices).assertDoesNotExist()
+                }
+                // The icon in the next button stands 14 dp inside it.
+                val room = when {
+                    castStays -> checkNotNull(cast).left + 14.dp
+                    size == 360 || tools -> hearts.left
+                    else -> before.last().left
+                }
+                assertTrue("$language $size ${text(notice.label)}", at.right + 8.dp <= room)
                 measure("bar $language $size $notice message=${at.right - at.left} play=${before.last()} artist=$at")
                 capture("bar-$language-$size-${name(notice)}")
             }
@@ -245,25 +266,43 @@ class PlaybackFailureLayoutTest {
             val shown = button(control)
             if (notice == PlaybackNotice.Failed(PlaybackFailure.MISSING)) shown.assertIsNotEnabled() else shown.performClick()
         }
-        // Not while it loads again, and never the song behind it.
+        // Never the song behind it.
         compose.runOnIdle {
-            assertEquals(listOf("toggle", "RETRY", "RETRY", "RETRY", "GO_ONLINE", "OPEN_SETTINGS"), presses)
+            assertEquals(listOf("toggle", "toggle", "RETRY", "RETRY", "RETRY", "GO_ONLINE", "OPEN_SETTINGS"), presses)
         }
     }
 
     @Test
-    fun songToolsMakeRoomAndTheCastButtonStaysWhereItFits() {
+    fun aDoubleClickOnRetryIsOnePressAndALaterOnePauses() {
         showBar()
-        val heart = text(R.string.android_player_star_cd)
-        val devices = text(R.string.android_topbar_connect_cd)
-        play(PlaybackNotice.Trying)
-        button(heart).assertExists()
-        for (notice in listOf(load, PlaybackNotice.Retrying)) {
-            play(notice)
-            button(heart).assertDoesNotExist()
-            button(devices).assertExists()
+        play(load)
+        button(retry).performClick()
+        compose.mainClock.autoAdvance = false
+        compose.runOnIdle { playback.value = song.copy(notice = PlaybackNotice.Retrying, isPlaying = false, isBuffering = true) }
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(100)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(200))
+        button(pause).performClick()
+        compose.runOnUiThread { assertEquals(listOf("RETRY"), presses) }
+        later()
+        button(pause).performClick()
+        compose.runOnUiThread { assertEquals(listOf("RETRY", "toggle"), presses) }
+    }
+
+    @Test
+    fun theHeartGoesAndTheCastButtonNeverTakesItsPlace() {
+        showBar()
+        for (size in listOf(390, 411)) {
+            width.value = size.dp
+            play(null)
+            val cast = button(devices).getUnclippedBoundsInRoot()
+            for (notice in listOf(PlaybackNotice.Trying, load, PlaybackNotice.Retrying)) {
+                play(notice)
+                if (notice == PlaybackNotice.Trying) button(heart).assertExists() else button(heart).assertDoesNotExist()
+                assertEquals("$size $notice", cast, button(devices).getUnclippedBoundsInRoot())
+            }
         }
-        width.value = 340.dp
+        width.value = 360.dp
         play(load)
         button(devices).assertDoesNotExist()
         play(null)
@@ -273,11 +312,14 @@ class PlaybackFailureLayoutTest {
 
     @Test
     @OptIn(ExperimentalComposeUiApi::class)
-    fun theReasonIsSpokenOnceAndTheButtonNamesTheSong() {
+    fun theSongAndTheReasonAreSpokenOnceAndTheButtonNamesTheSong() {
         showBar()
         play(load)
-        val row = compose.onNodeWithContentDescription(text(PlaybackFailure.LOAD.detail), useUnmergedTree = true)
-        row.assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+        val sentence = "Night Drive. ${text(PlaybackFailure.LOAD.detail)}"
+        compose.onNodeWithContentDescription(sentence, useUnmergedTree = true)
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+        // The row reads the song and the reason, each once.
+        byText(song.title).assertDoesNotExist()
         compose.runOnIdle { input.requestInputMode(InputMode.Keyboard) }
         button("Retry Night Drive").assertHeightIsAtLeast(48.dp)
             .performSemanticsAction(SemanticsActions.RequestFocus).assertIsFocused()

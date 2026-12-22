@@ -267,6 +267,12 @@
     "context": "Full sentence, tooltip and spoken text when no music server is connected or its sign-in ran out",
     "android": "media"
   },
+  "player.failed_no_server_tv": {
+    "slot": "player_message_detail",
+    "max_chars": 96,
+    "context": "Spoken on TV, which has no settings of its own, when no music server is connected or its sign-in ran out",
+    "android": "media"
+  },
   "player.failed_missing": {
     "slot": "player_message",
     "max_chars": 24,
@@ -317,6 +323,12 @@
     "slot": "error_toast",
     "max_chars": 96,
     "context": "The player went on to a downloaded song because this one is not on the device",
+    "android": "media"
+  },
+  "player.skipped_broken": {
+    "slot": "error_toast",
+    "max_chars": 96,
+    "context": "The player went on to a downloaded song because the file of this one could not be played",
     "android": "media"
   }
 }

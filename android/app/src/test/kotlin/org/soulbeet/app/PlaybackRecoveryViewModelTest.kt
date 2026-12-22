@@ -3,6 +3,8 @@ package org.soulbeet.app
 import android.app.Application
 import android.content.ComponentName
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Looper
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
@@ -10,32 +12,56 @@ import androidx.media3.session.MediaLibraryService
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowNetworkCapabilities
 import org.soulbeet.core.FfiAudioQualityProfile
+import org.soulbeet.core.FfiDownloadOutcome
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiPersistedPlaybackSession
+import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiPlaybackSource
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.FailureAction
+import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.PlaybackFailure
 import org.soulbeet.media.PlaybackNotice
+import org.soulbeet.media.SkippedSong
+import org.soulbeet.media.SleepTimerMode
 import org.soulbeet.media.SoulbeetMediaLibraryService
 import org.soulbeet.media.SoulbeetMediaRepository
+import java.net.ServerSocket
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.time.Duration
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class PlaybackRecoveryViewModelTest {
     private val repository get() = SoulbeetMediaRepository.shared
+    private val notice get() = repository.playbackState.value.notice
     private val asked = AtomicInteger()
+    private val unreachable = FfiException.Http("refused")
+    private var source: suspend (String) -> FfiPlaybackSource = { throw FfiException.Subsonic(0L, "no") }
+    private var saved = emptyList<FfiDownloadOutcome>()
+    private var beforeSavedSongs: () -> Unit = {}
+
+    @get:Rule
+    val folder = TemporaryFolder()
 
     /** Lets player time pass until [done], for a minute at most. */
     private fun waitFor(what: String, done: () -> Boolean) {
@@ -52,24 +78,48 @@ class PlaybackRecoveryViewModelTest {
         Thread.sleep(4L)
     }
 
-    private fun withPausedSong(check: (MainViewModel) -> Unit) {
-        val app = ApplicationProvider.getApplicationContext<Application>()
-        val ids = listOf("first", "second")
+    private fun core(ids: List<String>): CoreClient {
         val stub = ConnectRemoteControlTest.StubCoreClient(ids.associateWith { sampleTrack(it, it, "Artist") })
-        val core = object : CoreClient by stub {
+        return object : CoreClient by stub {
             override suspend fun loadPlaybackSession() = FfiPersistedPlaybackSession(ids, 0u, 0uL, false, null, 1L)
+            override suspend fun listOfflineTracks(): List<FfiDownloadOutcome> {
+                beforeSavedSongs()
+                return saved
+            }
             override suspend fun resolvePlaybackSourceWithOffline(
                 trackId: String,
                 profile: FfiAudioQualityProfile,
                 offlineOnly: Boolean,
             ): FfiPlaybackSource {
                 asked.incrementAndGet()
-                throw FfiException.Subsonic(0L, "no")
+                return source(trackId)
             }
         }
+    }
+
+    private fun wav(seconds: Int): ByteArray {
+        val size = 8_000 * 2 * seconds
+        return ByteBuffer.allocate(44 + size).order(ByteOrder.LITTLE_ENDIAN)
+            .put("RIFF".toByteArray()).putInt(36 + size).put("WAVEfmt ".toByteArray())
+            .putInt(16).putShort(1).putShort(1).putInt(8_000).putInt(16_000).putShort(2).putShort(16)
+            .put("data".toByteArray()).putInt(size).array()
+    }
+
+    private fun savedFile(id: String, bytes: ByteArray): FfiPlaybackSource {
+        val file = folder.newFile().apply { writeBytes(bytes) }
+        saved += FfiDownloadOutcome(id, file.path, "wav", null, file.length().toULong(), true, null, 0L, 0L)
+        return FfiPlaybackSource.LocalFile(file.path, "wav", null)
+    }
+
+    private fun withPausedSong(vararg ids: String = arrayOf("first", "second"), check: (MainViewModel) -> Unit) {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val manager = app.getSystemService(ConnectivityManager::class.java)
+        val online = ShadowNetworkCapabilities.newInstance()
+        shadowOf(online).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        shadowOf(manager).setNetworkCapabilities(manager.activeNetwork, online)
         val store = ViewModelStore()
         repository.reset()
-        SoulbeetCoreProvider.install(core)
+        SoulbeetCoreProvider.install(core(ids.toList()))
         val service = Robolectric.buildService(SoulbeetMediaLibraryService::class.java).create()
         try {
             val name = ComponentName(app, SoulbeetMediaLibraryService::class.java)
@@ -94,29 +144,219 @@ class PlaybackRecoveryViewModelTest {
     }
 
     @Test
-    fun retryStartsOneAttemptHoweverOftenItIsPressed() = withPausedSong { vm ->
-        vm.recoverPlayback(FailureAction.RETRY)
-        settle()
-        assertEquals("nothing to try again", 0, asked.get())
-
-        vm.fail(PlaybackFailure.LOAD)
-        vm.recoverPlayback(FailureAction.RETRY)
-        waitFor("the attempt") { repository.playbackState.value.notice == PlaybackNotice.Retrying }
-        repeat(3) { vm.recoverPlayback(FailureAction.RETRY) }
-        assertTrue("still the same attempt", vm.uiState.value.playback.playWhenReady)
-        waitFor("its end") { vm.uiState.value.playback.notice == PlaybackNotice.Failed(PlaybackFailure.LOAD) }
-        val once = asked.get()
+    fun retryStartsOneAttemptHoweverOftenItIsPressed() {
+        /** The requests of a whole attempt that was asked for with [presses]. */
+        fun requests(presses: Int): Int {
+            asked.set(0)
+            withPausedSong { vm ->
+                vm.recoverPlayback(FailureAction.RETRY)
+                settle()
+                assertEquals("nothing to try again", 0, asked.get())
+                vm.fail(PlaybackFailure.LOAD)
+                vm.recoverPlayback(FailureAction.RETRY)
+                waitFor("the attempt") { notice == PlaybackNotice.Retrying }
+                repeat(presses - 1) { vm.recoverPlayback(FailureAction.RETRY) }
+                assertTrue("still the same attempt", vm.uiState.value.playback.playWhenReady)
+                waitFor("its end") { vm.uiState.value.playback.notice == PlaybackNotice.Failed(PlaybackFailure.LOAD) }
+                settle()
+                assertEquals("first", vm.uiState.value.playback.currentTrackId)
+                assertFalse(vm.uiState.value.playback.playWhenReady)
+            }
+            return asked.get()
+        }
+        val once = requests(presses = 1)
         assertTrue(once > 0)
-        settle()
-        assertEquals("no late press starts another", once, asked.get())
-        assertEquals("first", vm.uiState.value.playback.currentTrackId)
-        assertFalse(vm.uiState.value.playback.playWhenReady)
+        assertEquals(once, requests(presses = 4))
     }
 
     @Test
-    fun goingOnlinePlaysTheSongThatWaited() = withPausedSong { vm ->
+    fun aPauseEndsTheListenersOwnAttempt() = withPausedSong { vm ->
+        val answer = CountDownLatch(1)
+        val song = savedFile("first", wav(40))
+        vm.fail(PlaybackFailure.SERVER)
+        source = { answer.await(20, TimeUnit.SECONDS); song }
+        vm.recoverPlayback(FailureAction.RETRY)
+        waitFor("the attempt") { notice == PlaybackNotice.Retrying && asked.get() > 0 }
+        vm.togglePlayPause()
+        waitFor("the pause") { !repository.playbackState.value.playWhenReady }
+        answer.countDown()
+        settle()
+        assertNull(notice)
+        assertFalse(repository.playbackState.value.isPlaying)
+    }
+
+    @Test
+    fun aChangedQueueLeavesTheWaitingAttemptAlone() {
+        val changes = mapOf<String, (MainViewModel, MediaControllerBridge) -> Unit>(
+            "another song removed" to { vm, _ -> vm.removeQueueItemAt(2) },
+            "the rest replaced" to { _, car -> car.replaceUpcoming(listOf(sampleTrack("second", "second", "Artist"))) },
+        )
+        for ((name, change) in changes) {
+            source = { throw unreachable }
+            asked.set(0)
+            withPausedSong("first", "second", "third") { vm ->
+                val car = MediaControllerBridge(ApplicationProvider.getApplicationContext())
+                car.connect()
+                settle()
+                vm.togglePlayPause()
+                waitFor("$name: trying") { notice == PlaybackNotice.Trying }
+                val before = asked.get()
+                change(vm, car)
+                waitFor("$name: its end") { notice == PlaybackNotice.Failed(PlaybackFailure.SERVER) }
+                assertTrue("$name: asked again", asked.get() > before)
+                assertEquals("first", vm.uiState.value.playback.currentTrackId)
+                assertEquals(2, vm.uiState.value.playback.queueTrackIds.size)
+                car.release()
+            }
+        }
+    }
+
+    @Test
+    fun aQueueChangedWhileASavedSongIsLookedForStillEndsInAReason() = withPausedSong("first", "second", "third") { vm ->
+        source = { throw unreachable }
+        vm.togglePlayPause()
+        waitFor("trying") { notice == PlaybackNotice.Trying }
+        val looking = CountDownLatch(1)
+        val changed = CountDownLatch(1)
+        beforeSavedSongs = { looking.countDown(); changed.await(20, TimeUnit.SECONDS) }
+        waitFor("the look for a saved song") { looking.count == 0L }
+        vm.removeQueueItemAt(2)
+        waitFor("the change") { repository.playbackState.value.queueTrackIds.size == 2 }
+        changed.countDown()
+        waitFor("its end") { notice == PlaybackNotice.Failed(PlaybackFailure.SERVER) }
+    }
+
+    @Test
+    fun removingTheSongThatWaitsStartsTheNextOne() = withPausedSong("first", "second", "third") { vm ->
+        val song = savedFile("second", wav(40))
+        source = { id -> if (id == "first") throw unreachable else song }
+        vm.togglePlayPause()
+        waitFor("trying") { notice == PlaybackNotice.Trying }
+        vm.removeQueueItemAt(0)
+        waitFor("the next song") { repository.playbackState.value.run { isPlaying && currentTrackId == "second" } }
+        assertNull(notice)
+    }
+
+    @Test
+    fun aNewPlaceOnAFailedSongWaitsForRetry() {
+        val song = wav(180)
+        val requests = Collections.synchronizedList(mutableListOf<String>())
+        // Like the original file of a music server: ranges work, a time in the address does not.
+        val server = ServerSocket(0)
+        thread(isDaemon = true) {
+            while (!server.isClosed) {
+                val socket = runCatching { server.accept() }.getOrNull() ?: break
+                thread(isDaemon = true) {
+                    runCatching {
+                        socket.use {
+                            val lines = it.getInputStream().bufferedReader().lineSequence().takeWhile(String::isNotEmpty).toList()
+                            val range = lines.firstOrNull { line -> line.startsWith("Range", ignoreCase = true) }
+                            requests += "${"timeOffset" in lines[0]} ${range?.substringAfter("bytes=")}"
+                            val from = range?.substringAfter("bytes=")?.substringBefore('-')?.toInt() ?: 0
+                            val status = if (range == null) "200 OK" else "206 Partial Content"
+                            it.getOutputStream().write(
+                                ("HTTP/1.1 $status\r\nContent-Type: audio/wav\r\nAccept-Ranges: bytes\r\n" +
+                                    "Content-Range: bytes $from-${song.size - 1}/${song.size}\r\n" +
+                                    "Content-Length: ${song.size - from}\r\nConnection: close\r\n\r\n").toByteArray(),
+                            )
+                            it.getOutputStream().write(song, from, song.size - from)
+                        }
+                    }
+                }
+            }
+        }
+        source = { throw unreachable }
+        withPausedSong { vm ->
+            vm.togglePlayPause()
+            waitFor("the failure") { notice is PlaybackNotice.Failed }
+            val before = asked.get()
+            vm.seekTo(60_000L)
+            settle()
+            assertEquals("nothing is asked before Retry", before, asked.get())
+            assertEquals(60_000L, vm.playbackPositionMs.value)
+            assertTrue(notice is PlaybackNotice.Failed)
+
+            source = { FfiPlaybackSource.StreamUrl("http://127.0.0.1:${server.localPort}/stream", "wav", null, emptyList()) }
+            vm.recoverPlayback(FailureAction.RETRY)
+            waitFor("the song") { repository.playbackState.value.isPlaying }
+            assertTrue("${vm.playbackPositionMs.value}", vm.playbackPositionMs.value >= 60_000L)
+            settle()
+            assertTrue("the place in the file: $requests", "false ${44 + 60 * 16_000}-" in requests)
+            assertTrue("no time in the address: $requests", requests.none { it.startsWith("true") })
+        }
+        server.close()
+    }
+
+    @Test
+    fun aSleepTimerThatEndsDuringAnAttemptStopsTheMusic() = withPausedSong { vm ->
+        val answer = CountDownLatch(1)
+        val song = savedFile("first", wav(40))
+        source = { throw unreachable }
+        vm.togglePlayPause()
+        waitFor("trying") { notice == PlaybackNotice.Trying }
+        source = { answer.await(60, TimeUnit.SECONDS); song }
+        vm.setSleepTimerMinutes(1)
+        waitFor("the timer") { repository.playbackState.value.sleepTimer.mode == SleepTimerMode.DURATION }
+        repeat(700) {
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100L))
+        }
+        assertEquals(SleepTimerMode.OFF, repository.playbackState.value.sleepTimer.mode)
+        answer.countDown()
+        settle()
+        assertFalse(repository.playbackState.value.playWhenReady)
+        assertNull(notice)
+    }
+
+    @Test
+    fun aConnectedServerMakesItAnOrdinaryPausedSong() = withPausedSong { vm ->
+        vm.fail(PlaybackFailure.NO_SERVER)
+        SoulbeetCoreProvider.install(core(listOf("first", "second")))
+        waitFor("an ordinary song") { vm.uiState.value.playback.notice == null }
+        assertEquals("first", vm.uiState.value.playback.currentTrackId)
+        assertFalse(repository.playbackState.value.playWhenReady)
+        assertEquals("only Play starts it", 0, asked.get())
+
+        vm.fail(PlaybackFailure.LOAD)
+        SoulbeetCoreProvider.install(core(listOf("first", "second")))
+        settle()
+        assertEquals("another cause stays", PlaybackNotice.Failed(PlaybackFailure.LOAD), notice)
+    }
+
+    /** The setting outlives a test, so it is switched off again. */
+    private fun withOfflineOnly(vararg ids: String = arrayOf("first", "second"), check: (MainViewModel) -> Unit) =
+        withPausedSong(*ids) { vm ->
+            vm.toggleOfflineOnly()
+            waitFor("Offline Only") { repository.playbackState.value.offlineOnly && vm.uiState.value.config.offlineOnly }
+            try {
+                check(vm)
+            } finally {
+                if (vm.uiState.value.config.offlineOnly) vm.toggleOfflineOnly()
+                waitFor("online again") { !repository.playbackState.value.offlineOnly }
+            }
+        }
+
+    @Test
+    fun offlineOnlySwitchedOffElsewhereTakesItsReasonAway() = withOfflineOnly { vm ->
+        vm.fail(PlaybackFailure.OFFLINE_ONLY)
         vm.toggleOfflineOnly()
-        waitFor("Offline Only") { repository.playbackState.value.offlineOnly && vm.uiState.value.config.offlineOnly }
+        waitFor("an ordinary song") { vm.uiState.value.playback.notice == null }
+        settle()
+        assertFalse(repository.playbackState.value.playWhenReady)
+        assertEquals("only Play starts it", 0, asked.get())
+    }
+
+    @Test
+    fun aBrokenSavedSongIsNotCalledUnsaved() = withOfflineOnly { vm ->
+        val files = mapOf("first" to savedFile("first", "broken".toByteArray()), "second" to savedFile("second", wav(40)))
+        source = { id -> files.getValue(id) }
+        vm.togglePlayPause()
+        waitFor("the notice") { vm.uiState.value.notice?.message?.contains("first") == true }
+        assertEquals("Couldn't play first. Playing a saved song.", vm.uiState.value.notice?.message)
+        waitFor("the next song") { repository.playbackState.value.run { isPlaying && currentTrackId == "second" } }
+    }
+
+    @Test
+    fun goingOnlinePlaysTheSongThatWaited() = withOfflineOnly { vm ->
         vm.fail(PlaybackFailure.OFFLINE_ONLY)
         vm.recoverPlayback(FailureAction.GO_ONLINE)
         waitFor("the song") { asked.get() > 0 }
@@ -135,8 +375,21 @@ class PlaybackRecoveryViewModelTest {
     }
 
     @Test
+    fun anotherDeviceCanPauseASongThatIsTriedAgain() {
+        for ((notice, playing) in mapOf(
+            PlaybackNotice.Trying to true,
+            PlaybackNotice.Retrying to true,
+            PlaybackNotice.Failed(PlaybackFailure.LOAD) to false,
+        )) {
+            val song = MediaPlaybackUiState(currentTrackId = "first", queueTrackIds = listOf("first"), notice = notice)
+            val shown = buildPlaybackSnapshotFromState(song, 0L, emptyList(), 1f, false, false, FfiConnectRepeatMode.OFF)
+            assertEquals("$notice", playing, shown.isPlaying)
+        }
+    }
+
+    @Test
     fun aSongLeftForASavedOneIsNamed() = withPausedSong { vm ->
-        repository.reportSkippedToSaved("Night Drive")
+        repository.reportSkippedToSaved(SkippedSong("Night Drive"))
         waitFor("the notice") { vm.uiState.value.notice != null }
         assertEquals("Night Drive isn't saved here. Playing a saved song.", vm.uiState.value.notice?.message)
     }
