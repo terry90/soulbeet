@@ -3,6 +3,7 @@ package org.soulbeet.app.ui.screens
 import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,6 +26,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -373,6 +376,9 @@ private fun TransferRow(
     // Why an import was refused stands beside the buttons that asked for it.
     val refusal = TransferRefusal.of(group, state.refusals)
     val isBeside = choices != null && refusal?.asked == TransferRequest.IMPORT
+    // One that was there when the list was opened does not move it.
+    var isOld by remember { mutableStateOf(refusal != null) }
+    LaunchedEffect(refusal) { if (refusal == null) isOld = false }
     val button: (@Composable (Modifier) -> Unit)? = group.main?.let { action ->
         { width ->
             MainButton(
@@ -492,7 +498,7 @@ private fun TransferRow(
             }
             if (refusal != null && !isBeside) {
                 // In a wide row it starts where the text does.
-                TransferReason(refusal.reason, Modifier.padding(start = if (isWide) 56.dp else 0.dp, top = 10.dp))
+                TransferReason(refusal.reason, isOld, Modifier.padding(start = if (isWide) 56.dp else 0.dp, top = 10.dp))
             }
         }
         if (matchPicker != null && choices != null) {
@@ -501,6 +507,7 @@ private fun TransferRow(
                 choices = choices,
                 busy = group.importSent,
                 refusal = refusal?.reason?.takeIf { isBeside },
+                isOld = isOld,
                 onChoose = { choice -> actions.import(matchPicker.itemKey, choice) },
             )
         }
@@ -535,14 +542,17 @@ private fun LossyMark(service: String, modifier: Modifier) {
     )
 }
 
-/** Why the server refused what was asked. */
+/** Why the server refused what was asked. A new one comes into view. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun TransferReason(reason: String, modifier: Modifier = Modifier) {
+internal fun TransferReason(reason: String, isOld: Boolean, modifier: Modifier = Modifier) {
+    val view = remember { BringIntoViewRequester() }
+    LaunchedEffect(reason) { if (!isOld) view.bringIntoView() }
     Text(
         text = reason,
         style = LocalSoulbeetTypography.current.bodySm,
         color = LocalSoulbeetColors.current.crimsonText,
-        modifier = modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        modifier = modifier.bringIntoViewRequester(view).semantics { liveRegion = LiveRegionMode.Polite },
     )
 }
 

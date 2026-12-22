@@ -25,7 +25,7 @@ pub use discard::{
     read_discard, read_preview, DiscardAnswer, DiscardRequests, DiscardReview, DiscardTarget,
 };
 pub use list::{ImportHandler, ListHandlers, MatchesShown, StopHandler, TransferList};
-pub use picker::{ChoicesLoader, MatchPicker};
+pub use picker::{ChoicesLoader, MatchPicker, PickerNotice};
 pub use rows::{
     problem_text, refusal_text, transfer_row, AcquireStage, AcquireTransferRow, ImportTarget,
     ListRow, RowEnd,

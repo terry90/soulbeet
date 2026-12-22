@@ -352,6 +352,7 @@ internal fun MatchPickerSection(
     busy: Boolean,
     /** Why the last choice was refused. */
     refusal: String?,
+    isOld: Boolean,
     onChoose: (FfiImportChoice) -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
@@ -391,7 +392,7 @@ internal fun MatchPickerSection(
                     onChoose(FfiImportChoice.Candidate(dataSource = cand.dataSource, id = cand.id))
                 },
             )
-            if (refusal != null && tried == cand.id) TransferReason(refusal)
+            if (refusal != null && tried == cand.id) TransferReason(refusal, isOld)
         }
 
         Row(
@@ -436,7 +437,7 @@ internal fun MatchPickerSection(
                 Text(stringResource(R.string.android_common_apply), style = type.bodySm, color = colors.accentText)
             }
         }
-        if (refusal != null && tried == null) TransferReason(refusal)
+        if (refusal != null && tried == null) TransferReason(refusal, isOld)
     }
 }
 

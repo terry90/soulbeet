@@ -12,6 +12,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.click
@@ -764,7 +765,7 @@ class TransfersSheetTest {
 
     @Test
     fun whyAChosenMatchWasRefusedStandsUnderIt() {
-        val matches = listOf("Vinyl", "Cassette").map { title ->
+        val matches = listOf("Vinyl", "Cassette", "Acetate", "Shellac", "Bootleg").map { title ->
             FfiMatchCandidate(
                 dataSource = "MusicBrainz", id = title, artist = "Hollow Pines", title = title, album = null,
                 year = null, country = null, disambig = null, perMille = 874u, differs = emptyList(),
@@ -775,17 +776,34 @@ class TransfersSheetTest {
         picker(
             MatchPickerUiState("Cold Frame.flac", FfiMatchChoices(FfiMatchKind.ALBUM, matches, missingTags = false)),
         )
-        compose.onAllNodesWithText("Use")[0].performScrollTo().performClick()
+        // At the lower edge of the sheet, so what comes under it is out of sight at first.
+        compose.onAllNodesWithText("Use")[4].performScrollTo().performClick()
         val refusal = TransferRefusal(TransferRequest.IMPORT, "That release does not fit.")
         compose.runOnIdle {
             state.value = state.value.copy(transferRefusals = mapOf("Cold Frame.flac" to refusal))
         }
-        compose.onNodeWithText(refusal.reason).performScrollTo()
+        compose.waitForIdle()
+        val reason = compose.onNodeWithText(refusal.reason).assertIsDisplayed()
+        assertEquals(reason.fetchSemanticsNode().size.height.toFloat(), reason.fetchSemanticsNode().boundsInRoot.height)
         save("transfers-match-refused")
-        val order = listOf("Vinyl", refusal.reason, "Cassette").map {
+        val order = listOf("Shellac", "Bootleg", refusal.reason, "MusicBrainz").map {
             compose.onNodeWithText(it, substring = true, useUnmergedTree = true).fetchSemanticsNode().positionInRoot.y
         }
         assertEquals(order.sorted(), order)
+    }
+
+    @Test
+    @Config(qualifiers = "en-w320dp-h640dp-xhdpi")
+    fun aReasonFromBeforeTheConnectionWasLostDoesNotMoveTheList() {
+        val refusal = TransferRefusal(TransferRequest.STOP, "Something went wrong. Try again.")
+        show(nightGarden, lowWater, copperSeason)
+        val connected = state.value.copy(transferRefusals = mapOf("Kiln Weather.flac" to refusal))
+        val snapshot = connected.transferSnapshot!!
+        compose.runOnIdle { state.value = connected.copy(transferSnapshot = snapshot.copy(connected = false)) }
+        compose.onNodeWithText("Night Garden").assertDoesNotExist()
+        compose.runOnIdle { state.value = connected }
+        compose.onNodeWithText("Transfers").assertIsDisplayed()
+        compose.onNodeWithText(refusal.reason).assertExists().assertIsNotDisplayed()
     }
 
     @Test
