@@ -23,7 +23,6 @@
     <string name="android_common_download">Download</string>
     <string name="android_common_downloaded">Downloaded</string>
     <string name="android_common_edit">Edit</string>
-    <string name="android_common_get">Get</string>
     <string name="android_common_in_library">In Library</string>
     <string name="android_common_in_library_upper">IN LIBRARY</string>
     <string name="android_common_in_your_library">In Your Library</string>
@@ -51,7 +50,7 @@
     <string name="android_common_share">Share</string>
     <string name="android_common_shuffle">Shuffle</string>
     <string name="android_common_skip">Skip</string>
-    <string name="android_common_starting">Starting...</string>
+    <string name="android_common_starting">Starting…</string>
     <string name="android_common_syncing">Syncing...</string>
     <string name="android_common_try_again">Try Again</string>
     <string name="android_common_tune">Tune</string>
@@ -633,26 +632,28 @@
     <string name="android_search_discography">Discography</string>
     <string name="android_search_download_album">Download Album</string>
     <string name="android_search_filter_all">All</string>
-    <string name="android_search_finding_sources">Finding available sources...</string>
     <string name="android_search_loading_artist">Loading artist catalog...</string>
     <string name="android_search_loading_tracklist">Loading tracklist...</string>
+    <string name="android_search_no_auto_match">Couldn\'t find an automatic match. Pick a source to download.</string>
     <string name="android_search_no_matches">No matches for \"%1$s\"</string>
-    <string name="android_search_no_sources">No sources ready to pick right now.</string>
     <string name="android_search_no_tracks_release">No tracks listed for this release.</string>
+    <string name="android_search_only_lossy">Only compressed copies were found. Pick a source if you\'d like to download anyway.</string>
+    <plurals name="android_search_only_part_found">
+        <item quantity="one">Only found %2$s of %1$d track automatically. Pick a source below.</item>
+        <item quantity="other">Only found %2$s of %1$d tracks automatically. Pick a source below.</item>
+    </plurals>
     <string name="android_search_open_album_cd">Open album</string>
     <string name="android_search_open_artist_cd">Open artist</string>
     <string name="android_search_other_artists_upper">OTHER ARTISTS</string>
-    <string name="android_search_pick_a_source">Pick a Source</string>
     <string name="android_search_pick_source">Pick Source</string>
     <string name="android_search_placeholder_offline">Search offline library...</string>
     <string name="android_search_placeholder_online">Search library &amp; global catalog...</string>
     <string name="android_search_playlists_upper">PLAYLISTS</string>
-    <string name="android_search_previous_matches_upper">PREVIOUS MATCHES (UNAVAILABLE RIGHT NOW)</string>
+    <string name="android_search_previous_matches">Previous matches, not available right now</string>
     <string name="android_search_quick_moods">Quick Moods &amp; Genres</string>
     <string name="android_search_recent">Recent Searches</string>
     <string name="android_search_retry_download">Retry Download</string>
-    <string name="android_search_search_again">Search Again</string>
-    <string name="android_search_search_sources_again">Search Sources Again</string>
+    <string name="android_search_search_again">Search again</string>
     <string name="android_search_searching">Searching...</string>
     <string name="android_search_searching_catalog">Searching catalog...</string>
     <string name="android_search_searching_library">Searching library...</string>
@@ -660,7 +661,6 @@
     <string name="android_search_telemetry_offline">%1$sMS · %2$s LIBRARY · OFFLINE</string>
     <string name="android_search_telemetry_searching">%1$sMS · %2$s LIBRARY · SEARCHING CATALOG...</string>
     <string name="android_search_top_tracks">Top Tracks</string>
-    <string name="android_search_tracks_of_expected">%1$s of %2$s tracks</string>
     <string name="android_search_tracks_upper">TRACKS</string>
     <string name="android_settings_accept_shares">Receive shared music</string>
     <string name="android_settings_accept_shares_offline">Connect online to manage sharing settings</string>
@@ -1061,6 +1061,22 @@
     <string name="downloads_state_waiting_ahead">Waiting for library (%1$s ahead)</string>
     <string name="downloads_still_downloading">%1$d still downloading</string>
     <string name="downloads_try_again">Try again</string>
+    <string name="errors_code_already_in_flight_other_folder">This release is already being downloaded into another folder.</string>
+    <string name="errors_code_already_in_flight_other_user">Another household member is already downloading this release.</string>
+    <string name="errors_code_backend_not_configured">The download backend is not configured.</string>
+    <string name="errors_code_backend_response_unreadable">The download backend returned an unexpected response.</string>
+    <string name="errors_code_backend_unreachable">Could not reach the download backend.</string>
+    <string name="errors_code_enqueue_failed">Could not queue the download with the backend.</string>
+    <string name="errors_code_expired_handle">This reference has expired. Start the action again.</string>
+    <string name="errors_code_folder_required">Set up a music library folder first.</string>
+    <string name="errors_code_import_target_unwritable">The target library folder is not writable.</string>
+    <string name="errors_code_invalid_input">Invalid input.</string>
+    <string name="errors_code_permission_not_granted">Permission has not been granted for this action.</string>
+    <string name="errors_code_rate_limited">Too many requests. Please wait a moment and try again.</string>
+    <string name="errors_code_search_lost">The active search was lost on the backend. Run the search again.</string>
+    <string name="errors_code_settings_unreadable">Soulbeet could not read its settings database.</string>
+    <string name="errors_code_slskd_too_old">Your slskd version is too old. Please upgrade slskd.</string>
+    <string name="errors_code_unknown_handle">The requested item reference is unknown.</string>
     <string name="errors_server_unreachable">Could not reach the server. Check your connection.</string>
     <string name="errors_session_expired">Session expired. Please log in again.</string>
     <string name="errors_try_again">Something went wrong. Try again.</string>
@@ -1073,7 +1089,137 @@
     <string name="library_added_to_playlist_toast">Added to \"%1$s\"</string>
     <string name="library_created_playlist_toast">Created playlist \"%1$s\"</string>
     <string name="modal_applying">Applying...</string>
+    <string name="modal_back">Back</string>
+    <string name="modal_cancel">Cancel</string>
+    <string name="modal_close">Close</string>
     <string name="modal_lossy_chip">LOSSY · %1$s</string>
+    <string name="modal_select_all">Select all</string>
+    <string name="player_lossless">Lossless</string>
+    <plurals name="search_already_downloading">
+        <item quantity="one">Track is already downloading</item>
+        <item quantity="other">%1$d tracks are already downloading</item>
+    </plurals>
+    <string name="search_best_match">Best match</string>
+    <string name="search_choose_other_source">Choose another source</string>
+    <plurals name="search_coverage_of_tracks">
+        <item quantity="one">%2$s/%1$d track</item>
+        <item quantity="other">%2$s/%1$d tracks</item>
+    </plurals>
+    <string name="search_dismiss_notice">Dismiss notice</string>
+    <string name="search_download_aria">Download</string>
+    <string name="search_download_n">Download (%1$d)</string>
+    <string name="search_download_options">Download options</string>
+    <string name="search_filter_all">All</string>
+    <string name="search_filters">Filters</string>
+    <string name="search_filters_active">Filters, %1$s active</string>
+    <string name="search_for_song">For %1$s</string>
+    <plurals name="search_for_songs">
+        <item quantity="one">For %1$d song</item>
+        <item quantity="other">For %1$d songs</item>
+    </plurals>
+    <string name="search_free_slot">Free slot</string>
+    <string name="search_lossy_from">Lossy, from %1$s</string>
+    <string name="search_lossy_hidden_note">Your download quality choice in Settings &gt; My Library hides sources that only offer standard quality.</string>
+    <plurals name="search_n_sources">
+        <item quantity="one">%1$d source</item>
+        <item quantity="other">%1$d sources</item>
+    </plurals>
+    <string name="search_no_direct_source">No enabled download source supports direct search.</string>
+    <string name="search_no_folder_download">Choose a music folder in Settings &gt; My Library before downloading.</string>
+    <string name="search_no_other_source_song">No other source has this song</string>
+    <string name="search_no_other_source_songs">No other source has these songs</string>
+    <string name="search_no_results_found">No results found</string>
+    <plurals name="search_others_queued">
+        <item quantity="one">The other song is queued.</item>
+        <item quantity="other">The other %1$d songs are queued.</item>
+    </plurals>
+    <string name="search_queue_pos">Queue: %1$s</string>
+    <plurals name="search_queued_album_download">
+        <item quantity="one">Queued \"%2$s\" (%1$d track) for download</item>
+        <item quantity="other">Queued \"%2$s\" (%1$d tracks) for download</item>
+    </plurals>
+    <plurals name="search_queued_n_download">
+        <item quantity="one">Queued %1$d track for download</item>
+        <item quantity="other">Queued %1$d tracks for download</item>
+    </plurals>
+    <string name="search_reason_busy">The source of %1$s is busy.</string>
+    <plurals name="search_reason_busy_n">
+        <item quantity="one">The source of %1$d song is busy.</item>
+        <item quantity="other">The source of these %1$d songs is busy.</item>
+    </plurals>
+    <string name="search_reason_not_in_transfers">%1$s is not in Transfers. You can send it again.</string>
+    <plurals name="search_reason_not_in_transfers_n">
+        <item quantity="one">%1$d song is not in Transfers. You can send it again.</item>
+        <item quantity="other">These %1$d songs are not in Transfers. You can send them again.</item>
+    </plurals>
+    <string name="search_reason_not_shared">%1$s is no longer shared.</string>
+    <plurals name="search_reason_not_shared_n">
+        <item quantity="one">%1$d song is no longer shared.</item>
+        <item quantity="other">These %1$d songs are no longer shared.</item>
+    </plurals>
+    <string name="search_reason_on_its_way">%1$s may be on its way. Check Transfers before you send it again.</string>
+    <plurals name="search_reason_on_its_way_n">
+        <item quantity="one">%1$d song may be on its way. Check Transfers before you send it again.</item>
+        <item quantity="other">These %1$d songs may be on their way. Check Transfers before you send them again.</item>
+    </plurals>
+    <string name="search_reason_other">%1$s: %2$s.</string>
+    <plurals name="search_reason_other_n">
+        <item quantity="one">%1$d song: %2$s.</item>
+        <item quantity="other">%1$d songs: %2$s.</item>
+    </plurals>
+    <plurals name="search_reason_wait_minutes">
+        <item quantity="one">Try again in %1$d minute.</item>
+        <item quantity="other">Try again in %1$d minutes.</item>
+    </plurals>
+    <plurals name="search_reason_wait_seconds">
+        <item quantity="one">Try again in %1$d second.</item>
+        <item quantity="other">Try again in %1$d seconds.</item>
+    </plurals>
+    <plurals name="search_result_needs_source">
+        <item quantity="one">%2$s queued, %1$d needs a source</item>
+        <item quantity="other">%2$s queued, %1$d need a source</item>
+    </plurals>
+    <plurals name="search_result_not_confirmed">
+        <item quantity="one">%2$s queued, %1$d not confirmed</item>
+        <item quantity="other">%2$s queued, %1$d not confirmed</item>
+    </plurals>
+    <plurals name="search_result_not_sent">
+        <item quantity="one">%2$s queued, %1$d not sent</item>
+        <item quantity="other">%2$s queued, %1$d not sent</item>
+    </plurals>
+    <string name="search_result_nothing_queued">Nothing was queued</string>
+    <plurals name="search_result_only_needs_source">
+        <item quantity="one">%1$d needs a source</item>
+        <item quantity="other">%1$d need a source</item>
+    </plurals>
+    <plurals name="search_result_only_not_confirmed">
+        <item quantity="one">%1$d not confirmed</item>
+        <item quantity="other">%1$d not confirmed</item>
+    </plurals>
+    <plurals name="search_result_only_not_sent">
+        <item quantity="one">%1$d not sent</item>
+        <item quantity="other">%1$d not sent</item>
+    </plurals>
+    <string name="search_retry_n">Retry %1$s</string>
+    <string name="search_searching_sources">Searching sources…</string>
+    <string name="search_sort_fastest">Fastest</string>
+    <string name="search_sort_free_slot">Free slot</string>
+    <string name="search_sort_label">Sort</string>
+    <string name="search_sort_most_tracks">Most tracks</string>
+    <string name="search_sort_recommended">Recommended</string>
+    <string name="search_source_no_answer">Did not answer</string>
+    <string name="search_source_page">Source page</string>
+    <string name="search_sources_prefix">Sources: %1$s</string>
+    <plurals name="search_sources_unavailable">
+        <item quantity="one">%1$s is unavailable</item>
+        <item quantity="other">%1$s are unavailable</item>
+    </plurals>
+    <string name="search_state_already_downloading">Already downloading</string>
+    <string name="search_state_busy">Busy</string>
+    <string name="search_state_not_confirmed">Couldn’t confirm</string>
+    <string name="search_state_not_sent">Not sent</string>
+    <string name="search_state_not_shared">Not shared</string>
+    <string name="search_view_transfers">View transfers</string>
     <string name="settings_advanced_changed">Show changed settings</string>
     <string name="settings_advanced_mixes">Discovery mixes</string>
     <string name="settings_advanced_queue">Queue and radio</string>

@@ -53,7 +53,8 @@
     "slot": "compact_pill",
     "max_chars": 18,
     "context": "Audio quality badge for lossless playback",
-    "protected_terms": ["Lossless"]
+    "protected_terms": ["Lossless"],
+    "android": "app"
   },
   "player.play": {
     "slot": "player_control",

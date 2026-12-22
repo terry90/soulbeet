@@ -4,31 +4,6 @@ use dioxus::prelude::*;
 use futures::channel::{mpsc, oneshot};
 use futures::StreamExt;
 
-#[derive(PartialEq, Clone, Copy, Debug, Default)]
-pub enum SearchType {
-    #[default]
-    Album,
-    Track,
-}
-
-impl SearchType {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            SearchType::Album => "album",
-            SearchType::Track => "track",
-        }
-    }
-}
-
-impl From<&str> for SearchType {
-    fn from(s: &str) -> Self {
-        match s {
-            "track" => SearchType::Track,
-            _ => SearchType::Album,
-        }
-    }
-}
-
 /// Shared live discovery progress pushed over WebSocket so `ui` components (like
 /// `DiscoveryOverview`) consume pushed progress and skip polling while WS is connected.
 #[derive(Clone, Copy, Debug)]
@@ -222,14 +197,6 @@ impl Settings {
             .then_some(s.scrobble_discovery_generation)
     }
 
-    pub fn last_search_type(&self) -> SearchType {
-        self.get()
-            .as_ref()
-            .and_then(|s| s.last_search_type.as_deref())
-            .map(SearchType::from)
-            .unwrap_or_default()
-    }
-
     fn install(
         &mut self,
         session: &Session,
@@ -414,18 +381,6 @@ impl Settings {
             return Err(rejected());
         }
         saved
-    }
-
-    pub async fn set_last_search_type(
-        &mut self,
-        search_type: SearchType,
-    ) -> Result<(), ServerFnError> {
-        self.update(UpdateUserSettings {
-            last_search_type: Some(search_type.as_str().to_string()),
-            ..Default::default()
-        })
-        .await?;
-        Ok(())
     }
 }
 

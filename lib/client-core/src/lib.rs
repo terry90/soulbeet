@@ -16,6 +16,8 @@ pub mod notifications;
 pub mod outbox;
 pub mod search;
 pub mod share;
+pub mod source_pick;
+pub mod sources;
 pub mod subsonic;
 pub mod sync;
 pub mod transfers;
@@ -67,6 +69,7 @@ use crate::models::{
 };
 use crate::outbox::MutationOutbox;
 use crate::search::SearchEngine;
+use crate::sources::SourcesClient;
 use crate::sync::SyncEngine;
 
 /// Unified offline-first Soulbeet client engine shared across Desktop and Android (via UniFFI).
@@ -88,6 +91,7 @@ pub struct SoulbeetCore {
     mix_settings: tokio::sync::Mutex<Option<mixes::ConfirmedSettings>>,
     search: SearchEngine,
     share: ShareClient,
+    sources: SourcesClient,
     notifications: NotificationsClient,
     endless: EndlessEngine,
     auto_browse: AutoBrowseEngine,
@@ -194,6 +198,11 @@ impl SoulbeetCore {
             config.soulbeet_base_url.clone(),
             soulbeet_auth.clone(),
         )?;
+        let sources = SourcesClient::new(
+            http.clone(),
+            config.soulbeet_base_url.clone(),
+            soulbeet_auth.clone(),
+        );
         let notifications = NotificationsClient::new(
             http.clone(),
             config.soulbeet_base_url.clone(),
@@ -241,6 +250,7 @@ impl SoulbeetCore {
             mix_settings: tokio::sync::Mutex::new(None),
             search,
             share,
+            sources,
             notifications,
             endless,
             auto_browse,
@@ -943,6 +953,15 @@ impl SoulbeetCore {
             ));
         }
         self.search.download_remote_album(album).await
+    }
+
+    pub fn sources(&self) -> CoreResult<&SourcesClient> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(
+                "sources are not searched in offline_only mode".into(),
+            ));
+        }
+        Ok(&self.sources)
     }
 
     pub fn auto_root_tabs(&self) -> Vec<AutoBrowseNode> {

@@ -62,7 +62,7 @@ test('downloads and imports a full album from the album card', async ({ context,
   await performSearch(page, senders.title, 'ALBUM');
 
   const card = page.locator('li').filter({ hasText: senders.title }).first();
-  await card.getByRole('button', { name: 'Download' }).click();
+  await card.getByRole('button', { name: 'Download', exact: true }).click();
 
   for (const track of senders.tracks) {
     const imported = importedAlbumTrackPath(

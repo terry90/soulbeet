@@ -115,6 +115,8 @@ import org.soulbeet.app.ui.components.CompactStarBadge
 import org.soulbeet.app.ui.components.AlbumDeleteGuardSheet
 import org.soulbeet.app.ui.components.MultiListenerGuardSheet
 import org.soulbeet.app.ui.components.MiniPlayerMint
+import org.soulbeet.app.ui.components.PickNoticeCard
+import org.soulbeet.app.ui.components.PickNoticePopup
 import org.soulbeet.app.ui.components.PlaybackDeviceLabel
 import org.soulbeet.app.ui.components.PlaybackSeekBar
 import org.soulbeet.app.ui.components.SeamLightBar
@@ -128,10 +130,10 @@ import org.soulbeet.app.ui.screens.ConnectDevicesSheet
 import org.soulbeet.app.ui.screens.ContainerDetailSheet
 import org.soulbeet.app.ui.screens.DiscoverScreen
 import org.soulbeet.app.ui.screens.DiscoveryMixSettings
+import org.soulbeet.app.ui.screens.DownloadOptionsSheet
 import org.soulbeet.app.ui.screens.ForegroundShareBannerCard
 import org.soulbeet.app.ui.screens.HomeScreen
 import org.soulbeet.app.ui.screens.LibraryScreen
-import org.soulbeet.app.ui.screens.ManualSourcePickerSheet
 import org.soulbeet.app.ui.screens.MixDetailSheet
 import org.soulbeet.app.ui.screens.NotificationsInboxSheet
 import org.soulbeet.app.ui.screens.NowPlayingSheet
@@ -312,8 +314,11 @@ private fun MainStudioShell(
 ) {
     val context = LocalContext.current
     val hasMiniPlayer = state.effectivePlayback.currentTrackId != null || state.isRemoteControlling
+    val sourcePick by viewModel.sourcePicks.shown.collectAsStateWithLifecycle()
+    val pickNotice by viewModel.sourcePicks.notice.collectAsStateWithLifecycle()
+    val viewTransfers = { viewModel.setShowTransfersSheet(true) }
     val hasOpenOverlay = vibeStudioState.hasOpenModal ||
-        state.activeSourcePicker != null ||
+        sourcePick != null ||
         state.sharedBatch.isOpen ||
         state.notificationsInbox.isOpen ||
         state.shareHistory.isOpen ||
@@ -339,7 +344,8 @@ private fun MainStudioShell(
         when {
             vibeStudioState.soundSheetSeed != null -> viewModel.dismissTrackSoundSheet()
             vibeStudioState.showSaveMixSheet || vibeStudioState.editingMix != null -> viewModel.dismissLivingMixEditor()
-            state.activeSourcePicker != null -> if (!state.activeSourcePicker.isSubmitting) viewModel.dismissManualSourcePicker()
+            sourcePick != null ->
+                if (state.showTransfersSheet) viewModel.setShowTransfersSheet(false) else viewModel.sourcePicks.hide()
             state.addToPlaylistTrack != null -> viewModel.dismissAddToPlaylist()
             state.sharedBatch.isOpen -> viewModel.closeSharedBatch()
             state.notificationsInbox.isOpen -> viewModel.closeNotificationsInbox()
@@ -391,6 +397,17 @@ private fun MainStudioShell(
                         pending = state.pendingDrop,
                         onUndo = viewModel::undoPendingDrop,
                         modifier = Modifier.windowInsetsPadding(safeEdges).padding(bottom = 8.dp),
+                    )
+                }
+                pickNotice?.takeIf { !hasOpenOverlay }?.let { notice ->
+                    PickNoticeCard(
+                        notice = notice,
+                        onViewTransfers = viewTransfers,
+                        onDismiss = viewModel.sourcePicks::dismissNotice,
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .windowInsetsPadding(safeEdges)
+                            .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
                     )
                 }
 
@@ -964,6 +981,9 @@ private fun MainStudioShell(
         )
     }
 
+    val noticeInSheet = @Composable {
+        PickNoticePopup(pickNotice, viewTransfers, viewModel.sourcePicks::dismissNotice)
+    }
     val remoteAlbum = state.remoteAlbumDetail
     val remoteArtist = state.remoteArtistDetail
     if (remoteAlbum != null) {
@@ -976,7 +996,9 @@ private fun MainStudioShell(
             onOpenArtist = viewModel::openRemoteArtist,
             onSearchArtist = viewModel::searchArtistByName,
             onDownloadAlbum = { viewModel.downloadRemoteAlbum(remoteAlbum.album) },
+            onDownloadOptions = { viewModel.openDownloadOptions(remoteAlbum.album) },
             onAcquireTrack = viewModel::acquireAndPlayTrack,
+            pickNotice = noticeInSheet,
         )
     } else if (remoteArtist != null) {
         RemoteArtistDetailSheet(
@@ -990,17 +1012,18 @@ private fun MainStudioShell(
                 val currentArtist = remoteArtist.detail?.artist ?: remoteArtist.artist
                 viewModel.openRemoteAlbum(album, returnToArtist = currentArtist)
             },
+            pickNotice = noticeInSheet,
         )
     }
 
-    state.activeSourcePicker?.let { picker ->
-        ManualSourcePickerSheet(
-            picker = picker,
+    sourcePick?.let { shown ->
+        DownloadOptionsSheet(
+            shown = shown,
+            isLive = state.transferSnapshot?.connected == true,
+            onViewTransfers = viewTransfers,
+            onDismiss = viewModel.sourcePicks::hide,
             notice = state.notice,
             onDismissNotice = viewModel::dismissNotice,
-            onDismiss = viewModel::dismissManualSourcePicker,
-            onSelectGroup = viewModel::submitManualSourceChoice,
-            onRetrySearch = viewModel::retryManualSourceSearch,
         )
     }
 

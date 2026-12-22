@@ -57,7 +57,6 @@ import org.soulbeet.app.data.FavoriteEraPortraitUi
 import org.soulbeet.app.data.HourWindowUi
 import org.soulbeet.app.data.IncomingRoute
 import org.soulbeet.app.data.LivingMixFilterTab
-import org.soulbeet.app.data.ManualSourceGroupUi
 import org.soulbeet.app.data.NativeAuthExchangeResult
 import org.soulbeet.app.data.NativeOidcController
 import org.soulbeet.app.data.NativeOidcUiState
@@ -127,6 +126,7 @@ import org.soulbeet.core.FfiOnlineArtistMatch
 import org.soulbeet.core.FfiOnlineTrackMatch
 import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.core.FfiOutboxSummary
+import org.soulbeet.core.FfiPickTarget
 import org.soulbeet.core.FfiPinState
 import org.soulbeet.core.FfiPinTarget
 import org.soulbeet.core.FfiDiscoveryHistory
@@ -320,7 +320,6 @@ sealed interface TrackAcquireState {
         val requestId: String? = null,
         val jobId: String? = null,
         val batchId: String? = null,
-        val searchId: String? = null,
         val trackedTransferKeys: Set<String> = emptySet(),
         val artist: String,
         val title: String,
@@ -355,7 +354,6 @@ sealed interface AlbumDownloadState {
     data class InFlight(
         val stageLabel: String,
         val batchId: String? = null,
-        val searchId: String? = null,
         val trackedTransferKeys: Set<String> = emptySet(),
         val progress: Double? = null,
         val albumTitle: String,
@@ -382,24 +380,6 @@ sealed interface AlbumDownloadState {
         val message: String,
     ) : AlbumDownloadState
 }
-
-data class ManualSourcePickerUiState(
-    val targetKey: String,
-    val isAlbum: Boolean,
-    val title: String,
-    val artist: String,
-    val album: String? = null,
-    val albumId: String? = null,
-    val recordingMbid: String? = null,
-    val durationSecs: Long? = null,
-    val searchId: String,
-    val reasonMessage: String,
-    val previewCandidates: List<FfiAcquireChoiceCandidate> = emptyList(),
-    val selectableGroups: List<ManualSourceGroupUi> = emptyList(),
-    val isLoadingSources: Boolean = false,
-    val isSubmitting: Boolean = false,
-    val error: String? = null,
-)
 
 sealed interface ShareTarget {
     data class Track(
@@ -663,7 +643,6 @@ data class AppUiState(
     val trackAcquireStates: Map<String, TrackAcquireState> = emptyMap(),
     val ownedRemoteTrackIds: Map<String, String> = emptyMap(),
     val albumDownloadStates: Map<String, AlbumDownloadState> = emptyMap(),
-    val activeSourcePicker: ManualSourcePickerUiState? = null,
     // Library
     val libraryCategory: LibraryCategory = LibraryCategory.PLAYLISTS,
     val playlists: List<FfiPlaylist> = emptyList(),
@@ -1176,8 +1155,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val acquireRequestJobs = ConcurrentHashMap<String, Job>()
     private val localAcquireRequestIds = ConcurrentHashMap.newKeySet<String>()
     private val pendingAutoDownloadEvents = ConcurrentHashMap<String, MutableList<BufferedAutoDownloadEvent>>()
-    private var manualSourceSearchJob: Job? = null
-    private val manualSourceSearchGen = java.util.concurrent.atomic.AtomicLong(0L)
+    val sourcePicks = SourcePicks(viewModelScope) { of, songs -> _uiState.update { it.downloading(of, songs) } }
     private var lastForegroundedAtMs: Long = System.currentTimeMillis()
     private var lastObservedDomainRefreshEpoch: Long = 0L
     private var lastObservedNotificationsRefreshEpoch: Long = 0L
@@ -1789,6 +1767,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pinOperationJobs.clear()
         remotePositionTickerJob?.cancel()
         remotePositionTickerJob = null
+        sourcePicks.clear()
         undoController.flushAsync()
         SoulbeetMediaRepository.shared.setRemoteControlling(false)
         // Keep SoulbeetApplication's Connect listener & MediaControllerBridge alive in the background!
@@ -2065,9 +2044,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             acquireRequestJobs.clear()
             localAcquireRequestIds.clear()
             pendingAutoDownloadEvents.clear()
-            manualSourceSearchJob?.cancel()
-            manualSourceSearchJob = null
-            manualSourceSearchGen.incrementAndGet()
+            sourcePicks.clear()
             lastObservedDomainRefreshEpoch = 0L
             lastObservedNotificationsRefreshEpoch = 0L
             pendingShareRoute = null
@@ -2322,9 +2299,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             acquireRequestJobs.clear()
             localAcquireRequestIds.clear()
             pendingAutoDownloadEvents.clear()
-            manualSourceSearchJob?.cancel()
-            manualSourceSearchJob = null
-            manualSourceSearchGen.incrementAndGet()
+            sourcePicks.clear()
             discoveryMetaJob?.cancel()
             discoveryMetaJob = null
             discoverRefreshJob?.cancel()
@@ -2397,7 +2372,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 remoteArtistDetail = if (next) null else state.remoteArtistDetail,
                 trackAcquireStates = if (next) emptyMap() else state.trackAcquireStates,
                 albumDownloadStates = if (next) emptyMap() else state.albumDownloadStates,
-                activeSourcePicker = if (next) null else state.activeSourcePicker,
                 foregroundShareBanner = if (next) null else state.foregroundShareBanner,
                 sharedBatch = if (next) state.sharedBatch.copy(indexingPollActive = false) else state.sharedBatch,
             )
@@ -7352,7 +7326,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         when (val existing = _uiState.value.effectiveAlbumDownloadState(album)) {
             is AlbumDownloadState.InFlight -> return
             is AlbumDownloadState.NeedsManualChoice -> {
-                openManualSourcePickerForAlbum(key, existing)
+                openDownloadOptions(key, existing)
                 return
             }
             is AlbumDownloadState.InLibrary -> {
@@ -7578,7 +7552,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
             is TrackAcquireState.NeedsManualChoice -> {
-                openManualSourcePickerForTrack(key, existing)
+                openDownloadOptions(key, existing)
                 return
             }
             is TrackAcquireState.Failed, null -> Unit
@@ -7866,7 +7840,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { state ->
                     state.copy(trackAcquireStates = state.trackAcquireStates + (key to choiceState))
                 }
-                openManualSourcePickerForTrack(key, choiceState)
+                openDownloadOptions(key, choiceState, byItself = true)
             }
 
             is FfiAcquireAndPlayStage.Failed -> {
@@ -7956,7 +7930,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { st ->
                     st.copy(albumDownloadStates = st.albumDownloadStates + (key to manual))
                 }
-                openManualSourcePickerForAlbum(key, manual)
+                openDownloadOptions(key, manual, byItself = true)
             }
 
             is FfiAutoDownloadEvent.Failed -> {
@@ -8216,292 +8190,61 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openManualSourcePickerForTrack(key: String, state: TrackAcquireState.NeedsManualChoice) {
-        val directGroups = candidatesToManualSourceGroups(state.searchId, state.candidates)
-        val picker = ManualSourcePickerUiState(
-            targetKey = key,
-            isAlbum = false,
-            title = state.title,
-            artist = state.artist,
-            album = state.album,
-            recordingMbid = state.recordingMbid,
-            durationSecs = state.durationSecs,
+    /** Lets the listener choose where [album] comes from. */
+    fun openDownloadOptions(album: FfiOnlineAlbumMatch) {
+        openDownloadOptions(
+            SourcePickFor(albumDownloadKey(album), FfiPickTarget.Album(album.id, album.title, album.artist)),
+        )
+    }
+
+    private fun openDownloadOptions(
+        key: String,
+        state: AlbumDownloadState.NeedsManualChoice,
+        byItself: Boolean = false,
+    ) = openDownloadOptions(
+        SourcePickFor(
+            key = key,
+            target = FfiPickTarget.Album(state.albumId, state.albumTitle, state.artist),
+            reason = state.reason,
             searchId = state.searchId,
-            reasonMessage = "Couldn't find an automatic match. Pick a source to download.",
-            previewCandidates = state.candidates,
-            selectableGroups = directGroups,
-            isLoadingSources = directGroups.isEmpty(),
-            isSubmitting = false,
-            error = null,
-        )
-        _uiState.update { it.copy(activeSourcePicker = picker) }
-        if (directGroups.isEmpty()) {
-            launchManualSourceSearch(picker)
-        }
-    }
+            earlier = state.candidates,
+        ),
+        byItself,
+    )
 
-    fun openManualSourcePickerForAlbum(key: String, state: AlbumDownloadState.NeedsManualChoice) {
-        val reasonText = when (val r = state.reason) {
-            FfiManualReason.NoConfidentMatch ->
-                "Couldn't find an automatic match. Pick a source to download."
-            is FfiManualReason.LossyOnly ->
-                "Only compressed copies were found. Pick a source if you'd like to download anyway."
-            is FfiManualReason.IncompleteAlbum ->
-                "Only found ${r.found} of ${r.expected} tracks automatically. Pick a source below."
-        }
-        val directGroups = candidatesToManualSourceGroups(state.searchId, state.candidates)
-        val picker = ManualSourcePickerUiState(
-            targetKey = key,
-            isAlbum = true,
-            title = state.albumTitle,
-            artist = state.artist,
-            album = state.albumTitle,
-            albumId = state.albumId,
+    private fun openDownloadOptions(
+        key: String,
+        state: TrackAcquireState.NeedsManualChoice,
+        byItself: Boolean = false,
+    ) = openDownloadOptions(
+        SourcePickFor(
+            key = key,
+            target = FfiPickTarget.Song(
+                title = state.title,
+                artist = state.artist,
+                album = state.album,
+                recordingMbid = state.recordingMbid,
+                seconds = state.durationSecs?.takeIf { it > 0L }?.toUInt(),
+            ),
+            reason = FfiManualReason.NoConfidentMatch,
             searchId = state.searchId,
-            reasonMessage = reasonText,
-            previewCandidates = state.candidates,
-            selectableGroups = directGroups,
-            isLoadingSources = directGroups.isEmpty(),
-            isSubmitting = false,
-            error = null,
-        )
-        _uiState.update { it.copy(activeSourcePicker = picker) }
-        if (directGroups.isEmpty()) {
-            launchManualSourceSearch(picker)
-        }
-    }
+            earlier = state.candidates,
+        ),
+        byItself,
+    )
 
-    fun retryManualSourceSearch() {
-        val picker = _uiState.value.activeSourcePicker ?: return
-        val refreshed = picker.copy(
-            isLoadingSources = true,
-            error = null,
-        )
-        _uiState.update { it.copy(activeSourcePicker = refreshed) }
-        launchManualSourceSearch(refreshed)
-    }
-
-    fun dismissManualSourcePicker() {
-        manualSourceSearchJob?.cancel()
-        manualSourceSearchJob = null
-        manualSourceSearchGen.incrementAndGet()
-        _uiState.update { it.copy(activeSourcePicker = null) }
-    }
-
-    private fun launchManualSourceSearch(picker: ManualSourcePickerUiState) {
+    internal fun openDownloadOptions(of: SourcePickFor, byItself: Boolean = false) {
         val cfg = _uiState.value.config
-        if (!cfg.isConfigured || cfg.offlineOnly) {
-            _uiState.update { st ->
-                st.copy(
-                    activeSourcePicker = st.activeSourcePicker?.copy(
-                        isLoadingSources = false,
-                        error = "Connect online to search sources",
-                    ),
-                )
+        val core = coreClientProvider()
+        when {
+            cfg.offlineOnly || !cfg.isConfigured -> showNotice("Connect online to download", isError = true)
+            core == null -> showNotice("Still connecting to your library. Try again in a moment.", isError = true)
+            else -> {
+                if (_uiState.value.transferSnapshot?.connected != true) {
+                    connectController.connectWsIfOnline(core, cfg, force = false)
+                }
+                sourcePicks.open(core, of, byItself)
             }
-            return
-        }
-        manualSourceSearchJob?.cancel()
-        val gen = manualSourceSearchGen.incrementAndGet()
-        val mySessionGen = sessionGen.get()
-        manualSourceSearchJob = viewModelScope.launch {
-            try {
-                val candidateBackends = picker.previewCandidates
-                    .mapNotNull { it.backend?.trim()?.takeIf(String::isNotEmpty) }
-                    .distinct()
-                val rawBackends = if (candidateBackends.isNotEmpty()) {
-                    candidateBackends
-                } else {
-                    apiClient.fetchEnabledDownloadBackends(cfg).getOrDefault(emptyList())
-                }.ifEmpty { listOf("") }
-                val needsDirectAlbumSearch = picker.isAlbum && !SoulbeetApiClient.isHydratableAlbumId(picker.albumId)
-                val backends = if (needsDirectAlbumSearch) {
-                    rawBackends.filter { it.isBlank() || it in SoulbeetApiClient.DIRECT_SEARCH_BACKENDS }
-                        .ifEmpty { listOf("slskd") }
-                } else {
-                    rawBackends
-                }
-
-                val collected = mutableListOf<ManualSourceGroupUi>()
-                var lastErrorMessage: String? = null
-                for (backend in backends) {
-                    if (manualSourceSearchGen.get() != gen || sessionGen.get() != mySessionGen) return@launch
-                    val startRes = apiClient.startDownloadSearch(
-                        config = cfg,
-                        artist = picker.artist,
-                        title = picker.title,
-                        album = picker.album,
-                        isAlbum = picker.isAlbum,
-                        albumId = picker.albumId,
-                        recordingMbid = picker.recordingMbid,
-                        durationSecs = picker.durationSecs,
-                        backendId = backend.takeIf { it.isNotBlank() },
-                    )
-                    val searchId = startRes.getOrNull()
-                    if (searchId == null) {
-                        val err = startRes.exceptionOrNull()
-                        lastErrorMessage = err?.localizedMessage ?: err?.message ?: lastErrorMessage
-                        continue
-                    }
-
-                    var attempts = 0
-                    while (attempts < MANUAL_SEARCH_MAX_POLLS &&
-                        manualSourceSearchGen.get() == gen &&
-                        sessionGen.get() == mySessionGen
-                    ) {
-                        attempts++
-                        val pollRes = apiClient.pollDownloadSearch(cfg, searchId)
-                        val poll = pollRes.getOrNull()
-                        if (poll == null) {
-                            val err = pollRes.exceptionOrNull()
-                            lastErrorMessage = err?.localizedMessage ?: err?.message ?: lastErrorMessage
-                            break
-                        }
-                        if (poll.groups.isNotEmpty()) {
-                            val existingKeys = collected.mapTo(HashSet()) { "${it.source}::${it.groupId}" }
-                            for (g in poll.groups) {
-                                if (existingKeys.add("${g.source}::${g.groupId}")) {
-                                    collected.add(g)
-                                }
-                            }
-                            val sorted = collected.sortedByDescending { it.score }
-                            _uiState.update { st ->
-                                val active = st.activeSourcePicker ?: return@update st
-                                if (active.targetKey != picker.targetKey) return@update st
-                                st.copy(activeSourcePicker = active.copy(selectableGroups = sorted))
-                            }
-                        }
-                        if (poll.isComplete) break
-                        delay(MANUAL_SEARCH_POLL_INTERVAL_MS)
-                    }
-                }
-                if (manualSourceSearchGen.get() != gen || sessionGen.get() != mySessionGen) return@launch
-                val sortedFinal = collected.sortedByDescending { it.score }
-                _uiState.update { st ->
-                    val active = st.activeSourcePicker ?: return@update st
-                    if (active.targetKey != picker.targetKey) return@update st
-                    st.copy(
-                        activeSourcePicker = active.copy(
-                            selectableGroups = sortedFinal,
-                            isLoadingSources = false,
-                            error = if (sortedFinal.isEmpty()) {
-                                if (!lastErrorMessage.isNullOrBlank()) {
-                                    friendlyAcquireFailureMessage(lastErrorMessage)
-                                } else {
-                                    "No downloadable sources were found right now."
-                                }
-                            } else {
-                                null
-                            },
-                        ),
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (manualSourceSearchGen.get() != gen || sessionGen.get() != mySessionGen) return@launch
-                _uiState.update { st ->
-                    val active = st.activeSourcePicker ?: return@update st
-                    if (active.targetKey != picker.targetKey) return@update st
-                    st.copy(
-                        activeSourcePicker = active.copy(
-                            isLoadingSources = false,
-                            error = friendlyAcquireFailureMessage(e.localizedMessage ?: "Couldn't load sources"),
-                        ),
-                    )
-                }
-            }
-        }
-    }
-
-    fun submitManualSourceChoice(group: ManualSourceGroupUi) {
-        val picker = _uiState.value.activeSourcePicker ?: return
-        if (picker.isSubmitting) return
-        val cfg = _uiState.value.config
-        if (!cfg.isConfigured || cfg.offlineOnly) {
-            val offlineMsg = "Connect online to download"
-            _uiState.update { st ->
-                st.copy(
-                    activeSourcePicker = st.activeSourcePicker?.copy(
-                        isSubmitting = false,
-                        error = offlineMsg,
-                    ),
-                )
-            }
-            showNotice(offlineMsg, isError = true)
-            return
-        }
-        val mySessionGen = sessionGen.get()
-        _uiState.update { st ->
-            st.copy(
-                activeSourcePicker = st.activeSourcePicker?.copy(
-                    isSubmitting = true,
-                    error = null,
-                ),
-            )
-        }
-        viewModelScope.launch {
-            val result = apiClient.queueManualDownload(
-                config = cfg,
-                searchId = group.searchId,
-                rawItemsJson = group.rawItemsJson,
-            )
-            if (sessionGen.get() != mySessionGen) return@launch
-            result.fold(
-                onSuccess = { outcome ->
-                    manualSourceSearchJob?.cancel()
-                    manualSourceSearchJob = null
-                    val trackedKeys = outcome.transferKeys +
-                        SoulbeetApiClient.extractItemTransferKeys(group.rawItemsJson)
-                    _uiState.update { st ->
-                        if (picker.isAlbum) {
-                            st.copy(
-                                activeSourcePicker = null,
-                                albumDownloadStates = st.albumDownloadStates + (
-                                    picker.targetKey to AlbumDownloadState.InFlight(
-                                        stageLabel = "Downloading…",
-                                        batchId = null,
-                                        searchId = group.searchId,
-                                        trackedTransferKeys = trackedKeys,
-                                        progress = null,
-                                        albumTitle = picker.title,
-                                        artist = picker.artist,
-                                        albumId = picker.albumId.orEmpty(),
-                                    )
-                                    ),
-                            )
-                        } else {
-                            st.copy(
-                                activeSourcePicker = null,
-                                trackAcquireStates = st.trackAcquireStates + (
-                                    picker.targetKey to TrackAcquireState.InFlight(
-                                        stageLabel = "Downloading…",
-                                        searchId = group.searchId,
-                                        trackedTransferKeys = trackedKeys,
-                                        artist = picker.artist,
-                                        title = picker.title,
-                                        album = picker.album,
-                                        recordingMbid = picker.recordingMbid,
-                                        durationSecs = picker.durationSecs,
-                                    )
-                                    ),
-                            )
-                        }
-                    }
-                    showNotice("Downloading \"${picker.title}\"…")
-                },
-                onFailure = { err ->
-                    val friendly = friendlyAcquireFailureMessage(err.localizedMessage ?: "Couldn't start download")
-                    _uiState.update { st ->
-                        st.copy(
-                            activeSourcePicker = st.activeSourcePicker?.copy(
-                                isSubmitting = false,
-                                error = friendly,
-                            ),
-                        )
-                    }
-                },
-            )
         }
     }
 
@@ -11529,8 +11272,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private const val MAX_BUFFERED_AUTO_DOWNLOAD_EVENTS = 16
         private const val ORPHAN_ACTIVE_TRANSFER_TIMEOUT_MS = 20_000L
         private const val ORPHAN_INFLIGHT_MAX_TIMEOUT_MS = 15L * 60L * 1_000L
-        private const val MANUAL_SEARCH_MAX_POLLS = 60
-        private const val MANUAL_SEARCH_POLL_INTERVAL_MS = 1_000L
         private const val FOREGROUND_SHARE_BANNER_DURATION_MS = 6_000L
         private const val SHARED_BATCH_POLL_INTERVAL_MS = 3_000L
         private const val SHARED_BATCH_POLL_MAX_ATTEMPTS = 10
@@ -12430,33 +12171,6 @@ internal fun findAlbumDownloadByBatchId(
         }
     } ?: return null
     return matched.key to matched.value
-}
-
-internal fun candidatesToManualSourceGroups(
-    searchId: String,
-    candidates: List<FfiAcquireChoiceCandidate>,
-): List<ManualSourceGroupUi> {
-    val trimmedSearchId = searchId.trim()
-    if (trimmedSearchId.isEmpty()) return emptyList()
-    return candidates
-        .filter { it.rawItemsJson.isNotEmpty() }
-        .map { cand ->
-            ManualSourceGroupUi(
-                searchId = trimmedSearchId,
-                source = cand.source,
-                groupId = cand.groupId,
-                title = cand.title,
-                artist = cand.artist,
-                backend = cand.backend,
-                itemCount = cand.itemCount.toInt().coerceAtLeast(cand.rawItemsJson.size),
-                expectedCount = cand.expectedCount?.toInt()?.takeIf { it > 0 },
-                totalSize = cand.totalSize.toLong().coerceAtLeast(0L),
-                quality = cand.quality,
-                score = cand.score,
-                rawItemsJson = cand.rawItemsJson,
-            )
-        }
-        .sortedByDescending { it.score }
 }
 
 internal fun friendlyAcquireFailureMessage(raw: String?): String {

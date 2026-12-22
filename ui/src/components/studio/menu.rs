@@ -20,7 +20,7 @@ impl PartialEq for MenuTriggerRef {
     }
 }
 
-/// Moves focus to a visible, enabled `[role="menuitem"]` inside `menu_id`.
+/// Moves focus to a visible, enabled entry inside `menu_id`.
 /// `action` is one of `"first"`, `"last"`, `"next"`, or `"prev"`.
 pub fn focus_studio_menu_item(menu_id: &str, action: &str) {
     let script = format!(
@@ -28,7 +28,7 @@ pub fn focus_studio_menu_item(menu_id: &str, action: &str) {
             const root = document.getElementById("{menu_id}");
             if (!root) return;
             const items = Array.from(
-                root.querySelectorAll('[role="menuitem"]:not([disabled]):not([aria-disabled="true"])')
+                root.querySelectorAll('[role^="menuitem"]:not([disabled]):not([aria-disabled="true"])')
             ).filter((el) => el.offsetParent !== null);
             if (!items.length) return;
             const idx = items.indexOf(document.activeElement);
@@ -84,7 +84,7 @@ pub fn restore_focus_to_trigger(trigger_el: Option<MenuTriggerRef>) {
 /// Reusable overflow menu popover backing all Midnight Studio `...` menus.
 ///
 /// Supports `ArrowDown` / `ArrowUp` / `Home` / `End` roving focus across enabled
-/// `[role="menuitem"]` descendants and closes on `Escape` while returning focus to
+/// `menuitem` and `menuitemradio` descendants and closes on `Escape` while returning focus to
 /// `trigger_el`. When `header` is provided (for example, `TrackRow`'s rating
 /// `StarStrip`), it renders as a sibling above `role="menu"` inside the visual
 /// popover container so interactive widgets like `role="radiogroup"` are never

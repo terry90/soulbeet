@@ -3883,6 +3883,10 @@ impl SoulbeetCoreHandle {
         let _ = self.cache_stats_tx.send(Some(stats));
     }
 
+    pub(crate) fn runtime_handle(&self) -> tokio::runtime::Handle {
+        self.runtime.handle().clone()
+    }
+
     /// Exposes the underlying Rust [`SoulbeetCore`] for in-process Rust tests and callers.
     pub fn core(&self) -> &Arc<SoulbeetCore> {
         &self.core

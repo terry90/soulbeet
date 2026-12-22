@@ -2,7 +2,7 @@
 //! alongside Deezer + MusicBrainz unified catalog search, normalized local-vs-remote
 //! deduplication, inline artist discographies, expandable album tracklists, 1-tap
 //! `Acquire & Play`, auto-download across all enabled backends, and a parallel
-//! multi-backend manual source picker (`Download Options`).
+//! multi-backend manual source picker (`Download options`).
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Display, Formatter};
@@ -15,7 +15,7 @@ use shared::backends::BackendMeta;
 use shared::client::NavidromeSessionInfo;
 use shared::download::{
     AcquireAndPlayRequest, AutoDownloadEvent, DirectSearchScope, DownloadProgress, DownloadQuery,
-    DownloadState, DownloadableItem,
+    DownloadState,
 };
 use shared::metadata::{
     AlbumEdition, ArtistCatalog, CatalogAlbum, CatalogAlbumDetail, CatalogArtist, CatalogProvider,
@@ -30,20 +30,20 @@ use soulbeet_i18n::{use_i18n, Translator};
 #[cfg(test)]
 use soulbeet_i18n::Locale;
 use ui::{
-    common_album_title, friendly_error, restore_focus_to_trigger,
-    run_multi_backend_source_search, submit_multi_backend_download, use_player, use_system_health,
+    friendly_error, restore_focus_to_trigger, use_pick_notice, use_player, use_system_health,
     AcquireStageBadge, ArtFallbackKind, AutoDownloadSignal, CoverImage, DownloadIcon,
-    DownloadResults, DownloadRowState, FallbackToast, FallbackToastData, IconCheck,
+    DownloadOptions, DownloadRowState, FallbackToast, FallbackToastData, IconCheck,
     IconChevronLeft, IconDisc3, IconDownload, IconLoader, IconMoreHorizontal, IconMusic, IconPlay,
     IconRefreshCw, IconSearch, IconSlidersHorizontal, IconSparkles, IconWifiOff, IconX,
-    MenuTriggerRef, PlayerTrack, SearchPrefill, SearchReset, SourceChoices, StudioMenu,
-    SystemStatus, TrackIndex, TrackRow, TrackRowState,
+    MenuTriggerRef, PickMessage, PickNoticeCard, PlayerTrack, SearchPrefill, SearchReset,
+    StudioMenu, SystemStatus, TrackIndex, TrackRow, TrackRowState,
 };
 
 use crate::auth::use_auth;
 use crate::navidrome_web::{
     fetch_album_tracks, search_navidrome, NavidromeSearchHits, SubsonicAlbumSummary,
 };
+use crate::source_picks::{use_download_options, use_is_connected};
 use crate::web_player::{acquire_key, use_studio, AcquireTrackState, ManualChoiceModalState};
 use crate::Route;
 
@@ -294,12 +294,6 @@ fn resolve_catalog_track_download_state(
     } else {
         local_state
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct QueuedDownloadNotice {
-    message: String,
-    detail: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -648,27 +642,19 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
     let mut pending_events = use_signal::<Vec<AutoDownloadEvent>>(Vec::new);
     let mut fallback_toasts = use_signal::<Vec<FallbackToastData>>(Vec::new);
 
-    let mut download_options = use_signal::<Option<SourceChoices>>(|| None);
-    let mut source_search_gen = use_signal(|| 0u64);
-    let mut source_searching = use_signal(|| false);
-    let mut is_downloading = use_signal(|| false);
-    let mut download_error = use_signal(String::new);
-    let mut deselect_keys = use_signal(Vec::<String>::new);
-
     // Direct Source Search mode (catalog-free P2P / archive search inside the unified Search bar)
     let mut direct_mode = use_signal(move || initial_direct);
     let mut direct_scope = use_signal(move || initial_scope);
     let mut direct_results_scope = use_signal(move || initial_scope);
     let mut direct_selected_backends = use_signal::<HashSet<String>>(HashSet::new);
     let mut direct_backends_initialized = use_signal(|| false);
-    let mut direct_options = use_signal::<Option<SourceChoices>>(|| None);
-    let mut direct_search_gen = use_signal(|| 0u64);
-    let mut direct_searching = use_signal(|| false);
     let mut direct_error = use_signal(String::new);
-    let mut direct_deselect_keys = use_signal(Vec::<String>::new);
 
-    let mut queued_notice = use_signal(|| None::<QueuedDownloadNotice>);
-    let mut queued_notice_gen = use_signal(|| 0u64);
+    let queued_notice = use_pick_notice();
+    let on_queued = use_callback(move |message| queued_notice.show(message));
+    let sources = use_download_options(false, on_queued);
+    let direct_sources = use_download_options(true, on_queued);
+    let is_connected = use_is_connected();
 
     // Fetch user's single library folder
     use_future(move || async move {
@@ -711,10 +697,8 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         cancel_remote_debounce();
         let next_remote = remote_req_id.peek().wrapping_add(1);
         remote_req_id.set(next_remote);
-        let next_src = source_search_gen.peek().wrapping_add(1);
-        source_search_gen.set(next_src);
-        let next_direct = direct_search_gen.peek().wrapping_add(1);
-        direct_search_gen.set(next_direct);
+        sources.close();
+        direct_sources.close();
 
         search.set(String::new());
         filter_tab.set(SearchFilter::All);
@@ -723,15 +707,9 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         remote_results.set(None);
         close_detail();
         search_error.set(String::new());
-        download_error.set(String::new());
         auto_download_error.set(None);
-        download_options.set(None);
-        source_searching.set(false);
         direct_mode.set(false);
-        direct_options.set(None);
-        direct_searching.set(false);
         direct_error.set(String::new());
-        direct_deselect_keys.set(Vec::new());
         expanded_albums.write().clear();
         album_cache.write().clear();
     };
@@ -759,18 +737,6 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                 states.insert(tid, state.clone());
             }
         };
-
-    let mut show_queued_notice = move |message: String, detail: Option<String>| {
-        let notice_id = queued_notice_gen.peek().wrapping_add(1);
-        queued_notice_gen.set(notice_id);
-        queued_notice.set(Some(QueuedDownloadNotice { message, detail }));
-        spawn(async move {
-            sleep_ms(7000).await;
-            if *queued_notice_gen.peek() == notice_id {
-                queued_notice.set(None);
-            }
-        });
-    };
 
     // Helper to apply an AutoDownloadEvent once its batch_id is known
     let mut apply_auto_dl_event = move |event: AutoDownloadEvent, item_id: String| match event {
@@ -803,7 +769,12 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                 } else {
                     None
                 };
-                show_queued_notice(t.search_queued_item_download(&label), detail);
+                queued_notice.show(PickMessage {
+                    text: t.search_queued_item_download(&label),
+                    all_queued: true,
+                    detail,
+                    transfers: true,
+                });
             }
             spawn(async move {
                 sleep_ms(5000).await;
@@ -832,7 +803,12 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                     .get(&batch_id)
                     .cloned()
                     .unwrap_or_else(|| t.playlists_badge_download().to_string());
-                show_queued_notice(t.search_queued_item_download(&label), None);
+                queued_notice.show(PickMessage {
+                    text: t.search_queued_item_download(&label),
+                    all_queued: true,
+                    detail: None,
+                    transfers: true,
+                });
             }
             spawn(async move {
                 sleep_ms(5000).await;
@@ -1030,14 +1006,11 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
             cancel_remote_debounce();
             let next_remote = remote_req_id.peek().wrapping_add(1);
             remote_req_id.set(next_remote);
-            let next_direct = direct_search_gen.peek().wrapping_add(1);
-            direct_search_gen.set(next_direct);
             remote_loading.set(false);
             remote_results.set(None);
             search_error.set(String::new());
             direct_mode.set(false);
-            direct_options.set(None);
-            direct_searching.set(false);
+            direct_sources.close();
             direct_error.set(String::new());
             close_detail();
         } else if !*direct_mode.peek() {
@@ -1053,16 +1026,9 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
     let mut trigger_immediate_search = move |raw_query: String| {
         cancel_remote_debounce();
         let trimmed = raw_query.trim().to_string();
-        let next_src = source_search_gen.peek().wrapping_add(1);
-        source_search_gen.set(next_src);
-        let next_direct = direct_search_gen.peek().wrapping_add(1);
-        direct_search_gen.set(next_direct);
         direct_mode.set(false);
-        direct_searching.set(false);
         direct_error.set(String::new());
-        download_options.set(None);
-        source_searching.set(false);
-        download_error.set(String::new());
+        sources.close();
         auto_download_error.set(None);
         close_detail();
 
@@ -1094,7 +1060,6 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         cancel_remote_debounce();
         search.set(raw_query.clone());
         close_detail();
-        download_error.set(String::new());
         auto_download_error.set(None);
 
         let trimmed = raw_query.trim().to_string();
@@ -1528,35 +1493,18 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
 
     let mut open_source_picker = move |query: DownloadQuery| {
         auto_download_error.set(None);
-        deselect_keys.set(Vec::new());
-        let next_gen = source_search_gen.peek().wrapping_add(1);
-        source_search_gen.set(next_gen);
-        let backends = enabled_backends.peek().clone();
-        spawn(run_multi_backend_source_search(
-            auth,
-            query,
-            backends,
-            download_options,
-            source_searching,
-            download_error,
-            source_search_gen,
-            next_gen,
-        ));
+        sources.open(query, enabled_backend_ids(&enabled_backends.peek()));
     };
 
     let mut run_direct_search = move |raw_query: String| {
         cancel_remote_debounce();
         let trimmed = raw_query.trim().to_string();
         direct_error.set(String::new());
-        direct_deselect_keys.set(Vec::new());
         close_detail();
         auto_download_error.set(None);
 
         if trimmed.is_empty() {
-            let next_gen = direct_search_gen.peek().wrapping_add(1);
-            direct_search_gen.set(next_gen);
-            direct_options.set(None);
-            direct_searching.set(false);
+            direct_sources.close();
             return;
         }
 
@@ -1567,7 +1515,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
             .filter(BackendMeta::supports_direct_search)
             .collect();
         let chosen_backends: Vec<BackendMeta> = if !*direct_backends_initialized.peek() {
-            // Backends have not loaded yet: let `run_multi_backend_source_search` fetch and filter.
+            // They have not loaded yet, so the page asks for them itself.
             Vec::new()
         } else if all_direct.is_empty() {
             direct_error.set(t.search_no_direct_source().to_string());
@@ -1587,19 +1535,8 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
 
         let scope = *direct_scope.peek();
         direct_results_scope.set(scope);
-        let next_gen = direct_search_gen.peek().wrapping_add(1);
-        direct_search_gen.set(next_gen);
         let query = DownloadQuery::direct(trimmed, scope);
-        spawn(run_multi_backend_source_search(
-            auth,
-            query,
-            chosen_backends,
-            direct_options,
-            direct_searching,
-            direct_error,
-            direct_search_gen,
-            next_gen,
-        ));
+        direct_sources.open(query, enabled_backend_ids(&chosen_backends));
     };
 
     let mut toggle_expand_album = move |album_id: String| {
@@ -1743,7 +1680,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         b.id == shared::airdcpp::BACKEND_ID && direct_selected_snapshot.contains(b.id)
     });
     let any_loading = if in_direct_mode {
-        direct_searching()
+        direct_sources.is_searching()
     } else {
         local_loading || remote_loading()
     };
@@ -1758,62 +1695,19 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
     let starred = studio.use_starred_tracks();
     let detail_snapshot = active_detail.read().clone();
 
+    // The bar of the page is as low as the view goes.
+    let has_bar = sources.is_open() || (in_direct_mode && direct_sources.is_open());
+
     rsx! {
         div {
-            class: "space-y-6",
+            class: "space-y-6 [--page-end:1.5rem] [--page-side:1rem] sm:[--page-side:1.5rem] lg:[--page-side:2rem]",
+            class: if has_bar { "min-h-[calc(100%+4rem)] -mb-16 flex flex-col" },
 
-            if let Some(choices) = download_options.read().clone() {
-                DownloadResults {
-                    results: choices.groups.clone(),
-                    backend_statuses: choices.backend_statuses.clone(),
-                    unanswered_note: choices.unanswered_note.clone(),
-                    error_message: {
-                        let err = download_error();
-                        (!err.is_empty()).then_some(err)
-                    },
-                    deselect_keys: Some(deselect_keys),
-                    is_searching: source_searching(),
-                    is_downloading,
-                    on_download: move |items: Vec<DownloadableItem>| {
-                        let choices_c = choices.clone();
-                        spawn(async move {
-                            download_error.set(String::new());
-                            let single_album = common_album_title(&items);
-                            let outcome =
-                                submit_multi_backend_download(auth, &choices_c, items).await;
-                            is_downloading.set(false);
-
-                            if outcome.queued_count > 0 || outcome.already_running_count > 0 {
-                                let message =
-                                    outcome.confirmation_message_localized(single_album.as_deref(), t);
-                                let detail = (outcome.queued_backends.len() > 1).then(|| {
-                                    t.search_sources_prefix(outcome.queued_backends.join(", "))
-                                });
-                                show_queued_notice(message, detail);
-                            }
-
-                            if let Some(err) = outcome.error_summary_localized(t) {
-                                if !outcome.succeeded_item_keys.is_empty() {
-                                    deselect_keys.set(outcome.succeeded_item_keys.clone());
-                                }
-                                download_error.set(err);
-                            } else if outcome.is_full_success() {
-                                deselect_keys.set(Vec::new());
-                                let next_gen = source_search_gen.peek().wrapping_add(1);
-                                source_search_gen.set(next_gen);
-                                download_options.set(None);
-                                source_searching.set(false);
-                            }
-                        });
-                    },
-                    on_back: move |_| {
-                        deselect_keys.set(Vec::new());
-                        let next_gen = source_search_gen.peek().wrapping_add(1);
-                        source_search_gen.set(next_gen);
-                        download_options.set(None);
-                        download_error.set(String::new());
-                        source_searching.set(false);
-                    },
+            if sources.is_open() {
+                DownloadOptions {
+                    pick: sources,
+                    connected: is_connected,
+                    on_view_transfers: move |_| studio.open_downloads_drawer(),
                 }
             } else {
                 // Single-Box Live Search Bar + Filter Pills + Direct Controls Strip + System Status
@@ -1878,11 +1772,8 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                     } else if evt.key() == Key::Escape && !search.peek().is_empty() {
                                         evt.prevent_default();
                                         if direct_mode() && !offline_only {
-                                            let next_gen = direct_search_gen.peek().wrapping_add(1);
-                                            direct_search_gen.set(next_gen);
                                             search.set(String::new());
-                                            direct_options.set(None);
-                                            direct_searching.set(false);
+                                            direct_sources.close();
                                             direct_error.set(String::new());
                                         } else {
                                             clear_all_state();
@@ -1901,11 +1792,8 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                     onclick: move |evt| {
                                         evt.stop_propagation();
                                         if direct_mode() && !offline_only {
-                                            let next_gen = direct_search_gen.peek().wrapping_add(1);
-                                            direct_search_gen.set(next_gen);
                                             search.set(String::new());
-                                            direct_options.set(None);
-                                            direct_searching.set(false);
+                                            direct_sources.close();
                                             direct_error.set(String::new());
                                         } else {
                                             clear_all_state();
@@ -2011,9 +1899,6 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                     close_detail();
                                     direct_error.set(String::new());
                                     if !next {
-                                        let next_gen = direct_search_gen.peek().wrapping_add(1);
-                                        direct_search_gen.set(next_gen);
-                                        direct_searching.set(false);
                                         direct_mode.set(false);
                                         let q = search.peek().trim().to_string();
                                         let needs_catalog = !q.is_empty()
@@ -2164,72 +2049,22 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                         "{search_error}"
                     }
                 }
-                if !download_error().is_empty() {
-                    p { class: "rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/30 px-4 py-2.5 text-[13px] text-beet-crimson-text",
-                        "{download_error}"
-                    }
-                }
-
                 if in_direct_mode {
-                    if !direct_error().is_empty() && direct_options.read().is_none() {
+                    if !direct_error().is_empty() {
                         p { class: "rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/30 px-4 py-2.5 text-[13px] text-beet-crimson-text",
                             "{direct_error}"
                         }
                     }
-                    if let Some(choices) = direct_options.read().clone() {
-                        {
-                            let note = match direct_results_scope() {
+                    if direct_sources.is_open() {
+                        DownloadOptions {
+                            pick: direct_sources,
+                            embedded: true,
+                            footer_note: match direct_results_scope() {
                                 DirectSearchScope::Folders => t.search_direct_folder_hint(),
                                 DirectSearchScope::Files => t.search_direct_file_hint(),
-                            };
-                            let results_key = format!("direct-results-{}", direct_search_gen());
-                            rsx! {
-                                DownloadResults {
-                                    key: "{results_key}",
-                                    results: choices.groups.clone(),
-                                    backend_statuses: choices.backend_statuses.clone(),
-                                    unanswered_note: choices.unanswered_note.clone(),
-                                    error_message: {
-                                        let err = direct_error();
-                                        (!err.is_empty()).then_some(err)
-                                    },
-                                    deselect_keys: Some(direct_deselect_keys),
-                                    embedded: true,
-                                    footer_note: Some(note.to_string()),
-                                    is_searching: direct_searching(),
-                                    is_downloading,
-                                    on_download: move |items: Vec<DownloadableItem>| {
-                                        let choices_c = choices.clone();
-                                        spawn(async move {
-                                            direct_error.set(String::new());
-                                            let single_album = common_album_title(&items);
-                                            let outcome =
-                                                submit_multi_backend_download(auth, &choices_c, items).await;
-                                            is_downloading.set(false);
-
-                                            if outcome.queued_count > 0 || outcome.already_running_count > 0 {
-                                                let message = outcome.confirmation_message_localized(single_album.as_deref(), t);
-                                                let detail = (outcome.queued_backends.len() > 1).then(|| {
-                                                    t.search_sources_prefix(outcome.queued_backends.join(", "))
-                                                });
-                                                show_queued_notice(message, detail);
-                                            }
-
-                                            if let Some(err) = outcome.error_summary_localized(t) {
-                                                if !outcome.succeeded_item_keys.is_empty() {
-                                                    direct_deselect_keys.set(outcome.succeeded_item_keys.clone());
-                                                }
-                                                direct_error.set(err);
-                                            } else if outcome.is_full_success() {
-                                                direct_deselect_keys.set(outcome.succeeded_item_keys.clone());
-                                            }
-                                        });
-                                    },
-                                    on_back: move |_| {
-                                        direct_mode.set(false);
-                                    },
-                                }
-                            }
+                            },
+                            connected: is_connected,
+                            on_view_transfers: move |_| studio.open_downloads_drawer(),
                         }
                     } else {
                         div { class: "rounded-[16px] bg-beet-surface-low border border-beet-border-subtle p-6 text-center space-y-3",
@@ -2674,14 +2509,12 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                         button {
                                                             r#type: "button",
                                                             class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-full bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
-                                                            aria_label: t.search_sources_btn(),
-                                                            title: t.search_pick_source_manually(),
                                                             onclick: move |evt: MouseEvent| {
                                                                 evt.stop_propagation();
                                                                 open_source_picker(DownloadQuery::new(vec![]).album(alb_src.to_album()));
                                                             },
                                                             IconSlidersHorizontal { size: 13 }
-                                                            span { "{t.search_sources_btn()}" }
+                                                            span { "{t.search_download_options()}" }
                                                         }
                                                         DownloadIcon {
                                                             state: alb_eff_state,
@@ -3592,11 +3425,14 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
             }
 
             // Queued confirmation, auto-download failure, & fallback toasts lifted cleanly above mobile bottom chrome & Studio player bar
-            if queued_notice.read().is_some()
+            if queued_notice.is_shown()
                 || auto_download_error.read().is_some()
                 || !fallback_toasts.read().is_empty()
             {
-                div { class: "fixed bottom-[calc(168px+env(safe-area-inset-bottom,0px))] md:bottom-[calc(152px+env(safe-area-inset-bottom,0px))] lg:bottom-[calc(6rem+env(safe-area-inset-bottom,0px))] inset-x-3 sm:inset-x-auto sm:right-[calc(1.25rem+env(safe-area-inset-right,0px))] flex flex-col-reverse gap-2 z-40 w-auto sm:w-80 md:w-96 max-w-[calc(100vw-1.5rem)]",
+                div {
+                    // 16 px above the player and above the bar of the page, where it has one.
+                    style: "--page-bar: {sources.bar_height() + direct_sources.bar_height()}px",
+                    class: "fixed [--player:123.5px] sm:[--player:156px] md:[--player:143px] lg:[--player:85px] bottom-[calc(16px+var(--player)+var(--page-bar)+env(safe-area-inset-bottom,0px))] inset-x-[14px] sm:inset-x-auto sm:right-[calc(1.25rem+env(safe-area-inset-right,0px))] flex flex-col-reverse gap-2 z-40 w-auto sm:w-80 md:w-96 max-w-[calc(100vw-1.5rem)]",
                     if let Some(err_notice) = auto_download_error.read().clone() {
                         div {
                             role: "alert",
@@ -3629,53 +3465,18 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                             }
                         }
                     }
-                    if let Some(notice) = queued_notice.read().clone() {
-                        div {
-                            role: "status",
-                            class: "bg-beet-surface-high border border-beet-leaf/40 rounded-[12px] shadow-xl p-4 relative",
-                            button {
-                                r#type: "button",
-                                aria_label: t.search_dismiss_notice(),
-                                class: "absolute top-1.5 right-1.5 min-w-[36px] min-h-[36px] w-[36px] h-[36px] inline-flex items-center justify-center rounded-full text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest/60 transition-colors cursor-pointer",
-                                onclick: move |_| queued_notice.set(None),
-                                IconX { size: 15 }
-                            }
-                            div { class: "flex items-start gap-2.5 pr-11",
-                                span { class: "mt-0.5 inline-flex items-center justify-center w-5 h-5 rounded-full bg-beet-leaf-surface border border-beet-leaf/30 text-beet-leaf-text shrink-0",
-                                    IconCheck { size: 12 }
-                                }
-                                div { class: "min-w-0 space-y-1",
-                                    p { class: "text-[13px] font-medium text-beet-text-primary leading-snug",
-                                        "{notice.message}"
-                                    }
-                                    if let Some(detail) = notice.detail {
-                                        p { class: "text-[11px] tabular-nums-mono text-beet-text-tertiary",
-                                            "{detail}"
-                                        }
-                                    }
-                                    button {
-                                        r#type: "button",
-                                        class: "inline-flex items-center gap-1 text-[12px] text-beet-leaf-text font-semibold cursor-pointer hover:underline rounded mt-0.5",
-                                        onclick: move |_| {
-                                            studio.open_downloads_drawer();
-                                            queued_notice.set(None);
-                                        },
-                                        "{t.search_view_transfers()}"
-                                    }
-                                }
-                            }
-                        }
+                    PickNoticeCard {
+                        notice: queued_notice,
+                        on_view_transfers: move |_| studio.open_downloads_drawer(),
                     }
                     for toast_data in fallback_toasts.read().iter() {
                         FallbackToast {
                             key: "{toast_data.id}",
                             toast: toast_data.clone(),
-                            on_pick_source: move |choices: SourceChoices| {
-                                deselect_keys.set(Vec::new());
-                                let next_gen = source_search_gen.peek().wrapping_add(1);
-                                source_search_gen.set(next_gen);
-                                download_options.set(Some(choices));
-                                source_searching.set(false);
+                            on_pick_source: move |toast: FallbackToastData| {
+                                let query = batch_to_query.peek().get(&toast.id).cloned();
+                                let query = query.unwrap_or_else(|| DownloadQuery::new(vec![]));
+                                sources.open_found(&toast.search_id, toast.results, query);
                             },
                             on_dismiss: move |id: String| {
                                 fallback_toasts.write().retain(|t| t.id != id);
@@ -3686,6 +3487,10 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
             }
         }
     }
+}
+
+fn enabled_backend_ids(backends: &[BackendMeta]) -> Vec<String> {
+    backends.iter().map(|meta| meta.id.to_string()).collect()
 }
 
 fn auto_dl_batch_id(event: &AutoDownloadEvent) -> &str {
@@ -4369,8 +4174,8 @@ fn CatalogAlbumRow(props: CatalogAlbumRowProps) -> Element {
                     button {
                         r#type: "button",
                         class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full inline-flex items-center justify-center hover:bg-beet-surface-highest transition-colors cursor-pointer group/src",
-                        aria_label: t.search_sources_btn(),
-                        title: t.search_pick_source_manually(),
+                        aria_label: t.search_download_options(),
+                        title: t.search_download_options(),
                         onclick: move |evt: MouseEvent| {
                             evt.stop_propagation();
                             props.on_search_sources.call(());

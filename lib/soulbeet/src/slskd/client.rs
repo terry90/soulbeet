@@ -20,8 +20,8 @@ use shared::{
     },
     metadata::{Album, Track},
     slskd::{
-        AlbumResult, DownloadResponse, FileEntry, FlattenedFiles, SearchPriority, SearchState,
-        TrackResult,
+        enqueue_refusal, AlbumResult, DownloadResponse, FileEntry, FlattenedFiles, SearchPriority,
+        SearchState, TrackResult,
     },
 };
 use std::{
@@ -2225,15 +2225,16 @@ fn parse_batch_enqueue_response(
                         f.message.clone(),
                     ))
                 }
-                (None, Some(f)) => EnqueueStatus::Failed(
-                    Failure::new(
-                        FailureCode::EnqueueFailed,
-                        Stage::Enqueue,
-                        RetryAdvice::OtherSource,
+                (None, Some(f)) => {
+                    let (code, retry) = enqueue_refusal(&f.message)
+                        .unwrap_or((FailureCode::EnqueueFailed, RetryAdvice::OtherSource));
+                    let failure = Failure::new(code, Stage::Enqueue, retry, f.message.clone());
+                    EnqueueStatus::Failed(failure.with_cause(
+                        Service::Slskd,
+                        None,
                         f.message.clone(),
-                    )
-                    .with_cause(Service::Slskd, None, f.message.clone()),
-                ),
+                    ))
+                }
                 (None, None) => EnqueueStatus::Failed(Failure::new(
                     FailureCode::EnqueueFailed,
                     Stage::Enqueue,
@@ -2886,6 +2887,59 @@ mod tests {
             FailureCode::EnqueueFailed,
             "Error: rejected"
         ));
+    }
+
+    #[test]
+    fn a_refused_file_says_whether_its_source_is_busy_or_no_longer_shares_it() {
+        let files = batch(&[
+            r"a\album\1.mp3",
+            r"a\album\2.mp3",
+            r"a\album\3.mp3",
+            r"a\album\4.mp3",
+        ]);
+        let refusals = [
+            (r"a\album\1.mp3", "Error: File not shared."),
+            (r"a\album\2.mp3", "Error: Transfer rejected: Too many files"),
+            (r"a\album\3.mp3", "Error: Too many megabytes today"),
+            (r"a\album\4.mp3", "Error: Enqueue rejected by peer"),
+        ];
+        let results = parse_batch_enqueue_response("peer", &files, &body(&[], &refusals)).unwrap();
+        let got: Vec<_> = results
+            .iter()
+            .map(|r| match &r.status {
+                EnqueueStatus::Failed(f) => (f.code, f.stage, f.retry),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (
+                    FailureCode::TransferRejectedNotShared,
+                    Stage::Enqueue,
+                    RetryAdvice::OtherSource
+                ),
+                (
+                    FailureCode::TransferRejectedPeerBusy,
+                    Stage::Enqueue,
+                    RetryAdvice::SameSourceLater
+                ),
+                (
+                    FailureCode::TransferRejectedPeerBusy,
+                    Stage::Enqueue,
+                    RetryAdvice::OtherSource
+                ),
+                (
+                    FailureCode::EnqueueFailed,
+                    Stage::Enqueue,
+                    RetryAdvice::OtherSource
+                ),
+            ]
+        );
+        assert!(results.iter().zip(refusals).all(|(r, (_, said))| {
+            matches!(&r.status, EnqueueStatus::Failed(f)
+                if f.message == said && f.cause.as_ref().is_some_and(|c| c.raw == said))
+        }));
     }
 
     #[test]

@@ -5,21 +5,23 @@ use dioxus::router::Navigator;
 use shared::changelog::{changelog, running_version};
 use shared::download::DownloadableItem;
 use shared::recommendation::ContextualMixKind;
+use shared::source_pick::{song_quality, source_about};
 use shared::system::NavidromeStatus;
 use shared::transfers::TransferProblem;
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 use ui::{
-    format_mix_title, friendly_error, problem_text, use_is_overlay_viewport, use_player,
-    AcquireStage, AcquireStageBadge, AcquireTransferRow, AddToPlaylistModal, AlbumDeleteGuardModal,
-    CommandPalette, CreateEditPlaylistModal, Downloads, DrawerTab, IconDownload, IconLoader, Modal,
-    MultiListenerGuardModal, PaletteCategory, PaletteCommand, SearchPrefill, SearchReset,
-    ShareModal, ShortcutsModal, SidebarPlaylistItem, StatusAction, StatusBanner, StudioMobileNav,
-    StudioNavSection, StudioPlayerBar, StudioRightDrawer, StudioSidebar, StudioTopBar,
-    TrackRetagModal, UndoSnackbar, WhatsNew,
+    format_mix_title, friendly_error, one_song_message, problem_text, use_is_overlay_viewport,
+    use_player, AcquireStage, AcquireStageBadge, AcquireTransferRow, AddToPlaylistModal,
+    AlbumDeleteGuardModal, CommandPalette, CreateEditPlaylistModal, Downloads, DrawerTab,
+    IconDownload, IconLoader, Modal, MultiListenerGuardModal, PaletteCategory, PaletteCommand,
+    SearchPrefill, SearchReset, ShareModal, ShortcutsModal, SidebarPlaylistItem, StatusAction,
+    StatusBanner, StudioMobileNav, StudioNavSection, StudioPlayerBar, StudioRightDrawer,
+    StudioSidebar, StudioTopBar, TrackRetagModal, UndoSnackbar, WhatsNew,
 };
 
 use crate::auth::use_auth;
 use crate::shortcuts::use_studio_shortcuts;
+use crate::source_picks::request_refusal;
 use crate::views::settings::{focus_settings_group, SettingsFocus};
 use crate::views::{
     LiveNotificationToast, NotificationsDrawer, SearchRouteQuery, SettingsTab, SharedBatchModal,
@@ -565,8 +567,8 @@ fn StudioShellContent() -> Element {
                     }
 
                     // Scrollable Main View Content
-                    main { class: "flex-1 min-h-0 overflow-y-auto studio-scrollbar px-4 sm:px-6 lg:px-8 py-6",
-                        div { class: "max-w-6xl mx-auto w-full pb-10 safe-x",
+                    main { class: "flex-1 min-h-0 overflow-y-auto studio-scrollbar px-4 sm:px-6 lg:px-8 py-6 flex flex-col",
+                        div { class: "grow shrink-0 max-w-6xl mx-auto w-full pb-10 safe-x",
                             Outlet::<Route> {}
                         }
                     }
@@ -1739,15 +1741,23 @@ fn ManualSourceChoiceModal(
                 items: vec![item.clone()],
                 search_id,
             };
-            match auth.call(api::download(req)).await {
-                Ok(_) => {
+            let answer = auth
+                .call(api::download(req))
+                .await
+                .map_err(|e| request_refusal(&e));
+            let answer = match &answer {
+                Ok(lines) => Ok(lines.as_slice()),
+                Err(refusal) => Err(refusal.as_ref()),
+            };
+            match one_song_message(t, &item, answer) {
+                Ok(queued) => {
                     studio.acquire_states.write().remove(&acq_key);
-                    studio.show_toast(t.search_queued_item_download(&item.title));
+                    studio.show_toast(queued);
                     studio.manual_choice_modal.set(None);
                     studio.open_downloads_drawer();
                 }
-                Err(e) => {
-                    err_msg.set(Some(friendly_error(&e)));
+                Err(why) => {
+                    err_msg.set(Some(why));
                     queueing.set(false);
                 }
             }
@@ -1788,7 +1798,7 @@ fn ManualSourceChoiceModal(
                                         "{group.title}"
                                     }
                                     p { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
-                                        "{group.source} · {group.quality}"
+                                        "{source_about(group)}"
                                     }
                                 }
                             }
@@ -1814,9 +1824,9 @@ fn ManualSourceChoiceModal(
                                                     }
                                                     p { class: "tabular-nums-mono text-[10px] text-beet-text-tertiary",
                                                         if let Some(lbl) = match_label {
-                                                            "{item.quality} · {lbl}"
+                                                            "{song_quality(item)} · {lbl}"
                                                         } else {
-                                                            "{item.quality}"
+                                                            "{song_quality(item)}"
                                                         }
                                                     }
                                                 }

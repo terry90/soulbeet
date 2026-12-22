@@ -1148,7 +1148,7 @@ fn extract_auth_cookie_from_headers(headers: &reqwest::header::HeaderMap) -> Opt
 }
 
 /// What a server function sent beside its error, from the body of the answer.
-fn error_details(body: &str) -> Option<Value> {
+pub(crate) fn error_details(body: &str) -> Option<Value> {
     let mut answer: Value = serde_json::from_str(body).ok()?;
     Some(answer.pointer_mut("/data/ServerError/details")?.take())
 }

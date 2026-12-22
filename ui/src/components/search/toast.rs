@@ -1,4 +1,3 @@
-use super::SourceChoices;
 use dioxus::prelude::*;
 use shared::download::{DownloadableGroup, ManualReason};
 use soulbeet_i18n::{use_i18n, Translator};
@@ -31,7 +30,7 @@ fn fallback_message(track_name: &str, reason: &ManualReason, t: Translator) -> S
 pub struct FallbackToastProps {
     pub toast: FallbackToastData,
     #[props(into)]
-    pub on_pick_source: EventHandler<SourceChoices>,
+    pub on_pick_source: EventHandler<FallbackToastData>,
     #[props(into)]
     pub on_dismiss: EventHandler<String>,
 }
@@ -45,7 +44,7 @@ pub fn FallbackToast(props: FallbackToastProps) -> Element {
     let toast_id = toast.id.clone();
     let toast_id_pick = toast.id.clone();
     let message = fallback_message(&toast.track_name, &toast.reason, t);
-    let choices = SourceChoices::single(toast.search_id.clone(), toast.results.clone(), None);
+    let picked = props.toast.clone();
 
     rsx! {
         div { class: "bg-beet-surface-high border border-beet-border-default rounded-[12px] shadow-xl p-4 relative",
@@ -81,7 +80,7 @@ pub fn FallbackToast(props: FallbackToastProps) -> Element {
                 r#type: "button",
                 class: "text-[12px] text-beet-leaf-text font-medium cursor-pointer hover:underline rounded mt-1.5",
                 onclick: move |_| {
-                    on_pick_source.call(choices.clone());
+                    on_pick_source.call(picked.clone());
                     on_dismiss.call(toast_id_pick.clone());
                 },
                 "{t.track_row_pick_source_manual()}"

@@ -23,7 +23,6 @@
     <string name="android_common_download">Загрузить</string>
     <string name="android_common_downloaded">Загружен</string>
     <string name="android_common_edit">Изменить</string>
-    <string name="android_common_get">Скачать</string>
     <string name="android_common_in_library">В медиатеке</string>
     <string name="android_common_in_library_upper">В МЕДИАТЕКЕ</string>
     <string name="android_common_in_your_library">В вашей медиатеке</string>
@@ -51,7 +50,7 @@
     <string name="android_common_share">Поделиться</string>
     <string name="android_common_shuffle">Перемешать</string>
     <string name="android_common_skip">Дальше</string>
-    <string name="android_common_starting">Запуск...</string>
+    <string name="android_common_starting">Запуск…</string>
     <string name="android_common_syncing">Синхронизация...</string>
     <string name="android_common_try_again">Повторить</string>
     <string name="android_common_tune">Настроить</string>
@@ -671,26 +670,30 @@
     <string name="android_search_discography">Дискография</string>
     <string name="android_search_download_album">Скачать альбом</string>
     <string name="android_search_filter_all">Всё</string>
-    <string name="android_search_finding_sources">Поиск доступных источников...</string>
     <string name="android_search_loading_artist">Загрузка каталога исполнителя...</string>
     <string name="android_search_loading_tracklist">Загрузка треклиста...</string>
+    <string name="android_search_no_auto_match">Автоматически ничего не подошло. Выберите источник для загрузки.</string>
     <string name="android_search_no_matches">Ничего не найдено по «%1$s»</string>
-    <string name="android_search_no_sources">Сейчас нет доступных источников.</string>
     <string name="android_search_no_tracks_release">Для этого релиза треки не указаны.</string>
+    <string name="android_search_only_lossy">Нашлись только сжатые копии. Выберите источник, если они вам подходят.</string>
+    <plurals name="android_search_only_part_found">
+        <item quantity="one">Автоматически найдено %2$s из %1$d трека. Выберите источник ниже.</item>
+        <item quantity="few">Автоматически найдено %2$s из %1$d треков. Выберите источник ниже.</item>
+        <item quantity="many">Автоматически найдено %2$s из %1$d треков. Выберите источник ниже.</item>
+        <item quantity="other">Автоматически найдено %2$s из %1$d трека. Выберите источник ниже.</item>
+    </plurals>
     <string name="android_search_open_album_cd">Открыть альбом</string>
     <string name="android_search_open_artist_cd">Открыть исполнителя</string>
     <string name="android_search_other_artists_upper">ДРУГИЕ ИСПОЛНИТЕЛИ</string>
-    <string name="android_search_pick_a_source">Выберите источник</string>
     <string name="android_search_pick_source">Выбрать источник</string>
     <string name="android_search_placeholder_offline">Поиск в офлайн-медиатеке...</string>
     <string name="android_search_placeholder_online">Поиск по медиатеке и каталогу...</string>
     <string name="android_search_playlists_upper">ПЛЕЙЛИСТЫ</string>
-    <string name="android_search_previous_matches_upper">ПРЕДЫДУЩИЕ ВАРИАНТЫ (СЕЙЧАС НЕДОСТУПНЫ)</string>
+    <string name="android_search_previous_matches">Предыдущие варианты, сейчас недоступны</string>
     <string name="android_search_quick_moods">Настроения и жанры</string>
     <string name="android_search_recent">Недавние запросы</string>
     <string name="android_search_retry_download">Повторить загрузку</string>
     <string name="android_search_search_again">Искать снова</string>
-    <string name="android_search_search_sources_again">Искать источники снова</string>
     <string name="android_search_searching">Поиск...</string>
     <string name="android_search_searching_catalog">Поиск в каталоге...</string>
     <string name="android_search_searching_library">Поиск в медиатеке...</string>
@@ -698,7 +701,6 @@
     <string name="android_search_telemetry_offline">%1$sМС · %2$s В МЕДИАТЕКЕ · ОФЛАЙН</string>
     <string name="android_search_telemetry_searching">%1$sМС · %2$s В МЕДИАТЕКЕ · ПОИСК В КАТАЛОГЕ...</string>
     <string name="android_search_top_tracks">Популярные треки</string>
-    <string name="android_search_tracks_of_expected">%1$s из %2$s треков</string>
     <string name="android_search_tracks_upper">ТРЕКИ</string>
     <string name="android_settings_accept_shares">Принимать музыку от других</string>
     <string name="android_settings_accept_shares_offline">Подключитесь к сети, чтобы управлять обменом</string>
@@ -1109,6 +1111,22 @@
     <string name="downloads_state_waiting_ahead">Ожидание медиатеки (%1$s впереди)</string>
     <string name="downloads_still_downloading">Еще загружается: %1$d</string>
     <string name="downloads_try_again">Повторить</string>
+    <string name="errors_code_already_in_flight_other_folder">Этот релиз уже загружается в другую папку.</string>
+    <string name="errors_code_already_in_flight_other_user">Другой участник уже загружает этот релиз.</string>
+    <string name="errors_code_backend_not_configured">Источник загрузок не настроен.</string>
+    <string name="errors_code_backend_response_unreadable">Источник загрузок вернул неожиданный ответ.</string>
+    <string name="errors_code_backend_unreachable">Не удалось подключиться к источнику загрузок.</string>
+    <string name="errors_code_enqueue_failed">Не удалось поставить загрузку в очередь.</string>
+    <string name="errors_code_expired_handle">Срок действия ссылки истёк. Повторите действие.</string>
+    <string name="errors_code_folder_required">Сначала настройте папку медиатеки.</string>
+    <string name="errors_code_import_target_unwritable">Целевая папка медиатеки недоступна для записи.</string>
+    <string name="errors_code_invalid_input">Некорректные данные.</string>
+    <string name="errors_code_permission_not_granted">Разрешение на это действие не предоставлено.</string>
+    <string name="errors_code_rate_limited">Слишком много запросов. Подождите немного и повторите попытку.</string>
+    <string name="errors_code_search_lost">Активный поиск был потерян на стороне источника. Запустите поиск заново.</string>
+    <string name="errors_code_settings_unreadable">Soulbeet не удалось прочитать базу данных настроек.</string>
+    <string name="errors_code_slskd_too_old">Версия slskd устарела. Обновите slskd.</string>
+    <string name="errors_code_unknown_handle">Указанная ссылка не найдена.</string>
     <string name="errors_server_unreachable">Не удалось подключиться к серверу. Проверьте соединение.</string>
     <string name="errors_session_expired">Сессия истекла. Войдите снова.</string>
     <string name="errors_try_again">Что-то пошло не так. Попробуйте ещё раз.</string>
@@ -1123,7 +1141,179 @@
     <string name="library_added_to_playlist_toast">Добавлено в «%1$s»</string>
     <string name="library_created_playlist_toast">Плейлист «%1$s» создан</string>
     <string name="modal_applying">Применение...</string>
+    <string name="modal_back">Назад</string>
+    <string name="modal_cancel">Отмена</string>
+    <string name="modal_close">Закрыть</string>
     <string name="modal_lossy_chip">LOSSY · %1$s</string>
+    <string name="modal_select_all">Выбрать все</string>
+    <string name="player_lossless">Lossless</string>
+    <plurals name="search_already_downloading">
+        <item quantity="one">Трек уже загружается</item>
+        <item quantity="few">%1$d трека уже загружаются</item>
+        <item quantity="many">%1$d треков уже загружаются</item>
+        <item quantity="other">%1$d треков уже загружаются</item>
+    </plurals>
+    <string name="search_best_match">Лучшее совпадение</string>
+    <string name="search_choose_other_source">Выбрать другой источник</string>
+    <plurals name="search_coverage_of_tracks">
+        <item quantity="one">%2$s/%1$d трек</item>
+        <item quantity="few">%2$s/%1$d трека</item>
+        <item quantity="many">%2$s/%1$d треков</item>
+        <item quantity="other">%2$s/%1$d треков</item>
+    </plurals>
+    <string name="search_dismiss_notice">Закрыть уведомление</string>
+    <string name="search_download_aria">Загрузить</string>
+    <string name="search_download_n">Загрузить (%1$d)</string>
+    <string name="search_download_options">Параметры загрузки</string>
+    <string name="search_filter_all">Все</string>
+    <string name="search_filters">Фильтры</string>
+    <string name="search_filters_active">Фильтры, активно: %1$s</string>
+    <string name="search_for_song">Для трека %1$s</string>
+    <plurals name="search_for_songs">
+        <item quantity="one">Для %1$d трека</item>
+        <item quantity="few">Для %1$d треков</item>
+        <item quantity="many">Для %1$d треков</item>
+        <item quantity="other">Для %1$d треков</item>
+    </plurals>
+    <string name="search_free_slot">Свободный слот</string>
+    <string name="search_lossy_from">С потерями, от %1$s</string>
+    <string name="search_lossy_hidden_note">Из-за выбранного качества загрузок в разделе «Настройки &gt; Моя медиатека» скрыты источники, где есть только обычное качество.</string>
+    <plurals name="search_n_sources">
+        <item quantity="one">%1$d источник</item>
+        <item quantity="few">%1$d источника</item>
+        <item quantity="many">%1$d источников</item>
+        <item quantity="other">%1$d источников</item>
+    </plurals>
+    <string name="search_no_direct_source">Ни один активный источник загрузки не поддерживает прямой поиск.</string>
+    <string name="search_no_folder_download">Перед загрузкой выберите папку с музыкой в разделе «Настройки &gt; Моя медиатека».</string>
+    <string name="search_no_other_source_song">Этого трека нет в других источниках</string>
+    <string name="search_no_other_source_songs">Этих треков нет в других источниках</string>
+    <string name="search_no_results_found">Ничего не найдено</string>
+    <plurals name="search_others_queued">
+        <item quantity="one">Остальные треки в очереди: %1$d.</item>
+        <item quantity="few">Остальные треки в очереди: %1$d.</item>
+        <item quantity="many">Остальные треки в очереди: %1$d.</item>
+        <item quantity="other">Остальные треки в очереди: %1$d.</item>
+    </plurals>
+    <string name="search_queue_pos">Очередь: %1$s</string>
+    <plurals name="search_queued_album_download">
+        <item quantity="one">«%2$s» (%1$d трек) в очереди загрузки</item>
+        <item quantity="few">«%2$s» (%1$d трека) в очереди загрузки</item>
+        <item quantity="many">«%2$s» (%1$d треков) в очереди загрузки</item>
+        <item quantity="other">«%2$s» (%1$d треков) в очереди загрузки</item>
+    </plurals>
+    <plurals name="search_queued_n_download">
+        <item quantity="one">%1$d трек поставлен в очередь загрузки</item>
+        <item quantity="few">%1$d трека поставлены в очередь загрузки</item>
+        <item quantity="many">%1$d треков поставлено в очередь загрузки</item>
+        <item quantity="other">%1$d треков поставлено в очередь загрузки</item>
+    </plurals>
+    <string name="search_reason_busy">Источник трека %1$s занят.</string>
+    <plurals name="search_reason_busy_n">
+        <item quantity="one">Источник %1$d трека занят.</item>
+        <item quantity="few">Источник этих %1$d треков занят.</item>
+        <item quantity="many">Источник этих %1$d треков занят.</item>
+        <item quantity="other">Источник этих %1$d треков занят.</item>
+    </plurals>
+    <string name="search_reason_not_in_transfers">%1$s: этого трека нет в «Загрузках». Его можно отправить снова.</string>
+    <plurals name="search_reason_not_in_transfers_n">
+        <item quantity="one">%1$d трека нет в «Загрузках». Его можно отправить снова.</item>
+        <item quantity="few">Этих %1$d треков нет в «Загрузках». Их можно отправить снова.</item>
+        <item quantity="many">Этих %1$d треков нет в «Загрузках». Их можно отправить снова.</item>
+        <item quantity="other">Этих %1$d треков нет в «Загрузках». Их можно отправить снова.</item>
+    </plurals>
+    <string name="search_reason_not_shared">%1$s больше не раздается.</string>
+    <plurals name="search_reason_not_shared_n">
+        <item quantity="one">%1$d трек больше не раздается.</item>
+        <item quantity="few">Эти %1$d трека больше не раздаются.</item>
+        <item quantity="many">Эти %1$d треков больше не раздаются.</item>
+        <item quantity="other">Эти %1$d треков больше не раздаются.</item>
+    </plurals>
+    <string name="search_reason_on_its_way">%1$s, возможно, уже загружается. Проверьте «Загрузки», прежде чем отправлять снова.</string>
+    <plurals name="search_reason_on_its_way_n">
+        <item quantity="one">%1$d трек, возможно, уже загружается. Проверьте «Загрузки», прежде чем отправлять снова.</item>
+        <item quantity="few">Эти %1$d трека, возможно, уже загружаются. Проверьте «Загрузки», прежде чем отправлять снова.</item>
+        <item quantity="many">Эти %1$d треков, возможно, уже загружаются. Проверьте «Загрузки», прежде чем отправлять снова.</item>
+        <item quantity="other">Эти %1$d треков, возможно, уже загружаются. Проверьте «Загрузки», прежде чем отправлять снова.</item>
+    </plurals>
+    <string name="search_reason_other">%1$s: %2$s.</string>
+    <plurals name="search_reason_other_n">
+        <item quantity="one">%1$d трек: %2$s.</item>
+        <item quantity="few">%1$d трека: %2$s.</item>
+        <item quantity="many">%1$d треков: %2$s.</item>
+        <item quantity="other">%1$d треков: %2$s.</item>
+    </plurals>
+    <plurals name="search_reason_wait_minutes">
+        <item quantity="one">Повторите через %1$d минуту.</item>
+        <item quantity="few">Повторите через %1$d минуты.</item>
+        <item quantity="many">Повторите через %1$d минут.</item>
+        <item quantity="other">Повторите через %1$d минут.</item>
+    </plurals>
+    <plurals name="search_reason_wait_seconds">
+        <item quantity="one">Повторите через %1$d секунду.</item>
+        <item quantity="few">Повторите через %1$d секунды.</item>
+        <item quantity="many">Повторите через %1$d секунд.</item>
+        <item quantity="other">Повторите через %1$d секунд.</item>
+    </plurals>
+    <plurals name="search_result_needs_source">
+        <item quantity="one">%2$s в очереди, %1$d без источника</item>
+        <item quantity="few">%2$s в очереди, %1$d без источника</item>
+        <item quantity="many">%2$s в очереди, %1$d без источника</item>
+        <item quantity="other">%2$s в очереди, %1$d без источника</item>
+    </plurals>
+    <plurals name="search_result_not_confirmed">
+        <item quantity="one">%2$s в очереди, %1$d не подтвержден</item>
+        <item quantity="few">%2$s в очереди, %1$d не подтверждены</item>
+        <item quantity="many">%2$s в очереди, %1$d не подтверждено</item>
+        <item quantity="other">%2$s в очереди, %1$d не подтверждено</item>
+    </plurals>
+    <plurals name="search_result_not_sent">
+        <item quantity="one">%2$s в очереди, %1$d не отправлен</item>
+        <item quantity="few">%2$s в очереди, %1$d не отправлены</item>
+        <item quantity="many">%2$s в очереди, %1$d не отправлено</item>
+        <item quantity="other">%2$s в очереди, %1$d не отправлено</item>
+    </plurals>
+    <string name="search_result_nothing_queued">В очередь ничего не добавлено</string>
+    <plurals name="search_result_only_needs_source">
+        <item quantity="one">%1$d без источника</item>
+        <item quantity="few">%1$d без источника</item>
+        <item quantity="many">%1$d без источника</item>
+        <item quantity="other">%1$d без источника</item>
+    </plurals>
+    <plurals name="search_result_only_not_confirmed">
+        <item quantity="one">%1$d трек не подтвержден</item>
+        <item quantity="few">%1$d трека не подтверждены</item>
+        <item quantity="many">%1$d треков не подтверждено</item>
+        <item quantity="other">%1$d треков не подтверждено</item>
+    </plurals>
+    <plurals name="search_result_only_not_sent">
+        <item quantity="one">%1$d трек не отправлен</item>
+        <item quantity="few">%1$d трека не отправлены</item>
+        <item quantity="many">%1$d треков не отправлено</item>
+        <item quantity="other">%1$d треков не отправлено</item>
+    </plurals>
+    <string name="search_retry_n">Повторить (%1$s)</string>
+    <string name="search_searching_sources">Поиск по источникам…</string>
+    <string name="search_sort_fastest">Быстрые</string>
+    <string name="search_sort_free_slot">Свободный слот</string>
+    <string name="search_sort_label">Сортировка</string>
+    <string name="search_sort_most_tracks">Больше треков</string>
+    <string name="search_sort_recommended">Рекомендуемые</string>
+    <string name="search_source_no_answer">Не отвечает</string>
+    <string name="search_source_page">Страница источника</string>
+    <string name="search_sources_prefix">Источники: %1$s</string>
+    <plurals name="search_sources_unavailable">
+        <item quantity="one">%1$s недоступен</item>
+        <item quantity="few">%1$s недоступны</item>
+        <item quantity="many">%1$s недоступны</item>
+        <item quantity="other">%1$s недоступны</item>
+    </plurals>
+    <string name="search_state_already_downloading">Уже загружается</string>
+    <string name="search_state_busy">Источник занят</string>
+    <string name="search_state_not_confirmed">Не подтвержден</string>
+    <string name="search_state_not_sent">Не отправлен</string>
+    <string name="search_state_not_shared">Больше не раздается</string>
+    <string name="search_view_transfers">Открыть загрузки</string>
     <string name="settings_advanced_changed">Показать изменённые настройки</string>
     <string name="settings_advanced_mixes">Миксы Обзора</string>
     <string name="settings_advanced_queue">Очередь и радио</string>

@@ -15,9 +15,9 @@ use client_core::SoulbeetCore;
 use dioxus::prelude::*;
 use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
-    use_player, AcquireStageBadge, IconCheck, IconChevronLeft, IconChevronRight, IconDisc3,
-    IconDownload, IconLoader, IconMusic, IconPlay, IconRefreshCw, IconSearch, IconWifiOff, IconX,
-    TrackRow, TrackRowState,
+    use_player, AcquireStageBadge, DownloadOptions, IconCheck, IconChevronLeft, IconChevronRight,
+    IconDisc3, IconDownload, IconLoader, IconMusic, IconPlay, IconRefreshCw, IconSearch,
+    IconWifiOff, IconX, TrackRow, TrackRowState,
 };
 
 use crate::desktop_state::{
@@ -26,6 +26,7 @@ use crate::desktop_state::{
     use_desktop_studio, RemoteAlbumDownloadState,
 };
 use crate::local_album::{play_local_album, LocalAlbumCard, LocalAlbumDetail};
+use crate::source_picks::SourcePicks;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SearchFilter {
@@ -112,14 +113,41 @@ impl CatalogDetailView {
     }
 }
 
+const ALBUM_BUTTON: &str =
+    "inline-flex items-center justify-center gap-[8px] h-[44px] px-[20px] rounded-full text-[14px] font-semibold";
+
+/// Where Search was left, so that Download options can go back to its album.
+#[derive(Clone, Copy)]
+struct SearchPlace {
+    query: Signal<String>,
+    details: Signal<Vec<CatalogDetailView>>,
+}
+
+/// Belongs to the shell, as Download options does.
+pub fn use_search_place() {
+    let query = use_signal(String::new);
+    let details = use_signal(Vec::new);
+    use_context_provider(|| SearchPlace { query, details });
+}
+
 #[component]
 pub fn SearchView() -> Element {
     let t = use_i18n();
     let mut studio = use_desktop_studio();
     let player = use_player();
     let offline_only = player.offline_only();
-
-    let mut query = use_signal(move || studio.search_seed_query.peek().clone());
+    let picks: SourcePicks = use_context();
+    let pick = picks.pick;
+    let SearchPlace {
+        mut query,
+        details: mut detail_stack,
+    } = use_context();
+    use_hook(move || {
+        if !pick.is_open() {
+            query.set(studio.search_seed_query.peek().clone());
+            detail_stack.write().clear();
+        }
+    });
     let mut active_filter = use_signal(|| SearchFilter::All);
 
     // Debounced remote search state (kept strictly decoupled from 0ms local search)
@@ -129,7 +157,6 @@ pub fn SearchView() -> Element {
     let remote_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
 
     // Drill-down navigation stack supporting Search -> Artist -> Album -> Back to Artist -> Back to Search
-    let mut detail_stack = use_signal(Vec::<CatalogDetailView>::new);
     let detail_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
 
     // Sync query if Command Palette seeded a new search term
@@ -140,6 +167,7 @@ pub fn SearchView() -> Element {
                 query.set(seeded);
             }
             detail_stack.write().clear();
+            pick.close();
             studio.search_seed_query.set(String::new());
         }
     });
@@ -366,6 +394,18 @@ pub fn SearchView() -> Element {
     let downloading_albums = studio.downloading_albums.read().clone();
     let current_id = player.current_track().map(|t| t.id);
     let is_playing = player.is_playing();
+
+    if pick.is_open() {
+        return rsx! {
+            div { class: "min-h-full flex flex-col max-w-6xl mx-auto px-6 pt-6 [--page-side:1.5rem]",
+                DownloadOptions {
+                    pick,
+                    connected: studio.transfers_snapshot.read().connected && !offline_only,
+                    on_view_transfers: move |_| picks.view_transfers(),
+                }
+            }
+        };
+    }
 
     rsx! {
         div { class: "p-6 space-y-6 max-w-6xl mx-auto",
@@ -1591,6 +1631,7 @@ fn RemoteAlbumDetailPanel(
     let t = use_i18n();
     let mut studio = use_desktop_studio();
     let player = use_player();
+    let picks: SourcePicks = use_context();
     let album = detail.album.clone();
     let album_key = remote_album_download_key(&album);
     let download_state = downloading_albums.get(&album_key).cloned();
@@ -1605,6 +1646,7 @@ fn RemoteAlbumDetailPanel(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
     let album_for_download = album.clone();
+    let album_for_options = album.clone();
     let artist_id_click = album
         .artist_id
         .clone()
@@ -1671,52 +1713,16 @@ fn RemoteAlbumDetailPanel(
                         }
                     }
 
-                    // Primary Download Album Action + Live Feedback
-                    div { class: "flex flex-wrap items-center gap-3 pt-1",
-                        match download_state {
-                            Some(RemoteAlbumDownloadState::Downloading) => rsx! {
-                                button {
-                                    r#type: "button",
-                                    disabled: true,
-                                    class: "inline-flex items-center gap-2 h-9 px-4 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/40 text-beet-leaf-text text-[13px] font-semibold cursor-wait",
-                                    IconLoader { size: 14, class: "animate-spin".to_string() }
-                                    span { "{t.search_desktop_downloading()}" }
-                                }
-                            },
-                            Some(RemoteAlbumDownloadState::Queued { .. }) => rsx! {
-                                span { class: "inline-flex items-center gap-2 h-9 px-4 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/45 text-beet-leaf-text text-[13px] font-semibold",
-                                    IconCheck { size: 14 }
-                                    span { "{t.search_desktop_queued_activity()}" }
-                                }
-                            },
-                            Some(RemoteAlbumDownloadState::Failed(ref err_msg)) => rsx! {
-                                div { class: "flex flex-wrap items-center gap-2.5",
-                                    button {
-                                        r#type: "button",
-                                        class: "inline-flex items-center gap-2 h-9 px-4 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/35 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-white text-[13px] font-semibold cursor-pointer transition-colors",
-                                        onclick: move |_| {
-                                            studio.download_remote_album(album_for_download.clone());
-                                        },
-                                        IconRefreshCw { size: 14 }
-                                        span { "{t.search_desktop_retry_download()}" }
-                                    }
-                                    span { class: "text-[12px] text-beet-crimson-text",
-                                        "{err_msg}"
-                                    }
-                                }
-                            },
-                            None => rsx! {
-                                button {
-                                    r#type: "button",
-                                    class: "inline-flex items-center gap-2 h-9 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[13px] font-semibold cursor-pointer transition-[filter]",
-                                    onclick: move |_| {
-                                        studio.download_remote_album(album_for_download.clone());
-                                    },
-                                    IconDownload { size: 14 }
-                                    span { "{t.search_desktop_download_album()}" }
-                                }
-                            },
-                        }
+                    AlbumDownloadButtons {
+                        state: download_state,
+                        on_download: move |()| studio.download_remote_album(album_for_download.clone()),
+                        on_options: move |()| {
+                            if player.offline_only() {
+                                studio.notices.show(t.search_offline_remote_albums().into());
+                            } else {
+                                picks.open_album(album_for_options.clone());
+                            }
+                        },
                     }
                 }
             }
@@ -1769,6 +1775,64 @@ fn RemoteAlbumDetailPanel(
                     }
                 }
             }
+        }
+    }
+}
+
+/// The two ways to download an album, side by side. What went wrong stands below them.
+#[component]
+fn AlbumDownloadButtons(
+    state: Option<RemoteAlbumDownloadState>,
+    on_download: EventHandler,
+    on_options: EventHandler,
+) -> Element {
+    let t = use_i18n();
+    rsx! {
+        div { class: "flex flex-wrap items-center gap-[8px] pt-1",
+            match &state {
+                Some(RemoteAlbumDownloadState::Downloading) => rsx! {
+                    button {
+                        r#type: "button",
+                        disabled: true,
+                        class: "{ALBUM_BUTTON} bg-beet-leaf-surface border border-beet-leaf-solid/40 text-beet-leaf-text cursor-wait",
+                        IconLoader { size: 16, class: "animate-spin".to_string() }
+                        "{t.search_desktop_downloading()}"
+                    }
+                },
+                Some(RemoteAlbumDownloadState::Queued { .. }) => rsx! {
+                    span { class: "{ALBUM_BUTTON} bg-beet-leaf-surface border border-beet-leaf-solid/45 text-beet-leaf-text",
+                        IconCheck { size: 16 }
+                        "{t.search_desktop_queued_activity()}"
+                    }
+                },
+                Some(RemoteAlbumDownloadState::Failed(_)) => rsx! {
+                    button {
+                        r#type: "button",
+                        class: "{ALBUM_BUTTON} bg-beet-crimson-surface border border-beet-crimson-text/35 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-white cursor-pointer transition-colors",
+                        onclick: move |_| on_download.call(()),
+                        IconRefreshCw { size: 16 }
+                        "{t.search_desktop_retry_download()}"
+                    }
+                },
+                None => rsx! {
+                    button {
+                        r#type: "button",
+                        class: "{ALBUM_BUTTON} bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 cursor-pointer transition-[filter]",
+                        onclick: move |_| on_download.call(()),
+                        IconDownload { size: 16 }
+                        "{t.search_desktop_download_album()}"
+                    }
+                },
+            }
+            button {
+                r#type: "button",
+                class: "{ALBUM_BUTTON} bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/50 cursor-pointer transition-colors",
+                onclick: move |_| on_options.call(()),
+                "{t.search_download_options()}"
+            }
+        }
+        if let Some(RemoteAlbumDownloadState::Failed(why)) = &state {
+            p { class: "text-[12px] text-beet-crimson-text", "{why}" }
         }
     }
 }
@@ -2200,6 +2264,36 @@ fn classify_discography_group(release_types: &[String]) -> DiscographyFilter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_album_offers_its_sources_whatever_its_own_download_does() {
+        let page = |state: Option<RemoteAlbumDownloadState>| {
+            let mut dom = VirtualDom::new_with_props(
+                |state: Option<RemoteAlbumDownloadState>| {
+                    rsx! {
+                        AlbumDownloadButtons { state, on_download: |()| {}, on_options: |()| {} }
+                    }
+                },
+                state,
+            );
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom)
+        };
+        use RemoteAlbumDownloadState::{Downloading, Failed, Queued};
+        let since = std::time::Instant::now();
+        for (state, own) in [
+            (None, "Download Album"),
+            (Some(Downloading), "Downloading"),
+            (Some(Queued { since }), "Queued in Activity"),
+            (Some(Failed("No source".into())), "Retry Download"),
+        ] {
+            let html = page(state);
+            assert!(html.contains(own), "{own} in {html}");
+            let options = html.matches("Download options</button>").count();
+            assert_eq!(options, 1, "{html}");
+            assert_eq!(html.matches("h-[44px]").count(), 2, "{html}");
+        }
+    }
 
     #[test]
     fn formats_fan_counts_and_artist_initials() {

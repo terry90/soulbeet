@@ -19,7 +19,7 @@ mod discard;
 mod list;
 mod picker;
 mod rows;
-pub use details::{DetailsDialog, LiveDetails, RowDetails};
+pub use details::{DetailsDialog, LiveDetails, RowDetails, SourceFile};
 pub use diagnostics::{DiagnosticsLoader, JobDiagnosticsPanel};
 pub use discard::{
     read_discard, read_preview, DiscardAnswer, DiscardRequests, DiscardReview, DiscardTarget,

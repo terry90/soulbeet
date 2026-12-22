@@ -30,7 +30,6 @@ import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.ContainerDetailUi
 import org.soulbeet.app.ContainerKind
-import org.soulbeet.app.ManualSourcePickerUiState
 import org.soulbeet.app.MixDetailUi
 import org.soulbeet.app.NotificationsInboxUiState
 import org.soulbeet.app.ShareSheetUiState
@@ -42,16 +41,13 @@ import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.CultureSteeringOption
 import org.soulbeet.app.data.DeleteGuardPreviewUi
 import org.soulbeet.app.data.ListenerProtectionUi
-import org.soulbeet.app.data.ManualSourceGroupUi
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.components.AlbumDeleteGuardSheet
 import org.soulbeet.app.ui.components.MultiListenerGuardSheet
 import org.soulbeet.app.ui.screens.ContainerDetailSheet
-import org.soulbeet.app.ui.screens.ManualSourcePickerSheet
 import org.soulbeet.app.ui.screens.MixDetailSheet
 import org.soulbeet.app.ui.screens.NotificationsInboxSheet
 import org.soulbeet.app.ui.screens.ShareBottomSheet
-import org.soulbeet.core.FfiAcquireChoiceCandidate
 import org.soulbeet.core.FfiShareRecipient
 import org.soulbeet.core.FfiShareTrackEntry
 import org.soulbeet.core.FfiShareTracksResponse
@@ -257,48 +253,6 @@ class SheetScrollingTest {
         compose.onNodeWithText("Shared successfully").assertIsDisplayed()
         scrollTo("Listener 11")
         compose.onNodeWithText("Done").assertIsDisplayed()
-    }
-
-    @Test
-    fun failureOnLastSourceShowsTheErrorAndRetryAction() {
-        val initial = ManualSourcePickerUiState(
-            targetKey = "1", isAlbum = true, title = "Night Garden", artist = "Hollow Pines",
-            searchId = "s", reasonMessage = "Choose a recording.",
-            selectableGroups = List(12) {
-                ManualSourceGroupUi("s", "local", "$it", "Recording $it", null, null, 1, null, 0L, "FLAC", 0.0, emptyList())
-            },
-        )
-        val picker = mutableStateOf(initial)
-        val message = "Could not queue this recording."
-        show {
-            ManualSourcePickerSheet(
-                picker = picker.value, onDismiss = {},
-                onSelectGroup = { picker.value = initial.copy(error = message) },
-                onRetrySearch = { actions += "retry" },
-            )
-        }
-        scrollTo("Recording 11")
-        compose.onNodeWithText("Recording 11").performTouchInput { click() }
-        compose.onNodeWithText(message).assertIsDisplayed()
-        tap("Search Again", "retry")
-    }
-
-    @Test
-    fun retryAfterPreviousMatchesCanBeTapped() {
-        val picker = ManualSourcePickerUiState(
-            targetKey = "1", isAlbum = true, title = "Night Garden", artist = "Hollow Pines",
-            searchId = "s", reasonMessage = "No matching recordings were found for this album.",
-            previewCandidates = List(10) {
-                FfiAcquireChoiceCandidate("local", "$it", "Recording $it", null, null, 1u, null, 0uL, "FLAC", 0.0, emptyList())
-            },
-        )
-        show {
-            ManualSourcePickerSheet(
-                picker = picker, onDismiss = {}, onSelectGroup = {}, onRetrySearch = { actions += "retry" },
-            )
-        }
-        scrollTo("Search Sources Again")
-        tap("Search Sources Again", "retry")
     }
 
     @Test

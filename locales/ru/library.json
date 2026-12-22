@@ -621,7 +621,7 @@
   "care.backfill_desc": "Фоновая загрузка недостающих обложек и текстов без перемещения файлов и изменения оценок.",
   "care.previewing": "Предпросмотр...",
   "care.preview_changes": "Предпросмотр изменений",
-  "care.starting": "Запуск...",
+  "care.starting": "Запуск…",
   "care.fill_missing_btn": "Догрузить обложки и тексты",
   "care.choose_art_or_lyrics": "Выберите обложки, тексты песен или оба варианта.",
   "care.started_backfill_toast": "Запущена загрузка недостающих обложек и текстов.",
@@ -1087,22 +1087,6 @@
   "downloads.picker_title_req": "Название (обяз.)",
   "downloads.picker_album_opt": "Альбом (необяз.)",
   "search.sources_btn": "Искать источники",
-  "search.direct_escape_toggle": "Не нашли? Искать напрямую в источниках",
-  "search.direct_escape_heading": "Прямой поиск по источникам загрузки",
-  "search.direct_artist_aria": "Исполнитель для прямого поиска",
-  "search.track_title_placeholder": "Название трека",
-  "search.direct_title_aria": "Название для прямого поиска",
-  "search.showing_releases": {
-    "one": "Показан {count} релиз.",
-    "few": "Показано {count} релиза.",
-    "many": "Показано {count} релизов.",
-    "other": "Показано {count} релизов."
-  },
-  "search.left_out_albums": " Добавьте название для поиска остальных альбомов и EP.",
-  "search.left_out_singles": " Для остальных синглов ищите их композиции как треки.",
-  "search.show_albums_by_aria": "Показать альбомы {artist}",
-  "search.albums_by": "Альбомы {artist}",
-  "search.other_artists_as": "Другие исполнители с именем {name}:",
   "search.other_artists_named": "Другие исполнители с именем {name}",
   "search.other_matching_artists": "Другие подходящие исполнители",
   "search.download_aria": "Загрузить",
@@ -1119,24 +1103,131 @@
     "many": "{found}/{count} треков",
     "other": "{found}/{count} треков"
   },
-  "search.coverage_incomplete": {
-    "one": "{found}/{count} трек · Неполный",
-    "few": "{found}/{count} трека · Неполный",
-    "many": "{found}/{count} треков · Неполный",
-    "other": "{found}/{count} треков · Неполный"
-  },
   "search.best_match": "Лучшее совпадение",
   "search.free_slot": "Свободный слот",
   "search.queue_pos": "Очередь: {pos}",
   "search.source_page": "Страница источника",
   "search.lossy_from": "С потерями, от {name}",
-  "search.all_results_n": "Все результаты ({count})",
-  "search.all_sources_n": "Все источники ({count})",
   "search.download_options": "Параметры загрузки",
+  "search.filters": "Фильтры",
+  "search.filters_active": "Фильтры, активно: {n}",
+  "search.sources_unavailable": {
+    "one": "{names} недоступен",
+    "few": "{names} недоступны",
+    "many": "{names} недоступны",
+    "other": "{names} недоступны"
+  },
+  "search.source_no_answer": "Не отвечает",
+  "search.state_not_shared": "Больше не раздается",
+  "search.state_busy": "Источник занят",
+  "search.state_not_sent": "Не отправлен",
+  "search.state_not_confirmed": "Не подтвержден",
+  "search.state_already_downloading": "Уже загружается",
+  "search.choose_other_source": "Выбрать другой источник",
+  "search.retry_n": "Повторить ({n})",
+  "search.result_needs_source": {
+    "one": "{queued} в очереди, {count} без источника",
+    "few": "{queued} в очереди, {count} без источника",
+    "many": "{queued} в очереди, {count} без источника",
+    "other": "{queued} в очереди, {count} без источника"
+  },
+  "search.result_only_needs_source": {
+    "one": "{count} без источника",
+    "few": "{count} без источника",
+    "many": "{count} без источника",
+    "other": "{count} без источника"
+  },
+  "search.result_not_sent": {
+    "one": "{queued} в очереди, {count} не отправлен",
+    "few": "{queued} в очереди, {count} не отправлены",
+    "many": "{queued} в очереди, {count} не отправлено",
+    "other": "{queued} в очереди, {count} не отправлено"
+  },
+  "search.result_only_not_sent": {
+    "one": "{count} трек не отправлен",
+    "few": "{count} трека не отправлены",
+    "many": "{count} треков не отправлено",
+    "other": "{count} треков не отправлено"
+  },
+  "search.result_not_confirmed": {
+    "one": "{queued} в очереди, {count} не подтвержден",
+    "few": "{queued} в очереди, {count} не подтверждены",
+    "many": "{queued} в очереди, {count} не подтверждено",
+    "other": "{queued} в очереди, {count} не подтверждено"
+  },
+  "search.result_only_not_confirmed": {
+    "one": "{count} трек не подтвержден",
+    "few": "{count} трека не подтверждены",
+    "many": "{count} треков не подтверждено",
+    "other": "{count} треков не подтверждено"
+  },
+  "search.result_nothing_queued": "В очередь ничего не добавлено",
+  "search.reason_not_shared": "{title} больше не раздается.",
+  "search.reason_not_shared_n": {
+    "one": "{count} трек больше не раздается.",
+    "few": "Эти {count} трека больше не раздаются.",
+    "many": "Эти {count} треков больше не раздаются.",
+    "other": "Эти {count} треков больше не раздаются."
+  },
+  "search.reason_busy": "Источник трека {title} занят.",
+  "search.reason_busy_n": {
+    "one": "Источник {count} трека занят.",
+    "few": "Источник этих {count} треков занят.",
+    "many": "Источник этих {count} треков занят.",
+    "other": "Источник этих {count} треков занят."
+  },
+  "search.reason_wait_seconds": {
+    "one": "Повторите через {count} секунду.",
+    "few": "Повторите через {count} секунды.",
+    "many": "Повторите через {count} секунд.",
+    "other": "Повторите через {count} секунд."
+  },
+  "search.reason_wait_minutes": {
+    "one": "Повторите через {count} минуту.",
+    "few": "Повторите через {count} минуты.",
+    "many": "Повторите через {count} минут.",
+    "other": "Повторите через {count} минут."
+  },
+  "search.reason_on_its_way": "{title}, возможно, уже загружается. Проверьте «Загрузки», прежде чем отправлять снова.",
+  "search.reason_on_its_way_n": {
+    "one": "{count} трек, возможно, уже загружается. Проверьте «Загрузки», прежде чем отправлять снова.",
+    "few": "Эти {count} трека, возможно, уже загружаются. Проверьте «Загрузки», прежде чем отправлять снова.",
+    "many": "Эти {count} треков, возможно, уже загружаются. Проверьте «Загрузки», прежде чем отправлять снова.",
+    "other": "Эти {count} треков, возможно, уже загружаются. Проверьте «Загрузки», прежде чем отправлять снова."
+  },
+  "search.reason_not_in_transfers": "{title}: этого трека нет в «Загрузках». Его можно отправить снова.",
+  "search.reason_not_in_transfers_n": {
+    "one": "{count} трека нет в «Загрузках». Его можно отправить снова.",
+    "few": "Этих {count} треков нет в «Загрузках». Их можно отправить снова.",
+    "many": "Этих {count} треков нет в «Загрузках». Их можно отправить снова.",
+    "other": "Этих {count} треков нет в «Загрузках». Их можно отправить снова."
+  },
+  "search.reason_other": "{title}: {message}.",
+  "search.reason_other_n": {
+    "one": "{count} трек: {message}.",
+    "few": "{count} трека: {message}.",
+    "many": "{count} треков: {message}.",
+    "other": "{count} треков: {message}."
+  },
+  "search.for_song": "Для трека {title}",
+  "search.for_songs": {
+    "one": "Для {count} трека",
+    "few": "Для {count} треков",
+    "many": "Для {count} треков",
+    "other": "Для {count} треков"
+  },
+  "search.no_other_source_song": "Этого трека нет в других источниках",
+  "search.no_other_source_songs": "Этих треков нет в других источниках",
+  "search.others_queued": {
+    "one": "Остальные треки в очереди: {count}.",
+    "few": "Остальные треки в очереди: {count}.",
+    "many": "Остальные треки в очереди: {count}.",
+    "other": "Остальные треки в очереди: {count}."
+  },
   "search.sort_sources_aria": "Сортировать источники",
   "search.sort_label": "Сортировка",
   "search.no_folder_download": "Перед загрузкой выберите папку с музыкой в разделе «Настройки > Моя медиатека».",
-  "search.searching_sources": "Поиск по активным источникам... Результаты появляются по мере ответа.",
+  "search.searching_sources": "Поиск по источникам…",
   "search.no_results_found": "Ничего не найдено",
   "search.n_sources": {
     "one": "{count} источник",
@@ -1144,9 +1235,7 @@
     "many": "{count} источников",
     "other": "{count} источников"
   },
-  "search.start_download": "Начать загрузку",
   "search.download_n": "Загрузить ({count})",
-  "search.no_tracks_album": "Для этого альбома треки не найдены.",
   "search.no_direct_source": "Ни один активный источник загрузки не поддерживает прямой поиск.",
   "search.lossy_hidden_note": "Из-за выбранного качества загрузок в разделе «Настройки > Моя медиатека» скрыты источники, где есть только обычное качество.",
   "search.already_downloading": {
@@ -1167,50 +1256,7 @@
     "many": "«{title}» ({count} треков) в очереди загрузки",
     "other": "«{title}» ({count} треков) в очереди загрузки"
   },
-  "search.queued_partial_fail": {
-    "one": "{count} трек в очереди, но ошибка: {failures}",
-    "few": "{count} трека в очереди, но ошибка: {failures}",
-    "many": "{count} треков в очереди, но ошибка: {failures}",
-    "other": "{count} треков в очереди, но ошибка: {failures}"
-  },
-  "search.running_partial_fail": {
-    "one": "{count} трек уже загружается, но ошибка: {failures}",
-    "few": "{count} трека уже загружаются, но ошибка: {failures}",
-    "many": "{count} треков уже загружаются, но ошибка: {failures}",
-    "other": "{count} треков уже загружаются, но ошибка: {failures}"
-  },
-  "search.no_tracks_queued": "Ни один трек не был поставлен в очередь",
-  "search.transfer_in_flight": "Передача уже выполняется в загрузчике",
-  "search.enqueue_failed": "Не удалось поставить загрузку в очередь",
-  "search.backend_unanswered": {
-    "one": "Источник не подтвердил очередь для {count} трека",
-    "few": "Источник не подтвердил очередь для {count} треков",
-    "many": "Источник не подтвердил очередь для {count} треков",
-    "other": "Источник не подтвердил очередь для {count} треков"
-  },
-  "search.msg_n_tracks": {
-    "one": "{msg} ({count} трек)",
-    "few": "{msg} ({count} трека)",
-    "many": "{msg} ({count} треков)",
-    "other": "{msg} ({count} треков)"
-  },
-  "search.no_releases_mb": "На MusicBrainz нет альбомов, EP и синглов {artist}.",
-  "search.no_artist_mb": "Исполнитель «{name}» не найден на MusicBrainz.",
-  "search.no_signals": "Ничего не найдено.",
-  "search.results_heading": "Результаты поиска",
-  "search.bar_albums_placeholder": "Поиск альбомов",
-  "search.bar_tracks_placeholder": "Поиск треков",
-  "search.bar_album_opt": "Название альбома (необяз.)",
-  "search.bar_track_opt": "Название трека (необяз.)",
   "search.bar_aria": "Поиск музыки",
-  "search.bar_searching": "Поиск",
-  "search.bar_by": "от",
-  "search.bar_artist_name": "Имя исполнителя",
-  "search.bar_remove_artist": "Убрать фильтр исполнителя",
-  "search.bar_add_artist": "Добавить фильтр исполнителя",
-  "search.type_legend": "Искать",
-  "search.type_album": "Альбом",
-  "search.type_track": "Трек",
   "search.toast_no_match": "Нет надежного совпадения для {name}.",
   "search.toast_lossy_only": "Только у {backend} есть {name}, и его файлы с потерями.",
   "search.toast_incomplete": {
@@ -1221,7 +1267,6 @@
   },
   "search.dismiss_notice": "Закрыть уведомление",
   "search.dismiss_error": "Закрыть уведомление об ошибке",
-  "search.inspect_album_for": "Открыть альбом для {title}",
   "search.pick_a_source": "Выбрать источник",
   "search.retry_acquire_play": "Повторить загрузку и запуск",
   "search.fans_count": {
@@ -1315,7 +1360,7 @@
   "search.no_catalog_for": "В каталоге ничего не найдено для «{query}».",
   "search.auto_download_failed": "Не удалось автозагрузить {label}",
   "search.pick_source_title_case": "Выбрать источник",
-  "search.view_transfers": "Открыть передачи",
+  "search.view_transfers": "Открыть загрузки",
   "search.more_options_for": "Другие опции для {title}",
   "search.more_options": "Другие опции",
   "search.download_to_library": "Загрузить в медиатеку",

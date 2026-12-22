@@ -50,11 +50,13 @@
   },
   "modal.cancel": {
     "slot": "button",
-    "max_chars": 20
+    "max_chars": 20,
+    "android": "app"
   },
   "modal.close": {
     "slot": "button",
-    "max_chars": 20
+    "max_chars": 20,
+    "android": "app"
   },
   "modal.done": {
     "slot": "button",
@@ -74,7 +76,8 @@
   },
   "modal.back": {
     "slot": "button",
-    "max_chars": 20
+    "max_chars": 20,
+    "android": "app"
   },
   "modal.save": {
     "slot": "button",
@@ -592,11 +595,279 @@
   "downloads.picker_track_stamp_tags": {
     "protected_terms": ["MusicBrainz"]
   },
-  "search.no_releases_mb": {
-    "protected_terms": ["MusicBrainz"]
+  "search.filters": {
+    "slot": "android_button",
+    "max_chars": 12,
+    "context": "Opens the order and the source of the list",
+    "android": "app"
   },
-  "search.no_artist_mb": {
-    "protected_terms": ["MusicBrainz"]
+  "search.filters_active": {
+    "context": "Read aloud for the Filters button while the order is changed or one source is chosen",
+    "android": "app"
+  },
+  "search.download_options": {
+    "context": "Name of the page that lists the sources of an album or song, and of the buttons that open it",
+    "android": "app"
+  },
+  "search.best_match": {
+    "context": "Mark behind the title of the recommended source",
+    "android": "app"
+  },
+  "search.download_n": {
+    "context": "Button that sends the ticked songs. {count} is how many",
+    "android": "app"
+  },
+  "search.download_aria": {
+    "context": "The same button while no song is ticked",
+    "android": "app"
+  },
+  "search.coverage_of_tracks": {
+    "context": "How many of the songs asked for a source has",
+    "android": "app"
+  },
+  "search.filter_all": {
+    "context": "Shows the sources of every service",
+    "android": "app"
+  },
+  "search.sort_label": {
+    "context": "Heading above the orders of the list",
+    "android": "app"
+  },
+  "search.sort_recommended": {
+    "context": "Order of the list: best source first",
+    "android": "app"
+  },
+  "search.sort_fastest": {
+    "context": "Order of the list: fastest source first",
+    "android": "app"
+  },
+  "search.sort_most_tracks": {
+    "context": "Order of the list: most complete source first",
+    "android": "app"
+  },
+  "search.sort_free_slot": {
+    "context": "Order of the list: sources that start at once first",
+    "android": "app"
+  },
+  "search.n_sources": {
+    "context": "How many sources a search found",
+    "android": "app"
+  },
+  "search.free_slot": {
+    "context": "The source starts the download at once",
+    "android": "app"
+  },
+  "search.queue_pos": {
+    "context": "Place in the queue of the source",
+    "android": "app"
+  },
+  "search.source_page": {
+    "context": "Link to the page of a source on its own site",
+    "android": "app"
+  },
+  "search.lossy_from": {
+    "context": "Heading above the sources of a service that has lossy files only",
+    "android": "app"
+  },
+  "search.view_transfers": {
+    "context": "Opens Transfers",
+    "android": "app"
+  },
+  "search.queued_album_download": {
+    "context": "Message once songs of one album are queued",
+    "android": "app"
+  },
+  "search.queued_n_download": {
+    "context": "Message once songs are queued",
+    "android": "app"
+  },
+  "search.already_downloading": {
+    "context": "Some of the songs were on their way before",
+    "android": "app"
+  },
+  "search.dismiss_notice": {
+    "context": "Read aloud for the cross of a message",
+    "android": "app"
+  },
+  "search.no_folder_download": {
+    "context": "Why nothing can be downloaded yet",
+    "android": "app"
+  },
+  "search.no_results_found": {
+    "context": "No source has the album or song",
+    "android": "app"
+  },
+  "search.sources_prefix": {
+    "context": "Second line of a message: the services the songs come from",
+    "android": "app"
+  },
+  "search.lossy_hidden_note": {
+    "context": "Below the sources, when a setting hides some",
+    "android": "app"
+  },
+  "search.no_direct_source": {
+    "context": "No service that is on can search for a text",
+    "android": "app"
+  },
+  "search.searching_sources": {
+    "context": "Stands where the number of sources will be",
+    "android": "app"
+  },
+  "downloads.try_again": {
+    "context": "Asks a service again that did not answer",
+    "android": "app"
+  },
+  "downloads.diag_details": {
+    "context": "Button that opens the details of a source or download",
+    "android": "app"
+  },
+  "downloads.details_for": {
+    "context": "Title of the details, read aloud for the button",
+    "android": "app"
+  },
+  "downloads.label_service": {
+    "context": "Row of the details: Soulseek, Internet Archive and so on",
+    "android": "app"
+  },
+  "downloads.label_source": {
+    "context": "Row of the details: who shares the files",
+    "android": "app"
+  },
+  "downloads.label_size": {
+    "context": "Row of the details",
+    "android": "app"
+  },
+  "downloads.label_speed": {
+    "context": "Row of the details",
+    "android": "app"
+  },
+  "modal.select_all": {
+    "context": "Ticks every song of a source",
+    "android": "app"
+  },
+  "search.sources_unavailable": {
+    "context": "Behind the number of sources: the services that did not answer. {count} is how many are named",
+    "android": "app"
+  },
+  "search.source_no_answer": {
+    "context": "Behind the name of a service whose search failed",
+    "android": "app"
+  },
+  "search.state_not_shared": {
+    "context": "State of a song: its source no longer shares the file",
+    "android": "app"
+  },
+  "search.state_busy": {
+    "context": "State of a song: its source takes no more downloads for now",
+    "android": "app"
+  },
+  "search.state_not_sent": {
+    "context": "State of a song whose download did not start",
+    "android": "app"
+  },
+  "search.state_not_confirmed": {
+    "context": "State of a song nobody knows about yet: it may be downloading",
+    "android": "app"
+  },
+  "search.state_already_downloading": {
+    "context": "State of a song that was downloading before",
+    "android": "app"
+  },
+  "search.choose_other_source": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "context": "Button and page title: another source for the songs their source does not send",
+    "android": "app"
+  },
+  "search.retry_n": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "context": "Sends this many songs again",
+    "android": "app"
+  },
+  "search.result_needs_source": {
+    "context": "Heading after sending songs",
+    "android": "app"
+  },
+  "search.result_only_needs_source": {
+    "context": "Heading after sending songs, when the others were downloading before",
+    "android": "app"
+  },
+  "search.result_not_sent": {
+    "context": "Heading after sending songs",
+    "android": "app"
+  },
+  "search.result_only_not_sent": {
+    "context": "Heading after sending songs, when the others were downloading before",
+    "android": "app"
+  },
+  "search.result_not_confirmed": {
+    "context": "Heading after sending songs",
+    "android": "app"
+  },
+  "search.result_only_not_confirmed": {
+    "context": "Heading after sending songs, when none of the others is new",
+    "android": "app"
+  },
+  "search.result_nothing_queued": {
+    "context": "Heading when no song that was sent was accepted",
+    "android": "app"
+  },
+  "search.reason_not_shared": {
+    "android": "app"
+  },
+  "search.reason_not_shared_n": {
+    "android": "app"
+  },
+  "search.reason_busy": {
+    "android": "app"
+  },
+  "search.reason_busy_n": {
+    "android": "app"
+  },
+  "search.reason_wait_seconds": {
+    "context": "After the sentence about a busy source",
+    "android": "app"
+  },
+  "search.reason_wait_minutes": {
+    "context": "After the sentence about a busy source",
+    "android": "app"
+  },
+  "search.reason_on_its_way": {
+    "android": "app"
+  },
+  "search.reason_on_its_way_n": {
+    "android": "app"
+  },
+  "search.reason_not_in_transfers": {
+    "android": "app"
+  },
+  "search.reason_not_in_transfers_n": {
+    "android": "app"
+  },
+  "search.reason_other": {
+    "context": "{message} is a sentence without its full stop, such as The source went offline",
+    "android": "app"
+  },
+  "search.reason_other_n": {
+    "android": "app"
+  },
+  "search.for_song": {
+    "context": "Under the title Choose another source",
+    "android": "app"
+  },
+  "search.for_songs": {
+    "context": "Under the title Choose another source",
+    "android": "app"
+  },
+  "search.no_other_source_song": {
+    "android": "app"
+  },
+  "search.no_other_source_songs": {
+    "android": "app"
+  },
+  "search.others_queued": {
+    "android": "app"
   },
   "search.deeper_mb_active": {
     "protected_terms": ["MusicBrainz"]

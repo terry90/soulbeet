@@ -809,12 +809,6 @@
     "context": "Use match candidate button label",
     "android": "app"
   },
-  "android_common_get": {
-    "slot": "android_button",
-    "max_chars": 14,
-    "context": "Compact download source CTA label",
-    "android": "app"
-  },
   "android_common_view": {
     "slot": "android_button",
     "max_chars": 14,
@@ -2261,46 +2255,34 @@
     "context": "Empty remote artist catalog message",
     "android": "app"
   },
-  "android_search_pick_a_source": {
-    "slot": "android_sheet_title",
-    "max_chars": 28,
-    "context": "Manual source picker sheet title",
-    "android": "app"
-  },
   "android_search_search_again": {
     "slot": "android_button",
     "max_chars": 24,
     "context": "Re-run source search button",
     "android": "app"
   },
-  "android_search_finding_sources": {
-    "slot": "android_status",
-    "max_chars": 44,
-    "context": "Source search in-progress state",
+  "android_search_no_auto_match": {
+    "slot": "android_hint",
+    "max_chars": 90,
+    "context": "First line of Download options, opened because the automatic choice found nothing",
     "android": "app"
   },
-  "android_search_previous_matches_upper": {
-    "slot": "android_eyebrow",
-    "max_chars": 56,
-    "context": "Heading for cached unavailable source matches",
+  "android_search_only_lossy": {
+    "slot": "android_hint",
+    "max_chars": 120,
+    "context": "First line of Download options, opened because only lossy files were found",
     "android": "app"
   },
-  "android_search_search_sources_again": {
-    "slot": "android_button",
-    "max_chars": 32,
-    "context": "Button to re-search download sources",
+  "android_search_only_part_found": {
+    "slot": "android_hint",
+    "max_chars": 100,
+    "context": "First line of Download options, opened because the automatic choice misses songs of the album",
     "android": "app"
   },
-  "android_search_no_sources": {
-    "slot": "android_empty_state",
-    "max_chars": 52,
-    "context": "Empty source picker message",
-    "android": "app"
-  },
-  "android_search_tracks_of_expected": {
-    "slot": "android_subtitle",
-    "max_chars": 36,
-    "context": "Source candidate track completeness",
+  "android_search_previous_matches": {
+    "slot": "android_section_title",
+    "max_chars": 60,
+    "context": "Above the dimmed matches of an earlier search that cannot be downloaded now",
     "android": "app"
   },
   "android_mix_steering_more_local": {

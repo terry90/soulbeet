@@ -12,6 +12,7 @@ mod desktop_state;
 mod local_album;
 mod media_controls;
 mod mini_player;
+mod source_picks;
 mod vibe_api;
 mod views;
 mod window_chrome;
@@ -30,9 +31,9 @@ use tracing_subscriber::EnvFilter;
 use ui::{
     classify_local_playlist_category, use_player, CommandPalette, DrawerTab, IconCheck, IconDisc3,
     IconListMusic, IconLoader, IconMusic, IconPlus, IconShare2, Modal, MultiListenerGuardModal,
-    PaletteCategory, PaletteCommand, PlayerTrack, ShareButton, ShareModalTarget, ShortcutsModal,
-    StudioMobileNav, StudioNavSection, StudioPlayerBar, StudioRightDrawer, StudioSidebar,
-    StudioTopBar, UndoSnackbar,
+    PaletteCategory, PaletteCommand, PickNoticeCard, PlayerTrack, ShareButton, ShareModalTarget,
+    ShortcutsModal, StudioMobileNav, StudioNavSection, StudioPlayerBar, StudioRightDrawer,
+    StudioSidebar, StudioTopBar, UndoSnackbar,
 };
 
 use crate::assets::StudioAssets;
@@ -142,6 +143,9 @@ fn DesktopShell() -> Element {
     let mut studio = use_desktop_studio();
     let player = use_player();
     views::home::use_resume_recorder(studio, player);
+    let mut transfers_open = use_signal(|| false);
+    let picks = source_picks::use_source_picks(transfers_open);
+    views::search::use_search_place();
     // Menu bar status item and app menu "Mini Player" (Shift+Cmd+M). Unconditional on every
     // render: the cfg is compile time, so the hook order never changes.
     #[cfg(target_os = "macos")]
@@ -173,7 +177,6 @@ fn DesktopShell() -> Element {
     let mut save_queue_ids = use_signal(|| None::<Vec<String>>);
     let mut shortcuts_open = use_signal(|| false);
     let mut settings_target = use_signal(|| None::<SettingsTarget>);
-    let mut transfers_open = use_signal(|| false);
     let mut transfers_toggle = use_signal(|| None);
     let navigate = use_callback(move |section: StudioNavSection| {
         settings_target.set(None);
@@ -485,7 +488,7 @@ fn DesktopShell() -> Element {
                 }
 
                 // Center Stage (Sticky Top Bar + Scrolling View)
-                div { class: "flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden",
+                div { class: "relative flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden",
                     StudioTopBar {
                         active: active_section,
                         offline_only,
@@ -521,6 +524,20 @@ fn DesktopShell() -> Element {
                             StudioNavSection::Library => rsx! { LibraryView {} },
                             StudioNavSection::Activity => rsx! { ActivityView {} },
                             StudioNavSection::Settings => rsx! { SettingsView { target: settings_target } },
+                        }
+                    }
+
+                    div {
+                        class: "absolute right-[24px] w-[384px] z-40",
+                        // Above the bar of the page, which is only there with the page.
+                        style: if active_section == StudioNavSection::Search {
+                            "bottom: {picks.pick.bar_height() + 16.0}px"
+                        } else {
+                            "bottom: 16px"
+                        },
+                        PickNoticeCard {
+                            notice: picks.notice,
+                            on_view_transfers: move |_| picks.view_transfers(),
                         }
                     }
                 }
