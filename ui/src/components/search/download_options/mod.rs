@@ -115,7 +115,7 @@ pub fn DownloadOptions(
     };
     let is_empty = view.nothing_found;
     let why_hidden =
-        view.left_out == Some(LeftOut::Lossy) && !view.searching && !(is_empty && !is_other);
+        view.left_out == Some(LeftOut::Lossy) && !view.searching && (is_other || !is_empty);
 
     rsx! {
         div {
