@@ -14,6 +14,7 @@ mod mixes;
 pub mod resume;
 pub mod models;
 pub mod notifications;
+mod one_star;
 pub mod outbox;
 pub mod playlist_import;
 pub mod search;

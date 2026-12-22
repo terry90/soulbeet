@@ -153,6 +153,7 @@ pub struct SyncEngine {
     pool: SqlitePool,
     pub(crate) http: Client,
     pub(crate) history: Arc<crate::history::HistoryState>,
+    pub(crate) one_star: Arc<crate::one_star::OneStarRule>,
     subsonic_http: Client,
     soulbeet_base_url: Option<String>,
     soulbeet_auth: Arc<RwLock<Option<SoulbeetAuth>>>,
@@ -178,6 +179,7 @@ impl SyncEngine {
             pool,
             http,
             history: Arc::default(),
+            one_star: Arc::default(),
             subsonic_http,
             soulbeet_base_url: crate::normalize_base_url(soulbeet_base_url),
             soulbeet_auth,
@@ -307,6 +309,7 @@ impl SyncEngine {
             (sync.edit, sync.bootstrap)
         };
         let _ = self.flush_dirty_locale().await;
+        let one_star = self.one_star.ask();
         let url = format!("{}/api/client/bootstrap", base.trim_end_matches('/'));
         let mut req = self.http.get(&url);
         let (auth, epoch) = {
@@ -377,6 +380,8 @@ impl SyncEngine {
                 "bootstrap returned navidrome=None; preserving existing cached Navidrome credentials"
             );
         }
+        self.one_star
+            .answered(one_star, &auth, &dto.user_id, dto.auto_delete_enabled);
         drop(current);
         set_cursor(
             &self.pool,

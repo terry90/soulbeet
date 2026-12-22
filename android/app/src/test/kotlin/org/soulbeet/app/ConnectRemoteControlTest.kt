@@ -1559,6 +1559,10 @@ class ConnectRemoteControlTest {
         val sentCommands = mutableListOf<Pair<String, FfiConnectCommand>>()
         val deletedTrackIds = mutableListOf<String>()
         val enqueuedMutations = mutableListOf<FfiOutboxMutation>()
+        var oneStarKnown: Boolean? = false
+        var oneStarServer: suspend () -> Boolean? = { false }
+        var oneStarSave: suspend (Boolean) -> Boolean = { it }
+        val oneStarWrites = mutableListOf<Boolean>()
         var activeLocaleValue: String = "en"
         var localePreferenceValue: String? = null
         var localeDirty: Boolean = false
@@ -1730,6 +1734,17 @@ class ConnectRemoteControlTest {
         override suspend fun searchLocal(query: String, limit: UInt): FfiSearchResults = throw UnsupportedOperationException()
         override suspend fun searchRemote(query: String, provider: String?, limit: UInt): FfiRemoteCatalogResults = throw UnsupportedOperationException()
         override suspend fun setAcceptShares(acceptShares: Boolean): Boolean = acceptShares
+        override fun oneStarDeletion(): Boolean? = oneStarKnown
+        override suspend fun refreshOneStarDeletion(): Boolean? {
+            oneStarKnown = null
+            oneStarKnown = oneStarServer()
+            return oneStarKnown
+        }
+        override suspend fun setOneStarDeletion(on: Boolean): Boolean {
+            oneStarWrites += on
+            oneStarKnown = null
+            return oneStarSave(on).also { oneStarKnown = it }
+        }
         override suspend fun setCachePolicy(policy: FfiCachePolicy) = Unit
         override fun setSharedAudioStorage(storage: org.soulbeet.core.SharedAudioStorage) = Unit
         override fun setEventListener(listener: CoreEventListener) {
