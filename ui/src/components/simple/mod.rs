@@ -4,6 +4,7 @@ mod checkbox;
 mod chevron;
 mod choice_list;
 mod disclosure;
+mod press_place;
 mod row_action;
 #[cfg(test)]
 mod testing;
@@ -17,6 +18,7 @@ pub use choice_list::{Choice, ChoiceList};
 #[cfg(test)]
 pub(crate) use disclosure::ToggleDriver;
 pub use disclosure::{use_open_handler, Disclosure, DisclosureLook};
+pub use press_place::{use_press_place, PressPlace};
 pub use row_action::{RowAction, RowActionVariant};
 #[cfg(test)]
 pub(crate) use testing::{

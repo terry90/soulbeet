@@ -432,7 +432,11 @@ test('discarding a skipped download deletes the files it lists, once confirmed',
   expect(downloadedCopies(ashLullaby)).toEqual(withKept);
 
   await pickRowAction(row, 'Discard downloaded files…');
-  await review.getByRole('button', { name: 'Delete 1 file' }).click();
+  const confirm = review.getByRole('button', { name: 'Delete 1 file' });
+  await expect(confirm).toBeVisible();
+  // A press this soon after the one on the entry counts as its second half.
+  await page.waitForTimeout(600);
+  await confirm.click();
   await expect(review).toHaveCount(0);
   await expect(row).toHaveCount(0);
   // The copies kept for other accounts stay.

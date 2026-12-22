@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -40,6 +41,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.soulbeet.app.R
@@ -49,9 +51,14 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.ChangingWords
+import org.soulbeet.app.ui.components.PressPlace
+import org.soulbeet.app.ui.components.requestFocusIfPresent
 
 /** The height of what is said and listed, which grows with the text size. */
 private val BodyHeight = 232.sp
+
+/** Less than two files in sight is too little to decide by. */
+private val LeastBodyHeight = 96.sp
 
 /** One of each plural form, the last as wide as a number gets. */
 private val Counts = listOf(1, 2, 5, 999)
@@ -87,34 +94,33 @@ fun DiscardReviewDialog(
     val leftOf = @Composable { count: Int ->
         pluralStringResource(R.plurals.downloads_discard_left_title, count, count)
     }
+    val headings = listOf(heading, none) + Counts.map { titleOf(it) } + Counts.map { leftOf(it) }
+    val headingStyle = type.titleMd.copy(color = colors.textPrimary)
+    // The tap that opened this, and the one that deleted, can be a double one.
+    val foot = remember { PressPlace() }
+    LaunchedEffect(step.isOver) { foot.press() }
 
     AlertDialog(
         onDismissRequest = onClose,
         containerColor = colors.surfaceHigh,
-        title = {
-            ChangingWords(
-                words = listOf(heading, none) + Counts.map { titleOf(it) } + Counts.map { leftOf(it) },
-                showing = when {
-                    files != null && files.isEmpty() -> none
-                    files != null -> titleOf(files.size)
-                    step is DiscardStep.Left -> leftOf(step.files.size)
-                    else -> heading
-                },
-                style = type.titleMd.copy(color = colors.textPrimary),
-                contentAlignment = Alignment.TopStart,
-            )
-        },
         text = {
-            Column(
-                modifier = Modifier
-                    .height(with(LocalDensity.current) { BodyHeight.toDp() })
-                    .verticalScroll(rememberScrollState())
-                    .semantics { liveRegion = LiveRegionMode.Polite },
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+            HeadingAndBody(
+                headings = headings,
+                style = headingStyle,
+                heading = {
+                    ChangingWords(
+                        words = headings,
+                        showing = when {
+                            files != null && files.isEmpty() -> none
+                            files != null -> titleOf(files.size)
+                            step is DiscardStep.Left -> leftOf(step.files.size)
+                            else -> heading
+                        },
+                        style = headingStyle,
+                        contentAlignment = Alignment.TopStart,
+                    )
+                },
             ) {
-                if (step is DiscardStep.Review && step.changed) {
-                    Line(stringResource(R.string.downloads_discard_changed), colors.gold)
-                }
                 Line(
                     when (step) {
                         DiscardStep.Checking -> stringResource(R.string.downloads_discard_checking)
@@ -127,6 +133,7 @@ fun DiscardReviewDialog(
                         )
                         is DiscardStep.Left ->
                             pluralStringResource(R.plurals.downloads_discard_left_hint, step.deleted, step.deleted)
+                        DiscardStep.Changed -> stringResource(R.string.downloads_discard_changed)
                         DiscardStep.Gone -> stringResource(R.string.downloads_discard_gone)
                         DiscardStep.Unsupported -> stringResource(R.string.downloads_discard_unsupported)
                         DiscardStep.Unconfirmed -> stringResource(R.string.downloads_discard_unconfirmed)
@@ -137,10 +144,11 @@ fun DiscardReviewDialog(
                     colors.textSecondary,
                 )
                 // Not beside "Keep files": the red button comes up there.
-                if (step is DiscardStep.Unconfirmed || step is DiscardStep.Refused) {
+                if (step.canCheckAgain) {
                     OutlinedButton(
                         onClick = {
-                            keep.requestFocus()
+                            foot.press()
+                            keep.requestFocusIfPresent()
                             onCheckAgain()
                         },
                         shape = SoulbeetShapes.full,
@@ -182,23 +190,27 @@ fun DiscardReviewDialog(
             Buttons(
                 first = listOf(keepFiles, close),
                 second = listOf(stop) + Counts.map { confirmOf(it) },
+                hasSecond = !step.isOver,
                 style = type.body.copy(fontWeight = FontWeight.SemiBold),
             ) { isFirst, words, width ->
                 if (isFirst) {
                     CloseButton(
-                        label = if (files != null || step == DiscardStep.Checking) keepFiles else close,
-                        onClick = onClose,
+                        label = when (step) {
+                            DiscardStep.Checking, DiscardStep.Changed -> keepFiles
+                            else -> if (files != null) keepFiles else close
+                        },
+                        onClick = { if (!step.isOver || foot.press()) onClose() },
                         modifier = width.focusRequester(keep),
                         enabled = !deleting,
                         words = words,
                     )
-                    LaunchedEffect(deleting) { if (!deleting) keep.requestFocus() }
+                    LaunchedEffect(deleting) { if (!deleting) keep.requestFocusIfPresent() }
                 } else {
                     Box(width) {
-                        Box(Modifier.heightIn(min = 48.dp).padding(ButtonPadding)) { Label("", Color.White, words) }
+                        Room(words)
                         if (files != null) {
                             Button(
-                                onClick = onConfirm,
+                                onClick = { if (foot.press()) onConfirm() },
                                 enabled = !deleting,
                                 shape = SoulbeetShapes.full,
                                 colors = ButtonDefaults.buttonColors(
@@ -266,14 +278,47 @@ private fun Label(text: String, color: Color, words: List<String> = emptyList())
     )
 }
 
+/** The heading over what scrolls. Where that leaves too little to read, both scroll together. */
+@Composable
+private fun HeadingAndBody(
+    headings: List<String>,
+    style: TextStyle,
+    heading: @Composable () -> Unit,
+    body: @Composable ColumnScope.() -> Unit,
+) {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val (height, least) = with(density) { BodyHeight.toDp() to LeastBodyHeight.toDp() }
+    BoxWithConstraints {
+        val headingHeight = with(density) {
+            val width = Constraints(maxWidth = constraints.maxWidth)
+            headings.maxOf { measurer.measure(it, style, constraints = width).size.height }.toDp() + HeadingGap
+        }
+        val scrolls = Modifier.verticalScroll(rememberScrollState())
+        val together = maxHeight - headingHeight < least
+        Column(if (together) Modifier.height(headingHeight + height).then(scrolls) else Modifier) {
+            Box(Modifier.padding(bottom = HeadingGap)) { heading() }
+            Column(
+                modifier = (if (together) Modifier else Modifier.height(height).then(scrolls))
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                content = body,
+            )
+        }
+    }
+}
+
+private val HeadingGap = 16.dp
+
 /**
  * Side by side where the longest words of both fit on their line, else the first above the second.
- * Both have their room from the start.
+ * Both have their room from the start. While there is no second, the first is as wide as both, on the last line.
  */
 @Composable
 private fun Buttons(
     first: List<String>,
     second: List<String>,
+    hasSecond: Boolean,
     style: TextStyle,
     button: @Composable (isFirst: Boolean, words: List<String>, width: Modifier) -> Unit,
 ) {
@@ -286,13 +331,20 @@ private fun Buttons(
         if (needs(first) + needs(second) + 10.dp <= maxWidth) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 button(true, first, Modifier.weight(needs(first).value))
-                button(false, second, Modifier.weight(needs(second).value))
+                if (hasSecond) button(false, second, Modifier.weight(needs(second).value))
             }
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (!hasSecond) Room(second)
                 button(true, first, Modifier.fillMaxWidth())
-                button(false, second, Modifier.fillMaxWidth())
+                if (hasSecond) button(false, second, Modifier.fillMaxWidth())
             }
         }
     }
+}
+
+/** As high as a button with the longest of [words]. */
+@Composable
+private fun Room(words: List<String>) {
+    Box(Modifier.heightIn(min = 48.dp).padding(ButtonPadding)) { Label("", Color.White, words) }
 }

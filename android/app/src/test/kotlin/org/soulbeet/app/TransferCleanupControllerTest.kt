@@ -189,15 +189,23 @@ class TransferCleanupControllerTest {
     }
 
     @Test
-    fun filesThatChangedAreShownAgainBeforeAnyIsDeleted() = runTest {
+    fun filesThatChangedAreReviewedAgainBeforeAnyIsDeleted() = runTest {
         val h = Harness(this)
-        h.reply(review("s1"), review("s2"), FfiDiscardReply.Discarded(1u, files.take(1)))
+        h.reply(review("s1"), review("s2"), review("s2"), FfiDiscardReply.Discarded(1u, files.take(1)))
         h.controller.openReview(kept, "Night Garden")
         advanceUntilIdle()
         h.controller.confirm()
         advanceUntilIdle()
-        assertEquals(DiscardStep.Review("s2", files, changed = true), h.step)
+        assertEquals(DiscardStep.Changed, h.step)
+        // A second press confirms nothing.
+        h.controller.confirm()
+        advanceUntilIdle()
+        assertEquals(DiscardStep.Changed, h.step)
+        assertEquals("discard $kept s1", h.asked.last())
 
+        h.controller.checkAgain()
+        advanceUntilIdle()
+        assertEquals(DiscardStep.Review("s2", files), h.step)
         h.controller.confirm()
         advanceUntilIdle()
         assertEquals("discard $kept s2", h.asked.last())

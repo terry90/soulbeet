@@ -1816,6 +1816,9 @@
   .place-items-center {
     place-items: center;
   }
+  .content-end {
+    align-content: flex-end;
+  }
   .items-baseline {
     align-items: baseline;
   }
@@ -5976,6 +5979,12 @@
   }
   .\[\&\:\:-webkit-search-cancel-button\]\:hidden::-webkit-search-cancel-button {
     display: none;
+  }
+  .\[\&\>\*\]\:col-start-1 > * {
+    grid-column-start: 1;
+  }
+  .\[\&\>\*\]\:row-start-1 > * {
+    grid-row-start: 1;
   }
   @media (width < 40rem) {
     .max-sm\:\[\&\>\*\]\:grow > * {

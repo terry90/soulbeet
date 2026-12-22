@@ -45,6 +45,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
+import org.robolectric.shadows.ShadowSystemClock
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.ConnectRemoteControlTest
 import org.soulbeet.app.MatchPickerUiState
@@ -76,6 +77,7 @@ import org.soulbeet.core.FfiTransferSnapshot
 import org.soulbeet.core.FfiTransferState
 import org.soulbeet.corebindings.CoreClient
 import java.io.File
+import java.time.Duration
 
 internal val noTransferDetails = FfiTransferDetails(
     results = emptyList(), service = null, sources = emptyList(), sizeBytes = 0uL, speedBps = 0.0,
@@ -933,6 +935,7 @@ class TransfersSheetTest {
         compose.onNodeWithText("Delete 4 downloaded files for Night Garden?").assertIsDisplayed()
         files.forEach { compose.onNodeWithText(it).performScrollTo().assertIsDisplayed() }
         compose.onNodeWithText("Keep files").assertIsFocused().assertHeightIsAtLeast(48.dp)
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(1))
         compose.onNodeWithText("Delete 4 files").assertHeightIsAtLeast(48.dp).performClick()
         review(DiscardStep.Deleting(files))
         compose.onNodeWithText("Keep files").assertIsNotEnabled()

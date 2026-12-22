@@ -21,8 +21,10 @@ data class DiscardReviewUiState(
 sealed interface DiscardStep {
     data object Checking : DiscardStep
 
-    /** [changed] when the server refused the files shown before. */
-    data class Review(val scope: String, val files: List<String>, val changed: Boolean = false) : DiscardStep
+    data class Review(val scope: String, val files: List<String>) : DiscardStep
+
+    /** The files are not the ones that were shown, so nothing was deleted. */
+    data object Changed : DiscardStep
 
     data class Deleting(val files: List<String>) : DiscardStep
 
@@ -36,6 +38,11 @@ sealed interface DiscardStep {
     data object Unconfirmed : DiscardStep
 
     data class Refused(val unreachable: Boolean) : DiscardStep
+
+    val canCheckAgain get() = this is Changed || this is Unconfirmed || this is Refused
+
+    /** Nothing can be deleted here any more. */
+    val isOver get() = this is Left || this is Gone || this is Unsupported
 }
 
 /**
@@ -94,7 +101,7 @@ class TransferCleanupController(
 
     fun checkAgain() {
         val review = readState().discardReview ?: return
-        if (review.step !is DiscardStep.Unconfirmed && review.step !is DiscardStep.Refused) return
+        if (!review.step.canCheckAgain) return
         advance(review, DiscardStep.Checking)
         check(review.item)
     }
@@ -111,7 +118,8 @@ class TransferCleanupController(
         val deleting = review.copy(step = DiscardStep.Deleting(shown.files))
         advance(review, deleting.step)
         scope.launch {
-            val step = ask { it.discardDownloads(review.item, shown.scope) }.toStep(changed = true)
+            val answer = ask { it.discardDownloads(review.item, shown.scope) }.toStep()
+            val step = if (answer is DiscardStep.Review) DiscardStep.Changed else answer
             if (step is DiscardStep.Left && step.files.isEmpty()) {
                 updateState { if (it.discardReview == deleting) it.copy(discardReview = null) else it }
                 onDiscarded(review.title, step.deleted)
@@ -123,7 +131,7 @@ class TransferCleanupController(
 
     private fun check(item: String) {
         scope.launch {
-            val step = ask { it.previewDiscard(item) }.toStep(changed = false)
+            val step = ask { it.previewDiscard(item) }.toStep()
             readState().discardReview?.takeIf { it.item == item && it.step == DiscardStep.Checking }
                 ?.let { advance(it, step) }
         }
@@ -139,10 +147,10 @@ class TransferCleanupController(
         return withContext(ioDispatcher) { runCatching { request(core) } }
     }
 
-    private fun Result<FfiDiscardReply>.toStep(changed: Boolean): DiscardStep = fold(
+    private fun Result<FfiDiscardReply>.toStep(): DiscardStep = fold(
         onSuccess = { reply ->
             when (reply) {
-                is FfiDiscardReply.Review -> DiscardStep.Review(reply.scope, reply.files, changed)
+                is FfiDiscardReply.Review -> DiscardStep.Review(reply.scope, reply.files)
                 is FfiDiscardReply.Discarded -> DiscardStep.Left(reply.deleted.toInt(), reply.left)
                 FfiDiscardReply.Gone -> DiscardStep.Gone
                 FfiDiscardReply.Unsupported -> DiscardStep.Unsupported

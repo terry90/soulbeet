@@ -22,24 +22,40 @@ const undecided = {
 };
 const listed = { index: 'listed', percent: 100 };
 
+type Send = ((rows: Row[]) => void) & {
+  /** A song that moved to another source. */
+  replace: (item: string, entry: Row) => void;
+};
+
 /** Opens Activity on a list the test sends and changes. */
 async function openTransfers(
   context: BrowserContext,
   page: Page,
-): Promise<(rows: Row[]) => void> {
+  path = '/activity?tab=transfers',
+): Promise<Send> {
   const sockets: WebSocketRoute[] = [];
+  const sent = new Map<string, Row>();
+  const to = (socket: WebSocketRoute, event: object) => socket.send(Buffer.from(JSON.stringify(event)));
   await page.routeWebSocket(/\/api\/downloads\/updates/, (socket) => {
     sockets.push(socket);
+    // The page can connect again at any time, and the server sends the list to every new socket.
+    if (sent.size > 0) to(socket, { Snapshot: [...sent.values()] });
   });
   await freshSession(context, page, 'transfers');
   sockets.length = 0;
-  await page.goto('/activity?tab=transfers');
+  await page.goto(path);
   await expect.poll(() => sockets.length, { timeout: 30_000 }).toBeGreaterThan(0);
-  return (rows) => {
-    for (const socket of sockets) {
-      socket.send(Buffer.from(JSON.stringify({ Progress: rows })));
-    }
+  const send = (rows: Row[]) => {
+    for (const row of rows) sent.set(row.item, row);
+    for (const socket of sockets) to(socket, { Progress: rows });
   };
+  return Object.assign(send, {
+    replace: (item: string, entry: Row) => {
+      sent.delete(item);
+      sent.set(entry.item, entry);
+      for (const socket of sockets) to(socket, { Replaced: { previous_item: item, entry } });
+    },
+  });
 }
 
 /** The drawer has the same list, closed. */
@@ -430,6 +446,9 @@ for (const [locale, width, height] of windows) {
       return [x + w * 0.75, y + h * 0.95];
     };
 
+    // The app takes the second press of a double one for no other.
+    const afterADoublePress = 600;
+
     /** Opens the review, whose answers the test gives. A deletion is only noted. */
     async function openReview(context: BrowserContext, page: Page) {
       const answers: ((answer: object) => Promise<void>)[] = [];
@@ -448,8 +467,14 @@ for (const [locale, width, height] of windows) {
       const keep = dialog.locator('button[autofocus]');
       return {
         dialog,
+        keep,
+        footer: keep.locator('xpath=..').getByRole('button'),
         confirm: dialog.getByRole('button').last(),
         press: (place: string) => page.mouse.click(...lowRight(place)),
+        discard: async () => {
+          await page.waitForTimeout(afterADoublePress);
+          await dialog.getByRole('button').last().click();
+        },
         /** The answer to a deletion. None comes while it is null. */
         replyToDeletion: (answer: object | null) => { reply = answer; },
         open: async () => {
@@ -488,8 +513,7 @@ for (const [locale, width, height] of windows) {
       let checking = '';
       const answers = {
         'no file': files(0), '1 file': files(1), '4 files': files(4), '120 files': files(120),
-        gone: { status: 409, json: { message: 'no', code: 409, data: { ServerError: { message: 'no', code: 409, details: { kept: 'Gone' } } } } },
-        unsupported: refused(404), refused: refused(502),
+        refused: refused(502),
       };
       for (const [name, answer] of Object.entries(answers)) {
         await review.open();
@@ -541,7 +565,7 @@ for (const [locale, width, height] of windows) {
           } else {
             await review.answer(files(1));
             review.replyToDeletion({ status: 502, body: 'Bad Gateway' });
-            await review.confirm.click();
+            await review.discard();
             await expect(review.dialog.getByText(says['downloads.discard_unconfirmed']!)).toBeVisible();
             expect(await review.outcome()).toBe('deleted');
           }
@@ -562,17 +586,140 @@ for (const [locale, width, height] of windows) {
       await review.open();
       await review.answer(files(1));
       review.replyToDeletion({ json: { Changed: files(4).json } });
-      await review.confirm.click();
+      await review.discard();
       await expect(review.dialog.getByText(says['downloads.discard_changed']!)).toBeVisible();
       places['changed files'] = await review.place();
+      // Nothing is red until the files of now were read.
+      await expect(review.footer).toHaveCount(1);
+      expect(await review.outcome()).toBe('deleted');
+      await again.click();
+      await review.answer(files(4));
+      await expect(review.dialog.getByText('4 Low Water.flac')).toBeAttached();
+      await expect(review.footer).toHaveCount(2);
       review.replyToDeletion(null);
-      await review.confirm.click();
+      await review.discard();
       await expect(review.confirm).toBeDisabled();
       places['deleting'] = await review.place();
       expect(places).toEqual(Object.fromEntries(Object.keys(places).map((name) => [name, checking])));
     });
+
+    test('Close stands on the line of the red button and takes no double press', async ({ context, page }) => {
+      const review = await openReview(context, page);
+      const gone = { ServerError: { message: 'no', code: 409, details: { kept: 'Gone' } } };
+      const answers: Record<string, object> = {
+        left: files(4), gone: { status: 409, json: { message: 'no', code: 409, data: gone } }, unsupported: refused(404),
+      };
+      const box = async (button: Locator) => (await button.boundingBox())!;
+      let line = 0;
+      for (const [name, answer] of Object.entries(answers)) {
+        review.replyToDeletion({ json: { Discarded: { items: ['Low Water.flac'], deleted: 1, left: ['2 Low Water.flac'] } } });
+        await review.open();
+        await review.answer(answer);
+        if (name === 'left') {
+          const red = await box(review.confirm);
+          line = red.y;
+          await review.discard();
+          await expect(review.keep).toHaveAccessibleName(says['modal.close']!);
+          // A second press on the red button closes nothing: what is left was not read yet.
+          await page.mouse.click(red.x + red.width / 2, red.y + red.height / 2);
+          expect(await review.outcome()).toBe('deleted');
+          await expect(review.dialog).toHaveCount(1);
+          const close = await box(review.keep);
+          expect(Math.abs(close.x + close.width - red.x - red.width)).toBeLessThanOrEqual(0.5);
+        }
+        await expect(review.keep).toHaveAccessibleName(says['modal.close']!);
+        await expect(review.footer).toHaveCount(1);
+        const close = await box(review.keep);
+        const row = await box(review.keep.locator('xpath=..'));
+        expect(Math.abs(close.x + close.width - row.x - row.width), name).toBeLessThanOrEqual(0.5);
+        if (width < 640) expect(Math.abs(close.width - row.width), name).toBeLessThanOrEqual(0.5);
+        expect(Math.abs(close.y - line), name).toBeLessThanOrEqual(0.5);
+        await page.waitForTimeout(afterADoublePress);
+        await page.mouse.click(close.x + close.width / 2, close.y + close.height / 2);
+        expect(await review.outcome(), name).toBe('kept');
+      }
+    });
   });
 }
+
+for (const [width, height] of [[390, 800], [768, 1024]] as const) {
+  test(`a double press on the entry that opens the review deletes nothing, ${width} px`, async ({ context, page }) => {
+    await page.setViewportSize({ width, height });
+    const start = new Date('2026-06-01T12:00:00Z').getTime();
+    await page.clock.setFixedTime(start);
+    const deleted: string[] = [];
+    await page.route('**/api/downloads/discard-preview', (route) =>
+      route.fulfill({ json: { scope: 's1', items: ['x'], files: ['01 Low Water.flac'] } }));
+    await page.route('**/api/downloads/discard-files', (route) => {
+      deleted.push(route.request().postData() ?? '');
+      return route.fulfill({ json: { Discarded: { items: ['x'], deleted: 1, left: [] } } });
+    });
+    const send = await openTransfers(context, page);
+    send(Array.from({ length: 16 }, (_, i) => row(`Low Water ${i + 10}.flac`, 'ImportSkipped', undecided)));
+    const card = section(page, 'needs-match').getByRole('group', { name: 'Low Water 18', exact: true });
+    const entry = page.getByRole('menuitem', { name: texts('en')['downloads.discard_files']! });
+    const red = page.getByRole('dialog').getByRole('button', { name: 'Delete 1 file', exact: true });
+    const middle = async (of: Locator) => {
+      const { x, y, width, height } = (await of.boundingBox())!;
+      return { left: x, right: x + width, y: y + height / 2, height };
+    };
+    const openMenu = async () => {
+      await card.getByRole('button', { name: /^Actions for / }).click();
+      await expect(entry).toBeVisible();
+    };
+
+    // Moves the list until the entry lies where the red button comes up.
+    await card.scrollIntoViewIfNeeded();
+    await openMenu();
+    await entry.click();
+    const place = await middle(red);
+    await page.keyboard.press('Escape');
+    await openMenu();
+    const by = (await middle(entry)).y - place.y;
+    await page.keyboard.press('Escape');
+    await card.evaluate((card, by) => {
+      let box = card.parentElement!;
+      while (box.scrollHeight <= box.clientHeight || getComputedStyle(box).overflowY === 'visible') box = box.parentElement!;
+      box.scrollTop += by;
+    }, by);
+    await openMenu();
+    const over = await middle(entry);
+    expect(Math.abs(over.y - place.y)).toBeLessThan(over.height / 2 - 2);
+    const x = Math.min(over.right, place.right) - 12;
+    expect(x).toBeGreaterThan(Math.max(over.left, place.left));
+
+    await page.clock.setFixedTime(start + 60_000);
+    await page.mouse.click(x, place.y);
+    await expect(red).toBeVisible();
+    await page.clock.setFixedTime(start + 60_100);
+    await page.mouse.click(x, place.y);
+    await expect(red).toBeEnabled();
+    expect(deleted).toEqual([]);
+
+    await page.clock.setFixedTime(start + 60_800);
+    await page.mouse.click(x, place.y);
+    await expect.poll(() => deleted.length).toBe(1);
+  });
+}
+
+test('Enter pressed twice on the entry that opens the review keeps the files', async ({ context, page }) => {
+  const deleted: string[] = [];
+  await page.route('**/api/downloads/discard-preview', (route) =>
+    route.fulfill({ json: { scope: 's1', items: ['x'], files: ['01 Low Water.flac'] } }));
+  await page.route('**/api/downloads/discard-files', (route) => {
+    deleted.push(route.request().postData() ?? '');
+    return route.fulfill({ json: { Discarded: { items: ['x'], deleted: 1, left: [] } } });
+  });
+  (await openTransfers(context, page))([row('Low Water.flac', 'ImportSkipped', undecided)]);
+  await section(page, 'needs-match').getByRole('button', { name: /^Actions for / }).click();
+  await page.getByRole('menuitem', { name: texts('en')['downloads.discard_files']! }).focus();
+  await page.keyboard.press('Enter');
+  const review = page.getByRole('dialog').filter({ has: page.getByRole('heading', { level: 2 }) });
+  await expect(review.getByRole('button', { name: 'Keep files', exact: true })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(review).toHaveCount(0);
+  expect(deleted).toEqual([]);
+});
 
 test.describe('an answer that comes after signing out', () => {
   const say = (key: string) => texts('en')[key]!;
