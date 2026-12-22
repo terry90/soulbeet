@@ -628,6 +628,13 @@ input[type="search"]::-webkit-search-results-decoration {
     padding-right: calc(var(--mood-side, 14px) + env(safe-area-inset-right, 0px));
 }
 
+/* What takes the keyboard focus scrolls clear of the bar. */
+@media (max-width: 63.99rem) {
+    .beet-mood :is(button, input) {
+        scroll-margin-bottom: 88px;
+    }
+}
+
 .beet-mood-blank {
     display: inline-block;
     border-radius: 6px;

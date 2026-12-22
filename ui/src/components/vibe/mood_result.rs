@@ -9,8 +9,8 @@ use super::mood_controls::text_width;
 use super::mood_preview::{MoodStage, MOOD_PLAY_LIMIT};
 use super::CoverArtMode;
 use crate::{
-    format_duration, ArtFallbackKind, CoverImage, IconListPlus, IconLoader, IconPlay,
-    IconRefreshCw,
+    format_duration, ArtFallbackKind, ChangingWords, CoverImage, IconListPlus, IconLoader,
+    IconPlay, IconRefreshCw,
 };
 
 const SAMPLE_ROWS: usize = 6;
@@ -137,27 +137,6 @@ fn spinner(size: u32) -> Element {
     }
 }
 
-/// `Play mix` and `Starting…` share one place, so the button never changes its width.
-fn play_words(starting: bool, t: Translator) -> Element {
-    rsx! {
-        span { class: "grid [&>*]:[grid-area:1/1] justify-items-center",
-            for (busy, words) in [(false, t.vibe_mood_play_mix()), (true, t.vibe_mood_starting())] {
-                span {
-                    key: "{busy}",
-                    class: if busy == starting { "inline-flex items-center gap-[8px]" } else { "inline-flex items-center gap-[8px] invisible" },
-                    "aria-hidden": if busy == starting { "false" } else { "true" },
-                    if busy {
-                        IconLoader { size: 16, class: "animate-spin motion-reduce:animate-none".to_string() }
-                    } else {
-                        IconPlay { size: 16, filled: true }
-                    }
-                    span { class: "beet-mood-pill-words", "{words}" }
-                }
-            }
-        }
-    }
-}
-
 #[component]
 fn MainButton(
     action: MainAction,
@@ -194,29 +173,39 @@ fn MainButton(
         ),
         MainAction::None => ("invisible", false, t.vibe_mood_play_mix()),
     };
+    let starting = matches!(action, MainAction::Play { starting: true, .. });
     rsx! {
         button {
             r#type: "button",
             "data-testid": "mood-main",
             aria_label: "{name}",
             title: if wide { None } else { Some(name) },
-            aria_disabled: if able { "false" } else { "true" },
-            class: "h-[48px] shrink-0 rounded-full inline-flex items-center justify-center text-[15px] font-bold leading-[20px] whitespace-nowrap transition-colors {look} {class}",
+            aria_busy: starting,
+            aria_disabled: !able,
+            class: "h-[48px] shrink-0 rounded-full inline-flex items-center justify-center gap-[8px] text-[15px] font-bold leading-[20px] whitespace-nowrap transition-colors {look} {class}",
             onclick: move |_| match action {
                 MainAction::Play { ready: true, starting: false } => on_play.call(()),
                 MainAction::Retry => on_retry.call(()),
                 MainAction::Reset => on_reset.call(()),
                 MainAction::Play { .. } | MainAction::None => {}
             },
-            match action {
-                MainAction::Play { starting, .. } => play_words(starting, t),
-                MainAction::None => play_words(false, t),
-                MainAction::Retry | MainAction::Reset => rsx! {
-                    span { class: "inline-flex items-center gap-[8px]",
-                        IconRefreshCw { size: 16 }
-                        span { class: "beet-mood-pill-words", "{name}" }
+            if starting {
+                IconLoader { size: 16, class: "animate-spin motion-reduce:animate-none".to_string() }
+            } else if matches!(action, MainAction::Retry | MainAction::Reset) {
+                IconRefreshCw { size: 16 }
+            } else {
+                IconPlay { size: 16, filled: true }
+            }
+            span { class: "beet-mood-pill-words",
+                if matches!(action, MainAction::Retry | MainAction::Reset) {
+                    "{name}"
+                } else {
+                    ChangingWords {
+                        words: vec![t.vibe_mood_play_mix().to_string(), t.vibe_mood_starting().to_string()],
+                        showing: name,
+                        align: "items-center justify-items-start",
                     }
-                },
+                }
             }
         }
     }

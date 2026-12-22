@@ -526,6 +526,12 @@
   .col-span-2 {
     grid-column: span 2 / span 2;
   }
+  .col-start-1 {
+    grid-column-start: 1;
+  }
+  .row-start-1 {
+    grid-row-start: 1;
+  }
   .container {
     width: 100%;
     @media (width >= 40rem) {
@@ -619,14 +625,23 @@
   .mt-6 {
     margin-top: calc(var(--spacing) * 6);
   }
+  .mt-\[4px\] {
+    margin-top: 4px;
+  }
   .mt-\[8px\] {
     margin-top: 8px;
+  }
+  .mt-\[12px\] {
+    margin-top: 12px;
   }
   .mt-\[14px\] {
     margin-top: 14px;
   }
   .mt-\[16px\] {
     margin-top: 16px;
+  }
+  .mt-\[20px\] {
+    margin-top: 20px;
   }
   .mt-auto {
     margin-top: auto;
@@ -1490,6 +1505,9 @@
   .max-w-\[240px\] {
     max-width: 240px;
   }
+  .max-w-\[384px\] {
+    max-width: 384px;
+  }
   .max-w-\[400px\] {
     max-width: 400px;
   }
@@ -1874,6 +1892,9 @@
   .flex-wrap-reverse {
     flex-wrap: wrap-reverse;
   }
+  .place-items-center {
+    place-items: center;
+  }
   .items-baseline {
     align-items: baseline;
   }
@@ -1904,8 +1925,8 @@
   .justify-start {
     justify-content: flex-start;
   }
-  .justify-items-center {
-    justify-items: center;
+  .justify-items-start {
+    justify-items: start;
   }
   .gap-0\.5 {
     gap: calc(var(--spacing) * 0.5);
@@ -2380,12 +2401,6 @@
     border-color: color-mix(in srgb, rgba(216, 194, 245, 0.08) 70%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       border-color: color-mix(in oklab, var(--color-beet-border-subtle) 70%, transparent);
-    }
-  }
-  .border-beet-crimson-solid\/30 {
-    border-color: color-mix(in srgb, #c81e4c 30%, transparent);
-    @supports (color: color-mix(in lab, red, red)) {
-      border-color: color-mix(in oklab, var(--color-beet-crimson-solid) 30%, transparent);
     }
   }
   .border-beet-crimson-solid\/35 {
@@ -3098,6 +3113,12 @@
   .px-\[16px\] {
     padding-inline: 16px;
   }
+  .px-\[20px\] {
+    padding-inline: 20px;
+  }
+  .px-\[24px\] {
+    padding-inline: 24px;
+  }
   .py-0\.5 {
     padding-block: calc(var(--spacing) * 0.5);
   }
@@ -3163,6 +3184,9 @@
   }
   .py-\[20px\] {
     padding-block: 20px;
+  }
+  .py-\[48px\] {
+    padding-block: 48px;
   }
   .pt-0\.5 {
     padding-top: calc(var(--spacing) * 0.5);
@@ -4994,6 +5018,9 @@
   .aria-disabled\:cursor-wait[aria-disabled="true"] {
     cursor: wait;
   }
+  .aria-disabled\:opacity-50[aria-disabled="true"] {
+    opacity: 50%;
+  }
   .aria-expanded\:bg-beet-surface[aria-expanded="true"] {
     background-color: var(--color-beet-surface);
   }
@@ -6092,9 +6119,6 @@
   .\[\&\:\:-webkit-search-cancel-button\]\:hidden::-webkit-search-cancel-button {
     display: none;
   }
-  .\[\&\>\*\]\:\[grid-area\:1\/1\] > * {
-    grid-area: 1/1;
-  }
   .\[\&\>\:last-child\:not\(\:only-child\)\]\:mb-4 > :last-child:not(:only-child) {
     margin-bottom: calc(var(--spacing) * 4);
   }
@@ -6624,6 +6648,11 @@ input[type="search"]::-webkit-search-decoration, input[type="search"]::-webkit-s
 .beet-mood-bar-row {
   padding-left: calc(var(--mood-side, 14px) + env(safe-area-inset-left, 0px));
   padding-right: calc(var(--mood-side, 14px) + env(safe-area-inset-right, 0px));
+}
+@media (max-width: 63.99rem) {
+  .beet-mood :is(button, input) {
+    scroll-margin-bottom: 88px;
+  }
 }
 .beet-mood-blank {
   display: inline-block;
