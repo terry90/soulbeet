@@ -441,7 +441,7 @@ mod tests {
         let place = use_signal(|| place("ann"));
         let list = use_song_list(
             LIMITS,
-            move || place(),
+            move || place.read().clone(),
             |request| async move {
                 let (answer, asked) = oneshot::channel();
                 STAGE.with_borrow_mut(|s| s.asked.push((request, answer)));
@@ -645,7 +645,7 @@ mod tests {
         screen.act(|list| list.play(false)).await;
         screen
             .act(|_| {
-                let player = STAGE.with_borrow(|s| s.player.clone()).unwrap();
+                let player = STAGE.with_borrow(|s| s.player).unwrap();
                 player.state_signal().write().queue_generation += 1;
             })
             .await;
