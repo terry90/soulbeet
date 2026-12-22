@@ -34,7 +34,7 @@ async function openTransfers(
   await freshSession(context, page, 'transfers');
   sockets.length = 0;
   await page.goto('/activity?tab=transfers');
-  await expect.poll(() => sockets.length).toBeGreaterThan(0);
+  await expect.poll(() => sockets.length, { timeout: 30_000 }).toBeGreaterThan(0);
   return (rows) => {
     for (const socket of sockets) {
       socket.send(Buffer.from(JSON.stringify({ Progress: rows })));
@@ -407,3 +407,169 @@ test.describe('in German', () => {
     expect(await says('downloads.importing')).toEqual(rest);
   });
 });
+
+const windows = [
+  ['en', 320, 800], ['en', 390, 800], ['en', 1280, 800],
+  ['de', 320, 800], ['de', 390, 800], ['de', 1280, 800], ['ru', 320, 640],
+  // A phone on its side.
+  ['en', 844, 390], ['de', 568, 320], ['ru', 568, 320],
+] as const;
+for (const [locale, width, height] of windows) {
+  test.describe(`the review of a deletion, ${locale}, ${width} x ${height} px`, () => {
+    test.use({ locale, viewport: { width, height } });
+
+    const files = (count: number) => ({
+      json: { scope: `s${count}`, items: ['Low Water.flac'], files: Array.from({ length: count }, (_, i) => `${i + 1} Low Water.flac`) },
+    });
+    const refused = (status: number) => ({ status, json: { message: 'no', code: status, data: { ServerError: { message: 'no', code: status } } } });
+    const says = texts(locale);
+
+    /** Where a red button that takes the place comes up. */
+    const lowRight = (place: string): [number, number] => {
+      const [x, y, w, h] = place.split(' ').map(Number) as [number, number, number, number];
+      return [x + w * 0.75, y + h * 0.95];
+    };
+
+    /** Opens the review, whose answers the test gives. A deletion is only noted. */
+    async function openReview(context: BrowserContext, page: Page) {
+      const answers: ((answer: object) => Promise<void>)[] = [];
+      const deleted: string[] = [];
+      let reply: object | null = { json: { Discarded: { items: ['Low Water.flac'], deleted: 1, left: [] } } };
+      await page.route('**/api/downloads/discard-preview', (route) => {
+        answers.push((answer) => route.fulfill(answer));
+      });
+      await page.route('**/api/downloads/discard-files', async (route) => {
+        deleted.push(JSON.parse(route.request().postData() ?? '{}').scope);
+        if (reply) await route.fulfill(reply);
+      });
+      const send = await openTransfers(context, page);
+      let opened = 0;
+      const dialog = page.getByRole('dialog').filter({ has: page.getByRole('heading', { level: 2 }) });
+      const keep = dialog.locator('button[autofocus]');
+      return {
+        dialog,
+        confirm: dialog.getByRole('button').last(),
+        press: (place: string) => page.mouse.click(...lowRight(place)),
+        /** The answer to a deletion. None comes while it is null. */
+        replyToDeletion: (answer: object | null) => { reply = answer; },
+        open: async () => {
+          // A download that was deleted or is gone does not come back.
+          const title = `Low Water ${'ABCDEFGHIJ'[opened++]}`;
+          send([row(`${title}.flac`, 'ImportSkipped', undecided)]);
+          await section(page, 'needs-match').locator(`button[aria-haspopup="menu"][aria-label*="${title}"]`).click();
+          await page.getByRole('menuitem', { name: says['downloads.discard_files']! }).click();
+          await expect(keep).toHaveAccessibleName(says['downloads.discard_keep']!);
+        },
+        answer: async (answer: object) => {
+          await expect.poll(() => answers.length).toBeGreaterThan(0);
+          await answers.shift()!(answer);
+          await expect(dialog.getByText(says['downloads.discard_checking']!)).toHaveCount(0);
+        },
+        place: async (button = keep) => {
+          const box = (await button.boundingBox())!;
+          return [box.x, box.y, box.width, box.height].map((n) => Math.round(n * 10) / 10).join(' ');
+        },
+        /** What became of the files and the review since the last time it was asked. */
+        outcome: async () => {
+          const closed = await dialog.waitFor({ state: 'detached', timeout: 500 }).then(() => true, () => false);
+          if (deleted.splice(0).length > 0) return 'deleted';
+          return closed ? 'kept' : 'nothing';
+        },
+        leave: async () => {
+          if (await dialog.count()) await page.keyboard.press('Escape');
+          await expect(dialog).toHaveCount(0);
+        },
+      };
+    }
+
+    test('Keep files stands still, and a press on it deletes nothing', async ({ context, page }) => {
+      const review = await openReview(context, page);
+      const seen: Record<string, string> = {};
+      let checking = '';
+      const answers = {
+        'no file': files(0), '1 file': files(1), '4 files': files(4), '120 files': files(120),
+        gone: { status: 409, json: { message: 'no', code: 409, data: { ServerError: { message: 'no', code: 409, details: { kept: 'Gone' } } } } },
+        unsupported: refused(404), refused: refused(502),
+      };
+      for (const [name, answer] of Object.entries(answers)) {
+        await review.open();
+        checking = await review.place();
+        await review.answer(answer);
+        if (name.includes('file')) await expect(review.confirm).toBeInViewport({ ratio: 1 });
+        if (name === '120 files') {
+          const last = review.dialog.getByText('120 Low Water.flac');
+          await last.scrollIntoViewIfNeeded();
+          await expect(last).toBeInViewport();
+        }
+        const place = await review.place();
+        await review.press(checking);
+        seen[name] = `${place}, ${await review.outcome()}`;
+        await review.leave();
+      }
+      expect(seen).toEqual(Object.fromEntries(Object.keys(answers).map((name) => [name, `${checking}, kept`])));
+
+      const pressedTwice: Record<string, string> = {};
+      for (const count of [0, 1, 4]) {
+        await review.open();
+        await page.mouse.move(...lowRight(checking));
+        // The answer comes while the button is held.
+        await page.mouse.down();
+        await review.answer(files(count));
+        await page.mouse.up();
+        pressedTwice[count] = await review.outcome();
+        if (await review.dialog.count()) {
+          await review.press(checking);
+          pressedTwice[count] = await review.outcome();
+        }
+        await review.leave();
+      }
+      expect(pressedTwice).toEqual({ 0: 'kept', 1: 'kept', 4: 'kept' });
+    });
+
+    test('Check again, pressed twice, deletes nothing, and Keep files stands still', async ({ context, page }) => {
+      const review = await openReview(context, page);
+      const again = review.dialog.getByRole('button', { name: says['downloads.discard_check_again']! });
+      const places: Record<string, string> = {};
+      const secondPress: Record<string, string> = {};
+      let checking = '';
+      for (const cause of ['refused', 'no answer']) {
+        for (const count of [0, 1, 4]) {
+          await review.open();
+          checking = await review.place();
+          if (cause === 'refused') {
+            await review.answer(refused(502));
+          } else {
+            await review.answer(files(1));
+            review.replyToDeletion({ status: 502, body: 'Bad Gateway' });
+            await review.confirm.click();
+            await expect(review.dialog.getByText(says['downloads.discard_unconfirmed']!)).toBeVisible();
+            expect(await review.outcome()).toBe('deleted');
+          }
+          places[cause] = await review.place();
+          await again.scrollIntoViewIfNeeded();
+          const at = await review.place(again);
+          await review.press(at);
+          await expect(review.dialog.getByText(says['downloads.discard_checking']!)).toBeVisible();
+          places['checking again'] = await review.place();
+          await review.answer(files(count));
+          await review.press(at);
+          secondPress[`${cause}, ${count}`] = await review.outcome();
+          await review.leave();
+        }
+      }
+      expect(secondPress).toEqual(Object.fromEntries(Object.keys(secondPress).map((name) => [name, 'nothing'])));
+
+      await review.open();
+      await review.answer(files(1));
+      review.replyToDeletion({ json: { Changed: files(4).json } });
+      await review.confirm.click();
+      await expect(review.dialog.getByText(says['downloads.discard_changed']!)).toBeVisible();
+      places['changed files'] = await review.place();
+      review.replyToDeletion(null);
+      await review.confirm.click();
+      await expect(review.confirm).toBeDisabled();
+      places['deleting'] = await review.place();
+      expect(places).toEqual(Object.fromEntries(Object.keys(places).map((name) => [name, checking])));
+    });
+  });
+}

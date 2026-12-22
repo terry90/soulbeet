@@ -796,6 +796,10 @@
     width: 44px;
     height: 44px;
   }
+  .size-full {
+    width: 100%;
+    height: 100%;
+  }
   .h-0 {
     height: 0px;
   }
@@ -961,6 +965,9 @@
   .h-\[168px\] {
     height: 168px;
   }
+  .h-\[232px\] {
+    height: 232px;
+  }
   .h-\[min\(100cqw\,100cqh\,280px\)\] {
     height: min(100cqw, 100cqh, 280px);
   }
@@ -1002,9 +1009,6 @@
   }
   .max-h-\[20dvh\] {
     max-height: 20dvh;
-  }
-  .max-h-\[38dvh\] {
-    max-height: 38dvh;
   }
   .max-h-\[52dvh\] {
     max-height: 52dvh;
@@ -5973,22 +5977,24 @@
   .\[\&\:\:-webkit-search-cancel-button\]\:hidden::-webkit-search-cancel-button {
     display: none;
   }
+  @media (width < 40rem) {
+    .max-sm\:\[\&\>\*\]\:grow > * {
+      flex-grow: 1;
+    }
+  }
   .\[\&\>\:last-child\:not\(\:only-child\)\]\:mb-4 > :last-child:not(:only-child) {
     margin-bottom: calc(var(--spacing) * 4);
-  }
-  .\[\&\>button\]\:whitespace-nowrap > button {
-    white-space: nowrap;
   }
   @media (width < 40rem) {
     .max-sm\:\[\&\>button\]\:flex-1 > button {
       flex: 1;
     }
-    .max-sm\:\[\&\>button\]\:grow > button {
-      flex-grow: 1;
-    }
     .max-sm\:\[\&\>button\]\:basis-full > button {
       flex-basis: 100%;
     }
+  }
+  .\[\&\>ul\]\:w-full > ul {
+    width: 100%;
   }
   @media (hover:hover) {
     @media (width >= 48rem) {
