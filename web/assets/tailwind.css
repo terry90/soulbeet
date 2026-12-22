@@ -1820,6 +1820,9 @@
   .scroll-mt-5 {
     scroll-margin-top: calc(var(--spacing) * 5);
   }
+  .scroll-mb-\[14px\] {
+    scroll-margin-bottom: 14px;
+  }
   .list-disc {
     list-style-type: disc;
   }

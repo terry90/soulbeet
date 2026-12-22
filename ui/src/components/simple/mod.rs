@@ -5,6 +5,7 @@ mod chevron;
 mod disclosure;
 mod list_message;
 mod row_action;
+mod show_whole;
 #[cfg(test)]
 mod testing;
 mod text_input;
@@ -18,6 +19,7 @@ pub(crate) use disclosure::ToggleDriver;
 pub use disclosure::{use_open_handler, Disclosure, DisclosureLook};
 pub use list_message::ListMessage;
 pub use row_action::{RowAction, RowActionVariant};
+pub use show_whole::show_whole;
 #[cfg(test)]
 pub(crate) use testing::{
     change, click, click_and_find, listeners, listening_to, opening_tag, press_escape, resize,

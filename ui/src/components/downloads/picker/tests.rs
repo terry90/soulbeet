@@ -1,6 +1,8 @@
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use dioxus::core::{AttributeValue, ElementId, Mutation};
+use dioxus::document::{Document, Eval, NoOpDocument};
 use shared::download::{MatchCandidate, TrackFit};
 
 use super::*;
@@ -12,6 +14,7 @@ const UNFIT: &str = "That release does not fit. Choose another match.";
 thread_local! {
     static SENT: RefCell<Vec<ImportChoice>> = const { RefCell::new(Vec::new()) };
     static SHOWN: RefCell<Option<Signal<Shown>>> = const { RefCell::new(None) };
+    static RAN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The picker as the row around it shows it.
@@ -22,6 +25,17 @@ struct Shown {
     wide: bool,
     reload: Option<&'static str>,
     refusal: Option<&'static str>,
+    opened_here: bool,
+}
+
+/// Writes down what is run in the page.
+struct Page;
+
+impl Document for Page {
+    fn eval(&self, script: String) -> Eval {
+        RAN.with_borrow_mut(|ran| ran.push(script.clone()));
+        NoOpDocument.eval(script)
+    }
 }
 
 fn edition(id: &str, year: u32, differs: &[&str]) -> MatchCandidate {
@@ -96,6 +110,7 @@ fn picker(found: MatchChoices, shown: Shown) -> VirtualDom {
                 wide,
                 reload,
                 refusal,
+                opened_here,
             } = shown();
             rsx! {
                 PickerBody {
@@ -109,6 +124,7 @@ fn picker(found: MatchChoices, shown: Shown) -> VirtualDom {
                         on_again: Callback::new(|()| ()),
                     }),
                     refusal: refusal.map(str::to_string),
+                    autofocus: opened_here,
                     on_import: |choice: ImportChoice| {
                         edit_draft("a", |draft| draft.asked = ImportWay::of(&choice));
                         SENT.with_borrow_mut(|sent| sent.push(choice));
@@ -422,6 +438,40 @@ fn files_without_tags_start_with_the_fields_to_fill_in() {
     assert!(page.contains("value=\"Hollow Pines\""), "{page}");
     assert!(page.contains("value=\"Night Garden\""), "{page}");
     assert!(button(&page, "Import with these tags").contains("bg-beet-gold"));
+}
+
+#[test]
+fn a_form_that_was_just_opened_is_shown_whole_with_its_button() {
+    let no_match = || album(0);
+    for (found, opened_here, word) in [
+        (no_match(), true, Some("Import with this link")),
+        (untagged(0), true, Some("Import with these tags")),
+        (untagged(0), false, None),
+        (album(2), true, None),
+    ] {
+        RAN.take();
+        let shown = Shown {
+            opened_here,
+            ..Shown::default()
+        };
+        let mut dom = picker(found, shown);
+        dom.provide_root_context(Rc::new(Page) as Rc<dyn Document>);
+        dom.rebuild_in_place();
+        crate::settle(&mut dom);
+
+        let ran = RAN.take();
+        assert_eq!(ran.len(), usize::from(word.is_some()), "{ran:?}");
+        if let Some(word) = word {
+            assert!(
+                ran[0].contains("scrollIntoView({ block: \"nearest\" })"),
+                "{ran:?}"
+            );
+            let id = ran[0].split('"').nth(1).unwrap();
+            let page = html(&dom);
+            let form = page.split_once(&format!("id=\"{id}\"")).unwrap().1;
+            assert!(form.contains(word), "{page}");
+        }
+    }
 }
 
 /// What `edits` put into fields. No text at all empties one.

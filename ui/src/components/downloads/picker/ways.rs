@@ -6,8 +6,8 @@ use soulbeet_i18n::{use_i18n, Translator};
 use super::super::focus;
 use super::{edit_draft, ImportButton, Locks, PickerNotice};
 use crate::{
-    ChangingWords, FieldLook, IconChevronDown, IconChevronUp, IconLink, IconMusic, IconPencil,
-    TextInput,
+    show_whole, ChangingWords, FieldLook, IconChevronDown, IconChevronUp, IconLink, IconMusic,
+    IconPencil, TextInput,
 };
 
 /// The field or the fields of a way, with the button that imports it.
@@ -30,6 +30,16 @@ pub(super) fn WayForm(
     let kind = (draft.found.as_ref()).map_or(MatchKind::Album, |found| found.kind);
     let is_ready = draft.choice(way).is_some();
     let submit = use_callback(move |()| on_import.call(way));
+    // The focus alone shows no more than the field, at the edge of the window without its button.
+    let id = use_hook(|| format!("match-way-{}", dioxus::core::current_scope_id().0));
+    use_effect({
+        let id = id.clone();
+        move || {
+            if autofocus {
+                show_whole(&id);
+            }
+        }
+    });
     let hint = (draft.found.as_ref())
         .filter(|found| way == ImportWay::Tags && !leads && found.missing_tags)
         .map(|found| missing_tags_text(t, found.kind));
@@ -38,7 +48,7 @@ pub(super) fn WayForm(
         _ => t.downloads_picker_link_import(),
     };
     rsx! {
-        div { class: if leads { "" } else { "mt-[4px] mb-[12px]" },
+        div { id, class: if leads { "scroll-mb-[14px]" } else { "mt-[4px] mb-[12px]" },
             if let Some(hint) = hint {
                 p { class: "mb-[12px] text-[13px] leading-[19px] text-beet-text-secondary", "{hint}" }
             }
