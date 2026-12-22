@@ -62,6 +62,7 @@ import org.soulbeet.app.ui.components.DotsMenu
 import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.MenuEntry
 import org.soulbeet.app.ui.components.OfflineCircle
+import org.soulbeet.app.ui.components.OfflineRemovalEntry
 import org.soulbeet.app.ui.components.SheetList
 import org.soulbeet.app.ui.components.sheetSection
 import org.soulbeet.app.ui.localizedCompactPreparationPillLabel
@@ -104,6 +105,7 @@ internal fun MixDetailSheet(
     onTogglePin: (FfiPinTarget, String) -> Unit,
     /** Goes on with an offline copy that is not complete. */
     onKeepOffline: (FfiPinTarget, String) -> Unit = { _, _ -> },
+    onRemoveOfflineCopy: (FfiPinTarget, String) -> Unit = { _, _ -> },
     onRefreshMix: () -> Unit = {},
     onSaveAsPlaylist: (name: String, comment: String?) -> Unit = { _, _ -> },
     onStarTrack: (FfiTrack) -> Unit,
@@ -139,7 +141,8 @@ internal fun MixDetailSheet(
         }
     }
     val isPinned = state.pinnedTargets.any { it.target == pinTarget }
-    val downloadProgress = state.pinningTargets[pinTarget]
+    val downloadProgress =
+        offlineProgress(state.pinningTargets[pinTarget], isPinned, detail.tracks, state.offlineTrackIds)
     var showSaveDialog by remember(mix.slug) { mutableStateOf(false) }
 
     if (showSaveDialog) {
@@ -273,7 +276,7 @@ internal fun MixDetailSheet(
                     offline = {
                         OfflineCircle(
                             kept = isPinned,
-                            progress = offlineProgress(downloadProgress, isPinned, detail.tracks, state.offlineTrackIds),
+                            progress = downloadProgress,
                             enabled = hasTracks || isPinned || downloadProgress != null,
                             onToggle = { onTogglePin(pinTarget, mixTitle) },
                             onRest = { onKeepOffline(pinTarget, mixTitle) },
@@ -299,6 +302,7 @@ internal fun MixDetailSheet(
                                 Icons.AutoMirrored.Rounded.PlaylistAdd, stringResource(R.string.mix_detail_save_as_playlist),
                                 { showSaveDialog = true }, hint = offline ?: empty, enabled = online && hasTracks,
                             )
+                            OfflineRemovalEntry(downloadProgress) { onRemoveOfflineCopy(pinTarget, mixTitle) }
                         }
                     },
                 )

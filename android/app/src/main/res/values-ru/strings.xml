@@ -76,7 +76,7 @@
     <string name="android_comp_rate_stars_cd">Поставить %1$s из 5</string>
     <string name="android_comp_rated_stars_cd">Оценка %1$s из 5 звёзд</string>
     <string name="android_comp_remove_dl_target_cd">Удалить офлайн-загрузку для %1$s</string>
-    <string name="android_comp_remove_incomplete_dl_cd">Удалить неполную загрузку для %1$s</string>
+    <string name="android_comp_rest_dl_cd">Загрузить остальное из %1$s</string>
     <string name="android_comp_seasonal_blend_sub">%1$s · %2$s · Нажмите для настройки</string>
     <string name="android_comp_seasonal_preparing">Подготовка сезонного фокуса</string>
     <string name="android_comp_seasonal_spotlight">СЕЗОННЫЙ ФОКУС</string>
@@ -223,6 +223,7 @@
     <string name="android_library_album_actions_cd">Действия с альбомом</string>
     <string name="android_library_albums_count_upper">АЛЬБОМЫ (%1$d)</string>
     <string name="android_library_all_tracks_count_upper">ВСЕ ТРЕКИ (%1$d)</string>
+    <string name="android_library_artist_actions_cd">Действия с исполнителем</string>
     <string name="android_library_asc_short">ВОЗР</string>
     <string name="android_library_cat_albums">Альбомы</string>
     <string name="android_library_cat_artists">Исполнители</string>

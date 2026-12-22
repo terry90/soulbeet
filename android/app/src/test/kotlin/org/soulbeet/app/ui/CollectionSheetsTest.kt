@@ -113,7 +113,8 @@ class CollectionSheetsTest {
         ContainerDetailSheet(
             detail = detail.value, state = state.value, artAuthority = "test.art", onDismiss = {},
             onPlayAll = { done += "play" }, onShuffleAll = { done += "shuffle" }, onPlayIndex = {},
-            onTogglePin = { done += "keep" }, onKeepOffline = { done += "rest" }, onStarTrack = {},
+            onTogglePin = { done += "keep" }, onKeepOffline = { done += "rest" },
+            onRemoveOfflineCopy = { done += "remove copy" }, onStarTrack = {},
             onAddToPlaylist = {}, onShareTrack = {}, onShareAlbum = { done += "share ${it.id}" },
             onRemoveFromPlaylist = {}, onRemoveFromLibrary = {}, onRenamePlaylist = { _, _ -> },
             onDeletePlaylist = { false }, onDeleteAlbum = { done += "delete" }, onAddAllToQueue = { done += "queue" },
@@ -327,6 +328,58 @@ class CollectionSheetsTest {
     }
 
     @Test
+    fun aCopyThatNeverGetsCompleteCanBeRemovedFromTheMenu() {
+        fun incomplete(kept: ContainerDetailUi) = AppUiState(
+            pinningTargets = mapOf(requireNotNull(kept.pinTarget) to PinDownloadProgress(0, 1, PinDownloadPhase.INCOMPLETE)),
+            offlineTrackIds = tracks.drop(1).map { it.id }.toSet(),
+        )
+        detail.value = album.copy(isPinned = true)
+        state.value = incomplete(detail.value)
+        showContainer()
+        named("Download the rest (5 of 6)").assertIsEnabled()
+        open("Album actions", "album-menu-incomplete")
+        assertEquals(
+            listOf("Add to Queue", "Add to Playlist", "Share Album", "Editions", "Remove offline copy", "Delete Album"),
+            entries(),
+        )
+        named("Remove offline copy").performClick()
+        val artist = album.copy(
+            kind = ContainerKind.ARTIST, pinTarget = FfiPinTarget.Artist("ar-1"), isPinned = true,
+        )
+        compose.runOnIdle {
+            assertEquals("remove copy", done.last())
+            detail.value = playlist.copy(isPinned = true)
+            state.value = incomplete(detail.value)
+        }
+        open("Playlist actions")
+        assertTrue("${entries()}", "Remove offline copy" in entries())
+        named("Remove offline copy").performClick()
+        compose.runOnIdle {
+            detail.value = artist
+            state.value = incomplete(artist)
+        }
+        open("Artist actions")
+        assertEquals(listOf("Remove offline copy"), entries())
+        // The menu stays as it is when the last song comes in.
+        compose.runOnIdle { state.value = AppUiState(offlineTrackIds = tracks.map { it.id }.toSet()) }
+        assertEquals(listOf("Remove offline copy"), entries())
+        // The circle has these words too by now.
+        compose.onNode(hasClickAction() and hasText("Remove offline copy")).performClick()
+        compose.runOnIdle {
+            assertEquals(3, done.count { it == "remove copy" })
+            detail.value = artist.copy(isPinned = false)
+        }
+        named("Artist actions").assertDoesNotExist()
+    }
+
+    @Test
+    fun aKeptPlaylistWithoutSongsIsNotComplete() {
+        detail.value = playlist.copy(isPinned = true, tracks = emptyList())
+        showContainer()
+        named("Stop download (waiting)").assertIsEnabled()
+    }
+
+    @Test
     fun theButtonsStandBeforeTheSongsOfAnAlbumAndStayWhereTheyAre() {
         detail.value = album.copy(tracks = emptyList(), songCount = tracks.size, isLoading = true)
         showContainer()
@@ -371,6 +424,7 @@ class CollectionSheetsTest {
             compose.runOnIdle {
                 state.value = AppUiState(
                     pinningTargets = listOfNotNull(progress).associateBy { requireNotNull(album.pinTarget) },
+                    offlineTrackIds = tracks.take(progress?.completed ?: 0).map { it.id }.toSet(),
                 )
                 detail.value = album.copy(isPinned = kept)
             }

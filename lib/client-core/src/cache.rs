@@ -26,7 +26,9 @@ use crate::subsonic::{
 };
 
 mod budget;
+mod kept;
 use budget::{AudioReservation, AudioTransfers};
+pub use kept::PendingPin;
 
 /// Files that still need a transfer, including unavailable documents. Only an
 /// explicit save can request a new copy of an inaccessible file.
@@ -375,9 +377,13 @@ impl CacheManager {
 
     pub async fn set_policy(&self, policy: CachePolicy) -> CoreResult<()> {
         let _guard = self.cache_lock.lock().await;
-        let changed_limit = policy.max_bytes != self.policy.read().await.max_bytes;
+        let previous_limit = self.policy.read().await.max_bytes;
+        let changed_limit = policy.max_bytes != previous_limit;
         if changed_limit {
             self.apply_limit_locked(policy.max_bytes).await?;
+        }
+        if policy.max_bytes > previous_limit {
+            self.note_kept_downloads_locked(|kept| kept.retry_failed()).await?;
         }
         self.clear_disabled_automatic_pins_locked(&policy).await?;
         *self.policy.write().await = policy;
@@ -513,6 +519,9 @@ impl CacheManager {
         let tracks = self.resolve_pin_target_tracks(target).await?;
         let plan = self.download_plan(&tracks).await?;
         let recovery_paths = if manual {
+            let first = self.manual_pin_recovery(target).await?.is_none();
+            let missing = !plan.pending.is_empty();
+            self.note_kept_downloads_locked(|kept| kept.ask(target, &tracks, first, missing)).await?;
             serde_json::to_string(&plan.inaccessible)?
         } else {
             "{}".to_owned()
@@ -543,21 +552,26 @@ impl CacheManager {
         })
     }
 
-    /// A delayed worker must never recreate a removed pin or treat a lost
-    /// folder grant as a request to download the whole collection again.
-    pub async fn pending_manual_pin_tracks(&self, target: &PinTarget) -> CoreResult<Vec<String>> {
-        let _guard = self.cache_lock.lock().await;
+    /// The saved recovery paths of a manual pin, or `None` where there is no such pin.
+    async fn manual_pin_recovery(&self, target: &PinTarget) -> CoreResult<Option<String>> {
         let (kind, id) = target.as_db_pair();
-        let Some(paths) = sqlx::query_scalar::<_, String>(
+        Ok(sqlx::query_scalar(
             "SELECT recovery_paths_json FROM offline_pins
              WHERE target_kind = ? AND target_id = ? AND is_manual",
         )
         .bind(kind)
-        .bind(&id)
+        .bind(id)
         .fetch_optional(&self.pool)
-        .await?
-        else {
-            return Ok(Vec::new());
+        .await?)
+    }
+
+    /// A delayed worker must never recreate a removed pin or treat a lost
+    /// folder grant as a request to download the whole collection again.
+    pub async fn pending_manual_pin_tracks(&self, target: &PinTarget) -> CoreResult<PendingPin> {
+        let _guard = self.cache_lock.lock().await;
+        let (kind, id) = target.as_db_pair();
+        let Some(paths) = self.manual_pin_recovery(target).await? else {
+            return Ok(PendingPin::default());
         };
         let tracks = self.resolve_pin_target_tracks(target).await?;
         let mut plan = self.download_plan(&tracks).await?;
@@ -590,7 +604,7 @@ impl CacheManager {
                 ));
             }
         }
-        Ok(plan.pending)
+        self.note_kept_downloads_locked(|kept| kept.pending(target, plan.pending)).await
     }
 
     async fn download_plan(&self, tracks: &[String]) -> CoreResult<DownloadPlan> {
@@ -637,6 +651,11 @@ impl CacheManager {
             .bind(id)
             .execute(&self.pool)
             .await?;
+        self.note_kept_downloads_locked(|kept| {
+            kept.forget(target);
+            kept.retry_failed();
+        })
+        .await?;
 
         self.recompute_pin_flags_locked().await?;
         self.enforce_budget_locked().await
@@ -670,6 +689,9 @@ impl CacheManager {
         for path in offline_paths {
             self.audio_storage.remove(&path).await;
         }
+        if removed_files {
+            self.note_kept_downloads_locked(|kept| kept.retry_failed()).await?;
+        }
         if pin_removed {
             self.recompute_pin_flags_locked().await?;
             self.enforce_budget_locked().await?;
@@ -686,6 +708,9 @@ impl CacheManager {
         let removed_files = !offline_paths.is_empty();
         for path in offline_paths {
             self.audio_storage.remove(&path).await;
+        }
+        if removed_files {
+            self.note_kept_downloads_locked(|kept| kept.retry_failed()).await?;
         }
         if pin_removed {
             self.recompute_pin_flags_locked().await?;
@@ -719,8 +744,13 @@ impl CacheManager {
         pin_source: Option<&str>,
         cancelled: &AtomicBool,
     ) -> CoreResult<OfflineTrackEntry> {
-        self.download_audio(track_id, profile, pinned, pin_source, cancelled, None)
-            .await
+        let result = self
+            .download_audio(track_id, profile, pinned, pin_source, cancelled, None)
+            .await;
+        if !cancelled.load(Ordering::Relaxed) {
+            self.note_download(track_id, &result).await?;
+        }
+        result
     }
 
     fn check_transfer(&self, cancelled: &AtomicBool) -> CoreResult<()> {

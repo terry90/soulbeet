@@ -3,10 +3,22 @@
 use client_core::models::PinTarget;
 use dioxus::prelude::*;
 use ui::{
-    use_i18n, CollectionCircle, IconAlertTriangle, IconClock, IconCloudCheck, IconDownload,
+    use_i18n, CollectionCircle, IconAlertTriangle, IconClock, IconCloudCheck, IconCloudOff,
+    IconDownload, StudioMenuItem, Translator,
 };
 
 use crate::desktop_state::{use_desktop_studio, OfflineCopy};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum OfflineLook {
+    /// On the page of a collection.
+    #[default]
+    Circle,
+    /// In a list, with a word or a count.
+    Chip,
+    /// On the card of an album.
+    Tile,
+}
 
 #[component]
 pub fn OfflineButton(
@@ -17,6 +29,7 @@ pub fn OfflineButton(
     /// How many of its `total` songs are here.
     saved: usize,
     total: usize,
+    #[props(default)] look: OfflineLook,
 ) -> Element {
     let mut studio = use_desktop_studio();
     let copy = studio.collections.offline_copy(&target, kept, saved, total);
@@ -25,33 +38,51 @@ pub fn OfflineButton(
             studio.collections.forget_finished_work(&target);
         }
     }));
-    rsx! {
-        OfflineCircle {
-            copy,
-            disabled: total == 0 && !kept,
-            on_click: move |()| match copy {
-                OfflineCopy::None | OfflineCopy::Incomplete { .. } => {
-                    studio.pin_target_offline(target.clone(), name.clone());
-                }
-                _ => studio.unpin_target_offline(target.clone(), name.clone()),
-            },
+    let on_click = use_callback(move |()| match copy {
+        OfflineCopy::None | OfflineCopy::Incomplete { .. } => {
+            studio.pin_target_offline(target.clone(), name.clone());
         }
+        OfflineCopy::Waiting | OfflineCopy::Loading { .. } => {
+            studio.stop_offline_download(target.clone(), name.clone());
+        }
+        OfflineCopy::Complete => studio.unpin_target_offline(target.clone(), name.clone()),
+    });
+    match look {
+        OfflineLook::Circle => rsx! {
+            OfflineCircle { copy, disabled: total == 0 && !kept, on_click }
+        },
+        OfflineLook::Chip => rsx! { OfflineChip { copy, saved, total, on_click } },
+        OfflineLook::Tile => rsx! { OfflineTile { copy, on_click } },
+    }
+}
+
+fn press_label(t: Translator, copy: OfflineCopy) -> String {
+    match copy {
+        OfflineCopy::None => t.library_offline_keep().to_string(),
+        OfflineCopy::Waiting => t.library_offline_waiting().to_string(),
+        OfflineCopy::Loading { done, total } => t.library_offline_loading(done, total),
+        OfflineCopy::Incomplete { done, total } => t.library_offline_incomplete(done, total),
+        OfflineCopy::Complete => t.library_offline_remove().to_string(),
+    }
+}
+
+#[component]
+fn OfflineSign(copy: OfflineCopy, size: u32) -> Element {
+    match copy {
+        OfflineCopy::None => rsx! { IconDownload { size } },
+        OfflineCopy::Waiting => rsx! { IconClock { size } },
+        OfflineCopy::Loading { done, total } => rsx! { Ring { done, total, size } },
+        OfflineCopy::Incomplete { .. } => rsx! { IconAlertTriangle { size } },
+        OfflineCopy::Complete => rsx! { IconCloudCheck { size } },
     }
 }
 
 #[component]
 pub fn OfflineCircle(copy: OfflineCopy, disabled: bool, on_click: EventHandler<()>) -> Element {
     let t = use_i18n();
-    let label = match copy {
-        OfflineCopy::None => t.library_offline_keep().to_string(),
-        OfflineCopy::Waiting => t.library_offline_waiting().to_string(),
-        OfflineCopy::Loading { done, total } => t.library_offline_loading(done, total),
-        OfflineCopy::Incomplete { done, total } => t.library_offline_incomplete(done, total),
-        OfflineCopy::Complete => t.library_offline_remove().to_string(),
-    };
     rsx! {
         CollectionCircle {
-            label,
+            label: press_label(t, copy),
             class: match copy {
                 OfflineCopy::Incomplete { .. } => "text-beet-gold",
                 OfflineCopy::Loading { .. } | OfflineCopy::Complete => "text-beet-leaf-text",
@@ -59,24 +90,102 @@ pub fn OfflineCircle(copy: OfflineCopy, disabled: bool, on_click: EventHandler<(
             },
             disabled,
             on_click,
-            match copy {
-                OfflineCopy::None => rsx! { IconDownload { size: 18 } },
-                OfflineCopy::Waiting => rsx! { IconClock { size: 18 } },
-                OfflineCopy::Loading { done, total } => rsx! { Ring { done, total } },
-                OfflineCopy::Incomplete { .. } => rsx! { IconAlertTriangle { size: 18 } },
-                OfflineCopy::Complete => rsx! { IconCloudCheck { size: 18 } },
+            OfflineSign { copy, size: 18 }
+        }
+    }
+}
+
+#[component]
+fn OfflineChip(
+    copy: OfflineCopy,
+    saved: usize,
+    total: usize,
+    on_click: EventHandler<()>,
+) -> Element {
+    let t = use_i18n();
+    let label = press_label(t, copy);
+    let look = match copy {
+        OfflineCopy::None => {
+            "bg-beet-surface-high border-beet-border-subtle text-beet-text-secondary hover:text-beet-leaf-text font-medium"
+        }
+        OfflineCopy::Incomplete { .. } => "bg-beet-surface-high border-beet-gold/35 text-beet-gold font-semibold",
+        OfflineCopy::Complete => "bg-beet-leaf-surface border-beet-leaf-solid/35 text-beet-leaf-text font-semibold",
+        _ => "bg-beet-surface-high border-beet-border-subtle text-beet-leaf-text font-semibold",
+    };
+    let word = match copy {
+        OfflineCopy::None => Some(t.library_desktop_pin_short()),
+        OfflineCopy::Complete => Some(t.library_desktop_pinned_short()),
+        _ => None,
+    };
+    rsx! {
+        button {
+            r#type: "button",
+            title: "{label}",
+            aria_label: word.is_none().then(|| label.clone()),
+            class: "inline-flex items-center gap-1 h-7 px-2.5 rounded-full border text-[11px] cursor-pointer shrink-0 {look}",
+            onclick: move |_| on_click.call(()),
+            OfflineSign { copy, size: 12 }
+            if let Some(word) = word {
+                span { "{word}" }
+            } else {
+                span { class: "tabular-nums-mono", "{saved}/{total}" }
             }
         }
     }
 }
 
 #[component]
-fn Ring(done: usize, total: usize) -> Element {
+fn OfflineTile(copy: OfflineCopy, on_click: EventHandler<()>) -> Element {
+    let label = press_label(use_i18n(), copy);
+    let look = match copy {
+        OfflineCopy::None => "text-beet-text-tertiary hover:text-beet-leaf-text hover:bg-beet-surface-high",
+        OfflineCopy::Incomplete { .. } => "bg-beet-surface-high text-beet-gold",
+        OfflineCopy::Complete => "bg-beet-leaf-surface text-beet-leaf-text",
+        _ => "bg-beet-surface-high text-beet-leaf-text",
+    };
+    rsx! {
+        button {
+            r#type: "button",
+            title: "{label}",
+            aria_label: "{label}",
+            class: "w-7 h-7 rounded-md inline-flex items-center justify-center cursor-pointer shrink-0 {look}",
+            onclick: move |evt| {
+                evt.stop_propagation();
+                on_click.call(());
+            },
+            OfflineSign { copy, size: 13 }
+        }
+    }
+}
+
+/// Gives up the whole offline copy, for a song that can never be downloaded. A menu that is open
+/// keeps its entries, whatever comes in meanwhile.
+#[component]
+pub fn OfflineRemovalItem(target: PinTarget, name: String, kept: bool, saved: usize, total: usize) -> Element {
+    let t = use_i18n();
+    let mut studio = use_desktop_studio();
+    let offered = use_hook(|| {
+        let copy = studio.collections.offline_copy(&target, kept, saved, total);
+        matches!(copy, OfflineCopy::Incomplete { .. })
+    });
+    rsx! {
+        if offered {
+            StudioMenuItem {
+                icon: rsx! { IconCloudOff { size: 16 } },
+                label: t.library_offline_remove(),
+                on_pick: move |()| studio.unpin_target_offline(target.clone(), name.clone()),
+            }
+        }
+    }
+}
+
+#[component]
+fn Ring(done: usize, total: usize, size: u32) -> Element {
     let share = done * 100 / total.max(1);
     rsx! {
         svg {
-            width: "18",
-            height: "18",
+            width: "{size}",
+            height: "{size}",
             view_box: "0 0 18 18",
             fill: "none",
             stroke: "currentColor",

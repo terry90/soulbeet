@@ -16,7 +16,7 @@ use crate::desktop_state::{
     desktop_cover_art_url, load_album_detail, load_tracks_for_album, use_desktop_studio,
     DesktopStudio, OfflineCopy,
 };
-use crate::offline_button::{OfflineButton, OfflineCircle};
+use crate::offline_button::{OfflineButton, OfflineCircle, OfflineRemovalItem};
 
 pub fn play_local_album(
     mut studio: DesktopStudio,
@@ -337,6 +337,13 @@ pub fn LocalAlbumDetail(
                                     tone: MenuTone::Accent,
                                     disabled: !can.editions,
                                     on_pick: move |()| editions_of.set(Some(to_editions.clone())),
+                                }
+                                OfflineRemovalItem {
+                                    target: PinTarget::Album(album.id.clone()),
+                                    name: album.name.clone(),
+                                    kept: is_pinned,
+                                    saved,
+                                    total: album_tracks.len(),
                                 }
                                 StudioMenuDivider {}
                                 StudioMenuItem {

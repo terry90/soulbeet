@@ -42,6 +42,9 @@ use tokio::sync::{Mutex, Notify};
 #[path = "engine/discovery_play.rs"]
 mod discovery_play;
 
+#[path = "engine/kept_downloads.rs"]
+mod kept_downloads;
+
 #[path = "engine/playlist_mixes.rs"]
 mod playlist_mixes;
 
@@ -1759,7 +1762,7 @@ async fn manual_pins_survive_offline_and_recheck_files_without_restoring_removed
     let pin = PinTarget::Track("s1".into());
     core.set_offline_only(true);
     assert_eq!(core.pin(&pin).await.unwrap(), ["s1"]);
-    assert_eq!(core.cache().pending_manual_pin_tracks(&pin).await.unwrap(), ["s1"]);
+    assert_eq!(core.cache().pending_manual_pin_tracks(&pin).await.unwrap().missing, ["s1"]);
 
     core.set_offline_only(false);
     let entry = core
@@ -1767,9 +1770,9 @@ async fn manual_pins_survive_offline_and_recheck_files_without_restoring_removed
         .await
         .unwrap();
     assert!(entry.pinned);
-    assert!(core.cache().pending_manual_pin_tracks(&pin).await.unwrap().is_empty());
+    assert!(core.cache().pending_manual_pin_tracks(&pin).await.unwrap().missing.is_empty());
     tokio::fs::write(&entry.local_path, b"partial").await.unwrap();
-    assert_eq!(core.cache().pending_manual_pin_tracks(&pin).await.unwrap(), ["s1"]);
+    assert_eq!(core.cache().pending_manual_pin_tracks(&pin).await.unwrap().missing, ["s1"]);
     core.set_offline_only(true);
     assert!(matches!(
         core.resolve_playback_source("s1", &AudioQualityProfile::LosslessFlac).await,
@@ -1777,10 +1780,10 @@ async fn manual_pins_survive_offline_and_recheck_files_without_restoring_removed
     ));
 
     tokio::fs::remove_file(entry.local_path).await.unwrap();
-    assert_eq!(core.cache().pending_manual_pin_tracks(&pin).await.unwrap(), ["s1"]);
+    assert_eq!(core.cache().pending_manual_pin_tracks(&pin).await.unwrap().missing, ["s1"]);
 
     core.unpin(&pin).await.unwrap();
-    assert!(core.cache().pending_manual_pin_tracks(&pin).await.unwrap().is_empty());
+    assert!(core.cache().pending_manual_pin_tracks(&pin).await.unwrap().missing.is_empty());
     assert!(core.list_pinned_targets().await.unwrap().is_empty());
 }
 
@@ -10518,6 +10521,7 @@ async fn auto_pin_drive_mix_pins_rotates_evicts_and_releases_on_toggle_off() {
         .pending_manual_pin_tracks(&PinTarget::DriveMix)
         .await
         .unwrap()
+        .missing
         .is_empty());
 
     // Re-running auto-cache rules recomputes pins: d1 & d2 become unpinned and are evicted under the 2500-byte budget!
@@ -12259,21 +12263,24 @@ async fn manual_pins_migration_preserves_desktop_dynamic_pins() {
         core.cache()
             .pending_manual_pin_tracks(&PinTarget::Starred)
             .await
-            .unwrap(),
+            .unwrap()
+            .missing,
         vec!["trk-star".to_string()]
     );
     assert_eq!(
         core.cache()
             .pending_manual_pin_tracks(&PinTarget::WeeklyRadar)
             .await
-            .unwrap(),
+            .unwrap()
+            .missing,
         vec!["trk-radar".to_string()]
     );
     assert_eq!(
         core.cache()
             .pending_manual_pin_tracks(&PinTarget::SeasonalPack("winter-pack".into()))
             .await
-            .unwrap(),
+            .unwrap()
+            .missing,
         vec!["trk-season".to_string()]
     );
 }
@@ -12325,7 +12332,8 @@ async fn manual_pins_migration_respects_android_auto_pin_policy_and_is_one_shot(
         core.cache()
             .pending_manual_pin_tracks(&PinTarget::Starred)
             .await
-            .unwrap(),
+            .unwrap()
+            .missing,
         vec!["trk-star".to_string()]
     );
     assert!(core
@@ -12333,6 +12341,7 @@ async fn manual_pins_migration_respects_android_auto_pin_policy_and_is_one_shot(
         .pending_manual_pin_tracks(&PinTarget::DriveMix)
         .await
         .unwrap()
+        .missing
         .is_empty());
 
     // Disabling auto_pin_drive_mix removes the automatic drive_mix pin while leaving manual pins intact.

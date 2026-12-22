@@ -145,12 +145,14 @@ Every album, playlist and mix has **Play**, **Shuffle** and three dots for every
 | Button | What it means | What it does |
 |---|---|---|
 | Arrow | Nothing is kept here. | Keeps every song offline. |
-| Clock | Another download comes first. | Stops the download. |
-| Ring | Songs are downloading. The ring shows how many are done. | Stops the download. |
-| Warning sign | Some songs are missing on this device. | Downloads the rest. |
+| Clock | Another download comes first. | Stops the download, see below. |
+| Ring | Songs are downloading. The ring shows how many are done. | Stops the download, see below. |
+| Warning sign | Some songs could not be downloaded, or you stopped the download. | Downloads the rest. |
 | Green cloud with a check | Every song is kept. | Removes the offline copy. Your library keeps the music. |
 
 Songs that come into kept music later, for example when you refresh a mix, are downloaded too. The green cloud returns when they are on the device.
+
+If you stop the first download, nothing is kept. If you stop a later one, the songs that are already on the device stay, and the rest waits until you ask for it. A song that fails is tried again after 15 minutes, then after an hour, then once a day, and at once when you press the warning sign or make room. While the warning sign shows, the three dots also offer **Remove offline copy**.
 
 - **Album:** add it to the queue or a playlist, share it, look at its other **Editions** or delete it. In a wide browser window, **Editions** has a button of its own. Sharing, editions and deletion need the server.
 - **Playlist:** edit, duplicate or delete it. Smart playlists can only be duplicated.

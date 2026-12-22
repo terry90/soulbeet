@@ -1,5 +1,6 @@
 //! What can be done with a whole album, playlist or mix.
 
+use client_core::cache::PendingPin;
 use client_core::error::CoreError;
 use client_core::models::{LocalAlbum, PinTarget};
 use dioxus::prelude::*;
@@ -22,7 +23,19 @@ pub struct PlaylistAddition {
 pub(super) enum OfflineWork {
     Waiting,
     Loading { left: usize },
+    /// A song is missing although it was asked for.
     Failed,
+}
+
+impl OfflineWork {
+    /// What is said of a kept collection while nothing of it is loading.
+    pub(super) fn at_rest(pending: &Result<PendingPin, CoreError>) -> Option<Self> {
+        match pending {
+            Ok(pending) if pending.missing.is_empty() => None,
+            Ok(pending) if !pending.incomplete => Some(Self::Waiting),
+            _ => Some(Self::Failed),
+        }
+    }
 }
 
 /// How much of a collection is saved on this computer.
@@ -39,7 +52,7 @@ impl OfflineCopy {
     fn new(kept: bool, saved: usize, total: usize, work: Option<OfflineWork>) -> Self {
         match work {
             _ if !kept => Self::None,
-            _ if saved >= total => Self::Complete,
+            _ if total > 0 && saved >= total => Self::Complete,
             Some(OfflineWork::Loading { left }) => Self::Loading { done: total.saturating_sub(left), total },
             Some(OfflineWork::Failed) => Self::Incomplete { done: saved, total },
             Some(OfflineWork::Waiting) | None => Self::Waiting,
@@ -78,6 +91,11 @@ impl Collections {
         let mut all = self.offline_work.write();
         all.retain(|(other, _)| other != target);
         all.extend(work.map(|work| (target.clone(), work)));
+    }
+
+    pub(super) fn is_loading(self, target: &PinTarget) -> bool {
+        let all = self.offline_work.peek();
+        all.iter().any(|(other, work)| other == target && matches!(work, OfflineWork::Loading { left } if *left > 0))
     }
 
     /// The songs of `target` were read again after its last download.
@@ -256,6 +274,20 @@ mod tests {
         assert_eq!(OfflineCopy::new(true, 12, 12, Some(Failed)), OfflineCopy::Complete);
         assert_eq!(OfflineCopy::new(false, 12, 12, None), OfflineCopy::None);
         assert_eq!(OfflineCopy::new(false, 3, 12, Some(Loading { left: 1 })), OfflineCopy::None);
+        // Nothing of nothing is no copy.
+        assert_eq!(OfflineCopy::new(true, 0, 0, None), OfflineCopy::Waiting);
+    }
+
+    #[test]
+    fn a_copy_with_a_song_that_failed_is_incomplete_until_every_song_is_here() {
+        let pending = |missing: usize, incomplete| {
+            let missing = vec!["song".to_string(); missing];
+            OfflineWork::at_rest(&Ok(PendingPin { due: missing.clone(), missing, incomplete }))
+        };
+        assert_eq!(pending(2, true), Some(OfflineWork::Failed));
+        assert_eq!(pending(2, false), Some(OfflineWork::Waiting));
+        assert_eq!(pending(0, true), None);
+        assert_eq!(OfflineWork::at_rest(&Err(CoreError::AudioStorageFull)), Some(OfflineWork::Failed));
     }
 
     #[test]

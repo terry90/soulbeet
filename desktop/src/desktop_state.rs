@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
+use client_core::cache::PendingPin;
 use client_core::error::{CoreError, CoreResult};
 use client_core::models::{
     AudioQualityProfile, CachePolicy, CacheStats, ClientConfig, ConnectCommandDto,
@@ -741,6 +742,14 @@ pub struct HomeSnapshot {
 pub struct DesktopPlaylist {
     pub playlist: LocalPlaylist,
     pub is_pinned: bool,
+    pub songs: SavedSongs,
+}
+
+/// How many of the songs of a collection are saved on this computer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SavedSongs {
+    pub saved: usize,
+    pub total: usize,
 }
 
 /// Builds a webview-safe local cover-art URL routed through `use_asset_handler("cover-art", ...)`.
@@ -1163,6 +1172,16 @@ pub async fn load_pinned_targets(core: &SoulbeetCore) -> HashSet<(String, String
         .collect()
 }
 
+async fn kept_targets(core: &SoulbeetCore) -> Vec<PinTarget> {
+    match core.list_pinned_targets().await {
+        Ok(pins) => pins.into_iter().map(|pin| pin.target).collect(),
+        Err(err) => {
+            tracing::warn!("Failed to list offline pins: {err}");
+            Vec::new()
+        }
+    }
+}
+
 pub async fn load_pending_discovery_map(
     core: &SoulbeetCore,
 ) -> HashMap<String, LocalDiscoveryTrack> {
@@ -1342,6 +1361,14 @@ pub async fn load_desktop_playlists(core: &SoulbeetCore) -> Vec<DesktopPlaylist>
     .unwrap_or_default();
 
     let drive_mix_pinned = pins.contains(&("drive_mix".to_string(), "drive_mix".to_string()));
+    let songs = load_saved_songs(
+        core,
+        "SELECT pt.playlist_id, COUNT(d.track_id), COUNT(*)
+         FROM playlist_tracks pt JOIN tracks t ON t.id = pt.track_id
+         LEFT JOIN offline_download_status d ON d.track_id = t.id AND d.is_current
+         GROUP BY pt.playlist_id",
+    )
+    .await;
     rows.into_iter()
         .map(|playlist| {
             let is_drive_priority = playlist.offline_priority
@@ -1359,15 +1386,26 @@ pub async fn load_desktop_playlists(core: &SoulbeetCore) -> Vec<DesktopPlaylist>
                         && pins.contains(&("seasonal_pack".to_string(), slug.clone()))
                 })
                 || (drive_mix_pinned && is_drive_priority);
-            DesktopPlaylist {
-                playlist,
-                is_pinned,
-            }
+            let songs = songs.get(&playlist.id).copied().unwrap_or_default();
+            DesktopPlaylist { playlist, is_pinned, songs }
         })
         .collect()
 }
 
-pub async fn load_library_albums(core: &SoulbeetCore, offline_only: bool) -> Vec<(LocalAlbum, bool)> {
+/// `sql` selects the id of a collection, its saved songs and all of them.
+async fn load_saved_songs(core: &SoulbeetCore, sql: &str) -> HashMap<String, SavedSongs> {
+    let rows = sqlx::query_as::<_, (String, i64, i64)>(sql).fetch_all(core.pool()).await;
+    rows.unwrap_or_default()
+        .into_iter()
+        .map(|(id, saved, total)| (id, SavedSongs { saved: saved as usize, total: total as usize }))
+        .collect()
+}
+
+/// The albums of the library, with the songs of those that are kept offline.
+pub async fn load_library_albums(
+    core: &SoulbeetCore,
+    offline_only: bool,
+) -> Vec<(LocalAlbum, Option<SavedSongs>)> {
     let pins = load_pinned_targets(core).await;
     let rows = if offline_only {
         sqlx::query_as::<_, LocalAlbum>(
@@ -1392,10 +1430,19 @@ pub async fn load_library_albums(core: &SoulbeetCore, offline_only: bool) -> Vec
         .unwrap_or_default()
     };
 
+    let songs = load_saved_songs(
+        core,
+        "SELECT t.album_id, COUNT(d.track_id), COUNT(*)
+         FROM offline_pins p JOIN tracks t ON t.album_id = p.target_id
+         LEFT JOIN offline_download_status d ON d.track_id = t.id AND d.is_current
+         WHERE p.target_kind = 'album' GROUP BY t.album_id",
+    )
+    .await;
     rows.into_iter()
         .map(|alb| {
             let pinned = pins.contains(&("album".to_string(), alb.id.clone()));
-            (alb, pinned)
+            let kept = pinned.then(|| songs.get(&alb.id).copied().unwrap_or_default());
+            (alb, kept)
         })
         .collect()
 }
@@ -2459,6 +2506,8 @@ struct PinDownloads {
     serial: tokio::sync::Mutex<()>,
     active: Mutex<Option<PinTarget>>,
     cancelled: AtomicBool,
+    /// When songs that failed are asked for again.
+    retry_at: Mutex<Option<i64>>,
 }
 
 impl PinDownloads {
@@ -2472,22 +2521,26 @@ impl PinDownloads {
 
     /// Call while holding `serial`. Register cancellation before the first
     /// await so unpinning while SQLite checks a large collection also wins.
+    /// Answers how many songs came in and how the collection stands, `None` when it was stopped.
     async fn download_pinned_tracks(
         &self,
         core: &SoulbeetCore,
         target: &PinTarget,
         mut left: impl FnMut(usize),
-    ) -> Result<Option<(usize, usize)>, CoreError> {
+    ) -> Result<Option<(usize, PendingPin)>, CoreError> {
         {
             let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
             *active = Some(target.clone());
             self.cancelled.store(false, Ordering::Relaxed);
         }
-        let missing = core.cache().pending_manual_pin_tracks(target).await?;
+        let pending = core.cache().pending_manual_pin_tracks(target).await?;
         let (_, source) = target.as_db_pair();
         let mut completed = 0;
-        for id in &missing {
-            left(missing.len() - completed);
+        for id in &pending.due {
+            // A try that the listener did not ask for leaves the sign of an incomplete copy alone.
+            if !pending.incomplete {
+                left(pending.missing.len() - completed);
+            }
             if self.cancelled.load(Ordering::Relaxed) || core.is_offline_only() {
                 return Ok(None);
             }
@@ -2508,8 +2561,8 @@ impl PinDownloads {
                 Err(err) => tracing::warn!("Failed to download pinned track {id}: {err}"),
             }
         }
-        Ok((!self.cancelled.load(Ordering::Relaxed))
-            .then_some((completed, missing.len() - completed)))
+        let pending = core.cache().pending_manual_pin_tracks(target).await?;
+        Ok((!self.cancelled.load(Ordering::Relaxed)).then_some((completed, pending)))
     }
 }
 
@@ -7233,6 +7286,18 @@ impl DesktopStudio {
         synced.map(|_| ())
     }
 
+    async fn say_what_is_missing(&self, core: &Arc<SoulbeetCore>, kept: &[PinTarget]) {
+        for target in kept {
+            let pending = core.cache().pending_manual_pin_tracks(target).await;
+            if !self.is_current_core(core) {
+                return;
+            }
+            if !self.collections.is_loading(target) {
+                self.collections.set_offline_work(target, OfflineWork::at_rest(&pending));
+            }
+        }
+    }
+
     /// Once the library is current, repair missing or replaced audio for manual
     /// pins. Serialize with explicit downloads and never recreate a removed pin.
     fn refresh_pinned_downloads(
@@ -7243,95 +7308,96 @@ impl DesktopStudio {
         let mut studio = *self;
         let downloads = self.pin_downloads.peek().clone();
         spawn_studio_task(self.pin_downloads, async move {
-            if !studio.is_current_core(&core) || core.is_offline_only() {
+            if !studio.is_current_core(&core) {
                 return;
             }
             let targets = match &requested {
                 Some((target, _)) => vec![target.clone()],
-                None => match core.list_pinned_targets().await {
-                    Ok(pins) => pins.into_iter().map(|pin| pin.target).collect(),
-                    Err(err) => {
-                        tracing::warn!("Failed to list offline pins: {err}");
-                        return;
-                    }
-                },
+                None => kept_targets(&core).await,
             };
-            if !studio.is_current_core(&core) {
+            studio.say_what_is_missing(&core, &targets).await;
+            if !studio.is_current_core(&core) || core.is_offline_only() {
                 return;
             }
             let work = studio.collections;
-            for target in &targets {
-                work.set_offline_work(target, Some(OfflineWork::Waiting));
-            }
             let mut changed = false;
-            let mut open = targets.into_iter();
-            while let Some(target) = open.next() {
+            for target in targets {
                 let _guard = downloads.serial.lock().await;
                 if !studio.is_current_core(&core) {
                     return;
-                }
-                if core.is_offline_only() {
-                    work.set_offline_work(&target, None);
-                    continue;
                 }
                 let progress = |left| {
                     if studio.is_current_core(&core) {
                         work.set_offline_work(&target, Some(OfflineWork::Loading { left }));
                     }
                 };
-                let (completed, remaining) =
-                    match downloads.download_pinned_tracks(&core, &target, progress).await {
-                        Ok(None) => {
-                            if studio.is_current_core(&core) {
-                                work.set_offline_work(&target, None);
-                            }
-                            continue;
-                        }
-                        Ok(Some(result)) => result,
-                        Err(CoreError::AudioStorageFull) => {
-                            if !studio.is_current_core(&core) {
-                                return;
-                            }
-                            if requested.is_some() {
-                                let t = studio.settings_translator();
-                                studio.show_notice(t.settings_desktop_storage_full());
-                            }
-                            for target in std::iter::once(target).chain(open) {
-                                work.set_offline_work(&target, Some(OfflineWork::Failed));
-                            }
-                            // The batch can have finished earlier songs before reaching the limit.
-                            changed = true;
-                            break;
-                        }
-                        Err(err) => {
-                            tracing::warn!("Failed to check offline pin: {err}");
-                            if studio.is_current_core(&core) {
-                                work.set_offline_work(&target, Some(OfflineWork::Failed));
-                            }
-                            continue;
-                        }
-                    };
+                let ended = downloads.download_pinned_tracks(&core, &target, progress).await;
                 if !studio.is_current_core(&core) {
                     return;
                 }
-                changed |= completed > 0;
-                work.set_offline_work(
-                    &target,
-                    Some(if remaining > 0 {
-                        OfflineWork::Failed
-                    } else {
-                        OfflineWork::Loading { left: 0 }
-                    }),
-                );
-                if let Some((_, label)) = &requested {
-                    if remaining > 0 {
-                        let t = studio.settings_translator();
-                        studio.show_notice(t.library_offline_partly_toast(label));
+                let t = studio.settings_translator();
+                match ended {
+                    Ok(Some((completed, pending))) => {
+                        changed |= completed > 0;
+                        if pending.missing.is_empty() {
+                            work.set_offline_work(&target, Some(OfflineWork::Loading { left: 0 }));
+                            continue;
+                        }
+                        work.set_offline_work(&target, OfflineWork::at_rest(&Ok(pending)));
+                        if let Some((_, label)) = &requested {
+                            studio.show_notice(t.library_offline_partly_toast(label));
+                        }
+                        continue;
                     }
+                    Ok(None) => {}
+                    Err(CoreError::AudioStorageFull) => {
+                        // Earlier songs can have come in before the limit was reached.
+                        changed = true;
+                        if requested.is_some() {
+                            studio.show_notice(t.settings_desktop_storage_full());
+                        }
+                    }
+                    Err(err) => tracing::warn!("Failed to check offline pin: {err}"),
                 }
+                let pending = core.cache().pending_manual_pin_tracks(&target).await;
+                if !studio.is_current_core(&core) {
+                    return;
+                }
+                work.set_offline_work(&target, OfflineWork::at_rest(&pending));
             }
-            if changed && studio.is_current_core(&core) {
+            if changed {
                 studio.refresh_pin_state(&core).await;
+            }
+            if let Ok(Some(at)) = core.cache().next_pin_retry_at().await {
+                studio.retry_pinned_downloads_at(at);
+            }
+        });
+    }
+
+    /// Asks again for the songs that failed, also when no sync comes along.
+    fn retry_pinned_downloads_at(&self, at: i64) {
+        let downloads = self.pin_downloads.peek().clone();
+        {
+            let mut planned = downloads.retry_at.lock().unwrap_or_else(|e| e.into_inner());
+            if planned.is_some_and(|planned| planned <= at) {
+                return;
+            }
+            *planned = Some(at);
+        }
+        let mut studio = *self;
+        spawn_studio_task(self.pin_downloads, async move {
+            let wait = at.saturating_sub(Utc::now().timestamp()).max(0) as u64 + 1;
+            tokio::time::sleep(Duration::from_secs(wait)).await;
+            {
+                let mut planned = downloads.retry_at.lock().unwrap_or_else(|e| e.into_inner());
+                if *planned != Some(at) {
+                    return;
+                }
+                *planned = None;
+            }
+            let core = studio.core.peek().clone();
+            if let Some(core) = core {
+                studio.refresh_pinned_downloads(core, None);
             }
         });
     }
@@ -7370,6 +7436,31 @@ impl DesktopStudio {
                     tracing::warn!("Failed to pin music: {err}");
                     studio.show_notice(t.library_offline_keep_failed_toast(&label));
                 }
+            }
+        });
+    }
+
+    /// Stops what is on its way and keeps the songs that are here. Only a first download is given
+    /// up as a whole.
+    pub fn stop_offline_download(&mut self, target: PinTarget, label: String) {
+        let Some(core) = self.core.peek().clone() else {
+            return;
+        };
+        self.pin_downloads.peek().cancel(Some(&target));
+        let mut studio = *self;
+        spawn_studio_task(self.pin_downloads, async move {
+            let stopped = core.cache().stop_pin_download(&target).await;
+            if !studio.is_current_core(&core) {
+                return;
+            }
+            match stopped {
+                Ok(true) => {
+                    studio.pin_downloads.peek().cancel(Some(&target));
+                    studio.collections.set_offline_work(&target, Some(OfflineWork::Failed));
+                    studio.refresh_pin_state(&core).await;
+                }
+                Ok(false) => studio.unpin_target_offline(target, label),
+                Err(err) => tracing::warn!("Failed to stop a download: {err}"),
             }
         });
     }
@@ -8347,6 +8438,7 @@ impl DesktopStudio {
                         }
                     }
                     studio.refresh_cache_and_playlists().await;
+                    studio.say_what_is_missing(&core, &kept_targets(&core).await).await;
                     studio.spawn_refresh_contextual_mixes();
                     studio.bump_library();
 
@@ -12759,7 +12851,7 @@ mod tests {
             downloads.download_pinned_tracks(&core, &album, |_| {}),
             serve_download(&listener, || {})
         );
-        assert_eq!(resumed.unwrap(), Some((1, 0)));
+        assert_eq!(resumed.unwrap(), Some((1, PendingPin::default())));
         assert_eq!(core.cache_stats().await.unwrap().pinned_audio_bytes, 8);
     }
 
@@ -12778,7 +12870,7 @@ mod tests {
             .download_pinned_tracks(&core, &album, |left| lefts.push(left))
             .await
             .unwrap();
-        assert_eq!(result, Some((2, 0)));
+        assert_eq!(result, Some((2, PendingPin::default())));
         assert_eq!(lefts, [2, 1]);
         server.await.unwrap();
         core.pin(&PinTarget::Track("b".into())).await.unwrap();

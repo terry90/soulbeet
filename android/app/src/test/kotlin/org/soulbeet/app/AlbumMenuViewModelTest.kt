@@ -32,7 +32,15 @@ import org.robolectric.annotation.Config
 import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.SoulbeetApiClient
 import org.soulbeet.app.data.StoredAuthKind
+import org.soulbeet.core.FfiAlbum
+import org.soulbeet.core.FfiException
+import org.soulbeet.core.FfiPinState
+import org.soulbeet.core.FfiPinTarget
 import org.soulbeet.core.FfiPlaylist
+import org.soulbeet.core.FfiSyncReport
+import org.soulbeet.corebindings.CoreClient
+import org.soulbeet.media.PinDownloadPhase
+import org.soulbeet.media.PinDownloadProgress
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
@@ -361,6 +369,50 @@ class AlbumMenuViewModelTest {
             vm.uiState.first { it.selectedContainer?.isLoading == false }
             assertNull(mark, vm.uiState.value.selectedContainer!!.comment)
         }
+    }
+
+    @Test
+    fun aPressOnTheRingOfKeptMusicStopsTheDownloadAndKeepsTheCopy() = runTest(main) {
+        val vm = viewModel()
+        val target: FfiPinTarget = FfiPinTarget.Playlist("pl-1")
+        val calls = ConcurrentLinkedQueue<String>()
+        var first = false
+        vm.coreClientProvider = {
+            object : CoreClient by ConnectRemoteControlTest.StubCoreClient(emptyMap()) {
+                override suspend fun stopPinDownload(target: FfiPinTarget): Boolean = !first.also { calls += "stop" }
+                override suspend fun unpin(target: FfiPinTarget): ULong = 1uL.also { calls += "remove" }
+                override suspend fun pin(target: FfiPinTarget): List<String> = emptyList<String>().also { calls += "go on" }
+            }
+        }
+        fun press(phase: PinDownloadPhase?) {
+            calls.clear()
+            vm.updateUiStateForTest {
+                it.copy(
+                    pinnedTargets = listOf(FfiPinState(target, 1L)), unpinningTargets = emptySet(),
+                    pinningTargets = phase?.let { mapOf(target to PinDownloadProgress(1, 3, it)) }.orEmpty(),
+                )
+            }
+            vm.togglePin(target, "Evenings")
+        }
+        for (phase in listOf(PinDownloadPhase.QUEUED, PinDownloadPhase.DOWNLOADING)) {
+            first = false
+            press(phase)
+            waitFor("$phase was not stopped") { "stop" in calls }
+            Thread.sleep(200)
+            testScheduler.advanceUntilIdle()
+            assertEquals("$phase", listOf("stop"), calls.toList())
+
+            first = true
+            press(phase)
+            waitFor("the first download was not given up") { "remove" in calls }
+            assertEquals("$phase", listOf("stop", "remove"), calls.toList())
+        }
+        press(PinDownloadPhase.INCOMPLETE)
+        waitFor("it did not go on") { "go on" in calls }
+        assertEquals(listOf("go on"), calls.toList())
+        press(null)
+        waitFor("the copy stays") { "remove" in calls }
+        assertEquals(listOf("remove"), calls.toList())
     }
 
     @Test

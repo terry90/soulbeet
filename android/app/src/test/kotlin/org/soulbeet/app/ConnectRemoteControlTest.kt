@@ -1702,7 +1702,9 @@ class ConnectRemoteControlTest {
         override suspend fun outboxSummary(): FfiOutboxSummary = throw UnsupportedOperationException()
         override suspend fun pendingOutbox(): List<FfiOutboxRow> = emptyList()
         override suspend fun pin(target: FfiPinTarget): List<String> = emptyList()
-        override suspend fun pendingManualPinTracks(target: FfiPinTarget): List<String> = emptyList()
+        override suspend fun pendingManualPinTracks(target: FfiPinTarget): org.soulbeet.core.FfiPendingPin = org.soulbeet.core.FfiPendingPin(emptyList(), emptyList(), false)
+        override suspend fun stopPinDownload(target: FfiPinTarget): Boolean = false
+        override suspend fun nextPinRetryAt(): Long? = null
         override suspend fun prefetchQueue(queueTrackIds: List<String>, currentIndex: UInt, profile: FfiAudioQualityProfile, isWifi: Boolean): List<String> = emptyList()
         override suspend fun resolveImportChoice(item: String, choice: FfiImportChoice) = Unit
         override suspend fun playbackSessionHeaders(url: String): List<FfiHttpHeader> = throw UnsupportedOperationException()

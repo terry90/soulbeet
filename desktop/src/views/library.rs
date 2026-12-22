@@ -15,8 +15,8 @@ use soulbeet_i18n::{format as i18n_format, use_i18n, Translator};
 use ui::{
     classify_local_playlist_category, format_duration, normalize_mix_slug,
     use_player, ArtFallbackKind, ConfirmModal, CoverImage,
-    CollectionActions, IconChevronDown, IconChevronLeft, IconChevronUp, IconCloudCheck, IconCopy,
-    IconDownload, IconListPlus, IconPencil, IconPlay, IconPlus, IconRefreshCw, IconSearch,
+    CollectionActions, IconChevronDown, IconChevronLeft, IconChevronUp, IconCopy,
+    IconListPlus, IconPencil, IconPlay, IconPlus, IconRefreshCw, IconSearch,
     IconShuffle, IconTrash2, IconX, MenuTone, Modal, PlayerTrack, PlaylistArtwork,
     PlaylistCategory, SelectOption, StudioMenuDivider, StudioMenuItem, StudioSelect, TrackRow,
     TrackRowState,
@@ -48,7 +48,7 @@ use crate::local_album::{
     no_server_reason, play_local_album, LocalAlbumCard, LocalAlbumDetail, HEADER_CARD, HEADER_COVER,
     HEADER_ROW,
 };
-use crate::offline_button::OfflineButton;
+use crate::offline_button::{OfflineButton, OfflineLook, OfflineRemovalItem};
 
 const TRACKS_PAGE_SIZE: u32 = 100;
 const TRACKS_PLAY_ALL_CAP: usize = 5000;
@@ -553,13 +553,6 @@ pub fn LibraryView() -> Element {
                                                                 is_selected: selected_playlist.as_deref() == Some(item.playlist.id.as_str()),
                                                                 is_playing_playlist: is_playing_pl,
                                                                 on_select: move |pid| studio.selected_playlist_id.set(Some(pid)),
-                                                                on_toggle_pin: move |(pid, pname, pinned)| {
-                                                                    if pinned {
-                                                                        studio.unpin_target_offline(PinTarget::Playlist(pid), pname);
-                                                                    } else {
-                                                                        studio.pin_target_offline(PinTarget::Playlist(pid), pname);
-                                                                    }
-                                                                },
                                                             }
                                                         }
                                                     }
@@ -607,13 +600,6 @@ pub fn LibraryView() -> Element {
                                                                 preparing_active,
                                                                 preparing_queued,
                                                                 on_select: move |pid| studio.selected_playlist_id.set(Some(pid)),
-                                                                on_toggle_pin: move |(pid, pname, pinned)| {
-                                                                    if pinned {
-                                                                        studio.unpin_target_offline(PinTarget::Playlist(pid), pname);
-                                                                    } else {
-                                                                        studio.pin_target_offline(PinTarget::Playlist(pid), pname);
-                                                                    }
-                                                                },
                                                             }
                                                         }
                                                     }
@@ -911,6 +897,13 @@ pub fn LibraryView() -> Element {
                                                                         }));
                                                                     },
                                                                 }
+                                                                OfflineRemovalItem {
+                                                                    target: PinTarget::Playlist(pl_id.clone()),
+                                                                    name: pl_name.clone(),
+                                                                    kept: pl_item.is_pinned,
+                                                                    saved,
+                                                                    total: pl_tracks.len(),
+                                                                }
                                                             } else {
                                                                 if is_editable {
                                                                     StudioMenuItem {
@@ -942,6 +935,13 @@ pub fn LibraryView() -> Element {
                                                                             None,
                                                                         );
                                                                     },
+                                                                }
+                                                                OfflineRemovalItem {
+                                                                    target: PinTarget::Playlist(pl_id.clone()),
+                                                                    name: pl_name.clone(),
+                                                                    kept: pl_item.is_pinned,
+                                                                    saved,
+                                                                    total: pl_tracks.len(),
                                                                 }
                                                                 if is_editable {
                                                                     StudioMenuDivider {}
@@ -1212,14 +1212,12 @@ pub fn LibraryView() -> Element {
                             let albums = albums_res.read().clone().unwrap_or_default();
                             rsx! {
                                 div { class: "grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-3",
-                                    for (album, is_pinned) in albums.iter() {
+                                    for (album, kept) in albums.iter() {
                                         {
                                             let aid_open = album.id.clone();
                                             let aid_play = album.id.clone();
-                                            let aid_pin = album.id.clone();
-                                            let aname = album.name.clone();
                                             let aname_play = album.name.clone();
-                                            let pinned = *is_pinned;
+                                            let songs = kept.unwrap_or_default();
                                             rsx! {
                                                 LocalAlbumCard {
                                                     key: "la-{album.id}",
@@ -1234,27 +1232,13 @@ pub fn LibraryView() -> Element {
                                                         );
                                                     },
                                                     action: Some(rsx! {
-                                                        button {
-                                                            r#type: "button",
-                                                            title: if pinned { t.library_desktop_unpin_album() } else { t.library_desktop_pin_album() },
-                                                            class: if pinned {
-                                                                "w-7 h-7 rounded-md inline-flex items-center justify-center bg-beet-leaf-surface text-beet-leaf-text cursor-pointer shrink-0"
-                                                            } else {
-                                                                "w-7 h-7 rounded-md inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-leaf-text hover:bg-beet-surface-high cursor-pointer shrink-0"
-                                                            },
-                                                            onclick: move |evt| {
-                                                                evt.stop_propagation();
-                                                                if pinned {
-                                                                    studio.unpin_target_offline(PinTarget::Album(aid_pin.clone()), aname.clone());
-                                                                } else {
-                                                                    studio.pin_target_offline(PinTarget::Album(aid_pin.clone()), aname.clone());
-                                                                }
-                                                            },
-                                                            if pinned {
-                                                                IconCloudCheck { size: 13 }
-                                                            } else {
-                                                                IconDownload { size: 13 }
-                                                            }
+                                                        OfflineButton {
+                                                            target: PinTarget::Album(album.id.clone()),
+                                                            name: album.name.clone(),
+                                                            kept: kept.is_some(),
+                                                            saved: songs.saved,
+                                                            total: songs.total,
+                                                            look: OfflineLook::Tile,
                                                         }
                                                     }),
                                                 }
@@ -2246,13 +2230,10 @@ fn DesktopPlaylistRow(
     #[props(default)] preparing_active: bool,
     #[props(default)] preparing_queued: bool,
     on_select: EventHandler<String>,
-    on_toggle_pin: EventHandler<(String, String, bool)>,
 ) -> Element {
     let t = use_i18n();
     let pid_select = item.playlist.id.clone();
-    let pid_pin = item.playlist.id.clone();
-    let pname = item.playlist.name.clone();
-    let is_pinned = item.is_pinned;
+    let songs = item.songs;
     let clean_prep = preparing_label
         .as_deref()
         .map(str::trim)
@@ -2344,23 +2325,14 @@ fn DesktopPlaylistRow(
                     }
                 }
             }
-            if !is_empty_preparing || is_pinned {
-                button {
-                    r#type: "button",
-                    title: if is_pinned { t.library_desktop_unpin_offline() } else { t.library_desktop_pin_pl_offline() },
-                    class: if is_pinned {
-                        "inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/35 text-beet-leaf-text text-[11px] font-semibold cursor-pointer shrink-0"
-                    } else {
-                        "inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-subtle text-beet-text-secondary hover:text-beet-leaf-text text-[11px] font-medium cursor-pointer shrink-0"
-                    },
-                    onclick: move |_| on_toggle_pin.call((pid_pin.clone(), pname.clone(), is_pinned)),
-                    if is_pinned {
-                        IconCloudCheck { size: 12 }
-                        span { "{t.library_desktop_pinned_short()}" }
-                    } else {
-                        IconDownload { size: 12 }
-                        span { "{t.library_desktop_pin_short()}" }
-                    }
+            if !is_empty_preparing || item.is_pinned {
+                OfflineButton {
+                    target: PinTarget::Playlist(item.playlist.id.clone()),
+                    name: item.playlist.name.clone(),
+                    kept: item.is_pinned,
+                    saved: songs.saved,
+                    total: songs.total,
+                    look: OfflineLook::Chip,
                 }
             }
         }

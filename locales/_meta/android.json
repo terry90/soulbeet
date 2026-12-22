@@ -1943,6 +1943,12 @@
     "context": "Accessibility label for album overflow button",
     "android": "app"
   },
+  "android_library_artist_actions_cd": {
+    "slot": "android_a11y",
+    "max_chars": 28,
+    "context": "Accessibility label for artist overflow button",
+    "android": "app"
+  },
   "android_library_delete_album": {
     "slot": "android_menu_item",
     "max_chars": 24,
@@ -4764,10 +4770,10 @@
     "context": "Accessibility label to cancel queued offline download",
     "android": "app"
   },
-  "android_comp_remove_incomplete_dl_cd": {
+  "android_comp_rest_dl_cd": {
     "slot": "android_a11y",
     "max_chars": 64,
-    "context": "Accessibility label to remove incomplete download",
+    "context": "Accessibility label to download the songs of an offline copy that are missing",
     "android": "app"
   },
   "android_comp_cancel_dl_target_cd": {

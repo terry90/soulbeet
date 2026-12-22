@@ -76,7 +76,7 @@
     <string name="android_comp_rate_stars_cd">Rate %1$s stars</string>
     <string name="android_comp_rated_stars_cd">Rated %1$s out of 5 stars</string>
     <string name="android_comp_remove_dl_target_cd">Remove offline download for %1$s</string>
-    <string name="android_comp_remove_incomplete_dl_cd">Remove incomplete download for %1$s</string>
+    <string name="android_comp_rest_dl_cd">Download the rest of %1$s</string>
     <string name="android_comp_seasonal_blend_sub">%1$s · %2$s · Tap to steer</string>
     <string name="android_comp_seasonal_preparing">Preparing seasonal spotlight</string>
     <string name="android_comp_seasonal_spotlight">SEASONAL SPOTLIGHT</string>
@@ -223,6 +223,7 @@
     <string name="android_library_album_actions_cd">Album actions</string>
     <string name="android_library_albums_count_upper">ALBUMS (%1$d)</string>
     <string name="android_library_all_tracks_count_upper">ALL TRACKS (%1$d)</string>
+    <string name="android_library_artist_actions_cd">Artist actions</string>
     <string name="android_library_asc_short">ASC</string>
     <string name="android_library_cat_albums">Albums</string>
     <string name="android_library_cat_artists">Artists</string>

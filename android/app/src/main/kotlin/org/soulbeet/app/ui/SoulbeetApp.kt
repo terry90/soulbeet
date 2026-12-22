@@ -826,6 +826,7 @@ private fun MainStudioShell(
             onSteer = { option -> viewModel.steerSeasonalPack(mixDetail.mix.slug, option) },
             onTogglePin = viewModel::togglePin,
             onKeepOffline = viewModel::keepOffline,
+            onRemoveOfflineCopy = viewModel::removeOfflineCopy,
             onRefreshMix = { viewModel.refreshMix(mixDetail.mix.slug) },
             onSaveAsPlaylist = { name, comment ->
                 viewModel.createPlaylist(name, comment, mixDetail.tracks.map { it.id })
@@ -929,6 +930,9 @@ private fun MainStudioShell(
             },
             onKeepOffline = {
                 detail.pinTarget?.let { target -> viewModel.keepOffline(target, detail.title) }
+            },
+            onRemoveOfflineCopy = {
+                detail.pinTarget?.let { target -> viewModel.removeOfflineCopy(target, detail.title) }
             },
             onAddAllToQueue = { viewModel.enqueueTracksLast(detail.tracks, sourceLabel = detail.title) },
             onAddAllToPlaylist = {

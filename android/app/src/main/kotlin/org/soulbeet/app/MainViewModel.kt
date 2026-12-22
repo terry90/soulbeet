@@ -2249,6 +2249,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     wm.cancelAllWorkByTag(SoulbeetWorkScheduler.TAG_OUTBOX_RETRY)
                     wm.cancelAllWorkByTag(DiscoveryPlayWorker.TAG)
                     wm.cancelUniqueWork(SoulbeetWorkScheduler.WORK_MANUAL_PINS)
+                    wm.cancelAllWorkByTag(SoulbeetWorkScheduler.TAG_PIN_RETRY)
                 }
                 runCatching { cancelShareNotificationWorkAction() }
                 runCatching { ShareNotificationManager.cancelAllShareNotifications(appContext) }
@@ -2674,9 +2675,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             (previous.autoPinActiveSeasonal && !next.autoPinActiveSeasonal)
         if (removedRule || next.maxBytes != previous.maxBytes) {
             refreshLibrarySnapshot(refreshTracks = false)
-            if (next.maxBytes > previous.maxBytes && ManualPinDownloads.pausedForStorage) {
-                resumePausedDownloads(core)
-            }
+            if (next.maxBytes > previous.maxBytes) resumePausedDownloads(core)
         }
     }
 
@@ -2852,6 +2851,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     count
                 }
                 refreshLibrarySnapshot(refreshTracks = false)
+                resumePausedDownloads(core)
                 val message = if (removed > 0uL) {
                     R.string.android_settings_temporary_music_cleared
                 } else {
@@ -8880,72 +8880,90 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun isPinned(target: FfiPinTarget): Boolean =
         _uiState.value.pinnedTargets.any { it.target == target }
 
+    /** Keeps a collection offline, goes on with it, stops its download or gives it up. */
     fun togglePin(target: FfiPinTarget, label: String) {
-        val core = SoulbeetCoreProvider.getOrNull() ?: return
-        val currentState = _uiState.value
-        val currentlyPinned = currentState.pinnedTargets.any { it.target == target }
-        val currentlyDownloading = currentState.pinningTargets.containsKey(target)
-        val currentlyUnpinning = currentState.unpinningTargets.contains(target)
-
-        if ((currentlyPinned || currentlyDownloading) && !currentlyUnpinning) {
-            pinLabels.remove(target)
-            val priorJob = pinOperationJobs[target]
-            priorJob?.cancel()
-            _uiState.update { state ->
-                val nextPins = state.pinnedTargets.filterNot { it.target == target }
-                val nextContainer = state.selectedContainer?.let { cur ->
-                    if (cur.pinTarget == target) cur.copy(isPinned = false) else cur
-                }
-                state.copy(
-                    pinnedTargets = nextPins,
-                    pinningTargets = state.pinningTargets - target,
-                    unpinningTargets = state.unpinningTargets + target,
-                    selectedContainer = nextContainer,
-                )
-            }
-            lateinit var unpinJob: Job
-            unpinJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
-                var cancelledByNewerOp = false
-                try {
-                    if (priorJob != null) {
-                        withTimeoutOrNull(1_500L) {
-                            runCatching { priorJob.join() }
-                        }
-                    }
-                    ensureActive()
-                    val unpinResult = withContext(Dispatchers.IO) {
-                        runCatching { core.unpin(target) }
-                    }
-                    unpinResult.exceptionOrNull()?.let { err ->
-                        if (err is CancellationException) throw err
-                    }
-                    unpinResult.onSuccess {
-                        ManualPinDownloads.forget(target)
-                        showOfflineNotice(R.string.library_offline_removed_toast, label)
-                        if (ManualPinDownloads.pausedForStorage) {
-                            resumePausedDownloads(core)
-                        }
-                    }.onFailure {
-                        showOfflineNotice(R.string.library_offline_remove_failed_toast, label, isError = true)
-                    }
-                } catch (ce: CancellationException) {
-                    cancelledByNewerOp = true
-                    throw ce
-                } finally {
-                    if (pinOperationJobs[target] === unpinJob) {
-                        pinOperationJobs.remove(target)
-                        _uiState.update { it.copy(unpinningTargets = it.unpinningTargets - target) }
-                        if (!cancelledByNewerOp) {
-                            refreshLibrarySnapshot()
-                        }
-                    }
-                }
-            }
-            pinOperationJobs[target] = unpinJob
-            unpinJob.start()
-            return
+        val state = _uiState.value
+        val phase = state.pinningTargets[target]?.phase
+        when {
+            target in state.unpinningTargets || phase == PinDownloadPhase.INCOMPLETE -> keepOffline(target, label)
+            phase != null -> stopDownload(target, label)
+            state.pinnedTargets.any { it.target == target } -> removeOfflineCopy(target, label)
+            else -> keepOffline(target, label)
         }
-        keepOffline(target, label)
+    }
+
+    /** The songs that are here stay. Only a first download is given up as a whole. */
+    private fun stopDownload(target: FfiPinTarget, label: String) {
+        val core = coreClientProvider() ?: return
+        val priorJob = pinOperationJobs[target]
+        priorJob?.cancel()
+        lateinit var stopJob: Job
+        stopJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            priorJob?.let { withTimeoutOrNull(1_500L) { it.join() } }
+            val stopped = withContext(ioDispatcher) { runCatching { ManualPinDownloads.stop(core, target) } }
+            if (pinOperationJobs[target] !== stopJob) return@launch
+            pinOperationJobs.remove(target)
+            if (stopped.getOrDefault(true)) refreshLibrarySnapshot() else removeOfflineCopy(target, label)
+        }
+        pinOperationJobs[target] = stopJob
+        stopJob.start()
+    }
+
+    fun removeOfflineCopy(target: FfiPinTarget, label: String) {
+        val core = coreClientProvider() ?: return
+        pinLabels.remove(target)
+        val priorJob = pinOperationJobs[target]
+        priorJob?.cancel()
+        _uiState.update { state ->
+            val nextPins = state.pinnedTargets.filterNot { it.target == target }
+            val nextContainer = state.selectedContainer?.let { cur ->
+                if (cur.pinTarget == target) cur.copy(isPinned = false) else cur
+            }
+            state.copy(
+                pinnedTargets = nextPins,
+                pinningTargets = state.pinningTargets - target,
+                unpinningTargets = state.unpinningTargets + target,
+                selectedContainer = nextContainer,
+            )
+        }
+        lateinit var unpinJob: Job
+        unpinJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            var cancelledByNewerOp = false
+            try {
+                if (priorJob != null) {
+                    withTimeoutOrNull(1_500L) {
+                        runCatching { priorJob.join() }
+                    }
+                }
+                ensureActive()
+                val unpinResult = withContext(Dispatchers.IO) {
+                    runCatching { core.unpin(target) }
+                }
+                unpinResult.exceptionOrNull()?.let { err ->
+                    if (err is CancellationException) throw err
+                }
+                unpinResult.onSuccess {
+                    ManualPinDownloads.forget(target)
+                    showOfflineNotice(R.string.library_offline_removed_toast, label)
+                    resumePausedDownloads(core)
+                }.onFailure {
+                    showOfflineNotice(R.string.library_offline_remove_failed_toast, label, isError = true)
+                }
+            } catch (ce: CancellationException) {
+                cancelledByNewerOp = true
+                throw ce
+            } finally {
+                if (pinOperationJobs[target] === unpinJob) {
+                    pinOperationJobs.remove(target)
+                    _uiState.update { it.copy(unpinningTargets = it.unpinningTargets - target) }
+                    if (!cancelledByNewerOp) {
+                        refreshLibrarySnapshot()
+                    }
+                }
+            }
+        }
+        pinOperationJobs[target] = unpinJob
+        unpinJob.start()
     }
 
     private fun showOfflineNotice(text: Int, label: String, isError: Boolean = false) =
@@ -8953,7 +8971,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Also goes on with a download that ended before it had every song. */
     fun keepOffline(target: FfiPinTarget, label: String) {
-        val core = SoulbeetCoreProvider.getOrNull() ?: return
+        val core = coreClientProvider() ?: return
         // Optimistically show downloading state immediately on tap.
         val priorJob = pinOperationJobs[target]
         priorJob?.cancel()

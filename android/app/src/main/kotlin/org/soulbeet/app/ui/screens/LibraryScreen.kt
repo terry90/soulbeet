@@ -113,6 +113,7 @@ import org.soulbeet.app.ui.components.MenuDivider
 import org.soulbeet.app.ui.components.MenuEntry
 import org.soulbeet.app.ui.components.MenuTone
 import org.soulbeet.app.ui.components.OfflineCircle
+import org.soulbeet.app.ui.components.OfflineRemovalEntry
 import org.soulbeet.app.ui.components.SheetList
 import org.soulbeet.app.ui.components.sheetSection
 import org.soulbeet.app.ui.localizedLabel
@@ -137,6 +138,7 @@ import org.soulbeet.core.FfiPinTarget
 import org.soulbeet.core.FfiPlaylist
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.core.FfiTrackSort
+import org.soulbeet.media.PinDownloadPhase
 import java.text.NumberFormat
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -419,7 +421,7 @@ fun LibraryScreen(
                             coverArtId = pl.coverArtId,
                             artAuthority = artAuthority,
                             isPinned = isPinned,
-                            downloadProgress = state.pinningTargets[target],
+                            downloadProgress = offlineProgress(state.pinningTargets[target], isPinned, pl.songCount.toInt()),
                             fallbackKind = ArtworkFallbackKind.PLAYLIST,
                             playlistSlug = pl.slug,
                             playlistKind = pl.kind,
@@ -503,7 +505,7 @@ fun LibraryScreen(
                                 coverArtId = pl.coverArtId,
                                 artAuthority = artAuthority,
                                 isPinned = isPinned,
-                                downloadProgress = state.pinningTargets[target],
+                                downloadProgress = offlineProgress(state.pinningTargets[target], isPinned, pl.songCount.toInt()),
                                 fallbackKind = ArtworkFallbackKind.PLAYLIST,
                                 playlistSlug = pl.slug,
                                 playlistKind = pl.kind,
@@ -930,7 +932,7 @@ fun LibraryScreen(
                             coverArtId = album.coverArtId,
                             artAuthority = artAuthority,
                             isPinned = isPinned,
-                            downloadProgress = state.pinningTargets[target],
+                            downloadProgress = offlineProgress(state.pinningTargets[target], isPinned, album.songCount.toInt()),
                             fallbackKind = ArtworkFallbackKind.ALBUM,
                             onClick = { onOpenAlbum(album) },
                             onTogglePin = { onTogglePin(target, album.name) },
@@ -1516,6 +1518,7 @@ internal fun ContainerDetailSheet(
     onDeleteAlbum: () -> Unit = {},
     /** Goes on with an offline copy that is not complete. */
     onKeepOffline: () -> Unit = {},
+    onRemoveOfflineCopy: () -> Unit = {},
     onAddAllToQueue: () -> Unit = {},
     onAddAllToPlaylist: () -> Unit = {},
     onOpenEditions: () -> Unit = {},
@@ -1534,7 +1537,14 @@ internal fun ContainerDetailSheet(
     var pendingDelete by remember(detail.id) { mutableStateOf(false) }
     var sawDeleteInFlight by remember(detail.id) { mutableStateOf(false) }
     val isDeletingThis = deletingPlaylistId == detail.id
-    val downloadProgress = detail.pinTarget?.let { state.pinningTargets[it] }
+    val downloadProgress = detail.pinTarget?.let {
+        offlineProgress(state.pinningTargets[it], detail.isPinned, detail.tracks, state.offlineTrackIds)
+    }
+    // An artist has nothing in the menu but the end of a copy that was incomplete.
+    val isArtist = detail.kind == ContainerKind.ARTIST
+    var wasIncomplete by remember(detail.id) { mutableStateOf(false) }
+    if (downloadProgress?.phase == PinDownloadPhase.INCOMPLETE && !wasIncomplete) wasIncomplete = true
+    val hasMenu = !isArtist || (wasIncomplete && detail.isPinned)
 
     LaunchedEffect(isDeletingThis, showDeleteConfirm) {
         if (isDeletingThis) {
@@ -1619,14 +1629,14 @@ internal fun ContainerDetailSheet(
                         {
                             OfflineCircle(
                                 kept = detail.isPinned,
-                                progress = offlineProgress(downloadProgress, detail.isPinned, detail.tracks, state.offlineTrackIds),
+                                progress = downloadProgress,
                                 enabled = ready || detail.isPinned || downloadProgress != null,
                                 onToggle = onTogglePin,
                                 onRest = onKeepOffline,
                             )
                         }
                     },
-                    dots = if (detail.kind == ContainerKind.ARTIST) {
+                    dots = if (!hasMenu) {
                         null
                     } else {
                         {
@@ -1642,6 +1652,7 @@ internal fun ContainerDetailSheet(
                                 onEditPlaylist = { showRenameDialog = true },
                                 onDuplicatePlaylist = onDuplicatePlaylist,
                                 onDeletePlaylist = { showDeleteConfirm = true },
+                                offlineRemoval = { OfflineRemovalEntry(downloadProgress, always = isArtist, onRemove = onRemoveOfflineCopy) },
                             )
                         }
                     },
@@ -1965,8 +1976,10 @@ private fun ContainerMenu(
     onEditPlaylist: () -> Unit,
     onDuplicatePlaylist: () -> Unit,
     onDeletePlaylist: () -> Unit,
+    offlineRemoval: @Composable () -> Unit,
 ) {
     val isAlbum = detail.kind == ContainerKind.ALBUM
+    val isArtist = detail.kind == ContainerKind.ARTIST
     val hasTracks = detail.tracks.isNotEmpty()
     val offline = stringResource(R.string.discover_offline_only_active).takeUnless { online }
     val empty = stringResource(
@@ -1978,7 +1991,11 @@ private fun ContainerMenu(
     ).takeUnless { hasTracks }
     DotsMenu(
         label = stringResource(
-            if (isAlbum) R.string.android_library_album_actions_cd else R.string.android_library_playlist_actions_cd,
+            when {
+                isAlbum -> R.string.android_library_album_actions_cd
+                isArtist -> R.string.android_library_artist_actions_cd
+                else -> R.string.android_library_playlist_actions_cd
+            },
         ),
         title = detail.title,
         subtitle = detail.artist.takeIf { isAlbum },
@@ -2005,11 +2022,16 @@ private fun ContainerMenu(
                 Icons.Outlined.Album, stringResource(R.string.search_editions_btn),
                 onOpenEditions, hint = offline, tone = MenuTone.ACCENT, enabled = online,
             )
+            offlineRemoval()
             MenuDivider()
             MenuEntry(
                 Icons.Outlined.DeleteOutline, stringResource(R.string.android_library_delete_album),
                 onDeleteAlbum, hint = offline ?: empty, tone = MenuTone.DANGER, enabled = online && hasTracks,
             )
+            return@DotsMenu
+        }
+        if (isArtist) {
+            offlineRemoval()
             return@DotsMenu
         }
         if (detail.isStaticUserPlaylist) {
@@ -2022,6 +2044,7 @@ private fun ContainerMenu(
             Icons.Outlined.ContentCopy, stringResource(R.string.library_duplicate),
             onDuplicatePlaylist, hint = offline ?: empty, enabled = online && hasTracks,
         )
+        offlineRemoval()
         if (detail.isStaticUserPlaylist) {
             MenuDivider()
             MenuEntry(

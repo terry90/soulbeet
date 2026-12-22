@@ -51,7 +51,6 @@ import androidx.compose.material.icons.rounded.QueuePlayNext
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
@@ -61,6 +60,7 @@ import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.outlined.ArrowCircleDown
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -1189,6 +1189,7 @@ internal fun seasonalHeroScrimSpec(hasPhotoArt: Boolean, isOled: Boolean): HeroS
 /**
  * Reusable offline download icon button for playlist, mix, artist, and album rows:
  * - Downloading: determinate (or indeterminate while resolving) circular progress ring.
+ * - Incomplete: a warning sign, a press goes on with the songs that are missing.
  * - Downloaded/Pinned: filled green check circle.
  * - Idle: outlined download circle.
  */
@@ -1209,16 +1210,16 @@ fun OfflineDownloadIconButton(
             downloadProgress != null && downloadProgress.phase != PinDownloadPhase.DOWNLOADING -> {
                 val queued = downloadProgress.phase == PinDownloadPhase.QUEUED
                 Icon(
-                    imageVector = if (queued) Icons.Rounded.Schedule else Icons.Filled.ErrorOutline,
+                    imageVector = if (queued) Icons.Rounded.Schedule else Icons.Outlined.WarningAmber,
                     contentDescription = stringResource(
                         if (queued) {
                             R.string.android_comp_cancel_queued_dl_cd
                         } else {
-                            R.string.android_comp_remove_incomplete_dl_cd
+                            R.string.android_comp_rest_dl_cd
                         },
                         contentDescriptionTarget,
                     ),
-                    tint = if (queued) colors.leafText else colors.crimsonText,
+                    tint = if (queued) colors.leafText else colors.gold,
                     modifier = Modifier.size(22.dp),
                 )
             }

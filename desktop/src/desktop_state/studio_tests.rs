@@ -1,4 +1,4 @@
-//! The studio against a server: what it asks and what it says.
+//! The studio against a server: what it asks, what it says and which songs it keeps.
 
 use super::*;
 use dioxus::core::{ElementId, Mutation, NoOpMutations};
@@ -13,6 +13,8 @@ struct Library {
     playlists: Vec<(String, String, String, Vec<String>)>,
     /// The mix the server lists, by the id of its playlist.
     mixes: Vec<(&'static str, &'static str)>,
+    /// Songs that can not be downloaded.
+    broken: HashSet<&'static str>,
     /// What a path answers instead.
     replies: HashMap<&'static str, (u16, Value)>,
     asked: Vec<String>,
@@ -152,15 +154,27 @@ async fn reply(
     let target = head.split(' ').nth(1).unwrap().to_string();
     let url = url::Url::parse(&format!("http://server{target}")).unwrap();
     let id = url.query_pairs().find(|(key, _)| key == "id").map(|(_, id)| id.to_string()).unwrap_or_default();
-    library.lock().unwrap().asked.push(url.path().to_string());
+    library.lock().unwrap().asked.push(match url.path() {
+        "/rest/download" => format!("download {id}"),
+        path => path.to_string(),
+    });
     if held.wait_for(|held| *held != Some(url.path())).await.is_err() {
         return;
     }
     let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    let (status, answer) = library.lock().unwrap().answer(url.path(), &id, &body);
-    let answer = answer.to_string();
+    let (status, kind, answer) = {
+        let mut library = library.lock().unwrap();
+        if url.path() != "/rest/download" {
+            let (status, answer) = library.answer(url.path(), &id, &body);
+            (status, "application/json", answer.to_string())
+        } else if library.broken.contains(id.as_str()) {
+            (404, "text/plain", String::new())
+        } else {
+            (200, "audio/flac", "fLaC".to_string())
+        }
+    };
     let answer = format!(
-        "HTTP/1.1 {status} Answer\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+        "HTTP/1.1 {status} Answer\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
         answer.len()
     );
     let _ = stream.write_all(answer.as_bytes()).await;
@@ -356,6 +370,36 @@ impl App {
         all.sort();
         all
     }
+
+    async fn saved(&self) -> Vec<String> {
+        let mut saved: Vec<String> =
+            self.core.cache().list_offline_tracks().await.unwrap().into_iter().map(|d| d.track_id).collect();
+        saved.sort();
+        saved
+    }
+
+    fn saved_songs(&self, playlist: &str) -> (usize, usize) {
+        let playlists = self.studio.playlists.peek();
+        let songs = playlists.iter().find(|p| p.playlist.id == playlist).unwrap().songs;
+        (songs.saved, songs.total)
+    }
+
+    fn copy(&self, target: &PinTarget, saved: usize, total: usize) -> collections::OfflineCopy {
+        self.studio.collections.offline_copy(target, true, saved, total)
+    }
+
+    /// Keeps `playlist` offline until all of it is here.
+    async fn keep(&mut self, playlist: &str) -> PinTarget {
+        let target = PinTarget::Playlist(playlist.into());
+        let pin = target.clone();
+        self.on_page(|mut studio| studio.pin_target_offline(pin, "Mine".into()));
+        self.until("everything is kept", |app| {
+            let (saved, total) = app.saved_songs(playlist);
+            saved == total && !app.studio.collections.is_loading(&target)
+        })
+        .await;
+        target
+    }
 }
 
 fn playlist(id: &str, songs: &[&str]) -> (String, String, String, Vec<String>) {
@@ -472,6 +516,34 @@ async fn a_copy_opens_only_while_its_original_is_still_open() {
 }
 
 #[tokio::test]
+async fn whatever_brings_new_songs_into_kept_music_downloads_them() {
+    type Way = (&'static str, fn(DesktopStudio));
+    let ways: [Way; 4] = [
+        ("a quiet sync", |mut studio| studio.sync_now(false)),
+        ("a new playlist", |mut studio| {
+            studio.create_playlist("Copy".into(), None, None, Some(vec!["a".into()]), false, None);
+        }),
+        ("a song that is added", |mut studio| {
+            studio.add_tracks_to_playlist("other".into(), "Other".into(), vec!["a".into()], None);
+        }),
+        ("a mix that is filled again", |mut studio| studio.refresh_mix("drive".into())),
+    ];
+    for (way, act) in ways {
+        let mut library = two_playlists();
+        library.playlists.push(("mix".into(), "Drive".into(), String::new(), vec!["m".into()]));
+        library.mixes = vec![("drive", "mix")];
+        let mut app = App::new(library).await;
+        app.keep("mine").await;
+        assert_eq!(app.saved().await, ["a"], "{way}");
+        // The song came in on another device.
+        app.server.library().songs("mine").push("late".into());
+        app.on_page(act);
+        app.until(way, |app| app.saved_songs("mine") == (2, 2)).await;
+        assert_eq!(app.saved().await, ["a", "late"], "{way}");
+    }
+}
+
+#[tokio::test]
 async fn a_mix_that_was_filled_again_shows_its_new_songs_when_it_says_so() {
     for fails in [false, true] {
         let mut library = two_playlists();
@@ -490,6 +562,76 @@ async fn a_mix_that_was_filled_again_shows_its_new_songs_when_it_says_so() {
         let refreshed = app.t().mix_detail_refreshed_toast();
         assert_eq!(app.html().contains(refreshed), !fails, "{}", app.html());
     }
+}
+
+#[tokio::test]
+async fn stopping_later_songs_keeps_the_rest_and_stopping_the_first_download_gives_it_up() {
+    use collections::OfflineCopy;
+
+    let mut app = App::new(two_playlists()).await;
+    let mine = app.keep("mine").await;
+    app.server.held.send_replace(Some("/rest/download"));
+    app.server.library().songs("mine").push("late".into());
+    app.on_page(|mut studio| studio.sync_now(false));
+    app.until("the new song loads", |app| app.copy(&mine, 1, 2) == OfflineCopy::Loading { done: 1, total: 2 }).await;
+    let stopped = mine.clone();
+    app.on_page(|mut studio| studio.stop_offline_download(stopped, "Mine".into()));
+    let incomplete = OfflineCopy::Incomplete { done: 1, total: 2 };
+    app.until("it has stopped", |app| app.copy(&mine, 1, 2) == incomplete).await;
+    app.server.held.send_replace(None);
+    app.rest().await;
+    assert_eq!(app.saved().await, ["a"]);
+    assert_eq!(app.core.list_pinned_targets().await.unwrap().len(), 1);
+    // It is not started again behind the listener's back.
+    app.on_page(|mut studio| studio.sync_now(false));
+    app.rest().await;
+    assert_eq!(app.saved().await, ["a"]);
+    assert!(app.dom.in_scope(ScopeId::APP, || app.copy(&mine, 1, 2) == incomplete));
+    // They ask for the rest.
+    app.on_page(|mut studio| studio.pin_target_offline(mine, "Mine".into()));
+    app.until("the rest is here", |app| app.saved_songs("mine") == (2, 2)).await;
+
+    let other = PinTarget::Playlist("other".into());
+    app.server.held.send_replace(Some("/rest/download"));
+    let first = other.clone();
+    app.on_page(|mut studio| studio.pin_target_offline(first, "Other".into()));
+    app.until("the first download", |app| app.studio.collections.is_loading(&other)).await;
+    app.on_page(|mut studio| studio.stop_offline_download(other, "Other".into()));
+    app.server.held.send_replace(None);
+    app.rest().await;
+    assert_eq!(app.saved().await, ["a", "late"]);
+    let kept = app.core.list_pinned_targets().await.unwrap();
+    assert_eq!(kept.into_iter().map(|pin| pin.target).collect::<Vec<_>>(), [PinTarget::Playlist("mine".into())]);
+}
+
+#[tokio::test]
+async fn a_copy_with_a_song_that_fails_stays_incomplete_while_it_is_looked_at_again() {
+    use collections::OfflineCopy;
+
+    let mut library = two_playlists();
+    library.songs("mine").push("gone".into());
+    library.broken.insert("gone");
+    let mut app = App::new(library).await;
+    let mine = PinTarget::Playlist("mine".into());
+    let pin = mine.clone();
+    app.on_page(|mut studio| studio.pin_target_offline(pin, "Mine".into()));
+    let incomplete = OfflineCopy::Incomplete { done: 1, total: 2 };
+    app.until("one song failed", |app| {
+        app.saved_songs("mine") == (1, 2) && app.copy(&mine, 1, 2) == incomplete
+    })
+    .await;
+    let asked = app.server.was_asked("download gone");
+    let end = Instant::now() + Duration::from_millis(1500);
+    app.on_page(|mut studio| studio.sync_now(false));
+    while Instant::now() < end {
+        app.turn().await;
+        assert!(app.dom.in_scope(ScopeId::APP, || app.copy(&mine, 1, 2) == incomplete));
+    }
+    assert_eq!(app.server.was_asked("download gone"), asked, "it waits for its time");
+    // At once when the listener asks.
+    app.server.library().broken.clear();
+    app.on_page(|mut studio| studio.pin_target_offline(mine, "Mine".into()));
+    app.until("the rest is here", |app| app.saved_songs("mine") == (2, 2)).await;
 }
 
 #[tokio::test]

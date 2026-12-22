@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -22,6 +23,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -154,8 +156,30 @@ internal fun offlineProgress(
     saved: Set<String>,
 ): PinDownloadProgress? {
     val here = tracks.count { it.id in saved }
-    return progress
-        ?: PinDownloadProgress(here, tracks.size, PinDownloadPhase.INCOMPLETE).takeIf { kept && here < tracks.size }
+    return when {
+        progress?.phase == PinDownloadPhase.INCOMPLETE -> {
+            // The worker counts only what is missing.
+            val left = if (here < tracks.size) tracks.size - here else progress.total - progress.completed
+            progress.copy(completed = here, total = here + left)
+        }
+        progress == null && kept && tracks.isNotEmpty() && here < tracks.size ->
+            PinDownloadProgress(here, tracks.size, PinDownloadPhase.INCOMPLETE)
+        else -> offlineProgress(progress, kept, tracks.size)
+    }
+}
+
+/** For a row, which knows only how many [songs] there are. Nothing of nothing is not complete. */
+internal fun offlineProgress(progress: PinDownloadProgress?, kept: Boolean, songs: Int): PinDownloadProgress? =
+    progress ?: PinDownloadProgress(phase = PinDownloadPhase.QUEUED).takeIf { kept && songs == 0 }
+
+/**
+ * Gives up the whole copy, for a song that can never be downloaded. An open menu keeps its entries,
+ * whatever comes in meanwhile.
+ */
+@Composable
+fun OfflineRemovalEntry(progress: PinDownloadProgress?, always: Boolean = false, onRemove: () -> Unit) {
+    val offered = remember { always || progress?.phase == PinDownloadPhase.INCOMPLETE }
+    if (offered) MenuEntry(Icons.Outlined.CloudOff, stringResource(R.string.library_offline_remove), onRemove)
 }
 
 /** Keeps a collection on this phone. The circle has one size, whatever it says. */

@@ -9,6 +9,7 @@ use thiserror::Error;
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 
+use crate::cache::PendingPin;
 use crate::connect::ConnectState;
 use crate::endless::{EndlessSettings, FfiEndlessSync};
 use crate::error::CoreError;
@@ -554,6 +555,22 @@ impl From<PinRecord> for FfiPinState {
             target: v.target.into(),
             pinned_at: v.pinned_at,
         }
+    }
+}
+
+/// What a kept collection still lacks.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiPendingPin {
+    pub missing: Vec<String>,
+    /// The missing songs to load now. The others failed a moment ago or were stopped.
+    pub due: Vec<String>,
+    /// A download of it ended without every song. It stays so until none is missing.
+    pub incomplete: bool,
+}
+
+impl From<PendingPin> for FfiPendingPin {
+    fn from(v: PendingPin) -> Self {
+        Self { missing: v.missing, due: v.due, incomplete: v.incomplete }
     }
 }
 
@@ -4514,16 +4531,32 @@ impl SoulbeetCoreHandle {
     pub async fn pending_manual_pin_tracks(
         &self,
         target: FfiPinTarget,
-    ) -> Result<Vec<String>, FfiError> {
+    ) -> Result<FfiPendingPin, FfiError> {
         let core = self.core.clone();
         let target = target.into();
         self.run_async(async move {
-            core.cache()
-                .pending_manual_pin_tracks(&target)
-                .await
-                .map_err(FfiError::from)
+            let pending = core.cache().pending_manual_pin_tracks(&target).await;
+            pending.map(FfiPendingPin::from).map_err(FfiError::from)
         })
         .await
+    }
+
+    /// Ends the download of music that is already kept. `false` for a first download, which only
+    /// `unpin` gives up.
+    pub async fn stop_pin_download(&self, target: FfiPinTarget) -> Result<bool, FfiError> {
+        let core = self.core.clone();
+        let target = target.into();
+        self.run_async_uninterruptible(async move {
+            core.cache().stop_pin_download(&target).await.map_err(FfiError::from)
+        })
+        .await
+    }
+
+    /// When the next song of kept music that failed is to be tried again, in seconds since 1970.
+    pub async fn next_pin_retry_at(&self) -> Result<Option<i64>, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move { core.cache().next_pin_retry_at().await.map_err(FfiError::from) })
+            .await
     }
 
     pub async fn unpin(&self, target: FfiPinTarget) -> Result<u64, FfiError> {

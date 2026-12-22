@@ -76,7 +76,7 @@
     <string name="android_comp_rate_stars_cd">Noter %1$s étoiles</string>
     <string name="android_comp_rated_stars_cd">Noté %1$s sur 5 étoiles</string>
     <string name="android_comp_remove_dl_target_cd">Supprimer le téléchargement hors ligne de %1$s</string>
-    <string name="android_comp_remove_incomplete_dl_cd">Supprimer le téléchargement incomplet de %1$s</string>
+    <string name="android_comp_rest_dl_cd">Télécharger le reste de %1$s</string>
     <string name="android_comp_seasonal_blend_sub">%1$s · %2$s · Toucher pour ajuster</string>
     <string name="android_comp_seasonal_preparing">Préparation de la sélection saisonnière</string>
     <string name="android_comp_seasonal_spotlight">À L\'AFFICHE DE LA SAISON</string>
@@ -223,6 +223,7 @@
     <string name="android_library_album_actions_cd">Actions de l\'album</string>
     <string name="android_library_albums_count_upper">ALBUMS (%1$d)</string>
     <string name="android_library_all_tracks_count_upper">TOUS LES TITRES (%1$d)</string>
+    <string name="android_library_artist_actions_cd">Actions de l\'artiste</string>
     <string name="android_library_asc_short">A-Z</string>
     <string name="android_library_cat_albums">Albums</string>
     <string name="android_library_cat_artists">Artistes</string>
