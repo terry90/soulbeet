@@ -30,13 +30,14 @@ use soulbeet_i18n::{use_i18n, Translator};
 #[cfg(test)]
 use soulbeet_i18n::Locale;
 use ui::{
-    common_album_title, friendly_error, restore_focus_to_trigger,
+    common_album_title, friendly_error,
     run_multi_backend_source_search, submit_multi_backend_download, use_player, use_system_health,
     AcquireStageBadge, ArtFallbackKind, AutoDownloadSignal, CoverImage, DownloadIcon,
     DownloadResults, DownloadRowState, FallbackToast, FallbackToastData, IconCheck,
-    IconChevronLeft, IconDisc3, IconDownload, IconLoader, IconMoreHorizontal, IconMusic, IconPlay,
+    IconChevronLeft, IconDisc3, IconDownload, IconLoader, IconMusic, IconPlay,
     IconRefreshCw, IconSearch, IconSlidersHorizontal, IconSparkles, IconWifiOff, IconX,
-    MenuTriggerRef, PlayerTrack, SearchPrefill, SearchReset, SourceChoices, StudioMenu,
+    PlayerTrack, SearchPrefill, SearchReset, SourceChoices, StudioMenuButton,
+    StudioMenuItem,
     SystemStatus, TrackIndex, TrackRow, TrackRowState,
 };
 
@@ -2355,11 +2356,8 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                     }
                                                 }
                                                 ul { class: "list-none p-0 space-y-2",
-                                                    for (track_idx, track) in cat.top_tracks.iter().enumerate() {
+                                                    for track in cat.top_tracks.iter() {
                                                         {
-                                                            let open_upward = cat.top_tracks.len() > 1
-                                                                && track_idx >= 1
-                                                                && track_idx + 2 >= cat.top_tracks.len();
                                                             let track_for_src = track.clone();
                                                             let track_for_dl = track.clone();
                                                             let dl_state = download_states.read().get(&track.id).cloned().unwrap_or_default();
@@ -2388,7 +2386,6 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                                         track: track.clone(),
                                                                         acquire_entry: acq_entry,
                                                                         download_state: eff_state,
-                                                                        open_upward,
                                                                         on_acquire_and_play: move |_| {
                                                                             studio.trigger_acquire_and_play(
                                                                                 auth,
@@ -3297,11 +3294,8 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                 }
                                             }
                                             ul { class: "list-none p-0 space-y-2",
-                                                for (track_idx, track) in deduped_remote_tracks.iter().enumerate() {
+                                                for track in deduped_remote_tracks.iter() {
                                                     {
-                                                        let open_upward = deduped_remote_tracks.len() > 1
-                                                            && track_idx >= 1
-                                                            && track_idx + 2 >= deduped_remote_tracks.len();
                                                         let track_for_src = track.clone();
                                                         let track_for_dl = track.clone();
                                                         let dl_state = download_states.read().get(&track.id).cloned().unwrap_or_default();
@@ -3333,7 +3327,6 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                                     track: track.clone(),
                                                                     acquire_entry: acq_entry,
                                                                     download_state: eff_state,
-                                                                    open_upward,
                                                                     on_acquire_and_play: move |_| {
                                                                         studio.trigger_acquire_and_play(
                                                                             auth,
@@ -3795,8 +3788,6 @@ struct CatalogTrackRowProps {
     track: CatalogTrack,
     acquire_entry: Option<AcquireTrackState>,
     download_state: DownloadRowState,
-    #[props(default)]
-    open_upward: bool,
     on_acquire_and_play: EventHandler<()>,
     on_pick_acquire_source: EventHandler<ManualChoiceModalState>,
     on_artist_click: EventHandler<()>,
@@ -3809,8 +3800,6 @@ struct CatalogTrackRowProps {
 fn CatalogTrackRow(props: CatalogTrackRowProps) -> Element {
     let t = use_i18n();
     let mut failed_url = use_signal(|| None::<String>);
-    let mut menu_open = use_signal(|| false);
-    let mut menu_trigger_el = use_signal(|| None::<MenuTriggerRef>);
     let track = &props.track;
     let stage = props.acquire_entry.as_ref().map(|e| e.badge.clone());
     let manual_choice = props
@@ -3978,80 +3967,26 @@ fn CatalogTrackRow(props: CatalogTrackRowProps) -> Element {
                     }
                 }
 
-                div {
-                    class: "relative",
-                    button {
-                        r#type: "button",
-                        aria_haspopup: "menu",
-                        aria_expanded: if menu_open() { "true" } else { "false" },
-                        aria_label: t.search_more_options_for(&track.title),
-                        title: t.search_more_options(),
-                        class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
-                        onmounted: move |evt| menu_trigger_el.set(Some(MenuTriggerRef(evt.data()))),
-                        onkeydown: move |evt: KeyboardEvent| {
-                            if evt.key() == Key::ArrowDown && !menu_open() {
-                                evt.prevent_default();
-                                evt.stop_propagation();
-                                menu_open.set(true);
-                            } else if evt.key() == Key::Escape && menu_open() {
-                                evt.prevent_default();
-                                evt.stop_propagation();
-                                menu_open.set(false);
-                                restore_focus_to_trigger(menu_trigger_el.read().clone());
-                            }
-                        },
-                        onclick: move |evt: MouseEvent| {
-                            evt.stop_propagation();
-                            menu_open.toggle();
-                        },
-                        IconMoreHorizontal { size: 16 }
+                StudioMenuButton {
+                    label: t.search_more_options_for(&track.title),
+                    class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-[8px] text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high",
+                    size: 16,
+                    title: track.title.clone(),
+                    subtitle: track.artist.clone(),
+                    StudioMenuItem {
+                        icon: rsx! { IconSlidersHorizontal { size: 16 } },
+                        label: t.search_pick_source_manually(),
+                        on_pick: props.on_search_sources,
                     }
-
-                    if menu_open() {
-                        {
-                            let menu_pos = if props.open_upward {
-                                "bottom-full mb-1"
-                            } else {
-                                "top-full mt-1"
-                            };
-                            rsx! {
-                                StudioMenu {
-                                    aria_label: t.search_more_options_for(&track.title),
-                                    popover_class: format!("absolute right-0 {menu_pos} z-50 w-56"),
-                                    trigger_el: menu_trigger_el.read().clone(),
-                                    on_close: move |_| menu_open.set(false),
-
-                                    button {
-                                        r#type: "button",
-                                        role: "menuitem",
-                                        class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
-                                        onclick: move |_| {
-                                            menu_open.set(false);
-                                            props.on_search_sources.call(());
-                                        },
-                                        IconSlidersHorizontal { size: 14, class: "text-beet-text-secondary".to_string() }
-                                        span { "{t.search_pick_source_manually()}" }
-                                    }
-
-                                    if has_folder {
-                                        button {
-                                            r#type: "button",
-                                            role: "menuitem",
-                                            class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
-                                            onclick: move |_| {
-                                                menu_open.set(false);
-                                                props.on_download.call(());
-                                            },
-                                            IconDownload { size: 14, class: "text-beet-text-secondary".to_string() }
-                                            span { "{t.search_download_to_library()}" }
-                                        }
-                                    } else {
-                                        div { class: "px-2.5 py-2 text-[11px] text-beet-text-tertiary",
-                                            "{t.search_configure_folder_direct_dl()}"
-                                        }
-                                    }
-                                }
-                            }
+                    if has_folder {
+                        StudioMenuItem {
+                            icon: rsx! { IconDownload { size: 16 } },
+                            label: t.search_download_to_library(),
+                            on_pick: props.on_download,
+                        }
+                    } else {
+                        p { class: "max-w-[272px] px-[10px] py-[8px] text-[12px] leading-[17px] text-beet-text-tertiary",
+                            "{t.search_configure_folder_direct_dl()}"
                         }
                     }
                 }
@@ -4077,8 +4012,6 @@ fn AlbumTrackOverflowActions(
     on_pick_source_badge: EventHandler<()>,
 ) -> Element {
     let t = use_i18n();
-    let mut menu_open = use_signal(|| false);
-    let mut trigger_el = use_signal(|| None::<MenuTriggerRef>);
     let has_folder = !matches!(download_state, DownloadRowState::Disabled);
     let show_badge = !matches!(
         download_state,
@@ -4093,52 +4026,22 @@ fn AlbumTrackOverflowActions(
                 on_pick_source: Some(on_pick_source_badge),
             }
         }
-        div { class: "relative",
-            button {
-                r#type: "button",
-                aria_haspopup: "menu",
-                aria_expanded: if menu_open() { "true" } else { "false" },
-                aria_label: t.search_more_options_for(&track_title),
-                title: t.search_more_options(),
-                class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
-                onmounted: move |evt| trigger_el.set(Some(MenuTriggerRef(evt.data()))),
-                onclick: move |evt: MouseEvent| {
-                    evt.stop_propagation();
-                    menu_open.toggle();
-                },
-                IconMoreHorizontal { size: 15 }
-            }
-            if menu_open() {
-                StudioMenu {
-                    aria_label: t.search_more_options_for(&track_title),
-                    popover_class: "absolute right-0 top-full mt-1 z-50 w-52".to_string(),
-                    trigger_el: trigger_el.read().clone(),
-                    on_close: move |_| menu_open.set(false),
-                    if has_folder {
-                        button {
-                            r#type: "button",
-                            role: "menuitem",
-                            class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
-                            onclick: move |_| {
-                                menu_open.set(false);
-                                on_download.call(());
-                            },
-                            IconDownload { size: 14, class: "text-beet-text-secondary".to_string() }
-                            span { "{t.search_download_to_library()}" }
-                        }
-                    }
-                    button {
-                        r#type: "button",
-                        role: "menuitem",
-                        class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
-                        onclick: move |_| {
-                            menu_open.set(false);
-                            on_pick_source.call(());
-                        },
-                        IconSlidersHorizontal { size: 14, class: "text-beet-text-secondary".to_string() }
-                        span { "{t.search_pick_source_manually()}" }
-                    }
+        StudioMenuButton {
+            label: t.search_more_options_for(&track_title),
+            class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-[8px] text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high",
+            size: 16,
+            title: track_title.clone(),
+            if has_folder {
+                StudioMenuItem {
+                    icon: rsx! { IconDownload { size: 16 } },
+                    label: t.search_download_to_library(),
+                    on_pick: on_download,
                 }
+            }
+            StudioMenuItem {
+                icon: rsx! { IconSlidersHorizontal { size: 16 } },
+                label: t.search_pick_source_manually(),
+                on_pick: on_pick_source,
             }
         }
     }

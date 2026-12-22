@@ -922,6 +922,7 @@ pub fn StudioMobileNav(
     rsx! {
         nav {
             aria_label: "{t.nav_mobile_aria()}",
+            "data-bottom-bar": "",
             class: "lg:hidden bg-beet-sunken shrink-0 z-30 safe-bottom",
             div { class: "h-[58px] border-t border-beet-border-subtle pl-[calc(0.375rem+env(safe-area-inset-left,0px))] pr-[calc(0.375rem+env(safe-area-inset-right,0px))] flex items-center justify-around",
             for section in tabs {

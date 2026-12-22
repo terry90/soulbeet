@@ -1011,6 +1011,7 @@ pub fn StudioPlayerBar(
     rsx! {
         footer {
             aria_label: "{t.player_audio_player_aria()}",
+            "data-bottom-bar": "",
             class: "relative shrink-0 bg-beet-surface-low border-t border-beet-border-subtle flex flex-col z-30",
 
             // Integrated Remote Control Mint Banner along the top of StudioPlayerBar

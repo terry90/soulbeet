@@ -31,7 +31,10 @@ pub use lyrics::{
     find_active_lyric_line, normalize_track_lyrics, parse_lrc_lines, LyricsPanel,
     NormalizedLyricLine,
 };
-pub use menu::{focus_studio_menu_item, restore_focus_to_trigger, MenuTriggerRef, StudioMenu};
+pub use menu::{
+    restore_focus_to_trigger, use_close_menu, MenuTone, MenuTriggerRef, StudioMenu,
+    StudioMenuButton, StudioMenuDivider, StudioMenuItem,
+};
 pub use player_bar::{ConnectHubStatus, StudioPlayerBar};
 pub use right_drawer::{use_is_overlay_viewport, DrawerTab, StudioRightDrawer};
 pub use share_modal::{ShareModal, ShareModalTarget};

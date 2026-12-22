@@ -1,4 +1,5 @@
 mod activity;
+mod album_card_menu;
 mod dashboard;
 mod detail_views;
 mod discover;
