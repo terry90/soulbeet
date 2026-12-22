@@ -215,7 +215,7 @@ use crate::core::index::ServerNavidrome;
 #[cfg(feature = "server")]
 use crate::core::library::{navidrome_failure, navidrome_for};
 #[cfg(feature = "server")]
-use crate::core::tracks::extras::{atomic_write_file, parse_lrc, ExtrasFetcher, LiveExtrasFetcher};
+use crate::core::tracks::extras::{parse_lrc, write_new_file, ExtrasFetcher, LiveExtrasFetcher};
 #[cfg(feature = "server")]
 use crate::core::tracks::is_inside_discovery;
 #[cfg(feature = "server")]
@@ -576,7 +576,7 @@ async fn cache_lrc_sidecar_best_effort(
     }
     let write_path = lrc_path.clone();
     let bytes = content.into_bytes();
-    match tokio::task::spawn_blocking(move || atomic_write_file(&write_path, &bytes)).await {
+    match tokio::task::spawn_blocking(move || write_new_file(&write_path, &bytes)).await {
         Ok(Ok(())) => {
             tracing::info!("Cached fetched LRCLIB sidecar at {}", lrc_path.display());
         }
