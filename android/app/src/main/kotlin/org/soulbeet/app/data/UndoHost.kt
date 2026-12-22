@@ -85,8 +85,6 @@ class UndoHost(
         return true
     }
 
-    fun isOpen(key: String): Boolean = open.any { it.offer.key == key }
-
     /** Forgets an action without undoing or committing it. */
     fun withdraw(key: String) {
         take { it.key == key }

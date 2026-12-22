@@ -715,7 +715,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
                 let _ = engine.take_pending_restore();
                 player_host::clear_web_audio(engine);
             }
-            undo.withdraw_group(ui::UNDO_REMOVALS);
+            ui::withdraw_removals(undo);
             dispatcher.call(PlayerCommand::ClearQueue);
             let mut s = studio;
             s.reset_session_slices();

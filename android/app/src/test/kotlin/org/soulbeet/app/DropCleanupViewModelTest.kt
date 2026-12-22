@@ -5,6 +5,7 @@ import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -13,6 +14,7 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -299,4 +301,60 @@ class DropCleanupViewModelTest {
                 remoteCommands,
             )
         }
+
+    private fun asked(songId: String, mode: PendingDropMode) = DeleteGuardPreviewUi(
+        songId = songId,
+        trackTitle = songId,
+        trackArtist = "Artist",
+        isPendingDiscovery = mode == PendingDropMode.DropDiscovery,
+        discoveryTrackId = null,
+        canDelete = mode == PendingDropMode.DeleteFromLibrary,
+        soleOwner = mode == PendingDropMode.DeleteFromLibrary,
+        otherListeners = emptyList(),
+        ownPlaylists = emptyList(),
+        blockReason = null,
+    )
+
+    @Test
+    fun aSongThatWaitsForUndoCannotBeRemovedAgain() = runTest(testDispatcher) {
+        val (vm, core) = newViewModel()
+        val cuts = FakeQueueCuts()
+        vm.queueCuts = cuts
+        for (mode in PendingDropMode.entries) {
+            vm.confirmGuardedRemoval(asked("song-${mode.name}", mode))
+            advanceTimeBy(2_000)
+            for (again in PendingDropMode.entries) vm.confirmGuardedRemoval(asked("song-${mode.name}", again))
+            vm.dropDiscoveryTrackWithUndo("song-${mode.name}", "Again")
+            runCurrent()
+            assertEquals(emptyList<FfiOutboxMutation>(), core.enqueuedMutations)
+            assertEquals("song-${mode.name}", cuts.copies.single())
+
+            vm.undo(checkNotNull(vm.uiState.value.undoNotice).key)
+            runCurrent()
+            assertNull(vm.uiState.value.undoNotice)
+            cuts.copies.clear()
+        }
+        advanceUntilIdle()
+        assertEquals(emptyList<FfiOutboxMutation>(), core.enqueuedMutations)
+    }
+
+    @Test
+    fun aDeletionKeepsItsFiveSecondsWhateverFollows() = runTest(testDispatcher) {
+        val (vm, core) = newViewModel()
+        vm.queueCuts = FakeQueueCuts()
+        vm.confirmGuardedRemoval(asked("first", PendingDropMode.DeleteFromLibrary))
+        advanceTimeBy(1_000)
+        vm.confirmGuardedRemoval(asked("second", PendingDropMode.DeleteFromLibrary))
+        vm.dropDiscoveryTrackWithUndo("third", "Third", "d3")
+        advanceTimeBy(1_000)
+        vm.dropDiscoveryTrackWithUndo("fourth", "Fourth", "d4")
+        advanceTimeBy(1_000)
+        assertEquals("only the older Drop is sent early", listOf("third"), core.enqueuedMutations.map(::songOf))
+
+        vm.undo("removal:first")
+        advanceUntilIdle()
+        assertEquals(listOf("third", "second", "fourth"), core.enqueuedMutations.map(::songOf))
+    }
+
+    private fun songOf(mutation: FfiOutboxMutation) = (mutation as FfiOutboxMutation.Drop).songId
 }

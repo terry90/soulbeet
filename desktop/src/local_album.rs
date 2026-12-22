@@ -125,7 +125,7 @@ pub fn LocalAlbumDetail(
         };
     };
     if let Some((album, is_pinned, album_tracks)) = detail {
-        let album_tracks = Rc::new(album_tracks);
+        let album_tracks = Rc::new(studio.without_leaving(album_tracks));
         let art = desktop_cover_art_url(album.cover_art_id.as_deref());
         let aid_pin = album.id.clone();
         let aname_pin = album.name.clone();

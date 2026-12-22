@@ -9,7 +9,7 @@ use shared::client::{
 use ui::{
     classify_album_guard_mode, classify_guard_mode, current_translator, friendly_error,
     AlbumGuardModalMode, Auth, GuardModalMode, PendingDropItem, PlayerContext, PlayerTrack, Removal,
-    UndoOffer, UNDO_REMOVALS,
+    SongRemovals,
 };
 
 use super::studio_context::WebStudioContext;
@@ -623,7 +623,7 @@ impl WebStudioContext {
             return;
         }
 
-        if track.id.is_empty() {
+        if track.id.is_empty() || self.pending_drops.peek().waits(&PendingDropItem::from(&track)) {
             return;
         }
         let mut studio = *self;
@@ -671,45 +671,33 @@ impl WebStudioContext {
         removal: Removal,
     ) {
         let mut studio = *self;
-        let item = PendingDropItem {
-            song_id: track.id.clone(),
-            discovery_track_id: track.discovery_track_id.clone(),
-            title: track.title.clone(),
-        };
+        let item = PendingDropItem::from(&track);
         let user_id = auth.peek_user_id().unwrap_or_default();
-        let cut = player.remove_track_from_queue(&track.id);
-        self.pending_drops.write().hide(item.clone());
-        match removal {
-            Removal::Drop => waiting_drops::remember(&user_id, &item),
-            Removal::Delete => self.mark_song_deleted(&track.id),
-            Removal::Hide => {}
-        }
-
-        let (undone, left) = (item.clone(), item.clone());
-        self.undo.offer(
-            UndoOffer::new(
-                item.undo_key(),
-                removal.notice(current_translator(), &item.title),
-            )
-            .group(UNDO_REMOVALS)
-            .alone()
-            .on_undo(move || {
-                waiting_drops::forget(&user_id, &undone);
+        let user = user_id.clone();
+        let (undone, sent, left) = (item.clone(), item.clone(), item.clone());
+        let removals = SongRemovals {
+            player,
+            undo: self.undo,
+            waiting: self.pending_drops,
+        };
+        let offered = removals.offer(
+            &item,
+            removal,
+            current_translator(),
+            move || {
+                waiting_drops::forget(&user, &undone);
                 studio.unhide_song(&undone, removal);
-                if let Some(cut) = cut {
-                    player.restore_to_queue(cut);
-                }
                 studio.show_toast(current_translator().undo_restored(&undone.title));
-            })
-            .on_commit(move || async move {
+            },
+            move |_| async move {
                 match removal {
                     Removal::Drop | Removal::Delete => {
-                        studio.send_drop(auth, player, item, removal).await;
+                        studio.send_drop(auth, player, sent, removal).await;
                     }
-                    Removal::Hide => studio.send_hide(auth, player, item).await,
+                    Removal::Hide => studio.send_hide(auth, player, sent).await,
                 }
-            })
-            .on_leave(move || match removal {
+            },
+            move || match removal {
                 Removal::Drop | Removal::Delete => {
                     let req = drop_request(&left, removal);
                     crate::beacon::send("/api/curation/drop", &req);
@@ -719,8 +707,14 @@ impl WebStudioContext {
                     crate::beacon::send("/api/curation/star", &star);
                     crate::beacon::send("/api/curation/rate", &rate);
                 }
-            }),
+            },
         );
+        match removal {
+            _ if !offered => {}
+            Removal::Drop => waiting_drops::remember(&user_id, &item),
+            Removal::Delete => self.mark_song_deleted(&item.song_id),
+            Removal::Hide => {}
+        }
     }
 
     fn unhide_song(&mut self, item: &PendingDropItem, removal: Removal) {
@@ -817,7 +811,7 @@ impl WebStudioContext {
         }
         let is_open = |item: &PendingDropItem| self.undo.is_open(&item.undo_key());
         for item in found.iter().filter(|item| !is_open(item)) {
-            self.pending_drops.write().hide(item.clone());
+            self.pending_drops.write().hide(item.clone(), Removal::Drop);
         }
         ui::sleep_ms(wait).await;
         if auth.peek_user_id().as_ref() != Some(&user_id) {

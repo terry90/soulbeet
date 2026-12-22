@@ -21,6 +21,13 @@ data class PendingDropAction(
     val discoveryTrackId: String?,
     val mode: PendingDropMode,
 ) {
+    /** The library and Discovery ID, as far as the song has them. */
+    val ids: Set<String>
+        get() = setOfNotNull(trackId, discoveryTrackId).filterTo(mutableSetOf()) { it.isNotBlank() }
+
+    /** Drops and deletions leave every list. A song that is only hidden leaves the mixes. */
+    val leavesLists: Boolean get() = mode != PendingDropMode.UnstarAndHide
+
     val undoKey: String
         get() = "removal:${trackId.ifBlank { discoveryTrackId.orEmpty() }}"
 
