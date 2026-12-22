@@ -9,6 +9,7 @@ import {
   downloadOptions,
   downloadSource,
   freshSession,
+  letDoubleTapPass,
   openSoulseekSearch,
   performSearch,
   sourceCards,
@@ -104,9 +105,6 @@ async function expectMessageAbove(page: Page, below: Locator): Promise<void> {
 }
 
 const playerOf = (page: Page): Locator => page.locator('footer');
-
-/** The second tap of a double tap on Choose another source sends nothing. */
-const letDoubleTapPass = (page: Page): Promise<void> => page.waitForTimeout(500);
 
 /** Whether a tap on the middle of `button` reaches it: nothing lies over it or cuts it off. */
 async function expectReachable(button: Locator): Promise<void> {

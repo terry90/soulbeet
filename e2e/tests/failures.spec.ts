@@ -10,6 +10,7 @@ import {
   downloadsPanel,
   downloadTrackRow,
   freshSession,
+  letDoubleTapPass,
   openDownloadsPanel,
   openRowDetails,
   openServiceStatus,
@@ -65,6 +66,7 @@ test('a song its source does not take is fetched from another one', async ({ con
   await bar.getByRole('button', { name: 'Choose another source' }).click();
   await expect(page.getByRole('checkbox', { name: refused!.title })).toBeChecked();
   await expect(page.getByRole('checkbox', { name: others[0]!.title })).toHaveCount(0);
+  await letDoubleTapPass(page);
   await bar.getByRole('button', { name: 'Download (1)' }).click();
   await expect(page.getByText(`(${glassAtlas.tracks.length} tracks) for download`)).toBeVisible({
     timeout: 30_000,
