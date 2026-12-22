@@ -171,6 +171,7 @@ impl SourcePick {
                 SentFileState::Unknown => NEVER_ARRIVED,
                 SentFileState::Queued => SongAnswer::Queued,
                 SentFileState::AlreadyRunning => SongAnswer::AlreadyRunning,
+                SentFileState::AlreadyInFlight => SongAnswer::Unconfirmed(Doubt::InFlight),
                 SentFileState::Refused(failure) => SongAnswer::of_refusal(failure),
             };
             // It may have been sent anew since, or found in Transfers.

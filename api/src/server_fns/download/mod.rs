@@ -435,7 +435,7 @@ pub struct SentFilesRequest {
 }
 
 /// What became of files the client asked for, when the answer never reached it. One state for
-/// each file, in their order.
+/// each file, in their order. It takes `MAX_SENT_FILES` at most.
 #[post("/api/downloads/sent", auth: AuthSession)]
 pub async fn sent_files(req: SentFilesRequest) -> Result<Vec<SentFileState>, ServerFnError> {
     crate::core::acquire::states_of_sent(&crate::db::DB, &auth.0, &req.search_id, &req.files)

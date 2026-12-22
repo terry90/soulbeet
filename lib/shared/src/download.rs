@@ -1156,6 +1156,9 @@ pub struct QueuedDownload {
     pub status: EnqueueStatus,
 }
 
+/// How many files the server says something of in one answer.
+pub const MAX_SENT_FILES: usize = 1000;
+
 /// One file of an enqueue request, as the search named it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SentFile {
@@ -1175,6 +1178,9 @@ pub enum SentFileState {
     Queued,
     /// Another batch of the user already downloads it.
     AlreadyRunning,
+    /// Its backend already fetches it for somebody else than Soulbeet.
+    AlreadyInFlight,
+    /// It failed, and nothing goes on trying.
     Refused(Failure),
 }
 
