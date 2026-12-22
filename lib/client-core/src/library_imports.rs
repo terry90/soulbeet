@@ -189,6 +189,11 @@ impl LibraryImportsClient {
         self.change(|list, _| list.show(is_shown));
     }
 
+    /// For listeners whose words come with the view, after their language changed.
+    pub(crate) fn tell_again(&self) {
+        self.view_tx.send_modify(|_| ());
+    }
+
     pub fn refresh(&self) {
         self.change(|list, _| list.refresh());
     }
@@ -326,7 +331,8 @@ impl LibraryImportsClient {
                 };
                 let path = format!("{BATCHES}/{batch}/{verb}");
                 let request = self.http.post(self.url(&path)?);
-                (self.fetch(request.json(&json!({}))).await).map(ImportAnswer::Batch)
+                (self.fetch(request.json(&json!({}))).await)
+                    .map(|batch| ImportAnswer::Batch(Box::new(batch)))
             }
             ImportCall::Resolve { item, action } => {
                 let path = format!("/api/library-import/items/{item}/resolve");
@@ -646,6 +652,10 @@ mod tests {
         assert_eq!(view.open_songs, 1);
         assert_eq!(of.asked()[0], r#"song-1 {"Choose":"Auto"}"#);
 
+        // A press right after the song took the place of another one does not count.
+        of.imports.remove("one", "song-2").await.unwrap();
+        assert_eq!(of.asked(), Vec::<String>::new());
+        tokio::time::sleep(Duration::from_millis(600)).await;
         of.imports.remove("one", "song-2").await.unwrap();
         assert_eq!(of.asked()[0], r#"song-2 "Dismiss""#);
     }

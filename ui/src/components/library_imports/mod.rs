@@ -28,8 +28,8 @@ pub use words::{
 use crate::components::downloads::{focus, Request, HELD_LOOK, WIDE_LIST_PX};
 use crate::{
     button_classes, ButtonShape, ButtonSize, ButtonVariant, ConfirmModal, IconAlertCircle,
-    IconArrowRight, IconLoader, IconPause, IconPlay, IconPlus, IconRefreshCw, LiveDetails, Notices,
-    RowDetails,
+    IconArrowRight, IconLoader, IconPause, IconPlay, IconPlus, IconRefreshCw, ImportButtonRoom,
+    LiveDetails, Notices, RowDetails,
 };
 
 const LINE: &str = "text-[13px] leading-[1.5]";
@@ -280,11 +280,16 @@ fn AgainButton(
                     on_again.call(());
                 }
             },
-            span { class: "inline-flex items-center gap-[8px]",
-                if busy {
-                    IconLoader { size: 16 }
+            span { class: "grid",
+                span { class: "col-start-1 row-start-1 inline-flex items-center justify-center gap-[8px]",
+                    if busy {
+                        IconLoader { size: 16 }
+                    }
+                    "{word}"
                 }
-                "{word}"
+                if wide {
+                    ImportButtonRoom {}
+                }
             }
         }
     }

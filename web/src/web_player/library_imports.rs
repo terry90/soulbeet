@@ -178,7 +178,7 @@ impl LibraryImportList {
                 ImportControl::Resume => auth.call(api::resume_library_import(batch)).await,
                 ImportControl::Cancel => auth.call(api::cancel_library_import(batch)).await,
             }
-            .map(ImportAnswer::Batch),
+            .map(|batch| ImportAnswer::Batch(Box::new(batch))),
             ImportCall::Resolve { item, action } => (auth
                 .call(api::resolve_library_import_item(item, action))
                 .await)

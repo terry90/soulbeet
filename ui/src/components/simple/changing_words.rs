@@ -25,7 +25,9 @@ pub fn ChangingWords(
 ) -> Element {
     let hidden = (words.into_iter().chain(working.clone())).filter(|word| *word != showing);
     let before = |word: &str| {
-        if working.as_deref() == Some(word) {
+        if word.is_empty() {
+            None
+        } else if working.as_deref() == Some(word) {
             Some(rsx! { IconLoader { size: 16 } })
         } else {
             icon.clone()
@@ -138,6 +140,13 @@ mod tests {
         );
         assert!(tag_of(&working, "Saving...").contains(BEFORE), "{working}");
         assert!(tag_of(&working, "Save").contains("invisible"), "{working}");
+    }
+
+    #[test]
+    fn an_icon_is_not_seen_while_nothing_is_said() {
+        let html = render_with(Some(rsx! { IconUndo { size: 16 } }), "", Some("Saving..."));
+        assert!(!html.contains("<svg"), "{html}");
+        assert_eq!(html.matches(BEFORE).count(), 3, "{html}");
     }
 
     #[test]

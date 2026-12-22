@@ -8,6 +8,7 @@ use shared::import_card::{
 };
 use shared::import_list::{ImportsLoad, ImportsView};
 use shared::library_import::{LibraryImportBatchStatus, LibraryImportMode};
+use soulbeet_i18n::Translator;
 
 use super::{
     AbortOnDrop, FfiImportChoice, FfiMatchChoices, FfiTransferAction, FfiTransferRefusal,
@@ -206,8 +207,10 @@ pub struct FfiImportSong {
 }
 
 impl FfiImportSong {
-    fn at(song: ImportSong, now: u64) -> Self {
+    fn at(song: ImportSong, now: u64, t: Translator) -> Self {
+        let album = song.is_album.then_some(song.title.as_str());
         Self {
+            choices: FfiMatchChoices::new(song.choices, &song.id, album, t),
             id: song.id,
             title: song.title,
             is_album: song.is_album,
@@ -220,7 +223,6 @@ impl FfiImportSong {
             ready_in_ms: (song.ready_at)
                 .map(|ready_at| ready_at.saturating_sub(now))
                 .filter(|left| *left > 0),
-            choices: song.choices.into(),
             sent: song.sent.map(Into::into),
             source_path: song.source_path,
             said: song.said,
@@ -245,12 +247,12 @@ pub struct FfiOpenSongs {
 }
 
 impl FfiOpenSongs {
-    fn at(open: OpenSongs, now: u64) -> Self {
+    fn at(open: OpenSongs, now: u64, t: Translator) -> Self {
         Self {
             kind: open.kind.into(),
             needs_match: open.needs_match,
             failed: open.failed,
-            song: open.song.map(|song| FfiImportSong::at(song, now)),
+            song: open.song.map(|song| FfiImportSong::at(song, now, t)),
             place: open.place,
             is_turning: open.is_turning,
             load_refused: open.load_refused.map(Into::into),
@@ -334,7 +336,7 @@ pub struct FfiImportCard {
 }
 
 impl FfiImportCard {
-    fn at(card: ImportCard, now: u64) -> Self {
+    fn at(card: ImportCard, now: u64, t: Translator) -> Self {
         Self {
             control: card.control().map(Into::into),
             can_cancel: card.can_cancel(),
@@ -352,7 +354,7 @@ impl FfiImportCard {
             already_indexed: card.already_indexed,
             asked: card.asked.map(Into::into),
             is_register_only: card.is_register_only,
-            open: card.open.map(|open| FfiOpenSongs::at(open, now)),
+            open: card.open.map(|open| FfiOpenSongs::at(open, now, t)),
             turn: card.turn,
             details: card.details.into(),
         }
@@ -375,13 +377,13 @@ pub struct FfiLibraryImports {
 }
 
 impl FfiLibraryImports {
-    pub(crate) fn at(view: ImportsView, now: u64) -> Self {
+    fn at(view: ImportsView, now: u64, t: Translator) -> Self {
         Self {
             is_known: view.load == ImportsLoad::Known,
             is_held: view.is_held,
             is_offline: view.is_offline,
             cards: (view.cards.into_iter())
-                .map(|card| FfiImportCard::at(card, now))
+                .map(|card| FfiImportCard::at(card, now, t))
                 .collect(),
             open_songs: u32::try_from(view.open_songs).unwrap_or(u32::MAX),
         }
@@ -400,13 +402,15 @@ impl SoulbeetCoreHandle {
     pub fn set_library_imports_listener(&self, listener: Option<Box<dyn LibraryImportsListener>>) {
         let task = listener.map(|listener| {
             let listener: Arc<dyn LibraryImportsListener> = listener.into();
-            let imports = self.core.library_imports().clone();
+            let core = self.core.clone();
+            let imports = core.library_imports().clone();
             let mut views = imports.subscribe();
             views.mark_changed();
             AbortOnDrop(self.runtime.handle().spawn(async move {
                 while views.changed().await.is_ok() {
                     let view = views.borrow_and_update().clone();
-                    let view = FfiLibraryImports::at(view, imports.now_ms());
+                    let t = Translator(core.active_locale());
+                    let view = FfiLibraryImports::at(view, imports.now_ms(), t);
                     let listener = listener.clone();
                     let told = tokio::task::spawn_blocking(move || {
                         listener.on_library_imports_changed(view);
@@ -477,5 +481,75 @@ impl SoulbeetCoreHandle {
             .remove(&import_id, &song_id)
             .await;
         answer.err().map(Into::into)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shared::download::{MatchCandidate, MatchChoices, MatchKind};
+    use shared::library_import::{LibraryImportItem, LibraryImportItemStatus};
+    use soulbeet_i18n::Locale;
+
+    fn song(name: &str, is_album: bool) -> ImportSong {
+        let item = LibraryImportItem {
+            id: "0b8f".into(),
+            batch_id: "one".into(),
+            seq: 0,
+            source_path: format!("/music/Incoming/{name}"),
+            display_name: name.into(),
+            is_album_dir: is_album,
+            file_count: 3,
+            status: LibraryImportItemStatus::NeedsDecision,
+            skip_kind: None,
+            failure: None,
+            choices: None,
+            updated_at: "2026-12-22 10:00:00".into(),
+        };
+        ImportSong::new(&item, LibraryImportMode::TagAndOrganize)
+    }
+
+    #[test]
+    fn a_match_says_in_the_language_of_the_listener_what_differs() {
+        let mut album = song("Night Garden", true);
+        album.choices = MatchChoices {
+            kind: MatchKind::Album,
+            candidates: vec![MatchCandidate {
+                data_source: "MusicBrainz".into(),
+                id: "mb-1".into(),
+                artist: "Hollow Pines".into(),
+                title: "Night Garden".into(),
+                album: None,
+                year: Some(2021),
+                country: None,
+                disambig: None,
+                per_mille: 714,
+                differs: vec!["missing tracks".into()],
+                length_secs: None,
+                tracks: None,
+            }],
+            missing_tags: false,
+        };
+        let difference = |locale| {
+            let shown = FfiImportSong::at(album.clone(), 0, Translator(locale));
+            shown.choices.candidates[0].difference.clone()
+        };
+        assert!(difference(Locale::En).is_some());
+        assert_ne!(difference(Locale::De), difference(Locale::En));
+    }
+
+    #[test]
+    fn tags_start_with_the_name_of_an_album_and_empty_for_a_loose_file() {
+        let tags = |name, is_album| {
+            let shown = FfiImportSong::at(song(name, is_album), 0, Translator(Locale::En));
+            (shown.choices.tags.artist, shown.choices.tags.album)
+        };
+        let album = ("Hollow Pines".into(), Some("Night Garden".into()));
+        assert_eq!(tags("Hollow Pines - Night Garden", true), album);
+        // The folder above it is the one that is imported, not an artist.
+        assert_eq!(
+            tags("Low Water.flac", false),
+            (String::new(), Some(String::new()))
+        );
     }
 }

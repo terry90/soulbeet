@@ -4335,6 +4335,7 @@ impl SoulbeetCoreHandle {
 
     pub fn set_active_locale(&self, bcp47: String) {
         self.core.set_active_locale(bcp47);
+        self.core.library_imports().tell_again();
     }
 
     pub fn get_active_locale(&self) -> String {

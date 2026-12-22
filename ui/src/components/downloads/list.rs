@@ -346,6 +346,10 @@ pub fn SingleRow(
             move |(key, action): (String, TransferAction)| match (action, &target) {
                 (TransferAction::RemoveFromList, Some(target)) => {
                     let asked = Asked::Import(target.item.clone());
+                    // Why it stays is not about a way to import it.
+                    if peek_draft(&target.item, |draft| draft.asked.is_some()) == Some(true) {
+                        edit_draft(&target.item, |draft| draft.asked = None);
+                    }
                     shared.ask.call((key, asked, remove.call(())));
                 }
                 _ => handlers.on_action.call((key, action)),
@@ -785,7 +789,7 @@ fn Row(
                 } else {
                     div { class: lead_class, {lead} }
                 }
-                if let Some(seconds) = not_before {
+                if let Some(seconds) = not_before.filter(|_| !is_open) {
                     NotYet { seconds, wide }
                 } else {
                     {button}
@@ -870,6 +874,29 @@ fn Row(
     }
 }
 
+/// Everything a button says in turn lies in this cell of its grid.
+const CELL: &str = "col-start-1 row-start-1 place-items-center";
+
+/// What else the button of an import can say, unseen. Buttons with it in their grid are as wide.
+#[component]
+pub fn ImportButtonRoom() -> Element {
+    let t = use_i18n();
+    let waits = [
+        t.downloads_finding_matches(),
+        t.downloads_importing(),
+        t.downloads_dismiss(),
+    ];
+    rsx! {
+        for wait in waits {
+            ChangingWords { key: "{wait}", words: vec![], working: wait, showing: "", align: CELL }
+        }
+        span { class: "col-start-1 row-start-1 flex items-center gap-[8px] invisible", aria_hidden: "true",
+            "{t.downloads_hide_matches()}"
+            IconChevronUp { size: 16 }
+        }
+    }
+}
+
 /// Stands where the main button comes back.
 #[component]
 fn NotYet(seconds: u64, wide: bool) -> Element {
@@ -877,10 +904,15 @@ fn NotYet(seconds: u64, wide: bool) -> Element {
     rsx! {
         button {
             r#type: "button",
-            class: "min-h-[44px] px-5 rounded-full bg-beet-surface-high text-[14px] font-semibold text-beet-text-tertiary tabular-nums cursor-default",
+            class: "min-h-[44px] px-5 rounded-full border border-transparent bg-beet-surface-high text-[14px] font-semibold text-beet-text-tertiary tabular-nums cursor-default",
             class: if wide { "shrink-0 min-w-[192px]" } else { "order-last basis-full mt-[14px]" },
             aria_disabled: "true",
-            "{t.downloads_try_again_in(seconds)}"
+            span { class: "grid",
+                span { class: "{CELL}", "{t.downloads_try_again_in(seconds)}" }
+                if wide {
+                    ImportButtonRoom {}
+                }
+            }
         }
     }
 }
@@ -909,7 +941,6 @@ fn MainButton(
     let held = held.filter(|_| !busy);
     let says_open = !busy && expanded == Some(true);
     let now = |word: &'static str, is_said: bool| if is_said { word } else { "" };
-    const CELL: &str = "col-start-1 row-start-1 place-items-center";
     rsx! {
         button {
             r#type: "button",

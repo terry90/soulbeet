@@ -22,12 +22,13 @@ use client_core::ffi::{
     FfiAudioQualityProfile, FfiAutoBrowseGroupKind, FfiAutoDownloadEvent, FfiAutoNodeKind,
     FfiCachePolicy, FfiCacheStats, FfiClientConfig, FfiConnectCommand, FfiConnectEvent,
     FfiConnectRepeatMode, FfiConnectState, FfiCurationPatch, FfiDevicePlatform, FfiDomainRevisions,
-    FfiDrainReport, FfiError, FfiManualReason, FfiNavidromeCredentials, FfiOutboxMutation,
-    FfiPersistedPlaybackSession, FfiPinTarget, FfiPlaybackSnapshot, FfiPlaybackSource,
-    FfiShareDirection, FfiShareTracksRequest, FfiSongResult, FfiSoulbeetAuth, FfiSyncReport,
-    FfiTrackSort, FfiTransferAction, FfiTransferGroup, FfiTransferNote, FfiTransferProblem,
-    FfiTransferResult, FfiTransferSection, FfiTransferSnapshot, FfiUserNotification,
-    FfiVoiceMatchKind, SoulbeetCoreHandle, TransferEventListener,
+    FfiDrainReport, FfiError, FfiLibraryImports, FfiManualReason, FfiNavidromeCredentials,
+    FfiOutboxMutation, FfiPersistedPlaybackSession, FfiPinTarget, FfiPlaybackSnapshot,
+    FfiPlaybackSource, FfiShareDirection, FfiShareTracksRequest, FfiSongResult, FfiSoulbeetAuth,
+    FfiSyncReport, FfiTrackSort, FfiTransferAction, FfiTransferGroup, FfiTransferNote,
+    FfiTransferProblem, FfiTransferResult, FfiTransferSection, FfiTransferSnapshot,
+    FfiUserNotification, FfiVoiceMatchKind, LibraryImportsListener, SoulbeetCoreHandle,
+    TransferEventListener,
 };
 use client_core::models::{
     LocalAlbum, LocalArtist, LocalDiscoveryTrack, LocalPlaylist, LocalTrack,
@@ -1217,6 +1218,27 @@ impl Drop for ReentrantDropListener {
         self.handle.clear_event_listener();
         self.dropped_cleanly.store(true, Ordering::SeqCst);
     }
+}
+
+#[tokio::test]
+async fn a_new_language_tells_the_listener_of_the_imports_again() {
+    struct Told(tokio::sync::mpsc::UnboundedSender<FfiLibraryImports>);
+    impl LibraryImportsListener for Told {
+        fn on_library_imports_changed(&self, imports: FfiLibraryImports) {
+            let _ = self.0.send(imports);
+        }
+    }
+    let tmp = TempDir::new().unwrap();
+    let handle = SoulbeetCoreHandle::open(test_config(&tmp, None, true))
+        .await
+        .unwrap();
+    let (tell, mut told) = tokio::sync::mpsc::unbounded_channel();
+    let mut next =
+        async || tokio::time::timeout(std::time::Duration::from_secs(10), told.recv()).await;
+    handle.set_library_imports_listener(Some(Box::new(Told(tell))));
+    next().await.expect("told what there is").unwrap();
+    handle.set_active_locale("de".into());
+    next().await.expect("told again").unwrap();
 }
 
 #[tokio::test]

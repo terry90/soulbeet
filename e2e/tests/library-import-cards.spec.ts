@@ -176,10 +176,11 @@ test('what another client did shows without loading the page again', async ({ co
 
 test('an import of thousands of albums draws one song and asks for few', async ({ context, page }) => {
   const songs = Array.from({ length: 400 }, (_, i) => failed(`Low Water ${i + 1}.flac`));
+  const at = (second: number) => new Date(Date.UTC(2026, 11, 22, 10) + second * 1000).toISOString().slice(0, 19).replace('T', ' ');
   const large = (completed: number): Imports => ({
     batches: [batch({
       total_units: 12_480, completed_units: completed, imported_units: completed - 400, needs_decision_units: 0,
-      failed_units: 400, updated_at: `2026-12-22 10:00:${String(completed % 60).padStart(2, '0')}`,
+      failed_units: 400, updated_at: at(completed),
     })],
     songs,
   });
@@ -206,6 +207,23 @@ const texts = (locale: string): Record<string, string> =>
 for (const locale of ['en', 'de', 'es', 'fr', 'ru']) {
   test.describe(locale, () => {
     test.use({ locale });
+
+    test('heading and place of the songs of one kind stay in one line each', async ({ context, page }) => {
+      const one: Imports = { batches: [batch({ needs_decision_units: 0, failed_units: 3 })], songs: several.songs.slice(1) };
+      await openImports(context, page, one);
+      const heading = card(page).getByRole('heading', { level: 4 });
+      const place = card(page).getByText(/^1 \D+ 3$/);
+      const next = button(card(page), texts(locale)['activity.next_song']!);
+      for (const width of [320, 390, 1280]) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.waitForTimeout(200);
+        const [headingAt, placeAt, nextAt, outer] = await Promise.all([heading, place, next, card(page)].map(box));
+        expect(headingAt!.height, `heading at ${width}`).toBeLessThan(24);
+        expect(placeAt!.height, `place at ${width}`).toBeLessThan(24);
+        expect(nextAt!.x + nextAt!.width, `arrow at ${width}`).toBeLessThanOrEqual(outer!.x + outer!.width);
+        expect(nextAt!.y + nextAt!.height / 2, `place beside its arrows at ${width}`).toBeCloseTo(placeAt!.y + placeAt!.height / 2, 0);
+      }
+    });
 
     test('everything on an import ends on one margin and stays there', async ({ context, page }) => {
       const t = texts(locale);

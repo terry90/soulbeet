@@ -23,6 +23,8 @@ const LARGEST_PAGE: usize = 200;
 const READ_AHEAD: usize = 5;
 /// Imports whose songs are read at the same time.
 const READS_AT_ONCE: usize = 4;
+/// A press this soon after a song made room for another was meant for the one before.
+const SETTLES_MS: u64 = 500;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImportCall {
@@ -55,7 +57,7 @@ pub struct ImportRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImportAnswer {
     List(Vec<LibraryImportBatch>),
-    Batch(LibraryImportBatch),
+    Batch(Box<LibraryImportBatch>),
     /// The answer to `Songs` and to `Resolve`.
     Detail(Box<LibraryImportBatchDetail>),
 }
@@ -417,6 +419,8 @@ pub struct ImportList {
     changed: HashSet<String>,
     /// Whether the cards are on a screen. Only then their songs are read.
     is_shown: bool,
+    /// When a song on the screen last made room for another one.
+    changed_at: Option<u64>,
     last_id: u64,
     requests: Vec<ImportRequest>,
 }
@@ -556,6 +560,7 @@ impl ImportList {
 
     /// A live event of the server.
     pub fn event(&mut self, event: LibraryImportEvent, now: u64) {
+        let before = self.shown_songs();
         let LibraryImportEvent { batch, latest_item } = event;
         let id = batch.id.clone();
         if self.list_request.is_some() {
@@ -566,6 +571,22 @@ impl ImportList {
             state.put(item, now);
         }
         self.settle(&id, latest_item.as_ref());
+        self.note_change(&before, now);
+    }
+
+    fn shown_songs(&self) -> Vec<(String, String)> {
+        (self.cards.iter())
+            .filter_map(|(id, state)| Some((id.clone(), state.shown()?)))
+            .collect()
+    }
+
+    fn note_change(&mut self, before: &[(String, String)], now: u64) {
+        let stays = |(id, song): &(String, String)| {
+            (self.cards.get(id)).is_some_and(|state| state.shown().as_ref() == Some(song))
+        };
+        if !before.iter().all(stays) {
+            self.changed_at = Some(now);
+        }
     }
 
     /// Shows the open songs of this kind.
@@ -676,7 +697,8 @@ impl ImportList {
         sent: Sent,
         now: u64,
     ) -> Option<ImportRequest> {
-        if !self.freshness(now).allows_changes() {
+        let is_too_soon = |at: u64| now.saturating_sub(at) < SETTLES_MS;
+        if !self.freshness(now).allows_changes() || self.changed_at.is_some_and(is_too_soon) {
             return None;
         }
         self.last_id += 1;
@@ -709,6 +731,7 @@ impl ImportList {
         answer: Result<ImportAnswer, ImportRefusal>,
         now: u64,
     ) -> Result<(), ImportRefusal> {
+        let before = self.shown_songs();
         let id = request.id;
         let heard = match &request.call {
             ImportCall::List => {
@@ -728,6 +751,7 @@ impl ImportList {
             ImportCall::Resolve { .. } => self.answer_resolve(id, answer, now),
         };
         self.catch_up();
+        self.note_change(&before, now);
         heard
     }
 
@@ -850,7 +874,7 @@ impl ImportList {
         state.asked = None;
         match answer {
             Ok(ImportAnswer::Batch(answered)) => {
-                self.put_batch(answered);
+                self.put_batch(*answered);
                 self.settle(batch, None);
                 Ok(())
             }
@@ -1201,7 +1225,7 @@ mod tests {
                         ImportControl::Cancel => Status::Cancelled,
                     };
                     self.count(&batch);
-                    ImportAnswer::Batch(self.batch(&batch).clone())
+                    ImportAnswer::Batch(Box::new(self.batch(&batch).clone()))
                 }
                 ImportCall::Resolve { item, .. } => {
                     self.ends(item, Item::Imported);
@@ -1283,8 +1307,9 @@ mod tests {
         }
     }
 
+    /// Long enough after everything that comes at 0.
     fn try_again(list: &mut ImportList, item: &str) -> Option<ImportRequest> {
-        list.import("one", item, ImportChoice::Auto, 0)
+        list.import("one", item, ImportChoice::Auto, SETTLES_MS)
     }
 
     fn moved_on() -> ImportRefusal {
@@ -1341,7 +1366,7 @@ mod tests {
             let request = try_again(&mut list, solved).expect("a request");
             assert_eq!(open(&list).unwrap().song.unwrap().sent, Some(Sent::Import));
             assert_eq!(try_again(&mut list, solved), None, "never sent twice");
-            assert_eq!(list.remove("one", solved, 0), None);
+            assert_eq!(list.remove("one", solved, SETTLES_MS), None);
 
             // The event is there before the answer. The song and its number stay until then.
             let answer = server.answer(&request.call);
@@ -1360,6 +1385,25 @@ mod tests {
         }
         assert_eq!(list.open_songs(), 0);
         assert_eq!(list.view(0).cards[0].imported, 3);
+    }
+
+    #[test]
+    fn a_press_right_after_another_song_took_the_place_does_not_count() {
+        let mut server = Server::new(&songs(0, 3));
+        let mut list = open_page(&mut server);
+        let request = try_again(&mut list, "one-0").expect("a request");
+        let answer = server.answer(&request.call);
+        list.answer(&request, Ok(answer), 5_000).unwrap();
+        assert_eq!(shown(&list), is(Failed, "one-1", 1, 2));
+        assert_eq!(list.remove("one", "one-1", 5_499), None);
+        assert_eq!(list.import("one", "one-1", ImportChoice::Auto, 5_499), None);
+
+        // The same when another device dealt with it.
+        let event = server.ends("one-1", Item::Imported);
+        list.event(event, 6_000);
+        assert_eq!(shown(&list), is(Failed, "one-2", 1, 1));
+        assert_eq!(list.remove("one", "one-2", 6_499), None);
+        assert!(list.remove("one", "one-2", 6_500).is_some());
     }
 
     #[test]
@@ -1874,7 +1918,7 @@ mod tests {
 
             assert!(!list.view(0).is_held, "seed {seed}");
             let known = server.batch("one").clone();
-            assert_eq!(list.batches(), [known.clone()], "seed {seed}");
+            assert_eq!(list.batches(), std::slice::from_ref(&known), "seed {seed}");
             for kind in OpenKind::ALL {
                 list.show_kind("one", kind);
                 server.serve(&mut list);

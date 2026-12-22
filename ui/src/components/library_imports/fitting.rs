@@ -1,7 +1,10 @@
 use dioxus::prelude::*;
 
 use crate::components::downloads::HELD_LOOK;
-use crate::{button_classes, ButtonShape, ButtonSize, ButtonVariant, ChangingWords, IconLoader};
+use crate::{
+    button_classes, ButtonShape, ButtonSize, ButtonVariant, ChangingWords, IconLoader,
+    ImportButtonRoom,
+};
 
 /// A button that is a circle with only its icon where its words do not fit.
 #[component]
@@ -47,7 +50,7 @@ pub(super) fn FittingButton(
                 }
             },
             if !is_circle {
-                Sayings { words, showing: word, busy, icon: has_icon.then_some(icon) }
+                Sayings { words, showing: word, busy, icon: has_icon.then_some(icon), wide }
             } else if busy {
                 IconLoader { size: 16 }
             } else {
@@ -64,6 +67,7 @@ fn Sayings(
     showing: &'static str,
     busy: bool,
     #[props(!optional)] icon: Option<Element>,
+    #[props(default)] wide: bool,
 ) -> Element {
     let sayings = (words.into_iter()).flat_map(|word| {
         [
@@ -87,6 +91,9 @@ fn Sayings(
                     icon: icon.clone(),
                     align,
                 }
+            }
+            if wide {
+                ImportButtonRoom {}
             }
         }
     }

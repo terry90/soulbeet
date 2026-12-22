@@ -8,6 +8,7 @@ use shared::library_import::{
     LibraryImportBatch, LibraryImportItem, LibraryImportItemStatus as ItemStatus,
     LibraryImportMode, LibraryImportOrigin,
 };
+use shared::matching::{ImportWay, MatchDraft};
 
 use super::*;
 
@@ -248,7 +249,7 @@ fn a_song_that_was_sent_is_not_sent_again() {
         }
     };
     for sent in [sent(Sent::Import), sent(Sent::Remove)] {
-        let pressed = everything_pressed(&sent);
+        let pressed = everything_pressed(sent);
         assert!(
             !pressed.iter().any(|asked| asked.contains("song-1")),
             "{pressed:?}"
@@ -269,6 +270,54 @@ fn a_song_leaves_the_list_from_its_menu_and_nothing_there_deletes_files() {
     assert_eq!(asked(), ["remove Incoming song-1"]);
     let html = dioxus_ssr::render(&dom);
     assert!(html.contains("The server is busy."), "{html}");
+}
+
+// The countdown needs a timer.
+#[tokio::test]
+async fn a_song_that_has_to_wait_can_be_imported_another_way_at_once() {
+    let waits = || {
+        let mut card = with_failed(0, 1);
+        let song = (card.open.as_mut()).and_then(|open| open.song.as_mut());
+        song.unwrap().ready_at = Some(40_000);
+        view(vec![card])
+    };
+    let (mut dom, items) = menu_with(waits, "Remove from list");
+    assert!(dioxus_ssr::render(&dom).contains("Try again in 40"));
+    crate::click(&mut dom, items[items.len() - 4]);
+    let html = dioxus_ssr::render(&dom);
+    assert!(html.contains("Import with this link"), "{html}");
+    assert!(texts(&html).contains(&"Hide matches"), "{html}");
+}
+
+#[test]
+fn why_a_song_stays_stands_on_its_row_and_not_at_a_way_to_import_it() {
+    let shows = || view(vec![with_failed(0, 1)]);
+    let nth = |what: &str| {
+        let count = crate::listeners(&mut page(shows()), "click").len();
+        let nth = (0..count).find(|nth| {
+            let mut dom = page(shows());
+            let target = crate::listeners(&mut dom, "click")[*nth];
+            crate::click(&mut dom, target);
+            dioxus_ssr::render(&dom).contains(what)
+        });
+        nth.unwrap_or_else(|| panic!("nothing opens {what}"))
+    };
+    let menu = nth("Remove from list");
+    let mut dom = page(shows());
+    let menu = crate::listeners(&mut dom, "click")[menu];
+    let items = crate::click_and_find(&mut dom, menu, "click");
+    crate::click(&mut dom, items[items.len() - 4]);
+    let refused = |draft: &mut MatchDraft| draft.asked = Some(ImportWay::Link);
+    dom.in_scope(ScopeId::ROOT, || crate::edit_match_draft("song-1", refused));
+    let items = crate::click_and_find(&mut dom, menu, "click");
+    crate::click(&mut dom, *items.last().unwrap());
+    assert_eq!(asked(), ["remove Incoming song-1"]);
+    let html = dioxus_ssr::render(&dom);
+    let at = |what: &str| {
+        html.find(what)
+            .unwrap_or_else(|| panic!("{what} in {html}"))
+    };
+    assert!(at("The server is busy.") < at("Import with this link"));
 }
 
 #[test]

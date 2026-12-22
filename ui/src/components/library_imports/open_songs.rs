@@ -67,10 +67,13 @@ pub(super) fn OpenHead(
                 KindHeading { key: "{kind:?}", kind, label: label(kind), takes_focus }
                 {place}
             } else {
-                // The arrows are taller than the line they are on.
-                div { class: "flex items-center justify-between gap-[12px]",
+                // The place gets a line of its own beside a long heading. The arrows are taller than
+                // the line they are on.
+                div { class: "flex flex-wrap items-center gap-x-[12px]",
                     KindHeading { key: "{kind:?}", kind, label: label(kind), takes_focus }
-                    {place}
+                    if let Some(place) = place {
+                        div { class: "grow", {place} }
+                    }
                 }
             }
         }
@@ -81,7 +84,7 @@ pub(super) fn OpenHead(
 fn KindHeading(kind: OpenKind, label: &'static str, takes_focus: bool) -> Element {
     rsx! {
         h4 {
-            class: "mt-[14px] min-w-0 flex items-center gap-[8px] text-[15px] font-semibold leading-[1.3] text-beet-text-primary outline-none",
+            class: "mt-[14px] min-w-0 grow-[9999] flex items-center gap-[8px] text-[15px] font-semibold leading-[1.3] text-beet-text-primary outline-none",
             tabindex: "-1",
             onmounted: move |e| {
                 if takes_focus {
@@ -284,7 +287,7 @@ fn Place(place: u64, total: u64, turning: bool, on_turn: EventHandler<bool>) -> 
     };
     rsx! {
         div { class: "flex items-center justify-between gap-[12px] -mb-[14px]",
-            p { class: "text-[13px] font-medium leading-[1.5] text-beet-text-primary",
+            p { class: "text-[13px] font-medium leading-[1.5] whitespace-nowrap text-beet-text-primary",
                 "{t.activity_place_of(place, total)}"
             }
             div { class: "flex",
@@ -361,6 +364,8 @@ pub(super) fn OpenSong(
     };
     let handlers = ListHandlers {
         on_action,
+        // It has no songs of its own.
+        on_song: on_action,
         stop: None,
         load_choices,
         import,
