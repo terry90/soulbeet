@@ -153,4 +153,29 @@ class SearchConnectionTest {
     @Test
     @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
     fun anAlbumStaysInGermanOnANarrowPhone() = assertTheAlbumStays("search-album-gone-320-de")
+
+    private fun assertTheAlbumStaysOverATurn() {
+        lastUpdate.value = 41
+        compose.setContent(albumSheet)
+        compose.focusSheet()
+        fun assertIsThere() {
+            compose.onNodeWithText(named).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText(tracks[1].title, useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        }
+        assertIsThere()
+        repeat(2) {
+            compose.turnPhone(albumSheet)
+            assertIsThere()
+        }
+        assertEquals(0, closed)
+    }
+
+    @Test
+    fun anAlbumStaysWhenThePhoneIsTurned() = assertTheAlbumStaysOverATurn()
+
+    @Test
+    fun anAlbumStaysWhenThePhoneIsTurnedWithTheLargestText() {
+        RuntimeEnvironment.setFontScale(2f)
+        assertTheAlbumStaysOverATurn()
+    }
 }

@@ -272,9 +272,9 @@ internal fun MatchPickerSection(
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
-    var mbQuery by remember { mutableStateOf("") }
+    var mbQuery by rememberSaveable { mutableStateOf("") }
     // The release tried last. The reason stands under it, as the list can be longer than the screen.
-    var tried by remember { mutableStateOf<String?>(null) }
+    var tried by rememberSaveable { mutableStateOf<String?>(null) }
 
     Column(
         modifier = Modifier

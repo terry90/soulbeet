@@ -299,6 +299,27 @@ class DownloadOptionsSheetTest {
         button("Choose another source").assertIsEnabled()
     }
 
+    private fun assertWaitsOverATurn() {
+        isHeld.value = true
+        show(chosen)
+        repeat(2) {
+            compose.turnPhone(sheet)
+            button("Download (3)").assertIsDisplayed().assertIsNotEnabled()
+        }
+        compose.runOnIdle { isHeld.value = false }
+        button("Download (3)").assertIsEnabled()
+        assertEquals(emptyList<String>(), pick.asked)
+    }
+
+    @Test
+    fun theButtonsStillWaitWhenThePhoneIsTurned() = assertWaitsOverATurn()
+
+    @Test
+    fun theButtonsStillWaitWhenThePhoneIsTurnedWithTheLargestText() {
+        RuntimeEnvironment.setFontScale(2f)
+        assertWaitsOverATurn()
+    }
+
     @Test
     fun filtersSortAndNarrowTheSources() {
         show(pickView())

@@ -24,6 +24,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -31,6 +32,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.unit.dp
@@ -497,6 +499,93 @@ class TransfersConnectionTest {
         assertEquals(before, compose.onNodeWithText("Transfers").assertIsDisplayed().getUnclippedBoundsInRoot())
         compose.onNodeWithContentDescription("Retry now").assertIsDisplayed()
         compose.onNodeWithContentDescription("Close").assertIsDisplayed()
+    }
+
+    /** To the side and back. What is open stays, and nothing was asked for by the way. */
+    private fun assertStaysOverATurn(isThere: () -> Unit) {
+        isThere()
+        repeat(2) {
+            compose.turnPhone(sheet)
+            isThere()
+        }
+        compose.runOnIdle { assertEquals(emptyList<String>(), asked) }
+    }
+
+    private fun assertTheListStaysOverATurn() {
+        show(waiting)
+        compose.onNodeWithText("Retry now").performScrollTo().requestFocus()
+        assertStaysOverATurn { compose.onNodeWithText("Reconnecting…").performScrollTo().assertIsDisplayed() }
+
+        becomes(listed(FfiFreshness.STALE))
+        compose.mainClock.advanceTimeBy(600)
+        compose.onNodeWithText("Night Garden").performScrollTo().performClick()
+        retryNow().requestFocus()
+        assertStaysOverATurn {
+            compose.onNodeWithText("Greenhouse Radio").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("Remove from list").assertIsNotEnabled()
+            compose.onNodeWithText("Paper Lanterns").performScrollTo().assertIsDisplayed()
+            retryNow().assertIsDisplayed()
+        }
+        becomes(listed(FfiFreshness.LIVE))
+        compose.onNodeWithText("Transfers").assertIsDisplayed()
+        compose.onNodeWithText("Greenhouse Radio").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun theListStaysWhenThePhoneIsTurned() = assertTheListStaysOverATurn()
+
+    @Test
+    fun theListStaysWhenThePhoneIsTurnedWithTheLargestText() {
+        RuntimeEnvironment.setFontScale(2f)
+        assertTheListStaysOverATurn()
+    }
+
+    private fun assertTheDialogsStayOverATurn() {
+        val old = listed(FfiFreshness.STALE)
+        show(old)
+        compose.onNodeWithContentDescription("More options for Night Garden").performScrollTo().performClick()
+        compose.focusSheet()
+        compose.onNodeWithText("Details").performClick()
+        compose.focusSheet()
+        assertStaysOverATurn { compose.onNodeWithText("Details for Night Garden").assertIsDisplayed() }
+        compose.onNodeWithText("Close").performClick()
+        compose.onNodeWithText("Details for Night Garden").assertDoesNotExist()
+
+        becomes(old.copy(discardReview = review))
+        compose.focusSheet()
+        assertStaysOverATurn {
+            compose.onNodeWithText("Keep files").assertIsDisplayed().assertIsFocused()
+            compose.onNodeWithText("Delete 1 file").assertIsNotEnabled()
+        }
+        // The files are gone, and with them the row whose menu had the focus.
+        becomes(listed(FfiFreshness.LIVE, all - nightGarden))
+        compose.onNodeWithText("Keep files").assertDoesNotExist()
+        compose.onNodeWithText("Glasshouse").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun theDialogsStayWhenThePhoneIsTurned() = assertTheDialogsStayOverATurn()
+
+    @Test
+    fun theDialogsStayWhenThePhoneIsTurnedWithTheLargestText() {
+        RuntimeEnvironment.setFontScale(2f)
+        assertTheDialogsStayOverATurn()
+    }
+
+    private fun assertWhatIsTypedStaysOverATurn() {
+        show(listed(FfiFreshness.LIVE).copy(matchPickerState = picker))
+        val release = "0f3c8a52"
+        compose.onNode(hasSetTextAction()).performScrollTo().performTextInput(release)
+        assertStaysOverATurn { compose.onNodeWithText(release).performScrollTo().assertIsDisplayed() }
+    }
+
+    @Test
+    fun whatIsTypedStaysWhenThePhoneIsTurned() = assertWhatIsTypedStaysOverATurn()
+
+    @Test
+    fun whatIsTypedStaysWhenThePhoneIsTurnedWithTheLargestText() {
+        RuntimeEnvironment.setFontScale(2f)
+        assertWhatIsTypedStaysOverATurn()
     }
 
     /** In every state without a row the sheet is as high, so nothing jumps under a finger. */

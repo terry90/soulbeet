@@ -76,6 +76,7 @@ import org.soulbeet.app.R
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.core.FfiFreshness
 
 /** A press is seen at least this long, also when its attempt fails at once. */
@@ -188,7 +189,7 @@ internal fun TitleWithStatus(
     SideEffect {
         if (losesFocus) {
             titleTakesFocus = true
-            titleFocus.requestFocus()
+            titleFocus.requestFocusIfPresent()
         }
     }
 

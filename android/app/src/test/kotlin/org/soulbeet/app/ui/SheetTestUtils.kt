@@ -4,11 +4,18 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.WindowManager.LayoutParams
 import android.view.inspector.WindowInspector
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.junit4.ComposeTestRule
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
+import androidx.test.ext.junit.rules.ActivityScenarioRule
 import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertTrue
+import org.robolectric.RuntimeEnvironment
 
 /** Robolectric creates the dialog without the focus event Android sends to the foreground window. */
 internal fun ComposeTestRule.focusSheet() {
@@ -27,6 +34,24 @@ internal fun ComposeTestRule.assertNoticeAbove(target: SemanticsNodeInteraction,
         val bottom = params.y + popup.height
         assertTrue("Popup ends at $bottom, target starts at $targetTop", popup.height > 0 && bottom <= targetTop)
     }
+}
+
+/** Turns the phone and shows [content] again, the way Android starts an activity anew. */
+internal fun AndroidComposeTestRule<ActivityScenarioRule<ComponentActivity>, ComponentActivity>.turnPhone(
+    content: @Composable () -> Unit,
+) {
+    val now = RuntimeEnvironment.getApplication().resources.configuration
+    val (width, height) = now.screenHeightDp to now.screenWidthDp
+    val scale = now.fontScale
+    RuntimeEnvironment.setQualifiers("+w${width}dp-h${height}dp-${if (width > height) "land" else "port"}")
+    RuntimeEnvironment.setFontScale(scale)
+    val before = activity
+    activityRule.scenario.recreate()
+    activityRule.scenario.onActivity { it.setContent(content = content) }
+    focusSheet()
+    assertNotSame(before, activity)
+    assertEquals(width, activity.resources.configuration.screenWidthDp)
+    assertEquals(scale, activity.resources.configuration.fontScale)
 }
 
 /** Saves what is on the screen when SOULBEET_SCREENSHOT_DIR is set. Robolectric gives every window the origin. */

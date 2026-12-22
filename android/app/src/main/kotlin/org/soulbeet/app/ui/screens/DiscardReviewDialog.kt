@@ -44,6 +44,7 @@ import org.soulbeet.app.data.DiscardStep
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.requestFocusIfPresent
 
 /** Shows exactly what a discard would delete. Nothing goes before its listener says so. */
 @Composable
@@ -161,7 +162,7 @@ fun DiscardReviewDialog(
                 when {
                     isFirst -> {
                         CloseButton(label, onClose, width.focusRequester(keep), enabled = !deleting)
-                        LaunchedEffect(deleting) { if (!deleting) keep.requestFocus() }
+                        LaunchedEffect(deleting) { if (!deleting) keep.requestFocusIfPresent() }
                     }
                     files != null -> Button(
                         onClick = { if (!isHeld) onConfirm() },
