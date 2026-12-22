@@ -100,7 +100,7 @@ Pending discovery tracks can be triaged directly inside the Web Studio Player, D
 - **Drop:** Hides the track from your triage list immediately and opens a 5-second Undo bar. If you do not click Undo before the timer expires (or once another drop displaces it), Soulbeet commits the removal and records the track in `discovery_rejections` so it is not recommended again.
 - **Favorite & keep** promotes the track and marks it as a favorite.
 
-The buttons always stand in this order: **Drop**, **Favorite & keep**, **Keep**. After a decision, **Remove**, **Favorite** and **Radio** take the same three places. The player bar and track rows show only Drop and Keep. A new track that slides under your finger after a decision takes no press for 0.6 seconds. If the server refuses a decision, the three choices come back with the days left.
+The buttons always stand in this order: **Drop**, **Favorite & keep**, **Keep**. After a decision, **Remove**, **Favorite** and **Radio** take the same three places. Where there is little room, the player bar and track rows show only Drop and Keep. A new track that slides under your finger after a decision takes no press for 0.6 seconds. If the server refuses a decision, the three choices come back with the days left.
 
 - **Repeated drops** count distinct songs by the same artist across your rolling profiles over the past 180 days. One drop affects only that song. Two halve the artist’s score for new suggestions, three reduce it to a quarter, and four or more stop new suggestions from that artist. Seasonal Pack drops do not count. An artist with a song you kept is exempt.
 
