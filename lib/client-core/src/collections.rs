@@ -1,5 +1,7 @@
 //! What the menu of an album or a mix asks the server for.
 
+use std::time::Duration;
+
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde_json::json;
 use shared::client::{AlbumCurationResult, AlbumDeleteGuardPreview, DropAlbumRequest};
@@ -8,6 +10,9 @@ use uuid::Uuid;
 
 use crate::error::{CoreError, CoreResult};
 use crate::SoulbeetCore;
+
+/// The server checks and removes the songs one after the other before it answers.
+const DROP_ALBUM_READ_TIMEOUT: Duration = Duration::from_secs(120);
 
 impl SoulbeetCore {
     /// The audio editions an album was released in.
@@ -44,9 +49,13 @@ impl SoulbeetCore {
                 reason: None,
             }
         });
+        let patient = crate::api_http_client_builder()
+            .read_timeout(DROP_ALBUM_READ_TIMEOUT)
+            .build()?;
         let done: AlbumCurationResult = self
-            .ask(&["api", "curation", "drop-album"], |http, url| {
-                http.post(url)
+            .ask(&["api", "curation", "drop-album"], |_, url| {
+                patient
+                    .post(url)
                     .header("X-Idempotency-Key", Uuid::new_v4().to_string())
                     .json(&body)
             })
@@ -223,6 +232,23 @@ mod tests {
             asked[0].1,
             json!({"req": {"album_id": "n/1", "confirm_delete": true, "protect_only": false, "reason": null}})
         );
+    }
+
+    #[tokio::test]
+    async fn a_box_set_has_two_minutes_to_be_deleted() {
+        let routes = Router::new().route(
+            "/api/curation/drop-album",
+            post(|| async {
+                tokio::time::pause();
+                tokio::time::sleep(Duration::from_secs(100)).await;
+                tokio::time::resume();
+                Json(done(&["t1", "t2"], &[]))
+            }),
+        );
+        let dir = TempDir::new().unwrap();
+        let core = core(&dir, routes, false).await;
+        core.drop_album("n/1", false).await.unwrap();
+        assert_eq!(left(&core).await, (vec![], false));
     }
 
     #[tokio::test]
