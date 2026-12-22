@@ -169,13 +169,13 @@ pub fn use_studio() -> WebStudioContext {
     use_context::<WebStudioContext>()
 }
 
-/// The HTTP reply supplies the ID needed to consume buffered download events.
-/// Keep it alive across route changes, but cancel it with the player provider.
-pub(super) fn spawn_acquire_request(
-    states: Signal<HashMap<String, AcquireTrackState>>,
+/// Runs a request whose answer goes into `state` of the player. It lives as long as `state`, also
+/// when the page or the row that asked is gone.
+pub(super) fn spawn_with_state<T: 'static>(
+    state: Signal<T>,
     request: impl std::future::Future<Output = ()> + 'static,
 ) {
-    dioxus::core::Runtime::current().in_scope(states.origin_scope(), || spawn(request));
+    dioxus::core::Runtime::current().in_scope(state.origin_scope(), || spawn(request));
 }
 
 impl WebStudioContext {
@@ -1890,7 +1890,8 @@ impl WebStudioContext {
             &request.title,
         );
         studio.acquire_states.write().insert(key.clone(), state);
-        spawn_acquire_request(studio.acquire_states, async move {
+        // The reply has the ID that the buffered download events need.
+        spawn_with_state(studio.acquire_states, async move {
             let response = auth
                 .call(api::acquire_and_play((*request).clone()))
                 .await

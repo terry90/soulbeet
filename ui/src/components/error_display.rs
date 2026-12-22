@@ -5,7 +5,7 @@ use soulbeet_i18n::{Locale, Translator};
 
 /// Reads the active [`Translator`] from Dioxus context if a runtime is active,
 /// falling back to English when called outside a Dioxus runtime (e.g., unit tests).
-pub(crate) fn current_translator() -> Translator {
+pub fn current_translator() -> Translator {
     if dioxus::core::Runtime::try_current().is_some() {
         if let Some(sig) = try_consume_context::<Signal<Locale>>() {
             return Translator(*sig.peek());

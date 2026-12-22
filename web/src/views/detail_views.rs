@@ -1129,7 +1129,6 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                             disabled: offline_only || display_tracks.is_empty(),
                                             on_pick: move |()| {
                                                 studio.drop_album(
-                                                    t,
                                                     auth,
                                                     alb_id_delete.clone(),
                                                     alb_name_delete.clone(),

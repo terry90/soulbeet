@@ -318,6 +318,31 @@ for (const width of [390, 1280]) {
   }
 }
 
+test('leaving the page during the check closes the dialog', async ({ context, page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openLibrary(context, page);
+  const checks: (() => void)[] = [];
+  await page.route(/\/api\/curation\/(album-)?guard-preview\//, async (route) => {
+    await new Promise<void>((resolve) => { checks.push(resolve); });
+    return route.fulfill({ status: 500, json: { message: 'late' } });
+  });
+  for (const [button, entry] of [['Album actions', 'Delete Album'], ['More actions for Song 1', 'Delete from Library']]) {
+    await page.goto('/library?tab=albums');
+    await page.getByRole('main').getByText('Night Garden', { exact: true }).first().click();
+    await page.getByRole('main').getByRole('button', { name: button!, exact: true }).click();
+    await page.getByRole('menuitem', { name: entry! }).click();
+    await expect(page.getByRole('dialog').getByRole('heading')).toHaveText(/^Checking/);
+    await expect.poll(() => checks.length).toBe(1);
+    await page.goBack();
+    await expect(page).toHaveURL(/library/);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    checks.shift()!();
+    await page.waitForTimeout(300);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByText('Nothing was deleted', { exact: false })).toHaveCount(0);
+  }
+});
+
 test('deleting an album checks first, and a check nobody waits for any more changes nothing', async ({ context, page }) => {
   const dots = await openAlbum(context, page);
   const answers: (() => void)[] = [];
@@ -363,7 +388,7 @@ test('deleting an album checks first, and a check nobody waits for any more chan
   await expect.poll(() => answers.length).toBe(1);
   answers.shift()!();
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  await expect(page.getByText('Couldn’t check the album. Nothing was deleted.')).toBeVisible();
+  await expect(page.getByText('Couldn’t check the files. Nothing was deleted.')).toBeVisible();
   expect(deletions).toEqual([]);
 });
 
@@ -437,8 +462,13 @@ for (const { what, entry, check, drop, answers } of removals) {
         await expect(actions).toHaveCount(1);
         await actions.first().focus();
         const before = await places();
+        const spoken = await dialog.getByRole('status').elementHandle();
+        const checking = await spoken!.textContent();
         release();
         await expect(title).not.toHaveText(/^Checking/);
+        // A screen reader follows the region it knows, a new one stays unheard.
+        expect(await spoken!.evaluate((region) => region.isConnected)).toBe(true);
+        expect(await spoken!.textContent()).not.toBe(checking);
         expect(await places(), `${button}`).toEqual(before);
         await expect(actions.first()).toBeFocused();
         await expect(actions).toHaveText(button ? ['Cancel', button] : ['Close'], { useInnerText: true });
@@ -456,6 +486,15 @@ for (const { what, entry, check, drop, answers } of removals) {
       await expect(title).toHaveText(/^Checking/);
       release();
       await expect(actions).toHaveCount(2);
+
+      if (what === 'an album') {
+        const lines = await body.getByText(/^24.\(/).evaluate((count) => {
+          const words = document.createRange();
+          words.selectNodeContents(count);
+          return new Set(Array.from(words.getClientRects(), (line) => line.top)).size;
+        });
+        expect.soft(lines, 'the number and its unit stay together').toBe(1);
+      }
 
       // It stays where it is while it works and after it failed.
       const before = await places();

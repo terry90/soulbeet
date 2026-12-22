@@ -455,7 +455,8 @@ fn AlbumGuardFindings(preview: AlbumDeleteGuardPreview) -> Element {
     let mode = classify_album_guard_mode(&preview);
     let removable = preview.deletable_tracks + preview.pending_discovery_tracks;
     let size_suffix = if preview.deletable_bytes > 0 {
-        format!(" ({})", i18n_format::format_bytes(t.0, preview.deletable_bytes))
+        let size = i18n_format::format_bytes(t.0, preview.deletable_bytes);
+        format!(" ({})", size.replace(' ', "\u{a0}"))
     } else {
         String::new()
     };
@@ -489,33 +490,33 @@ fn AlbumGuardFindings(preview: AlbumDeleteGuardPreview) -> Element {
             if mode != AlbumGuardModalMode::ProtectAll {
                 div { class: "p-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle space-y-1.5 text-[13px]",
                     if preview.deletable_tracks > 0 {
-                        div { class: "flex items-center justify-between gap-2 text-beet-crimson-text",
+                        div { class: "flex items-center justify-between gap-[8px] text-beet-crimson-text",
                             span { "{t.guard_album_row_permanent()}" }
-                            span { class: "tabular-nums-mono font-semibold",
+                            span { class: "shrink-0 whitespace-nowrap tabular-nums-mono font-semibold",
                                 "{preview.deletable_tracks}{size_suffix}"
                             }
                         }
                     }
                     if preview.pending_discovery_tracks > 0 {
-                        div { class: "flex items-center justify-between gap-2 text-beet-text-primary",
+                        div { class: "flex items-center justify-between gap-[8px] text-beet-text-primary",
                             span { "{t.guard_album_row_discovery()}" }
-                            span { class: "tabular-nums-mono font-semibold",
+                            span { class: "shrink-0 whitespace-nowrap tabular-nums-mono font-semibold",
                                 "{preview.pending_discovery_tracks}"
                             }
                         }
                     }
                     if preview.protected_tracks > 0 {
-                        div { class: "flex items-center justify-between gap-2 text-beet-gold",
+                        div { class: "flex items-center justify-between gap-[8px] text-beet-gold",
                             span { "{t.guard_album_row_protected()}" }
-                            span { class: "tabular-nums-mono font-semibold",
+                            span { class: "shrink-0 whitespace-nowrap tabular-nums-mono font-semibold",
                                 "{preview.protected_tracks}"
                             }
                         }
                     }
                     if preview.hard_blocked_tracks > 0 {
-                        div { class: "flex items-center justify-between gap-2 text-beet-text-secondary",
+                        div { class: "flex items-center justify-between gap-[8px] text-beet-text-secondary",
                             span { "{t.guard_album_row_unavailable()}" }
-                            span { class: "tabular-nums-mono font-semibold",
+                            span { class: "shrink-0 whitespace-nowrap tabular-nums-mono font-semibold",
                                 "{preview.hard_blocked_tracks}"
                             }
                         }
@@ -863,7 +864,7 @@ mod tests {
         });
         assert!(delete_all.contains("Delete album permanently?"), "{delete_all}");
         assert_eq!(buttons(&delete_all), ["Cancel", "Delete Album"]);
-        assert!(delete_all.contains("250.0 MB"), "{delete_all}");
+        assert!(delete_all.contains("250.0\u{a0}MB"), "{delete_all}");
         assert!(delete_all.contains("Roadtrip"), "{delete_all}");
 
         let partial = render_album_modal(AlbumDeleteGuardPreview {

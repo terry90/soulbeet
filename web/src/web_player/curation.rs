@@ -7,13 +7,12 @@ use shared::client::{
     CurationAction, DropAlbumRequest, DropTrackRequest, KeepTrackRequest, RateTrackRequest,
     StarTrackRequest,
 };
-use soulbeet_i18n::Translator;
 use ui::{
-    classify_album_guard_mode, classify_guard_mode, friendly_error, AlbumDeletion,
+    classify_album_guard_mode, classify_guard_mode, current_translator, friendly_error, AlbumDeletion,
     AlbumGuardModalMode, Auth, GuardModalMode, PendingDropItem, PlayerContext, PlayerTrack,
 };
 
-use super::studio_context::WebStudioContext;
+use super::studio_context::{spawn_with_state, WebStudioContext};
 use super::types::{triage_guard_keys, GuardModalState};
 
 impl WebStudioContext {
@@ -635,7 +634,7 @@ impl WebStudioContext {
             preview: None,
             busy: false,
         }));
-        spawn(async move {
+        spawn_with_state(self.guard_modal, async move {
             let checked = auth.call(api::curation_guard_preview(song_id.clone())).await;
             // Cancelled, or another song is asked for by now.
             if !studio
@@ -653,8 +652,9 @@ impl WebStudioContext {
                     }
                 }
                 Err(e) => {
+                    warn!("song check failed: {e}");
                     studio.guard_modal.set(None);
-                    studio.show_toast(format!("Guard check failed: {}", friendly_error(&e)));
+                    studio.show_toast(current_translator().guard_check_failed());
                 }
             }
         });
@@ -888,7 +888,7 @@ impl WebStudioContext {
                             if let Some(m) = studio.guard_modal.write().as_mut() {
                                 m.busy = false;
                             }
-                            studio.show_toast(format!("Action failed: {}", friendly_error(&e)));
+                            studio.show_toast(friendly_error(&e));
                         }
                     }
                 }
@@ -933,7 +933,6 @@ impl WebStudioContext {
     /// the global `AlbumDeleteGuardModal` for confirmation.
     pub fn drop_album(
         &mut self,
-        t: Translator,
         auth: Auth,
         album_id: String,
         album_name: String,
@@ -950,7 +949,7 @@ impl WebStudioContext {
             preview: None,
             busy: false,
         }));
-        spawn(async move {
+        spawn_with_state(self.album_guard_modal, async move {
             let checked = auth
                 .call(api::curation_album_guard_preview(album_id.clone()))
                 .await;
@@ -972,10 +971,20 @@ impl WebStudioContext {
                 Err(e) => {
                     warn!("album check failed: {e}");
                     studio.album_guard_modal.set(None);
-                    studio.show_toast(t.guard_check_failed());
+                    studio.show_toast(current_translator().guard_check_failed());
                 }
             }
         });
+    }
+
+    /// Whoever leaves the page meant to leave the question too. A deletion that runs is shown to its end.
+    pub fn leave_removal_dialogs(&mut self) {
+        if self.guard_modal.peek().as_ref().is_some_and(|asked| !asked.busy) {
+            self.guard_modal.set(None);
+        }
+        if self.album_guard_modal.peek().as_ref().is_some_and(|asked| !asked.busy) {
+            self.album_guard_modal.set(None);
+        }
     }
 
     /// Executes the confirmed action from `AlbumDeleteGuardModal`.
@@ -1041,7 +1050,7 @@ impl WebStudioContext {
                     if let Some(m) = studio.album_guard_modal.write().as_mut() {
                         m.busy = false;
                     }
-                    studio.show_toast(format!("Album deletion failed: {}", friendly_error(&e)));
+                    studio.show_toast(friendly_error(&e));
                 }
             }
         });

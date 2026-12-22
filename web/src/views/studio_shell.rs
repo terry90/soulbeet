@@ -205,6 +205,7 @@ fn StudioShellContent() -> Element {
         }
         let old_route = prev_route.peek().clone();
         prev_route.set(current_route.clone());
+        studio.leave_removal_dialogs();
         let same_page_query_change =
             std::mem::discriminant(&old_route) == std::mem::discriminant(&current_route)
                 && matches!(

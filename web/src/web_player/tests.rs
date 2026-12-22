@@ -106,7 +106,7 @@ fn round_coord_tenth_rounds_to_nearest_tenth_degree() {
 
 #[test]
 fn acquisition_consumes_buffered_ready_after_leaving_search() {
-    use super::studio_context::spawn_acquire_request;
+    use super::studio_context::spawn_with_state;
     use dioxus::prelude::*;
     use std::{cell::Cell, rc::Rc};
 
@@ -138,7 +138,7 @@ fn acquisition_consumes_buffered_ready_after_leaving_search() {
     });
     let (reply, response) = futures::channel::oneshot::channel();
     dom.in_scope(page, || {
-        spawn_acquire_request(states, async move {
+        spawn_with_state(states, async move {
             let result = response.await.unwrap();
             assert_eq!(dioxus::core::current_scope_id(), states.origin_scope());
             let effect =
