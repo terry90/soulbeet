@@ -146,9 +146,11 @@ class PlaylistImportControllerTest {
         val first = async { controller.importSongs(config) }
         yield()
         assertEquals(ReviewStage.IMPORTING, review.stage)
-        assertNull(controller.importSongs(config))
+        val second = async { controller.importSongs(config) }
+        yield()
         gate.complete(Unit)
         first.await()
+        assertNull(second.await())
         assertEquals(1, sent.size)
     }
 
