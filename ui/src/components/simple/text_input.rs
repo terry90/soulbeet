@@ -96,6 +96,10 @@ pub struct TextInputProps {
     pub value: Option<String>,
     #[props(default)]
     pub oninput: Option<EventHandler<String>>,
+    /// The first text of a field that keeps its own, without a `value`. The desktop window gets a
+    /// `value` back later than the next keys, which that would undo.
+    #[props(default, into)]
+    pub starts_with: Option<String>,
     #[props(into)]
     pub placeholder: String,
     /// The id a `label` names in its `for`.
@@ -160,6 +164,7 @@ pub fn TextInput(props: TextInputProps) -> Element {
             placeholder: props.placeholder,
             aria_label: props.aria_label,
             value: props.value,
+            initial_value: props.starts_with,
             oninput: move |evt: Event<FormData>| {
                 if let Some(oninput) = oninput {
                     oninput.call(evt.value());

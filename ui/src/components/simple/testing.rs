@@ -87,18 +87,29 @@ pub(crate) fn click_and_find(
 /// Runs what is pending and returns the elements it rendered that listen for `name`, in document
 /// order.
 pub(crate) fn settle_and_find(dom: &mut VirtualDom, name: &str) -> Vec<ElementId> {
-    let mut found = Vec::new();
+    listening_to(&settle_to_vec(dom), name)
+}
+
+/// Runs what is pending and returns what it changed on the page.
+pub(crate) fn settle_to_vec(dom: &mut VirtualDom) -> Vec<Mutation> {
+    let mut edits = Vec::new();
     loop {
-        let rendered = dom.render_immediate_to_vec();
-        found.extend(rendered.edits.into_iter().filter_map(|edit| match edit {
-            Mutation::NewEventListener { name: n, id } if n == name => Some(id),
-            _ => None,
-        }));
+        edits.extend(dom.render_immediate_to_vec().edits);
         if dom.wait_for_work().now_or_never().is_none() {
             break;
         }
     }
-    found
+    edits
+}
+
+/// Reports `text` as what the field `target` holds now, as typing does, and returns what that
+/// changed on the page.
+pub(crate) fn type_text(dom: &mut VirtualDom, target: ElementId, text: &str) -> Vec<Mutation> {
+    dioxus::html::set_event_converter(Box::new(dioxus::html::SerializedHtmlEventConverter));
+    let data = PlatformEventData::new(Box::new(SerializedFormData::new(text.to_string(), vec![])));
+    let event = Event::new(Rc::new(data) as Rc<dyn Any>, true);
+    dom.runtime().handle_event("input", event, target);
+    settle_to_vec(dom)
 }
 
 /// Fires a change at `target`, as a radio sends when it is chosen, and

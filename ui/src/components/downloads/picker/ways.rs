@@ -102,24 +102,39 @@ fn Field(
     submit: Callback<()>,
     oninput: EventHandler<String>,
 ) -> Element {
+    // The field keeps its own text. One that changed in another list gets a new field.
+    let mut start = use_hook(|| CopyValue::new((0, value.clone())));
+    let mut typed = use_hook(|| CopyValue::new(value.clone()));
+    if *typed.peek() != value {
+        let made = start.peek().0 + 1;
+        start.set((made, value.clone()));
+        typed.set(value);
+    }
+    let (made, starts_with) = start.peek().clone();
     // Only what is there when the picker opens takes the focus.
-    let takes_focus = use_hook(|| autofocus);
+    let takes_focus = use_hook(|| autofocus) && made == 0;
     rsx! {
         label { class: "grid gap-[4px] content-start text-[13px] leading-[19px] text-beet-text-secondary",
             span { "{label}" }
-            TextInput {
-                look: FieldLook::Card,
-                no_autocorrect: is_code,
-                readonly: locked,
-                placeholder: "",
-                value,
-                oninput,
-                on_enter: move |()| submit.call(()),
-                onmounted: move |e: MountedEvent| {
-                    if takes_focus {
-                        focus(Some(e.data()));
-                    }
-                },
+            for made in [made] {
+                TextInput {
+                    key: "{made}",
+                    look: FieldLook::Card,
+                    no_autocorrect: is_code,
+                    readonly: locked,
+                    placeholder: "",
+                    starts_with: starts_with.clone(),
+                    oninput: move |text: String| {
+                        typed.set(text.clone());
+                        oninput.call(text);
+                    },
+                    on_enter: move |()| submit.call(()),
+                    onmounted: move |e: MountedEvent| {
+                        if takes_focus {
+                            focus(Some(e.data()));
+                        }
+                    },
+                }
             }
         }
     }

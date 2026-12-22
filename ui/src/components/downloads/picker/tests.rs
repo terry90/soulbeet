@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use dioxus::core::ElementId;
+use dioxus::core::{AttributeValue, ElementId, Mutation};
 use shared::download::{MatchCandidate, TrackFit};
 
 use super::*;
@@ -422,6 +422,54 @@ fn files_without_tags_start_with_the_fields_to_fill_in() {
     assert!(page.contains("value=\"Hollow Pines\""), "{page}");
     assert!(page.contains("value=\"Night Garden\""), "{page}");
     assert!(button(&page, "Import with these tags").contains("bg-beet-gold"));
+}
+
+/// The texts that `edits` put into fields.
+fn written(edits: &[Mutation]) -> Vec<&str> {
+    (edits.iter())
+        .filter_map(|edit| match edit {
+            Mutation::SetAttribute {
+                name: "value" | "initial_value",
+                value: AttributeValue::Text(text),
+                ..
+            } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_field_is_not_written_to_while_the_listener_types() {
+    let mut dom = picker(untagged(0), Shown::default());
+    let fields = crate::listeners(&mut dom, "input");
+    for text in ["N", "Ni", "Nig"] {
+        let edits = crate::type_text(&mut dom, fields[1], text);
+        assert!(written(&edits).is_empty(), "{edits:?}");
+    }
+    let mut shown = SHOWN.with_borrow(|shown| shown.unwrap());
+    dom.in_scope(ScopeId::ROOT, || shown.write().busy = true);
+    let edits = crate::settle_to_vec(&mut dom);
+    assert!(written(&edits).is_empty(), "{edits:?}");
+    let album = dom.in_scope(ScopeId::ROOT, || {
+        peek_draft("a", |draft| draft.tags.album.clone())
+    });
+    assert_eq!(album.flatten().as_deref(), Some("Nig"));
+}
+
+#[test]
+fn a_text_that_changed_in_another_list_is_shown_here_too() {
+    let mut dom = picker(untagged(0), Shown::default());
+    let fields = crate::listeners(&mut dom, "input");
+    crate::type_text(&mut dom, fields[1], "Night");
+    dom.in_scope(ScopeId::ROOT, || {
+        edit_draft("a", |draft| draft.tags.album = Some("Night Garden".into()))
+    });
+    let edits = crate::settle_to_vec(&mut dom);
+    assert_eq!(written(&edits), ["Night Garden"]);
+    let fields = crate::listening_to(&edits, "input");
+    assert_eq!(fields.len(), 1, "a field of its own: {edits:?}");
+    let edits = crate::type_text(&mut dom, fields[0], "Night Garde");
+    assert!(written(&edits).is_empty(), "{edits:?}");
 }
 
 #[test]
