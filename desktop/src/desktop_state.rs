@@ -653,6 +653,8 @@ fn has_song(track: &PlayerTrack) -> bool {
 pub struct MiniPlayerSnapshot {
     pub preview_can_count: Option<bool>,
     pub current_track: Option<PlayerTrack>,
+    /// The song was dropped and its device plays on until it has heard of it.
+    pub leaving: bool,
     pub status: PlaybackStatus,
     pub notice: Option<ui::PlaybackNotice>,
     pub position_secs: f64,
@@ -3418,6 +3420,10 @@ impl DesktopStudio {
             } else {
                 None
             },
+            leaving: st
+                .current_track
+                .as_ref()
+                .is_some_and(|track| self.pending_drops.peek().waits(&track.into())),
             current_track: st.current_track.clone(),
             status: st.status.clone(),
             notice: st.playback_notice(),
@@ -5920,6 +5926,7 @@ impl DesktopStudio {
             move |in_queue| {
                 let t = studio.settings_translator();
                 studio.notices.show(removal.undone(t, &track.title, in_queue));
+                studio.push_mini_snapshot(player);
             },
             move |_| studio.send_removal(player, core, sent, removal),
             move || {
@@ -5932,6 +5939,7 @@ impl DesktopStudio {
                 });
             },
         );
+        self.push_mini_snapshot(player);
     }
 
     fn removals(self, player: PlayerContext) -> SongRemovals {
@@ -5982,6 +5990,7 @@ impl DesktopStudio {
                     .show(removal.failure(t, &item.title, &err.to_string()));
             }
         }
+        self.push_mini_snapshot(player);
     }
 
     /// Carries out what the delete guard found for the song. Songs other listeners keep are only
@@ -9577,7 +9586,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let playlists = use_signal(Vec::<DesktopPlaylist>::new);
     let contextual_mixes = use_signal(Vec::<ContextualMixSummary>::new);
     let discovery_progress = use_signal(|| None::<DiscoveryProgress>);
-    let pending_drops = use_signal(PendingDropQueue::default);
+    let pending_drops = ui::use_pending_drops();
     let undo = ui::use_undo_host();
     let decisions = ui::use_decisions_provider();
     let discovery_generating = use_signal(|| false);

@@ -36,7 +36,7 @@ use shared::vibe::{TrackSoundProfile, VibeFilter};
 #[cfg(feature = "web")]
 use ui::PlaybackStatus;
 use ui::{
-    use_offline_only_memo, AlbumDeletion, AutoDownloadSignal, ConnectHubStatus, DrawerTab, PendingDropQueue,
+    use_offline_only_memo, AlbumDeletion, AutoDownloadSignal, ConnectHubStatus, DrawerTab,
     PlayerCommand, PlayerContext, PlayerState, PlayerTrack, ShareModalTarget,
 };
 
@@ -171,7 +171,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let outdated = use_signal(|| false);
     let acquire_states = use_signal::<HashMap<String, AcquireTrackState>>(HashMap::new);
     let manual_choice_modal = use_signal(|| None::<ManualChoiceModalState>);
-    let pending_drops = use_signal(PendingDropQueue::default);
+    let pending_drops = ui::use_pending_drops();
     let guard_modal = use_signal(|| None::<GuardModalState>);
     let album_guard_modal = use_signal(|| None::<AlbumDeletion>);
     let deleted_song_ids = use_signal(Vec::<String>::new);

@@ -22,7 +22,7 @@ use super::now_playing::NowPlayingSheet;
 use super::playback_failure::{
     PlayButton, PlaybackActionPill, PlaybackFailureAnnouncer, PlaybackNoticeLine,
 };
-use super::{DecisionSize, DiscoveryDecision, DrawerTab};
+use super::{is_leaving, DecisionSize, DiscoveryDecision, DrawerTab};
 
 pub(super) fn repeat_aria_label(mode: RepeatMode, t: Translator) -> &'static str {
     match mode {
@@ -1236,6 +1236,7 @@ pub fn StudioPlayerBar(
                                 size: DecisionSize::Finger,
                                 keeps_room: true,
                                 shortcuts: true,
+                                off: is_leaving(&track),
                                 on_decide: move |decision| on_decide.call((track.clone(), decision)),
                             }
                         } else {
@@ -2030,6 +2031,63 @@ mod tests {
         );
         dom.rebuild_in_place();
         dioxus_ssr::render(&dom)
+    }
+
+    /// Another device shows the song it plays until it has carried out the Drop.
+    #[test]
+    fn a_dropped_song_takes_no_second_decision_while_the_player_still_shows_it() {
+        let render = |dropped: &'static str| {
+            let mut dom = VirtualDom::new_with_props(
+                |dropped: &'static str| {
+                    let state = use_signal(|| {
+                        let mut s = crate::PlayerState::default();
+                        s.current_track = Some(PlayerTrack {
+                            id: "song".into(),
+                            is_discovery: true,
+                            ..Default::default()
+                        });
+                        s.remote_device_id = Some("tv".into());
+                        s
+                    });
+                    let (pos, dur) = (use_signal(|| 0.0), use_signal(|| 0.0));
+                    let offline = crate::use_offline_only_memo(state);
+                    crate::use_undo_host();
+                    let mut waiting = crate::use_pending_drops();
+                    use_hook(|| {
+                        let item = crate::PendingDropItem {
+                            song_id: dropped.into(),
+                            discovery_track_id: None,
+                            title: String::new(),
+                        };
+                        waiting.write().hide(item, crate::Removal::Drop)
+                    });
+                    use_context_provider(|| {
+                        crate::PlayerContext::new(state, pos, dur, offline, Callback::new(|_| {}))
+                    });
+                    rsx! {
+                        StudioPlayerBar {
+                            active_drawer_tab: None,
+                            on_toggle_drawer: |_| {},
+                            on_decide: |_| {},
+                            on_rate: |_| {},
+                            initial_mobile_sheet_open: true,
+                        }
+                    }
+                },
+                dropped,
+            );
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom)
+        };
+        for (dropped, off) in [("another", false), ("song", true)] {
+            let html = render(dropped);
+            let places: Vec<&str> = html.split("data-decision=").skip(1).collect();
+            assert!(places.len() >= 2, "the bar and the full player");
+            for place in places {
+                let button = place.split_once("<button").unwrap().1.split_once('>').unwrap().0;
+                assert_eq!(button.contains("aria-disabled=\"true\""), off, "{button}");
+            }
+        }
     }
 
     #[test]
