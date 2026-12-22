@@ -15,9 +15,9 @@ use ui::{
     classify_local_playlist_category, format_duration, normalize_mix_slug,
     resolve_playlist_mix_sleeve_slug, use_player, ArtFallbackKind, ConfirmModal, CoverImage,
     IconChevronDown, IconChevronLeft, IconChevronUp, IconCloudCheck, IconDownload, IconListPlus,
-    IconPlay, IconPlus, IconRefreshCw, IconSearch, IconShuffle, IconSlidersHorizontal, IconTrash2,
-    IconX, Modal, PlayerTrack, PlaylistArtwork, PlaylistCategory, SelectOption, StudioSelect,
-    TrackRow, TrackRowState,
+    IconPlay, IconRefreshCw, IconSearch, IconShuffle, IconSlidersHorizontal, IconTrash2, IconX,
+    Modal, PlayerTrack, PlaylistArtwork, PlaylistCategory, PlaylistImportModal,
+    PlaylistLibraryButtons, SelectOption, StudioNavSection, StudioSelect, TrackRow, TrackRowState,
 };
 
 fn desktop_playlist_cover_url(pl: &LocalPlaylist) -> Option<String> {
@@ -40,7 +40,7 @@ use crate::desktop_state::{
     desktop_cover_art_url, load_all_matching_library_tracks, load_artist_detail,
     load_library_albums, load_library_artists, load_library_starred_tracks,
     load_library_tracks_page, load_library_tracks_window, load_tracks_for_playlist,
-    use_desktop_studio, DesktopLibraryTab, DesktopPlaylist, StarredPlay,
+    use_desktop_studio, use_import_service, DesktopLibraryTab, DesktopPlaylist, StarredPlay,
 };
 use crate::local_album::{play_local_album, LocalAlbumCard, LocalAlbumDetail};
 
@@ -152,6 +152,8 @@ pub fn LibraryView() -> Element {
     });
 
     let mut playlist_form = use_signal(|| None::<PlaylistFormMode>);
+    let mut importing = use_signal(|| false);
+    let import_service = use_import_service();
     let mut delete_confirm = use_signal(|| None::<(String, String)>);
 
     let selected_playlist = studio.selected_playlist_id.read().clone();
@@ -430,20 +432,14 @@ pub fn LibraryView() -> Element {
                 }
 
                 if active_tab() == LibraryTab::Playlists {
-                    button {
-                        r#type: "button",
-                        disabled: !can_edit_playlists,
-                        title: if !has_server {
-                            t.library_desktop_connect_create_pl()
-                        } else if offline_only {
-                            t.library_desktop_offline_create_pl()
+                    PlaylistLibraryButtons {
+                        disabled: if !has_server {
+                            Some(t.library_desktop_connect_create_pl())
                         } else {
-                            t.library_desktop_create_pl_tip()
+                            offline_only.then(|| t.library_desktop_offline_create_pl())
                         },
-                        class: "inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold hover:brightness-105 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter]",
-                        onclick: move |_| playlist_form.set(Some(PlaylistFormMode::Create)),
-                        IconPlus { size: 13 }
-                        span { "{t.playlists_new_title()}" }
+                        on_new: move |()| playlist_form.set(Some(PlaylistFormMode::Create)),
+                        on_import: move |()| importing.set(true),
                     }
                 }
             }
@@ -2020,6 +2016,17 @@ pub fn LibraryView() -> Element {
                                 );
                             }
                         }
+                    },
+                }
+            }
+
+            if importing() {
+                PlaylistImportModal {
+                    service: import_service.clone(),
+                    on_close: move |()| importing.set(false),
+                    on_view_activity: move |()| {
+                        importing.set(false);
+                        studio.active_section.set(StudioNavSection::Activity);
                     },
                 }
             }

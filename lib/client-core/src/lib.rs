@@ -14,6 +14,7 @@ pub mod resume;
 pub mod models;
 pub mod notifications;
 pub mod outbox;
+pub mod playlist_import;
 pub mod search;
 pub mod share;
 pub mod subsonic;
@@ -28,6 +29,7 @@ pub use crate::mixes::{
 };
 pub use crate::models::ActiveDiscoveryPlay;
 pub use crate::notifications::NotificationsClient;
+pub use crate::playlist_import::PlaylistImportClient;
 pub use crate::share::{
     ShareClient, ShareDirection, ShareHistoryEntry, ShareHistoryPage, ShareRecipient,
     ShareTargetCheck, ShareTrackEntry, ShareTracksRequest, ShareTracksResponse,
@@ -88,6 +90,7 @@ pub struct SoulbeetCore {
     mix_settings: tokio::sync::Mutex<Option<mixes::ConfirmedSettings>>,
     search: SearchEngine,
     share: ShareClient,
+    playlist_import: PlaylistImportClient,
     notifications: NotificationsClient,
     endless: EndlessEngine,
     auto_browse: AutoBrowseEngine,
@@ -194,6 +197,8 @@ impl SoulbeetCore {
             config.soulbeet_base_url.clone(),
             soulbeet_auth.clone(),
         )?;
+        let playlist_import =
+            PlaylistImportClient::new(config.soulbeet_base_url.clone(), soulbeet_auth.clone())?;
         let notifications = NotificationsClient::new(
             http.clone(),
             config.soulbeet_base_url.clone(),
@@ -241,6 +246,7 @@ impl SoulbeetCore {
             mix_settings: tokio::sync::Mutex::new(None),
             search,
             share,
+            playlist_import,
             notifications,
             endless,
             auto_browse,
@@ -276,6 +282,10 @@ impl SoulbeetCore {
 
     pub fn share_client(&self) -> &ShareClient {
         &self.share
+    }
+
+    pub fn playlist_import_client(&self) -> &PlaylistImportClient {
+        &self.playlist_import
     }
 
     pub fn notifications_client(&self) -> &NotificationsClient {

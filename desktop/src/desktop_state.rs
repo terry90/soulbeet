@@ -63,8 +63,10 @@ use crate::mini_player::open_mini_player_window;
 
 mod history;
 pub(crate) mod lyrics;
+mod playlist_imports;
 
 use history::ScrobbleTracker;
+pub use playlist_imports::use_import_service;
 
 /// Authentication scheme persisted for Soulbeet server calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
