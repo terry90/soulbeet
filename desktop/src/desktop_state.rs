@@ -8427,7 +8427,6 @@ impl DesktopStudio {
         comment: Option<String>,
         public: Option<bool>,
         song_ids: Option<Vec<String>>,
-        select_after_create: bool,
         on_success: Option<EventHandler<()>>,
         // Gets the reason for a failure in place of a notice.
         on_failure: Option<EventHandler<String>>,
@@ -8445,6 +8444,8 @@ impl DesktopStudio {
         };
         let core_opt = self.core.peek().clone();
         self.playlist_mutating.set(true);
+        // Without songs it is opened, to be filled.
+        let open_it = song_ids.is_none();
         let mut studio = *self;
         let failed = move |reason: String| match on_failure {
             Some(on_failure) => on_failure.call(reason),
@@ -8484,7 +8485,7 @@ impl DesktopStudio {
                                     studio.bump_library();
                                 }
                             }
-                            if select_after_create
+                            if open_it
                                 && studio.selected_album_id.peek().is_none()
                                 && studio.selected_artist_id.peek().is_none()
                             {

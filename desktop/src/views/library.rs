@@ -2006,7 +2006,6 @@ pub fn LibraryView() -> Element {
                                     comment_opt,
                                     public,
                                     None,
-                                    true,
                                     Some(close_editor),
                                     None,
                                 );

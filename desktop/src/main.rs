@@ -1212,7 +1212,6 @@ fn AddToPlaylistModal(track: PlayerTrack, on_close: EventHandler<()>) -> Element
                                         None,
                                         Some(false),
                                         Some(vec![track_id_create.clone()]),
-                                        false,
                                         Some(on_close),
                                         None,
                                     );
@@ -1325,7 +1324,6 @@ fn SaveQueue(song_ids: Vec<String>, on_close: EventHandler<()>) -> Element {
                     None,
                     Some(false),
                     Some(song_ids.clone()),
-                    false,
                     Some(on_close),
                     Some(EventHandler::new(move |problem| error.set(Some(problem)))),
                 );
