@@ -10,6 +10,7 @@ pub mod resume;
 mod session;
 mod studio_context;
 mod sync_ws;
+mod triage;
 mod types;
 
 #[cfg(test)]

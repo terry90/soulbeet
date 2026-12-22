@@ -12,12 +12,19 @@ use ui::{
 };
 
 use super::studio_context::WebStudioContext;
+use super::triage::{drop_standing, DropStanding};
 use super::types::{
     triage_guard_keys, AlbumGuardLoading, AlbumGuardModalState, GuardModalState,
 };
 
 impl WebStudioContext {
     pub fn keep_track(&mut self, auth: Auth, player: PlayerContext, track: PlayerTrack) {
+        let standing = drop_standing(&self.pending_drops.peek(), &track);
+        match standing {
+            DropStanding::None => {}
+            DropStanding::Undoable => self.undo_pending_drop(player),
+            DropStanding::Sent => return,
+        }
         let mut studio = *self;
         let title = track.title.clone();
         let disc_id = track.discovery_track_id.clone();
@@ -587,6 +594,11 @@ impl WebStudioContext {
     /// - Permanent Library: opens loading modal immediately while `curation_guard_preview` resolves.
     pub fn drop_track(&mut self, auth: Auth, player: PlayerContext, track: PlayerTrack) {
         if track.is_discovery {
+            // A second press must not cut short the time to undo the first.
+            let standing = drop_standing(&self.pending_drops.peek(), &track);
+            if standing != DropStanding::None {
+                return;
+            }
             let prior_idx = if !track.id.is_empty() {
                 player
                     .state_signal()
@@ -718,6 +730,7 @@ impl WebStudioContext {
                         &item.song_id,
                         item.discovery_track_id.as_deref(),
                     );
+                    studio.close_inspected_pick(&item.song_id, item.discovery_track_id.as_deref());
                     studio.pending_drops.write().finish_committed(&item);
                 }
                 Err(e) => {
