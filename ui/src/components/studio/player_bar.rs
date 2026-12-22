@@ -17,6 +17,7 @@ use crate::{
     StarStrip, StarStripSize, UndoNotices, UndoPlace,
 };
 
+use super::palette_key::{use_palette_key, PaletteKey};
 use super::playback_failure::{
     PlayButton, PlaybackActionPill, PlaybackFailureAnnouncer, PlaybackNoticeLine,
 };
@@ -933,6 +934,7 @@ pub fn StudioPlayerBar(
     let mut now_playing_open = use_signal(move || initial_mobile_sheet_open);
     let mut rating_popover_open = use_signal(|| false);
     let mut song_menu_open = use_signal(|| false);
+    let palette_key = use_palette_key().unwrap_or(PaletteKey::Unknown);
     let mut bar_width = use_signal(|| f64::INFINITY);
     let mut words_width = use_signal(|| 0.0);
     let has_mini_player = on_toggle_mini_player.is_some();
@@ -1598,7 +1600,7 @@ pub fn StudioPlayerBar(
                             "{t.player_ready_to_listen()}"
                         }
                         p { class: "text-[12px] text-beet-text-tertiary truncate",
-                            "{t.player_desktop_idle_hint()}"
+                            "{palette_key.idle_hint(t)}"
                         }
                     }
                 }

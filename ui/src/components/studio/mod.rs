@@ -8,6 +8,7 @@ pub mod cover_image;
 pub mod i18n;
 pub mod lyrics;
 pub mod menu;
+mod palette_key;
 pub mod playback_failure;
 pub mod player_bar;
 mod queue_move;

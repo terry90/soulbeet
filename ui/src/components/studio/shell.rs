@@ -6,12 +6,13 @@ use shared::recommendation::{ContextualMixKind, ContextualMixSummary};
 use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
-    IconActivity, IconBell, IconCommand, IconDiscover, IconHome, IconLibrary, IconListMusic,
+    IconActivity, IconBell, IconDiscover, IconHome, IconLibrary, IconListMusic,
     IconLogOut, IconPlus, IconRadio, IconSearch, IconSettings, IconSparkles, Logo,
     OfflineTogglePill,
 };
 
 use super::format_mix_title;
+use super::palette_key::{use_palette_key, PaletteKey, PaletteKeys};
 
 /// Primary navigation sections of the Refined Midnight Studio shell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -693,17 +694,15 @@ pub fn StudioTopBar(
     #[props(default)] notifications_open: bool,
     #[props(default)] on_toggle_notifications: Option<EventHandler<()>>,
     #[props(default)] on_notifications_toggle_mounted: Option<EventHandler<std::rc::Rc<MountedData>>>,
-    #[props(default)] culture_badge: Option<String>,
-    #[props(default)] culture_tooltip: Option<String>,
-    #[props(default)] on_open_culture: Option<EventHandler<()>>,
     #[props(default)] hide_search_bar: bool,
 ) -> Element {
     let t = use_i18n();
     let settings_active = active == StudioNavSection::Settings;
+    let palette_name = use_palette_key().unwrap_or(PaletteKey::Unknown).tooltip(t);
 
     rsx! {
         header { class: "bg-beet-canvas shrink-0 z-20 overflow-hidden safe-top",
-            div { class: "h-[60px] lg:h-[56px] border-b border-beet-border-subtle pl-[calc(0.75rem+env(safe-area-inset-left,0px))] pr-[calc(0.75rem+env(safe-area-inset-right,0px))] sm:pl-[calc(1.5rem+env(safe-area-inset-left,0px))] sm:pr-[calc(1.5rem+env(safe-area-inset-right,0px))] flex items-center justify-between gap-2 sm:gap-3",
+            div { class: "h-[60px] lg:h-[56px] border-b border-beet-border-subtle pl-[calc(14px+env(safe-area-inset-left,0px))] pr-[calc(14px+env(safe-area-inset-right,0px))] sm:pl-[calc(1.5rem+env(safe-area-inset-left,0px))] sm:pr-[calc(1.5rem+env(safe-area-inset-right,0px))] flex items-center justify-between gap-[8px] sm:gap-3",
                 // Left: Mobile Logo + Section Title (title shown on sm+ so 390px mobile stays uncrowded)
             div { class: "flex items-center gap-2 sm:gap-2.5 min-w-0 max-w-[180px] lg:max-w-[240px] shrink-0",
                 div { class: "lg:hidden w-[32px] h-[32px] shrink-0 flex items-center justify-center",
@@ -719,52 +718,35 @@ pub fn StudioTopBar(
                 button {
                     r#type: "button",
                     aria_label: "{t.nav_open_command_palette()}",
-                    class: "flex-1 min-w-0 max-w-md min-h-[44px] h-[44px] lg:min-h-[36px] lg:h-[36px] px-3 rounded-[8px] bg-beet-surface border border-beet-border-default hover:border-beet-border-strong text-beet-text-tertiary hover:text-beet-text-secondary flex items-center justify-between gap-2 overflow-hidden transition-colors cursor-pointer",
+                    title: "{palette_name}",
+                    class: "flex-1 min-w-0 max-w-md min-h-[44px] h-[44px] lg:min-h-[36px] lg:h-[36px] pl-[12px] pr-[7px] rounded-[8px] bg-beet-surface border border-beet-border-default hover:border-beet-border-strong text-beet-text-tertiary hover:text-beet-text-secondary flex items-center justify-between gap-2 overflow-hidden transition-colors cursor-pointer",
                     onclick: move |_| on_open_palette.call(()),
                     span { class: "flex items-center gap-2 min-w-0 overflow-hidden text-[13px]",
                         span { class: "shrink-0 inline-flex", IconSearch { size: 15 } }
                         span { class: "md:hidden truncate", "{t.nav_search_short()}" }
                         span { class: "hidden md:inline truncate", "{t.nav_search_placeholder()}" }
                     }
-                    span { class: "hidden md:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[6px] bg-beet-surface-high border border-beet-border-subtle tabular-nums-mono text-[10px] font-semibold text-beet-text-secondary shrink-0",
-                        IconCommand { size: 10 }
-                        "K"
+                    span { class: "hidden md:inline-flex items-center px-1.5 py-0.5 rounded-[6px] bg-beet-surface-high border border-beet-border-subtle font-semibold text-beet-text-secondary shrink-0",
+                        PaletteKeys {}
                     }
                 }
             } else {
                 div { class: "flex-1" }
             }
 
-            // Right: Compact Command Palette (on /search), Culture Pill, Offline Toggle, Active Transfers, Notifications, Mobile Settings & Sign Out
-            div { class: "flex items-center gap-1.5 sm:gap-2 shrink-0",
+            // Right: Compact Command Palette (on /search), Offline Toggle, Active Transfers, Notifications, Mobile Settings & Sign Out
+            div { class: "flex items-center gap-[8px] shrink-0",
                 if hide_search_bar {
                     button {
                         r#type: "button",
                         aria_label: "{t.nav_open_command_palette()}",
-                        title: "{t.nav_command_palette_shortcut()}",
+                        title: "{palette_name}",
                         class: "inline-flex items-center justify-center gap-1 min-w-[44px] min-h-[44px] h-[44px] lg:min-w-0 lg:min-h-[36px] lg:h-[36px] px-3 rounded-full bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high tabular-nums-mono text-[11px] font-semibold cursor-pointer transition-colors shrink-0",
                         onclick: move |_| on_open_palette.call(()),
-                        IconCommand { size: 12 }
-                        "K"
+                        span { class: "lg:hidden inline-flex", IconSearch { size: 16 } }
+                        span { class: "hidden lg:inline-flex", PaletteKeys {} }
                     }
                 }
-                if let Some(badge) = culture_badge.as_deref().filter(|b| !b.is_empty()) {
-                    if let Some(open_culture) = on_open_culture {
-                        button {
-                            r#type: "button",
-                            title: culture_tooltip.as_deref().unwrap_or_else(|| t.nav_open_taste_weather()),
-                            aria_label: culture_tooltip.as_deref().unwrap_or_else(|| t.nav_open_taste_weather()),
-                            class: "hidden xl:inline-flex items-center px-3 h-[36px] rounded-full bg-beet-surface-low border border-beet-border-subtle hover:bg-beet-surface-high hover:border-beet-border-default hover:text-beet-text-primary tabular-nums-mono text-[11px] font-semibold text-beet-text-secondary transition-colors cursor-pointer shrink-0",
-                            onclick: move |_| open_culture.call(()),
-                            "{badge}"
-                        }
-                    } else {
-                        span { class: "hidden xl:inline-flex items-center px-3 h-[36px] rounded-full bg-beet-surface-low border border-beet-border-subtle tabular-nums-mono text-[11px] font-semibold text-beet-text-secondary shrink-0",
-                            "{badge}"
-                        }
-                    }
-                }
-
                 if show_offline_toggle {
                     div { class: "lg:hidden shrink-0",
                         OfflineTogglePill {

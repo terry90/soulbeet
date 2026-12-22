@@ -140,6 +140,8 @@ Global shortcuts are active across both Web and Desktop whenever focus is outsid
 | `I` | Toggle Track Inspector drawer |
 | `Escape` | Close modal, Command Palette, Transfers drawer, or active right-hand drawer |
 
+The search field at the top names the keys of your computer: `Ctrl K` on Windows and Linux, `⌘K` on macOS.
+
 ### Audio Normalization (ReplayGain) & Web Media Session
 
 - **Keep volume consistent** in **Settings > General** levels each song using ReplayGain. Choose a method and adjust the gain in **Advanced > Volume**. Auto uses album gain when you play an album and song gain otherwise. On same-origin streams the player applies boosts through a Web Audio `GainNode` with 20 ms ramps. Cross-origin streams and suspended audio contexts use `audio.volume`.
