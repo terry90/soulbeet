@@ -596,6 +596,10 @@
     "one": "{count} cover",
     "other": "{count} covers"
   },
+  "care.n_lyrics": {
+    "one": "lyrics for {count} song",
+    "other": "lyrics for {count} songs"
+  },
   "care.covers_for": {
     "one": "a cover for {count} album",
     "other": "covers for {count} albums"

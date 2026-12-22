@@ -378,11 +378,11 @@ fn changed(run: &BackfillJobStatus, t: Translator) -> String {
         (false, 0, 0) => t.care_added_none().to_string(),
         (false, _, 0) => t.care_added_covers(covers),
         (false, 0, _) => t.care_added_lyrics(lyrics),
-        (false, ..) => t.care_added_both(t.care_n_covers(covers), t.care_lyrics_for(lyrics)),
+        (false, ..) => t.care_added_both(t.care_n_covers(covers), t.care_n_lyrics(lyrics)),
         (true, 0, 0) => t.care_replaced_none().to_string(),
         (true, _, 0) => t.care_replaced_covers(covers),
         (true, 0, _) => t.care_replaced_lyrics(lyrics),
-        (true, ..) => t.care_replaced_both(t.care_n_covers(covers), t.care_lyrics_for(lyrics)),
+        (true, ..) => t.care_replaced_both(t.care_n_covers(covers), t.care_n_lyrics(lyrics)),
     }
 }
 

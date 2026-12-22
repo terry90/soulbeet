@@ -596,6 +596,10 @@
     "one": "{count} portada",
     "other": "{count} portadas"
   },
+  "care.n_lyrics": {
+    "one": "{count} letra",
+    "other": "{count} letras"
+  },
   "care.covers_for": {
     "one": "la portada de {count} álbum",
     "other": "las portadas de {count} álbumes"

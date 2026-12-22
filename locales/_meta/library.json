@@ -231,10 +231,13 @@
     "context": "Part of the sentences care.not_found_one and care.not_found_both"
   },
   "care.lyrics_for": {
-    "context": "Part of the sentences care.added_both, care.replaced_both, care.not_found_one and care.not_found_both"
+    "context": "Part of the sentences care.not_found_one and care.not_found_both"
   },
   "care.n_covers": {
-    "context": "Part of the sentences care.added_both and care.replaced_both"
+    "context": "Part of the titles care.added_both and care.replaced_both, which have two short lines on a narrow phone"
+  },
+  "care.n_lyrics": {
+    "context": "Part of the titles care.added_both and care.replaced_both, which have two short lines on a narrow phone"
   },
   "care.add_hint": {
     "protected_terms": [

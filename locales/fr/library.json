@@ -596,6 +596,10 @@
     "one": "{count} pochette",
     "other": "{count} pochettes"
   },
+  "care.n_lyrics": {
+    "one": "paroles de {count} titre",
+    "other": "paroles de {count} titres"
+  },
   "care.covers_for": {
     "one": "la pochette de {count} album",
     "other": "les pochettes de {count} albums"

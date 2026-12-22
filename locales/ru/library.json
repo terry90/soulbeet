@@ -662,6 +662,12 @@
     "many": "{count} обложек",
     "other": "{count} обложки"
   },
+  "care.n_lyrics": {
+    "one": "тексты для {count} трека",
+    "few": "тексты для {count} треков",
+    "many": "тексты для {count} треков",
+    "other": "тексты для {count} треков"
+  },
   "care.covers_for": {
     "one": "обложка для {count} альбома",
     "few": "обложки для {count} альбомов",
