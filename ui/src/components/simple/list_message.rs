@@ -166,10 +166,11 @@ fn words_id(id: usize) -> String {
     format!("list-message-{id}")
 }
 
-/// Once this change is through, and again for a heading that comes a moment later.
+/// Once this change is through, and again for a heading that comes a moment later. The page stays
+/// where it was scrolled to.
 fn focus_script(id: &str) -> String {
     format!(
-        r#"const next = () => document.getElementById("{id}")?.focus();
+        r#"const next = () => document.getElementById("{id}")?.focus({{ preventScroll: true }});
         queueMicrotask(next);
         setTimeout(() => {{ if (document.activeElement === document.body) next(); }}, 50);"#
     )
@@ -389,7 +390,8 @@ mod tests {
     fn the_focus_of_the_button_goes_on_to_the_heading_of_the_list() {
         let list = [Shown::Songs];
         assert_eq!(after_retry(true, &list).0, [focus_script("songs")]);
-        assert!(focus_script("songs").contains("getElementById(\"songs\")?.focus()"));
+        assert!(focus_script("songs")
+            .contains("getElementById(\"songs\")?.focus({ preventScroll: true })"));
         assert!(after_retry(false, &list).0.is_empty());
     }
 

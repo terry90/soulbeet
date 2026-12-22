@@ -8,6 +8,17 @@ import { freshSession } from '../helpers/app.js';
 const timedOut = { status: 500, json: { message: 'The music server did not answer in time', code: 500 } };
 const nothing = { json: { entries: [], next_cursor: null } };
 
+const shared = (id: number) => ({
+  id: `share-${id}`, batch_id: 'batch-1', sender_user_id: 'u1', sender_username: 'Ana',
+  recipient_user_id: 'u2', recipient_username: 'Ben', source_song_id: 's1', target_song_id: null,
+  source_path: '', target_path: '', artist: 'Static Harbor', album: 'Glass Atlas', title: `Paper Lanterns ${id}`,
+  link_mode: 'hardlink', origin: 'ui', created_at: '2026-01-05 10:00:00',
+});
+const deleted = (id: number) => ({
+  id: `deleted-${id}`, song_id: `s${id}`, title: `Oxide Glow ${id}`, artist: 'Marrow Choir', album: 'Copper Season',
+  path: null, rating: 1, reason: 'disliked', created_at: '2026-01-05 10:00:00', origin: 'web', client: null,
+});
+
 test.use({ viewport: { width: 390, height: 844 } });
 
 test('the shared music list says what happened in one place and tries again', async ({ context, page }) => {
@@ -64,19 +75,9 @@ test('the shared music list says what happened in one place and tries again', as
 });
 
 test('a list that comes after Retry takes the keyboard to its heading', async ({ context, page }) => {
-  const shared = {
-    id: 'share-1', batch_id: 'batch-1', sender_user_id: 'u1', sender_username: 'Ana',
-    recipient_user_id: 'u2', recipient_username: 'Ben', source_song_id: 's1', target_song_id: null,
-    source_path: '', target_path: '', artist: 'Static Harbor', album: 'Glass Atlas', title: 'Paper Lanterns',
-    link_mode: 'hardlink', origin: 'ui', created_at: '2026-01-05 10:00:00',
-  };
-  const deleted = {
-    id: 'deleted-1', song_id: 's2', title: 'Oxide Glow', artist: 'Marrow Choir', album: 'Copper Season',
-    path: null, rating: 1, reason: 'disliked', created_at: '2026-01-05 10:00:00', origin: 'web', client: null,
-  };
   const lists = [
-    { url: '**/api/shares/history*', heading: 'Shared Music', row: 'Paper Lanterns', json: { entries: [shared], next_cursor: null } },
-    { url: '**/api/navidrome/deletion-history*', heading: 'Deletion History', row: 'Oxide Glow', json: [deleted] },
+    { url: '**/api/shares/history*', heading: 'Shared Music', row: 'Paper Lanterns 1', json: { entries: [shared(1)], next_cursor: null } },
+    { url: '**/api/navidrome/deletion-history*', heading: 'Deletion History', row: 'Oxide Glow 1', json: [deleted(1)] },
   ];
   const working = new Set<string>();
   const asked: Route[] = [];
@@ -168,5 +169,37 @@ test('the Share dialog keeps its height and its buttons in every state', async (
     await answer(response);
     await expect(dialog.getByText(says)).toBeVisible();
     expect(await places(), says).toEqual(loading);
+  }
+});
+
+test('the page stays where it is scrolled to when a list comes after Retry', async ({ context, page }) => {
+  await page.setViewportSize({ width: 390, height: 500 });
+  const asked: Route[] = [];
+  await page.route('**/api/shares/history*', (route) => {
+    asked.push(route);
+  });
+  await page.route('**/api/navidrome/deletion-history*', (route) =>
+    route.fulfill({ json: Array.from({ length: 12 }, (_, i) => deleted(i)) }));
+  await freshSession(context, page, 'shares');
+  for (const scrollsOn of [false, true]) {
+    await page.goto('/activity?tab=history');
+    await expect.poll(() => asked.length).toBeGreaterThan(0);
+    for (const route of asked.splice(0)) await route.fulfill(timedOut);
+    const retry = page.getByRole('main').getByRole('button', { name: 'Retry', exact: true });
+    await retry.click();
+    await expect(retry).toHaveAttribute('aria-busy', 'true');
+    await expect.poll(() => asked.length).toBe(1);
+    // What is under the eyes: the heading of the list, or a row below it once scrolled on.
+    const lookedAt = scrollsOn ? page.getByText('Oxide Glow 5') : page.getByRole('button', { name: 'Received', exact: true });
+    if (scrollsOn) {
+      await lookedAt.evaluate((row) => row.scrollIntoView({ block: 'center' }));
+      await expect(retry).not.toBeInViewport();
+    }
+    const top = async () => (await lookedAt.boundingBox())!.y;
+    const before = await top();
+    await asked.pop()!.fulfill({ json: { entries: Array.from({ length: 8 }, (_, i) => shared(i)), next_cursor: null } });
+    await expect(page.getByText('Paper Lanterns 7')).toBeAttached();
+    await expect(page.getByRole('heading', { name: 'Shared Music' })).toBeFocused();
+    expect(Math.abs(await top() - before)).toBeLessThan(1);
   }
 });
