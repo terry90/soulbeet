@@ -84,7 +84,6 @@ mod browser {
         let window = web_sys::window().ok_or(JsValue::UNDEFINED)?;
         let abort = Abort(web_sys::AbortController::new()?);
         let headers = web_sys::Headers::new()?;
-        headers.set("Accept", "application/json")?;
         headers.set("Content-Type", "application/json")?;
         let request = web_sys::RequestInit::new();
         request.set_method("POST");

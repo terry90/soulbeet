@@ -6,6 +6,8 @@ import { baseUrl } from './env.js';
 
 /** One answer that is kept back, and whether the browser still waits for it. */
 interface Kept {
+  /** What the request said it takes. */
+  accept: string | undefined;
   abandoned: boolean;
   release: () => Promise<void>;
 }
@@ -25,7 +27,7 @@ export async function slowConnection(paths: string[]) {
         res.writeHead(answer.statusCode ?? 502, answer.headers);
         answer.pipe(res);
       };
-      if (keeping && paths.includes(path)) kept.push(keepBack(res, send));
+      if (keeping && paths.includes(path)) kept.push(keepBack(req.headers.accept, res, send));
       else send();
     });
     upstream.on('error', () => res.destroy());
@@ -50,8 +52,9 @@ export async function slowConnection(paths: string[]) {
   };
 }
 
-function keepBack(res: ServerResponse, send: () => void): Kept {
+function keepBack(accept: string | undefined, res: ServerResponse, send: () => void): Kept {
   const answer: Kept = {
+    accept,
     abandoned: false,
     release: async () => {
       if (answer.abandoned) return;

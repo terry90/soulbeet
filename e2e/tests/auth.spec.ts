@@ -187,11 +187,13 @@ test('an answer that comes after the page gave up signs nobody in', async ({ pag
     await page.clock.fastForward(20_000);
     await expect(page.getByRole('alert')).toHaveText('Soulbeet isn’t answering. Check your connection and try again.');
 
+    await expect.poll(() => late.abandoned).toBe(true);
     await late.release();
     await page.waitForTimeout(500);
     expect(await signedInAs(page)).toBeUndefined();
     expect(await page.context().cookies()).toEqual([]);
-    expect(late.abandoned).toBe(true);
+    // Like any other call of the page: some login proxies answer by this header.
+    expect(late.accept).toBe('*/*');
     await expect(page).toHaveURL(/\/login$/);
   } finally {
     slow.close();
@@ -213,6 +215,7 @@ test('an answer that comes too late never replaces who signed in since', async (
     const late = await slow.answer();
     await page.clock.fastForward(20_000);
     await expect(page.getByRole('alert')).toBeVisible();
+    await expect.poll(() => late.abandoned).toBe(true);
 
     slow.speedUp();
     await username(page).fill(second.username);
@@ -244,6 +247,7 @@ test('a sign-in ends with the page it was sent from', async ({ page }) => {
       dispatchEvent(new PopStateEvent('popstate'));
     });
     await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
+    await expect.poll(() => late.abandoned).toBe(true);
     await late.release();
     await page.waitForTimeout(500);
     expect(await signedInAs(page)).toBeUndefined();
