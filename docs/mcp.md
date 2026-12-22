@@ -13,13 +13,13 @@ Each person connects their own Soulbeet account, and the client then acts as tha
 Through Soulbeet, an MCP client can:
 
 - read Soulbeet's status: whether slskd, beets and Navidrome work, your folders and their free space;
-- read and browse your Navidrome library: search it, filter/sort songs or albums by folder, genre, rating, format, bitrate, year or missing state, find tracks by MusicBrainz id or artist and title, list artists' albums, starred items and playlists, and trigger quick or full Navidrome scans;
+- read and browse your Navidrome library: search it, filter/sort songs or albums by folder, genre, rating, format, bitrate, year or missing state, find tracks by MusicBrainz id or artist and title, list artists' albums, favorites and playlists, and trigger quick or full Navidrome scans;
 - summarize your listening history, preview recommendations read-only without downloading, audit library health (untracked files, missing tracks, split albums, missing MBIDs, art or lyrics), and fetch missing cover art and synced `.lrc` lyrics;
 - look up recordings and releases on MusicBrainz;
 - search Soulseek for sources and download a chosen one;
 - get a list of tracks or albums into your library in one batch, and follow it;
 - decide imports that beets skipped;
-- create, rename and edit your static and smart playlists, rate and star songs and albums;
+- create, rename and edit your static and smart playlists, rate songs and albums and add them to your favorites;
 - run discovery, keep or remove discovery tracks, and run your rating sync;
 - change some of your settings;
 - find duplicates, inspect library tracks, share tracks or albums with household members (`share_tracks`), migrate retired legacy folders (`migrate_legacy_folders`, admin-only), re-tag or re-match via beets (`retag_tracks`), and delete music (`delete_tracks`); track sharing is additive and needs no extra switch, while removing migrated sources, re-tagging, and deleting only work once you switch file management on for that app (see [Deleting music](#deleting-music)).
@@ -281,7 +281,7 @@ Every deletion of a library file, from an app or from Soulbeet itself, passes th
 
 1. The file is inside one of your library folders, and not possibly inside another user's.
 2. It is an audio file.
-3. No other listener keeps it. Another Soulbeet user linked to Navidrome keeps a track when they rated it above 1, starred it, rated its album above 1, starred its album, or a static playlist they can see holds it and is not yours. The refusal says "Another listener rated, starred or kept this track in a playlist" and never says who. When a listener's marks cannot be read, the track is kept too. A smart playlist does not keep a track. Your own playlists do not keep it either; the preview lists them so you know what changes.
+3. No other listener keeps it. Another Soulbeet user linked to Navidrome keeps a track when they rated it or its album above 1, have it or its album in their favorites, or a static playlist they can see holds it and is not yours. The refusal says "Another listener rated this track or has it in their favorites or a playlist" and never says who. When a listener's marks cannot be read, the track is kept too. A smart playlist does not keep a track. Your own playlists do not keep it either; the preview lists them so you know what changes.
 4. Navidrome's average rating of the track shows no rating Soulbeet cannot read. When some rating read is above 1, every Navidrome user must be a linked Soulbeet account that sees the track, which Soulbeet can tell only when some linked account is a Navidrome admin. Otherwise the file is kept.
 5. No download or import that is not finished wants the track.
 6. The file is the one that was checked: a file that changed after the preview is not deleted.
@@ -292,7 +292,7 @@ A confirmation holds up to 25 songs, lasts 10 minutes and works once, for the us
 
 Limits of the checks:
 
-- A star set by a Navidrome user who has no Soulbeet account cannot be read and does not keep a track.
+- A favorite of a Navidrome user who has no Soulbeet account cannot be read and does not keep a track.
 - A private playlist of such a user is seen only when some linked account is a Navidrome admin.
 
 The full list is under [Known limits](#known-limits).
@@ -313,7 +313,7 @@ What each tool does, in the order an MCP client sees them. Every tool answers on
 - `find_in_library`: looks up to 100 tracks, by recording MBID, then by artist and title; matches are `mbid`, `exact` or `fuzzy` (left for the assistant to judge) and include each song's Soulbeet `folder` when known.
 - `search_library`: free text search of the library for songs, albums or artists.
 - `get_library_album`: one album with its songs in order.
-- `list_starred`: the songs, albums or artists the user starred.
+- `list_starred`: the user's favorite songs, albums or artists. Navidrome calls them starred.
 - `list_playlists`: the user's playlists and other users' public ones.
 - `get_playlist`: one playlist with its entries in order, including each song's Soulbeet `folder` when known.
 
@@ -350,16 +350,16 @@ What each tool does, in the order an MCP client sees them. Every tool answers on
 - `add_playlist_tracks`: adds songs at the end or before a position.
 - `remove_playlist_tracks`: removes entries, each named by its position and song.
 
-### Ratings, stars and settings changes
+### Ratings, favorites and settings changes
 
 - `set_rating`: sets the user's own rating of a song or album; a 1-star song rating and any rating of a pending discovery track other than clearing it are refused.
-- `set_star`: stars or unstars a song or album.
+- `set_star`: adds a song or album to the user's favorites or removes it.
 - `update_settings` turns one-star deletion off, toggles `accept_shares` and changes Discovery mixes, seasonal mixes, live recording preferences, profiles, track counts, review periods and playlist names. Connected apps cannot change [preview history](clients.md#discovery-previews-in-listening-history), enable deletion or adjust the minimum rating to keep a pick.
 
 ### Discovery
 
 - `get_discovery`: the user's discovery: folder, profiles, the current run and the pending tracks. A run that ended in error has its failure in `run.failure` for 5 minutes. `last_run` is the newest recommendation run, the automatic 6-hourly one included: `state` (`recommended` or `no_listening_data`), the `sources` it used and the `source_errors` of those that failed.
-- `run_discovery`: starts a discovery run. Recommendations come from the user's Navidrome plays and stars, from ListenBrainz when a username is saved, from data about music from ListenBrainz and MusicBrainz, and from Deezer when the user turned it on. The call returns as soon as the run starts; its own failures are only `invalid_input` (discovery off), `folder_required` and `already_running`. A run that cannot build recommendations ends with `run.status` `error`, and `get_discovery` shows the reason in `run.failure`: `no_listening_data` with nothing played or starred in Navidrome (and no ListenBrainz history), `metadata_unavailable` naming a listening history such as ListenBrainz that could not be read while nothing else has plays or stars (retry later), or `navidrome_not_linked` / `navidrome_unreachable` when the Navidrome library could not be read.
+- `run_discovery`: starts a discovery run. Recommendations come from the user's Navidrome plays and favorites, from ListenBrainz when a username is saved, from data about music from ListenBrainz and MusicBrainz, and from Deezer when the user turned it on. The call returns as soon as the run starts; its own failures are only `invalid_input` (discovery off), `folder_required` and `already_running`. A run that cannot build recommendations ends with `run.status` `error`, and `get_discovery` shows the reason in `run.failure`: `no_listening_data` with nothing played or starred in Navidrome (and no ListenBrainz history), `metadata_unavailable` naming a listening history such as ListenBrainz that could not be read while nothing else has plays or stars (retry later), or `navidrome_not_linked` / `navidrome_unreachable` when the Navidrome library could not be read.
 - `promote_discovery_track`: moves a pending discovery track into the user's personal library folder; it replaces an earlier copy only with the file-management switch on.
 - `remove_discovery_track`: deletes a pending discovery track from the discovery folder.
 - `sync_ratings`: runs the user's rating sync now, as Soulbeet does every 6 hours.
@@ -373,7 +373,7 @@ What each tool does, in the order an MCP client sees them. Every tool answers on
 
 ### Track sharing and management
 
-- `inspect_tracks`: inspects up to 25 library tracks: exact local path, Soulbeet folder, Navidrome library id, beets database tags, album peers and album rating/star, caller's playlists, other-listener visibility, sidecars (`.lrc`, cover art) and discovery state.
+- `inspect_tracks`: inspects up to 25 library tracks: exact local path, Soulbeet folder, Navidrome library id, beets database tags, album peers, album rating and whether the album is a favorite, caller's playlists, other-listener visibility, sidecars (`.lrc`, cover art) and discovery state.
 - `list_share_recipients`: lists other household users who have `accept_shares` enabled and a configured personal library folder, returning `user_id` and `username` without exposing folder paths.
 - `share_tracks`: shares up to 25 songs (`song_ids`) or one whole album (`album_id`, up to 100 tracks) into one or more recipients' personal libraries via hardlinks (falling back to reflink or copy across filesystems), registering in beets and triggering a Navidrome scan. Additive (does not require the file-management switch); supports `dry_run: true`.
 - `get_share_history`: lists this user's incoming or outgoing track shares (`direction`: `all`, `incoming`, `outgoing`), newest first, with batch id, sender/recipient usernames, link mode, origin and timestamp.
@@ -526,7 +526,7 @@ The ones you are most likely to see:
 | `expired_handle` | `input`, `import`, `delete` | The id was valid but is no longer usable: a search older than 24 hours, a confirmation token used or older than 10 minutes, a replacement consent past its 24 hours, a discovery track no longer pending. | Start again from the step that gave it: a new search or a new preview. |
 | `permission_not_granted` | `input`, `delete`, `share`, `retag` | The app lacks file management (`enable_deletion`) or admin access (`allow_admin`), or the action requires the listener (`enable_auto_delete`, `change_discovery_settings`, `rate_in_navidrome`). | Set permissions under **Settings > Account > Connected apps**. Manage one-star deletion in **My Library**, change the minimum rating in **Advanced > Ratings from other apps**, or rate the song in Navidrome. |
 | `folder_required` | `input` | There is no personal library folder configured to download or import into. User action `add_folder` when one is missing. | Set your library folder in **Settings > My Library**. |
-| `no_listening_data` | `input` | Discovery found nothing played or starred in Navidrome, and no ListenBrainz history, every history having answered. User action `listen_in_navidrome`. | Play or star music in Navidrome, then run discovery again. |
+| `no_listening_data` | `input` | Discovery found nothing played or added to favorites, and no ListenBrainz history, every history having answered. User action `listen_in_navidrome`. | Play music or add songs to favorites, then run discovery again. |
 | `rate_limited` | `input`, `source_search`, `enqueue`, `transfer` | Too many tool calls from this app, 3 source searches already waiting for this user, or 200 unfinished app jobs for this user; or YouTube rate-limited this server, which holds every YouTube Music download for an hour (`retry_after_seconds` says how long is left); or GD Studio refused a download's call for too many requests. | Wait; `retry_after_seconds` says how long where it is known. |
 | `metadata_unavailable` | `metadata`, `input` | MusicBrainz did not answer or answered with an error. At stage `input`, a discovery run had no listening data to start from while a listening history such as ListenBrainz failed; the message names it. | Try again later. |
 | `metadata_not_found` | `metadata` | MusicBrainz has no such recording, release or artist, or a download names an album from a Last.fm search, which Soulbeet no longer uses. | Search again with other words or another id. |
@@ -602,7 +602,7 @@ The ones you are most likely to see:
 | `delete_path_unresolved` | `delete`, `library_check` | Soulbeet cannot find the song's file where Navidrome's library puts it; the message says why. "No folder at this song's library root" means Soulbeet looks for the library in the wrong place. For `set_rating` while you have pending discovery tracks, user action `configure_navidrome` for that reason and `rate_in_navidrome` for any other. | For a missing library root: make Navidrome's music folder readable by Soulbeet at Navidrome's path, or set `NAVIDROME_MUSIC_PATH`. Otherwise: the file is gone, moved or changed; rate the song in Navidrome. |
 | `delete_outside_library` | `delete` | The file is not inside one of your library folders, or may be inside another user's. | Nothing; only files in your folders can be deleted. |
 | `delete_not_a_track` | `delete`, `library_check` | The file is not an audio file. | Nothing. |
-| `delete_blocked_by_other_user` | `delete` | Another listener rated, starred or kept this track in a playlist. | Nothing; Soulbeet does not say who. |
+| `delete_blocked_by_other_user` | `delete` | Another listener rated this track or has it in their favorites or a playlist. | Nothing; Soulbeet does not say who. |
 | `delete_veto_unknown` | `delete` | Soulbeet cannot rule out a mark it cannot read: Navidrome is older than 0.60 or its version cannot be read, a listener's ratings could not be read, a Navidrome user has no Soulbeet account, or a linked account cannot see the track. User action `relink_navidrome` or `configure_navidrome` where one helps. | Do what the user action says: have every Navidrome user sign in to Soulbeet once, sign in once as a Navidrome admin, or give every linked account access to the track's library. |
 | `delete_in_use` | `delete` | A download or import that is not finished wants this track. | Wait until it ends. |
 | `delete_changed_since_preview` | `delete` | The file changed after the preview, or was not in it. | Preview again. |
@@ -643,7 +643,7 @@ A failure only a person can fix carries a `user_action` with a code, what to do 
 | `rate_in_navidrome` | "Rate the song 1 star yourself in Navidrome", or "Rate the song yourself in Navidrome" | "Navidrome" |
 | `enable_auto_delete` | "Turn on auto-delete yourself" | "Soulbeet Settings > My Library" |
 | `change_discovery_settings` | "Change the discovery promote threshold yourself" | "Soulbeet Settings > Advanced > Ratings from other apps" |
-| `listen_in_navidrome` | "Play or star music in Navidrome" | "Navidrome" |
+| `listen_in_navidrome` | "Play music or add favorites in Navidrome" | "Navidrome" |
 
 ## Failure causes
 
@@ -655,10 +655,10 @@ Deletion and the checks it passes:
 
 1. Deletion needs Navidrome 0.60 or newer. Below 0.60, or when Navidrome reports no version Soulbeet can read, every deletion and replacement is refused and the file is kept.
 2. The song reads need Navidrome 0.55 or newer. An older answer does not parse, the read fails and the file is kept.
-3. Stars of Soulbeet users who never linked Navidrome, and of Navidrome users with no Soulbeet account, cannot be read, so they do not keep a track. Their ratings count only through Navidrome's average (check 4). A private playlist of a Navidrome user with no Soulbeet account is seen only when some linked account is a Navidrome admin. A smart playlist never keeps a song, even when its rules name that one track.
+3. Favorites of Soulbeet users who never linked Navidrome, and of Navidrome users with no Soulbeet account, cannot be read, so they do not keep a track. Their ratings count only through Navidrome's average (check 4). A private playlist of a Navidrome user with no Soulbeet account is seen only when some linked account is a Navidrome admin. A smart playlist never keeps a song, even when its rules name that one track.
 4. When some rating Soulbeet reads for a track is above 1 (yours included), the file is kept unless a linked account is a Navidrome admin and every Navidrome user is a linked account that sees the track. So replacing a well rated track keeps both copies on a server where some Navidrome user never signed in to Soulbeet, or where no admin did. Navidrome rounds the average to 2 decimals: with 200 or more ratings of 1, one hidden rating of 2 rounds away.
 5. A linked listener whose Navidrome account cannot see a track (per-user libraries) keeps it whenever some rating read is above 1, since a rating they gave before losing access stays in the average and cannot be read. This holds even when they never rated it.
-6. A rating or star set between the last check and the removal is not seen: one round trip for a single deletion, longer across the items of one replaced album.
+6. A rating or favorite set between the last check and the removal is not seen: one round trip for a single deletion, longer across the items of one replaced album.
 7. A file renamed onto the checked name in the same directory between the last check and the removal is removed instead.
 8. Soulbeet finds Navidrome's songs on disk through `NAVIDROME_MUSIC_PATH` for the default library, else through library roots it learns from imported files whose modification time matches what Navidrome recorded. Mounts where Navidrome and Soulbeet read different modification times never learn a root, so deletions there are kept unless the paths are equal or `NAVIDROME_MUSIC_PATH` covers the default library. A root once learned is kept while it is a directory, and a missing file under it is refused ("No file at this song's path"). With no root at all, a copy with the same size, path ending and modification time can teach a wrong root until an import shows the real one.
 9. A second song of the file's size in a Navidrome library Soulbeet cannot see (a partial mount) keeps the file.

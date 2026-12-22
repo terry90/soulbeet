@@ -41,10 +41,10 @@ pub(crate) const SET_RATING: ToolSpec = ToolSpec {
 
 pub(crate) const SET_STAR: ToolSpec = ToolSpec {
     name: "set_star",
-    title: "Star a song or album",
+    title: "Add a song or album to favorites, or remove it",
     description: |calls_a_minute| {
         let common = common_codes(calls_a_minute);
-        format!("Stars or unstars a song or album for this user in Navidrome. Song and album ids stay valid while the files stay in the library. Failure codes: {common}, {NAVIDROME_CODES}, unknown_handle, already_running.")
+        format!("Adds a song or album to this user's favorites, which Navidrome calls starred, or removes it: starred true adds, false removes. Song and album ids stay valid while the files stay in the library. Failure codes: {common}, {NAVIDROME_CODES}, unknown_handle, already_running.")
     },
     input_schema: concat!(
         r#"{"type": "object", "additionalProperties": false, "required": ["starred"], "properties": {"song_id": {"type": "string", "minLength": 1, "maxLength": 500}, "album_id": {"type": "string", "minLength": 1, "maxLength": 500}, "starred": {"type": "boolean"}, "#,

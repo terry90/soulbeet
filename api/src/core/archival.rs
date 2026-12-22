@@ -3957,7 +3957,7 @@ mod tests {
                                 FailureCode::DeleteBlockedByOtherUser,
                                 Stage::Delete,
                                 RetryAdvice::NeedsUser,
-                                "Another listener rated, starred or kept this track in a playlist",
+                                "Another listener rated this track or has it in their favorites or a playlist",
                             ),
                         },
                     }],

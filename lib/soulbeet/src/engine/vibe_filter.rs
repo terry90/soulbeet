@@ -1001,7 +1001,7 @@ where
         RhythmStat {
             label: "Favorites".to_string(),
             value: format_with_commas(u64::from(favorites_count)),
-            detail: Some("Starred & top rated".to_string()),
+            detail: Some("Hearts & top ratings".to_string()),
         },
         fourth_stat,
     ];

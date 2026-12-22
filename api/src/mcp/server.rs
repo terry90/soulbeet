@@ -171,10 +171,10 @@ pub(crate) const TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "list_starred",
-        title: "Starred items",
+        title: "Favorites",
         description: |calls_a_minute| {
             let common = common_codes(calls_a_minute);
-            format!("Lists what the user starred in Navidrome: songs, albums or artists (kind, default songs), most recently starred first. Ids stay valid while the item stays in the library. Pages of 25 by default (limit up to 100). Failure codes: {common}, {NAVIDROME_CODES}.")
+            format!("Lists the user's favorites, which Navidrome calls starred: songs, albums or artists (kind, default songs), the newest favorite first. Ids stay valid while the item stays in the library. Pages of 25 by default (limit up to 100). Failure codes: {common}, {NAVIDROME_CODES}.")
         },
         input_schema: r#"{"type":"object","properties":{"kind":{"type":"string","enum":["songs","albums","artists"]},"limit":{"type":"integer","minimum":1,"maximum":100},"cursor":{"type":"string"}},"additionalProperties":false}"#,
         read_only: true,
