@@ -83,6 +83,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.collapse
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
@@ -116,6 +117,7 @@ import org.soulbeet.app.data.TransferRequest
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.ChangingWords
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiTransferAction
 import org.soulbeet.core.FfiTransferGroup
@@ -371,11 +373,12 @@ private fun TransferRow(
     // Why an import was refused stands beside the buttons that asked for it.
     val refusal = TransferRefusal.of(group, state.refusals)
     val isBeside = choices != null && refusal?.asked == TransferRequest.IMPORT
-    val button: (@Composable (Modifier) -> Unit)? = main?.let { action ->
+    val button: (@Composable (Modifier) -> Unit)? = group.main?.let { action ->
         { width ->
             MainButton(
                 action = action,
                 title = group.title,
+                isKept = group.keptItem != null,
                 isFinding = matchPicker != null && choices == null,
                 isOpen = choices != null,
                 isImporting = group.importSent,
@@ -558,6 +561,7 @@ private fun Modifier.opensSongs(open: Boolean, onChange: (Boolean) -> Unit) = th
 private fun MainButton(
     action: FfiTransferAction,
     title: String,
+    isKept: Boolean,
     isFinding: Boolean,
     isOpen: Boolean,
     isImporting: Boolean,
@@ -567,14 +571,17 @@ private fun MainButton(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val isBusy = isFinding || isImporting
-    val label = stringResource(
-        when {
-            isImporting -> R.string.downloads_importing
-            isOpen -> R.string.downloads_hide_matches
-            isFinding -> R.string.downloads_finding_matches
-            else -> face(action).label
-        },
-    )
+    val word = stringResource(face(action).label)
+    val finding = stringResource(R.string.downloads_finding_matches)
+    val importing = stringResource(R.string.downloads_importing)
+    val hide = stringResource(R.string.downloads_hide_matches)
+    val label = when {
+        isImporting -> importing
+        isOpen -> hide
+        isFinding -> finding
+        else -> word
+    }
+    val style = type.body.copy(fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
     val asks = action == FfiTransferAction.CHOOSE_MATCH || action == FfiTransferAction.PICK_SOURCE
     val isGold = asks && !isOpen
     Button(
@@ -595,22 +602,23 @@ private fun MainButton(
                 if (isBusy) disabled()
             },
     ) {
-        if (isBusy) {
-            CircularProgressIndicator(
-                color = if (isGold) colors.sunken else colors.textPrimary,
-                strokeWidth = 2.dp,
-                modifier = Modifier.size(16.dp),
-            )
-            Spacer(Modifier.width(8.dp))
-        }
-        Text(
-            text = label,
-            style = type.body.copy(fontWeight = FontWeight.SemiBold),
-            textAlign = TextAlign.Center,
-        )
-        if (isOpen && !isBusy) {
-            Spacer(Modifier.width(8.dp))
-            Icon(Icons.Filled.KeyboardArrowUp, contentDescription = null, modifier = Modifier.size(18.dp))
+        // Everything it can say lies in one place, so its size never changes.
+        Box(contentAlignment = Alignment.Center) {
+            fun now(said: String) = if (said == label) said else ""
+            ChangingWords(listOf(word), now(word), style = style)
+            if (isKept) {
+                for (wait in listOf(finding, importing)) {
+                    ChangingWords(emptyList(), now(wait), working = wait, style = style)
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = if (label == hide) Modifier else Modifier.alpha(0f).clearAndSetSemantics {},
+                ) {
+                    Text(hide, style = style)
+                    Icon(Icons.Filled.KeyboardArrowUp, contentDescription = null, modifier = Modifier.size(18.dp))
+                }
+            }
         }
     }
 }

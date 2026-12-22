@@ -161,6 +161,7 @@ class TransferCleanupControllerTest {
             state.withTransfers(listed(over, song("k"), kept = "k.flac")).transferRefusals,
         )
         assertEquals(mapOf("a.flac" to stop), state.withTransfers(listed(loading, kept = null)).transferRefusals)
+        assertEquals(emptyMap<String, TransferRefusal>(), state.withTransfers(listed(over, kept = null)).transferRefusals)
         // An empty list without a connection says nothing about a download.
         val offline = state.withTransfers(listed(kept = null, connected = false))
         assertEquals(state.transferRefusals, offline.transferRefusals)

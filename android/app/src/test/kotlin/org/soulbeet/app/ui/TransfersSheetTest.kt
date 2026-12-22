@@ -27,6 +27,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CompletableDeferred
@@ -742,6 +743,26 @@ class TransfersSheetTest {
     }
 
     @Test
+    @Config(qualifiers = "de-w800dp-h1280dp-xhdpi")
+    fun theButtonKeepsItsSizeThroughEverythingItSays() {
+        show(nightGarden)
+        // The sheet grows upwards, so what counts is the place beside the title.
+        fun says(word: String): List<Dp> {
+            val title = compose.onNodeWithText("Night Garden", useUnmergedTree = true).getUnclippedBoundsInRoot().top
+            val button = compose.onNodeWithText(word).assertIsDisplayed().getUnclippedBoundsInRoot()
+            return listOf(button.left, button.right, button.top - title, button.bottom - title)
+        }
+        val rest = says("Treffer wählen")
+        val finding = MatchPickerUiState(itemKey = "Cold Frame.flac")
+        picker(finding)
+        assertEquals(rest, says("Treffer werden gesucht…"))
+        picker(finding.copy(choices = FfiMatchChoices(FfiMatchKind.ALBUM, emptyList(), missingTags = false)))
+        assertEquals(rest, says("Treffer ausblenden"))
+        compose.runOnIdle { state.value = listing(nightGarden.copy(importSent = true)) }
+        assertEquals(rest, says("Wird importiert…"))
+    }
+
+    @Test
     fun whyAChosenMatchWasRefusedStandsUnderIt() {
         val matches = listOf("Vinyl", "Cassette").map { title ->
             FfiMatchCandidate(
@@ -820,9 +841,10 @@ class TransfersSheetTest {
 
     @Test
     fun theLinesOfARowStandAsFarApartAsOnTheOtherClients() {
-        show(nightGarden)
+        show(glasshouse)
         fun top(text: String) = compose.onNodeWithText(text, useUnmergedTree = true).getUnclippedBoundsInRoot().top.value
-        assertEquals(20f, top("Hollow Pines ·") - top("Night Garden"), 0.5f)
+        assertEquals(20f, top("Mira Vale") - top("Glasshouse"), 0.5f)
+        assertEquals(19.5f, top("The source went offline") - top("Mira Vale"), 0.5f)
     }
 
     @Test

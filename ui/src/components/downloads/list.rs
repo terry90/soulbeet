@@ -17,8 +17,8 @@ use super::picker::{use_picker_draft, ChoicesLoader, PickerBody, PickerNotice};
 use super::rows::{ImportTarget, ListRow, RowEnd, SongRow};
 use crate::{
     button_classes, restore_focus_to_trigger, ButtonShape, ButtonSize, ButtonVariant,
-    IconAlertCircle, IconAlertTriangle, IconCheck, IconChevronDown, IconChevronUp, IconDisc3,
-    IconFolderInput, IconInfo, IconListMusic, IconLoader, IconMoreHorizontal, IconMusic,
+    ChangingWords, IconAlertCircle, IconAlertTriangle, IconCheck, IconChevronDown, IconChevronUp,
+    IconDisc3, IconFolderInput, IconInfo, IconListMusic, IconMoreHorizontal, IconMusic,
     IconRefreshCw, IconSlidersHorizontal, IconTrash2, IconX, LossyChip, MenuTriggerRef, Notices,
     StudioMenu,
 };
@@ -487,23 +487,34 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
     };
     let mut menu = row.menu.clone();
     menu.retain(|action| Some(*action) != main);
-    let button = main.map(|action| {
+    let button = main.zip(row.main).map(|(action, own)| {
         let has_panel = match action {
             Action::ChooseMatch => true,
             Action::PickSource => handlers.sources.is_some(),
             _ => false,
         };
+        let word = action_label(t, own);
+        let (finding, importing) = (t.downloads_finding_matches(), t.downloads_importing());
+        let (waits, open_word) = match own {
+            _ if row.import.is_some() => {
+                (vec![finding, importing], Some(t.downloads_hide_matches()))
+            }
+            Action::TryAgain | Action::PickSource => (vec![word], has_panel.then_some(word)),
+            _ => (vec![], None),
+        };
         rsx! {
             MainButton {
-                label: match action {
-                    _ if is_busy && row.import.is_some() => t.downloads_importing(),
-                    Action::ChooseMatch if is_loading => t.downloads_finding_matches(),
-                    Action::ChooseMatch if is_open => t.downloads_hide_matches(),
-                    action => action_label(t, action),
+                word,
+                waits,
+                waiting: match row.import {
+                    Some(_) if is_busy => Some(importing),
+                    Some(_) if is_loading => Some(finding),
+                    None if is_busy => Some(word),
+                    _ => None,
                 },
-                gold: matches!(row.main, Some(Action::ChooseMatch | Action::PickSource)) && !is_open,
+                open_word,
+                gold: matches!(own, Action::ChooseMatch | Action::PickSource) && !is_open,
                 wide,
-                busy: is_loading || is_busy,
                 expanded: has_panel.then_some(is_open),
                 onclick: move |()| {
                     if is_open && has_panel {
@@ -705,10 +716,14 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
 
 #[component]
 fn MainButton(
-    label: &'static str,
+    word: &'static str,
+    /// What it can say while it waits, and what it says now.
+    waits: Vec<&'static str>,
+    waiting: Option<&'static str>,
+    /// What it says while what it opens is open.
+    open_word: Option<&'static str>,
     gold: bool,
     wide: bool,
-    busy: bool,
     /// Whether what it opens inside the card is open.
     expanded: Option<bool>,
     onclick: EventHandler,
@@ -717,6 +732,10 @@ fn MainButton(
         true => ButtonVariant::Gold,
         false => ButtonVariant::Secondary,
     };
+    let busy = waiting.is_some();
+    let says_open = !busy && expanded == Some(true);
+    let now = |word: &'static str, is_said: bool| if is_said { word } else { "" };
+    const CELL: &str = "col-start-1 row-start-1 place-items-center";
     rsx! {
         button {
             r#type: "button",
@@ -735,12 +754,21 @@ fn MainButton(
                     onclick.call(());
                 }
             },
-            if busy {
-                IconLoader { size: 16 }
-            }
-            "{label}"
-            if !busy && expanded == Some(true) {
-                IconChevronUp { size: 16 }
+            // Everything it can say lies in one cell, so its size never changes.
+            span { class: "grid",
+                ChangingWords { words: vec![word.to_string()], showing: now(word, !busy && !says_open), align: CELL }
+                for wait in waits {
+                    ChangingWords { words: vec![], working: wait, showing: now(wait, waiting == Some(wait)), align: CELL }
+                }
+                if let Some(word) = open_word {
+                    span {
+                        class: "col-start-1 row-start-1 flex items-center justify-center gap-[8px]",
+                        class: if !says_open { "invisible" },
+                        aria_hidden: (!says_open).then_some("true"),
+                        "{word}"
+                        IconChevronUp { size: 16 }
+                    }
+                }
             }
         }
     }
@@ -1126,6 +1154,14 @@ mod tests {
             .collect()
     }
 
+    /// Whether the button says `word`, or only has the room for it.
+    fn says(page: &str, word: &str) -> bool {
+        (page.match_indices(word)).any(|(at, _)| {
+            let cell = page[..at].rfind("col-start-1 row-start-1").unwrap();
+            !page[cell..at].contains("invisible")
+        })
+    }
+
     /// What can be clicked in a list of one row that waits: its button, its dots, then the row.
     fn waiting(rows: Vec<DownloadProgress>) -> (VirtualDom, Vec<ElementId>) {
         let mut dom = list(rows);
@@ -1237,7 +1273,7 @@ mod tests {
         let page = html(&dom);
         let waiting = crate::opening_tag(&page, "aria-expanded=false aria-busy=true");
         assert!(waiting.contains("aria-disabled=true"), "{waiting}");
-        assert!(page.contains("Finding matches…"), "{page}");
+        assert!(says(&page, "Finding matches…"), "{page}");
         crate::click(&mut dom, button);
         assert_eq!(asked(), ["matches Unsure.flac"]);
 
@@ -1248,12 +1284,32 @@ mod tests {
         };
         let (mut dom, button) = choose(Some(Ok(found)));
         let page = html(&dom);
-        assert!(page.contains("Hide matches"), "{page}");
-        assert!(!page.contains("Choose match"), "{page}");
+        assert!(says(&page, "Hide matches"), "{page}");
+        assert!(!says(&page, "Choose match"), "{page}");
         crate::click(&mut dom, button);
         let page = html(&dom);
-        assert!(page.contains("Choose match"), "{page}");
-        assert!(!page.contains("Hide matches"), "{page}");
+        assert!(says(&page, "Choose match"), "{page}");
+        assert!(!says(&page, "Hide matches"), "{page}");
+    }
+
+    #[test]
+    fn the_button_has_the_room_of_every_word_it_can_say() {
+        let failed = |item| song(item, State::Failed("offline".into()));
+        let unsure = kept(song("Unsure.flac", State::ImportSkipped));
+        for (row, now, is_kept) in [
+            (unsure, "Choose match", true),
+            (kept(failed("Unread.flac")), "Try again", true),
+            (failed("Gone.flac"), "Remove from list", false),
+        ] {
+            let (dom, _) = waiting(vec![row]);
+            let page = html(&dom);
+            assert!(says(&page, now), "{now} in {page}");
+            for word in ["Finding matches…", "Importing…", "Hide matches"] {
+                let has_room = page.contains(word);
+                assert_eq!(has_room, is_kept, "{word} in {page}");
+                assert!(!says(&page, word), "{word} in {page}");
+            }
+        }
     }
 
     #[test]
@@ -1290,7 +1346,7 @@ mod tests {
         let waits = || vec![kept(song("Unsure.flac", State::ImportSkipped))];
         let (mut dom, clicks) = waiting(waits());
         import_as_is(&mut dom, &clicks);
-        assert!(html(&dom).contains(">Importing…<"), "{}", html(&dom));
+        assert!(says(&html(&dom), "Importing…"), "{}", html(&dom));
         answer(&mut dom);
         let page = html(&dom);
         let reason = after(&page, ">Choose match<");
@@ -1493,7 +1549,9 @@ mod tests {
         // The dots after it are built first.
         let button = listens_for("click")[1];
         // Nothing moves before the eyes of the listener once the width is known.
-        assert!(html(&dom).contains("invisible"));
+        let is_seen =
+            |page: &str| !crate::opening_tag(page, "data-focus-list").contains("invisible");
+        assert!(!is_seen(&html(&dom)));
         for (width, beside) in [
             (WIDE_LIST_PX, true),
             (WIDE_LIST_PX - 1.0, false),
@@ -1501,7 +1559,7 @@ mod tests {
         ] {
             crate::resize(&mut dom, observed, width);
             let page = html(&dom);
-            assert!(!page.contains("invisible"), "{page}");
+            assert!(is_seen(&page), "{page}");
             assert_eq!(page.contains("min-w-[192px]"), beside, "{page}");
             assert_eq!(page.contains("order-last basis-full"), !beside, "{page}");
         }
