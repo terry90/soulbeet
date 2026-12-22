@@ -118,11 +118,18 @@ pub(crate) async fn library_insights(pool: &SqlitePool) -> CoreResult<LibrarySta
         total_tracks: total_tracks as u32,
         rated_tracks: rated as u32,
         unrated_tracks: (total_tracks - rated) as u32,
-        average_rating: if rated > 0 { stars as f64 / rated as f64 } else { 0.0 },
+        average_rating: if rated > 0 {
+            stars as f64 / rated as f64
+        } else {
+            0.0
+        },
         rating_distribution,
         total_albums: total_albums as u32,
         total_artists: total_artists as u32,
-        genres: genres.into_iter().map(|(name, songs)| (name, songs as u32)).collect(),
+        genres: genres
+            .into_iter()
+            .map(|(name, songs)| (name, songs as u32))
+            .collect(),
         total_plays: total_plays.max(0) as u64,
         total_duration_secs: total_duration_secs.max(0) as u64,
         top_played_artists: artists
@@ -137,8 +144,12 @@ pub(crate) async fn library_insights(pool: &SqlitePool) -> CoreResult<LibrarySta
                 artist: song.artist_name,
                 album: song.album_name,
                 play_count: song.play_count as u64,
-                rating: (1..=5).contains(&song.user_rating).then_some(song.user_rating as u8),
-                duration: u32::try_from(song.duration_secs).ok().filter(|secs| *secs > 0),
+                rating: (1..=5)
+                    .contains(&song.user_rating)
+                    .then_some(song.user_rating as u8),
+                duration: u32::try_from(song.duration_secs)
+                    .ok()
+                    .filter(|secs| *secs > 0),
                 suffix: song.suffix.map(|suffix| suffix.to_ascii_lowercase()),
                 content_type: song.content_type,
             })

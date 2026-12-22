@@ -2,7 +2,8 @@
   "library.title": {
     "slot": "page_title",
     "max_chars": 20,
-    "context": "Heading for the Library view"
+    "context": "Heading for the Library view",
+    "android": "app"
   },
   "library.albums": {
     "slot": "filter_tab",
@@ -64,7 +65,8 @@
   },
   "modal.retry": {
     "slot": "button",
-    "max_chars": 24
+    "max_chars": 24,
+    "android": "app"
   },
   "modal.try_again": {
     "slot": "button",
@@ -97,7 +99,8 @@
   },
   "modal.offline_only": {
     "slot": "compact_pill",
-    "max_chars": 24
+    "max_chars": 24,
+    "android": "app"
   },
   "modal.online": {
     "slot": "compact_pill",
@@ -236,6 +239,60 @@
     "protected_terms": [
       "Navidrome"
     ]
+  },
+  "dashboard.empty_title": {
+    "android": "app"
+  },
+  "dashboard.top_artist": {
+    "android": "app"
+  },
+  "dashboard.no_plays_yet": {
+    "android": "app"
+  },
+  "dashboard.albums_and_artists": {
+    "android": "app"
+  },
+  "dashboard.runtime": {
+    "android": "app"
+  },
+  "dashboard.rating_health": {
+    "android": "app"
+  },
+  "dashboard.rated_unrated": {
+    "android": "app"
+  },
+  "dashboard.total_plays": {
+    "android": "app"
+  },
+  "dashboard.genres_title": {
+    "android": "app"
+  },
+  "dashboard.top_genre_line": {
+    "android": "app"
+  },
+  "dashboard.no_genres_yet": {
+    "android": "app"
+  },
+  "dashboard.rating_dist": {
+    "android": "app"
+  },
+  "dashboard.top_genres": {
+    "android": "app"
+  },
+  "dashboard.no_genres_indexed": {
+    "android": "app"
+  },
+  "dashboard.top_played_artists": {
+    "android": "app"
+  },
+  "dashboard.no_artist_plays": {
+    "android": "app"
+  },
+  "dashboard.most_played_tracks": {
+    "android": "app"
+  },
+  "dashboard.no_track_plays": {
+    "android": "app"
   },
   "modal.lossy_chip": {
     "context": "Mark on a download from a service that has lossy files only",
@@ -978,17 +1035,14 @@
       "FLAC"
     ]
   },
-  "library.tab_starred": {
-    "slot": "filter_tab",
-    "max_chars": 16
-  },
   "library.tab_discovery": {
     "slot": "filter_tab",
     "max_chars": 16
   },
   "library.tab_stats": {
     "slot": "filter_tab",
-    "max_chars": 16
+    "max_chars": 16,
+    "android": "app"
   },
   "library.empty_tracks_offline": {
     "protected_terms": [
@@ -1291,5 +1345,83 @@
   },
   "library.previous_tracks_aria": {
     "context": "Spoken name of the list while a new search runs or after it failed"
+  },
+  "library.favorites_none_hint": {
+    "slot": "empty_state",
+    "context": "Under Your favorite songs when there are none yet",
+    "android": "app"
+  },
+  "library.favorites_find": {
+    "slot": "button",
+    "max_chars": 24,
+    "context": "Opens Search from the empty favorites",
+    "android": "app"
+  },
+  "library.favorites_unlinked": {
+    "slot": "empty_state",
+    "context": "Favorites without a linked Navidrome account",
+    "android": "app"
+  },
+  "library.favorites_unlinked_hint": {
+    "protected_terms": [
+      "Navidrome"
+    ],
+    "android": "app"
+  },
+  "library.favorites_connect": {
+    "slot": "button",
+    "max_chars": 24,
+    "context": "Opens the settings of the Navidrome account",
+    "protected_terms": [
+      "Navidrome"
+    ],
+    "android": "app"
+  },
+  "library.favorites_failed": {
+    "slot": "empty_state",
+    "context": "The favorites could not be fetched",
+    "android": "app"
+  },
+  "library.favorites_refresh_failed": {
+    "slot": "status",
+    "max_chars": 32,
+    "context": "In the place of the number of songs, before Retry. The songs shown are the last known ones",
+    "android": "app"
+  },
+  "library.favorites_offline_hint": {
+    "context": "Under Offline Only when no favorite is saved on this device",
+    "android": "app"
+  },
+  "library.no_starred_yet": {
+    "android": "app"
+  },
+  "library.favorites_failed_hint": {
+    "android": "app"
+  },
+  "library.starred_track_count": {
+    "android": "app"
+  },
+  "library.sections_aria": {
+    "android": "app"
+  },
+  "share.play_all": {
+    "android": "app"
+  },
+  "library.stats_failed": {
+    "slot": "empty_state",
+    "context": "The statistics could not be read, above Retry",
+    "android": "app"
+  },
+  "care.n_plays": {
+    "android": "app"
+  },
+  "library.loading_stats": {
+    "android": "app"
+  },
+  "library.album_count": {
+    "android": "app"
+  },
+  "library.artist_count": {
+    "android": "app"
   }
 }

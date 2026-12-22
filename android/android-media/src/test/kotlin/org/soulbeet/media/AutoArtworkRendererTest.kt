@@ -293,8 +293,8 @@ class AutoArtworkRendererTest {
     }
 
     @Test
-    fun renderingRetiresBothOlderArtworkCaches() {
-        val older = listOf(1, 2).map { version ->
+    fun renderingRetiresOlderArtworkCaches() {
+        val older = listOf(1, 2, 3).map { version ->
             File(context.cacheDir, "auto_sleeves_v$version").apply {
                 mkdirs()
                 File(this, "sleeve_drive.png").writeBytes(byteArrayOf(1, 2, 3, 4))
@@ -302,7 +302,7 @@ class AutoArtworkRendererTest {
         }
         val rendered = AutoArtworkRenderer.renderOrGetCachedSleeve(context, "drive")
         assertNotNull(rendered)
-        assertEquals("auto_sleeves_v3", rendered!!.parentFile?.name)
+        assertEquals("auto_sleeves_v4", rendered!!.parentFile?.name)
         older.forEach { assertFalse(it.exists()) }
     }
 

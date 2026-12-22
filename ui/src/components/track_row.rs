@@ -1,3 +1,4 @@
+use dioxus::core::current_scope_id;
 use dioxus::prelude::*;
 use shared::download::AcquireAndPlayStage;
 use shared::transfers::TransferProblem;
@@ -10,6 +11,12 @@ use crate::{
     IconUser, IconWifiOff, MenuTone, StarStrip, StarStripSize, StudioMenuButton,
     StudioMenuDivider, StudioMenuItem,
 };
+
+use super::favorites::LeavingSongs;
+use super::song_rows::SONG_ROW;
+
+/// The heart and the dots. On a phone their icons stand 8 px from the right end of the target.
+const ROW_BUTTON: &str = "w-[44px] h-[44px] pl-[20px] pr-[8px] md:w-[32px] md:h-[32px] md:px-0 rounded-[8px]";
 
 /// Mount one more page as scrolling reaches the end. Playback always uses the full list.
 #[component]
@@ -226,10 +233,14 @@ pub fn TrackIndex(
     /// Optional extra Tailwind classes (e.g. `text-[11px]` for compact lists).
     #[props(default)]
     class: String,
+    /// The number starts where its column starts, in a row whose content stands on the page margin.
+    #[props(default)]
+    on_margin: bool,
 ) -> Element {
     rsx! {
         span {
-            class: "inline-flex items-center justify-center min-w-6 w-6 text-center tabular-nums-mono text-[12px] leading-none text-beet-text-tertiary shrink-0 select-none {class}",
+            class: if on_margin { "min-w-[24px]" } else { "justify-center min-w-6 w-6 text-center" },
+            class: "inline-flex items-center tabular-nums-mono text-[12px] leading-none text-beet-text-tertiary shrink-0 select-none {class}",
             "{number}"
         }
     }
@@ -274,6 +285,8 @@ pub fn TrackRow(
     let t = use_i18n();
     let mut failed_art_url = use_signal(|| None::<String>);
     let menu_open = use_signal(|| false);
+    let row = use_hook(current_scope_id);
+    let leaving = use_hook(try_consume_context::<LeavingSongs>);
 
     let is_offline_unavailable = matches!(state, TrackRowState::OfflineUnavailable);
     let is_acquiring = matches!(
@@ -401,11 +414,11 @@ pub fn TrackRow(
             role: "listitem",
             aria_disabled: if is_offline_unavailable { "true" } else { "false" },
             title: is_offline_unavailable.then_some(t.track_row_not_cached_offline()),
-            class: "group relative flex items-center gap-2.5 sm:gap-3 px-2.5 sm:px-3 py-2 min-h-[56px] rounded-[8px] border transition-[background-color,border-color,opacity] duration-150 {row_surface} {class}",
+            class: "group relative {SONG_ROW} transition-[background-color,border-color,opacity] duration-150 {row_surface} {class}",
 
             // Optional track number column
             if let Some(num) = track_number {
-                TrackIndex { number: num }
+                TrackIndex { number: num, on_margin: true }
             }
 
             // Primary Artwork Thumbnail Button (pointer convenience; title button is the single keyboard Tab stop)
@@ -415,9 +428,9 @@ pub fn TrackRow(
                 aria_hidden: "true",
                 disabled: !can_primary_click,
                 class: if can_primary_click {
-                    "relative w-10 h-10 sm:w-11 sm:h-11 rounded-[6px] overflow-hidden bg-beet-surface shrink-0 flex items-center justify-center cursor-pointer border"
+                    "relative w-[44px] h-[44px] rounded-[6px] overflow-hidden bg-beet-surface shrink-0 flex items-center justify-center cursor-pointer border"
                 } else {
-                    "relative w-10 h-10 sm:w-11 sm:h-11 rounded-[6px] overflow-hidden bg-beet-surface shrink-0 flex items-center justify-center cursor-default border"
+                    "relative w-[44px] h-[44px] rounded-[6px] overflow-hidden bg-beet-surface shrink-0 flex items-center justify-center cursor-default border"
                 },
                 class: if is_playing {
                     "border-beet-leaf-solid/40"
@@ -481,9 +494,9 @@ pub fn TrackRow(
                         disabled: !can_primary_click,
                         aria_label: "{play_aria_label}",
                         class: if can_primary_click {
-                            "text-[14px] sm:text-[15px] font-medium leading-[1.35] truncate text-left cursor-pointer {title_class}"
+                            "text-[15px] font-semibold leading-[20px] truncate text-left cursor-pointer {title_class}"
                         } else {
-                            "text-[14px] sm:text-[15px] font-medium leading-[1.35] truncate text-left cursor-default {title_class}"
+                            "text-[15px] font-semibold leading-[20px] truncate text-left cursor-default {title_class}"
                         },
                         onclick: move |_| trigger_primary(&state_for_title),
                         "{title}"
@@ -511,11 +524,11 @@ pub fn TrackRow(
                     }
                 }
 
-                div { class: "flex items-center gap-1.5 mt-0.5 min-w-0 text-[12px] sm:text-[13px] text-beet-text-secondary",
+                div { class: "flex items-center gap-1.5 min-w-0 text-[13px] leading-[18px] text-beet-text-secondary",
                     if let Some(artist_cb) = on_artist_click {
                         button {
                             r#type: "button",
-                            class: "shrink-0 max-w-[65%] sm:max-w-[45%] truncate hover:text-beet-text-primary hover:underline cursor-pointer text-left",
+                            class: "min-w-0 md:shrink-0 md:max-w-[45%] truncate hover:text-beet-text-primary hover:underline cursor-pointer text-left",
                             onclick: move |evt: MouseEvent| {
                                 evt.stop_propagation();
                                 artist_cb.call(artist_for_sub.clone());
@@ -523,7 +536,7 @@ pub fn TrackRow(
                             "{artist}"
                         }
                     } else {
-                        span { class: "shrink-0 max-w-[65%] sm:max-w-[45%] truncate", "{artist}" }
+                        span { class: "min-w-0 md:shrink-0 md:max-w-[45%] truncate", "{artist}" }
                     }
 
                     if let Some(ref alb) = album_for_sub {
@@ -574,7 +587,7 @@ pub fn TrackRow(
             }
 
             // Right-side state actions & telemetry (calm Spotify-grade density)
-            div { class: "flex items-center gap-1.5 sm:gap-2 shrink-0",
+            div { class: "flex items-center md:gap-[8px] shrink-0",
                 // Optional codec/bitrate telemetry badge
                 if let Some(badge) = codec_badge.as_deref().filter(|b| !b.trim().is_empty()) {
                     span { class: "hidden md:inline-flex items-center px-2 py-0.5 rounded-[6px] bg-beet-surface-high border border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[11px] font-semibold tracking-wider",
@@ -585,7 +598,7 @@ pub fn TrackRow(
                 // Compact rating badge only when rated > 0 (full 5-star strip lives in Inspector & `...` menu)
                 if current_rating > 0 {
                     span {
-                        class: "inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[6px] bg-beet-gold-surface border border-beet-gold/30 text-beet-gold tabular-nums-mono text-[11px] font-semibold shrink-0",
+                        class: "inline-flex items-center gap-0.5 mr-[4px] md:mr-0 px-1.5 py-0.5 rounded-[6px] bg-beet-gold-surface border border-beet-gold/30 text-beet-gold tabular-nums-mono text-[11px] font-semibold shrink-0",
                         title: t.track_row_rated_stars_title(current_rating),
                         IconStar { size: 10, filled: true }
                         span { "{current_rating}" }
@@ -608,13 +621,16 @@ pub fn TrackRow(
                                     },
                                     title: if is_starred { t.player_unfavorite_track() } else { t.player_favorite_track() },
                                     class: if is_starred {
-                                        "min-w-[36px] min-h-[36px] w-[36px] h-[36px] sm:min-w-[32px] sm:min-h-[32px] sm:w-[32px] sm:h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-accent-text hover:bg-beet-accent-surface transition-colors duration-150 cursor-pointer"
+                                        "{ROW_BUTTON} inline-flex items-center justify-center text-beet-accent-text hover:bg-beet-accent-surface transition-colors duration-150 cursor-pointer"
                                     } else {
-                                        "min-w-[36px] min-h-[36px] w-[36px] h-[36px] sm:min-w-[32px] sm:min-h-[32px] sm:w-[32px] sm:h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-accent-text hover:bg-beet-surface-high transition-colors duration-150 cursor-pointer"
+                                        "{ROW_BUTTON} inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-accent-text hover:bg-beet-surface-high transition-colors duration-150 cursor-pointer"
                                     },
                                     onclick: move |evt| {
                                         evt.stop_propagation();
-                                        star_cb.call(!is_starred);
+                                        let now = chrono::Utc::now().timestamp_millis();
+                                        if leaving.is_none_or(|songs| songs.takes(row, now)) {
+                                            star_cb.call(!is_starred);
+                                        }
                                     },
                                     IconHeart { size: 16, filled: is_starred }
                                 }
@@ -763,7 +779,7 @@ pub fn TrackRow(
                 if has_overflow_menu {
                     StudioMenuButton {
                         label: t.track_row_more_actions_for(&title),
-                        class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] sm:min-w-[32px] sm:min-h-[32px] sm:w-[32px] sm:h-[32px] rounded-[8px] text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high",
+                        class: "{ROW_BUTTON} -mr-[10px] text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high",
                         size: 16,
                         title: title.clone(),
                         subtitle: artist.clone(),
@@ -868,7 +884,7 @@ pub fn TrackRow(
                         r#type: "button",
                         aria_label: t.track_row_inspect_track_aria(&title),
                         title: t.track_row_track_inspector_lower(),
-                        class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] sm:min-w-[32px] sm:min-h-[32px] sm:w-[32px] sm:h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors duration-150 cursor-pointer",
+                        class: "{ROW_BUTTON} -mr-[10px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors duration-150 cursor-pointer",
                         onclick: move |evt| {
                             evt.stop_propagation();
                             inspect_cb.call(());
@@ -919,6 +935,7 @@ fn RateInMenu(label: String, rating: u8, on_rate: EventHandler<u8>) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{SongRowsLoading, SONG_ROWS};
     use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 
     #[test]
@@ -1313,6 +1330,31 @@ mod tests {
         assert!(html.contains("tabular-nums-mono"), "{html}");
         assert!(!html.contains("text-right"), "{html}");
         assert!(html.contains(">1<"), "{html}");
+    }
+
+    #[test]
+    fn numbers_covers_and_dots_of_a_row_stand_where_its_inside_starts_and_ends() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                TrackRow {
+                    title: "Undertow",
+                    artist: "Low Tide Social",
+                    track_number: 7,
+                    state: TrackRowState::Owned { is_offline_cached: false, starred: true, rating: 4 },
+                    on_star: |_| {},
+                    on_play_next: |_| {},
+                }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        // Inset and border of the row are what a list on a page lets its rows reach past the margin.
+        assert!(html.contains("px-[9px] md:px-[12px]") && SONG_ROWS.contains("-mx-[10px] md:-mx-[13px]"), "{html}");
+        let number = &html[..html.find(">7<").expect("the number")];
+        assert!(!number[number.rfind("<span").unwrap()..].contains("justify-center"), "{html}");
+        assert!(html.contains("-mr-[10px]"), "the dots end past the inside of the row: {html}");
+        let loading = dioxus_ssr::render_element(rsx! { SongRowsLoading { label: "Loading" } });
+        assert!(html.contains(SONG_ROW) && loading.contains(SONG_ROW), "one size: {loading}");
     }
 
     #[test]

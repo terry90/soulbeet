@@ -175,7 +175,7 @@ pub fn TabStrip<T: StripTab>(
 }
 
 /// The tab a key goes to from the one at `nth`.
-fn next_tab(key: &Key, nth: usize, count: usize) -> Option<usize> {
+pub(super) fn next_tab(key: &Key, nth: usize, count: usize) -> Option<usize> {
     match key {
         Key::ArrowRight => Some((nth + 1) % count),
         Key::ArrowLeft => Some((nth + count - 1) % count),

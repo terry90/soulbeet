@@ -195,12 +195,13 @@ mod tests {
         let kept = vec![BlockedDeletion {
             title: "Silent Night".into(),
             artist: "Marrow Choir".into(),
-            message: "Another listener rated, starred or kept this track in a playlist".into(),
+            message: "Another listener rated this track or has it in their favorites or a playlist"
+                .into(),
         }];
         let html = render_kept(kept);
         assert!(
             html.contains(
-                "Silent Night - Marrow Choir: Another listener rated, starred or kept this track in a playlist"
+                "Silent Night - Marrow Choir: Another listener rated this track or has it in their favorites or a playlist"
             ),
             "{html}"
         );

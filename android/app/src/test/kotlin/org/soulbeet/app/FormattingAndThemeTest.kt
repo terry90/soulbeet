@@ -190,13 +190,11 @@ class FormattingAndThemeTest {
     }
 
     @Test
-    fun libraryCategoryIncludesTracksAfterPlaylistsAndSortDefaultsAreSensible() {
-        val entries = LibraryCategory.entries
-        assertEquals(LibraryCategory.PLAYLISTS, entries[0])
-        assertEquals(LibraryCategory.TRACKS, entries[1])
-        assertEquals("Tracks", LibraryCategory.TRACKS.label)
-        assertTrue(entries.indexOf(LibraryCategory.TRACKS) < entries.indexOf(LibraryCategory.ARTISTS))
-        assertTrue(entries.indexOf(LibraryCategory.TRACKS) < entries.indexOf(LibraryCategory.ALBUMS))
+    fun sectionsOfTheLibraryHaveOneOrderAndSortDefaultsAreSensible() {
+        assertEquals(
+            listOf("Playlists", "Tracks", "Albums", "Artists", "Favorites", "Discovery", "Stats", "Cached"),
+            LibraryCategory.entries.map { it.label },
+        )
 
         assertTrue(defaultAscendingForTrackSort(FfiTrackSort.TITLE))
         assertTrue(defaultAscendingForTrackSort(FfiTrackSort.ARTIST))

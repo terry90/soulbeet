@@ -31,6 +31,7 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -634,17 +635,18 @@ class LocalizationOverflowComposeTest {
     }
 
     @Test
-    fun starredActionBarFitsWithoutOverflowAcrossAllLocalesAndFontScales() {
+    fun favoritesLineNamesItsButtonsInWordsOrForScreenReadersInEveryLanguage() {
         var activeLocale by mutableStateOf("en")
         var activeScale by mutableFloatStateOf(1.0f)
 
         composeRule.setContent {
             LocalizedViewport(localeTag = activeLocale, fontScale = activeScale) {
                 Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                    org.soulbeet.app.ui.screens.StarredActionBar(
-                        trackCount = 42,
-                        onPlayAll = {},
-                        onShuffle = {},
+                    org.soulbeet.app.ui.screens.FavoritesLine(
+                        count = 42,
+                        held = false,
+                        refreshFailed = false,
+                        actions = org.soulbeet.app.ui.screens.FavoritesActions({}, {}, {}, {}),
                     )
                 }
             }
@@ -659,13 +661,17 @@ class LocalizationOverflowComposeTest {
         )
 
         for ((locale, pair) in expectedByLocale) {
-            val (playAllLabel, shuffleLabel) = pair
             for (scale in fontScales) {
                 activeLocale = locale
                 activeScale = scale
                 composeRule.waitForIdle()
-                assertTextFitsWithoutOverflow(playAllLabel, locale, scale)
-                assertTextFitsWithoutOverflow(shuffleLabel, locale, scale)
+                for (label in pair.toList()) {
+                    if (composeRule.onAllNodesWithText(label, useUnmergedTree = true).fetchSemanticsNodes().isEmpty()) {
+                        composeRule.onNodeWithContentDescription(label).assertIsDisplayed()
+                    } else {
+                        assertTextFitsWithoutOverflow(label, locale, scale)
+                    }
+                }
             }
         }
     }

@@ -191,17 +191,17 @@ object AutoCustomActions {
             )
         } else {
             val starLabel = if (trackContext.isStarred) {
-                context?.getString(R.string.auto_action_unstar) ?: "Unstar"
+                context?.getString(R.string.auto_action_unstar) ?: "Remove from favorites"
             } else {
-                context?.getString(R.string.auto_action_star) ?: "Star"
+                context?.getString(R.string.auto_action_star) ?: "Add to favorites"
             }
             val starButton = CommandButton.Builder()
                 .setDisplayName(starLabel)
                 .setIconResId(
                     if (trackContext.isStarred) {
-                        R.drawable.ic_soulbeet_star_filled
+                        R.drawable.ic_soulbeet_heart_filled
                     } else {
-                        R.drawable.ic_soulbeet_star_outline
+                        R.drawable.ic_soulbeet_heart_outline
                     },
                 )
                 .setSessionCommand(bind(COMMAND_STAR_TOGGLE))

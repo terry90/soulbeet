@@ -107,14 +107,14 @@ class LocalizedContextTest {
             secondaryLibraryAction = LibrarySecondaryAction.START_RADIO,
             context = frCtx,
         )
-        assertEquals(listOf("Favori", "Radio du titre"), libraryRadioButtons.map { it.displayName.toString() })
+        assertEquals(listOf("Ajouter aux favoris", "Radio du titre"), libraryRadioButtons.map { it.displayName.toString() })
 
         val starredDislikeButtons = AutoCustomActions.buildCustomLayout(
             trackContext = TrackActionContext("s-2", isPendingDiscovery = false, isStarred = true),
             secondaryLibraryAction = LibrarySecondaryAction.DISLIKE_SKIP,
             context = frCtx,
         )
-        assertEquals(listOf("Retirer favori", "1★ et ignorer"), starredDislikeButtons.map { it.displayName.toString() })
+        assertEquals(listOf("Retirer des favoris", "1★ et ignorer"), starredDislikeButtons.map { it.displayName.toString() })
 
         val recentRoot = AutoBrowseTree.recentRootMediaItem(frCtx)
         assertEquals("Lecture continue", recentRoot.mediaMetadata.title?.toString())

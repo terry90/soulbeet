@@ -252,7 +252,6 @@
     <string name="android_library_empty_discovery">Aucun titre Découverte en attente.</string>
     <string name="android_library_empty_playlist_tracks">Aucun titre dans cette playlist.</string>
     <string name="android_library_empty_playlists">Aucune playlist personnelle. Touchez + Nouvelle Playlist pour en créer une.</string>
-    <string name="android_library_empty_starred">Aucun titre favori pour l\'instant.</string>
     <string name="android_library_filter_tracks_hint">Filtrer par titre, artiste ou album...</string>
     <string name="android_library_load_more_tracks">Charger plus de titres (%1$s / %2$s)</string>
     <string name="android_library_loading_albums">Chargement des albums...</string>
@@ -289,7 +288,6 @@
     <string name="android_library_syncing_artists">Synchronisation des artistes...</string>
     <string name="android_library_syncing_cached">Synchronisation du cache...</string>
     <string name="android_library_syncing_playlists">Synchronisation des playlists...</string>
-    <string name="android_library_syncing_starred">Synchronisation des favoris...</string>
     <string name="android_library_syncing_tracks">Synchronisation des titres...</string>
     <string name="android_library_top_tracks_upper">TITRES POPULAIRES</string>
     <string name="android_living_active_summary">%1$s sur %2$s actif(s)</string>
@@ -512,7 +510,7 @@
     <string name="android_player_source_direct_stream">Flux direct du serveur</string>
     <string name="android_player_source_library">Bibliothèque Soulbeet</string>
     <string name="android_player_source_offline_cache">Cache hors ligne local</string>
-    <string name="android_player_star_and_keep_cd">Favori et garder</string>
+    <string name="android_player_star_and_keep_cd">Ajouter aux favoris et garder</string>
     <string name="android_player_star_cd">Ajouter aux favoris</string>
     <string name="android_player_track_radio_cd">Lancer la radio du titre</string>
     <string name="android_player_unmute_remote_cd">Rétablir le son de l\'appareil distant</string>
@@ -958,8 +956,8 @@
     <string name="android_widget_ready_to_play">Prêt à écouter</string>
     <string name="android_widget_sign_in_sub">Touchez pour relier votre bibliothèque</string>
     <string name="android_widget_sign_in_title">Se connecter à Soulbeet</string>
-    <string name="android_widget_star">Favori</string>
-    <string name="android_widget_starred">Favori</string>
+    <string name="android_widget_star">Ajouter aux favoris</string>
+    <string name="android_widget_starred">Retirer des favoris</string>
     <string name="android_widget_tap_play_resume">Touchez Lecture pour reprendre</string>
     <string name="android_widget_your_library">Votre bibliothèque</string>
     <string name="app_name">Soulbeet</string>
@@ -991,6 +989,28 @@
         <item quantity="one">Trop de tentatives. Réessayez dans %1$d seconde.</item>
         <item quantity="other">Trop de tentatives. Réessayez dans %1$d secondes.</item>
     </plurals>
+    <plurals name="care_n_plays">
+        <item quantity="one">%1$d écoute</item>
+        <item quantity="other">%1$d écoutes</item>
+    </plurals>
+    <string name="dashboard_albums_and_artists">%1$s · %2$s</string>
+    <string name="dashboard_empty_title">Votre bibliothèque ne contient encore aucun titre indexé</string>
+    <string name="dashboard_genres_title">Genres</string>
+    <string name="dashboard_most_played_tracks">Titres les plus écoutés</string>
+    <string name="dashboard_no_artist_plays">Aucun historique d\'écoute d\'artiste.</string>
+    <string name="dashboard_no_genres_indexed">Aucun tag de genre indexé.</string>
+    <string name="dashboard_no_genres_yet">Aucun tag de genre</string>
+    <string name="dashboard_no_plays_yet">Aucune écoute</string>
+    <string name="dashboard_no_track_plays">Aucun historique d\'écoute de titres.</string>
+    <string name="dashboard_rated_unrated">%1$s notés · %2$s non notés</string>
+    <string name="dashboard_rating_dist">Répartition des notes</string>
+    <string name="dashboard_rating_health">Santé des notes</string>
+    <string name="dashboard_runtime">%1$s au total</string>
+    <string name="dashboard_top_artist">Top : %1$s</string>
+    <string name="dashboard_top_genre_line">Genre principal : %1$s</string>
+    <string name="dashboard_top_genres">Meilleurs genres</string>
+    <string name="dashboard_top_played_artists">Artistes les plus écoutés</string>
+    <string name="dashboard_total_plays">Écoutes totales</string>
     <string name="downloads_adding_to_library">Ajout à la bibliothèque</string>
     <string name="downloads_already_in">%1$d déjà dans votre bibliothèque</string>
     <string name="downloads_batch_cancelled">%1$d annulé(s)</string>
@@ -1120,14 +1140,33 @@
     <string name="guard_hide_from_mixes">Masquer de mes mix</string>
     <string name="guard_protected_body">Le titre reste dans la bibliothèque. Vous le retirerez de vos favoris et lui donnerez 1 étoile.</string>
     <string name="library_added_to_playlist_toast">Ajouté à « %1$s »</string>
+    <plurals name="library_album_count">
+        <item quantity="one">%1$d album</item>
+        <item quantity="other">%1$d albums</item>
+    </plurals>
+    <plurals name="library_artist_count">
+        <item quantity="one">%1$d artiste</item>
+        <item quantity="other">%1$d artistes</item>
+    </plurals>
     <string name="library_clear_filter">Effacer le filtre</string>
     <string name="library_copy_suffix">%1$s (copie)</string>
     <string name="library_created_playlist_toast">Playlist « %1$s » créée</string>
     <string name="library_duplicate">Dupliquer</string>
     <string name="library_empty_tracks_query">Aucun titre ne correspond à « %1$s »</string>
+    <string name="library_favorites_connect">Connecter Navidrome</string>
+    <string name="library_favorites_failed">Impossible de charger les favoris</string>
+    <string name="library_favorites_failed_hint">Votre serveur de musique n’a pas répondu. Réessayez dans un instant.</string>
+    <string name="library_favorites_find">Trouver un titre</string>
+    <string name="library_favorites_none_hint">Touchez le cœur d’un titre pour le retrouver ici.</string>
+    <string name="library_favorites_offline_hint">Aucun favori n’est enregistré sur cet appareil. Repassez en ligne pour tous les voir.</string>
+    <string name="library_favorites_refresh_failed">Actualisation échouée</string>
+    <string name="library_favorites_unlinked">Connectez votre bibliothèque</string>
+    <string name="library_favorites_unlinked_hint">Associez Navidrome pour voir vos titres favoris.</string>
     <string name="library_load_more_failed">Impossible de charger plus de titres</string>
     <string name="library_load_tracks_failed">Impossible de charger vos titres</string>
     <string name="library_loading_all_tracks">Chargement de tous les titres…</string>
+    <string name="library_loading_stats">Chargement des statistiques...</string>
+    <string name="library_no_starred_yet">Vos titres favoris</string>
     <string name="library_offline_incomplete">Télécharger le reste (%1$s sur %2$s)</string>
     <string name="library_offline_keep">Garder hors ligne</string>
     <string name="library_offline_loading">Arrêter le téléchargement (%1$s sur %2$s)</string>
@@ -1140,8 +1179,16 @@
     <string name="library_refresh_failed">Actualisation impossible. Mis à jour à %1$s</string>
     <string name="library_search_failed">Impossible de rechercher « %1$s »</string>
     <string name="library_searching_for">Recherche de « %1$s »…</string>
+    <string name="library_sections_aria">Sections de la bibliothèque</string>
     <string name="library_sort_failed">Impossible de trier vos titres</string>
     <string name="library_sorting_tracks">Tri en cours…</string>
+    <plurals name="library_starred_track_count">
+        <item quantity="one">%1$s titre</item>
+        <item quantity="other">%1$s titres</item>
+    </plurals>
+    <string name="library_stats_failed">Impossible de charger les statistiques</string>
+    <string name="library_tab_stats">Stats</string>
+    <string name="library_title">Bibliothèque</string>
     <string name="mix_detail_actions_menu_aria">Actions du mix</string>
     <string name="mix_detail_refresh_failed_toast">Échec de l\'actualisation : %1$s</string>
     <string name="mix_detail_refresh_mix">Actualiser le mix</string>
@@ -1152,8 +1199,17 @@
     <string name="modal_cancel">Annuler</string>
     <string name="modal_close">Fermer</string>
     <string name="modal_lossy_chip">LOSSY · %1$s</string>
+    <string name="modal_offline_only">Hors ligne uniquement</string>
+    <string name="modal_retry">Réessayer</string>
     <string name="modal_select_all">Tout sélectionner</string>
+    <string name="player_heart_add_failed">Impossible d’ajouter « %1$s » aux favoris. %2$s</string>
+    <string name="player_heart_reason_gone">Il n’est plus dans votre bibliothèque.</string>
+    <string name="player_heart_reason_refused">Votre serveur n’a pas accepté la modification.</string>
+    <string name="player_heart_reason_unsaved">Il n’a pas pu être enregistré sur cet appareil.</string>
+    <string name="player_heart_reason_unsent">Votre serveur est resté injoignable.</string>
+    <string name="player_heart_remove_failed">Impossible de retirer « %1$s » des favoris. %2$s</string>
     <string name="player_lossless">Lossless</string>
+    <string name="player_shuffle">Aléatoire</string>
     <plurals name="search_already_downloading">
         <item quantity="one">Le titre est déjà en cours de téléchargement</item>
         <item quantity="other">%1$d titres sont déjà en cours de téléchargement</item>
@@ -1334,6 +1390,7 @@
         <item quantity="other">%1$d titres ajoutés à la suite</item>
     </plurals>
     <string name="share_added_queue_single">Ajouté à la file</string>
+    <string name="share_play_all">Tout lire</string>
     <string name="share_playing_next_single">À suivre</string>
     <string name="share_target_label">Importer dans Soulbeet</string>
     <string name="share_title_album">Partager l\'album</string>

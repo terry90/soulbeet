@@ -6,9 +6,9 @@
     <string name="auto_action_play_all">Reproducir todo</string>
     <string name="auto_action_shuffle">Aleatorio</string>
     <string name="auto_action_skip">Omitir</string>
-    <string name="auto_action_star">Favorita</string>
+    <string name="auto_action_star">Añadir a favoritos</string>
     <string name="auto_action_track_radio">Radio de canción</string>
-    <string name="auto_action_unstar">Quitar favorita</string>
+    <string name="auto_action_unstar">Quitar de favoritos</string>
     <string name="auto_browse_starred_favorites">Favoritos</string>
     <string name="auto_continue_listening">Seguir escuchando</string>
     <string name="auto_radio_no_similar">No encontré canciones similares. Prueba otra canción.</string>

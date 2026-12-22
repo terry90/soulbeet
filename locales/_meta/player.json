@@ -319,5 +319,45 @@
     "max_chars": 96,
     "context": "The player went on to a downloaded song because this one is not on the device",
     "android": "media"
+  },
+  "player.heart_add_failed": {
+    "context": "The song is shown as before. The reason is a sentence",
+    "android": "app"
+  },
+  "player.heart_remove_failed": {
+    "context": "The song is shown as before. The reason is a sentence",
+    "android": "app"
+  },
+  "player.heart_reason_gone": {
+    "context": "The reason after Could not add or remove a favorite",
+    "android": "app"
+  },
+  "player.heart_reason_refused": {
+    "context": "The reason after Could not add or remove a favorite",
+    "android": "app"
+  },
+  "player.heart_reason_unsent": {
+    "context": "The reason after Could not add or remove a favorite",
+    "android": "app"
+  },
+  "player.heart_reason_unsaved": {
+    "context": "The reason after Could not add or remove a favorite",
+    "android": "app"
+  },
+  "player.heart_kept": {
+    "context": "A Discovery song that got a heart stays in the library"
+  },
+  "player.heart_kept_upgrade": {
+    "protected_terms": [
+      "FLAC"
+    ]
+  },
+  "player.heart_upgrade": {
+    "protected_terms": [
+      "FLAC"
+    ]
+  },
+  "player.shuffle": {
+    "android": "app"
   }
 }

@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
@@ -48,7 +47,6 @@ import org.soulbeet.media.PinDownloadPhase
 
 private val Height = 48.dp
 private val Between = 8.dp
-private val SongRow = 64.dp
 
 private val Sides = 16.dp
 private val IconAndSpace = 18.dp + 8.dp
@@ -127,10 +125,6 @@ private fun PillWords(icon: ImageVector?, word: String, style: TextStyle) {
         Text(word, style = style, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
     }
 }
-
-/** Holds the room of [songs] rows while they load, so the sheet and its buttons stay where they are. */
-fun Modifier.roomForSongs(songs: Int, between: Dp): Modifier =
-    heightIn(min = (SongRow + between) * songs - between)
 
 /** Keeps a collection on this phone. The circle has one size, whatever it says. */
 @Composable

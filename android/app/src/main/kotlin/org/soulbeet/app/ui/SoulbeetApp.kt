@@ -631,6 +631,9 @@ private fun MainStudioShell(
                     onPlayShuffledStarredTracks = viewModel::playShuffledStarredTracks,
                     onOpenMix = viewModel::openMixDetail,
                     onTriggerSync = { viewModel.triggerManualSync() },
+                    onFindSong = { viewModel.selectTab(AppTab.SEARCH) },
+                    onRetryStats = viewModel::loadLibraryInsights,
+                    onPlaySong = viewModel::playSongFromStats,
                 )
             }
         }

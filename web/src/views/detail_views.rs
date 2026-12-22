@@ -15,8 +15,8 @@ use ui::{
     web_cover_art_url, AlbumEditionsPickerModal, ArtFallbackKind, CollectionActions, ConfirmModal,
     CoverImage, IconChevronLeft, IconCopy, IconDisc3, IconDownload, IconListMusic, IconListPlus, IconLoader,
     IconPencil, IconPlay, IconRadio, IconSearch, IconShare2, IconTrash2, IconUser, IconX, MenuTone,
-    PlayerTrack, PlaylistArtwork, ShareModalTarget, StudioMenuDivider, StudioMenuItem, TrackIndex,
-    TrackRow, TrackRowState,
+    PlayerTrack, PlaylistArtwork, ShareModalTarget, SongRowsLoading, StudioMenuDivider,
+    StudioMenuItem, TrackIndex, TrackRow, TrackRowState, SONG_ROWS,
 };
 
 use crate::auth::use_auth;
@@ -162,7 +162,6 @@ pub(crate) fn DetailPageSkeleton(
     about: Option<String>,
 ) -> Element {
     let t = use_i18n();
-    let row_widths = ["w-2/5", "w-1/2", "w-1/3", "w-3/5", "w-2/5", "w-1/2"];
 
     const PULSE: &str = "animate-pulse motion-reduce:animate-none";
     const BADGE: &str = "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full border border-transparent bg-beet-surface-high text-transparent select-none";
@@ -242,20 +241,7 @@ pub(crate) fn DetailPageSkeleton(
                     }
                 }
             }
-            div { class: "space-y-1.5 {PULSE}",
-                for (idx, w_cls) in row_widths.iter().enumerate() {
-                    div {
-                        key: "detail-skel-row-{idx}",
-                        class: "flex items-center gap-3 px-3 py-2.5 rounded-[10px] bg-beet-surface-low/70 border border-beet-border-subtle/50",
-                        div { class: "w-10 h-10 rounded-[6px] bg-beet-surface-high shrink-0" }
-                        div { class: "flex-1 min-w-0 space-y-2",
-                            div { class: "h-3.5 {w_cls} rounded bg-beet-surface-high" }
-                            div { class: "h-3 w-1/4 rounded bg-beet-surface" }
-                        }
-                        div { class: "hidden sm:block w-10 h-3 rounded bg-beet-surface-high shrink-0" }
-                    }
-                }
-            }
+            SongRowsLoading { count: 6, numbered: kind != DetailKind::Artist }
         }
     }
 }
@@ -690,7 +676,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                 "{t.library_playlist_empty_hint()}"
                             }
                         } else {
-                            div { class: "space-y-1", role: "list", aria_label: t.library_playlist_tracks_aria(),
+                            div { class: SONG_ROWS, role: "list", aria_label: t.library_playlist_tracks_aria(),
                                 aria_busy: busy_mutation(),
                                 for (idx, track) in display_tracks.iter().enumerate() {
                                     {
@@ -1316,7 +1302,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                             }
                         }
 
-                        div { class: "space-y-1", role: "list", aria_label: t.library_album_tracks_aria(),
+                        div { class: SONG_ROWS, role: "list", aria_label: t.library_album_tracks_aria(),
                             for (idx, track) in display_tracks.iter().enumerate() {
                                 {
                                     let all = display_tracks.clone();

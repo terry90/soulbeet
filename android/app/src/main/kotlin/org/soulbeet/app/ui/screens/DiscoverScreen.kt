@@ -130,6 +130,7 @@ import org.soulbeet.app.ui.components.TrackRow
 import org.soulbeet.app.ui.components.isActiveMixSlug
 import org.soulbeet.app.ui.components.mixSleeveSpecFor
 import org.soulbeet.app.ui.components.normalizeMixSlug
+import org.soulbeet.app.ui.components.songRow
 import org.soulbeet.app.ui.components.tabListPadding
 import org.soulbeet.app.ui.localizedDiscoverUpdatedLabel
 import org.soulbeet.app.ui.localizedDiscoveryProfileLabel
@@ -1923,6 +1924,7 @@ private fun AllMomentsSheet(
                                 onStarClick = { onStarTrack(track) },
                                 onAddToPlaylistClick = { onAddToPlaylist(track) },
                                 onShareClick = if (!track.isDiscovery) ({ onShareTrack(track) }) else null,
+                                modifier = Modifier.songRow(gap = 12.dp, last = idx == activePreview.tracks.lastIndex),
                             )
                         }
                     }
@@ -2174,6 +2176,7 @@ private fun TimeCapsulesSheet(
                                 onStarClick = { onStarTrack(track) },
                                 onAddToPlaylistClick = { onAddToPlaylist(track) },
                                 onShareClick = if (!track.isDiscovery) ({ onShareTrack(track) }) else null,
+                                modifier = Modifier.songRow(gap = 12.dp, last = idx == activePreview.tracks.lastIndex),
                             )
                         }
                     }

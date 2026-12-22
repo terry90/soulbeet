@@ -1,5 +1,5 @@
 //! Studio Library view: Playlists browser, Tracks catalog, Albums grid, Artists index,
-//! Starred list, Pending Discovery tracks, and Library Stats overview.
+//! Favorites, Pending Discovery tracks, and Library Stats overview.
 
 use std::collections::HashSet;
 
@@ -9,11 +9,12 @@ use soulbeet_i18n::format::format_number;
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 use ui::{
     dashboard::StatsOverview, friendly_error, normalize_mix_slug, resolve_playlist_mix_sleeve_slug,
-    use_player, web_cover_art_url, ArtFallbackKind, ConfirmModal, CoverImage, IconFolderInput,
-    IconListMusic, IconListPlus, IconLoader, IconPencil, IconPlay, IconPlus, IconRefreshCw,
-    IconSearch, IconShuffle, IconTrash2, IconX, LibraryCareStudio, LibraryImportModal, MenuTone,
-    PlayerTrack, PlaylistArtwork, PlaylistCategory, PlaylistImportModal, StudioMenuButton,
-    StudioMenuDivider, StudioMenuItem, TrackRow, TrackRowState,
+    use_player, web_cover_art_url, ArtFallbackKind, ConfirmModal, CoverImage,
+    IconFolderInput, IconListMusic, IconListPlus, IconLoader, IconPencil, IconPlay, IconPlus,
+    IconRefreshCw, IconSearch, IconTrash2, IconX, LibraryCareStudio, LibraryImportModal,
+    LibrarySection, MenuTone, PlayerTrack, PlaylistArtwork, PlaylistCategory, PlaylistImportModal, SectionPicker, SongRowsLoading,
+    StripTab, StudioMenuButton, StudioMenuDivider, StudioMenuItem, TrackRow, TrackRowState,
+    SONG_ROWS,
 };
 
 use crate::auth::use_auth;
@@ -22,12 +23,11 @@ use crate::navidrome_web::{
     SubsonicAlbumSummary, SubsonicArtistSummary, SubsonicPlaylistSummary, ALBUM_LIST_PAGE_SIZE,
 };
 use crate::views::album_card_menu::AlbumCardMenu;
+use crate::views::library_favorites::FavoritesPanel;
 use crate::views::library_songs::{use_library_songs, LibrarySongsPanel};
 use crate::views::SearchRouteQuery;
 use crate::web_player::use_studio;
 use crate::Route;
-
-const TRACKS_PAGE_SIZE: usize = 100;
 
 /// Formats a non-negative integer with English thousands separators (e.g., `1444` -> `"1,444"`).
 #[cfg(test)]
@@ -137,28 +137,6 @@ fn empty_albums_message(has_navidrome: bool, offline_only: bool, sort: AlbumList
     empty_albums_message_localized(Translator::new(Locale::En), has_navidrome, offline_only, sort)
 }
 
-fn render_track_row_skeletons(prefix: &str, label: &str, count: usize) -> Element {
-    rsx! {
-        div {
-            role: "status",
-            aria_label: "{label}",
-            class: "space-y-1.5 py-2",
-            for i in 0..count {
-                div {
-                    key: "{prefix}-{i}",
-                    class: "h-14 rounded-[8px] bg-beet-surface border border-beet-border-subtle px-3 flex items-center gap-3 animate-pulse motion-reduce:animate-none",
-                    div { class: "w-10 h-10 rounded-[6px] bg-beet-surface-high shrink-0" }
-                    div { class: "flex-1 min-w-0 space-y-2",
-                        div { class: "h-3 w-48 max-w-[60%] rounded bg-beet-surface-high" }
-                        div { class: "h-2.5 w-32 max-w-[40%] rounded bg-beet-surface-high/70" }
-                    }
-                    div { class: "h-3 w-10 rounded bg-beet-surface-high shrink-0" }
-                }
-            }
-        }
-    }
-}
-
 fn render_playlist_grid_skeletons(t: Translator) -> Element {
     rsx! {
         div {
@@ -183,71 +161,10 @@ fn render_playlist_grid_skeletons(t: Translator) -> Element {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum LibraryTab {
-    #[default]
-    Playlists,
-    Tracks,
-    Albums,
-    Artists,
-    Starred,
-    Discovery,
-    Care,
-    Stats,
-}
+type LibraryTab = LibrarySection;
 
-impl LibraryTab {
-    const ALL: [Self; 8] = [
-        Self::Playlists,
-        Self::Tracks,
-        Self::Albums,
-        Self::Artists,
-        Self::Starred,
-        Self::Discovery,
-        Self::Care,
-        Self::Stats,
-    ];
-
-    const fn id(self) -> &'static str {
-        match self {
-            Self::Playlists => "playlists",
-            Self::Tracks => "tracks",
-            Self::Albums => "albums",
-            Self::Artists => "artists",
-            Self::Starred => "starred",
-            Self::Discovery => "discovery",
-            Self::Care => "care",
-            Self::Stats => "stats",
-        }
-    }
-
-    fn from_slug(slug: &str) -> Option<Self> {
-        match slug.trim().to_ascii_lowercase().as_str() {
-            "playlists" => Some(Self::Playlists),
-            "tracks" => Some(Self::Tracks),
-            "albums" => Some(Self::Albums),
-            "artists" => Some(Self::Artists),
-            "starred" => Some(Self::Starred),
-            "discovery" => Some(Self::Discovery),
-            "care" => Some(Self::Care),
-            "stats" => Some(Self::Stats),
-            _ => None,
-        }
-    }
-
-    const fn index(self) -> usize {
-        match self {
-            Self::Playlists => 0,
-            Self::Tracks => 1,
-            Self::Albums => 2,
-            Self::Artists => 3,
-            Self::Starred => 4,
-            Self::Discovery => 5,
-            Self::Care => 6,
-            Self::Stats => 7,
-        }
-    }
-}
+/// As high as Play All and Shuffle of the other sections.
+const PLAYLIST_BUTTON: &str = "inline-flex items-center justify-center gap-[8px] h-[44px] sm:h-[40px] px-[16px] rounded-full border text-[14px] whitespace-nowrap transition-[color,background-color,border-color,filter] cursor-pointer";
 
 #[component]
 pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
@@ -256,9 +173,6 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
     let player = use_player();
     let mut studio = use_studio();
     let navigator = use_navigator();
-    let mut tab_elements =
-        use_hook(|| CopyValue::new([const { None::<std::rc::Rc<MountedData>> }; 8]));
-
     let mut active_tab = use_signal(|| {
         tab.as_deref()
             .and_then(LibraryTab::from_slug)
@@ -273,7 +187,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
             active_tab.set(resolved);
         }
     }));
-    let mut select_library_tab = move |next_tab: LibraryTab| {
+    let select_library_tab = move |next_tab: LibraryTab| {
         if *active_tab.peek() != next_tab {
             active_tab.set(next_tab);
         }
@@ -734,7 +648,6 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
         .cloned()
         .collect();
     let starred = studio.use_starred_tracks();
-    let starred_limit = use_signal(|| TRACKS_PAGE_SIZE);
     let triage = studio.visible_triage_tracks();
 
     // Honor any legacy Left Rail playlist selection by pushing the dedicated route.
@@ -746,132 +659,57 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
     });
 
     let artists = artists_list.read().clone();
+    let count = |songs: usize| (songs > 0).then(|| format_number(t.0, songs as u64));
+    let sections = LibraryTab::ALL.map(|tab| {
+        let count = match tab {
+            LibraryTab::Playlists => count(total_playlists_count).filter(|_| !playlists_loading),
+            LibraryTab::Tracks => tracks_badge_text(t.0, tracks_total()),
+            LibraryTab::Albums => {
+                albums_badge_text_localized(t.0, albums.len(), albums_has_more())
+            }
+            LibraryTab::Artists => count(artists.len()),
+            LibraryTab::Starred => count(starred.len()),
+            LibraryTab::Discovery => count(triage.len()),
+            LibraryTab::Care | LibraryTab::Stats => None,
+        };
+        (tab, count)
+    });
     rsx! {
         div { class: "space-y-6",
-            // Category Tabs
-            div { class: "mb-[16px] flex flex-wrap items-center justify-between gap-3",
-                div { class: "relative w-full min-w-0 sm:w-auto",
-                    div {
-                        role: "tablist",
-                        aria_label: t.library_sections_aria(),
-                        "data-scrollable-tabs": "true",
-                        class: "inline-flex items-center gap-1 p-1 rounded-[12px] bg-beet-surface-low border border-beet-border-subtle overflow-x-auto no-scrollbar max-w-full",
-                        for (tab, label, badge) in [
-                            (
-                                LibraryTab::Playlists,
-                                t.library_playlists(),
-                                (!playlists_loading && total_playlists_count > 0)
-                                    .then(|| format_number(t.0, total_playlists_count as u64)),
-                            ),
-                            (
-                                LibraryTab::Tracks,
-                                t.library_tracks(),
-                                tracks_badge_text(t.0, tracks_total()),
-                            ),
-                            (
-                                LibraryTab::Albums,
-                                t.library_albums(),
-                                albums_badge_text_localized(t.0, albums.len(), albums_has_more()),
-                            ),
-                            (
-                                LibraryTab::Artists,
-                                t.library_artists(),
-                                (!artists.is_empty()).then(|| format_number(t.0, artists.len() as u64)),
-                            ),
-                            (
-                                LibraryTab::Starred,
-                                t.library_tab_starred(),
-                                (!starred.is_empty()).then(|| format_number(t.0, starred.len() as u64)),
-                            ),
-                            (
-                                LibraryTab::Discovery,
-                                t.library_tab_discovery(),
-                                (!triage.is_empty()).then(|| format_number(t.0, triage.len() as u64)),
-                            ),
-                            (LibraryTab::Care, t.care_tab_short(), None),
-                            (LibraryTab::Stats, t.library_tab_stats(), None),
-                        ] {
-                            {
-                                let active = active_tab() == tab;
-                                let tab_id = tab.id();
-                                let tab_idx = tab.index();
-                                let cls = if active {
-                                    "bg-beet-surface-high text-beet-text-primary border border-beet-border-default rounded-[8px]"
-                                } else {
-                                    "text-beet-text-secondary hover:text-beet-text-primary border border-transparent rounded-[8px]"
-                                };
-                                rsx! {
-                                    button {
-                                        key: "{tab_id}",
-                                        id: "library-tab-{tab_id}",
-                                        r#type: "button",
-                                        role: "tab",
-                                        tabindex: if active { "0" } else { "-1" },
-                                        aria_selected: if active { "true" } else { "false" },
-                                        aria_controls: active.then(|| format!("library-panel-{tab_id}")),
-                                        class: "inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 min-h-[36px] py-1.5 px-3 text-[13px] font-medium transition-colors cursor-pointer {cls}",
-                                        onmounted: move |evt| {
-                                            tab_elements.write()[tab_idx] = Some(evt.data());
-                                        },
-                                        onclick: move |_| {
-                                            select_library_tab(tab);
-                                        },
-                                        onkeydown: move |evt: KeyboardEvent| {
-                                            let next_idx = match evt.key() {
-                                                Key::ArrowRight => (tab_idx + 1) % LibraryTab::ALL.len(),
-                                                Key::ArrowLeft => (tab_idx + LibraryTab::ALL.len() - 1) % LibraryTab::ALL.len(),
-                                                Key::Home => 0,
-                                                Key::End => LibraryTab::ALL.len() - 1,
-                                                _ => return,
-                                            };
-                                            evt.prevent_default();
-                                            select_library_tab(LibraryTab::ALL[next_idx]);
-                                            if let Some(el) = tab_elements.read()[next_idx].clone() {
-                                                spawn(async move {
-                                                    let _ = el.set_focus(true).await;
-                                                });
-                                            }
-                                        },
-                                        span { "{label}" }
-                                        if let Some(count) = badge {
-                                            span { class: "tabular-nums-mono text-[11px] opacity-75",
-                                                "{count}"
-                                            }
-                                        }
-                                    }
-                                }
+            div { class: "mb-[16px]",
+                SectionPicker {
+                    page: "library",
+                    page_name: t.library_title(),
+                    aria_label: t.library_sections_aria(),
+                    sections: sections.to_vec(),
+                    current: active_tab(),
+                    on_select: select_library_tab,
+                    beside_for: LibraryTab::Playlists,
+                    beside: rsx! {
+                        div { class: "flex flex-wrap items-center gap-[8px]",
+                            button {
+                                r#type: "button",
+                                class: "{PLAYLIST_BUTTON} border-transparent bg-beet-leaf-solid text-beet-leaf-ink font-semibold hover:brightness-105",
+                                onclick: move |_| studio.open_create_playlist("", Vec::new()),
+                                IconPlus { size: 16 }
+                                span { "{t.playlists_new_title()}" }
+                            }
+                            button {
+                                r#type: "button",
+                                class: "{PLAYLIST_BUTTON} bg-beet-accent-surface border-beet-accent-solid/45 hover:bg-beet-accent-solid hover:text-beet-text-primary text-beet-accent-text font-medium",
+                                onclick: move |_| import_modal_open.set(true),
+                                IconListPlus { size: 16 }
+                                span { "{t.playlists_import_title()}" }
                             }
                         }
-                    }
-                    div {
-                        class: "pointer-events-none sm:hidden absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-beet-canvas via-beet-canvas/80 to-transparent",
-                        aria_hidden: "true",
-                    }
-                }
-                if active_tab() == LibraryTab::Playlists {
-                    div { class: "flex flex-wrap items-center gap-2",
-                        button {
-                            r#type: "button",
-                            class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-4 rounded-full border border-transparent bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 transition-[color,background-color,border-color,filter] cursor-pointer",
-                            onclick: move |_| studio.open_create_playlist("", Vec::new()),
-                            IconPlus { size: 15 }
-                            span { "{t.playlists_new_title()}" }
-                        }
-                        button {
-                            r#type: "button",
-                            class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-4 rounded-full bg-beet-accent-surface border border-beet-accent-solid/45 hover:bg-beet-accent-solid hover:text-beet-text-primary text-beet-accent-text text-[13px] font-medium transition-colors cursor-pointer",
-                            onclick: move |_| import_modal_open.set(true),
-                            IconListPlus { size: 15 }
-                            span { "{t.playlists_import_title()}" }
-                        }
-                    }
+                    },
                 }
             }
 
             div {
                 id: format!("library-panel-{}", active_tab().id()),
                 role: "tabpanel",
-                aria_labelledby: format!("library-tab-{}", active_tab().id()),
+                aria_label: active_tab().label(t),
                 tabindex: "0",
                 class: "focus:outline-none",
                 {
@@ -1442,118 +1280,16 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                             on_import_disk: move |()| library_import_modal_open.set(true),
                         }
                     },
-                    LibraryTab::Starred => rsx! {
-                        if !browse_loaded && starred.is_empty() {
-                            {render_track_row_skeletons("star-skel", t.library_loading_starred_aria(), 6)}
-                        } else if starred.is_empty() {
-                            div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-secondary",
-                                "{t.library_no_starred_yet()}"
-                            }
-                        } else {
-                            div { class: "space-y-3",
-                                div { class: "flex flex-wrap items-center justify-between gap-2",
-                                    p { class: "tabular-nums-mono text-[12px] text-beet-text-tertiary",
-                                        "{t.library_starred_track_count(starred.len() as u64)}"
-                                    }
-                                    div { class: "flex items-center gap-2",
-                                        {
-                                            let starred_play = starred.clone();
-                                            let starred_shuf = starred.clone();
-                                            rsx! {
-                                                button {
-                                                    r#type: "button",
-                                                    class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[12px] font-semibold transition-[filter] cursor-pointer",
-                                                    onclick: move |_| {
-                                                        player.play_all(starred_play.to_vec());
-                                                    },
-                                                    IconPlay { size: 13, filled: true }
-                                                    span { "{t.share_play_all()}" }
-                                                }
-                                                button {
-                                                    r#type: "button",
-                                                    class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3.5 rounded-full bg-beet-surface border border-beet-border-default hover:bg-beet-surface-high text-[12px] font-medium text-beet-text-primary transition-colors cursor-pointer",
-                                                    onclick: move |_| {
-                                                        player.play_queue_shuffled(starred_shuf.to_vec());
-                                                    },
-                                                    IconShuffle { size: 13 }
-                                                    span { "{t.player_shuffle()}" }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                div { class: "space-y-1", role: "list", aria_label: t.library_starred_tracks_aria(),
-                                for (idx, track) in starred.iter().take(starred_limit()).enumerate() {
-                                    {
-                                        let all = starred.clone();
-                                        let t_next = track.clone();
-                                        let t_queue = track.clone();
-                                        let t_pl = track.clone();
-                                        let t_star = track.clone();
-                                        let t_rate = track.clone();
-                                        let t_share = track.clone();
-                                        let t_inspect = track.clone();
-                                        let t_drop = track.clone();
-                                        let on_drop_library = (!offline_only).then(|| {
-                                            EventHandler::new(move |()| {
-                                                studio.drop_track(auth, player, t_drop.clone());
-                                            })
-                                        });
-                                        let state = if offline_only && !track.is_offline_cached {
-                                            TrackRowState::OfflineUnavailable
-                                        } else {
-                                            TrackRowState::Owned {
-                                                is_offline_cached: track.is_offline_cached,
-                                                starred: track.starred,
-                                                rating: track.rating,
-                                            }
-                                        };
-                                        rsx! {
-                                            TrackRow {
-                                                key: "lib-star-{track.id}",
-                                                title: track.title.clone(),
-                                                artist: track.artist.clone(),
-                                                album: track.album.clone(),
-                                                cover_art_url: track.cover_art_url.clone(),
-                                                duration_secs: track.duration_secs,
-                                                codec_badge: track.codec_badge.clone(),
-                                                is_playing: player.is_track_playing(&track.id),
-                                                state,
-                                                on_play: move |_| player.play_queue(all.to_vec(), idx),
-                                                on_play_next: move |_| {
-                                                    player.enqueue_next(t_next.clone());
-                                                },
-                                                on_add_to_queue: move |_| {
-                                                    player.enqueue_last(t_queue.clone());
-                                                },
-                                                on_add_to_playlist: move |_| {
-                                                    studio.open_add_to_playlist(t_pl.title.clone(), vec![t_pl.id.clone()]);
-                                                },
-                                                on_artist_click: move |artist| studio.navigate_to_artist(navigator, artist),
-                                                on_album_click: move |album| studio.navigate_to_album(navigator, album),
-                                                on_star: move |next| studio.star_track(auth, player, t_star.clone(), next),
-                                                on_rate: move |r| studio.rate_track(auth, player, t_rate.clone(), r),
-                                                on_share: move |_| studio.open_share_track(&t_share),
-                                                on_inspect: move |_| studio.inspect_track(auth, t_inspect.clone()),
-                                                on_drop: on_drop_library,
-                                            }
-                                        }
-                                    }
-                                }
-                                ui::TrackPageEnd { limit: starred_limit, total: starred.len(), page_size: TRACKS_PAGE_SIZE }
-                                }
-                            }
-                        }
-                    },
+                    LibraryTab::Starred => rsx! { FavoritesPanel {} },
                     LibraryTab::Discovery => rsx! {
                         if !triage_loaded && triage.is_empty() {
-                            {render_track_row_skeletons("lib-disc-skel", t.library_loading_discovery_aria(), 5)}
+                            SongRowsLoading { label: t.library_loading_discovery_aria(), count: 5 }
                         } else if triage.is_empty() {
                             div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-secondary",
                                 "{t.library_no_pending_discovery()}"
                             }
                         } else {
-                            div { class: "space-y-1", role: "list",
+                            div { class: SONG_ROWS, role: "list",
                                 for dt in triage.iter() {
                                     {
                                         let track = studio.track_from_discovery(dt);

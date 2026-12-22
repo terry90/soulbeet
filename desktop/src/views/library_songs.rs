@@ -8,9 +8,9 @@ use shared::navidrome::LibrarySongSort;
 use soulbeet_i18n::format::format_number;
 use soulbeet_i18n::use_i18n;
 use ui::{
-    use_player, use_song_list, IconCloudOff, IconListPlus, IconMusic, ListMessage, PlayerTrack,
-    SongListEmpty, SongListHandle, SongListLimits, SongListMore, SongListPlace, SongListTools,
-    SongPage, SongQueue, SongSource, TrackRow, TrackRowState,
+    use_player, use_song_list, IconCloudOff, IconMusic, ListMessage, PlayerTrack, SongListEmpty,
+    SongListHandle, SongListLimits, SongListMore, SongListPlace, SongListTools, SongPage,
+    SongQueue, SongSource, TrackRow, TrackRowState, SONG_ROWS,
 };
 
 use crate::desktop_state::{load_library_tracks_page, use_desktop_studio};
@@ -131,11 +131,25 @@ pub(super) fn LibrarySongsPanel(list: LibrarySongs) -> Element {
                     }
                 } else {
                     div {
-                        class: "space-y-1",
+                        class: SONG_ROWS,
                         role: "list",
                         aria_label: if settled { t.library_tracks_aria() } else { t.library_previous_tracks_aria() },
                         for track in songs.songs() {
-                            SongRowHere { key: "{track.id}", list, track: track.clone(), held: !settled }
+                            LibrarySong {
+                                key: "{track.id}",
+                                track: track.clone(),
+                                held: !settled,
+                                // It plays the whole list from here on, but only a list that answers the filter.
+                                on_play: {
+                                    let id = track.id.clone();
+                                    move |()| {
+                                        let queue = list.peek().playable().map(<[_]>::to_vec).unwrap_or_default();
+                                        if let Some(index) = queue.iter().position(|q| q.id == id) {
+                                            player.play_queue(queue, index);
+                                        }
+                                    }
+                                },
+                            }
                         }
                     }
                     SongListMore { list }
@@ -145,10 +159,15 @@ pub(super) fn LibrarySongsPanel(list: LibrarySongs) -> Element {
     }
 }
 
-/// One song. It plays the whole list from here on, but only a list that answers the filter.
+/// A song of a section of Library.
 #[component]
-fn SongRowHere(list: LibrarySongs, track: PlayerTrack, held: bool) -> Element {
-    let t = use_i18n();
+pub(super) fn LibrarySong(
+    track: PlayerTrack,
+    /// The list does not answer what was asked for yet.
+    #[props(default)]
+    held: bool,
+    on_play: EventHandler<()>,
+) -> Element {
     let player = use_player();
     let mut studio = use_desktop_studio();
     let state = if player.offline_only() && !track.is_offline_cached {
@@ -166,47 +185,34 @@ fn SongRowHere(list: LibrarySongs, track: PlayerTrack, held: bool) -> Element {
             rating: track.rating,
         }
     };
+    let can_queue = !player.offline_only() || track.is_offline_cached;
     let song = use_memo(use_reactive(&track, |track| track));
     rsx! {
-        div { class: "flex items-center gap-1",
-            div { class: "flex-1 min-w-0",
-                TrackRow {
-                    title: track.title.clone(),
-                    artist: track.artist.clone(),
-                    album: track.album.clone(),
-                    cover_art_url: track.cover_art_url.clone(),
-                    duration_secs: track.duration_secs,
-                    codec_badge: track.codec_badge.clone(),
-                    is_playing: player.is_track_playing(&track.id),
-                    state,
-                    held,
-                    on_play: move |()| {
-                        let queue = list.peek().playable().map(<[_]>::to_vec).unwrap_or_default();
-                        if let Some(index) = queue.iter().position(|q| q.id == song.peek().id) {
-                            player.play_queue(queue, index);
-                        }
-                    },
-                    on_play_next: move |()| player.enqueue_next(song()),
-                    on_add_to_queue: move |()| player.enqueue_last(song()),
-                    on_artist_click: move |name: String| studio.open_artist_by_name(name),
-                    on_album_click: move |name: String| studio.open_album_by_name(name),
-                    on_keep: move |()| studio.keep_track(player, song()),
-                    on_drop: move |()| studio.drop_track(player, song()),
-                    on_star: move |starred| studio.star_track(player, song(), starred),
-                    on_rate: move |stars| studio.rate_track(player, song(), stars),
-                    on_share: move |()| studio.open_share_track(&song.peek()),
-                    on_inspect: move |()| studio.inspect_track(song()),
-                    on_add_to_playlist: move |()| studio.open_add_to_playlist(song()),
-                }
-            }
-            button {
-                r#type: "button",
-                title: t.track_row_add_to_playlist(),
-                aria_label: t.library_desktop_add_track_pl_aria(&track.title),
-                class: "w-7 h-7 rounded-md inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-leaf-text hover:bg-beet-surface-high shrink-0 cursor-pointer transition-colors",
-                onclick: move |_| studio.open_add_to_playlist(song()),
-                IconListPlus { size: 14 }
-            }
+        TrackRow {
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+            album: track.album.clone(),
+            cover_art_url: track.cover_art_url.clone(),
+            duration_secs: track.duration_secs,
+            codec_badge: track.codec_badge.clone(),
+            is_playing: player.is_track_playing(&track.id),
+            state,
+            held,
+            on_play,
+            on_play_next: can_queue
+                .then(|| EventHandler::new(move |()| player.enqueue_next(song()))),
+            on_add_to_queue: can_queue
+                .then(|| EventHandler::new(move |()| player.enqueue_last(song()))),
+            on_artist_click: move |name: String| studio.open_artist_by_name(name),
+            on_album_click: move |name: String| studio.open_album_by_name(name),
+            on_keep: move |()| studio.keep_track(player, song()),
+            on_drop: move |()| studio.drop_track(player, song()),
+            on_star: move |starred| studio.star_track(player, song(), starred),
+            on_rate: move |stars| studio.rate_track(player, song(), stars),
+            on_share: move |()| studio.open_share_track(&song.peek()),
+            on_inspect: move |()| studio.inspect_track(song()),
+            on_add_to_playlist: (!track.is_discovery)
+                .then(|| EventHandler::new(move |()| studio.open_add_to_playlist(song()))),
         }
     }
 }

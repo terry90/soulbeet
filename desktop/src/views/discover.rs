@@ -22,6 +22,7 @@ use ui::{
     IconListMusic, IconLoader, IconPlay, IconRefreshCw, IconSettings, LivingMixesStudio, Locale,
     MixSleeveCard, MixSleeveLayout, PlayAMoodPanel, PlayerTrack, SeasonalHeroCard,
     StudioNavSection, TasteDnaBar, TrackRow, TrackRowState, Translator, YourSoundPortraitPanel,
+    SONG_ROWS,
 };
 
 fn peek_translator(locale: Option<Signal<Locale>>) -> Translator {
@@ -130,21 +131,7 @@ pub fn DiscoverView() -> Element {
 
     let (raw_tracks, local_genres) = pending_res.read().clone().unwrap_or_default();
 
-    let drops_queue = studio.pending_drops.read();
-    let kept_set = studio.optimistic_kept.read();
-    let visible_tracks: Vec<_> = raw_tracks
-        .into_iter()
-        .filter(|t| {
-            !drops_queue.is_hidden(&t.id)
-                && !kept_set.contains(&t.id)
-                && !t
-                    .discovery_track_id
-                    .as_deref()
-                    .is_some_and(|did| drops_queue.is_hidden(did) || kept_set.contains(did))
-        })
-        .collect();
-    drop(kept_set);
-    drop(drops_queue);
+    let visible_tracks = studio.undecided(raw_tracks);
 
     let playlists = studio.playlists.read().clone();
     let overlaid_mixes = studio.overlaid_contextual_mixes();
@@ -692,7 +679,7 @@ pub fn DiscoverView() -> Element {
                         }
                     }
                 } else {
-                    div { class: "space-y-1", role: "list", aria_label: "{t.discover_triage_queue_aria()}",
+                    div { class: SONG_ROWS, role: "list", aria_label: "{t.discover_triage_queue_aria()}",
                         for (idx, track) in visible_tracks.iter().enumerate() {
                             {
                                 let queue_all = visible_tracks.clone();

@@ -1020,6 +1020,10 @@ class ShareViewModelTest {
         override suspend fun resumeTiles(): List<org.soulbeet.core.FfiResumeTile> = emptyList()
         override suspend fun listPlaylists(): List<FfiPlaylist> = emptyList()
         override suspend fun listStarredTracks(): List<FfiTrack> = emptyList()
+        override suspend fun libraryInsights(): org.soulbeet.core.FfiLibraryInsights = throw UnsupportedOperationException()
+        override suspend fun hasSynced(): Boolean = true
+        override suspend fun hasMusicServer(): Boolean = true
+        override suspend fun takeRefusedHearts(): List<org.soulbeet.core.RefusedHeart> = emptyList()
         override suspend fun listTracks(query: String?, sort: FfiTrackSort, ascending: Boolean, offlineOnly: Boolean, starredOnly: Boolean, limit: UInt, offset: UInt): FfiTrackPage = FfiTrackPage(emptyList(), 0uL)
         override suspend fun listTracksByAlbum(albumId: String): List<FfiTrack> = emptyList()
         override suspend fun listTracksByPlaylist(playlistId: String): List<FfiTrack> = emptyList()

@@ -73,7 +73,6 @@ private val WidgetLeafSolid = Color(0xFF00E58D)
 private val WidgetLeafText = Color(0xFF5CFFB8)
 private val WidgetAccentText = Color(0xFFF472F4)
 private val WidgetAccentSurface = Color(0xFF3A124C)
-private val WidgetGold = Color(0xFFFFD166)
 private val WidgetTextPrimary = Color(0xFFF6F2FB)
 private val WidgetTextSecondary = Color(0xFFCBB8E2)
 private val WidgetTextMuted = Color(0xFF9C86B8)
@@ -307,17 +306,17 @@ internal fun SoulbeetWidgetContent(
                     modifier = GlanceModifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // 1-tap Keep (Discovery) or Star/Unstar (Library)
+                    // 1-tap Keep (Discovery) or the heart (Library)
                     var middleDp = widthDp - WIDGET_EDGES_DP - WIDGET_NEXT_DP
                     if (hasTrack) {
                         val contextIcon = when {
                             snapshot.isPendingDiscovery -> MediaR.drawable.ic_soulbeet_keep
-                            snapshot.isStarred -> MediaR.drawable.ic_soulbeet_star_filled
-                            else -> MediaR.drawable.ic_soulbeet_star_outline
+                            snapshot.isStarred -> MediaR.drawable.ic_soulbeet_heart_filled
+                            else -> MediaR.drawable.ic_soulbeet_heart_outline
                         }
                         val contextTint = when {
                             snapshot.isPendingDiscovery -> WidgetLeafText
-                            snapshot.isStarred -> WidgetGold
+                            snapshot.isStarred -> WidgetAccentText
                             else -> WidgetTextMuted
                         }
                         val contextLabel = when {
@@ -325,32 +324,36 @@ internal fun SoulbeetWidgetContent(
                             snapshot.isStarred -> context.getString(R.string.android_widget_starred)
                             else -> context.getString(R.string.android_widget_star)
                         }
-                        middleDp -= 41 + textWidthDp(context, contextLabel, 12f)
+                        val worded = snapshot.isPendingDiscovery || heartWordsFit(context, middleDp)
+                        middleDp -= if (worded) 41 + textWidthDp(context, contextLabel, 12f) else 38
+                        val pill = GlanceModifier
+                            .height(38.dp)
+                            .cornerRadius(99.dp)
+                            .background(ColorProvider(WidgetArtBg))
+                            .clickable(actionRunCallback<WidgetContextAction>())
                         Row(
-                            modifier = GlanceModifier
-                                .height(38.dp)
-                                .cornerRadius(99.dp)
-                                .background(ColorProvider(WidgetArtBg))
-                                .clickable(actionRunCallback<WidgetContextAction>())
-                                .padding(horizontal = 10.dp),
+                            modifier = if (worded) pill.padding(horizontal = 10.dp) else pill.width(38.dp),
                             verticalAlignment = Alignment.CenterVertically,
+                            horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Image(
                                 provider = ImageProvider(contextIcon),
                                 contentDescription = contextLabel,
                                 colorFilter = ColorFilter.tint(ColorProvider(contextTint)),
-                                modifier = GlanceModifier.size(16.dp),
+                                modifier = GlanceModifier.size(if (worded) 16.dp else 18.dp),
                             )
-                            Spacer(GlanceModifier.width(5.dp))
-                            Text(
-                                text = contextLabel,
-                                style = TextStyle(
-                                    color = ColorProvider(contextTint),
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                ),
-                                maxLines = 1,
-                            )
+                            if (worded) {
+                                Spacer(GlanceModifier.width(5.dp))
+                                Text(
+                                    text = contextLabel,
+                                    style = TextStyle(
+                                        color = ColorProvider(contextTint),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
 
@@ -397,7 +400,7 @@ private fun WidgetPlayButton(
         .background(ColorProvider(if (stuck) WidgetLeafSolid.copy(alpha = 0.5f) else WidgetLeafSolid))
     if (waiting || failure?.action == FailureAction.RETRY) {
         val word = context.getString(MediaR.string.errors_retry)
-        val pill = 48 + textWidthDp(context, word, 13f) <= middleDp
+        val pill = retryWidthDp(context) <= middleDp
         val name = when {
             waiting -> context.getString(MediaR.string.player_retrying)
             snapshot.title.isNotBlank() -> context.getString(MediaR.string.player_retry_song, snapshot.title)
@@ -464,6 +467,17 @@ private fun WidgetPlayButton(
             modifier = GlanceModifier.size(20.dp),
         )
     }
+}
+
+/** Retry with its word. */
+private fun retryWidthDp(context: Context): Int =
+    48 + textWidthDp(context, context.getString(MediaR.string.errors_retry), 13f)
+
+/** Whether both names of the heart leave Retry its word, so the heart looks the same whatever happens. */
+private fun heartWordsFit(context: Context, middleDp: Int): Boolean {
+    val name = listOf(R.string.android_widget_star, R.string.android_widget_starred)
+        .maxOf { textWidthDp(context, context.getString(it), 12f) }
+    return 41 + name + 8 + retryWidthDp(context) <= middleDp
 }
 
 private fun textWidthDp(context: Context, text: String, sizeSp: Float): Int {

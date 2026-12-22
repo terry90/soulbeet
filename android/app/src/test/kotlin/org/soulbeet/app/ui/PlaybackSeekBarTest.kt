@@ -429,7 +429,7 @@ class PlaybackSeekBarTest {
     fun narrowPlayerReservesSpaceForSongInfoAndPlayback() {
         val actions = showMiniPlayer(width = 320.dp)
         compose.onNodeWithContentDescription("Connect devices").assertDoesNotExist()
-        for (description in listOf("Favorite", "Play")) {
+        for (description in listOf("Add to favorites", "Play")) {
             compose.onNodeWithContentDescription(description).performTouchInput { click(center) }
         }
         compose.runOnIdle {
@@ -518,7 +518,7 @@ class PlaybackSeekBarTest {
         root.performTouchInput { up() }
         compose.runOnIdle { assertTrue(actions.isEmpty()) }
 
-        val favorite = compose.onNodeWithContentDescription("Favorite").fetchSemanticsNode().boundsInRoot
+        val favorite = compose.onNodeWithContentDescription("Add to favorites").fetchSemanticsNode().boundsInRoot
         root.performTouchInput { down(favorite.center) }
         compose.runOnIdle { track.value = "third" }
         compose.waitForIdle()
@@ -536,7 +536,7 @@ class PlaybackSeekBarTest {
         val title = compose.onNodeWithText("Test song", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         val play = compose.onNodeWithContentDescription("Play").fetchSemanticsNode().boundsInRoot
         val cast = compose.onNodeWithContentDescription("Connect devices").fetchSemanticsNode().boundsInRoot
-        val heart = compose.onNodeWithContentDescription("Favorite").fetchSemanticsNode().boundsInRoot
+        val heart = compose.onNodeWithContentDescription("Add to favorites").fetchSemanticsNode().boundsInRoot
         val blank = Offset((title.right + cast.left) / 2, art.center.y)
         val dp = compose.density.density
 
@@ -596,7 +596,7 @@ class PlaybackSeekBarTest {
     @Test
     fun miniPlayerControlsDoNotSeekOrExpand() {
         val actions = showMiniPlayer(width = 360.dp)
-        for (description in listOf("Connect devices", "Favorite", "Play")) {
+        for (description in listOf("Connect devices", "Add to favorites", "Play")) {
             compose.onNodeWithContentDescription(description).performTouchInput { click(center) }
         }
         compose.runOnIdle {

@@ -616,7 +616,7 @@
   "settings.quality.flac_kept": "Favoris et titres gardés",
   "settings.quality.flac_all": "Tous les titres concernés",
   "settings.quality.flac_hint_off": "Les mises à niveau FLAC en arrière-plan sont désactivées. Vous pouvez toujours lancer ou relancer une mise à niveau manuellement dans Activité.",
-  "settings.quality.flac_hint_kept": "Les titres avec perte sont mis à niveau en FLAC lossless uniquement après les avoir aimés ou gardés depuis Découverte.",
+  "settings.quality.flac_hint_kept": "Les titres avec perte sont mis à niveau en FLAC lossless uniquement après les avoir ajoutés aux favoris ou gardés depuis Découverte.",
   "settings.quality.flac_hint_all": "Chaque titre avec perte ajouté à votre bibliothèque (YouTube Music, MP3 Soulseek, imports manuels ou playlists) est automatiquement mis en file pour une mise à niveau FLAC, en préservant favoris, notes et playlists.",
   "settings.quality.flac_invalid": "Choisissez Non, Favoris ou Tous",
   "settings.quality.view_queue": "Voir la file",

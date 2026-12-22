@@ -147,7 +147,8 @@ mod tests {
             vec![(
                 "s2".to_string(),
                 "delete_blocked_by_other_user".to_string(),
-                "Another listener rated this track or has it in their favorites or a playlist".to_string()
+                "Another listener rated this track or has it in their favorites or a playlist"
+                    .to_string()
             )]
         );
         // Another setting changed: the rows stay.

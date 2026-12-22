@@ -279,7 +279,7 @@ pub enum AlbumGuardModalMode {
     DeleteAll,
     /// Some tracks will be deleted from disk while others are protected or blocked.
     PartialDelete,
-    /// Zero tracks can be deleted from disk, but other-listener tracks can be unstarred & hidden.
+    /// Zero tracks can be deleted from disk, but other-listener tracks can leave the favorites and be hidden.
     ProtectAll,
     /// No tracks can be deleted or protected (all hard-blocked or empty album).
     HardBlocked,
@@ -677,7 +677,7 @@ mod tests {
             sole_owner: false,
             other_listeners: vec![ListenerProtection {
                 kind: ListenerProtectionKind::OtherListenerMark,
-                summary: "Marie starred and rated 5★".into(),
+                summary: "Marie rated it 5★".into(),
             }],
             own_playlists: vec![],
             block_reason: None,
@@ -687,7 +687,7 @@ mod tests {
             "{html_shared}"
         );
         assert!(
-            html_shared.contains("Marie starred and rated 5★"),
+            html_shared.contains("Marie rated it 5★"),
             "{html_shared}"
         );
         assert!(html_shared.contains(">Hide from my mixes</button>"), "{html_shared}");
@@ -804,7 +804,7 @@ mod tests {
             deletable_bytes: 50 * 1024 * 1024,
             other_listeners: vec![ListenerProtection {
                 kind: ListenerProtectionKind::OtherListenerMark,
-                summary: "Bob starred 3 tracks".into(),
+                summary: "Bob rated 3 tracks".into(),
             }],
             own_playlists: vec![],
             block_reasons: vec![],
@@ -812,7 +812,7 @@ mod tests {
         });
         assert!(partial.contains("Delete album tracks?"), "{partial}");
         assert!(partial.contains("Delete 5 Tracks"), "{partial}");
-        assert!(partial.contains("Bob starred 3 tracks"), "{partial}");
+        assert!(partial.contains("Bob rated 3 tracks"), "{partial}");
 
         let protected = AlbumDeleteGuardPreview {
             album_id: "al3".into(),

@@ -252,7 +252,6 @@
     <string name="android_library_empty_discovery">Keine ausstehenden Entdecken-Titel.</string>
     <string name="android_library_empty_playlist_tracks">Keine Titel in dieser Playlist.</string>
     <string name="android_library_empty_playlists">Noch keine eigenen Playlists. Tippe auf + Neue Playlist zum Erstellen.</string>
-    <string name="android_library_empty_starred">Noch keine Favoriten.</string>
     <string name="android_library_filter_tracks_hint">Nach Titel, Künstler oder Album filtern...</string>
     <string name="android_library_load_more_tracks">Weitere Titel laden (%1$s / %2$s)</string>
     <string name="android_library_loading_albums">Alben werden geladen...</string>
@@ -289,7 +288,6 @@
     <string name="android_library_syncing_artists">Künstler werden synchronisiert...</string>
     <string name="android_library_syncing_cached">Offline-Titel werden synchronisiert...</string>
     <string name="android_library_syncing_playlists">Playlists werden synchronisiert...</string>
-    <string name="android_library_syncing_starred">Favoriten werden synchronisiert...</string>
     <string name="android_library_syncing_tracks">Titel werden synchronisiert...</string>
     <string name="android_library_top_tracks_upper">TOP-TITEL</string>
     <string name="android_living_active_summary">%1$s von %2$s aktiv</string>
@@ -316,7 +314,7 @@
     <string name="android_lyrics_fetch">Songtexte laden</string>
     <string name="android_lyrics_none_saved">Noch keine synchronisierten Songtexte</string>
     <string name="android_lyrics_not_found">Keine Songtexte für diesen Titel gefunden</string>
-    <string name="android_mix_awaiting_body">Hör Musik oder markiere Favoriten. So bekommst du hier passende Empfehlungen.</string>
+    <string name="android_mix_awaiting_body">Hör Musik oder füge Favoriten hinzu. So bekommst du hier passende Empfehlungen.</string>
     <string name="android_mix_awaiting_fill">Wartet auf Empfehlungen</string>
     <string name="android_mix_awaiting_title">Wartet auf Empfehlungen</string>
     <string name="android_mix_badge_mix">MIX</string>
@@ -512,8 +510,8 @@
     <string name="android_player_source_direct_stream">Direkter Server-Stream</string>
     <string name="android_player_source_library">Soulbeet-Mediathek</string>
     <string name="android_player_source_offline_cache">Lokaler Offline-Cache</string>
-    <string name="android_player_star_and_keep_cd">Favorit und behalten</string>
-    <string name="android_player_star_cd">Favorit</string>
+    <string name="android_player_star_and_keep_cd">Zu Favoriten und behalten</string>
+    <string name="android_player_star_cd">Zu Favoriten hinzufügen</string>
     <string name="android_player_track_radio_cd">Titel-Radio starten</string>
     <string name="android_player_unmute_remote_cd">Stummschaltung aufheben</string>
     <string name="android_player_unstar_cd">Aus Favoriten entfernen</string>
@@ -680,7 +678,7 @@
     <string name="android_settings_autopin_seasonal">Saisonale Mixe</string>
     <string name="android_settings_autopin_seasonal_sub">Aktuelle saisonale Mixe herunterladen.</string>
     <string name="android_settings_autopin_starred">Favoriten</string>
-    <string name="android_settings_autopin_starred_sub">Als Favoriten markierte Titel zum Offlinehören speichern.</string>
+    <string name="android_settings_autopin_starred_sub">Deine Favoriten zum Offlinehören speichern.</string>
     <string name="android_settings_autopin_wifi">Nur ungetaktete Verbindungen</string>
     <string name="android_settings_autopin_wifi_sub">Getaktete Verbindungen meiden, auch im WLAN. Manuelle Downloads können weiterhin mobile Daten nutzen.</string>
     <string name="android_settings_cache_summary">%1$s · %2$s (%3$s temporär)</string>
@@ -958,8 +956,8 @@
     <string name="android_widget_ready_to_play">Bereit zum Abspielen</string>
     <string name="android_widget_sign_in_sub">Tippen, um deine Mediathek zu verbinden</string>
     <string name="android_widget_sign_in_title">Bei Soulbeet anmelden</string>
-    <string name="android_widget_star">Favorit</string>
-    <string name="android_widget_starred">Favorit</string>
+    <string name="android_widget_star">Zu Favoriten hinzufügen</string>
+    <string name="android_widget_starred">Aus Favoriten entfernen</string>
     <string name="android_widget_tap_play_resume">Tippe auf Abspielen zum Fortsetzen</string>
     <string name="android_widget_your_library">Deine Mediathek</string>
     <string name="app_name">Soulbeet</string>
@@ -991,6 +989,28 @@
         <item quantity="one">Zu viele Versuche. Versuch es in %1$d Sekunde erneut.</item>
         <item quantity="other">Zu viele Versuche. Versuch es in %1$d Sekunden erneut.</item>
     </plurals>
+    <plurals name="care_n_plays">
+        <item quantity="one">%1$d Wiedergabe</item>
+        <item quantity="other">%1$d Wiedergaben</item>
+    </plurals>
+    <string name="dashboard_albums_and_artists">%1$s · %2$s</string>
+    <string name="dashboard_empty_title">Deine Mediathek hat noch keine indizierten Titel</string>
+    <string name="dashboard_genres_title">Genres</string>
+    <string name="dashboard_most_played_tracks">Meistgehörte Titel</string>
+    <string name="dashboard_no_artist_plays">Noch kein Künstler-Wiedergabeverlauf.</string>
+    <string name="dashboard_no_genres_indexed">Noch keine Genre-Tags indiziert.</string>
+    <string name="dashboard_no_genres_yet">Noch keine Genre-Tags</string>
+    <string name="dashboard_no_plays_yet">Noch keine Wiedergaben</string>
+    <string name="dashboard_no_track_plays">Noch kein Titel-Wiedergabeverlauf.</string>
+    <string name="dashboard_rated_unrated">%1$s bewertet · %2$s unbewertet</string>
+    <string name="dashboard_rating_dist">Bewertungsverteilung</string>
+    <string name="dashboard_rating_health">Bewertungsstatus</string>
+    <string name="dashboard_runtime">%1$s Laufzeit</string>
+    <string name="dashboard_top_artist">Top: %1$s</string>
+    <string name="dashboard_top_genre_line">Top-Genre: %1$s</string>
+    <string name="dashboard_top_genres">Top-Genres</string>
+    <string name="dashboard_top_played_artists">Meistgehörte Künstler</string>
+    <string name="dashboard_total_plays">Wiedergaben gesamt</string>
     <string name="downloads_adding_to_library">Wird zur Mediathek hinzugefügt</string>
     <string name="downloads_already_in">%1$d bereits in deiner Mediathek</string>
     <string name="downloads_batch_cancelled">%1$d abgebrochen</string>
@@ -1120,14 +1140,33 @@
     <string name="guard_hide_from_mixes">Aus Mixen ausblenden</string>
     <string name="guard_protected_body">Der Song bleibt in der Mediathek. Du entfernst ihn aus deinen Favoriten und bewertest ihn mit 1 Stern.</string>
     <string name="library_added_to_playlist_toast">Zu „%1$s“ hinzugefügt</string>
+    <plurals name="library_album_count">
+        <item quantity="one">%1$d Album</item>
+        <item quantity="other">%1$d Alben</item>
+    </plurals>
+    <plurals name="library_artist_count">
+        <item quantity="one">%1$d Künstler</item>
+        <item quantity="other">%1$d Künstler</item>
+    </plurals>
     <string name="library_clear_filter">Filter leeren</string>
     <string name="library_copy_suffix">%1$s (Kopie)</string>
     <string name="library_created_playlist_toast">Playlist „%1$s“ erstellt</string>
     <string name="library_duplicate">Duplizieren</string>
     <string name="library_empty_tracks_query">Keine Titel passen zu „%1$s“</string>
+    <string name="library_favorites_connect">Navidrome verbinden</string>
+    <string name="library_favorites_failed">Favoriten konnten nicht geladen werden</string>
+    <string name="library_favorites_failed_hint">Dein Musikserver hat nicht geantwortet. Versuche es gleich noch einmal.</string>
+    <string name="library_favorites_find">Titel suchen</string>
+    <string name="library_favorites_none_hint">Tippe bei einem Titel auf das Herz, dann findest du ihn hier.</string>
+    <string name="library_favorites_offline_hint">Auf diesem Gerät ist kein Favorit gespeichert. Gehe online, um alle zu sehen.</string>
+    <string name="library_favorites_refresh_failed">Nicht aktualisiert</string>
+    <string name="library_favorites_unlinked">Verbinde deine Mediathek</string>
+    <string name="library_favorites_unlinked_hint">Verknüpfe Navidrome, um deine Favoriten zu sehen.</string>
     <string name="library_load_more_failed">Weitere Titel konnten nicht geladen werden</string>
     <string name="library_load_tracks_failed">Titel konnten nicht geladen werden</string>
     <string name="library_loading_all_tracks">Alle Titel werden geladen…</string>
+    <string name="library_loading_stats">Mediathek-Statistiken werden geladen...</string>
+    <string name="library_no_starred_yet">Deine Favoriten</string>
     <string name="library_offline_incomplete">Rest herunterladen (%1$s von %2$s)</string>
     <string name="library_offline_keep">Offline behalten</string>
     <string name="library_offline_loading">Download stoppen (%1$s von %2$s)</string>
@@ -1140,8 +1179,16 @@
     <string name="library_refresh_failed">Aktualisieren fehlgeschlagen. Stand: %1$s</string>
     <string name="library_search_failed">Suche nach „%1$s“ fehlgeschlagen</string>
     <string name="library_searching_for">Suche nach „%1$s“…</string>
+    <string name="library_sections_aria">Mediathek-Bereiche</string>
     <string name="library_sort_failed">Titel konnten nicht sortiert werden</string>
     <string name="library_sorting_tracks">Wird sortiert…</string>
+    <plurals name="library_starred_track_count">
+        <item quantity="one">%1$s Titel</item>
+        <item quantity="other">%1$s Titel</item>
+    </plurals>
+    <string name="library_stats_failed">Statistiken konnten nicht geladen werden</string>
+    <string name="library_tab_stats">Statistiken</string>
+    <string name="library_title">Mediathek</string>
     <string name="mix_detail_actions_menu_aria">Mix-Aktionen</string>
     <string name="mix_detail_refresh_failed_toast">Aktualisierung fehlgeschlagen: %1$s</string>
     <string name="mix_detail_refresh_mix">Mix aktualisieren</string>
@@ -1152,8 +1199,17 @@
     <string name="modal_cancel">Abbrechen</string>
     <string name="modal_close">Schließen</string>
     <string name="modal_lossy_chip">LOSSY · %1$s</string>
+    <string name="modal_offline_only">Nur Offline</string>
+    <string name="modal_retry">Erneut versuchen</string>
     <string name="modal_select_all">Alle auswählen</string>
+    <string name="player_heart_add_failed">„%1$s“ konnte nicht zu Favoriten hinzugefügt werden. %2$s</string>
+    <string name="player_heart_reason_gone">Er ist nicht mehr in deiner Mediathek.</string>
+    <string name="player_heart_reason_refused">Dein Server hat die Änderung nicht angenommen.</string>
+    <string name="player_heart_reason_unsaved">Er konnte auf diesem Gerät nicht gespeichert werden.</string>
+    <string name="player_heart_reason_unsent">Dein Server war nicht erreichbar.</string>
+    <string name="player_heart_remove_failed">„%1$s“ konnte nicht aus Favoriten entfernt werden. %2$s</string>
     <string name="player_lossless">Lossless</string>
+    <string name="player_shuffle">Zufall</string>
     <plurals name="search_already_downloading">
         <item quantity="one">Titel wird bereits heruntergeladen</item>
         <item quantity="other">%1$d Titel werden bereits heruntergeladen</item>
@@ -1334,6 +1390,7 @@
         <item quantity="other">%1$d Titel als Nächstes hinzugefügt</item>
     </plurals>
     <string name="share_added_queue_single">Zur Warteschlange hinzugefügt</string>
+    <string name="share_play_all">Alle abspielen</string>
     <string name="share_playing_next_single">Läuft als Nächstes</string>
     <string name="share_target_label">In Soulbeet importieren</string>
     <string name="share_title_album">Album teilen</string>

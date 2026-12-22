@@ -67,6 +67,7 @@ import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.TrackRow
 import org.soulbeet.app.ui.components.isActiveMixSlug
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
+import org.soulbeet.app.ui.components.songRow
 import org.soulbeet.app.ui.components.tabIcon
 import org.soulbeet.app.ui.components.tabListPadding
 import org.soulbeet.core.FfiPinTarget
@@ -438,7 +439,7 @@ fun HomeScreen(
                         modifier = Modifier.animateItem(),
                     )
                 }
-                items(state.recentTracks, key = { "recent_${it.id}" }) { track ->
+                itemsIndexed(state.recentTracks, key = { _, t -> "recent_${t.id}" }) { index, track ->
                     val isCached = state.offlineTrackIds.contains(track.id)
                     TrackRow(
                         title = track.title,
@@ -462,7 +463,8 @@ fun HomeScreen(
                         onSoundProfileClick = onSoundProfileTrack?.let { cb -> { cb(track) } },
                         onGoToAlbumClick = if (onGoToTrackAlbum != null && !track.albumId.isNullOrBlank()) ({ onGoToTrackAlbum(track) }) else null,
                         onGoToArtistClick = if (onGoToTrackArtist != null && !track.artistId.isNullOrBlank()) ({ onGoToTrackArtist(track) }) else null,
-                        modifier = Modifier.animateItem(),
+                        modifier = Modifier.animateItem()
+                            .songRow(gap = 24.dp, last = index == state.recentTracks.lastIndex),
                     )
                 }
             }

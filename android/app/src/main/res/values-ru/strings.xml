@@ -252,7 +252,6 @@
     <string name="android_library_empty_discovery">Нет треков обзора на оценку.</string>
     <string name="android_library_empty_playlist_tracks">В этом плейлисте нет треков.</string>
     <string name="android_library_empty_playlists">Своих плейлистов пока нет. Нажмите + Новый плейлист, чтобы создать.</string>
-    <string name="android_library_empty_starred">Избранных треков пока нет.</string>
     <string name="android_library_filter_tracks_hint">Фильтр по названию, исполнителю или альбому...</string>
     <string name="android_library_load_more_tracks">Загрузить ещё треки (%1$s / %2$s)</string>
     <string name="android_library_loading_albums">Загрузка альбомов...</string>
@@ -289,7 +288,6 @@
     <string name="android_library_syncing_artists">Синхронизация исполнителей...</string>
     <string name="android_library_syncing_cached">Синхронизация кэша...</string>
     <string name="android_library_syncing_playlists">Синхронизация плейлистов...</string>
-    <string name="android_library_syncing_starred">Синхронизация избранного...</string>
     <string name="android_library_syncing_tracks">Синхронизация треков...</string>
     <string name="android_library_top_tracks_upper">ПОПУЛЯРНЫЕ ТРЕКИ</string>
     <string name="android_living_active_summary">Активно %1$s из %2$s</string>
@@ -513,7 +511,7 @@
     <string name="android_player_source_library">Медиатека Soulbeet</string>
     <string name="android_player_source_offline_cache">Локальный офлайн-кэш</string>
     <string name="android_player_star_and_keep_cd">В избранное и оставить</string>
-    <string name="android_player_star_cd">В избранное</string>
+    <string name="android_player_star_cd">Добавить в избранное</string>
     <string name="android_player_track_radio_cd">Запустить радио по треку</string>
     <string name="android_player_unmute_remote_cd">Включить звук на устройстве</string>
     <string name="android_player_unstar_cd">Убрать из избранного</string>
@@ -998,8 +996,8 @@
     <string name="android_widget_ready_to_play">Готово к воспроизведению</string>
     <string name="android_widget_sign_in_sub">Нажмите для подключения медиатеки</string>
     <string name="android_widget_sign_in_title">Войдите в Soulbeet</string>
-    <string name="android_widget_star">В избранное</string>
-    <string name="android_widget_starred">В избранном</string>
+    <string name="android_widget_star">Добавить в избранное</string>
+    <string name="android_widget_starred">Убрать из избранного</string>
     <string name="android_widget_tap_play_resume">Нажмите «Играть», чтобы продолжить</string>
     <string name="android_widget_your_library">Ваша медиатека</string>
     <string name="app_name">Soulbeet</string>
@@ -1035,6 +1033,30 @@
         <item quantity="many">Слишком много попыток. Повторите через %1$d секунд.</item>
         <item quantity="other">Слишком много попыток. Повторите через %1$d секунды.</item>
     </plurals>
+    <plurals name="care_n_plays">
+        <item quantity="one">%1$d прослушивание</item>
+        <item quantity="few">%1$d прослушивания</item>
+        <item quantity="many">%1$d прослушиваний</item>
+        <item quantity="other">%1$d прослушиваний</item>
+    </plurals>
+    <string name="dashboard_albums_and_artists">%1$s · %2$s</string>
+    <string name="dashboard_empty_title">В вашей медиатеке еще нет проиндексированных треков</string>
+    <string name="dashboard_genres_title">Жанры</string>
+    <string name="dashboard_most_played_tracks">Часто слушаемые треки</string>
+    <string name="dashboard_no_artist_plays">История прослушиваний исполнителей пока пуста.</string>
+    <string name="dashboard_no_genres_indexed">Теги жанров еще не проиндексированы.</string>
+    <string name="dashboard_no_genres_yet">Жанров пока нет</string>
+    <string name="dashboard_no_plays_yet">Пока без прослушиваний</string>
+    <string name="dashboard_no_track_plays">История прослушиваний треков пока пуста.</string>
+    <string name="dashboard_rated_unrated">%1$s с оценкой · %2$s без оценки</string>
+    <string name="dashboard_rating_dist">Распределение оценок</string>
+    <string name="dashboard_rating_health">Оценки треков</string>
+    <string name="dashboard_runtime">Длительность: %1$s</string>
+    <string name="dashboard_top_artist">Топ: %1$s</string>
+    <string name="dashboard_top_genre_line">Главный жанр: %1$s</string>
+    <string name="dashboard_top_genres">Топ жанров</string>
+    <string name="dashboard_top_played_artists">Часто слушаемые исполнители</string>
+    <string name="dashboard_total_plays">Всего прослушиваний</string>
     <string name="downloads_adding_to_library">Добавление в медиатеку</string>
     <string name="downloads_already_in">Уже в медиатеке: %1$d</string>
     <string name="downloads_batch_cancelled">Отменено: %1$d</string>
@@ -1176,14 +1198,37 @@
     <string name="guard_hide_from_mixes">Скрыть из миксов</string>
     <string name="guard_protected_body">Трек останется в медиатеке. Вы уберёте его из избранного и поставите ему 1 звезду.</string>
     <string name="library_added_to_playlist_toast">Добавлено в «%1$s»</string>
+    <plurals name="library_album_count">
+        <item quantity="one">%1$d альбом</item>
+        <item quantity="few">%1$d альбома</item>
+        <item quantity="many">%1$d альбомов</item>
+        <item quantity="other">%1$d альбомов</item>
+    </plurals>
+    <plurals name="library_artist_count">
+        <item quantity="one">%1$d исполнитель</item>
+        <item quantity="few">%1$d исполнителя</item>
+        <item quantity="many">%1$d исполнителей</item>
+        <item quantity="other">%1$d исполнителей</item>
+    </plurals>
     <string name="library_clear_filter">Сбросить фильтр</string>
     <string name="library_copy_suffix">%1$s (копия)</string>
     <string name="library_created_playlist_toast">Плейлист «%1$s» создан</string>
     <string name="library_duplicate">Дублировать</string>
     <string name="library_empty_tracks_query">Нет треков по запросу «%1$s»</string>
+    <string name="library_favorites_connect">Подключить Navidrome</string>
+    <string name="library_favorites_failed">Не удалось загрузить избранное</string>
+    <string name="library_favorites_failed_hint">Музыкальный сервер не ответил. Попробуйте ещё раз чуть позже.</string>
+    <string name="library_favorites_find">Найти трек</string>
+    <string name="library_favorites_none_hint">Нажмите на сердце у трека, и он появится здесь.</string>
+    <string name="library_favorites_offline_hint">На этом устройстве нет сохранённых избранных треков. Выйдите в сеть, чтобы увидеть все.</string>
+    <string name="library_favorites_refresh_failed">Не удалось обновить</string>
+    <string name="library_favorites_unlinked">Подключите медиатеку</string>
+    <string name="library_favorites_unlinked_hint">Привяжите Navidrome, чтобы видеть избранные треки.</string>
     <string name="library_load_more_failed">Не удалось загрузить ещё треки</string>
     <string name="library_load_tracks_failed">Не удалось загрузить треки</string>
     <string name="library_loading_all_tracks">Загрузка всех треков…</string>
+    <string name="library_loading_stats">Загрузка статистики...</string>
+    <string name="library_no_starred_yet">Ваши избранные треки</string>
     <string name="library_offline_incomplete">Загрузить остальное (%1$s из %2$s)</string>
     <string name="library_offline_keep">Сохранить офлайн</string>
     <string name="library_offline_loading">Остановить загрузку (%1$s из %2$s)</string>
@@ -1198,8 +1243,18 @@
     <string name="library_refresh_failed">Не удалось обновить. Последнее обновление: %1$s</string>
     <string name="library_search_failed">Не удалось выполнить поиск «%1$s»</string>
     <string name="library_searching_for">Поиск «%1$s»…</string>
+    <string name="library_sections_aria">Разделы медиатеки</string>
     <string name="library_sort_failed">Не удалось отсортировать треки</string>
     <string name="library_sorting_tracks">Сортировка…</string>
+    <plurals name="library_starred_track_count">
+        <item quantity="one">%1$s трек</item>
+        <item quantity="few">%1$s трека</item>
+        <item quantity="many">%1$s треков</item>
+        <item quantity="other">%1$s треков</item>
+    </plurals>
+    <string name="library_stats_failed">Не удалось загрузить статистику</string>
+    <string name="library_tab_stats">Статистика</string>
+    <string name="library_title">Медиатека</string>
     <string name="mix_detail_actions_menu_aria">Действия с миксом</string>
     <string name="mix_detail_refresh_failed_toast">Ошибка обновления: %1$s</string>
     <string name="mix_detail_refresh_mix">Обновить микс</string>
@@ -1210,8 +1265,17 @@
     <string name="modal_cancel">Отмена</string>
     <string name="modal_close">Закрыть</string>
     <string name="modal_lossy_chip">LOSSY · %1$s</string>
+    <string name="modal_offline_only">Только офлайн</string>
+    <string name="modal_retry">Повторить</string>
     <string name="modal_select_all">Выбрать все</string>
+    <string name="player_heart_add_failed">Не удалось добавить «%1$s» в избранное. %2$s</string>
+    <string name="player_heart_reason_gone">Его больше нет в вашей медиатеке.</string>
+    <string name="player_heart_reason_refused">Сервер не принял изменение.</string>
+    <string name="player_heart_reason_unsaved">Не удалось сохранить на этом устройстве.</string>
+    <string name="player_heart_reason_unsent">Не удалось связаться с сервером.</string>
+    <string name="player_heart_remove_failed">Не удалось убрать «%1$s» из избранного. %2$s</string>
     <string name="player_lossless">Lossless</string>
+    <string name="player_shuffle">Перемешать</string>
     <plurals name="search_already_downloading">
         <item quantity="one">Трек уже загружается</item>
         <item quantity="few">%1$d трека уже загружаются</item>
@@ -1440,6 +1504,7 @@
         <item quantity="other">Добавлено %1$d треков следующими</item>
     </plurals>
     <string name="share_added_queue_single">Добавлено в очередь</string>
+    <string name="share_play_all">Воспроизвести все</string>
     <string name="share_playing_next_single">Будет следующим</string>
     <string name="share_target_label">Импорт в Soulbeet</string>
     <string name="share_title_album">Поделиться альбомом</string>

@@ -327,7 +327,7 @@ fn MiniPlayerBody(props: MiniPlayerProps) -> Element {
                                             button {
                                                 r#type: "button",
                                                 aria_pressed: if starred { "true" } else { "false" },
-                                                title: if starred { t.player_unfavorite_track() } else { t.player_favorite_short() },
+                                                title: if starred { t.player_unfavorite_track() } else { t.player_favorite_track() },
                                                 aria_label: if starred { t.player_unfavorite_track() } else { t.player_favorite_track() },
                                                 class: if starred {
                                                     "w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-beet-accent-text hover:bg-beet-accent-surface cursor-pointer transition-colors"

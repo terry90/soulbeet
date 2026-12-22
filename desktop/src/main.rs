@@ -525,7 +525,7 @@ fn DesktopShell() -> Element {
                             StudioNavSection::Home => rsx! { HomeView {} },
                             StudioNavSection::Discover => rsx! { DiscoverView {} },
                             StudioNavSection::Search => rsx! { SearchView {} },
-                            StudioNavSection::Library => rsx! { LibraryView {} },
+                            StudioNavSection::Library => rsx! { LibraryView { settings: settings_target } },
                             StudioNavSection::Activity => rsx! { ActivityView {} },
                             StudioNavSection::Settings => rsx! { SettingsView { target: settings_target } },
                         }

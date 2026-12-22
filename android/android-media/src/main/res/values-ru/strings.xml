@@ -6,9 +6,9 @@
     <string name="auto_action_play_all">Слушать все</string>
     <string name="auto_action_shuffle">Перемешать</string>
     <string name="auto_action_skip">Пропустить</string>
-    <string name="auto_action_star">В избранное</string>
+    <string name="auto_action_star">Добавить в избранное</string>
     <string name="auto_action_track_radio">Радио по треку</string>
-    <string name="auto_action_unstar">Из избранного</string>
+    <string name="auto_action_unstar">Убрать из избранного</string>
     <string name="auto_browse_starred_favorites">Избранное</string>
     <string name="auto_continue_listening">Продолжить</string>
     <string name="auto_radio_no_similar">Похожие треки не найдены. Попробуйте другой трек.</string>

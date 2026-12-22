@@ -1,13 +1,12 @@
 package org.soulbeet.app.ui.screens
 
+import android.os.SystemClock
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,10 +34,8 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.outlined.Album
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -48,8 +45,6 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.RemoveCircleOutline
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -107,7 +102,7 @@ import org.soulbeet.app.ui.components.MenuTone
 import org.soulbeet.app.ui.components.OfflineCircle
 import org.soulbeet.app.ui.components.SheetList
 import org.soulbeet.app.ui.components.sheetSection
-import org.soulbeet.app.ui.localizedLabel
+import org.soulbeet.app.ui.components.songRow
 import org.soulbeet.app.ui.localizedMixTitle
 import org.soulbeet.app.ui.localizedPreparationStatusLabel
 import org.soulbeet.app.ui.components.ArtworkFallbackKind
@@ -128,7 +123,6 @@ import org.soulbeet.core.FfiPinTarget
 import org.soulbeet.core.FfiPlaylist
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.core.FfiTrackSort
-import java.text.NumberFormat
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -170,6 +164,9 @@ fun LibraryScreen(
     onPlayShuffledStarredTracks: (sourceLabel: String) -> Unit = {},
     onOpenMix: (ContextualMixUi) -> Unit = {},
     onTriggerSync: () -> Unit = {},
+    onFindSong: () -> Unit = {},
+    onRetryStats: () -> Unit = {},
+    onPlaySong: (songId: String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSoulbeetColors.current
@@ -210,6 +207,8 @@ fun LibraryScreen(
     }
 
     val listPadding = bottomContentPadding.tabListPadding()
+    val favorites = stringResource(R.string.android_library_cat_starred)
+    val leaving = remember { LeavingSongs() }
     LibraryRefreshBox(
         isRefreshing = state.isSyncing,
         libraryOpenFailed = state.libraryOpenFailed,
@@ -330,34 +329,9 @@ fun LibraryScreen(
             }
         }
 
-        // 2. Category Filter Chips
+        // 2. Section
         item(key = "library_categories") {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(LibraryCategory.entries) { cat ->
-                    val selected = state.libraryCategory == cat
-                    Surface(
-                        onClick = { onSelectCategory(cat) },
-                        color = if (selected) colors.leafSurface else colors.surfaceHigh,
-                        shape = SoulbeetShapes.full,
-                        border = BorderStroke(
-                            1.dp,
-                            if (selected) colors.leafText.copy(alpha = 0.45f) else colors.borderSubtle,
-                        ),
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = cat.localizedLabel(),
-                                style = type.bodySm,
-                                color = if (selected) colors.leafText else colors.textSecondary,
-                            )
-                        }
-                    }
-                }
-            }
+            LibrarySectionPicker(current = state.libraryCategory, onSelect = onSelectCategory)
         }
 
         // 3. Category Contents
@@ -546,7 +520,7 @@ fun LibraryScreen(
                         onRetry = onRetryLibraryTracks,
                         onLoadMore = onLoadMoreLibraryTracks,
                     ),
-                ) { track, held ->
+                ) { track, held, place ->
                     val isCached = state.offlineTrackIds.contains(track.id)
                     TrackRow(
                         title = track.title,
@@ -557,6 +531,7 @@ fun LibraryScreen(
                         isPlaying = state.playback.currentTrackId == track.id,
                         isOfflineCached = isCached,
                         isUnavailableOffline = state.config.offlineOnly && !isCached,
+                        modifier = place,
                         isHeld = held,
                         isStarred = track.starred,
                         userRating = track.userRating.toInt(),
@@ -651,59 +626,46 @@ fun LibraryScreen(
                 }
             }
 
-            LibraryCategory.STARRED -> {
-                if (!isLibraryReady && state.starredTracks.isEmpty()) {
-                    item(key = "loading_starred") {
-                        LoadingLibraryNotice(
-                            stringResource(
-                                if (state.isCompletingInitialSync) {
-                                    R.string.android_library_syncing_starred
-                                } else {
-                                    R.string.android_library_loading_starred
-                                },
-                            ),
-                        )
-                    }
-                } else if (state.starredTracks.isEmpty()) {
-                    item(key = "empty_starred") { EmptyLibraryNotice(stringResource(R.string.android_library_empty_starred)) }
-                } else {
-                    item(key = "starred_action_bar") {
-                        val starredSourceLabel = stringResource(R.string.android_library_cat_starred)
-                        StarredActionBar(
-                            trackCount = state.starredTracks.size,
-                            onPlayAll = { onPlayAllStarredTracks(starredSourceLabel) },
-                            onShuffle = { onPlayShuffledStarredTracks(starredSourceLabel) },
-                        )
-                    }
-                    itemsIndexed(state.starredTracks, key = { _, t -> "star_${t.id}" }) { index, track ->
-                        val isCached = state.offlineTrackIds.contains(track.id)
-                        val starredSourceLabel = stringResource(R.string.android_library_cat_starred)
-                        TrackRow(
-                            title = track.title,
-                            artist = track.artistName,
-                            durationSecs = track.durationSecs,
-                            coverArtId = track.coverArtId,
-                            artAuthority = artAuthority,
-                            isPlaying = state.playback.currentTrackId == track.id,
-                            isOfflineCached = isCached,
-                            isUnavailableOffline = state.config.offlineOnly && !isCached,
-                            isStarred = true,
-                            userRating = track.userRating.toInt(),
-                            onClick = { onPlayQueue(state.starredTracks, index, starredSourceLabel) },
-                            onStarClick = { onStarTrack(track) },
-                            onRemoveClick = { onRemoveTrack(track) },
-                            onAddToPlaylistClick = { onAddToPlaylist(track) },
-                            onShareClick = if (!track.isDiscovery) ({ onShareTrack(track) }) else null,
-                            onPlayNextClick = onPlayNextTrack?.let { cb -> { cb(track) } },
-                            onAddToQueueClick = onAddTrackToQueue?.let { cb -> { cb(track) } },
-                            onStartRadioClick = onStartTrackRadio?.let { cb -> { cb(track) } },
-                            onSoundProfileClick = onSoundProfileTrack?.let { cb -> { cb(track) } },
-                            onGoToAlbumClick = if (onGoToTrackAlbum != null && !track.albumId.isNullOrBlank()) ({ onGoToTrackAlbum(track) }) else null,
-                            onGoToArtistClick = if (onGoToTrackArtist != null && !track.artistId.isNullOrBlank()) ({ onGoToTrackArtist(track) }) else null,
-                        )
-                    }
-                }
+            LibraryCategory.STARRED -> libraryFavorites(
+                state = state,
+                gap = 16.dp,
+                actions = FavoritesActions(
+                    onPlay = { shuffled ->
+                        if (shuffled) onPlayShuffledStarredTracks(favorites) else onPlayAllStarredTracks(favorites)
+                    },
+                    onRetry = onTriggerSync,
+                    onFindSong = onFindSong,
+                    onGoOnline = onToggleOfflineOnly,
+                ),
+            ) { index, track, place ->
+                val isCached = state.offlineTrackIds.contains(track.id)
+                TrackRow(
+                    title = track.title,
+                    artist = track.artistName,
+                    durationSecs = track.durationSecs,
+                    coverArtId = track.coverArtId,
+                    artAuthority = artAuthority,
+                    isPlaying = state.playback.currentTrackId == track.id,
+                    isOfflineCached = isCached,
+                    isUnavailableOffline = state.config.offlineOnly && !isCached,
+                    modifier = place,
+                    isStarred = true,
+                    userRating = track.userRating.toInt(),
+                    onClick = { onPlayQueue(state.starredTracks, index, favorites) },
+                    onStarClick = { if (leaving.takes(track.id, SystemClock.uptimeMillis())) onStarTrack(track) },
+                    onRemoveClick = { onRemoveTrack(track) },
+                    onAddToPlaylistClick = { onAddToPlaylist(track) },
+                    onShareClick = if (!track.isDiscovery) ({ onShareTrack(track) }) else null,
+                    onPlayNextClick = onPlayNextTrack?.let { cb -> { cb(track) } },
+                    onAddToQueueClick = onAddTrackToQueue?.let { cb -> { cb(track) } },
+                    onStartRadioClick = onStartTrackRadio?.let { cb -> { cb(track) } },
+                    onSoundProfileClick = onSoundProfileTrack?.let { cb -> { cb(track) } },
+                    onGoToAlbumClick = if (onGoToTrackAlbum != null && !track.albumId.isNullOrBlank()) ({ onGoToTrackAlbum(track) }) else null,
+                    onGoToArtistClick = if (onGoToTrackArtist != null && !track.artistId.isNullOrBlank()) ({ onGoToTrackArtist(track) }) else null,
+                )
             }
+
+            LibraryCategory.STATS -> libraryStats(state, onRetryStats, onPlaySong)
 
             LibraryCategory.DISCOVERY -> {
                 if (!isLibraryReady && state.triageDeck.isEmpty()) {
@@ -721,7 +683,7 @@ fun LibraryScreen(
                 } else if (state.triageDeck.isEmpty()) {
                     item(key = "empty_discovery") { EmptyLibraryNotice(stringResource(R.string.android_library_empty_discovery)) }
                 } else {
-                    items(state.triageDeck, key = { "disc_${it.discovery.id}" }) { card ->
+                    itemsIndexed(state.triageDeck, key = { _, card -> "disc_${card.discovery.id}" }) { index, card ->
                         val disc = card.discovery
                         val songId = disc.songId
                         val isCached = card.isOfflineCached
@@ -742,6 +704,7 @@ fun LibraryScreen(
                             },
                             onKeepClick = { onKeepDiscovery(disc) },
                             onDropClick = { onDropDiscovery(disc) },
+                            modifier = Modifier.songRow(gap = 16.dp, last = index == state.triageDeck.lastIndex),
                         )
                     }
                 }
@@ -774,6 +737,7 @@ fun LibraryScreen(
                             coverArtId = track.coverArtId,
                             artAuthority = artAuthority,
                             isPlaying = state.playback.currentTrackId == track.id,
+                            modifier = Modifier.songRow(gap = 16.dp, last = index == state.offlineTracks.lastIndex),
                             isOfflineCached = true,
                             isStarred = track.starred,
                             userRating = track.userRating.toInt(),
@@ -1149,7 +1113,7 @@ private fun PreparingMixPlaylistRow(
 }
 
 @Composable
-private fun LoadingLibraryNotice(message: String) {
+internal fun LoadingLibraryNotice(message: String) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     Surface(
@@ -1365,7 +1329,7 @@ internal fun ContainerDetailSheet(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .roomForSongs(detail.songCount, between = 6.dp)
+                            .roomForSongs(detail.songCount)
                             .padding(vertical = 32.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1523,6 +1487,7 @@ internal fun ContainerDetailSheet(
                         onRemoveClick = removeAction,
                         removeLabel = removeLabel,
                         removeIcon = removeIcon,
+                        modifier = Modifier.songRow(gap = 6.dp, last = idx == displayedTracks.lastIndex),
                         onAddToPlaylistClick = { onAddToPlaylist(track) },
                         onShareClick = if (!track.isDiscovery) ({ onShareTrack(track) }) else null,
                         onPlayNextClick = onPlayNextTrack?.let { cb -> { cb(track) } },
@@ -1728,89 +1693,6 @@ private fun ContainerMenu(
                 Icons.Outlined.DeleteOutline, stringResource(R.string.android_library_delete_playlist),
                 onDeletePlaylist, tone = MenuTone.DANGER, enabled = online,
             )
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-internal fun StarredActionBar(
-    trackCount: Int,
-    onPlayAll: () -> Unit,
-    onShuffle: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = LocalSoulbeetColors.current
-    val type = LocalSoulbeetTypography.current
-    val locale = java.util.Locale.getDefault()
-    val formattedCount = remember(trackCount, locale) {
-        NumberFormat.getIntegerInstance(locale).format(trackCount)
-    }
-    val countText = pluralStringResource(
-        R.plurals.android_plural_formatted_tracks,
-        trackCount,
-        formattedCount,
-    )
-    FlowRow(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            text = countText,
-            style = type.monoXs,
-            color = colors.textMuted,
-            modifier = Modifier
-                .align(Alignment.CenterVertically)
-                .padding(end = 8.dp),
-        )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Button(
-                onClick = onPlayAll,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.leafSolid,
-                    contentColor = colors.leafInk,
-                ),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                shape = SoulbeetShapes.full,
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.PlayArrow,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = stringResource(R.string.android_common_play_all),
-                    style = type.bodySm,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
-            OutlinedButton(
-                onClick = onShuffle,
-                border = BorderStroke(1.dp, colors.borderDefault),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                shape = SoulbeetShapes.full,
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Shuffle,
-                    contentDescription = null,
-                    tint = colors.textPrimary,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = stringResource(R.string.android_common_shuffle),
-                    style = type.bodySm,
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
         }
     }
 }

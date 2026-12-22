@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Equalizer
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
@@ -64,6 +65,7 @@ import kotlinx.coroutines.delay
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.R
 import org.soulbeet.app.data.FormattingUtils
+import org.soulbeet.app.isFavoritesName
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
@@ -139,7 +141,9 @@ internal fun TvHome(
                         onRetry = onRetry,
                     )
                 } else {
-                    val playlistId = state.activePlayingPlaylistId
+                    val playlistId = state.activePlayingPlaylistId ?: FAVORITES_CARD.takeIf {
+                        state.playback.isPlaying && isFavoritesName(state.playback.sourceLabel.orEmpty())
+                    }
                     val mixSlug = state.activePlayingMixSlug
                     val current = remember(playlists, mixes, playlistId, mixSlug) {
                         // A contextual mix can appear instead of its backing playlist.
@@ -298,13 +302,14 @@ private fun TvTile(
                 .border(3.dp, if (focused) colors.leafText else Color.Transparent, RoundedCornerShape(14.dp))
                 .padding(6.dp),
         ) {
-            TvCover(
-                coverArtId = card.coverArtId,
-                modifier = Modifier.fillMaxWidth().height(height).clip(SoulbeetShapes.sm),
-                sleeve = card.sleeve,
-                title = title,
-                playlist = true,
-            )
+            val cover = Modifier.fillMaxWidth().height(height).clip(SoulbeetShapes.sm)
+            if (card.id == FAVORITES_CARD) {
+                Box(cover.background(colors.accentSurface), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.Favorite, null, Modifier.size(width * 0.36f), tint = colors.accentText)
+                }
+            } else {
+                TvCover(card.coverArtId, cover, sleeve = card.sleeve, title = title, playlist = true)
+            }
             if (focused || playing) {
                 Box(
                     Modifier.align(Alignment.BottomEnd).padding(7.dp).size(31.dp)

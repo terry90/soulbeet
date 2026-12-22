@@ -1,5 +1,8 @@
 package org.soulbeet.app.tv
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.View
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -7,6 +10,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
@@ -32,6 +36,7 @@ import org.soulbeet.app.buildPlaybackSnapshotFromState
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.media.MediaPlaybackUiState
+import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -62,6 +67,7 @@ class TvHomeComposeTest {
             val input = LocalInputModeManager.current
             LaunchedEffect(Unit) { input.requestInputMode(InputMode.Keyboard) }
             SoulbeetTheme {
+                rootView = LocalView.current
                 if (browsing.value) holder.SaveableStateProvider("home") {
                     TvHome(
                         AppUiState(isBooting = false, playback = playback.value, playbackOrigin = origin),
@@ -77,6 +83,17 @@ class TvHomeComposeTest {
             }
         }
         compose.waitForIdle()
+    }
+
+    private lateinit var rootView: View
+
+    private fun captureIfRequested(name: String) {
+        val dir = System.getenv("SOULBEET_SCREENSHOT_DIR")?.takeIf { it.isNotBlank() } ?: return
+        compose.waitForIdle()
+        val picture = Bitmap.createBitmap(rootView.width, rootView.height, Bitmap.Config.ARGB_8888)
+        rootView.draw(Canvas(picture))
+        File(dir).mkdirs()
+        File(dir, "$name.png").outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
     private fun press(label: String, key: Key) {
@@ -143,6 +160,24 @@ class TvHomeComposeTest {
         }
         press("Playlist 8", Key.DirectionCenter)
         compose.runOnIdle { assertEquals(listOf("p8", "p8"), actions) }
+    }
+
+    @Test
+    fun favoritesAreTheFirstCardAndOpenThePlayerWhileTheyPlay() {
+        playlists.value = listOf(TvCard(FAVORITES_CARD, "Favorites", null, null)) + playlists.value
+        showHome()
+        captureIfRequested("android-tv-favorites")
+        press("Favorites", Key.DirectionCenter)
+        // Queues saved by an older version carry the old name.
+        compose.runOnIdle { playback.value = track.copy(sourceLabel = "Starred") }
+        press("Favorites", Key.DirectionCenter)
+        captureIfRequested("android-tv-favorites-playing")
+        press("Favorites", Key.DirectionRight)
+        compose.onNodeWithText("Playlist 0").assertIsFocused()
+        // Taking the last heart off removes the card and leaves the focus where it is.
+        compose.runOnIdle { playlists.value = playlists.value.drop(1) }
+        compose.onNodeWithText("Playlist 0").assertIsFocused()
+        compose.runOnIdle { assertEquals(listOf(FAVORITES_CARD, "player"), actions) }
     }
 
     @Test

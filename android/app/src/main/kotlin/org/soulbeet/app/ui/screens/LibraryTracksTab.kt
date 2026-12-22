@@ -2,7 +2,6 @@ package org.soulbeet.app.ui.screens
 
 import android.text.format.DateFormat
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -18,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -77,6 +77,8 @@ import org.soulbeet.app.ui.components.ListMessage
 import org.soulbeet.app.ui.components.ListStatus
 import org.soulbeet.app.ui.components.ListStatusText
 import org.soulbeet.app.ui.components.ListStatusTone
+import org.soulbeet.app.ui.components.LoadingSongRow
+import org.soulbeet.app.ui.components.songRow
 import org.soulbeet.app.ui.components.tabIcon
 import org.soulbeet.app.ui.localizedLabel
 import org.soulbeet.core.FfiTrack
@@ -97,14 +99,14 @@ internal class LibraryTracksActions(
  * The Tracks section of the Library.
  *
  * @param gap what the list leaves between its items. The songs begin right under the status line.
- * @param row one song. It is held while the songs do not answer the filter.
+ * @param row one song at its place. It is held while the songs do not answer the filter.
  */
 internal fun LazyListScope.libraryTracks(
     state: AppUiState,
     ready: Boolean,
     gap: Dp,
     actions: LibraryTracksActions,
-    row: @Composable (track: FfiTrack, held: Boolean) -> Unit,
+    row: @Composable (track: FfiTrack, held: Boolean, place: Modifier) -> Unit,
 ) {
     val status = state.libraryTracksStatus
     val settled = state.libraryTracksSettled
@@ -124,7 +126,9 @@ internal fun LazyListScope.libraryTracks(
     }
     when {
         state.libraryTracks.isNotEmpty() -> {
-            items(state.libraryTracks, key = { "trk_${it.id}" }) { row(it, !settled) }
+            itemsIndexed(state.libraryTracks, key = { _, t -> "trk_${t.id}" }) { index, track ->
+                row(track, !settled, Modifier.songRow(gap, last = index == state.libraryTracks.lastIndex))
+            }
             if (settled && state.libraryTracksHasMore) {
                 item(key = "tracks_load_more") {
                     LoadMore(state, actions.onLoadMore)
@@ -132,18 +136,20 @@ internal fun LazyListScope.libraryTracks(
             }
         }
         !ready || (!settled && !status.failed && !status.retrying && status.shown == null) ->
-            items(LOADING_ROWS, key = { "tracks_loading_$it" }) { LoadingRow() }
+            items(LOADING_ROWS, key = { "tracks_loading_$it" }) {
+                LoadingSongRow(Modifier.songRow(gap, last = it == LOADING_ROWS.last()))
+            }
         else -> item(key = "tracks_none") { NoTracks(state, settled, actions) }
     }
 }
 
 /** Gives back the space the list leaves below its items. */
-private fun Modifier.without(gap: Dp) = layout { measurable, constraints ->
+internal fun Modifier.without(gap: Dp) = layout { measurable, constraints ->
     val placeable = measurable.measure(constraints)
     layout(placeable.width, placeable.height - gap.roundToPx()) { placeable.place(0, 0) }
 }
 
-private val LOADING_ROWS = (0 until 8).toList()
+internal val LOADING_ROWS = (0 until 8).toList()
 
 @Composable
 private fun TracksStatus(state: AppUiState, ready: Boolean, actions: LibraryTracksActions) {
@@ -395,7 +401,7 @@ private fun PlayRow(enabled: Boolean, preparing: LibraryTracksQueue?, onPlay: (L
 }
 
 @Composable
-private fun PlayPill(
+internal fun PlayPill(
     icon: ImageVector,
     label: String,
     worded: Boolean,
@@ -446,26 +452,6 @@ private fun PlayPill(
 }
 
 /** As high as a song, so nothing moves when the songs arrive. */
-@Composable
-private fun LoadingRow() {
-    val colors = LocalSoulbeetColors.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(64.dp)
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-            .clearAndSetSemantics {},
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.size(44.dp).background(colors.surfaceHigh, SoulbeetShapes.xs))
-        Spacer(Modifier.width(12.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(Modifier.size(180.dp, 12.dp).background(colors.surfaceHigh, SoulbeetShapes.xs))
-            Box(Modifier.size(120.dp, 10.dp).background(colors.surfaceHigh, SoulbeetShapes.xs))
-        }
-    }
-}
-
 @Composable
 private fun NoTracks(state: AppUiState, settled: Boolean, actions: LibraryTracksActions) {
     val status = state.libraryTracksStatus

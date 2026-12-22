@@ -214,7 +214,10 @@ async fn the_statistics_count_the_local_copy() {
     let dir = TempDir::new().unwrap();
     let core = synced(&state, &dir).await;
     let song = get_track(core.pool(), "s1").await.unwrap().unwrap();
-    sqlx::query("DELETE FROM tracks").execute(core.pool()).await.unwrap();
+    sqlx::query("DELETE FROM tracks")
+        .execute(core.pool())
+        .await
+        .unwrap();
     for (id, artist, genre, rating, plays) in [
         ("a", "Mira Sol", "Rock", 5, 7),
         ("b", "mira sol", "Rock", 0, 2),
@@ -236,12 +239,17 @@ async fn the_statistics_count_the_local_copy() {
     assert_eq!((stats.rated_tracks, stats.unrated_tracks), (2, 2));
     assert_eq!(stats.average_rating, 3.5);
     assert_eq!(stats.rating_distribution, [0, 1, 0, 0, 1]);
-    assert_eq!(stats.genres, [("Rock".to_string(), 2), ("Jazz".to_string(), 1)]);
+    assert_eq!(
+        stats.genres,
+        [("Rock".to_string(), 2), ("Jazz".to_string(), 1)]
+    );
     assert_eq!((stats.total_plays, stats.total_duration_secs), (18, 400));
     assert_eq!(
         stats.top_played_artists,
         [("Mira Sol".to_string(), 9), ("Vale".to_string(), 9)]
     );
-    let songs: Vec<&str> = (stats.top_played_tracks.iter()).map(|song| song.song_id.as_str()).collect();
+    let songs: Vec<&str> = (stats.top_played_tracks.iter())
+        .map(|song| song.song_id.as_str())
+        .collect();
     assert_eq!(songs, ["c", "a", "b"]);
 }

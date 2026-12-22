@@ -144,6 +144,7 @@ import org.soulbeet.core.FfiSearchResults
 import org.soulbeet.core.FfiShareBatchDetail
 import org.soulbeet.core.FfiShareBatchTrack
 import org.soulbeet.core.FfiShareBatchTrackStatus
+import org.soulbeet.core.FfiLibraryInsights
 import org.soulbeet.core.FfiShareDirection
 import org.soulbeet.core.FfiShareHistoryEntry
 import org.soulbeet.core.FfiShareRecipient
@@ -154,6 +155,7 @@ import org.soulbeet.core.FfiTransferItem
 import org.soulbeet.core.FfiTransferSnapshot
 import org.soulbeet.core.FfiTransferState
 import org.soulbeet.core.FfiUserNotification
+import org.soulbeet.core.HeartRefusal
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.AutoBrowseTree
@@ -207,10 +209,11 @@ enum class SearchFilter(val label: String) {
 enum class LibraryCategory(val label: String) {
     PLAYLISTS("Playlists"),
     TRACKS("Tracks"),
-    ARTISTS("Artists"),
     ALBUMS("Albums"),
-    STARRED("Starred"),
+    ARTISTS("Artists"),
+    STARRED("Favorites"),
     DISCOVERY("Discovery"),
+    STATS("Stats"),
     OFFLINE("Cached"),
 }
 
@@ -692,6 +695,9 @@ data class AppUiState(
     val libraryTrackSortAsc: Boolean = true,
     val libraryTrackQuery: String = "",
     val starredTracks: List<FfiTrack> = emptyList(),
+    val favorites: FavoritesStatus = FavoritesStatus(),
+    val libraryInsights: FfiLibraryInsights? = null,
+    val libraryInsightsFailed: Boolean = false,
     val discoveryTracks: List<FfiDiscoveryTrack> = emptyList(),
     val offlineTrackIds: Set<String> = emptySet(),
     val offlineTracks: List<FfiTrack> = emptyList(),
@@ -1131,8 +1137,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val sessionGen = java.util.concurrent.atomic.AtomicLong(0L)
     private val signInAttempts = java.util.concurrent.atomic.AtomicInteger(0)
     private var resumeJob: Job? = null
+    private var insightsJob: Job? = null
     private val resumeRevision = java.util.concurrent.atomic.AtomicLong()
 
+    private val heartPresses = HeartPresses()
     private val librarySnapshotGen = java.util.concurrent.atomic.AtomicLong(0L)
     private val localeChangeGen = java.util.concurrent.atomic.AtomicLong(0L)
     internal var localePreferenceJob: Job? = null
@@ -1604,7 +1612,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             connectController.events.collect { event ->
                 when (event) {
-                    is ConnectControllerEvent.SyncCompleted -> refreshLibrarySnapshot()
+                    is ConnectControllerEvent.SyncCompleted -> {
+                        setFavoritesOutdated(false)
+                        refreshLibrarySnapshot()
+                    }
                     is ConnectControllerEvent.OutboxDrained -> refreshOutboxAndCacheStats()
                     is ConnectControllerEvent.TransferImported -> onTransferImportedDebounced(event.title)
                     is ConnectControllerEvent.RevisionsSync -> onRevisionsSync(event.serverEpoch, event.revisions)
@@ -2009,6 +2020,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (syncSucceeded) {
                     mediaRepository.notifyMixesSynced()
                     warmCoverArtInBackground(core)
+                }
+                _uiState.update {
+                    it.copy(
+                        favorites = FavoritesStatus(linked = resolvedNavidrome != null, outdated = !syncSucceeded),
+                    )
                 }
                 refreshLibrarySnapshot()
                 refreshResume()
@@ -2529,6 +2545,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { core.fetchBootstrap() }.getOrNull()
         } ?: return null
         if (coreClientProvider() !== core) return null
+        val linked = withContext(ioDispatcher) { runCatching { core.hasMusicServer() }.getOrNull() }
+        if (linked != null) _uiState.update { it.copy(favorites = it.favorites.copy(linked = linked)) }
         if (backfillRole) {
             val resolvedRole = if (boot.isAdmin) "admin" else "user"
             runCatching { prefsStore.setUserRole(resolvedRole) }
@@ -4484,6 +4502,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (sessionGen.get() != session) return@launch
                 reconcileLocaleFromCore(core, localeGenBefore)
+                setFavoritesOutdated(false)
                 refreshLibrarySnapshot()
                 refreshResume()
                 refreshRemoteDiscoveryData()
@@ -4494,6 +4513,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } catch (err: Exception) {
                 if (sessionGen.get() == session) {
                     android.util.Log.w("SoulbeetSync", "Library refresh failed (${err.javaClass.simpleName})")
+                    setFavoritesOutdated(true)
                     showNotice(
                         LocalizedContext.wrapSaved(appContext).getString(R.string.android_library_refresh_failed),
                         isError = true,
@@ -5315,6 +5335,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    fun playSongFromStats(songId: String) {
+        viewModelScope.launch {
+            val core = coreClientProvider() ?: return@launch
+            val song = withContext(ioDispatcher) {
+                runCatching { core.getTracksByIds(listOf(songId)).firstOrNull() }.getOrNull()
+            } ?: return@launch
+            playTrack(song, LocalizedContext.wrapSaved(appContext).getString(R.string.library_tab_stats))
+        }
+    }
+
     private fun refreshResume(sync: Boolean = true) {
         val core = coreClientProvider() ?: return
         val session = sessionGen.get()
@@ -6111,13 +6141,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             selectTab(AppTab.DISCOVER)
             return
         }
-        val localizedStarred = runCatching {
-            LocalizedContext.wrapSaved(appContext).getString(R.string.android_library_cat_starred)
-        }.getOrNull()
-        if (source.equals("Starred", ignoreCase = true) ||
-            source.equals("Starred Favorites", ignoreCase = true) ||
-            (localizedStarred != null && source.equals(localizedStarred, ignoreCase = true))
-        ) {
+        if (isFavoritesName(source)) {
             setLibraryCategory(LibraryCategory.STARRED)
             selectTab(AppTab.LIBRARY)
             return
@@ -6401,61 +6425,95 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleStarTrack(trackId: String, currentlyStarred: Boolean, discoveryTrackId: String? = null) {
         val nextStarred = !currentlyStarred
         val prevState = _uiState.value
+        val press = heartPresses.add(trackId, nextStarred)
         _uiState.update { state ->
-            patchTrackAcrossUiState(
-                state = applyOptimisticStarToRemoteState(
-                    state = state,
-                    trackId = trackId,
-                    starred = nextStarred,
-                ),
-                songId = trackId,
-                starred = nextStarred,
-                rating = null,
-                kept = if (nextStarred) true else null,
-                dropped = false,
-            )
+            showHeart(applyOptimisticStarToRemoteState(state, trackId, nextStarred), trackId, nextStarred)
         }
         viewModelScope.launch {
-            val handledBySession = if (_uiState.value.playback.currentTrackId == trackId) {
-                mediaBridge.sendCustomActionAndAwait(AutoCustomActions.ACTION_STAR_TOGGLE, trackId)
-            } else {
-                false
-            }
-            if (!handledBySession) {
-                val core = coreClientProvider()
-                val mutation = if (currentlyStarred) {
-                    FfiOutboxMutation.Unstar(songId = trackId, discoveryTrackId = discoveryTrackId)
-                } else {
-                    FfiOutboxMutation.Star(songId = trackId, discoveryTrackId = discoveryTrackId)
+            val saved = heartPresses.save(press) { saveHeart(trackId, nextStarred, discoveryTrackId) }
+            if (!saved) {
+                if (!heartPresses.waitsFor(trackId)) {
+                    _uiState.update { state -> restoreStarToggle(state, prevState, trackId, currentlyStarred) }
                 }
-                val enqueueResult = withContext(ioDispatcher) {
-                    runCatching {
-                        checkNotNull(core).enqueueMutation(mutation)
-                    }
-                }
-                if (enqueueResult.isFailure) {
-                    _uiState.update { state ->
-                        restoreStarToggle(state, prevState, trackId, currentlyStarred)
-                    }
-                    return@launch
-                }
-                withContext(ioDispatcher) {
-                    runCatching { SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(appContext) }
-                }
-                if (_uiState.value.playback.currentTrackId == trackId) {
-                    _uiState.value.playback.toTrackActionContext()?.let { ctx ->
-                        SoulbeetMediaRepository.shared.updateTrackContext(
-                            ctx.copy(
-                                isStarred = nextStarred,
-                                isPendingDiscovery = if (nextStarred) false else ctx.isPendingDiscovery,
-                            ),
-                        )
-                    }
-                }
+                val title = prevState.findStarSource(trackId)?.title
+                    ?: prevState.starredTracks.firstOrNull { it.id == trackId }?.title
+                    ?: prevState.effectivePlayback.title
+                showHeartFailed(title, nextStarred, R.string.player_heart_reason_unsaved)
+                return@launch
             }
             refreshLibrarySnapshot()
         }
     }
+
+    private suspend fun saveHeart(trackId: String, starred: Boolean, discoveryTrackId: String?): Boolean {
+        // The session turns its own heart over, so it is asked only while it shows the same one.
+        val shownInSession = SoulbeetMediaRepository.shared.playbackState.value
+        if (shownInSession.currentTrackId == trackId && shownInSession.isStarred != starred &&
+            mediaBridge.sendCustomActionAndAwait(AutoCustomActions.ACTION_STAR_TOGGLE, trackId)
+        ) {
+            return true
+        }
+        val mutation = if (starred) {
+            FfiOutboxMutation.Star(songId = trackId, discoveryTrackId = discoveryTrackId)
+        } else {
+            FfiOutboxMutation.Unstar(songId = trackId, discoveryTrackId = discoveryTrackId)
+        }
+        val core = coreClientProvider()
+        val saved = withContext(ioDispatcher) {
+            runCatching { checkNotNull(core).enqueueMutation(mutation) }.isSuccess
+        }
+        if (!saved) return false
+        withContext(ioDispatcher) {
+            runCatching { SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(appContext) }
+        }
+        showHeartInPlayer(trackId, starred)
+        return true
+    }
+
+    private fun showHeartInPlayer(trackId: String, starred: Boolean) {
+        val playback = _uiState.value.playback
+        if (playback.currentTrackId != trackId) return
+        playback.toTrackActionContext()?.let { ctx ->
+            SoulbeetMediaRepository.shared.updateTrackContext(
+                ctx.copy(
+                    isStarred = starred,
+                    isPendingDiscovery = if (starred) false else ctx.isPendingDiscovery,
+                ),
+            )
+        }
+    }
+
+    private fun showHeartFailed(title: String, starred: Boolean, reason: Int) {
+        val context = LocalizedContext.wrapSaved(appContext)
+        val text = if (starred) R.string.player_heart_add_failed else R.string.player_heart_remove_failed
+        showNotice(context.getString(text, title, context.getString(reason)), isError = true)
+    }
+
+    /** Turns back the hearts that the server refused since the last time, and says why. */
+    private suspend fun showRefusedHearts(core: CoreClient): Boolean {
+        val refused = withContext(ioDispatcher) {
+            runCatching { core.takeRefusedHearts() }.getOrDefault(emptyList())
+        }
+        for (heart in refused) {
+            if (!heartPresses.waitsFor(heart.songId)) {
+                _uiState.update { showHeart(it, heart.songId, !heart.starred) }
+                showHeartInPlayer(heart.songId, !heart.starred)
+            }
+            showHeartFailed(
+                heart.title,
+                heart.starred,
+                when (heart.reason) {
+                    HeartRefusal.GONE -> R.string.player_heart_reason_gone
+                    HeartRefusal.REFUSED -> R.string.player_heart_reason_refused
+                    HeartRefusal.UNSENT -> R.string.player_heart_reason_unsent
+                },
+            )
+        }
+        return refused.isNotEmpty()
+    }
+
+    private fun setFavoritesOutdated(outdated: Boolean) =
+        _uiState.update { it.copy(favorites = it.favorites.copy(outdated = outdated)) }
 
     fun rateTrack(trackId: String, rating: Int, discoveryTrackId: String? = null) {
         val clamped = rating.coerceIn(0, 5)
@@ -8385,6 +8443,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setLibraryCategory(category: LibraryCategory) {
         _uiState.update { it.copy(libraryCategory = category) }
         if (category == LibraryCategory.TRACKS) libraryTracks.open()
+        if (category == LibraryCategory.STATS) loadLibraryInsights()
+    }
+
+    fun loadLibraryInsights() {
+        val core = coreClientProvider() ?: return
+        insightsJob?.cancel()
+        insightsJob = viewModelScope.launch {
+            val read = withContext(ioDispatcher) { runCatching { core.libraryInsights() } }
+            if (coreClientProvider() !== core) return@launch
+            _uiState.update {
+                it.copy(
+                    libraryInsights = read.getOrNull() ?: it.libraryInsights,
+                    libraryInsightsFailed = read.isFailure,
+                )
+            }
+        }
     }
 
     /** Plays the Tracks list from one of its songs on. */
@@ -9930,6 +10004,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val synced = withContext(ioDispatcher) {
                 runCatching { SoulbeetWorkScheduler.syncLibrary(appContext, activeCore) }.isSuccess
             }
+            if (sessionGen.get() != mySessionGen) return@launch
+            setFavoritesOutdated(!synced)
             if (synced) {
                 reconcileLocaleFromCore(activeCore, localeGenBefore)
             }
@@ -10037,12 +10113,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val core = coreClientProvider() ?: return
         val gen = librarySnapshotGen.incrementAndGet()
         val hidden = hiddenTriageIds.value
+        showRefusedHearts(core)
 
         withContext(ioDispatcher) {
             val playlists = runCatching { core.listPlaylists() }.getOrDefault(emptyList())
             val artists = runCatching { core.listArtists() }.getOrDefault(emptyList())
             val albums = runCatching { core.listAlbums(null) }.getOrDefault(emptyList())
-            val starred = runCatching { core.listStarredTracks() }.getOrDefault(emptyList())
+            val starred = runCatching { core.listStarredTracks() }.getOrNull()
+            val synced = runCatching { core.hasSynced() }.getOrDefault(false)
+            val linked = synced || runCatching { core.hasMusicServer() }.getOrDefault(false)
             val discovery = runCatching { core.listDiscoveryTriage(pendingOnly = true) }
                 .getOrDefault(emptyList())
             val offlineEntries = runCatching {
@@ -10080,7 +10159,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val quickItems = runCatching { core.resumeTiles() }.getOrDefault(emptyList())
                 .homeItems(_uiState.value.config.offlineOnly, offlineIds)
 
-            val recent = (starred.take(8) + offlineTrackObjs.take(8))
+            val recent = (starred.orEmpty().take(8) + offlineTrackObjs.take(8))
                 .distinctBy { it.id }
                 .take(12)
 
@@ -10381,14 +10460,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val sameActiveTrack = activeLocalTrackId != null &&
                     state.playback.currentTrackId == activeLocalTrackId
-                libraryTracks.apply(state, rereadTracks).copy(
+                val shown = libraryTracks.apply(state, rereadTracks).copy(
                     hasLoadedLibrarySnapshot = true,
                     libraryOpenFailed = false,
                     quickResume = if (quickRevision == resumeRevision.get()) quickItems else state.quickResume,
                     playlists = playlists,
                     artists = artists,
                     albums = albums,
-                    starredTracks = starred,
+                    starredTracks = starred ?: state.starredTracks,
+                    favorites = state.favorites.copy(
+                        // Without the credentials it may only be that nobody asked for them yet.
+                        linked = if (linked) true else state.favorites.linked,
+                        known = synced,
+                        unread = starred == null,
+                    ),
                     discoveryTracks = discovery,
                     triageDeck = deck,
                     offlineTrackIds = offlineIds,
@@ -10422,7 +10507,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     outboxSummary = outboxSummary,
                     recentTracks = recent,
                 )
+                heartPresses.over(shown)
             }
+            if (_uiState.value.libraryCategory == LibraryCategory.STATS) loadLibraryInsights()
 
             // Push fresh active track context to SoulbeetMediaRepository so MiniPlayer and
             // NowPlayingSheet reflect cross-device star/rating/keep/cache changes immediately.
@@ -10453,6 +10540,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val outbox = runCatching { core.outboxSummary() }.getOrNull()
             _uiState.update { it.copy(cacheStats = cacheStats, outboxSummary = outbox) }
         }
+        if (showRefusedHearts(core)) refreshLibrarySnapshot()
     }
 
     private suspend fun pushWeatherCoordinatesToCore(

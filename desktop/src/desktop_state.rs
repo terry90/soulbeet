@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use client_core::error::CoreError;
+use client_core::error::{CoreError, CoreResult};
 use client_core::models::{
     AudioQualityProfile, CachePolicy, CacheStats, ClientConfig, ConnectCommandDto,
     ConnectDeviceDto, ConnectQueueItemDto, ConnectRepeatMode as CoreConnectRepeatMode,
@@ -46,7 +46,8 @@ use shared::recommendation::{
 use tokio::sync::{broadcast, mpsc, watch};
 use ui::{
     classify_guard_mode, classify_local_playlist_category, discovery_days_remaining,
-    percent_encode_param, AcquireStageBadge, DrawerTab, GuardModalMode, PendingDropItem,
+    percent_encode_param, AcquireStageBadge, DrawerTab, GuardModalMode, LibrarySection,
+    PendingDropItem,
     PendingDropQueue, PlaybackFailure, PlaybackStatus, PlayerCommand, PlayerContext, PlayerState,
     PlayerTrack, RepeatMode, ShareModalTarget, SidebarPlaylistItem, SignInFailure,
     StudioNavSection,
@@ -67,6 +68,7 @@ use crate::mini_player::open_mini_player_window;
 use crate::views::ActivityTab;
 
 mod collections;
+mod hearts;
 mod history;
 pub(crate) mod lyrics;
 mod recovery;
@@ -1178,15 +1180,14 @@ pub enum StarredPlay {
     Track(String),
 }
 
-pub async fn load_library_starred_tracks(core: &SoulbeetCore) -> Vec<PlayerTrack> {
+pub async fn load_library_starred_tracks(core: &SoulbeetCore) -> CoreResult<Vec<PlayerTrack>> {
+    let songs = core.list_starred_tracks().await?;
     let cached_ids = load_cached_track_ids(core).await;
     let disc_map = load_pending_discovery_map(core).await;
-    core.list_starred_tracks()
-        .await
-        .unwrap_or_default()
+    Ok(songs
         .iter()
         .map(|t| local_track_to_player_track(t, &cached_ids, &disc_map))
-        .collect()
+        .collect())
 }
 
 pub async fn load_home_snapshot(core: &SoulbeetCore, offline_only: bool) -> HomeSnapshot {
@@ -1409,6 +1410,19 @@ pub async fn load_tracks_for_album(core: &SoulbeetCore, album_id: &str) -> Vec<P
         .await
         .unwrap_or_default();
 
+    rows.iter()
+        .map(|t| local_track_to_player_track(t, &cached_ids, &disc_map))
+        .collect()
+}
+
+pub async fn load_tracks_by_ids(core: &SoulbeetCore, ids: &[String]) -> Vec<PlayerTrack> {
+    let rows = core.get_tracks_by_ids(ids).await.unwrap_or_default();
+    let disc_map = load_pending_discovery_map(core).await;
+    let cached_ids = core
+        .auto_browse()
+        .offline_track_set_for(ids.iter().map(String::as_str))
+        .await
+        .unwrap_or_default();
     rows.iter()
         .map(|t| local_track_to_player_track(t, &cached_ids, &disc_map))
         .collect()
@@ -2451,15 +2465,6 @@ pub enum StorageSave {
     Failed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DesktopLibraryTab {
-    Playlists,
-    Tracks,
-    Albums,
-    Artists,
-    Starred,
-}
-
 /// Shared Dioxus context controlling the entire Desktop Studio app.
 #[derive(Clone, Copy)]
 pub struct DesktopStudio {
@@ -2473,7 +2478,7 @@ pub struct DesktopStudio {
     pub http_client: Signal<reqwest::Client>,
     pub active_section: Signal<StudioNavSection>,
     pub activity_tab: Signal<ActivityTab>,
-    pub requested_library_tab: Signal<Option<DesktopLibraryTab>>,
+    pub requested_library_tab: Signal<Option<LibrarySection>>,
     pub discover_panel: Signal<ui::DiscoverSubPanel>,
     pub vibe_initial_filter: Signal<Option<shared::vibe::VibeFilter>>,
     pub vibe_editing_mix: Signal<Option<shared::recommendation::ContextualMixDefinition>>,
@@ -2897,11 +2902,24 @@ impl DesktopStudio {
         self.active_section.set(StudioNavSection::Library);
     }
 
+    /// Without the songs that were just kept or dropped here.
+    pub fn undecided(&self, tracks: Vec<PlayerTrack>) -> Vec<PlayerTrack> {
+        let drops = self.pending_drops.read();
+        let kept = self.optimistic_kept.read();
+        let decided = |id: &str| drops.is_hidden(id) || kept.contains(id);
+        tracks
+            .into_iter()
+            .filter(|track| {
+                !decided(&track.id) && !track.discovery_track_id.as_deref().is_some_and(decided)
+            })
+            .collect()
+    }
+
     pub fn open_starred_library(&mut self) {
         self.selected_playlist_id.set(None);
         self.selected_album_id.set(None);
         self.selected_artist_id.set(None);
-        self.requested_library_tab.set(Some(DesktopLibraryTab::Starred));
+        self.requested_library_tab.set(Some(LibrarySection::Starred));
         self.active_section.set(StudioNavSection::Library);
     }
 
@@ -3274,7 +3292,7 @@ impl DesktopStudio {
     ) {
         let playable = filter_tracks_for_offline_play(tracks, player.offline_only());
         if playable.is_empty() {
-            self.notices.show(t.home_no_playable_playlist_toast(t.library_tab_starred()));
+            self.notices.show(t.home_no_playable_playlist_toast(t.library_favorites()));
             return;
         }
         match action {
@@ -6075,7 +6093,10 @@ impl DesktopStudio {
                     }
                 }
                 studio.push_mini_snapshot(player);
-                studio.notices.show(format!("Star update failed: {err}"));
+                tracing::warn!("Could not save a favorite: {err}");
+                let t = studio.settings_translator();
+                let reason = t.player_heart_reason_unsaved();
+                studio.notices.show(hearts::heart_failed_text(&track.title, starred, reason, t));
                 return;
             }
             if promoted {
@@ -6085,6 +6106,8 @@ impl DesktopStudio {
                     .finalize_promoted_discovery(&song_id, disc_id.as_deref());
                 studio.finalize_inspected_promoted_discovery(&song_id, disc_id.as_deref());
                 studio.push_mini_snapshot(player);
+                let kept = studio.settings_translator().player_heart_kept(&track.title);
+                studio.notices.show(kept);
             }
             studio
                 .finish_curation(&core, if promoted { &guard_keys } else { &[] })
@@ -6296,7 +6319,7 @@ impl DesktopStudio {
                 match res {
                     Ok(_) => {
                         studio.notices.show(format!(
-                            "Kept file for other listeners: unstarred & hidden \"{}\"",
+                            "Kept file for other listeners: removed \"{}\" from favorites and hid it",
                             track.title
                         ));
                         studio.bump_library();
@@ -9872,7 +9895,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let local_files_failed = use_signal(|| false);
     let http_client = use_signal(build_desktop_http_client);
     let active_section = use_signal(|| StudioNavSection::Home);
-    let requested_library_tab = use_signal(|| None::<DesktopLibraryTab>);
+    let requested_library_tab = use_signal(|| None::<LibrarySection>);
     let selected_playlist_id = use_signal(|| None::<String>);
     let selected_album_id = use_signal(|| None::<String>);
     let selected_artist_id = use_signal(|| None::<String>);
@@ -10207,6 +10230,13 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     use_effect(move || {
         let _ = (studio.library_revision)();
         studio.resolve_play_origin(player_ctx);
+    });
+
+    use_effect(move || {
+        // Written after every attempt to send the queued changes.
+        if studio.sync_status.read().dead_letter_count > 0 {
+            studio.show_refused_hearts(player_ctx);
+        }
     });
 
     use_effect(move || {
@@ -12837,7 +12867,7 @@ mod tests {
             .unwrap();
         }
 
-        let library_starred = load_library_starred_tracks(&core).await;
+        let library_starred = load_library_starred_tracks(&core).await.unwrap();
         assert_eq!(library_starred.len(), 30);
         assert_eq!(library_starred.first().unwrap().id, "star-29");
         assert_eq!(library_starred.last().unwrap().id, "star-00");

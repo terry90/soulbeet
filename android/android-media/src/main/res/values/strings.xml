@@ -6,10 +6,10 @@
     <string name="auto_action_play_all">Play All</string>
     <string name="auto_action_shuffle">Shuffle</string>
     <string name="auto_action_skip">Skip</string>
-    <string name="auto_action_star">Star</string>
+    <string name="auto_action_star">Add to favorites</string>
     <string name="auto_action_track_radio">Track Radio</string>
-    <string name="auto_action_unstar">Unstar</string>
-    <string name="auto_browse_starred_favorites">Starred</string>
+    <string name="auto_action_unstar">Remove from favorites</string>
+    <string name="auto_browse_starred_favorites">Favorites</string>
     <string name="auto_continue_listening">Continue listening</string>
     <string name="auto_radio_no_similar">I couldn\'t find similar songs. Try another song.</string>
     <string name="errors_retry">Retry</string>

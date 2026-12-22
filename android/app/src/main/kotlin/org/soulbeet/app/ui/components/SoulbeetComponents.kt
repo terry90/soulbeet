@@ -9,10 +9,13 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -98,6 +101,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -760,17 +764,30 @@ fun TrackRow(
                 }
             }
 
+            // The surface is a layer of its own, so it does not cut off the dots that reach past it.
+            val touches = remember { MutableInteractionSource() }
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .offset { IntOffset(dragOffsetX.roundToInt(), 0) }
+                    .clip(SoulbeetShapes.sm)
+                    .background(if (isPlaying) colors.surfaceLow else Color.Transparent)
+                    .indication(touches, LocalIndication.current),
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .offset { IntOffset(dragOffsetX.roundToInt(), 0) }
                     .then(swipeModifier)
-                    .heightIn(min = 60.dp)
-                    .clip(SoulbeetShapes.sm)
-                    .background(if (isPlaying) colors.surfaceLow else Color.Transparent)
-                    .clickable(enabled = !isUnavailableOffline && !isAcquiring && !isHeld, onClick = onClick)
-                    .alpha(rowAlpha)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .heightIn(min = SongHeight)
+                    .clickable(
+                        interactionSource = touches,
+                        indication = null,
+                        enabled = !isUnavailableOffline && !isAcquiring && !isHeld,
+                        onClick = onClick,
+                    )
+                    .graphicsLayer { alpha = rowAlpha }
+                    .padding(horizontal = SongReach, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 TrackArtwork(
@@ -884,34 +901,36 @@ fun TrackRow(
                     }
 
                     isPendingDiscovery && onKeepClick != null && onDropClick != null -> {
-                        IconButton(
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onDropClick()
-                            },
-                            modifier = Modifier.size(48.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.ThumbDown,
-                                contentDescription = stringResource(R.string.android_comp_drop_discovery_cd),
-                                tint = colors.crimsonText,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        IconButton(
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onKeepClick()
-                            },
-                            modifier = Modifier.size(48.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Check,
-                                contentDescription = stringResource(R.string.android_comp_keep_discovery_cd),
-                                tint = colors.leafText,
-                                modifier = Modifier.size(20.dp),
-                            )
+                        Row(Modifier.reachesOver(end = 14.dp, vertical = 2.dp)) {
+                            IconButton(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onDropClick()
+                                },
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.ThumbDown,
+                                    contentDescription = stringResource(R.string.android_comp_drop_discovery_cd),
+                                    tint = colors.crimsonText,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            IconButton(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onKeepClick()
+                                },
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Check,
+                                    contentDescription = stringResource(R.string.android_comp_keep_discovery_cd),
+                                    tint = colors.leafText,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
                         }
                     }
 
@@ -923,24 +942,6 @@ fun TrackRow(
                                 color = colors.textMuted,
                             )
                         }
-                        if (onStarClick != null) {
-                            IconButton(
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onStarClick()
-                                },
-                                modifier = Modifier.size(48.dp),
-                            ) {
-                                Icon(
-                                    imageVector = if (isStarred) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                                    contentDescription = stringResource(
-                                        if (isStarred) R.string.android_player_unstar_cd else R.string.android_player_star_cd,
-                                    ),
-                                    tint = if (isStarred) colors.accentText else colors.textMuted,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                        }
                         val canShare = onShareClick != null && !isPendingDiscovery && !isUnownedCatalog
                         val hasPrimaryMenuItems = onPlayNextClick != null ||
                             onAddToQueueClick != null ||
@@ -950,40 +951,65 @@ fun TrackRow(
                             onGoToAlbumClick != null ||
                             onGoToArtistClick != null ||
                             canShare
-                        if (hasPrimaryMenuItems || onRemoveClick != null) {
-                            DotsMenu(
-                                label = stringResource(R.string.android_comp_track_options_cd),
-                                title = title,
-                                subtitle = artist,
-                                tint = colors.textMuted,
-                            ) {
-                                onPlayNextClick?.let {
-                                    MenuEntry(Icons.Rounded.QueuePlayNext, stringResource(R.string.android_common_play_next), it)
+                        val hasMenu = hasPrimaryMenuItems || onRemoveClick != null
+                        if (onStarClick != null || hasMenu) {
+                            // The dots end on the page margin, their button at the edge of the page.
+                            Row(Modifier.reachesOver(end = if (hasMenu) 16.dp else 8.dp, vertical = 2.dp)) {
+                                if (onStarClick != null) {
+                                    IconButton(
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onStarClick()
+                                        },
+                                        modifier = Modifier.size(48.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isStarred) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                                            contentDescription = stringResource(
+                                                if (isStarred) R.string.android_player_unstar_cd else R.string.android_player_star_cd,
+                                            ),
+                                            tint = if (isStarred) colors.accentText else colors.textMuted,
+                                            modifier = Modifier.offset(x = 6.dp).size(20.dp),
+                                        )
+                                    }
                                 }
-                                onAddToQueueClick?.let {
-                                    MenuEntry(Icons.AutoMirrored.Rounded.PlaylistPlay, stringResource(R.string.android_common_add_to_queue), it)
-                                }
-                                onStartRadioClick?.let {
-                                    MenuEntry(Icons.Rounded.Radio, stringResource(R.string.android_comp_start_radio), it)
-                                }
-                                onSoundProfileClick?.let {
-                                    MenuEntry(Icons.Rounded.GraphicEq, stringResource(R.string.android_track_sound_title), it)
-                                }
-                                onAddToPlaylistClick?.let {
-                                    MenuEntry(Icons.AutoMirrored.Rounded.PlaylistAdd, stringResource(R.string.android_common_add_to_playlist), it)
-                                }
-                                onGoToAlbumClick?.let {
-                                    MenuEntry(Icons.Rounded.Album, stringResource(R.string.android_comp_go_to_album), it)
-                                }
-                                onGoToArtistClick?.let {
-                                    MenuEntry(Icons.Rounded.Person, stringResource(R.string.android_comp_go_to_artist), it)
-                                }
-                                onShareClick?.takeIf { canShare }?.let {
-                                    MenuEntry(Icons.Rounded.Share, stringResource(R.string.android_comp_share_household), it)
-                                }
-                                onRemoveClick?.let {
-                                    if (hasPrimaryMenuItems) MenuDivider()
-                                    MenuEntry(removeIcon, resolvedRemoveLabel, it, tone = MenuTone.DANGER)
+                                if (hasMenu) {
+                                    DotsMenu(
+                                        label = stringResource(R.string.android_comp_track_options_cd),
+                                        title = title,
+                                        subtitle = artist,
+                                        tint = colors.textMuted,
+                                        dotsToEnd = 16.dp,
+                                    ) {
+                                        onPlayNextClick?.let {
+                                            MenuEntry(Icons.Rounded.QueuePlayNext, stringResource(R.string.android_common_play_next), it)
+                                        }
+                                        onAddToQueueClick?.let {
+                                            MenuEntry(Icons.AutoMirrored.Rounded.PlaylistPlay, stringResource(R.string.android_common_add_to_queue), it)
+                                        }
+                                        onStartRadioClick?.let {
+                                            MenuEntry(Icons.Rounded.Radio, stringResource(R.string.android_comp_start_radio), it)
+                                        }
+                                        onSoundProfileClick?.let {
+                                            MenuEntry(Icons.Rounded.GraphicEq, stringResource(R.string.android_track_sound_title), it)
+                                        }
+                                        onAddToPlaylistClick?.let {
+                                            MenuEntry(Icons.AutoMirrored.Rounded.PlaylistAdd, stringResource(R.string.android_common_add_to_playlist), it)
+                                        }
+                                        onGoToAlbumClick?.let {
+                                            MenuEntry(Icons.Rounded.Album, stringResource(R.string.android_comp_go_to_album), it)
+                                        }
+                                        onGoToArtistClick?.let {
+                                            MenuEntry(Icons.Rounded.Person, stringResource(R.string.android_comp_go_to_artist), it)
+                                        }
+                                        onShareClick?.takeIf { canShare }?.let {
+                                            MenuEntry(Icons.Rounded.Share, stringResource(R.string.android_comp_share_household), it)
+                                        }
+                                        onRemoveClick?.let {
+                                            if (hasPrimaryMenuItems) MenuDivider()
+                                            MenuEntry(removeIcon, resolvedRemoveLabel, it, tone = MenuTone.DANGER)
+                                        }
+                                    }
                                 }
                             }
                         }

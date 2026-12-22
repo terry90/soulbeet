@@ -2,6 +2,8 @@ pub mod activity;
 pub mod discover;
 pub mod home;
 pub mod library;
+mod library_favorites;
+mod library_more;
 mod library_songs;
 pub mod search;
 mod server_probe;

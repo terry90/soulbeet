@@ -626,7 +626,7 @@ mod tests {
             ..run.clone()
         };
         let html = render_run(empty);
-        assert!(html.contains("No listening data yet. Play or star music in Navidrome."));
+        assert!(html.contains("No listening data yet. Play music or add favorites in Navidrome."));
         assert!(html.contains("Deezer failed: Deezer kept refusing for too many requests"));
         let unread = LastRun {
             sources: vec![],

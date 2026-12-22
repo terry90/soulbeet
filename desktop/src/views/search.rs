@@ -17,7 +17,7 @@ use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
     use_player, AcquireStageBadge, DownloadOptions, IconCheck, IconChevronLeft, IconChevronRight,
     IconDisc3, IconDownload, IconLoader, IconMusic, IconPlay, IconRefreshCw, IconSearch,
-    IconWifiOff, IconX, TrackRow, TrackRowState,
+    IconWifiOff, IconX, TrackRow, TrackRowState, SONG_ROWS,
 };
 
 use crate::desktop_state::{
@@ -934,7 +934,7 @@ pub fn SearchView() -> Element {
                                                 h4 { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
                                                     "{t.library_desktop_tracks_n(local_tracks.len())}"
                                                 }
-                                                div { class: "space-y-1", role: "list",
+                                                div { class: SONG_ROWS, role: "list",
                                                     for (idx, track) in local_tracks.iter().enumerate() {
                                                         {
                                                             let queue = local_tracks.clone();
@@ -1114,7 +1114,7 @@ pub fn SearchView() -> Element {
                                                 h4 { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
                                                     "{t.library_desktop_tracks_n(remote_tracks.len())}"
                                                 }
-                                                div { class: "space-y-1", role: "list",
+                                                div { class: SONG_ROWS, role: "list",
                                                     for (idx, remote) in remote_tracks.iter().enumerate() {
                                                         {
                                                             let remote_clone = remote.clone();
@@ -1558,7 +1558,7 @@ fn LocalArtistDetailPanel(
                     h3 { class: "text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary",
                         "{t.library_desktop_tracks_n(tracks.len())}"
                     }
-                    div { class: "space-y-1", role: "list",
+                    div { class: SONG_ROWS, role: "list",
                         for (idx, track) in tracks.iter().enumerate() {
                             {
                                 let queue = tracks.clone();
@@ -1740,7 +1740,7 @@ pub(crate) fn RemoteAlbumDetailPanel(
                         "{t.search_desktop_no_tracklist_provider()}"
                     }
                 } else {
-                    div { class: "space-y-1", role: "list",
+                    div { class: SONG_ROWS, role: "list",
                         for (idx, track) in detail.tracks.iter().enumerate() {
                             {
                                 let mut track_for_acquire = track.clone();
@@ -1967,7 +1967,7 @@ fn RemoteArtistDetailPanel(
                     h3 { class: "text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary",
                         "{t.search_top_tracks()}"
                     }
-                    div { class: "space-y-1", role: "list",
+                    div { class: SONG_ROWS, role: "list",
                         for (idx, track) in detail.top_tracks.iter().enumerate() {
                             {
                                 let track_clone = track.clone();

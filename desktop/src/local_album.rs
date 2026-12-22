@@ -8,6 +8,7 @@ use ui::{
     format_duration, use_i18n, use_player, ArtFallbackKind, CollectionActions, CoverImage,
     IconDisc3, IconListMusic, IconListPlus, IconPlay, IconShare2, IconTrash2, MenuTone,
     PlayerContext, PlayerTrack, ShareModalTarget, StudioMenuDivider, StudioMenuItem, TrackRow, TrackRowState,
+    SONG_ROWS,
 };
 
 use crate::album_editions::AlbumEditions;
@@ -364,7 +365,7 @@ pub fn LocalAlbumDetail(
                         "{t.library_desktop_no_alb_tracks()}"
                     }
                 } else {
-                    div { class: "space-y-1", role: "list",
+                    div { class: SONG_ROWS, role: "list",
                         for (idx, track) in album_tracks.iter().enumerate() {
                             {
                                 let queue = album_tracks.clone();
@@ -393,37 +394,25 @@ pub fn LocalAlbumDetail(
                                     }
                                 };
                                 rsx! {
-                                    div {
+                                    TrackRow {
                                         key: "albt-{idx}-{track.id}",
-                                        class: "flex items-center gap-1",
-                                        div { class: "flex-1 min-w-0",
-                                            TrackRow {
-                                                title: track.title.clone(),
-                                                artist: track.artist.clone(),
-                                                album: track.album.clone(),
-                                                cover_art_url: track.cover_art_url.clone(),
-                                                duration_secs: track.duration_secs,
-                                                codec_badge: track.codec_badge.clone(),
-                                                track_number: Some((idx + 1) as u32),
-                                                is_playing: row_playing,
-                                                state: row_state,
-                                                on_play: move |_| studio.play_collection(player, queue.as_ref().clone(), idx, &queue_name),
-                                                on_keep: move |_| studio.keep_track(player, t_keep.clone()),
-                                                on_drop: move |_| studio.drop_track(player, t_drop.clone()),
-                                                on_star: move |next| studio.star_track(player, t_star.clone(), next),
-                                                on_rate: move |r| studio.rate_track(player, t_rate.clone(), r),
-                                                on_share: move |_| studio.open_share_track(&t_share),
-                                                on_inspect: move |_| studio.inspect_track(t_inspect.clone()),
-                                            }
-                                        }
-                                        button {
-                                            r#type: "button",
-                                            title: t.track_row_add_to_playlist(),
-                                            aria_label: t.library_desktop_add_track_pl_aria(&track.title),
-                                            class: "w-7 h-7 rounded-md inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-leaf-text hover:bg-beet-surface-high shrink-0 cursor-pointer transition-colors",
-                                            onclick: move |_| studio.open_add_to_playlist(t_pl.clone()),
-                                            IconListPlus { size: 14 }
-                                        }
+                                        title: track.title.clone(),
+                                        artist: track.artist.clone(),
+                                        album: track.album.clone(),
+                                        cover_art_url: track.cover_art_url.clone(),
+                                        duration_secs: track.duration_secs,
+                                        codec_badge: track.codec_badge.clone(),
+                                        track_number: Some((idx + 1) as u32),
+                                        is_playing: row_playing,
+                                        state: row_state,
+                                        on_play: move |_| studio.play_collection(player, queue.as_ref().clone(), idx, &queue_name),
+                                        on_keep: move |_| studio.keep_track(player, t_keep.clone()),
+                                        on_drop: move |_| studio.drop_track(player, t_drop.clone()),
+                                        on_star: move |next| studio.star_track(player, t_star.clone(), next),
+                                        on_rate: move |r| studio.rate_track(player, t_rate.clone(), r),
+                                        on_share: move |_| studio.open_share_track(&t_share),
+                                        on_inspect: move |_| studio.inspect_track(t_inspect.clone()),
+                                        on_add_to_playlist: move |_| studio.open_add_to_playlist(t_pl.clone()),
                                     }
                                 }
                             }

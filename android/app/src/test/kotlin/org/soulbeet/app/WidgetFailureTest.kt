@@ -45,7 +45,12 @@ class WidgetFailureTest {
     private val load = PlaybackNotice.Failed(PlaybackFailure.LOAD)
 
     @OptIn(ExperimentalGlanceRemoteViewsApi::class)
-    private fun draw(name: String, notice: PlaybackNotice?, widthDp: Int): View = runBlocking {
+    private fun draw(
+        name: String,
+        notice: PlaybackNotice?,
+        widthDp: Int,
+        song: WidgetPlaybackSnapshot = this.song,
+    ): View = runBlocking {
         val snapshot = song.copy(notice = notice, isPlaying = notice == null)
         val views = GlanceRemoteViews().compose(context, DpSize(widthDp.dp, 110.dp)) {
             SoulbeetWidgetContent(context, snapshot, widthDp)
@@ -121,8 +126,21 @@ class WidgetFailureTest {
     @Test
     @Config(qualifiers = "ru-w390dp-h844dp-xhdpi")
     fun aNarrowMiddleKeepsTheCircle() {
-        assertNull(draw("ru-failed", load, 250).text("Повторить"))
-        assertNotNull(draw("ru-failed", load, 360).text("Повторить"))
+        val waiting = song.copy(isPendingDiscovery = true)
+        assertNull(draw("ru-failed", load, 250, waiting).text("Повторить"))
+        assertNotNull(draw("ru-failed", load, 360, waiting).text("Повторить"))
+    }
+
+    @Test
+    fun theHeartKeepsItsNameForScreenReadersWhereItsWordHasNoRoom() {
+        val hearted = song.copy(isStarred = true)
+        for ((state, name) in listOf(song to "Add to favorites", hearted to "Remove from favorites")) {
+            val narrow = draw("heart-${state.isStarred}", null, 250, state)
+            assertNull(narrow.text(name))
+            assertNotNull(narrow.named(name))
+        }
+        val before = checkNotNull(draw("heart-false", null, 250).named("Next track")).place()
+        assertEquals(before, checkNotNull(draw("heart-true", null, 250, hearted).named("Next track")).place())
     }
 
     @Test

@@ -1,4 +1,4 @@
-//! Track and album curation mutations (`keep_track`, `star_track`, `rate_track`,
+//! Track and album curation mutations (`keep_track`, `rate_track`,
 //! `drop_track`, delete guard modals, and pending-drop queue operations) on `WebStudioContext`.
 
 use dioxus::logger::tracing::warn;
@@ -191,224 +191,6 @@ impl WebStudioContext {
         });
     }
 
-    pub fn star_track(
-        &mut self,
-        auth: Auth,
-        player: PlayerContext,
-        track: PlayerTrack,
-        starred: bool,
-    ) {
-        let mut studio = *self;
-        let song_id = track.id.clone();
-        let disc_id = track.discovery_track_id.clone();
-        let title = track.title.clone();
-        let track_for_list = track.clone();
-        let is_disc_promote = starred && track.is_discovery;
-        let prev_days_remaining = track.days_remaining;
-        let guard_keys = triage_guard_keys(disc_id.as_deref(), &song_id);
-
-        if is_disc_promote {
-            if guard_keys
-                .iter()
-                .any(|k| self.in_flight_triage.peek().contains(k))
-            {
-                return;
-            }
-            if !guard_keys.is_empty() {
-                let mut in_flight = self.in_flight_triage.write();
-                for key in &guard_keys {
-                    in_flight.insert(key.clone());
-                }
-            }
-            let mut kept = self.optimistic_kept.write();
-            for key in &guard_keys {
-                kept.insert(key.clone());
-            }
-        }
-
-        let req = StarTrackRequest {
-            song_id: song_id.clone(),
-            starred,
-            discovery_track_id: disc_id.clone(),
-        };
-
-        // Optimistic UI update across player + visible TrackRows + triage deck (never stamps fake stars!)
-        // Preserve `discovery_track_id` until server confirmation so error rollback always matches.
-        if !song_id.is_empty() {
-            player.state_signal().write().apply_curation_update(
-                &song_id,
-                Some(starred),
-                None,
-                is_disc_promote,
-            );
-            studio.record_curation_override_with_discovery(
-                &song_id,
-                Some(starred),
-                None,
-                is_disc_promote.then_some(false),
-            );
-        }
-        if is_disc_promote {
-            if let Some(ref did) = disc_id {
-                if !did.is_empty() && *did != song_id {
-                    player.state_signal().write().apply_curation_update(
-                        did,
-                        Some(starred),
-                        None,
-                        true,
-                    );
-                }
-            }
-            let mut inspected = self.inspected_track.write();
-            if let Some(t) = inspected.as_mut() {
-                let matches = (!song_id.is_empty() && t.id == song_id)
-                    || (disc_id.is_some() && t.discovery_track_id == disc_id);
-                if matches {
-                    t.starred = starred;
-                    t.is_discovery = false;
-                    t.days_remaining = None;
-                }
-            }
-        }
-
-        spawn(async move {
-            match auth.call(api::curation_star(req)).await {
-                Ok(res) => {
-                    let final_starred = res.starred.unwrap_or(starred);
-                    let effective_id = if !res.song_id.is_empty() {
-                        res.song_id.clone()
-                    } else {
-                        song_id.clone()
-                    };
-                    let promoted = res.promoted_discovery || is_disc_promote;
-                    if !effective_id.is_empty() {
-                        player.state_signal().write().apply_curation_update(
-                            &effective_id,
-                            Some(final_starred),
-                            None,
-                            promoted,
-                        );
-                        studio.record_curation_override_with_discovery(
-                            &effective_id,
-                            Some(final_starred),
-                            None,
-                            promoted.then_some(false),
-                        );
-                        studio.sync_starred_list(
-                            &track_for_list,
-                            &effective_id,
-                            final_starred,
-                            None,
-                        );
-                    }
-                    if promoted {
-                        {
-                            let mut st = player.state_signal();
-                            let mut w = st.write();
-                            w.finalize_promoted_discovery(&effective_id, disc_id.as_deref());
-                            if !song_id.is_empty() && song_id != effective_id {
-                                w.finalize_promoted_discovery(&song_id, disc_id.as_deref());
-                            }
-                        }
-                        studio.finalize_inspected_promoted_discovery(
-                            &effective_id,
-                            &song_id,
-                            disc_id.as_deref(),
-                        );
-                        studio.prune_triage_entry(&effective_id, disc_id.as_deref());
-                        if res.archival_upgrade_queued {
-                            studio.show_toast(format!(
-                                "Favorited & kept \"{title}\" · archival FLAC upgrade queued"
-                            ));
-                        } else {
-                            studio.show_toast(format!(
-                                "Favorited & kept \"{title}\" in permanent library"
-                            ));
-                        }
-                    } else if res.archival_upgrade_queued {
-                        studio.show_toast(format!(
-                            "Starred \"{title}\" · archival FLAC upgrade queued"
-                        ));
-                    }
-                    if is_disc_promote {
-                        {
-                            let mut kept = studio.optimistic_kept.write();
-                            for key in &guard_keys {
-                                kept.remove(key);
-                            }
-                            kept.remove(&effective_id);
-                        }
-                        if !guard_keys.is_empty() {
-                            let mut in_flight = studio.in_flight_triage.write();
-                            for key in &guard_keys {
-                                in_flight.remove(key);
-                            }
-                        }
-                    }
-                }
-                Err(e) => {
-                    if is_disc_promote {
-                        {
-                            let mut kept = studio.optimistic_kept.write();
-                            for key in &guard_keys {
-                                kept.remove(key);
-                            }
-                        }
-                        if !guard_keys.is_empty() {
-                            let mut in_flight = studio.in_flight_triage.write();
-                            for key in &guard_keys {
-                                in_flight.remove(key);
-                            }
-                        }
-                        if song_id.is_empty() {
-                            if let Some(ref did) = disc_id {
-                                if !did.is_empty() {
-                                    player.state_signal().write().apply_curation_update(
-                                        did,
-                                        Some(!starred),
-                                        None,
-                                        false,
-                                    );
-                                }
-                            }
-                        }
-                        player.state_signal().write().restore_discovery_state(
-                            &song_id,
-                            disc_id.as_deref(),
-                            prev_days_remaining,
-                        );
-                        let mut inspected = studio.inspected_track.write();
-                        if let Some(t) = inspected.as_mut() {
-                            let matches = (!song_id.is_empty() && t.id == song_id)
-                                || (disc_id.is_some() && t.discovery_track_id == disc_id);
-                            if matches {
-                                t.starred = !starred;
-                                t.is_discovery = true;
-                                t.discovery_track_id = disc_id.clone();
-                                t.days_remaining = prev_days_remaining;
-                            }
-                        }
-                    }
-                    if !song_id.is_empty() {
-                        player.state_signal().write().apply_curation_update(
-                            &song_id,
-                            Some(!starred),
-                            None,
-                            false,
-                        );
-                        studio.record_curation_override_with_discovery(
-                            &song_id,
-                            Some(!starred),
-                            None,
-                            is_disc_promote.then_some(true),
-                        );
-                    }
-                    studio.show_toast(format!("Star failed: {}", friendly_error(&e)));
-                }
-            }
-        });
-    }
-
     pub fn rate_track(
         &mut self,
         auth: Auth,
@@ -476,22 +258,26 @@ impl WebStudioContext {
                         song_id.clone()
                     };
                     let final_rating = res.rating.unwrap_or(clamped_rating).min(5);
+                    // An open press on the heart is newer than this answer.
+                    let starred = res
+                        .starred
+                        .filter(|_| studio.hearts.peek().get(&effective_id).is_none());
                     if !effective_id.is_empty() {
                         player.state_signal().write().apply_curation_update(
                             &effective_id,
-                            res.starred,
+                            starred,
                             Some(final_rating),
                             false,
                         );
                         studio.record_curation_override(
                             &effective_id,
-                            res.starred,
+                            starred,
                             Some(final_rating),
                         );
                         let mut stars = studio.starred_tracks.write();
                         if let Some(slot) = stars.iter_mut().find(|t| t.id == effective_id) {
                             slot.rating = final_rating;
-                            if let Some(s) = res.starred {
+                            if let Some(s) = starred {
                                 slot.starred = s;
                             }
                         }
@@ -538,40 +324,7 @@ impl WebStudioContext {
         });
     }
 
-    fn sync_starred_list(
-        &mut self,
-        track: &PlayerTrack,
-        effective_id: &str,
-        starred: bool,
-        rating: Option<u8>,
-    ) {
-        if effective_id.is_empty() {
-            return;
-        }
-        let mut list = self.starred_tracks.write();
-        if starred {
-            if let Some(existing) = list.iter_mut().find(|t| t.id == effective_id) {
-                existing.starred = true;
-                if let Some(r) = rating {
-                    existing.rating = r.min(5);
-                }
-            } else {
-                let mut added = track.clone();
-                added.id = effective_id.to_string();
-                added.starred = true;
-                added.is_discovery = false;
-                added.discovery_track_id = None;
-                if let Some(r) = rating {
-                    added.rating = r.min(5);
-                }
-                list.insert(0, added);
-            }
-        } else {
-            list.retain(|t| t.id != effective_id);
-        }
-    }
-
-    fn prune_triage_entry(&mut self, song_id: &str, discovery_track_id: Option<&str>) {
+    pub(super) fn prune_triage_entry(&mut self, song_id: &str, discovery_track_id: Option<&str>) {
         self.triage_tracks.write().retain(|t| {
             let match_song = !song_id.is_empty() && t.song_id.as_deref() == Some(song_id);
             let match_disc = discovery_track_id
@@ -798,7 +551,7 @@ impl WebStudioContext {
                                 track.discovery_track_id.as_deref(),
                             );
                             studio.show_toast(
-                                "File kept for other listeners: unstarred & hidden from your mixes",
+                                "File kept for other listeners: removed from favorites and hidden from your mixes",
                             );
                         }
                         (Err(e), _) | (_, Err(e)) => {

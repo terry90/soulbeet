@@ -86,9 +86,9 @@ class AutoCustomActionsTest {
     fun offlineLibraryButtonsHideRadioAndRespectExplicitRatingPreference() {
         val song = TrackActionContext("a", isPendingDiscovery = false, isStarred = false)
         val offline = TrackActionBindings(song, LibrarySecondaryAction.START_RADIO, 1, allowRadio = false)
-        assertEquals(listOf("Star"), offline.layout.map { it.displayName })
+        assertEquals(listOf("Add to favorites"), offline.layout.map { it.displayName })
         val rating = TrackActionBindings(song, LibrarySecondaryAction.DISLIKE_SKIP, 2, allowRadio = false)
-        assertEquals(listOf("Star", "1★ & Skip"), rating.layout.map { it.displayName })
+        assertEquals(listOf("Add to favorites", "1★ & Skip"), rating.layout.map { it.displayName })
     }
 
     @Test
@@ -148,7 +148,7 @@ class AutoCustomActionsTest {
         assertTrue(updated.mediaMetadata.extras!!.getBoolean(AutoBrowseTree.EXTRA_IS_OFFLINE_CACHED))
         assertEquals(pending, AutoCustomActions.contextFromMediaItem(item))
         val layout = AutoCustomActions.buildCustomLayout(saved)
-        assertEquals(listOf("Star", "Track Radio"), layout.map { it.displayName })
+        assertEquals(listOf("Add to favorites", "Track Radio"), layout.map { it.displayName })
     }
 
     @Test
@@ -188,7 +188,7 @@ class AutoCustomActionsTest {
 
         assertEquals(2, unstarredDislike.size)
         assertEquals(AutoCustomActions.ACTION_STAR_TOGGLE, unstarredDislike[0].sessionCommand?.customAction)
-        assertEquals(R.drawable.ic_soulbeet_star_outline, unstarredDislike[0].iconResId)
+        assertEquals(R.drawable.ic_soulbeet_heart_outline, unstarredDislike[0].iconResId)
         assertEquals(AutoCustomActions.ACTION_DISLIKE_SKIP, unstarredDislike[1].sessionCommand?.customAction)
         assertEquals(R.drawable.ic_soulbeet_thumb_down, unstarredDislike[1].iconResId)
 
@@ -203,7 +203,7 @@ class AutoCustomActionsTest {
 
         assertEquals(2, starredRadio.size)
         assertEquals(AutoCustomActions.ACTION_STAR_TOGGLE, starredRadio[0].sessionCommand?.customAction)
-        assertEquals(R.drawable.ic_soulbeet_star_filled, starredRadio[0].iconResId)
+        assertEquals(R.drawable.ic_soulbeet_heart_filled, starredRadio[0].iconResId)
         assertEquals(AutoCustomActions.ACTION_START_RADIO, starredRadio[1].sessionCommand?.customAction)
         assertEquals(R.drawable.ic_soulbeet_radio, starredRadio[1].iconResId)
     }
@@ -363,11 +363,11 @@ class AutoCustomActionsTest {
 
         handler.handle(AutoCustomActions.ACTION_STAR_TOGGLE)
         assertTrue(activeContext!!.isStarred)
-        assertEquals(R.drawable.ic_soulbeet_star_filled, latestLayout[0].iconResId)
+        assertEquals(R.drawable.ic_soulbeet_heart_filled, latestLayout[0].iconResId)
 
         handler.handle(AutoCustomActions.ACTION_STAR_TOGGLE)
         assertFalse(activeContext!!.isStarred)
-        assertEquals(R.drawable.ic_soulbeet_star_outline, latestLayout[0].iconResId)
+        assertEquals(R.drawable.ic_soulbeet_heart_outline, latestLayout[0].iconResId)
 
         assertEquals(
             listOf(

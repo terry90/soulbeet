@@ -35,8 +35,8 @@ use ui::{
     DownloadOptions, DownloadRowState, FallbackToast, FallbackToastData, IconCheck,
     IconChevronLeft, IconDisc3, IconDownload, IconLoader, IconMusic, IconPlay, IconRefreshCw,
     IconSearch, IconSlidersHorizontal, IconSparkles, IconWifiOff, IconX, PickMessage,
-    PickNoticeCard, PlayerTrack, SearchPrefill, SearchReset, StudioMenuButton, StudioMenuItem,
-    SystemStatus, TrackIndex, TrackRow, TrackRowState,
+    PickNoticeCard, PlayerTrack, SearchPrefill, SearchReset, SongRowsLoading,
+    StudioMenuButton, StudioMenuItem, SystemStatus, TrackIndex, TrackRow, TrackRowState, SONG_ROWS,
 };
 
 use crate::auth::use_auth;
@@ -2675,28 +2675,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
 
                                 section { class: "space-y-2",
                                     div { class: "h-4 w-32 rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none" }
-                                    div { class: "space-y-1.5",
-                                        for (idx, (title_w, sub_w)) in [
-                                            ("w-2/5", "w-1/4"),
-                                            ("w-1/2", "w-1/3"),
-                                            ("w-1/3", "w-1/4"),
-                                            ("w-2/5", "w-1/3"),
-                                        ]
-                                        .into_iter()
-                                        .enumerate()
-                                        {
-                                            div {
-                                                key: "srch-skel-star-{idx}",
-                                                class: "flex items-center gap-3 px-2.5 py-2 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle",
-                                                div { class: "w-10 h-10 rounded-[6px] bg-white/[0.06] animate-pulse motion-reduce:animate-none shrink-0" }
-                                                div { class: "min-w-0 flex-1 space-y-1.5",
-                                                    div { class: "h-3.5 {title_w} rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none" }
-                                                    div { class: "h-3 {sub_w} rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none" }
-                                                }
-                                                div { class: "h-3 w-10 rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none shrink-0" }
-                                            }
-                                        }
-                                    }
+                                    SongRowsLoading { count: 4 }
                                 }
                             }
                         } else {
@@ -2747,7 +2726,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                     h2 { class: "text-[16px] font-semibold text-beet-text-primary",
                                         "{t.search_recently_starred()}"
                                     }
-                                    div { class: "space-y-1", role: "list",
+                                    div { class: SONG_ROWS, role: "list",
                                         for (idx, track) in starred.iter().take(6).enumerate() {
                                             {
                                                 let queue = starred.clone();
@@ -2920,7 +2899,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                             p { class: "tabular-nums-mono text-[11px] uppercase tracking-wider text-beet-text-tertiary",
                                                 "{t.library_tracks()}"
                                             }
-                                            div { class: "space-y-1", role: "list", aria_label: t.search_library_matches_aria(),
+                                            div { class: SONG_ROWS, role: "list", aria_label: t.search_library_matches_aria(),
                                                 for dt in matching_triage.iter() {
                                                     {
                                                         let t_play = dt.clone();

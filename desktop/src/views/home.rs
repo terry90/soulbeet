@@ -3,8 +3,8 @@
 use client_core::models::PinTarget;
 use dioxus::prelude::*;
 use ui::{
-    use_i18n, use_player, IconCloudCheck, IconDiscover, IconDownload, IconLibrary, IconListPlus,
-    IconPlay, IconRefreshCw, IconShuffle, StudioNavSection, TrackRow, TrackRowState,
+    use_i18n, use_player, IconCloudCheck, IconDiscover, IconDownload, IconLibrary, IconPlay,
+    IconRefreshCw, IconShuffle, StudioNavSection, TrackRow, TrackRowState, SONG_ROWS,
 };
 
 use crate::desktop_state::{
@@ -175,6 +175,10 @@ pub fn HomeView() -> Element {
         let device = player.remote_device_id();
         spawn(async move {
             let tracks = crate::desktop_state::load_library_starred_tracks(&core).await;
+            let Ok(tracks) = tracks else {
+                studio.notices.show(t.library_favorites_failed().into());
+                return;
+            };
             if request == *play_request.peek()
                 && generation == player.state_signal().peek().queue_generation
                 && device == player.remote_device_id()
@@ -363,7 +367,7 @@ pub fn HomeView() -> Element {
                             }
                         }
                     }
-                    div { class: "space-y-1", role: "list",
+                    div { class: SONG_ROWS, role: "list",
                         for track in data.starred_tracks.iter() {
                             {
                                 let song_id = track.id.clone();
@@ -391,36 +395,24 @@ pub fn HomeView() -> Element {
                                     }
                                 };
                                 rsx! {
-                                    div {
+                                    TrackRow {
                                         key: "star-{track.id}",
-                                        class: "flex items-center gap-1",
-                                        div { class: "flex-1 min-w-0",
-                                            TrackRow {
-                                                title: track.title.clone(),
-                                                artist: track.artist.clone(),
-                                                album: track.album.clone(),
-                                                cover_art_url: track.cover_art_url.clone(),
-                                                duration_secs: track.duration_secs,
-                                                codec_badge: track.codec_badge.clone(),
-                                                is_playing: row_playing,
-                                                state: row_state,
-                                                on_play: move |_| play_starred.call(StarredPlay::Track(song_id.clone())),
-                                                on_keep: move |_| studio.keep_track(player, t_keep.clone()),
-                                                on_drop: move |_| studio.drop_track(player, t_drop.clone()),
-                                                on_star: move |next| studio.star_track(player, t_star.clone(), next),
-                                                on_rate: move |r| studio.rate_track(player, t_rate.clone(), r),
-                                                on_share: move |_| studio.open_share_track(&t_share),
-                                                on_inspect: move |_| studio.inspect_track(t_inspect.clone()),
-                                            }
-                                        }
-                                        button {
-                                            r#type: "button",
-                                            title: "{t.home_desktop_add_to_playlist()}",
-                                            aria_label: t.home_desktop_add_to_playlist_aria(&track.title),
-                                            class: "w-7 h-7 rounded-md inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-leaf-text hover:bg-beet-surface-high shrink-0 cursor-pointer transition-colors",
-                                            onclick: move |_| studio.open_add_to_playlist(t_pl.clone()),
-                                            IconListPlus { size: 14 }
-                                        }
+                                        title: track.title.clone(),
+                                        artist: track.artist.clone(),
+                                        album: track.album.clone(),
+                                        cover_art_url: track.cover_art_url.clone(),
+                                        duration_secs: track.duration_secs,
+                                        codec_badge: track.codec_badge.clone(),
+                                        is_playing: row_playing,
+                                        state: row_state,
+                                        on_play: move |_| play_starred.call(StarredPlay::Track(song_id.clone())),
+                                        on_keep: move |_| studio.keep_track(player, t_keep.clone()),
+                                        on_drop: move |_| studio.drop_track(player, t_drop.clone()),
+                                        on_star: move |next| studio.star_track(player, t_star.clone(), next),
+                                        on_rate: move |r| studio.rate_track(player, t_rate.clone(), r),
+                                        on_share: move |_| studio.open_share_track(&t_share),
+                                        on_inspect: move |_| studio.inspect_track(t_inspect.clone()),
+                                        on_add_to_playlist: move |_| studio.open_add_to_playlist(t_pl.clone()),
                                     }
                                 }
                             }
@@ -435,7 +427,7 @@ pub fn HomeView() -> Element {
                     h3 { class: "text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary",
                         "{t.home_desktop_recently_played_added()}"
                     }
-                    div { class: "space-y-1", role: "list",
+                    div { class: SONG_ROWS, role: "list",
                         for (idx, track) in data.recent_tracks.iter().take(12).enumerate() {
                             {
                                 let all = data.recent_tracks.clone();
@@ -464,38 +456,26 @@ pub fn HomeView() -> Element {
                                     }
                                 };
                                 rsx! {
-                                    div {
+                                    TrackRow {
                                         key: "rec-{track.id}",
-                                        class: "flex items-center gap-1",
-                                        div { class: "flex-1 min-w-0",
-                                            TrackRow {
-                                                title: track.title.clone(),
-                                                artist: track.artist.clone(),
-                                                album: track.album.clone(),
-                                                cover_art_url: track.cover_art_url.clone(),
-                                                duration_secs: track.duration_secs,
-                                                codec_badge: track.codec_badge.clone(),
-                                                is_playing: row_playing,
-                                                state: row_state,
-                                                on_play: move |_| studio.play_collection(player, all.clone(), idx, t.home_desktop_recently_played_added()),
-                                                on_keep: move |_| studio.keep_track(player, t_keep.clone()),
-                                                on_drop: move |_| studio.drop_track(player, t_drop.clone()),
-                                                on_star: move |next| studio.star_track(player, t_star.clone(), next),
-                                                on_rate: move |r| studio.rate_track(player, t_rate.clone(), r),
-                                                on_share: move |_| studio.open_share_track(&t_share),
-                                                on_inspect: move |_| studio.inspect_track(t_inspect.clone()),
-                                            }
-                                        }
-                                        if can_add_playlist {
-                                            button {
-                                                r#type: "button",
-                                                title: "{t.home_desktop_add_to_playlist()}",
-                                                aria_label: "{t.home_desktop_add_to_playlist_aria(&track.title)}",
-                                                class: "w-7 h-7 rounded-md inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-leaf-text hover:bg-beet-surface-high shrink-0 cursor-pointer transition-colors",
-                                                onclick: move |_| studio.open_add_to_playlist(t_pl.clone()),
-                                                IconListPlus { size: 14 }
-                                            }
-                                        }
+                                        title: track.title.clone(),
+                                        artist: track.artist.clone(),
+                                        album: track.album.clone(),
+                                        cover_art_url: track.cover_art_url.clone(),
+                                        duration_secs: track.duration_secs,
+                                        codec_badge: track.codec_badge.clone(),
+                                        is_playing: row_playing,
+                                        state: row_state,
+                                        on_play: move |_| studio.play_collection(player, all.clone(), idx, t.home_desktop_recently_played_added()),
+                                        on_keep: move |_| studio.keep_track(player, t_keep.clone()),
+                                        on_drop: move |_| studio.drop_track(player, t_drop.clone()),
+                                        on_star: move |next| studio.star_track(player, t_star.clone(), next),
+                                        on_rate: move |r| studio.rate_track(player, t_rate.clone(), r),
+                                        on_share: move |_| studio.open_share_track(&t_share),
+                                        on_inspect: move |_| studio.inspect_track(t_inspect.clone()),
+                                        on_add_to_playlist: can_add_playlist.then(|| {
+                                            EventHandler::new(move |()| studio.open_add_to_playlist(t_pl.clone()))
+                                        }),
                                     }
                                 }
                             }

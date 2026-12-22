@@ -108,9 +108,9 @@ impl Widths {
     }
 }
 
-const PILL: &str = "inline-flex items-center justify-center gap-[8px] shrink-0 h-[44px] sm:h-[40px] rounded-full border text-[14px] leading-[20px] whitespace-nowrap transition-[color,background-color,border-color,filter]";
-const CIRCLE: &str = "w-[44px] sm:w-[40px]";
-const WORDED: &str = "px-[16px]";
+pub(crate) const PILL: &str = "inline-flex items-center justify-center gap-[8px] shrink-0 h-[44px] sm:h-[40px] rounded-full border text-[14px] leading-[20px] whitespace-nowrap transition-[color,background-color,border-color,filter]";
+pub(crate) const CIRCLE: &str = "w-[44px] sm:w-[40px]";
+pub(crate) const WORDED: &str = "px-[16px]";
 
 fn cursor(held: bool, working: bool) -> &'static str {
     match (held, working) {
@@ -122,7 +122,7 @@ fn cursor(held: bool, working: bool) -> &'static str {
 
 /// A round button with an icon, and with its word where there is room for it.
 #[component]
-fn ToolButton(
+pub(crate) fn ToolButton(
     word: String,
     title: String,
     worded: bool,

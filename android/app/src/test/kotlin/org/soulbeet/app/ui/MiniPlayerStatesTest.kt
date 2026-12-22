@@ -255,7 +255,7 @@ class MiniPlayerStatesTest {
         assertFits(song.title)
         assertFits(song.artist)
         assertFits("Discover")
-        compose.onNodeWithContentDescription("Favorite").performTouchInput { click(center) }
+        compose.onNodeWithContentDescription("Add to favorites").performTouchInput { click(center) }
         compose.onNodeWithContentDescription("Pause").performTouchInput { click(center) }
         render("layout-landscape-idle", remote(FfiDevicePlatform.DESKTOP, "Studio PC", MediaPlaybackUiState()), "Play", 560)
         assertFits("Nothing playing")
@@ -306,7 +306,7 @@ class MiniPlayerStatesTest {
         root.performMouseInput { enter(title) }
         capture("hover-song")
         root.performMouseInput { exit(Offset(-1f, -1f)) }
-        for ((name, description) in listOf("devices" to "Connect devices", "favorite" to "Favorite", "pause" to "Pause")) {
+        for ((name, description) in listOf("devices" to "Connect devices", "favorite" to "Add to favorites", "pause" to "Pause")) {
             val point = compose.onNodeWithContentDescription(description).fetchSemanticsNode().boundsInRoot.center
             root.performMouseInput { enter(point) }
             capture("hover-$name")

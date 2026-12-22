@@ -207,7 +207,7 @@
     <string name="android_guard_protected_title">Protected Library Track</string>
     <string name="android_guard_remove_title">Remove from Library?</string>
     <string name="android_guard_row_drop_staging">Drop from Discovery staging</string>
-    <string name="android_guard_row_kept_hide">Kept on disk · unstar &amp; hide</string>
+    <string name="android_guard_row_kept_hide">Kept on disk · remove favorite &amp; hide</string>
     <string name="android_guard_row_perm_delete">Permanent delete from disk &amp; Beets</string>
     <string name="android_guard_row_unavailable">Unavailable (skipped)</string>
     <string name="android_guard_shared_title">Shared Household Track</string>
@@ -235,7 +235,7 @@
     <string name="android_library_cat_cached">Cached</string>
     <string name="android_library_cat_discovery">Discovery</string>
     <string name="android_library_cat_playlists">Playlists</string>
-    <string name="android_library_cat_starred">Starred</string>
+    <string name="android_library_cat_starred">Favorites</string>
     <string name="android_library_cat_tracks">Tracks</string>
     <string name="android_library_delete_album">Delete Album</string>
     <string name="android_library_delete_playlist">Delete Playlist</string>
@@ -252,14 +252,13 @@
     <string name="android_library_empty_discovery">No pending discovery tracks.</string>
     <string name="android_library_empty_playlist_tracks">No tracks in this playlist.</string>
     <string name="android_library_empty_playlists">No custom playlists yet. Tap + New Playlist to create one.</string>
-    <string name="android_library_empty_starred">No starred tracks yet.</string>
     <string name="android_library_filter_tracks_hint">Filter tracks by title, artist, or album...</string>
     <string name="android_library_load_more_tracks">Load more tracks (%1$s / %2$s)</string>
     <string name="android_library_loading_albums">Loading albums...</string>
     <string name="android_library_loading_artists">Loading artists...</string>
     <string name="android_library_loading_cached">Loading cached tracks...</string>
     <string name="android_library_loading_playlists">Loading playlists...</string>
-    <string name="android_library_loading_starred">Loading starred tracks...</string>
+    <string name="android_library_loading_starred">Loading favorites...</string>
     <string name="android_library_no_downloads_offline">No downloads yet</string>
     <string name="android_library_no_downloads_offline_hint">When you\'re online, download an album or playlist to listen here.</string>
     <string name="android_library_no_tracks_synced">No tracks synced yet</string>
@@ -289,7 +288,6 @@
     <string name="android_library_syncing_artists">Syncing artists...</string>
     <string name="android_library_syncing_cached">Syncing cached tracks...</string>
     <string name="android_library_syncing_playlists">Syncing playlists...</string>
-    <string name="android_library_syncing_starred">Syncing starred tracks...</string>
     <string name="android_library_syncing_tracks">Syncing tracks...</string>
     <string name="android_library_top_tracks_upper">TOP TRACKS</string>
     <string name="android_living_active_summary">%1$s of %2$s active</string>
@@ -316,7 +314,7 @@
     <string name="android_lyrics_fetch">Fetch Lyrics</string>
     <string name="android_lyrics_none_saved">No synced lyrics saved yet</string>
     <string name="android_lyrics_not_found">No lyrics found for this track</string>
-    <string name="android_mix_awaiting_body">Play or star songs to help Soulbeet choose music for you. New picks will appear here.</string>
+    <string name="android_mix_awaiting_body">Play songs or add favorites to help Soulbeet choose music for you. New picks will appear here.</string>
     <string name="android_mix_awaiting_fill">Waiting for picks</string>
     <string name="android_mix_awaiting_title">Waiting for picks</string>
     <string name="android_mix_badge_mix">MIX</string>
@@ -512,8 +510,8 @@
     <string name="android_player_source_direct_stream">Direct Server Stream</string>
     <string name="android_player_source_library">Soulbeet Library</string>
     <string name="android_player_source_offline_cache">Local Offline Cache</string>
-    <string name="android_player_star_and_keep_cd">Favorite and Keep</string>
-    <string name="android_player_star_cd">Favorite</string>
+    <string name="android_player_star_and_keep_cd">Add to favorites and keep</string>
+    <string name="android_player_star_cd">Add to favorites</string>
     <string name="android_player_track_radio_cd">Start track radio</string>
     <string name="android_player_unmute_remote_cd">Unmute remote device</string>
     <string name="android_player_unstar_cd">Remove from favorites</string>
@@ -680,7 +678,7 @@
     <string name="android_settings_autopin_seasonal">Seasonal mixes</string>
     <string name="android_settings_autopin_seasonal_sub">Download current seasonal mixes.</string>
     <string name="android_settings_autopin_starred">Favorites</string>
-    <string name="android_settings_autopin_starred_sub">Save songs you star for offline listening.</string>
+    <string name="android_settings_autopin_starred_sub">Save your favorites for offline listening.</string>
     <string name="android_settings_autopin_wifi">Unmetered networks only</string>
     <string name="android_settings_autopin_wifi_sub">Skip metered connections, including metered Wi-Fi. Manual downloads can still use mobile data.</string>
     <string name="android_settings_cache_summary">%1$s · %2$s (%3$s temporary)</string>
@@ -890,7 +888,7 @@
     <string name="android_sound_signature_sounds">Signature Sounds</string>
     <string name="android_sound_signature_sub">Tap any style to open a mood session around it</string>
     <string name="android_sound_stat_explored">Library Explored</string>
-    <string name="android_sound_stat_favorites">Starred Favorites</string>
+    <string name="android_sound_stat_favorites">Favorites</string>
     <string name="android_sound_stat_plays">Total Plays</string>
     <string name="android_sound_stat_songs">Songs in Library</string>
     <string name="android_sound_subtitle">What you return to, what is rising, and the eras that anchor your library.</string>
@@ -958,8 +956,8 @@
     <string name="android_widget_ready_to_play">Ready to Play</string>
     <string name="android_widget_sign_in_sub">Tap to pair with your music library</string>
     <string name="android_widget_sign_in_title">Sign in to Soulbeet</string>
-    <string name="android_widget_star">Star</string>
-    <string name="android_widget_starred">Starred</string>
+    <string name="android_widget_star">Add to favorites</string>
+    <string name="android_widget_starred">Remove from favorites</string>
     <string name="android_widget_tap_play_resume">Tap Play to resume listening</string>
     <string name="android_widget_your_library">Your Library</string>
     <string name="app_name">Soulbeet</string>
@@ -991,6 +989,28 @@
         <item quantity="one">Too many attempts. Try again in %1$d second.</item>
         <item quantity="other">Too many attempts. Try again in %1$d seconds.</item>
     </plurals>
+    <plurals name="care_n_plays">
+        <item quantity="one">%1$d play</item>
+        <item quantity="other">%1$d plays</item>
+    </plurals>
+    <string name="dashboard_albums_and_artists">%1$s · %2$s</string>
+    <string name="dashboard_empty_title">Your library has no indexed tracks yet</string>
+    <string name="dashboard_genres_title">Genres</string>
+    <string name="dashboard_most_played_tracks">Most Played Tracks</string>
+    <string name="dashboard_no_artist_plays">No artist play history recorded yet.</string>
+    <string name="dashboard_no_genres_indexed">No genre tags indexed yet.</string>
+    <string name="dashboard_no_genres_yet">No genre tags yet</string>
+    <string name="dashboard_no_plays_yet">No plays yet</string>
+    <string name="dashboard_no_track_plays">No track play history recorded yet.</string>
+    <string name="dashboard_rated_unrated">%1$s rated · %2$s unrated</string>
+    <string name="dashboard_rating_dist">Rating Distribution</string>
+    <string name="dashboard_rating_health">Rating Health</string>
+    <string name="dashboard_runtime">%1$s runtime</string>
+    <string name="dashboard_top_artist">Top: %1$s</string>
+    <string name="dashboard_top_genre_line">Top genre: %1$s</string>
+    <string name="dashboard_top_genres">Top Genres</string>
+    <string name="dashboard_top_played_artists">Top Played Artists</string>
+    <string name="dashboard_total_plays">Total Plays</string>
     <string name="downloads_adding_to_library">Adding to library</string>
     <string name="downloads_already_in">%1$d already in your library</string>
     <string name="downloads_batch_cancelled">%1$d cancelled</string>
@@ -1120,14 +1140,33 @@
     <string name="guard_hide_from_mixes">Hide from my mixes</string>
     <string name="guard_protected_body">The song stays in the library. You’ll remove it from your favorites and set your rating to 1 star.</string>
     <string name="library_added_to_playlist_toast">Added to \"%1$s\"</string>
+    <plurals name="library_album_count">
+        <item quantity="one">%1$d album</item>
+        <item quantity="other">%1$d albums</item>
+    </plurals>
+    <plurals name="library_artist_count">
+        <item quantity="one">%1$d artist</item>
+        <item quantity="other">%1$d artists</item>
+    </plurals>
     <string name="library_clear_filter">Clear filter</string>
     <string name="library_copy_suffix">%1$s (Copy)</string>
     <string name="library_created_playlist_toast">Created playlist \"%1$s\"</string>
     <string name="library_duplicate">Duplicate</string>
     <string name="library_empty_tracks_query">No tracks match “%1$s”</string>
+    <string name="library_favorites_connect">Connect Navidrome</string>
+    <string name="library_favorites_failed">Couldn’t load favorites</string>
+    <string name="library_favorites_failed_hint">Your music server didn’t respond. Try again in a moment.</string>
+    <string name="library_favorites_find">Find a song</string>
+    <string name="library_favorites_none_hint">Tap the heart on any song to find it here.</string>
+    <string name="library_favorites_offline_hint">No favorite is saved on this device. Go online to see them all.</string>
+    <string name="library_favorites_refresh_failed">Couldn’t refresh</string>
+    <string name="library_favorites_unlinked">Connect your music library</string>
+    <string name="library_favorites_unlinked_hint">Link Navidrome to see your favorite songs.</string>
     <string name="library_load_more_failed">Couldn\'t load more tracks</string>
     <string name="library_load_tracks_failed">Couldn\'t load your tracks</string>
     <string name="library_loading_all_tracks">Loading all tracks…</string>
+    <string name="library_loading_stats">Loading library stats...</string>
+    <string name="library_no_starred_yet">Your favorite songs</string>
     <string name="library_offline_incomplete">Download the rest (%1$s of %2$s)</string>
     <string name="library_offline_keep">Keep offline</string>
     <string name="library_offline_loading">Stop download (%1$s of %2$s)</string>
@@ -1140,8 +1179,16 @@
     <string name="library_refresh_failed">Couldn\'t refresh. Last updated %1$s</string>
     <string name="library_search_failed">Couldn\'t search for “%1$s”</string>
     <string name="library_searching_for">Searching for “%1$s”…</string>
+    <string name="library_sections_aria">Library sections</string>
     <string name="library_sort_failed">Couldn\'t sort your tracks</string>
     <string name="library_sorting_tracks">Sorting…</string>
+    <plurals name="library_starred_track_count">
+        <item quantity="one">%1$s song</item>
+        <item quantity="other">%1$s songs</item>
+    </plurals>
+    <string name="library_stats_failed">Couldn’t load statistics</string>
+    <string name="library_tab_stats">Stats</string>
+    <string name="library_title">Library</string>
     <string name="mix_detail_actions_menu_aria">Mix actions</string>
     <string name="mix_detail_refresh_failed_toast">Refresh failed: %1$s</string>
     <string name="mix_detail_refresh_mix">Refresh Mix</string>
@@ -1152,8 +1199,17 @@
     <string name="modal_cancel">Cancel</string>
     <string name="modal_close">Close</string>
     <string name="modal_lossy_chip">LOSSY · %1$s</string>
+    <string name="modal_offline_only">Offline Only</string>
+    <string name="modal_retry">Retry</string>
     <string name="modal_select_all">Select all</string>
+    <string name="player_heart_add_failed">Couldn’t add “%1$s” to favorites. %2$s</string>
+    <string name="player_heart_reason_gone">It is no longer in your library.</string>
+    <string name="player_heart_reason_refused">Your server didn’t accept the change.</string>
+    <string name="player_heart_reason_unsaved">It couldn’t be saved on this device.</string>
+    <string name="player_heart_reason_unsent">Your server couldn’t be reached.</string>
+    <string name="player_heart_remove_failed">Couldn’t remove “%1$s” from favorites. %2$s</string>
     <string name="player_lossless">Lossless</string>
+    <string name="player_shuffle">Shuffle</string>
     <plurals name="search_already_downloading">
         <item quantity="one">Track is already downloading</item>
         <item quantity="other">%1$d tracks are already downloading</item>
@@ -1334,6 +1390,7 @@
         <item quantity="other">Added %1$d tracks up next</item>
     </plurals>
     <string name="share_added_queue_single">Added to queue</string>
+    <string name="share_play_all">Play All</string>
     <string name="share_playing_next_single">Playing next</string>
     <string name="share_target_label">Import to Soulbeet</string>
     <string name="share_title_album">Share Album</string>
