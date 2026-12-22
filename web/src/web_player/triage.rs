@@ -132,7 +132,7 @@ mod tests {
             discovery_track_id: silver.discovery_track_id.clone(),
             title: "Silver".into(),
         };
-        pending.hide(dropped.clone());
+        pending.hide(dropped.clone(), ui::Removal::Drop);
         assert_eq!(
             drop_standing(&pending, |key| key == dropped.undo_key(), &silver),
             DropStanding::Undoable(dropped.undo_key())

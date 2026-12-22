@@ -89,10 +89,10 @@ class UndoHostTest {
         host.offer(offer("b", group = "removals", alone = true))
         runCurrent()
         assertEquals(listOf("commit a"), done)
-        assertTrue(host.isOpen("queue"))
         host.offer(offer("b", group = "removals", alone = true))
         runCurrent()
         assertEquals(listOf("commit a", "commit b"), done)
+        assertTrue(host.undo("queue"))
     }
 
     @Test

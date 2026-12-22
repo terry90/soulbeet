@@ -376,7 +376,7 @@ impl UndoHost {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -411,7 +411,7 @@ mod tests {
         assert_eq!(stack.close_all(), ["queue"]);
     }
 
-    type Log = Rc<RefCell<Vec<String>>>;
+    pub(crate) type Log = Rc<RefCell<Vec<String>>>;
 
     fn logged(log: &Log, key: &str) -> UndoOffer {
         let (undo, commit, leave) = (log.clone(), log.clone(), log.clone());
@@ -427,7 +427,7 @@ mod tests {
     }
 
     /// Runs `script` against a host whose pages come and go, on a clock that only the test moves.
-    fn with_host<F: Future<Output = ()> + 'static>(
+    pub(crate) fn with_host<F: Future<Output = ()> + 'static>(
         script: impl FnOnce(UndoHost, Log, Signal<bool>) -> F + 'static,
     ) -> Vec<String> {
         #[component]
