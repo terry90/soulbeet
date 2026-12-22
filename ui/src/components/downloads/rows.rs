@@ -60,6 +60,37 @@ pub struct ListRow {
     pub opens_details: bool,
 }
 
+impl ListRow {
+    fn song(&self, item: &str) -> Option<SongStatus> {
+        (self.songs.iter())
+            .find(|song| song.item == item)
+            .map(|song| song.status)
+    }
+
+    /// Whether the row has this download and does not offer to import it.
+    pub(super) fn has_moved_on(&self, item: &str) -> bool {
+        let is_its_own = [item, &format!("item:{item}")].contains(&self.key.as_str())
+            || self.song(item).is_some();
+        is_its_own && (self.import.as_ref()).is_none_or(|import| import.item != item)
+    }
+
+    /// Whether this download is over or starts from the beginning, so that nothing chosen for its
+    /// import is of use any more. An import on its way can still come back.
+    pub(super) fn needs_no_import(&self, item: &str) -> bool {
+        self.has_moved_on(item)
+            && match self.song(item) {
+                Some(status) => matches!(
+                    status,
+                    SongStatus::Queued
+                        | SongStatus::Downloading(_)
+                        | SongStatus::InLibrary
+                        | SongStatus::Cancelled
+                ),
+                None => self.section == TransferSection::Completed || !self.stoppable.is_empty(),
+            }
+    }
+}
+
 pub fn transfer_row(t: Translator, card: &TransferCard) -> ListRow {
     let section = card.section();
     let offer = card.offer();

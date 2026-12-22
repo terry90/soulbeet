@@ -8,12 +8,16 @@ use std::rc::Rc;
 
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
-use shared::download::{ImportChoice, MatchChoices};
+use shared::download::ImportChoice;
+use shared::matching::ImportWay;
 use shared::transfers::{SongStatus, TransferAction, TransferSection};
 use soulbeet_i18n::{use_i18n, Translator};
 
 use super::focus;
-use super::picker::{use_picker_draft, ChoicesLoader, PickerBody, PickerNotice};
+use super::picker::{
+    edit_draft, forget_drafts, peek_draft, ChoicesLoader, FactLine, PickerBody, PickerNotice,
+    Reload,
+};
 use super::rows::{ImportTarget, ListRow, RowEnd, SongRow};
 use crate::{
     button_classes, restore_focus_to_trigger, ButtonShape, ButtonSize, ButtonVariant,
@@ -34,16 +38,6 @@ pub type ImportHandler =
 /// Stops the downloads of these items. Resolves to why the server refused, if it did.
 pub type StopHandler = Callback<Vec<String>, Pin<Box<dyn Future<Output = Result<(), String>>>>>;
 
-/// The matches of a row, for a client that shows them its own way.
-#[derive(Clone, PartialEq)]
-pub struct MatchesShown {
-    pub choices: MatchChoices,
-    pub busy: bool,
-    /// Why the last choice was refused.
-    pub refusal: Option<String>,
-    pub on_choose: Callback<ImportChoice>,
-}
-
 /// What a list asks its client to do.
 #[derive(Clone, Copy, PartialEq)]
 pub struct ListHandlers {
@@ -53,8 +47,6 @@ pub struct ListHandlers {
     pub stop: Option<StopHandler>,
     pub load_choices: ChoicesLoader,
     pub import: ImportHandler,
-    /// Shows the matches in place of the shared picker.
-    pub matches: Option<Callback<MatchesShown, Element>>,
     /// Shows the sources of the row with this key inside its card, in place of
     /// `TransferAction::PickSource`.
     pub sources: Option<Callback<String, Element>>,
@@ -122,17 +114,12 @@ fn section_id(section: TransferSection) -> &'static str {
 /// The items the server was asked to stop, in every list: the drawer and Activity show the same
 /// downloads, and a row is built anew in another section.
 static STOPPING: GlobalSignal<HashSet<String>> = Signal::global(HashSet::new);
-/// What the server refused, by the key of the row.
-static REFUSED: GlobalSignal<HashMap<String, Refusal>> = Signal::global(HashMap::new);
-
-#[derive(Clone, PartialEq)]
-struct Refusal {
-    asked: Asked,
-    reason: String,
-}
+/// What the server refused, by the key of the row. Each kind has a place of its own on the row,
+/// so one reason never takes that of another.
+static REFUSED: GlobalSignal<HashMap<(String, Asked), String>> = Signal::global(HashMap::new);
 
 /// What the server is asked for, with the kept download it is about.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 enum Asked {
     Stop,
     Matches(String),
@@ -151,6 +138,12 @@ impl Asked {
     }
 }
 
+fn forget(place: &(String, Asked)) {
+    if REFUSED.peek().contains_key(place) {
+        REFUSED.write().remove(place);
+    }
+}
+
 /// Where a row stands. In another place it is built anew.
 type Place = (String, TransferSection, bool, Option<String>);
 
@@ -159,11 +152,14 @@ fn place(row: &ListRow) -> Place {
     (row.key.clone(), row.section, row.main.is_some(), import)
 }
 
-/// What the rows of one list share.
+/// What the rows of one list share. A row in another place is built anew and goes on with it.
 #[derive(Clone, Copy, PartialEq)]
 struct Shared {
     /// The rows whose songs are shown, by key.
     open: Signal<HashSet<String>>,
+    /// Whose matches, or sources, are shown inside their card, and whose matches load.
+    panels: Signal<HashSet<String>>,
+    loading: Signal<HashSet<String>>,
     /// The row with the keyboard focus.
     focused: CopyValue<Option<Place>>,
     /// Asks something of the server for the row with this key.
@@ -178,7 +174,7 @@ fn use_shared(is_shown: Option<Signal<bool>>) -> Shared {
     let open = use_signal(HashSet::<String>::new);
     let notices = try_use_context::<Notices>();
     let ask = use_callback(move |(key, asked, request): (String, Asked, Request)| {
-        REFUSED.write().remove(&key);
+        let place = (key, asked);
         // Its listener hears the answer also after leaving the list.
         spawn_forever(async move {
             let Err(reason) = request.await else {
@@ -189,11 +185,13 @@ fn use_shared(is_shown: Option<Signal<bool>>) -> Shared {
             if let Some(notices) = notices.filter(|_| !in_sight) {
                 notices.show(reason.clone());
             }
-            REFUSED.write().insert(key, Refusal { asked, reason });
+            REFUSED.write().insert(place, reason);
         });
     });
     Shared {
         open,
+        panels: use_signal(HashSet::new),
+        loading: use_signal(HashSet::new),
         focused: use_hook(|| CopyValue::new(None)),
         ask,
     }
@@ -239,18 +237,25 @@ pub fn TransferList(
         focused.set(None);
         focus(list.peek().clone());
     }
-    // A download that starts over starts without the reasons of the last one.
+    // A download that starts over starts without the reasons and the picks of the last one. One
+    // that is only not on the list, as while the connection is gone, keeps them.
+    let mut panels = shared.panels;
     use_effect(use_reactive((&rows,), move |(rows,)| {
-        let is_over = |key: &String, refusal: &Refusal| {
-            !rows
-                .iter()
-                .any(|row| row.key == *key && refusal.asked.is_offered(row))
+        let is_over = |(key, asked): &(String, Asked)| {
+            (rows.iter()).any(|row| row.key == *key && !asked.is_offered(row))
         };
-        if handlers.stop.is_some() && REFUSED.peek().iter().any(|(key, r)| is_over(key, r)) {
-            REFUSED
-                .write()
-                .retain(|key, refusal| !is_over(key, refusal));
+        if REFUSED.peek().keys().any(is_over) {
+            REFUSED.write().retain(|place, _| !is_over(place));
         }
+        // A row that shows its sources has nothing to import.
+        let has_moved_on = |item: &String| {
+            (rows.iter())
+                .any(|row| row.main != Some(TransferAction::PickSource) && row.has_moved_on(item))
+        };
+        if panels.peek().iter().any(has_moved_on) {
+            panels.write().retain(|item| !has_moved_on(item));
+        }
+        forget_drafts(|item| rows.iter().any(|row| row.needs_no_import(item)));
     }));
     let mut rows = rows;
     rows.sort_by_key(|row| row.section);
@@ -400,57 +405,82 @@ fn Section(
 fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Element {
     use TransferAction as Action;
     let t = use_i18n();
-    // The matches, or the sources, are open inside the card.
-    let mut panel_open = use_signal(|| false);
-    let mut loading = use_signal(|| false);
-    let draft = use_picker_draft();
     let is_busy = row.busy;
+    // The matches of a kept song belong to the song, so they stay open while its row moves.
+    let panel = match &row.import {
+        Some(target) => target.item.clone(),
+        None => row.key.clone(),
+    };
+    let (mut panels, mut loading) = (shared.panels, shared.loading);
+    let is_open = panels.read().contains(&panel);
+    let is_loading = loading.read().contains(&panel);
+    // Only a picker that was opened here takes the keyboard focus.
+    let mut opened_here = use_signal(|| false);
 
     let key = row.key.clone();
     let load = use_callback(move |target: ImportTarget| {
-        if is_busy || *loading.peek() {
+        if is_busy || loading.peek().contains(&target.item) {
             return;
         }
-        loading.set(true);
+        loading.write().insert(target.item.clone());
+        let place = (key.clone(), Asked::Matches(target.item.clone()));
+        // Beside the old matches the reason stays until there is an answer.
+        if !panels.peek().contains(&target.item) {
+            forget(&place);
+            forget(&(key.clone(), Asked::Import(target.item.clone())));
+        }
         let answer = handlers.load_choices.call(target.item.clone());
-        let asked = Asked::Matches(target.item.clone());
+        let (key, asked) = place.clone();
         let request = Box::pin(async move {
             let answer = answer.await;
-            let Ok(is_awaited) = loading
-                .try_write()
-                .map(|mut loading| std::mem::take(&mut *loading))
-            else {
-                // The row was built anew, and still says why there are none.
-                return answer.map(|_| ());
+            let is_awaited =
+                (loading.try_write()).is_ok_and(|mut loading| loading.remove(&target.item));
+            let choices = match answer {
+                Ok(choices) => choices,
+                // A failed reopen still shows the list it loaded before.
+                Err(reason) => {
+                    let has_matches = peek_draft(&target.item, |draft| draft.found.is_some());
+                    if is_awaited && has_matches == Some(true) {
+                        panels.write().insert(target.item);
+                    }
+                    return Err(reason);
+                }
             };
+            forget(&place);
             if !is_awaited {
                 return Ok(());
             }
-            match answer {
-                Ok(choices) => {
-                    draft.fill(choices, &target.item, target.batch_label.as_deref());
-                    panel_open.set(true);
-                    Ok(())
-                }
-                // A failed reopen still shows the list it loaded before.
-                Err(reason) => {
-                    panel_open.set(draft.has_choices());
-                    Err(reason)
-                }
+            let is_pick_gone = edit_draft(&target.item, |draft| {
+                draft.fill(choices, &target.item, target.batch_label.as_deref())
+            });
+            if is_pick_gone {
+                let place = (place.0, Asked::Import(target.item.clone()));
+                REFUSED
+                    .write()
+                    .insert(place, t.downloads_refused_match().to_string());
             }
+            let is_new = panels.write().insert(target.item);
+            if let Ok(mut opened_here) = opened_here.try_write() {
+                *opened_here = is_new;
+            }
+            Ok(())
         });
-        shared.ask.call((key.clone(), asked, request));
+        shared.ask.call((key, asked, request));
     });
     let (key, target) = (row.key.clone(), row.import.clone());
     let import = use_callback(move |choice: ImportChoice| {
         let Some(target) = target.clone().filter(|_| !is_busy) else {
             return;
         };
-        loading.set(false);
-        let request = handlers.import.call((target.item.clone(), choice));
-        shared
-            .ask
-            .call((key.clone(), Asked::Import(target.item), request));
+        loading.write().remove(&target.item);
+        let way = ImportWay::of(&choice);
+        if way.is_some() || peek_draft(&target.item, |draft| draft.asked.is_some()) == Some(true) {
+            edit_draft(&target.item, |draft| draft.asked = way);
+        }
+        let place = (key.clone(), Asked::Import(target.item.clone()));
+        forget(&place);
+        let request = handlers.import.call((target.item, choice));
+        shared.ask.call((place.0, place.1, request));
     });
     let key = row.key.clone();
     let stop = use_callback(move |mut items: Vec<String>| {
@@ -458,6 +488,7 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
         let Some(stop) = handlers.stop.filter(|_| !items.is_empty()) else {
             return;
         };
+        forget(&(key.clone(), Asked::Stop));
         STOPPING.write().extend(items.iter().cloned());
         let answer = stop.call(items.clone());
         let request = Box::pin(async move {
@@ -468,18 +499,18 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
         shared.ask.call((key.clone(), Asked::Stop, request));
     });
     let (key, target) = (row.key.clone(), row.import.clone());
-    let stoppable = row.stoppable.clone();
+    let (stoppable, own_panel) = (row.stoppable.clone(), panel.clone());
     let act = use_callback(move |action: TransferAction| match (action, &target) {
         (Action::ChooseMatch, Some(target)) => load.call(target.clone()),
         (Action::TryAgain | Action::MatchAgain, Some(_)) => import.call(ImportChoice::Auto),
         (Action::CurrentTags, Some(_)) => import.call(ImportChoice::AsIs),
         (Action::StopDownloads, _) => stop.call(stoppable.clone()),
-        (Action::PickSource, _) if handlers.sources.is_some() => panel_open.set(true),
+        (Action::PickSource, _) if handlers.sources.is_some() => {
+            panels.write().insert(own_panel.clone());
+        }
         _ => handlers.on_action.call((key.clone(), action)),
     });
 
-    let is_loading = loading();
-    let is_open = panel_open();
     // While its matches load or show, the button is about them.
     let main = match row.main {
         Some(_) if row.import.is_some() && (is_loading || is_open) => Some(Action::ChooseMatch),
@@ -506,7 +537,9 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
             MainButton {
                 word,
                 waits,
+                // What is open can be hidden also while it is imported or loads again.
                 waiting: match row.import {
+                    Some(_) if is_open => None,
                     Some(_) if is_busy => Some(importing),
                     Some(_) if is_loading => Some(finding),
                     None if is_busy => Some(word),
@@ -518,7 +551,8 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
                 expanded: has_panel.then_some(is_open),
                 onclick: move |()| {
                     if is_open && has_panel {
-                        panel_open.set(false);
+                        panels.write().remove(&panel);
+                        opened_here.set(false);
                     } else {
                         act.call(action);
                     }
@@ -526,24 +560,42 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
             }
         }
     });
-    let refusal = (REFUSED.read().get(&row.key))
-        .filter(|refusal| refusal.asked.is_offered(&row))
-        .cloned();
-    // Why an import was refused stands beside the buttons that asked for it.
-    let choices = draft.choices().filter(|_| is_open && row.import.is_some());
-    let (beside, below) = match refusal {
-        Some(Refusal {
-            asked: Asked::Import(_),
-            reason,
-        }) if choices.is_some() => (Some(reason), None),
-        refusal => (None, refusal.map(|refusal| refusal.reason)),
+    let refused = |asked: Asked| {
+        (REFUSED.read().get(&(row.key.clone(), asked.clone())))
+            .filter(|_| asked.is_offered(&row))
+            .cloned()
     };
-    let key = row.key.clone();
-    let forget = use_callback(move |()| {
-        if REFUSED.peek().contains_key(&key) {
-            REFUSED.write().remove(&key);
+    let not_stopped = refused(Asked::Stop);
+    // While the picker is open, an answer to what was asked in it stands in it.
+    let picker = row.import.clone().filter(|_| is_open);
+    let (mut below, mut in_picker, mut reload) = (None, None, None);
+    if let Some(ImportTarget { item, .. }) = &row.import {
+        let not_found = refused(Asked::Matches(item.clone()));
+        let not_imported = refused(Asked::Import(item.clone()));
+        let asked_inside = peek_draft(item, |draft| draft.asked.is_some()) == Some(true);
+        match picker.clone() {
+            Some(target) => {
+                reload = not_found.map(|reason| Reload {
+                    reason,
+                    loading: is_loading,
+                    on_again: Callback::new(move |()| load.call(target.clone())),
+                });
+                match asked_inside {
+                    true => in_picker = not_imported,
+                    false => below = not_imported,
+                }
+            }
+            None => below = not_imported.or(not_found),
         }
-    });
+    }
+    let forget_import = {
+        let (key, target) = (row.key.clone(), row.import.clone());
+        use_callback(move |()| {
+            if let Some(target) = &target {
+                forget(&(key.clone(), Asked::Import(target.item.clone())));
+            }
+        })
+    };
     let has_songs = !row.songs.is_empty();
     let songs_open = has_songs && shared.open.read().contains(&row.key);
     let toggle_songs = {
@@ -597,18 +649,7 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
             }
             if !row.note.is_empty() {
                 span { class: "block text-[13px] leading-[1.5] text-beet-text-primary [overflow-wrap:anywhere]",
-                    // A part that does not fit goes to the next line as a whole.
-                    for (nth, part) in row.note.iter().enumerate() {
-                        if nth > 0 {
-                            " "
-                        }
-                        span { class: "inline-block",
-                            "{part}"
-                            if nth + 1 < row.note.len() {
-                                " ·"
-                            }
-                        }
-                    }
+                    FactLine { facts: row.note.clone() }
                 }
             }
         }
@@ -686,14 +727,20 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
                 }
             }
             div { class: if wide { "pl-[56px]" } else { "" },
+                PickerNotice { text: not_stopped }
                 PickerNotice { text: below }
             }
-            if let Some(choices) = choices {
-                match handlers.matches {
-                    Some(show) => show.call(MatchesShown { choices, busy: is_busy, refusal: beside, on_choose: import }),
-                    None => rsx! {
-                        PickerBody { draft, choices, busy: is_busy, refusal: beside, on_choose: import, on_change: forget }
-                    },
+            if let Some(ImportTarget { item, .. }) = picker {
+                PickerBody {
+                    key: "{item}",
+                    item,
+                    busy: is_busy,
+                    wide,
+                    reload,
+                    refusal: in_picker,
+                    autofocus: opened_here(),
+                    on_import: import,
+                    on_change: forget_import,
                 }
             } else if let Some(show) = handlers.sources.filter(|_| is_open) {
                 {show.call(row.key.clone())}
@@ -979,7 +1026,7 @@ mod tests {
     use super::super::rows::transfer_row;
     use super::*;
     use dioxus::core::{ElementId, Mutation};
-    use shared::download::{DownloadProgress, DownloadState as State, MatchKind};
+    use shared::download::{DownloadProgress, DownloadState as State, MatchChoices, MatchKind};
     use shared::transfers::transfer_cards;
     use soulbeet_i18n::Locale;
     use std::cell::{Cell, RefCell};
@@ -1093,7 +1140,6 @@ mod tests {
                         })
                             as Pin<Box<dyn Future<Output = Result<(), String>>>>
                     }),
-                    matches: None,
                     sources: None,
                 };
                 let shown = use_signal(|| rows);
@@ -1388,8 +1434,11 @@ mod tests {
         let (mut dom, clicks) = waiting(vec![kept(song("Unsure.flac", State::ImportSkipped))]);
         let picker = crate::click_and_find(&mut dom, clicks[0], "click");
         asked();
-        for button in picker {
-            crate::click(&mut dom, button);
+        let ways: Vec<_> = (picker.into_iter())
+            .flat_map(|button| crate::click_and_find(&mut dom, button, "click"))
+            .collect();
+        for way in ways {
+            crate::click(&mut dom, way);
         }
         assert_eq!(asked(), ["import Unsure.flac AsSingletons"]);
         answer(&mut dom);
@@ -1397,6 +1446,184 @@ mod tests {
         assert_eq!(page.matches("The files are gone.").count(), 1, "{page}");
         let reason = after(&page, "Import tracks separately");
         assert!(reason.contains("The files are gone."), "{page}");
+    }
+
+    const PICKED: &str = r#"import Unsure.flac Candidate { data_source: "MusicBrainz", id: "r2" }"#;
+
+    fn editions() -> MatchChoices {
+        let edition = |id: &str| shared::download::MatchCandidate {
+            data_source: "MusicBrainz".into(),
+            id: id.into(),
+            artist: "Hollow Pines".into(),
+            title: "Night Garden".into(),
+            album: None,
+            year: None,
+            country: None,
+            disambig: None,
+            per_mille: 700,
+            differs: vec![],
+            length_secs: None,
+            tracks: None,
+        };
+        MatchChoices {
+            kind: MatchKind::Album,
+            candidates: vec![edition("r1"), edition("r2")],
+            missing_tags: false,
+        }
+    }
+
+    /// A row whose matches are open with the second one picked: its button, and what can be
+    /// clicked in the picker.
+    fn picked(rows: Vec<DownloadProgress>) -> (VirtualDom, ElementId, Vec<ElementId>) {
+        CHOICES.set(Some(Ok(editions())));
+        let (mut dom, clicks) = waiting(rows);
+        let picker = crate::click_and_find(&mut dom, clicks[0], "click");
+        dom.in_scope(ScopeId::ROOT, || {
+            edit_draft("Unsure.flac", |draft| {
+                draft.picked = draft.found.as_ref().map(|found| found.candidates[1].key());
+            })
+        });
+        crate::settle_and_find(&mut dom, "click");
+        assert_eq!(asked(), ["matches Unsure.flac"]);
+        (dom, clicks[0], picker)
+    }
+
+    fn unsure() -> DownloadProgress {
+        kept(song("Unsure.flac", State::ImportSkipped))
+    }
+
+    fn picks(page: &str) -> usize {
+        page.matches("checked=true").count()
+    }
+
+    #[test]
+    fn the_picker_can_be_hidden_while_it_imports_and_sends_nothing_twice() {
+        let (mut dom, button, picker) = picked(vec![unsure()]);
+        for _ in 0..2 {
+            for target in &picker {
+                crate::click(&mut dom, *target);
+            }
+        }
+        assert_eq!(asked(), [PICKED]);
+        let page = html(&dom);
+        assert!(says(&page, "Hide matches"), "{page}");
+        crate::click(&mut dom, button);
+        let page = html(&dom);
+        assert!(says(&page, "Importing…"), "{page}");
+        assert!(!page.contains("radiogroup"), "{page}");
+        crate::click(&mut dom, button);
+        assert_eq!(asked(), [] as [&str; 0]);
+
+        // Hidden, the reason stands at the button of the card.
+        answer(&mut dom);
+        let page = html(&dom);
+        assert_eq!(page.matches("The files are gone.").count(), 1, "{page}");
+        assert!(says(&page, "Choose match"), "{page}");
+        // Shown again, the listener finds the choice as it was.
+        asked();
+        CHOICES.set(Some(Ok(editions())));
+        crate::click(&mut dom, button);
+        assert_eq!(picks(&html(&dom)), 1, "{}", html(&dom));
+    }
+
+    #[test]
+    fn a_refused_choice_stays_with_its_reason_in_the_picker() {
+        let (mut dom, _, picker) = picked(vec![unsure()]);
+        for target in &picker {
+            crate::click(&mut dom, *target);
+        }
+        answer(&mut dom);
+        let page = html(&dom);
+        assert_eq!(picks(&page), 1, "{page}");
+        assert_eq!(page.matches("The files are gone.").count(), 1, "{page}");
+        let reason = after(&page, ">Import selected edition<");
+        assert!(reason.contains("The files are gone."), "{page}");
+    }
+
+    #[test]
+    fn a_choice_outlives_a_lost_connection_and_a_move_but_not_its_download() {
+        let (mut dom, _, _) = picked(vec![unsure()]);
+        // The list is empty while its connection is made again.
+        change(&mut dom, vec![]);
+        change(&mut dom, vec![unsure()]);
+        let page = html(&dom);
+        assert!(says(&page, "Hide matches"), "{page}");
+        assert_eq!(picks(&page), 1, "{page}");
+
+        // It moved to In progress, and came back unsure.
+        change(&mut dom, vec![song("Unsure.flac", State::Importing)]);
+        assert!(!html(&dom).contains("radiogroup"));
+        CHOICES.set(Some(Ok(editions())));
+        change(&mut dom, vec![unsure()]);
+        assert!(!html(&dom).contains("radiogroup"), "opened by itself");
+        let picked = |dom: &VirtualDom| {
+            dom.in_scope(ScopeId::ROOT, || {
+                peek_draft("Unsure.flac", |draft| draft.picked.is_some())
+            })
+        };
+        assert_eq!(picked(&dom), Some(true));
+
+        // The same file is downloaded once more, which is another import.
+        change(&mut dom, vec![song("Unsure.flac", State::Queued)]);
+        assert_eq!(picked(&dom), None);
+    }
+
+    #[test]
+    fn matches_that_do_not_load_again_stay_and_say_why_in_their_place() {
+        let (mut dom, button, _) = picked(vec![unsure()]);
+        crate::click(&mut dom, button);
+        crate::click(&mut dom, button);
+        assert!(says(&html(&dom), "Finding matches…"));
+        answer(&mut dom);
+        let page = html(&dom);
+        assert!(says(&page, "Hide matches"), "{page}");
+        assert_eq!(picks(&page), 1, "{page}");
+        assert_eq!(page.matches("The files are gone.").count(), 1, "{page}");
+        let reason = after(&page, "The files are gone.");
+        assert!(reason.contains(">Try again<"), "{page}");
+        assert!(reason.contains("radiogroup"), "above the matches: {page}");
+    }
+
+    #[test]
+    fn a_pick_that_is_no_longer_found_is_taken_back_and_said() {
+        let (mut dom, button, _) = picked(vec![unsure()]);
+        crate::click(&mut dom, button);
+        let mut fewer = editions();
+        fewer.candidates.truncate(1);
+        CHOICES.set(Some(Ok(fewer)));
+        crate::click(&mut dom, button);
+        let page = html(&dom);
+        assert_eq!(picks(&page), 0, "{page}");
+        let reason = after(&page, ">Import selected edition<");
+        assert!(reason.contains("Choose another match."), "{page}");
+    }
+
+    #[test]
+    fn a_download_that_was_not_stopped_and_a_refused_import_say_so_side_by_side() {
+        let (mut dom, _, picker) = picked(vec![
+            kept(track("Unsure.flac", State::ImportSkipped)),
+            track("Zenith.flac", State::Queued),
+        ]);
+        for target in &picker {
+            crate::click(&mut dom, *target);
+        }
+        answer(&mut dom);
+        dom.in_scope(ScopeId::ROOT, || {
+            REFUSED.write().insert(
+                ("batch:b1".into(), Asked::Stop),
+                "The source is busy.".into(),
+            )
+        });
+        crate::settle_and_find(&mut dom, "click");
+        let page = html(&dom);
+        let stop = page
+            .find("The source is busy.")
+            .unwrap_or_else(|| panic!("{page}"));
+        let import = page
+            .find("The files are gone.")
+            .unwrap_or_else(|| panic!("{page}"));
+        let picker = page.find("radiogroup").unwrap();
+        assert!(stop < picker && picker < import, "{page}");
     }
 
     #[test]

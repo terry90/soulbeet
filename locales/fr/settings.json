@@ -153,12 +153,6 @@
   "settings.desktop.activity.sync_unfinished": "La dernière synchronisation n'a pas abouti. Réessayez plus tard.",
   "settings.desktop.activity.connect_transfers_hint": "Connectez un serveur Soulbeet dans Paramètres pour suivre les téléchargements et choisir les éditions.",
   "settings.desktop.activity.offline_transfers_hint": "Le mode hors ligne est actif. Revenez en ligne pour suivre les téléchargements du serveur.",
-  "settings.desktop.activity.match_picker_title": "Sélecteur d'édition",
-  "settings.desktop.activity.match_picker_desc": "Choisissez la bonne édition pour étiqueter et classer proprement, ou conservez les tags des fichiers.",
-  "settings.desktop.activity.no_candidates": "Aucune édition trouvée automatiquement. Collez un lien ou ID MusicBrainz ci-dessous ou choisissez Importer avec les tags actuels.",
-  "settings.desktop.activity.use_match": "Choisir",
-  "settings.desktop.activity.mb_placeholder": "Collez un lien ou ID d'édition/enregistrement MusicBrainz...",
-  "settings.desktop.activity.apply_link": "Appliquer",
   "settings.desktop.activity.pending_offline_title": "Modifications hors ligne en attente",
   "settings.desktop.activity.pending_offline_empty": "Toutes les modifications hors ligne sont synchronisées. Écoutes, favoris et notes sont à jour.",
   "settings.desktop.activity.retries_count": {

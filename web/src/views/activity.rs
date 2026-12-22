@@ -1752,7 +1752,6 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                     stop: None,
                                     load_choices: load_matches,
                                     import: import_track,
-                                    matches: None,
                                     sources: Some(import_sources),
                                 },
                                 on_clear: clear_import_history,

@@ -563,37 +563,138 @@
   "downloads.discard_check_again": {
     "android": "app"
   },
-  "downloads.picker_method": {
-    "context": "Accessible name for the import method selector"
-  },
-  "downloads.picker_suggestions": {
-    "slot": "filter_tab",
-    "max_chars": 18,
-    "context": "Suggested recordings or albums"
-  },
-  "downloads.picker_musicbrainz": {
-    "slot": "filter_tab",
-    "protected_terms": ["MusicBrainz"]
-  },
   "downloads.picker_edit_tags": {
-    "slot": "filter_tab",
-    "max_chars": 22,
-    "context": "Enter track or album details by hand"
-  },
-  "downloads.picker_differences": {
-    "context": "Localized names of the fields that differ from the downloaded file"
+    "context": "Opens the fields for tags typed by hand",
+    "android": "app"
   },
   "downloads.picker_mb_recording": {
+    "context": "Label of a field",
+    "android": "app",
     "protected_terms": ["MusicBrainz"]
   },
   "downloads.picker_mb_release": {
+    "context": "Label of a field",
+    "android": "app",
     "protected_terms": ["MusicBrainz"]
   },
-  "downloads.picker_album_stamp_tags": {
-    "protected_terms": ["MusicBrainz"]
+  "downloads.picker_check_album": {
+    "context": "Over the releases to choose from",
+    "android": "app"
   },
-  "downloads.picker_track_stamp_tags": {
-    "protected_terms": ["MusicBrainz"]
+  "downloads.picker_check_song": {
+    "context": "Over the recordings to choose from",
+    "android": "app"
+  },
+  "downloads.picker_show_all": {
+    "context": "Shows the rest of a long list of releases",
+    "android": "app"
+  },
+  "downloads.picker_import_edition": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "context": "Imports the release that is chosen",
+    "android": "app"
+  },
+  "downloads.picker_import_song": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "context": "Imports the recording that is chosen",
+    "android": "app"
+  },
+  "downloads.picker_other_ways": {
+    "context": "Unfolds a link, tags typed by hand and every track by itself",
+    "android": "app"
+  },
+  "downloads.picker_use_link": {
+    "protected_terms": ["MusicBrainz"],
+    "context": "Opens the field for a link",
+    "android": "app"
+  },
+  "downloads.picker_use_link_hint": {
+    "context": "Under Use a MusicBrainz link, for an album",
+    "android": "app"
+  },
+  "downloads.picker_use_link_hint_song": {
+    "context": "Under Use a MusicBrainz link, for a song",
+    "android": "app"
+  },
+  "downloads.picker_link_import": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "context": "Imports the release the typed link leads to",
+    "android": "app"
+  },
+  "downloads.picker_edit_tags_hint": {
+    "context": "Under Edit tags, for an album",
+    "android": "app"
+  },
+  "downloads.picker_edit_tags_hint_song": {
+    "context": "Under Edit tags, for a song",
+    "android": "app"
+  },
+  "downloads.picker_import_singletons": {
+    "context": "Imports every track of an album without the album",
+    "android": "app"
+  },
+  "downloads.picker_import_singletons_hint": {
+    "context": "Under Import tracks separately",
+    "android": "app"
+  },
+  "downloads.picker_tag_import": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "context": "Imports the files with the tags typed in",
+    "android": "app"
+  },
+  "downloads.picker_matched_of": {
+    "context": "How many tracks of a release have a file",
+    "android": "app"
+  },
+  "downloads.picker_left_behind": {
+    "context": "Files that no track of a release fits",
+    "android": "app"
+  },
+  "downloads.picker_no_matches": {
+    "context": "Over the field for a link when no release was found",
+    "android": "app"
+  },
+  "downloads.picker_album_missing_tags": {
+    "context": "Over the tags to type in for an album",
+    "android": "app"
+  },
+  "downloads.picker_track_missing_tags": {
+    "context": "Over the tags to type in for a song",
+    "android": "app"
+  },
+  "downloads.picker_artist_album_artist_req": {
+    "context": "Label of a field",
+    "android": "app"
+  },
+  "downloads.picker_album_title_req": {
+    "context": "Label of a field",
+    "android": "app"
+  },
+  "downloads.picker_year_opt": {
+    "context": "Label of a field",
+    "android": "app"
+  },
+  "downloads.picker_artist_req": {
+    "context": "Label of a field",
+    "android": "app"
+  },
+  "downloads.picker_title_req": {
+    "context": "Label of a field",
+    "android": "app"
+  },
+  "downloads.picker_album_opt": {
+    "context": "Label of a field",
+    "android": "app"
+  },
+  "downloads.match_differs": {
+    "context": "In what a release differs from the files. Fields are the words of match_field_*, joined with match_fields"
+  },
+  "downloads.match_fields": {
+    "context": "The last two of several fields, or all before the last and the last"
   },
   "search.filters": {
     "slot": "android_button",
