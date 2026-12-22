@@ -19,7 +19,7 @@ use shared::download::{
 use shared::events::StateDomain;
 #[cfg(feature = "web")]
 use shared::navidrome::{GenerationStatus, ProfilePhase};
-use ui::AcquireStageBadge;
+use ui::{AcquireRefusal, AcquireStageBadge};
 #[cfg(feature = "web")]
 use ui::{Auth, PlayerContext};
 
@@ -51,7 +51,7 @@ pub(super) fn apply_acquire_response(
     states: &mut HashMap<String, AcquireTrackState>,
     key: &str,
     attempt: &Rc<AcquireAndPlayRequest>,
-    response: Result<AcquireAndPlayResponse, String>,
+    response: Result<AcquireAndPlayResponse, AcquireRefusal>,
     device: Option<&str>,
 ) -> Option<AcquireEffect> {
     let state = states.get_mut(key)?;
@@ -64,10 +64,11 @@ pub(super) fn apply_acquire_response(
     let mut early = std::mem::take(&mut state.early_stages);
     let response = match response {
         Ok(response) => response,
-        Err(message) => {
+        Err(refused) => {
             state.badge = AcquireStageBadge::Failed {
-                message: Some(message),
+                message: Some(refused.reason),
             };
+            state.failure = refused.failure;
             return None;
         }
     };

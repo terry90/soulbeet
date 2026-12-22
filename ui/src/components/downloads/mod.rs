@@ -35,8 +35,8 @@ pub use rows::{
 };
 
 use crate::{
-    button_classes, friendly_error_in, Auth, ButtonShape, ButtonSize, ButtonVariant,
-    IconArrowRight, IconDownload, IconLoader, IconX, Notices,
+    button_classes, failure_code_message, friendly_error_in, Auth, ButtonShape, ButtonSize,
+    ButtonVariant, IconArrowRight, IconDownload, IconLoader, IconX, Notices,
 };
 
 async fn call_with_auth<T>(
@@ -638,6 +638,41 @@ fn refusal_with(
     }
 }
 
+/// Why the server did not start a song that was asked for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AcquireRefusal {
+    pub reason: String,
+    /// The one the server named, whose own words belong in the details.
+    pub failure: Option<Failure>,
+}
+
+pub fn acquire_refusal(error: &ServerFnError, t: Translator) -> AcquireRefusal {
+    let failure: Option<Failure> = match error {
+        ServerFnError::ServerError {
+            details: Some(details),
+            ..
+        } => serde_json::from_value(details.clone()).ok(),
+        _ => None,
+    };
+    let reason = match &failure {
+        Some(failure) => failure_code_message(failure.code, t).to_string(),
+        None => transfer_refusal(error, t),
+    };
+    AcquireRefusal { reason, failure }
+}
+
+/// The error in the answer of a server function, for a client that asks without one.
+pub fn answered_error(status: u16, body: &str) -> ServerFnError {
+    let told = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|mut answer| serde_json::from_value(answer.get_mut("data")?.take()).ok());
+    told.unwrap_or(ServerFnError::ServerError {
+        message: String::new(),
+        code: status,
+        details: None,
+    })
+}
+
 /// The server refused an import of `item`, which offers nothing more once its files are gone.
 fn note_refusal(
     rows: &mut HashMap<String, DownloadProgress>,
@@ -661,7 +696,7 @@ mod tests {
     use dioxus::core::ElementId;
     use dioxus::fullstack::RequestError;
     use shared::download::ImportRefusal;
-    use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
+    use shared::failure::{FailureCode, RetryAdvice, Stage};
 
     const T: Translator = Translator(soulbeet_i18n::Locale::En);
 
@@ -906,6 +941,42 @@ mod tests {
             note_refusal(&mut rows, "a", &error, &said);
             assert_eq!(rows["a"].retryable, offers, "{reason}");
             assert_eq!(rows["a"].error.is_some(), !offers, "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_song_that_was_not_started_says_what_is_missing() {
+        use soulbeet_i18n::Locale;
+        let t = Translator(Locale::De);
+        let missing = Failure::new(
+            FailureCode::BackendNotConfigured,
+            Stage::SourceSearch,
+            RetryAdvice::NeedsUser,
+            "No download backend is set up",
+        );
+        let error = api::failure_error(missing.clone());
+        let refused = acquire_refusal(&error, t);
+        assert_eq!(refused.reason, t.errors_code_backend_not_configured());
+        assert_eq!(refused.failure, Some(missing.clone()));
+
+        // The apps read the same answer from its body.
+        let body = serde_json::json!({
+            "message": "error running server function: No download backend is set up (details: ..)",
+            "code": 409,
+            "data": { "ServerError": {
+                "message": missing.message, "code": 409, "details": missing,
+            }},
+        });
+        assert_eq!(
+            acquire_refusal(&answered_error(409, &body.to_string()), t),
+            refused
+        );
+        for (status, body, reason) in [
+            (401, "", t.errors_session_expired()),
+            (502, "<html>Bad gateway</html>", t.errors_try_again()),
+        ] {
+            let refused = acquire_refusal(&answered_error(status, body), t);
+            assert_eq!((refused.reason.as_str(), refused.failure), (reason, None));
         }
     }
 

@@ -4,7 +4,7 @@
 import { type BrowserContext, expect, type Locator, type Page, test, type WebSocketRoute } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { freshSession, registerUser, uniqueUser } from '../helpers/app.js';
+import { freshSession, performSearch, registerUser, uniqueUser } from '../helpers/app.js';
 import { e2eRoot } from '../helpers/env.js';
 
 type Row = Record<string, unknown> & { item: string };
@@ -413,6 +413,32 @@ test('a ring names what it stops', async ({ context, page }) => {
     'Cancel download: Low Water',
   ];
   for (const name of names) await expect(card.getByRole('button', { name, exact: true })).toBeVisible();
+});
+
+test('why a song could not be asked for is read on its row, with the words of the server in its details', async ({
+  context,
+  page,
+}) => {
+  const track = {
+    id: 't1', title: 'Low Water', artist: 'Mira Vale', provider: 'deezer', duration_secs: 214, album_title: 'Harbor',
+  };
+  await page.route('**/api/metadata/search/unified', (route) =>
+    route.fulfill({ json: { query: 'low water', provider: 'deezer', fallback_used: false, tracks: [track] } }));
+  await page.route('**/api/acquire-and-play', (route) =>
+    route.fulfill({ status: 409, json: refusal('backend_not_configured', 'No download backend is set up') }));
+  await freshSession(context, page, 'refused-play');
+  await performSearch(page, 'low water');
+  await page.getByRole('button', { name: 'Acquire and play', exact: true }).first().click();
+  await page.getByRole('link', { name: /^Activity/ }).first().click();
+  const failed = section(page, 'failed');
+  const reason = texts('en', 'errors')['errors.code.backend_not_configured']!;
+  await expect(failed.getByText(reason, { exact: true })).toBeVisible();
+  await expect(page.getByText('No download backend is set up', { exact: true })).toHaveCount(0);
+  await failed.getByRole('button', { name: /^Actions for / }).click();
+  await page.getByRole('menuitem', { name: 'Details' }).click();
+  const details = page.getByRole('dialog');
+  await expect(details.getByText(reason, { exact: true })).toBeVisible();
+  await expect(details.getByText('No download backend is set up', { exact: true })).toBeVisible();
 });
 
 test.describe('in German', () => {

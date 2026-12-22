@@ -34,6 +34,6 @@ pub use share_capture::{ShareCapturePage, ShareCaptureQuery};
 pub use shared_batch::{SharedBatchModal, SharedBatchPage, SharedBatchQuery};
 pub(crate) use settings::{SettingsTab, SsoLinkNotice, SsoLinkResultPage};
 #[cfg(test)]
-pub(crate) use studio_shell::navidrome_banner;
+pub(crate) use studio_shell::{acquire_transfer_rows, navidrome_banner};
 pub(crate) use studio_shell::{active_translator, set_web_oled_mode, OledMode};
 pub use studio_shell::StudioShell;

@@ -155,7 +155,8 @@ fn DesktopShell() -> Element {
     let transfers_snap = studio.transfers_snapshot.read().clone();
     let total_active_badge =
         sync_st.pending_outbox_count + transfers_snap.active_count as usize;
-    let needs_attention_badge = transfers_snap.needs_attention_count as usize;
+    let needs_attention_badge =
+        transfers_snap.needs_attention_count as usize + studio.refused_acquires.read().len();
     let sidebar_playlists = studio.sidebar_playlists();
     let connect_devices = studio.connect_devices.read().clone();
     let controlled_device_id = studio.controlled_device_id.read().clone();

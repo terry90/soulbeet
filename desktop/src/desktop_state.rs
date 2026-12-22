@@ -45,8 +45,9 @@ use shared::recommendation::{
 };
 use tokio::sync::{broadcast, mpsc, watch};
 use ui::{
-    classify_guard_mode, classify_local_playlist_category, discovery_days_remaining,
-    percent_encode_param, AcquireStageBadge, DrawerTab, GuardModalMode, PendingDropItem,
+    acquire_refusal, answered_error, classify_guard_mode, classify_local_playlist_category,
+    discovery_days_remaining, percent_encode_param, AcquireRefusal, AcquireStage,
+    AcquireStageBadge, AcquireTransferRow, DrawerTab, GuardModalMode, PendingDropItem,
     PendingDropQueue, PlaybackStatus, PlayerCommand, PlayerContext, PlayerState, PlayerTrack,
     RepeatMode, ShareModalTarget, SidebarPlaylistItem, StudioNavSection,
 };
@@ -2489,6 +2490,33 @@ pub struct ActiveAcquireRequest {
     pub requested_device_id: Option<String>,
 }
 
+/// A song from the catalog that the server did not start, and why.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RefusedAcquire {
+    pub remote: RemoteCatalogTrack,
+    pub refusal: AcquireRefusal,
+}
+
+/// The songs that were not started as rows of the Transfers list.
+pub fn refused_acquire_rows(refused: &HashMap<String, RefusedAcquire>) -> Vec<AcquireTransferRow> {
+    let mut rows: Vec<AcquireTransferRow> = (refused.iter())
+        .map(|(key, RefusedAcquire { remote, refusal })| AcquireTransferRow {
+            key: key.clone(),
+            title: remote.title.clone(),
+            artist: remote.artist.clone(),
+            stage: AcquireStage::Failed {
+                reason: refusal.reason.clone(),
+                told: (refusal.failure.as_ref()).map(|failure| failure.message.clone()),
+                can_pick_source: false,
+            },
+            service: None,
+            job_id: None,
+        })
+        .collect();
+    rows.sort_by(|a, b| (&a.title, &a.key).cmp(&(&b.title, &b.key)));
+    rows
+}
+
 fn should_autoplay_acquired_track(
     requested_device_id: Option<&str>,
     current_device_id: Option<&str>,
@@ -2598,6 +2626,7 @@ pub struct DesktopStudio {
     pub discovery_poll_gen: Signal<Arc<AtomicU64>>,
     pub acquiring_tracks: Signal<HashMap<String, AcquireStageBadge>>,
     pub active_acquire_requests: Signal<HashMap<String, ActiveAcquireRequest>>,
+    pub refused_acquires: Signal<HashMap<String, RefusedAcquire>>,
     pub pending_acquire_events: Signal<PendingAcquireEventBuffer>,
     pub downloading_albums: Signal<HashMap<String, RemoteAlbumDownloadState>>,
     pub transfers_snapshot: Signal<TransferSnapshot>,
@@ -4924,6 +4953,7 @@ impl DesktopStudio {
             self.connect_status.set(ui::ConnectHubStatus::Connecting);
             self.transfers_snapshot.set(TransferSnapshot::default());
             self.acquiring_tracks.write().clear();
+            self.refused_acquires.write().clear();
             self.active_acquire_requests.write().clear();
             self.pending_acquire_events.write().clear();
             self.downloading_albums.write().clear();
@@ -6533,6 +6563,23 @@ impl DesktopStudio {
         });
     }
 
+    /// The server did not start the song: its row in Search and in Transfers says why.
+    fn refuse_acquire(&mut self, key: String, remote: RemoteCatalogTrack, refusal: AcquireRefusal) {
+        self.acquiring_tracks.write().insert(
+            key.clone(),
+            AcquireStageBadge::Failed {
+                message: Some(refusal.reason.clone()),
+            },
+        );
+        self.refused_acquires.write().insert(key, RefusedAcquire { remote, refusal });
+    }
+
+    pub fn dismiss_refused_acquire(&mut self, key: &str) {
+        if self.refused_acquires.write().remove(key).is_some() {
+            self.acquiring_tracks.write().remove(key);
+        }
+    }
+
     /// Calls `POST {base}/api/acquire-and-play` (`{"req": AcquireAndPlayRequest}`) to acquire
     /// an unowned remote catalog track and immediately play it once ready.
     pub fn acquire_and_play_remote(
@@ -6561,6 +6608,7 @@ impl DesktopStudio {
             .filter(|s| !s.trim().is_empty());
         let duration_opt = (remote.duration_secs > 0).then_some(remote.duration_secs);
 
+        self.refused_acquires.write().remove(&row_key);
         self.acquiring_tracks.write().insert(
             row_key.clone(),
             AcquireStageBadge::Acquiring {
@@ -6714,12 +6762,11 @@ impl DesktopStudio {
                         },
                         Err(err) => {
                             tracing::warn!("Instant Play got no usable answer: {err}");
-                            studio.acquiring_tracks.write().insert(
-                                row_key,
-                                AcquireStageBadge::Failed {
-                                    message: Some(t.errors_try_again().into()),
-                                },
-                            );
+                            let refusal = AcquireRefusal {
+                                reason: t.errors_try_again().into(),
+                                failure: None,
+                            };
+                            studio.refuse_acquire(row_key, remote, refusal);
                         }
                     }
                 }
@@ -6727,21 +6774,16 @@ impl DesktopStudio {
                     let code = resp.status().as_u16();
                     let body = resp.text().await.unwrap_or_default();
                     tracing::warn!("Instant Play was refused: HTTP {code}: {}", body.trim());
-                    studio.acquiring_tracks.write().insert(
-                        row_key,
-                        AcquireStageBadge::Failed {
-                            message: Some(t.errors_try_again().into()),
-                        },
-                    );
+                    let refusal = acquire_refusal(&answered_error(code, &body), t);
+                    studio.refuse_acquire(row_key, remote, refusal);
                 }
                 Err(err) => {
                     tracing::warn!("Instant Play did not reach the server: {}", err.without_url());
-                    studio.acquiring_tracks.write().insert(
-                        row_key,
-                        AcquireStageBadge::Failed {
-                            message: Some(t.errors_server_unreachable().into()),
-                        },
-                    );
+                    let refusal = AcquireRefusal {
+                        reason: t.errors_server_unreachable().into(),
+                        failure: None,
+                    };
+                    studio.refuse_acquire(row_key, remote, refusal);
                 }
             }
         });
@@ -8181,6 +8223,7 @@ impl DesktopStudio {
         }
         self.core_error.set(None);
         self.acquiring_tracks.write().clear();
+        self.refused_acquires.write().clear();
         self.downloading_albums.write().clear();
         let mut studio = *self;
 
@@ -8313,6 +8356,7 @@ impl DesktopStudio {
         self.in_flight_triage.write().clear();
         self.optimistic_kept.write().clear();
         self.acquiring_tracks.write().clear();
+        self.refused_acquires.write().clear();
         self.active_acquire_requests.write().clear();
         self.pending_acquire_events.write().clear();
         self.downloading_albums.write().clear();
@@ -9931,6 +9975,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let discovery_poll_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
     let acquiring_tracks = use_signal(HashMap::<String, AcquireStageBadge>::new);
     let active_acquire_requests = use_signal(HashMap::<String, ActiveAcquireRequest>::new);
+    let refused_acquires = use_signal(HashMap::<String, RefusedAcquire>::new);
     let pending_acquire_events = use_signal(PendingAcquireEventBuffer::default);
     let downloading_albums = use_signal(HashMap::<String, RemoteAlbumDownloadState>::new);
     let transfers_snapshot = use_signal(TransferSnapshot::default);
@@ -10112,6 +10157,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         discovery_poll_gen,
         acquiring_tracks,
         active_acquire_requests,
+        refused_acquires,
         pending_acquire_events,
         downloading_albums,
         transfers_snapshot,
@@ -10642,6 +10688,59 @@ mod tests {
         ] {
             assert_eq!(refusal_reason(t, &error), said, "{error}");
         }
+    }
+
+    #[test]
+    fn a_song_the_server_did_not_start_has_a_row_with_the_reason_and_its_words() {
+        let t = ui::Translator(ui::Locale::De);
+        let song = |title: &str| RemoteCatalogTrack {
+            id: title.into(),
+            mbid: String::new(),
+            release_mbid: None,
+            title: title.into(),
+            artist: "Mira Vale".into(),
+            artist_id: None,
+            album: "Harbor".into(),
+            album_id: None,
+            duration_secs: 214,
+            year: None,
+            cover_url: None,
+            variant_label: None,
+            provider: "deezer".into(),
+        };
+        let body = serde_json::json!({
+            "message": "error running server function: No download backend is set up",
+            "code": 409,
+            "data": { "ServerError": {
+                "message": "No download backend is set up", "code": 409,
+                "details": {
+                    "code": "backend_not_configured", "stage": "source_search",
+                    "message": "No download backend is set up", "retry": "needs_user",
+                },
+            }},
+        });
+        let answers = [(409, body.to_string()), (401, String::new())];
+        let refused: HashMap<String, RefusedAcquire> = (["Low Water", "Amber"].iter().zip(answers))
+            .map(|(title, (status, body))| {
+                let refusal = acquire_refusal(&answered_error(status, &body), t);
+                let remote = song(title);
+                (title.to_string(), RefusedAcquire { remote, refusal })
+            })
+            .collect();
+        let rows = refused_acquire_rows(&refused);
+        let titles: Vec<&str> = rows.iter().map(|row| row.title.as_str()).collect();
+        assert_eq!(titles, ["Amber", "Low Water"]);
+        let failed = |reason: &str, told: Option<&str>| AcquireStage::Failed {
+            reason: reason.into(),
+            told: told.map(String::from),
+            can_pick_source: false,
+        };
+        assert_eq!(rows[0].stage, failed(t.errors_session_expired(), None));
+        let told = Some("No download backend is set up");
+        assert_eq!(
+            rows[1].stage,
+            failed(t.errors_code_backend_not_configured(), told)
+        );
     }
 
     #[test]

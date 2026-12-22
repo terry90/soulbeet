@@ -23,7 +23,7 @@ use shared::recommendation::{
 use shared::replaygain::ReplayGainInfo;
 use shared::vibe::{SimilarLibraryTrack, TrackSoundProfile, VibeFilter};
 use ui::{
-    format_candidate_reason, friendly_error, transfer_refusal, web_cover_art_url, Auth,
+    acquire_refusal, format_candidate_reason, friendly_error, web_cover_art_url, Auth,
     ConnectHubStatus, DrawerTab, PendingDropQueue, PlayerContext, PlayerState, PlayerTrack,
     ShareModalTarget,
 };
@@ -1895,7 +1895,7 @@ impl WebStudioContext {
             let response = auth
                 .call(api::acquire_and_play((*request).clone()))
                 .await
-                .map_err(|error| transfer_refusal(&error, active_translator()));
+                .map_err(|error| acquire_refusal(&error, active_translator()));
             let effect = apply_acquire_response(
                 &mut studio.acquire_states.write(),
                 &key,

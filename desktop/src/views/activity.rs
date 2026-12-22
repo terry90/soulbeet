@@ -140,7 +140,7 @@ pub fn ActivityView() -> Element {
     let tabs = {
         let transfers = studio.transfers_snapshot.read();
         tabs(
-            transfers.needs_attention_count,
+            transfers.needs_attention_count + studio.refused_acquires.read().len() as u32,
             transfers.active_count,
             &studio.sync_status.read(),
         )

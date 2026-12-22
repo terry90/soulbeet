@@ -9,8 +9,9 @@ use shared::system::NavidromeStatus;
 use shared::transfers::TransferProblem;
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 use ui::{
-    format_mix_title, friendly_error, problem_text, use_is_overlay_viewport, use_player,
-    AcquireStage, AcquireStageBadge, AcquireTransferRow, AddToPlaylistModal, AlbumDeleteGuardModal,
+    failure_code_message, format_mix_title, friendly_error, problem_text, use_is_overlay_viewport,
+    use_player, AcquireStage, AcquireStageBadge, AcquireTransferRow, AddToPlaylistModal,
+    AlbumDeleteGuardModal,
     CommandPalette, CreateEditPlaylistModal, Downloads, DrawerTab, IconDownload, IconLoader, Modal,
     MultiListenerGuardModal, PaletteCategory, PaletteCommand, SearchPrefill, SearchReset,
     ShareModal, ShortcutsModal, SidebarPlaylistItem, StatusAction, StatusBanner, StudioMobileNav,
@@ -55,7 +56,12 @@ pub(crate) fn acquire_transfer_rows(
                 AcquireStageBadge::NeedsManualChoice { .. } => AcquireStage::NeedsSource,
                 AcquireStageBadge::Failed { message } => AcquireStage::Failed {
                     reason: (item.failure.as_ref())
-                        .map(|failure| problem_text(t, TransferProblem::of(failure)).to_string())
+                        .map(|failure| match item.request_id {
+                            Some(_) => problem_text(t, TransferProblem::of(failure)),
+                            // The server did not even start it.
+                            None => failure_code_message(failure.code, t),
+                        })
+                        .map(ToString::to_string)
                         .or_else(|| spoken(message))
                         .unwrap_or_else(|| t.library_acquire_failed_body().to_string()),
                     told: (item.failure.as_ref()).map(|failure| failure.message.clone()),

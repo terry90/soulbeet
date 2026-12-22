@@ -12,7 +12,7 @@ use ui::{
     TransfersDrawer, TransfersEmptyState, Translator,
 };
 
-use crate::desktop_state::use_desktop_studio;
+use crate::desktop_state::{refused_acquire_rows, use_desktop_studio};
 
 /// The downloads of the server, or why there are none.
 struct DesktopTransfers {
@@ -71,7 +71,27 @@ fn use_desktop_transfers() -> DesktopTransfers {
             }
         })),
     };
-    let list = use_hosted_list(cards, vec![], AcquireHandlers::default(), requests);
+    let refused = match is_listed() {
+        true => refused_acquire_rows(&studio.refused_acquires.read()),
+        false => vec![],
+    };
+    let ask_again = use_callback(move |key: String| {
+        let mut studio = studio;
+        let refused = studio.refused_acquires.peek().get(&key).cloned();
+        if let Some(refused) = refused {
+            studio.acquire_and_play_remote(player, refused.remote);
+        }
+    });
+    let dismiss = use_callback(move |key: String| {
+        let mut studio = studio;
+        studio.dismiss_refused_acquire(&key);
+    });
+    let handlers = AcquireHandlers {
+        on_retry: Some(ask_again),
+        on_dismiss: Some(dismiss),
+        ..AcquireHandlers::default()
+    };
+    let list = use_hosted_list(cards, refused, handlers, requests);
     let missing = if !studio.has_soulbeet_server() {
         Some(t.settings_desktop_activity_connect_transfers_hint())
     } else if player.offline_only() {
