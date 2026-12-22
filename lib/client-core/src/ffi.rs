@@ -2394,7 +2394,7 @@ impl From<TransferSection> for FfiTransferSection {
         match v {
             TransferSection::NeedsSource => Self::NeedsSource,
             TransferSection::NeedsMatch => Self::NeedsMatch,
-            TransferSection::Failed => Self::Failed,
+            TransferSection::NeedsAttention | TransferSection::Failed => Self::Failed,
             TransferSection::InProgress => Self::InProgress,
             TransferSection::Completed => Self::Completed,
         }
@@ -2464,10 +2464,11 @@ pub enum FfiTransferNote {
     },
 }
 
-impl From<TransferNote> for FfiTransferNote {
-    fn from(v: TransferNote) -> Self {
+impl FfiTransferNote {
+    /// None for the numbers the line does not say.
+    fn of(v: TransferNote) -> Option<Self> {
         let count = |songs: usize| u32::try_from(songs).unwrap_or(u32::MAX);
-        match v {
+        Some(match v {
             TransferNote::AlreadyIn(songs) => Self::AlreadyIn {
                 songs: count(songs),
             },
@@ -2483,11 +2484,22 @@ impl From<TransferNote> for FfiTransferNote {
                 position,
             },
             TransferNote::Waiting { ahead } => Self::Waiting { ahead },
-            TransferNote::Adding => Self::Adding,
+            TransferNote::Organizing | TransferNote::Adding | TransferNote::Imported => {
+                Self::Adding
+            }
             TransferNote::Cancelled(songs) => Self::Cancelled {
                 songs: count(songs),
             },
-        }
+            TransferNote::NeedAttention(_)
+            | TransferNote::CheckNeedsUpdate
+            | TransferNote::CheckGone => Self::Problem {
+                problem: FfiTransferProblem::NotListed,
+            },
+            TransferNote::ImportedSongs(_)
+            | TransferNote::StillDownloading(_)
+            | TransferNote::AddingSongs(_)
+            | TransferNote::FailedSongs(_) => return None,
+        })
     }
 }
 
@@ -2508,9 +2520,10 @@ pub enum FfiTransferAction {
     Discard,
 }
 
-impl From<TransferAction> for FfiTransferAction {
-    fn from(v: TransferAction) -> Self {
-        match v {
+impl FfiTransferAction {
+    /// None for what the app has no button for.
+    fn of(v: TransferAction) -> Option<Self> {
+        Some(match v {
             TransferAction::PickSource => Self::PickSource,
             TransferAction::TryAgain => Self::TryAgain,
             TransferAction::MatchAgain => Self::MatchAgain,
@@ -2520,7 +2533,8 @@ impl From<TransferAction> for FfiTransferAction {
             TransferAction::Details => Self::Details,
             TransferAction::RemoveFromList => Self::RemoveFromList,
             TransferAction::Discard => Self::Discard,
-        }
+            TransferAction::CheckLibrary => return None,
+        })
     }
 }
 
@@ -2567,7 +2581,9 @@ impl From<&TransferCard> for FfiTransferDetails {
             match result {
                 SongResult::Failure(failure) => problem(&failure.message),
                 SongResult::Said(said) => problem(said),
-                SongResult::InLibrary => FfiSongResult::InLibrary,
+                SongResult::InLibrary | SongResult::Imported | SongResult::WaitingForScan => {
+                    FfiSongResult::InLibrary
+                }
                 SongResult::Cancelled => FfiSongResult::Cancelled,
             }
         });
@@ -2634,7 +2650,7 @@ impl From<TransferCard> for FfiTransferGroup {
         Self {
             batch_id: v.rows.first().and_then(|row| row.batch_id.clone()),
             section: v.section().into(),
-            note: v.note().map(Into::into),
+            note: v.notes().into_iter().find_map(FfiTransferNote::of),
             still_downloading: u32::try_from(v.still_downloading()).unwrap_or(u32::MAX),
             percent: v.percent(),
             active_count: count(|item| item.is_active),
@@ -2643,8 +2659,10 @@ impl From<TransferCard> for FfiTransferGroup {
             kept_item: v.kept().map(|row| row.item.clone()),
             import_sent: v.import_sent(),
             lossy_service: v.lossy_service().map(|service| service.name.to_string()),
-            main: offer.main.map(Into::into),
-            menu: offer.menu.into_iter().map(Into::into).collect(),
+            main: offer.main.and_then(FfiTransferAction::of),
+            menu: (offer.menu.into_iter())
+                .filter_map(FfiTransferAction::of)
+                .collect(),
             opens_details: v.opens_details(),
             details: FfiTransferDetails::from(&v),
             removable: v.removable(),

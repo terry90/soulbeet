@@ -256,6 +256,10 @@
     "context": "Under the heading of music that waits for its listener to pick a release",
     "android": "app"
   },
+  "downloads.not_listed_hint": {
+    "context": "Under the heading Needs attention. The number is how many songs do not show in the library, and is not said",
+    "android": "app"
+  },
   "downloads.choose_match": {
     "slot": "android_button",
     "max_chars": 28,
@@ -316,6 +320,14 @@
     "context": "How a download ended, in front of it",
     "android": "app"
   },
+  "downloads.label_last_check": {
+    "context": "When the library was last looked through for a song, in front of the time",
+    "android": "app"
+  },
+  "downloads.result_waiting_scan": {
+    "context": "The result of a song that is being added, in its details",
+    "android": "app"
+  },
   "downloads.label_service": {
     "context": "The download service, such as Soulseek, in front of it",
     "android": "app"
@@ -354,8 +366,32 @@
     "context": "Under Import with current tags",
     "android": "app"
   },
+  "downloads.check_library": {
+    "context": "Button that looks again for a song that was imported and does not show in the library",
+    "android": "app"
+  },
+  "downloads.checking_library": {
+    "context": "The same button while it looks",
+    "android": "app"
+  },
+  "downloads.still_not_listed": {
+    "context": "Under the button, once the song was not found again",
+    "android": "app"
+  },
+  "downloads.check_needs_update": {
+    "context": "In place of the button, with an older server",
+    "android": "app"
+  },
+  "downloads.check_gone": {
+    "context": "In place of the button, once the server does not know the download any more",
+    "android": "app"
+  },
   "downloads.discard_files_hint": {
     "context": "Under Discard downloaded files",
+    "android": "app"
+  },
+  "downloads.need_attention": {
+    "context": "Songs of an album that were imported and do not show in the library",
     "android": "app"
   },
   "downloads.already_in": {
@@ -364,6 +400,10 @@
   },
   "downloads.still_downloading": {
     "context": "Songs of an album, after the reason another song of it waits or failed",
+    "android": "app"
+  },
+  "downloads.adding_count": {
+    "context": "Songs of an album that are downloaded and on their way into the library",
     "android": "app"
   },
   "downloads.downloading_pct": {
@@ -442,6 +482,14 @@
   },
   "downloads.state_in_library": {
     "context": "The library lists the song",
+    "android": "app"
+  },
+  "downloads.state_already_in_library": {
+    "context": "The library had the song before the download",
+    "android": "app"
+  },
+  "downloads.state_imported": {
+    "context": "The song was imported, and nobody says whether the library shows it",
     "android": "app"
   },
   "downloads.state_queued": {
@@ -1002,6 +1050,12 @@
   "activity.tab_history": {
     "slot": "filter_tab",
     "max_chars": 16
+  },
+  "activity.badge_attention": {
+    "android": "app"
+  },
+  "activity.count_imported": {
+    "android": "app"
   },
   "activity.reason_no_mb_match": {
     "protected_terms": ["MusicBrainz"]

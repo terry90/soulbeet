@@ -2,7 +2,7 @@
 
 use crate::download::{DownloadProgress, DownloadableItem, EnqueueStatus, QueuedDownload};
 use crate::failure::{Failure, FailureCode, RetryAdvice};
-use crate::transfers::{transfer_cards, TransferNote, TransferProblem};
+use crate::transfers::{problem, TransferProblem};
 
 /// Where a song stands after it was sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,11 +92,12 @@ impl SongAnswer {
 /// What Transfers says of a song that failed this way.
 fn transfer_problem(failure: &Failure) -> TransferProblem {
     let text = String::new;
-    let row = DownloadProgress::failed(text(), text(), text(), failure.clone());
-    match transfer_cards([&row]).first().and_then(|card| card.note()) {
-        Some(TransferNote::Problem(problem)) => problem,
-        _ => TransferProblem::DownloadFailed,
-    }
+    problem(&DownloadProgress::failed(
+        text(),
+        text(),
+        text(),
+        failure.clone(),
+    ))
 }
 
 /// The answer for each song of `sent`, in its order.

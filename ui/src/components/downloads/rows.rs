@@ -4,8 +4,8 @@
 use shared::backends::BackendMeta;
 use shared::download::DownloadProgress;
 use shared::transfers::{
-    SongStatus, TransferAction, TransferCard, TransferNote, TransferProblem, TransferRefusal,
-    TransferSection,
+    is_active, SongStatus, TransferAction, TransferCard, TransferNote, TransferProblem,
+    TransferRefusal, TransferSection,
 };
 use soulbeet_i18n::Translator;
 
@@ -19,6 +19,7 @@ pub enum RowEnd {
     Stop(u8),
     Working,
     InLibrary,
+    AlreadyInLibrary,
     Over(&'static str),
 }
 
@@ -94,19 +95,21 @@ impl ListRow {
 pub fn transfer_row(t: Translator, card: &TransferCard) -> ListRow {
     let section = card.section();
     let offer = card.offer();
-    let still_downloading = card.still_downloading();
     let stoppable: Vec<String> = card.stoppable().map(|row| row.item.clone()).collect();
     let end = match section {
-        TransferSection::InProgress if stoppable.is_empty() => RowEnd::Working,
-        TransferSection::InProgress => RowEnd::Stop(card.percent()),
-        TransferSection::Completed if card.is_cancelled() => {
-            RowEnd::Over(t.downloads_state_cancelled())
-        }
-        TransferSection::Completed => RowEnd::InLibrary,
+        TransferSection::InProgress if !stoppable.is_empty() => RowEnd::Stop(card.percent()),
+        TransferSection::InProgress if card.rows.iter().any(is_active) => RowEnd::Working,
+        TransferSection::Completed => match card.ending() {
+            Some(SongStatus::InLibrary) => RowEnd::InLibrary,
+            Some(SongStatus::AlreadyInLibrary) => RowEnd::AlreadyInLibrary,
+            Some(SongStatus::Imported) => RowEnd::Over(t.downloads_state_imported()),
+            Some(SongStatus::Cancelled) => RowEnd::Over(t.downloads_state_cancelled()),
+            _ => RowEnd::None,
+        },
         _ => RowEnd::None,
     };
-    let note = (card.note().map(|note| note_text(t, note)).into_iter())
-        .chain((still_downloading > 0).then(|| t.downloads_still_downloading(still_downloading)))
+    let note = (card.notes().into_iter())
+        .map(|note| note_text(t, note))
         .collect();
     let songs = match card.is_album {
         true => &card.rows[..],
@@ -142,8 +145,14 @@ pub fn transfer_row(t: Translator, card: &TransferCard) -> ListRow {
 
 fn note_text(t: Translator, note: TransferNote) -> String {
     match note {
-        TransferNote::AlreadyIn(songs) => t.downloads_already_in(songs as u64),
         TransferNote::Problem(problem) => problem_text(t, problem).to_string(),
+        TransferNote::NeedAttention(songs) => t.downloads_need_attention(songs as u64),
+        TransferNote::AlreadyIn(songs) => t.downloads_already_in(songs as u64),
+        TransferNote::ImportedSongs(songs) => t.activity_count_imported(songs),
+        TransferNote::StillDownloading(songs) => t.downloads_still_downloading(songs),
+        TransferNote::AddingSongs(songs) => t.downloads_adding_count(songs as u64),
+        TransferNote::Cancelled(songs) => t.downloads_batch_cancelled(songs),
+        TransferNote::FailedSongs(songs) => t.downloads_batch_failed(songs),
         TransferNote::Downloading(percent) => t.downloads_downloading_pct(percent),
         TransferNote::Queued {
             at_source,
@@ -155,8 +164,11 @@ fn note_text(t: Translator, note: TransferNote) -> String {
             (false, None) => t.downloads_state_queued().to_string(),
         },
         TransferNote::Waiting { ahead } => t.downloads_state_waiting_ahead(ahead),
+        TransferNote::Organizing => t.downloads_state_organizing().to_string(),
         TransferNote::Adding => t.downloads_adding_to_library().to_string(),
-        TransferNote::Cancelled(songs) => t.downloads_batch_cancelled(songs),
+        TransferNote::Imported => t.downloads_state_imported().to_string(),
+        TransferNote::CheckNeedsUpdate => t.downloads_check_needs_update().to_string(),
+        TransferNote::CheckGone => t.downloads_check_gone().to_string(),
     }
 }
 
@@ -309,7 +321,7 @@ pub(super) fn acquire_row(t: Translator, item: &AcquireTransferRow) -> ListRow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use shared::download::DownloadState as State;
+    use shared::download::{DownloadState as State, IndexState, LibraryCheck, SkipKind};
     use shared::transfers::transfer_cards;
     use soulbeet_i18n::Locale;
     use TransferAction::*;
@@ -325,6 +337,13 @@ mod tests {
         DownloadProgress {
             retryable: true,
             ..row
+        }
+    }
+
+    fn imported(row: DownloadProgress, index: Option<IndexState>) -> DownloadProgress {
+        DownloadProgress {
+            index,
+            ..row.with_state(State::Imported)
         }
     }
 
@@ -356,13 +375,33 @@ mod tests {
             ]),
             (RowEnd::Stop(50), "01 A.flac 02 B.flac".into())
         );
-        for (state, ending) in [
-            (State::Importing, RowEnd::Working),
-            (State::Imported, RowEnd::InLibrary),
-            (State::Cancelled, RowEnd::Over("Cancelled")),
-            (State::Failed("timed out".into()), RowEnd::None),
+        let ended = |state| song("a.flac", state);
+        let owned = DownloadProgress {
+            skip: Some(SkipKind::AlreadyInLibrary),
+            ..ended(State::ImportSkipped)
+        };
+        let unneeded = DownloadProgress {
+            library_check: Some(LibraryCheck::NotNeeded),
+            ..ended(State::Imported)
+        };
+        for (row, ending) in [
+            (ended(State::Importing), RowEnd::Working),
+            (
+                imported(ended(State::Queued), Some(IndexState::Waiting)),
+                RowEnd::Working,
+            ),
+            (
+                imported(ended(State::Queued), Some(IndexState::Listed)),
+                RowEnd::InLibrary,
+            ),
+            (owned, RowEnd::AlreadyInLibrary),
+            // A check is only for what the library shows.
+            (unneeded, RowEnd::Over("Imported")),
+            (ended(State::Imported), RowEnd::None),
+            (ended(State::Cancelled), RowEnd::Over("Cancelled")),
+            (ended(State::Failed("timed out".into())), RowEnd::None),
         ] {
-            assert_eq!(end(&[song("a.flac", state)]), nothing_to_stop(ending));
+            assert_eq!(end(&[row]), nothing_to_stop(ending));
         }
     }
 
@@ -377,7 +416,11 @@ mod tests {
             (undecided, vec!["2 still downloading"]),
             (
                 failed,
-                vec!["The download did not finish", "2 still downloading"],
+                vec![
+                    "The download did not finish",
+                    "2 still downloading",
+                    "1 failed",
+                ],
             ),
         ] {
             let rows = [

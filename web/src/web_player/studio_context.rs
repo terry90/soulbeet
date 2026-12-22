@@ -694,7 +694,7 @@ impl WebStudioContext {
             .downloads
             .read()
             .values()
-            .filter(|d| d.in_flight())
+            .filter(|d| shared::transfers::is_active(d))
             .count();
         let acq_count = self
             .acquire_states

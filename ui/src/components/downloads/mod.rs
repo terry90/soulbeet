@@ -951,6 +951,10 @@ mod tests {
         let of_album = |row: DownloadProgress| {
             row.with_batch("b1".into(), "Hollow Pines - Night Garden".into())
         };
+        let listed = |item| DownloadProgress {
+            index: Some(shared::download::IndexState::Listed),
+            ..row(item, Imported)
+        };
         let missed = Failure::new(
             FailureCode::IndexNotFoundAfterScan,
             Stage::Index,
@@ -958,7 +962,7 @@ mod tests {
             "raw",
         );
         vec![
-            of_album(row("album/listed", Imported)),
+            of_album(listed("album/listed")),
             of_album(kept("album/match")),
             of_album(row("album/failed", Failed("peer offline".into()))),
             DownloadProgress {
@@ -971,7 +975,7 @@ mod tests {
             },
             row("downloading", InProgress),
             row("failed", Failed("peer offline".into())),
-            row("listed", Imported),
+            listed("listed"),
             row("cancelled", Cancelled),
         ]
     }
@@ -1013,8 +1017,8 @@ mod tests {
         assert_eq!(
             taken_by_two_clicks(every_ending()),
             [
-                vec!["failed".to_string()],
-                vec!["scan missed".into()],
+                vec!["scan missed".to_string()],
+                vec!["failed".into()],
                 vec!["cancelled".into(), "listed".into()],
             ]
         );
