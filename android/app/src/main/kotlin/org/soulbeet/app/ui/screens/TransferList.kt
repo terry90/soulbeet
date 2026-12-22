@@ -628,14 +628,15 @@ internal fun MainButton(
     onClick: () -> Unit,
     modifier: Modifier,
     isHeld: Boolean = false,
-    isRemoving: Boolean = false,
+    /** Null where the button never says that it takes the row off the list. */
+    isRemoving: Boolean? = null,
     /** How long it cannot be asked for yet. */
     seconds: Long? = null,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     // What is open can be hidden also while it is imported or loads again.
-    val isBusy = isRemoving || !isOpen && (isFinding || isImporting)
+    val isBusy = isRemoving == true || !isOpen && (isFinding || isImporting)
     val word = stringResource(face(action).label)
     val finding = stringResource(R.string.downloads_finding_matches)
     val importing = stringResource(R.string.downloads_importing)
@@ -643,7 +644,7 @@ internal fun MainButton(
     val removing = stringResource(R.string.downloads_dismiss)
     val later = seconds?.let { stringResource(R.string.downloads_try_again_in, it.toString()) }
     val label = when {
-        isRemoving -> removing
+        isRemoving == true -> removing
         isOpen -> hide
         isImporting -> importing
         isFinding -> finding
@@ -682,22 +683,36 @@ internal fun MainButton(
         Box(contentAlignment = Alignment.Center) {
             fun now(said: String) = if (said == label) said else ""
             ChangingWords(listOfNotNull(word, later), if (isBusy) "" else now(later ?: word), style = style)
-            if (isRemoving) ChangingWords(emptyList(), removing, working = removing, style = style)
+            if (isRemoving != null) ChangingWords(emptyList(), now(removing), working = removing, style = style)
             if (isKept) {
                 for (wait in listOf(finding, importing)) {
                     ChangingWords(emptyList(), now(wait), working = wait, style = style)
                 }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = if (label == hide) Modifier else Modifier.alpha(0f).clearAndSetSemantics {},
-                ) {
-                    Text(hide, style = style)
-                    Icon(Icons.Filled.KeyboardArrowUp, contentDescription = null, modifier = Modifier.size(18.dp))
-                }
+                HideMatches(style, isShown = label == hide)
             }
         }
     }
+}
+
+@Composable
+private fun HideMatches(style: TextStyle, isShown: Boolean) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = if (isShown) Modifier else Modifier.alpha(0f).clearAndSetSemantics {},
+    ) {
+        Text(stringResource(R.string.downloads_hide_matches), style = style)
+        Icon(Icons.Filled.KeyboardArrowUp, contentDescription = null, modifier = Modifier.size(18.dp))
+    }
+}
+
+/** What else the button of an import can say, unseen. Buttons with it in their box are as wide. */
+@Composable
+internal fun ImportButtonRoom(style: TextStyle) {
+    for (wait in listOf(R.string.downloads_finding_matches, R.string.downloads_importing, R.string.downloads_dismiss)) {
+        ChangingWords(emptyList(), "", working = stringResource(wait), style = style)
+    }
+    HideMatches(style, isShown = false)
 }
 
 @Composable
@@ -884,7 +899,7 @@ private fun SongRow(
                 onClick = onStop,
             )
         }
-        RowMenu(item.title, offer?.menu.orEmpty(), isStopping = false, isImporting, margin, onPick)
+        RowMenu(item.title, offer?.menu.orEmpty(), isStopping = false, isImporting, margin, onPick = onPick)
     }
 }
 
@@ -909,7 +924,7 @@ private fun noteText(note: FfiTransferNote): String = when (note) {
     is FfiTransferNote.Problem -> stringResource(problemText(note.problem))
     is FfiTransferNote.NeedAttention -> countOf(R.plurals.downloads_need_attention, note.songs)
     is FfiTransferNote.AlreadyIn -> stringResource(R.string.downloads_already_in, note.songs.toInt())
-    is FfiTransferNote.ImportedSongs -> stringResource(R.string.activity_count_imported, note.songs.toInt())
+    is FfiTransferNote.ImportedSongs -> countOf(R.plurals.activity_count_imported, note.songs)
     is FfiTransferNote.StillDownloading -> stringResource(R.string.downloads_still_downloading, note.songs.toInt())
     is FfiTransferNote.AddingSongs -> countOf(R.plurals.downloads_adding_count, note.songs)
     is FfiTransferNote.Cancelled -> stringResource(R.string.downloads_batch_cancelled, note.songs.toInt())

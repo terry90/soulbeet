@@ -33,6 +33,8 @@ data class LibraryImportsUiState(
     val cameAtMs: Long = 0,
     /** By the id of the import or the song. */
     val refusals: Map<String, LibraryImportRefusal> = emptyMap(),
+    /** What its listener chose and typed for a song, by its id. */
+    val drafts: Map<String, MatchDraft> = emptyMap(),
 ) {
     /** What is refused is about the import or the song as it was then. */
     fun refusal(card: FfiImportCard): String? = refusals[card.id]?.takeIf { it.about == card.status }?.reason
@@ -52,6 +54,7 @@ internal fun AppUiState.withLibraryImports(imports: FfiLibraryImports?, nowMs: L
             isOffline = imports.isOffline,
             cameAtMs = nowMs,
             refusals = libraryImports.refusals.filterKeys { it in shown },
+            drafts = if (cards.isEmpty()) emptyMap() else libraryImports.drafts,
         ),
     )
 }
@@ -69,6 +72,11 @@ interface LibraryImportActions {
     fun turn(card: FfiImportCard, forward: Boolean)
 
     fun readAgain(card: FfiImportCard)
+
+    /** Puts the matches of a song beside what was chosen and typed for it before. */
+    fun findMatches(song: FfiImportSong)
+
+    fun editMatches(song: FfiImportSong, change: (MatchDraft) -> MatchDraft)
 
     fun import(card: FfiImportCard, song: FfiImportSong, choice: FfiImportChoice)
 
@@ -105,31 +113,59 @@ class LibraryImportController(
         coreProvider()?.readImportSongsAgain(card.id)
     }
 
-    override fun import(card: FfiImportCard, song: FfiImportSong, choice: FfiImportChoice) =
-        ask(song.id, song.reason) { it.importLibrarySong(card.id, song.id, choice) }
+    override fun findMatches(song: FfiImportSong) = updateState {
+        it.withImports {
+            val old = drafts[song.id]
+            val draft = old?.refill(song.choices) ?: MatchDraft.of(song.choices)
+            val isPickGone = old?.picked != null && draft.picked == null
+            val gone = LibraryImportRefusal(song.reason, text(R.string.downloads_refused_match))
+            copy(
+                drafts = drafts + (song.id to draft),
+                refusals = if (isPickGone) refusals + (song.id to gone) else refusals,
+            )
+        }
+    }
 
-    override fun remove(card: FfiImportCard, song: FfiImportSong) =
+    /** Something else was chosen or typed, so the last answer is not about it. */
+    override fun editMatches(song: FfiImportSong, change: (MatchDraft) -> MatchDraft) = updateState {
+        it.withImports {
+            val old = drafts[song.id] ?: return@withImports this
+            val new = change(old)
+            copy(
+                drafts = drafts + (song.id to new),
+                refusals = if (new.importsTheSameAs(old)) refusals else refusals - song.id,
+            )
+        }
+    }
+
+    override fun import(card: FfiImportCard, song: FfiImportSong, choice: FfiImportChoice) {
+        editMatches(song) { it.copy(asked = ImportWay.of(choice)) }
+        ask(song.id, song.reason) { it.importLibrarySong(card.id, song.id, choice) }
+    }
+
+    override fun remove(card: FfiImportCard, song: FfiImportSong) {
+        editMatches(song) { it.copy(asked = null) }
         ask(song.id, song.reason) { it.removeLibrarySong(card.id, song.id) }
+    }
 
     private fun ask(id: String, about: Enum<*>, request: suspend (CoreClient) -> FfiImportRefusal?) {
         val core = coreProvider() ?: return
-        updateState { it.withRefusals { refusals -> refusals - id } }
+        updateState { it.withImports { copy(refusals = refusals - id) } }
         scope.launch {
             val refusal = withContext(ioDispatcher) {
                 runCatching { request(core) }.getOrDefault(FfiImportRefusal.NoAnswer)
             } ?: return@launch
             val reason = text(importRefusalText(refusal))
             if (readState().showTransfersSheet) {
-                updateState { it.withRefusals { refusals -> refusals + (id to LibraryImportRefusal(about, reason)) } }
+                updateState { it.withImports { copy(refusals = refusals + (id to LibraryImportRefusal(about, reason))) } }
             } else {
                 onRefused(reason)
             }
         }
     }
 
-    private fun AppUiState.withRefusals(
-        change: (Map<String, LibraryImportRefusal>) -> Map<String, LibraryImportRefusal>,
-    ) = copy(libraryImports = libraryImports.copy(refusals = change(libraryImports.refusals)))
+    private fun AppUiState.withImports(change: LibraryImportsUiState.() -> LibraryImportsUiState) =
+        copy(libraryImports = libraryImports.change())
 }
 
 @StringRes

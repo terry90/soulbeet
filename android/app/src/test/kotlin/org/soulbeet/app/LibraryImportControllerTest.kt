@@ -11,11 +11,14 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import org.soulbeet.app.data.ImportWay
 import org.soulbeet.app.data.LibraryImportController
+import org.soulbeet.app.data.key
 import org.soulbeet.app.data.withLibraryImports
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiImportControl
 import org.soulbeet.core.FfiImportRefusal
+import org.soulbeet.core.FfiImportSong
 import org.soulbeet.core.FfiImportStatus
 import org.soulbeet.core.FfiOpenKind
 import org.soulbeet.core.FfiTransferRefusal
@@ -31,6 +34,7 @@ class LibraryImportControllerTest {
         R.string.errors_server_unreachable to "offline",
         R.string.activity_another_running to "another one runs",
         R.string.downloads_refused_files_gone to "files gone",
+        R.string.downloads_refused_match to "choose another",
     )
 
     private inner class Harness(scope: TestScope) {
@@ -89,6 +93,55 @@ class LibraryImportControllerTest {
         advanceUntilIdle()
         assertNull(h.state.value.libraryImports.refusal(song))
         assertEquals("offline", h.state.value.libraryImports.refusal(card))
+    }
+
+    @Test
+    fun whatWasChosenForASongStaysWhileAnotherOneIsShownAndAfterARefusal() = runTest {
+        val h = Harness(this)
+        val album = importSong("Night Garden", choices = matches(edition("r1"), edition("r2")))
+        val imports = { h.state.value.libraryImports }
+        val draft = { imports().drafts.getValue("Night Garden") }
+        fun shows(song: FfiImportSong) = h.state.update {
+            it.withLibraryImports(libraryImports(importCard(open = openSongs(FfiOpenKind.NEEDS_MATCH, song, 2))), 1)
+        }
+        shows(album)
+        h.controller.findMatches(album)
+        h.controller.editMatches(album) { it.copy(picked = edition("r2").key) }
+        shows(importSong("Low Water"))
+        shows(album)
+        h.controller.findMatches(album)
+        assertEquals(edition("r2").key, draft().picked)
+
+        h.answers += suspend { FfiImportRefusal.Said(FfiTransferRefusal.FILES_GONE) }
+        h.controller.import(importCard(), album, FfiImportChoice.Candidate("MusicBrainz", "r2"))
+        advanceUntilIdle()
+        assertEquals(ImportWay.MATCH, draft().asked)
+        assertEquals(edition("r2").key, draft().picked)
+        assertEquals("files gone", imports().refusal(album))
+        // What only opens another way changes nothing that was asked for.
+        h.controller.editMatches(album) { it.copy(waysOpen = true) }
+        assertEquals("files gone", imports().refusal(album))
+        h.controller.editMatches(album) { it.copy(picked = edition("r1").key) }
+        assertNull(imports().refusal(album))
+
+        h.answers += suspend { FfiImportRefusal.NoAnswer }
+        h.controller.remove(importCard(), album)
+        advanceUntilIdle()
+        assertNull("it is about the song, not about a way to import it", draft().asked)
+        assertEquals("offline", imports().refusal(album))
+    }
+
+    @Test
+    fun aChosenReleaseThatIsGoneIsNotImported() = runTest {
+        val h = Harness(this)
+        val before = importSong("Night Garden", choices = matches(edition("r1"), edition("r2")))
+        val after = importSong("Night Garden", choices = matches(edition("r1")))
+        h.controller.findMatches(before)
+        h.controller.editMatches(before) { it.copy(picked = edition("r2").key) }
+        h.controller.findMatches(after)
+        val imports = h.state.value.libraryImports
+        assertNull(imports.drafts.getValue("Night Garden").picked)
+        assertEquals("choose another", imports.refusal(after))
     }
 
     @Test

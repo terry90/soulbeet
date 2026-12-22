@@ -33,7 +33,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -397,6 +396,7 @@ private fun ControlButton(
                         style = style,
                     )
                 }
+                if (isWide) ImportButtonRoom(style)
             }
             isBusy -> CircularProgressIndicator(
                 color = colors.textPrimary,
@@ -425,17 +425,18 @@ private fun OpenSong(
     val isWide = listWidth >= WideList
     // The arrows above bring their own air.
     val above = if (open.hasPlace && (!open.hasBoth || !isWide)) 0.dp else 14.dp
-    val inside = Modifier.padding(start = margin, top = above, end = margin, bottom = 14.dp)
     val song = open.song
     if (song != null) {
-        SongRow(card, song, state, isWide, margin, inside, actions)
+        SongRow(card, song, state, isWide, margin, above, actions)
         return
     }
+    val inside = Modifier.padding(start = margin, top = above, end = margin, bottom = 14.dp)
     val again: @Composable (Modifier) -> Unit = {
         MainButton(
             action = FfiTransferAction.TRY_AGAIN,
             title = card.from,
-            isKept = false,
+            isKept = true,
+            isRemoving = false,
             isFinding = false,
             isOpen = false,
             isImporting = false,
@@ -484,14 +485,18 @@ private fun SongRow(
     state: LibraryImportsUiState,
     isWide: Boolean,
     margin: Dp,
-    modifier: Modifier,
+    above: Dp,
     actions: LibraryImportActions,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val line = type.bodySm.inLinesOf(19.5.sp)
     var showsDetails by rememberSaveable(song.id) { mutableStateOf(false) }
-    var isOpen by rememberSaveable(song.id) { mutableStateOf(false) }
+    var showsMatches by rememberSaveable(song.id) { mutableStateOf(false) }
+    val openDraft = state.drafts[song.id].takeIf { showsMatches }
+    val isOpen = openDraft != null
+    // While the picker is open, an answer to what was asked in it stands in it.
+    val isInside = openDraft?.asked != null
     val seconds = secondsLeft(song.readyInMs?.let { state.cameAtMs + it.toLong() })
     val refusal = state.refusal(song)
     val isSent = song.sent != null
@@ -500,19 +505,23 @@ private fun SongRow(
             FfiTransferAction.TRY_AGAIN, FfiTransferAction.MATCH_AGAIN ->
                 actions.import(card, song, FfiImportChoice.Auto)
             FfiTransferAction.CURRENT_TAGS -> actions.import(card, song, FfiImportChoice.AsIs)
-            FfiTransferAction.CHOOSE_MATCH, FfiTransferAction.EDIT_TAGS -> isOpen = true
+            FfiTransferAction.CHOOSE_MATCH, FfiTransferAction.EDIT_TAGS -> {
+                actions.findMatches(song)
+                showsMatches = true
+            }
             FfiTransferAction.DETAILS -> showsDetails = true
             FfiTransferAction.REMOVE_FROM_LIST -> actions.remove(card, song)
             // Only for downloads.
             FfiTransferAction.PICK_SOURCE, FfiTransferAction.STOP_DOWNLOADS, FfiTransferAction.DISCARD -> {}
         }
     }
-    val main = song.main
+    // While its matches show, the button is about them.
+    val main = song.main?.let { if (isOpen) FfiTransferAction.CHOOSE_MATCH else it }
     val onlyShows = main == FfiTransferAction.DETAILS
-    val button: (@Composable (Modifier) -> Unit)? = main?.let { action ->
+    val button: (@Composable (Modifier) -> Unit)? = song.main?.let { action ->
         { width ->
             MainButton(
-                action = if (isOpen && action != FfiTransferAction.EDIT_TAGS) FfiTransferAction.CHOOSE_MATCH else action,
+                action = action,
                 title = song.title,
                 isKept = true,
                 isFinding = false,
@@ -521,13 +530,15 @@ private fun SongRow(
                 isRemoving = song.sent == FfiImportSent.REMOVE,
                 // Hiding the matches changes nothing.
                 isHeld = state.isHeld && !isOpen && !onlyShows,
-                seconds = seconds.takeIf { action == FfiTransferAction.TRY_AGAIN },
-                onClick = { if (isOpen) isOpen = false else start(action) },
+                seconds = seconds.takeIf { !isOpen && action == FfiTransferAction.TRY_AGAIN },
+                onClick = { if (isOpen) showsMatches = false else start(action) },
                 modifier = width,
             )
         }
     }
-    Column(modifier) {
+    // The picker starts with air of its own.
+    val below = if (isOpen) 0.dp else 14.dp
+    Column(Modifier.padding(start = margin, top = above, end = margin, bottom = below)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Tile(song.isAlbum)
             Column(Modifier.weight(1f)) {
@@ -542,8 +553,9 @@ private fun SongRow(
             if (isWide) button?.invoke(Modifier.widthIn(min = 200.dp))
             RowMenu(
                 title = song.title,
-                menu = song.menu,
+                menu = song.menu.filter { it != main },
                 isStopping = false,
+                isImporting = song.sent == FfiImportSent.IMPORT,
                 margin = margin,
                 held = if (state.isHeld || isSent) song.menu - FfiTransferAction.DETAILS else emptyList(),
                 onPick = start,
@@ -553,18 +565,25 @@ private fun SongRow(
             Spacer(Modifier.size(14.dp))
             button(Modifier.fillMaxWidth())
         }
-        if (refusal != null && !isOpen) {
+        if (refusal != null && !isInside) {
             // In a wide row it starts where the text does.
             TransferReason(refusal, Modifier.padding(start = if (isWide) 56.dp else 0.dp, top = 10.dp))
         }
     }
-    if (isOpen) {
-        HorizontalDivider(color = colors.borderSubtle)
-        MatchPickerSection(
-            choices = song.choices,
-            busy = isSent || state.isHeld,
-            refusal = refusal,
-            onChoose = { actions.import(card, song, it) },
+    if (openDraft != null) {
+        MatchPicker(
+            draft = openDraft,
+            locks = PickerLocks(busy = isSent, heldBack = state.isHeld),
+            isWide = isWide,
+            // They come with the song.
+            reload = null,
+            refusal = refusal?.takeIf { isInside },
+            actions = MatchPickerActions(
+                edit = { actions.editMatches(song, it) },
+                import = { actions.import(card, song, it) },
+                loadAgain = {},
+            ),
+            modifier = Modifier.padding(horizontal = margin),
         )
     }
     if (showsDetails) {

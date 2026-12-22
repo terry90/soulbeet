@@ -78,7 +78,7 @@ class TransferImportController(
         val old = readState().matchPickers[item]?.draft ?: return
         val new = change(old)
         change(item) { it.copy(draft = new) }
-        if (ImportWay.entries.any { it != ImportWay.SEPARATELY && new.choice(it) != old.choice(it) }) {
+        if (!new.importsTheSameAs(old)) {
             updateState { state ->
                 val isAboutImport = state.transferRefusals[item]?.asked == TransferRequest.IMPORT
                 if (isAboutImport) state.copy(transferRefusals = state.transferRefusals - item) else state

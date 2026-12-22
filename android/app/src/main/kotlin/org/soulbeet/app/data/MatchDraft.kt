@@ -126,6 +126,10 @@ data class MatchDraft(
         ImportWay.SEPARATELY -> FfiImportChoice.AsSingletons
     }
 
+    /** Whether every way would import what it would with [other]. */
+    fun importsTheSameAs(other: MatchDraft) =
+        ImportWay.entries.none { it != ImportWay.SEPARATELY && choice(it) != other.choice(it) }
+
     private fun tagChoice(): FfiImportChoice? {
         val artist = tags.artist.filled() ?: return null
         val album = tags.album?.filled()

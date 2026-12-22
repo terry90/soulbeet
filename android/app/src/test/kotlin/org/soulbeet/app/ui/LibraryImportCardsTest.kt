@@ -10,11 +10,14 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.requestFocus
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
@@ -29,12 +32,15 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.AskedOfImports
+import org.soulbeet.app.data.ImportWay
 import org.soulbeet.app.data.LibraryImportRefusal
 import org.soulbeet.app.data.withLibraryImports
+import org.soulbeet.app.edition
 import org.soulbeet.app.failedSong
 import org.soulbeet.app.importCard
 import org.soulbeet.app.importSong
 import org.soulbeet.app.libraryImports
+import org.soulbeet.app.matches
 import org.soulbeet.app.openSongs
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.screens.TransfersSheet
@@ -57,7 +63,11 @@ class LibraryImportCardsTest {
     private val state = mutableStateOf(AppUiState())
     private val asked = mutableListOf<String>()
 
-    private val actions = AskedOfImports(asked)
+    private val actions = AskedOfImports(asked) { song, change ->
+        val imports = state.value.libraryImports
+        val draft = change(imports.drafts[song])
+        if (draft != null) state.value = state.value.copy(libraryImports = imports.copy(drafts = imports.drafts + (song to draft)))
+    }
 
     private val running = importCard(open = openSongs(FfiOpenKind.FAILED, failedSong("Greenhouse Radio"), 1, 1))
 
@@ -89,6 +99,7 @@ class LibraryImportCardsTest {
                     onCloseDiscardReview = {},
                     onFindMatches = {},
                     onCloseMatchPicker = {},
+                    onEditMatchDraft = { _, _ -> },
                     onResolveImportChoice = { _, _ -> },
                     importActions = actions,
                 )
@@ -205,9 +216,58 @@ class LibraryImportCardsTest {
         named("Next song").performClick()
         assertEquals(listOf("next"), asked)
         compose.saveScreen("import-one-kind-several")
+    }
+
+    @Test
+    fun aReleaseIsChosenInTheCardAndAnAnswerStandsWhereItWasAskedFor() {
+        fun card(sent: FfiImportSent? = null): FfiLibraryImports {
+            val editions = matches(edition("r1"), edition("r2", disambig = "Tour CD", matched = 3))
+            val album = importSong("Night Garden", files = 5, sent = sent, choices = editions)
+            return libraryImports(importCard(open = openSongs(FfiOpenKind.NEEDS_MATCH, album, needsMatch = 1)))
+        }
+        show(card())
         named("Choose match: Night Garden").performClick()
         named("Hide matches: Night Garden").assertIsDisplayed()
+        compose.onNodeWithText("Import selected edition").performScrollTo().assertIsNotEnabled()
+        compose.onAllNodes(isSelectable())[1].performScrollTo().performClick()
         compose.saveScreen("import-picker")
+        compose.onNodeWithText("Import selected edition").performScrollTo().performClick()
+        assertEquals("import Night Garden ${FfiImportChoice.Candidate("MusicBrainz", "r2")}", asked.last())
+
+        becomes(card(sent = FfiImportSent.IMPORT))
+        compose.saveScreen("import-picker-sent")
+        // It can be hidden while the server works, and nothing is sent twice.
+        named("Hide matches: Night Garden").performScrollTo().performClick()
+        named("Importing…: Night Garden").assertIsNotEnabled()
+        becomes(card())
+        named("Choose match: Night Garden").performClick()
+        compose.onAllNodes(isSelectable())[1].assertIsSelected()
+
+        compose.runOnIdle {
+            actions.editMatches(importSong("Night Garden")) { it.copy(asked = ImportWay.MATCH) }
+            val refusal = LibraryImportRefusal(FfiImportReason.NO_MATCH, "Choose another match")
+            val imports = state.value.libraryImports
+            state.value = state.value.copy(libraryImports = imports.copy(refusals = mapOf("Night Garden" to refusal)))
+        }
+        val import = compose.onNodeWithText("Import selected edition").performScrollTo().at()
+        assertTrue(compose.onNodeWithText("Choose another match").at().top > import.bottom)
+        compose.saveScreen("import-picker-refused")
+    }
+
+    @Test
+    fun whatIsChosenStaysWhileTheListIsOldAndIsNotSentThen() {
+        val editions = matches(edition("r1"), edition("r2"))
+        val album = importSong("Night Garden", files = 5, choices = editions)
+        val card = importCard(open = openSongs(FfiOpenKind.NEEDS_MATCH, album, needsMatch = 1))
+        show(libraryImports(card))
+        named("Choose match: Night Garden").performClick()
+        compose.onAllNodes(isSelectable())[1].performScrollTo().performClick()
+        becomes(libraryImports(card, isHeld = true, isOffline = true))
+        compose.onAllNodes(isSelectable())[1].assertIsSelected()
+        compose.onNodeWithText("Import selected edition").performScrollTo().assertIsNotEnabled().performClick()
+        assertEquals(emptyList<String>(), asked)
+        named("Hide matches: Night Garden").performScrollTo().performClick()
+        named("Choose match: Night Garden").assertIsNotEnabled()
     }
 
     @Test
@@ -263,6 +323,11 @@ class LibraryImportCardsTest {
         named("Try again in 40 s: Low Water").assertIsNotEnabled().performClick()
         assertEquals(emptyList<String>(), asked)
         compose.saveScreen("import-waits")
+        // The other ways to import it do not have to wait.
+        menuOf("Low Water").performClick()
+        compose.onNodeWithText("Choose match").performClick()
+        named("Hide matches: Low Water").performClick()
+        compose.onNodeWithContentDescription("Try again in", substring = true).assertIsNotEnabled()
     }
 
     @Test
@@ -366,13 +431,43 @@ class LibraryImportCardsTest {
     }
 
     @Test
+    @Config(qualifiers = "de-w320dp-h700dp-xhdpi")
+    fun aLongHeadingStaysInOneLineAndThePlaceGoesBelowIt() {
+        show(libraryImports(importCard(open = openSongs(FfiOpenKind.FAILED, failedSong("Low Water"), failed = 3))))
+        val heading = compose.onNodeWithText("Fehlgeschlagen").at()
+        val place = compose.onNodeWithText("1 von 3").at()
+        assertTrue("$heading is one line high", heading.bottom - heading.top < 24.dp)
+        assertTrue("$place is below $heading", place.top >= heading.bottom)
+        assertEquals("both start at the margin", 34f, place.left.value, 0.5f)
+        compose.saveScreen("import-one-kind-320-de")
+    }
+
+    @Test
     @Config(qualifiers = "en-w900dp-h1200dp-xhdpi")
     fun onATabletTheButtonsStandInOneColumn() {
         show(libraryImports(several()))
-        val pause = named("Pause import: Incoming").at()
-        val again = named("Try again: Greenhouse Radio").at()
-        assertEquals(pause.left, again.left)
-        assertEquals(pause.right, again.right)
+        assertOneColumn("Pause import: Incoming", "Try again: Greenhouse Radio")
         compose.saveScreen("import-tablet")
+    }
+
+    @Test
+    @Config(qualifiers = "de-w900dp-h1200dp-xhdpi")
+    fun onAGermanTabletTheButtonsStandInOneColumnWhateverTheySay() {
+        fun card(sent: FfiImportSent? = null) = libraryImports(
+            importCard(open = openSongs(FfiOpenKind.FAILED, failedSong("Low Water", sent = sent), failed = 1)),
+        )
+        show(card())
+        val before = assertOneColumn("Import pausieren: Incoming", "Erneut versuchen: Low Water")
+        becomes(card(FfiImportSent.IMPORT))
+        assertEquals(before, assertOneColumn("Import pausieren: Incoming", "Wird importiert…: Low Water"))
+        becomes(card(FfiImportSent.REMOVE))
+        assertEquals(before, assertOneColumn("Import pausieren: Incoming", "Aus der Liste entfernen: Low Water"))
+    }
+
+    private fun assertOneColumn(above: String, below: String): Pair<Dp, Dp> {
+        val (top, bottom) = named(above).at() to named(below).at()
+        assertEquals(top.left, bottom.left)
+        assertEquals(top.right, bottom.right)
+        return top.left to top.right
     }
 }

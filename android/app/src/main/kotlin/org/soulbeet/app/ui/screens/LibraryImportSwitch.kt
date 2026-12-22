@@ -91,14 +91,25 @@ internal fun OpenHead(
     }
     if (!open.hasBoth) {
         val label = kindLabel(open.kind, card.isRegisterOnly)
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            // The arrows are taller than the line they are on, by the air around it.
-            modifier = if (place == null) Modifier.padding(top = 14.dp) else Modifier.heightIn(min = 48.dp),
-        ) {
-            KindHeading(open.kind, label, Modifier.weight(1f))
-            place?.invoke(Modifier)
+        val needs = 26.dp + textWidth(label, headingStyle()) + 12.dp + textWidth(placeText(open), placeStyle()) +
+            12.dp + 96.dp - margin
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            if (place != null && needs <= maxWidth) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    // The arrows are taller than the line they are on, by the air around it.
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    KindHeading(open.kind, label, Modifier.weight(1f))
+                    place(Modifier)
+                }
+            } else {
+                Column(Modifier.padding(top = 14.dp)) {
+                    KindHeading(open.kind, label, Modifier)
+                    place?.invoke(Modifier.fillMaxWidth())
+                }
+            }
         }
         return
     }
@@ -121,6 +132,18 @@ internal fun OpenHead(
 }
 
 @Composable
+private fun headingStyle() =
+    LocalSoulbeetTypography.current.body.copy(fontWeight = FontWeight.SemiBold).inLinesOf(20.sp)
+
+@Composable
+private fun placeStyle() =
+    LocalSoulbeetTypography.current.bodySm.copy(fontWeight = FontWeight.Medium).inLinesOf(19.5.sp)
+
+@Composable
+private fun placeText(open: FfiOpenSongs) =
+    stringResource(R.string.activity_place_of, open.place.toString(), open.total.toString())
+
+@Composable
 private fun KindHeading(kind: FfiOpenKind, label: String, modifier: Modifier) {
     val colors = LocalSoulbeetColors.current
     val needsMatch = kind == FfiOpenKind.NEEDS_MATCH
@@ -138,7 +161,7 @@ private fun KindHeading(kind: FfiOpenKind, label: String, modifier: Modifier) {
         )
         Text(
             text = label,
-            style = LocalSoulbeetTypography.current.body.copy(fontWeight = FontWeight.SemiBold).inLinesOf(20.sp),
+            style = headingStyle(),
             color = colors.textPrimary,
             modifier = Modifier.semantics { heading() },
         )
@@ -273,8 +296,8 @@ private fun Place(open: FfiOpenSongs, margin: Dp, modifier: Modifier, onTurn: (f
         modifier = modifier.heightIn(min = 48.dp),
     ) {
         Text(
-            text = stringResource(R.string.activity_place_of, open.place.toString(), open.total.toString()),
-            style = LocalSoulbeetTypography.current.bodySm.copy(fontWeight = FontWeight.Medium).inLinesOf(19.5.sp),
+            text = placeText(open),
+            style = placeStyle(),
             color = LocalSoulbeetColors.current.textPrimary,
             modifier = Modifier.padding(end = 12.dp),
         )

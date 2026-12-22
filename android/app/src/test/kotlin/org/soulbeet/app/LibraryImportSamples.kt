@@ -1,6 +1,7 @@
 package org.soulbeet.app
 
 import org.soulbeet.app.data.LibraryImportActions
+import org.soulbeet.app.data.MatchDraft
 import org.soulbeet.core.FfiImportBar
 import org.soulbeet.core.FfiImportCard
 import org.soulbeet.core.FfiImportChoice
@@ -31,9 +32,10 @@ internal fun importSong(
     files: Int = 1,
     readyInMs: ULong? = null,
     sent: FfiImportSent? = null,
+    choices: FfiMatchChoices = matches(kind = FfiMatchKind.TRACK),
 ) = FfiImportSong(
     id = title, title = title, isAlbum = files > 1, files = files.toULong(), reason = reason, main = main, menu = menu,
-    readyInMs = readyInMs, choices = FfiMatchChoices(FfiMatchKind.TRACK, emptyList(), missingTags = false), sent = sent,
+    readyInMs = readyInMs, choices = choices, sent = sent,
     sourcePath = "/music/Incoming/$title.flac", said = "In the words of the server", output = null,
 )
 
@@ -102,8 +104,11 @@ internal fun libraryImports(
     isOffline: Boolean = false,
 ) = FfiLibraryImports(isKnown = true, isHeld, isOffline, cards.toList(), openSongs.toUInt())
 
-/** Notes what is asked of the imports. */
-internal class AskedOfImports(private val asked: MutableList<String>) : LibraryImportActions {
+/** Notes what is asked of the imports, and has [draft] keep what is chosen for a song. */
+internal class AskedOfImports(
+    private val asked: MutableList<String>,
+    private val draft: (song: String, (MatchDraft?) -> MatchDraft?) -> Unit = { _, _ -> },
+) : LibraryImportActions {
     override fun show(isShown: Boolean) {
         asked += "show $isShown"
     }
@@ -123,6 +128,11 @@ internal class AskedOfImports(private val asked: MutableList<String>) : LibraryI
     override fun readAgain(card: FfiImportCard) {
         asked += "read ${card.from}"
     }
+
+    override fun findMatches(song: FfiImportSong) = draft(song.id) { it ?: MatchDraft.of(song.choices) }
+
+    override fun editMatches(song: FfiImportSong, change: (MatchDraft) -> MatchDraft) =
+        draft(song.id) { it?.let(change) }
 
     override fun import(card: FfiImportCard, song: FfiImportSong, choice: FfiImportChoice) {
         asked += "import ${song.title} $choice"
