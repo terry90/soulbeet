@@ -81,6 +81,7 @@ import org.soulbeet.app.data.TrackLyricsData
 import org.soulbeet.app.data.TrackSoundSeedUi
 import org.soulbeet.app.data.TransferCleanupController
 import org.soulbeet.app.data.TransferImportController
+import org.soulbeet.app.data.TransferRefusal
 import org.soulbeet.app.data.UserCultureProfileUi
 import org.soulbeet.app.data.VibeFilterUi
 import org.soulbeet.app.data.VibePresetUi
@@ -92,7 +93,7 @@ import org.soulbeet.app.data.parseAudioQualityProfile
 import org.soulbeet.app.data.parseNotificationEpochSec
 import org.soulbeet.app.data.sameDisplayMixes
 import org.soulbeet.app.data.toCachedSharePayload
-import org.soulbeet.app.data.transferRefusal
+import org.soulbeet.app.data.withTransfers
 import org.soulbeet.app.tv.TvHandoff
 import org.soulbeet.app.widget.SoulbeetWidgetUpdater
 import org.soulbeet.app.ui.components.isActiveMixSlug
@@ -441,14 +442,9 @@ data class ShareHistoryUiState(
 
 data class MatchPickerUiState(
     val itemKey: String,
-    val loading: Boolean = false,
-    /** Its matches, once they are open. */
+    /** Its matches, once they are found. */
     val choices: FfiMatchChoices? = null,
-    val error: String? = null,
-    val submitting: Boolean = false,
-) {
-    val isBusy: Boolean get() = loading || submitting
-}
+)
 
 /**
  * Tracks the authoritative origin of the currently loaded playback queue so sleeve animations
@@ -716,6 +712,10 @@ data class AppUiState(
     val transferSnapshot: FfiTransferSnapshot? = null,
     val isConnectingTransfersWs: Boolean = false,
     val matchPickerState: MatchPickerUiState? = null,
+    /** The items the server was asked to stop. */
+    val stoppingTransfers: Set<String> = emptySet(),
+    /** By item. */
+    val transferRefusals: Map<String, TransferRefusal> = emptyMap(),
     val discardReview: DiscardReviewUiState? = null,
     val showChangePasswordDialog: Boolean = false,
     val passwordChangeInFlight: Boolean = false,
@@ -1296,7 +1296,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 },
             )
         },
-        onStopFailed = { showNotice(transferRefusal(it, ::savedLanguageString), isError = true) },
+        text = ::savedLanguageString,
+        onStopRefused = { reason -> showNotice(reason, isError = true) },
     )
 
     private val transferImportController = TransferImportController(
@@ -1493,7 +1494,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             connectController.transferSnapshot.collect { snap ->
-                _uiState.update { it.copy(transferSnapshot = snap) }
+                _uiState.update { it.withTransfers(snap) }
                 if (snap != null) {
                     reconcileAcquisitionsFromTransferSnapshot(snap)
                 }
@@ -2387,6 +2388,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 transferSnapshot = if (next) null else state.transferSnapshot,
                 isConnectingTransfersWs = if (next) false else state.isConnectingTransfersWs,
                 matchPickerState = if (next) null else state.matchPickerState,
+                stoppingTransfers = if (next) emptySet() else state.stoppingTransfers,
+                transferRefusals = if (next) emptyMap() else state.transferRefusals,
                 discardReview = if (next) null else state.discardReview,
                 isSearchingRemote = if (next) false else state.isSearchingRemote,
                 remoteSearchError = if (next) null else state.remoteSearchError,

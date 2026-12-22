@@ -136,6 +136,8 @@ pub enum FfiTransferRefusal {
     MatchUnusable,
     LinkUnusable,
     InputUnusable,
+    /// The source picked is not known any more, so another search has to find one.
+    SourceGone,
     Other,
 }
 
@@ -147,6 +149,7 @@ impl From<TransferRefusal> for FfiTransferRefusal {
             TransferRefusal::MatchUnusable => Self::MatchUnusable,
             TransferRefusal::LinkUnusable => Self::LinkUnusable,
             TransferRefusal::InputUnusable => Self::InputUnusable,
+            TransferRefusal::SourceGone => Self::SourceGone,
             TransferRefusal::Other => Self::Other,
         }
     }
@@ -2414,6 +2417,8 @@ pub enum FfiTransferProblem {
     AddedWithProblem,
     /// The library has it, and the server still keeps the new copy.
     AlreadyOwned,
+    /// No source had it.
+    NotFound,
 }
 
 impl From<TransferProblem> for FfiTransferProblem {
@@ -2429,6 +2434,7 @@ impl From<TransferProblem> for FfiTransferProblem {
             TransferProblem::NotListed => Self::NotListed,
             TransferProblem::AddedWithProblem => Self::AddedWithProblem,
             TransferProblem::AlreadyOwned => Self::AlreadyOwned,
+            TransferProblem::NotFound => Self::NotFound,
         }
     }
 }
@@ -2601,6 +2607,10 @@ pub struct FfiTransferGroup {
     pub completed_count: u32,
     /// The `item` whose kept download another import, or a discard, is asked for.
     pub kept_item: Option<String>,
+    /// Whether its import was asked for already, and the server has not answered with a new row.
+    pub import_sent: bool,
+    /// The service of its songs that has lossy files only, if there is one.
+    pub lossy_service: Option<String>,
     /// Its button.
     pub main: Option<FfiTransferAction>,
     /// What is behind its dots.
@@ -2631,6 +2641,8 @@ impl From<TransferCard> for FfiTransferGroup {
             needs_attention_count: count(|item| item.needs_attention),
             completed_count: count(|item| item.state == TransferState::InLibrary),
             kept_item: v.kept().map(|row| row.item.clone()),
+            import_sent: v.import_sent(),
+            lossy_service: v.lossy_service().map(|service| service.name.to_string()),
             main: offer.main.map(Into::into),
             menu: offer.menu.into_iter().map(Into::into).collect(),
             opens_details: v.opens_details(),
@@ -5349,17 +5361,11 @@ impl SoulbeetCoreHandle {
             .await
     }
 
-    pub async fn cancel_download(
-        &self,
-        id: String,
-        source: String,
-        backend: Option<String>,
-    ) -> Result<(), FfiError> {
+    /// Stops the downloads of `items`, one after the other.
+    pub async fn stop_downloads(&self, items: Vec<String>) -> Result<(), FfiError> {
         let core = self.core.clone();
         self.run_async_uninterruptible(async move {
-            core.cancel_download(&id, &source, backend.as_deref())
-                .await
-                .map_err(FfiError::from)
+            core.stop_downloads(&items).await.map_err(FfiError::from)
         })
         .await
     }

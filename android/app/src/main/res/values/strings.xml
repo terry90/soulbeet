@@ -1012,6 +1012,7 @@
     <string name="downloads_finding_matches">Finding matches…</string>
     <string name="downloads_hide_matches">Hide matches</string>
     <string name="downloads_importer_output">Importer output</string>
+    <string name="downloads_importing">Importing…</string>
     <string name="downloads_label_file">File</string>
     <string name="downloads_label_kept_in">Kept in</string>
     <string name="downloads_label_result">Result</string>
@@ -1032,6 +1033,7 @@
     <string name="downloads_problem_disk_full">The server is out of space</string>
     <string name="downloads_problem_download_failed">The download did not finish</string>
     <string name="downloads_problem_not_added">Could not be added to your library</string>
+    <string name="downloads_problem_not_found">No source has this song</string>
     <string name="downloads_problem_not_listed">Saved, but your library does not show it yet</string>
     <string name="downloads_problem_source_offline">The source went offline</string>
     <string name="downloads_problem_source_refused">The source did not send the file</string>
@@ -1044,6 +1046,7 @@
     <string name="downloads_refused_link">That link does not fit. A track needs a MusicBrainz recording, an album a release.</string>
     <string name="downloads_refused_match">That release does not fit. Choose another match.</string>
     <string name="downloads_refused_moved_on">This download may already be finished, or handled on another device.</string>
+    <string name="downloads_refused_source_gone">This source is no longer available. Search again.</string>
     <string name="downloads_state_cancelled">Cancelled</string>
     <string name="downloads_state_completed">Completed</string>
     <string name="downloads_state_failed">Failed</string>
@@ -1067,6 +1070,7 @@
     <string name="library_added_to_playlist_toast">Added to \"%1$s\"</string>
     <string name="library_created_playlist_toast">Created playlist \"%1$s\"</string>
     <string name="modal_applying">Applying...</string>
+    <string name="modal_lossy_chip">LOSSY · %1$s</string>
     <string name="settings_advanced_changed">Show changed settings</string>
     <string name="settings_advanced_mixes">Discovery mixes</string>
     <string name="settings_advanced_queue">Queue and radio</string>

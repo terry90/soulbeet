@@ -231,6 +231,10 @@
       "Navidrome"
     ]
   },
+  "modal.lossy_chip": {
+    "context": "Mark on a download from a service that has lossy files only",
+    "android": "app"
+  },
   "downloads.clear_history": {
     "slot": "android_button",
     "max_chars": 28,
@@ -259,6 +263,12 @@
     "slot": "android_button",
     "max_chars": 28,
     "context": "In place of Choose match while the releases load",
+    "android": "app"
+  },
+  "downloads.importing": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "context": "In place of the words of a button while its import is on its way",
     "android": "app"
   },
   "downloads.hide_matches": {
@@ -390,6 +400,10 @@
   "downloads.problem_already_owned": {
     "android": "app"
   },
+  "downloads.problem_not_found": {
+    "context": "Why a song was not downloaded: no source had it",
+    "android": "app"
+  },
   "downloads.refused_moved_on": {
     "context": "After a stop or an import that came too late",
     "android": "app"
@@ -409,6 +423,10 @@
   },
   "downloads.refused_input": {
     "context": "After an import with a link or tags the server cannot read",
+    "android": "app"
+  },
+  "downloads.refused_source_gone": {
+    "context": "After picking a source that a search found some time ago",
     "android": "app"
   },
   "downloads.state_needs_match": {

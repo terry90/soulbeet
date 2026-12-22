@@ -4,6 +4,7 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.indication
@@ -66,6 +67,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -82,26 +84,35 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.collapse
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import java.util.Locale
 import kotlin.math.roundToInt
 import org.soulbeet.app.MatchPickerUiState
 import org.soulbeet.app.R
+import org.soulbeet.app.data.TransferRefusal
+import org.soulbeet.app.data.TransferRequest
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
@@ -121,6 +132,17 @@ private val WideList = 560.dp
 private val LeadWidth = 200.dp
 private val SongWidth = 128.dp
 
+/** What is open, and what the server was asked, beside the downloads themselves. */
+internal class TransferListState(
+    val matchPicker: MatchPickerUiState? = null,
+    /** The items the server was asked to stop. */
+    val stopping: Set<String> = emptySet(),
+    /** By item. */
+    val refusals: Map<String, TransferRefusal> = emptyMap(),
+    /** The groups whose songs are shown. */
+    val openAlbums: Set<String> = emptySet(),
+)
+
 /** What the list asks for. */
 internal class TransferListActions(
     val stop: (items: List<FfiTransferItem>) -> Unit,
@@ -131,6 +153,7 @@ internal class TransferListActions(
     val closeMatches: () -> Unit,
     val import: (item: String, choice: FfiImportChoice) -> Unit,
     val showDetails: (groupId: String) -> Unit,
+    val showSongs: (groupId: String, show: Boolean) -> Unit,
 )
 
 private fun TransferListActions.start(action: FfiTransferAction, group: FfiTransferGroup) {
@@ -152,15 +175,13 @@ private fun TransferListActions.start(action: FfiTransferAction, group: FfiTrans
 @Composable
 internal fun TransferList(
     groups: List<FfiTransferGroup>,
-    matchPicker: MatchPickerUiState?,
+    state: TransferListState,
     /** The card to hand the focus to, by its place in [groups]. */
     focusNext: Int,
     onFocused: () -> Unit,
     actions: TransferListActions,
     modifier: Modifier = Modifier,
 ) {
-    // Kept here, as a row is built anew when it changes its card or its section.
-    var openAlbums by remember { mutableStateOf(emptySet<String>()) }
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val listWidth = maxWidth
         val isWide = listWidth >= WideList
@@ -169,10 +190,13 @@ internal fun TransferList(
                 val rows = groups.withIndex().filter { it.value.section == section }
                 if (rows.isEmpty()) return@forEach
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    SectionHeading(section, listWidth, actions.clearHistory)
-                    // Rows with a button stand by themselves, the others share a card.
+                    SectionHeading(section, actions.clearHistory)
+                    // Rows with a button stand by themselves, the others share a card. A shared card is
+                    // told apart by its place among them, so it stays when its first row goes.
+                    var sharedCards = 0
                     shareCards(rows) { it.value.main == null }.forEach { card ->
-                        key(card.first().value.groupId) {
+                        val first = card.first().value
+                        key(if (first.main == null) sharedCards++ else first.groupId) {
                             Surface(
                                 color = LocalSoulbeetColors.current.surface,
                                 shape = SoulbeetShapes.md,
@@ -192,13 +216,8 @@ internal fun TransferList(
                                             }
                                             TransferRow(
                                                 group = group,
-                                                matchPicker = matchPicker?.takeIf { it.itemKey == group.keptItem },
+                                                state = state,
                                                 listWidth = listWidth,
-                                                songsOpen = group.groupId in openAlbums,
-                                                onSongsOpen = { open ->
-                                                    val id = group.groupId
-                                                    openAlbums = if (open) openAlbums + id else openAlbums - id
-                                                },
                                                 actions = actions,
                                                 modifier = Modifier
                                                     .focusRequester(focus)
@@ -223,8 +242,9 @@ private fun <T> shareCards(rows: List<T>, shares: (T) -> Boolean): List<List<T>>
         cards
     }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SectionHeading(section: FfiTransferSection, listWidth: Dp, onClearHistory: () -> Unit) {
+private fun SectionHeading(section: FfiTransferSection, onClearHistory: () -> Unit) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val (title, hint) = when (section) {
@@ -234,40 +254,46 @@ private fun SectionHeading(section: FfiTransferSection, listWidth: Dp, onClearHi
         FfiTransferSection.IN_PROGRESS -> R.string.downloads_state_in_progress to null
         FfiTransferSection.COMPLETED -> R.string.downloads_state_completed to R.string.downloads_clear_history_hint
     }
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            // With how far inside its icon the drawing starts, which is where the cards do.
-            val icon: Triple<ImageVector, Color, Dp>? = when (section) {
-                FfiTransferSection.NEEDS_SOURCE, FfiTransferSection.NEEDS_MATCH -> Triple(Icons.Outlined.WarningAmber, colors.gold, 0.75.dp)
-                FfiTransferSection.FAILED -> Triple(Icons.Outlined.ErrorOutline, colors.crimsonText, 1.5.dp)
-                else -> null
-            }
-            icon?.let { (image, tint, inset) ->
-                Icon(
-                    imageVector = image,
-                    contentDescription = null,
-                    tint = tint,
-                    modifier = Modifier
-                        .offset(x = -inset)
-                        .size(18.dp),
+    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        // What does not fit beside the heading goes under it.
+        FlowRow(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.align(Alignment.CenterVertically),
+            ) {
+                // With how far inside its icon the drawing starts, which is where the cards do.
+                val icon: Triple<ImageVector, Color, Dp>? = when (section) {
+                    FfiTransferSection.NEEDS_SOURCE, FfiTransferSection.NEEDS_MATCH -> Triple(Icons.Outlined.WarningAmber, colors.gold, 0.75.dp)
+                    FfiTransferSection.FAILED -> Triple(Icons.Outlined.ErrorOutline, colors.crimsonText, 1.5.dp)
+                    else -> null
+                }
+                icon?.let { (image, tint, inset) ->
+                    Icon(
+                        imageVector = image,
+                        contentDescription = null,
+                        tint = tint,
+                        modifier = Modifier
+                            .offset(x = -inset)
+                            .size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(
+                    text = stringResource(title),
+                    style = type.titleMd,
+                    color = colors.textPrimary,
+                    modifier = Modifier.semantics { heading() },
                 )
-                Spacer(Modifier.width(8.dp))
             }
-            Text(
-                text = stringResource(title),
-                style = type.titleMd,
-                color = colors.textPrimary,
-                modifier = Modifier
-                    .weight(1f)
-                    .semantics { heading() },
-            )
             if (section == FfiTransferSection.COMPLETED) {
+                val line = with(LocalDensity.current) { type.bodySm.lineHeight.toDp() }
                 TextButton(
                     onClick = onClearHistory,
+                    shape = SoulbeetShapes.sm,
                     contentPadding = PaddingValues(horizontal = 8.dp),
                     modifier = Modifier
-                        .reachesOver(start = 8.dp, end = 8.dp, vertical = 12.dp)
-                        .widthIn(max = listWidth / 2)
+                        .align(Alignment.CenterVertically)
+                        .reachesOver(start = 8.dp, end = 8.dp, vertical = ((48.dp - line) / 2).coerceAtLeast(0.dp))
                         .heightIn(min = 48.dp),
                 ) {
                     Text(
@@ -315,31 +341,45 @@ private fun face(action: FfiTransferAction): ActionFace = when (action) {
 @Composable
 private fun TransferRow(
     group: FfiTransferGroup,
-    matchPicker: MatchPickerUiState?,
+    state: TransferListState,
     listWidth: Dp,
-    songsOpen: Boolean,
-    onSongsOpen: (Boolean) -> Unit,
     actions: TransferListActions,
     modifier: Modifier,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
+    val line = type.bodySm.inLinesOf(19.5.sp)
+    val matchPicker = state.matchPicker?.takeIf { it.itemKey == group.keptItem }
+    val choices = matchPicker?.choices
+    val songsOpen = group.isAlbum && group.groupId in state.openAlbums
     val isWide = listWidth >= WideList
     // What is seen ends as far from the right edge of the card as it starts from the left one.
     val margin = if (isWide) 16.dp else 14.dp
     val rowWidth = listWidth - margin * 2
+    // The word goes under the artist where it would take the room of the title.
+    val isOver = group.section == FfiTransferSection.COMPLETED && group.items.all { it.state == FfiTransferState.CANCELLED }
+    val overLabel = stringResource(R.string.downloads_state_cancelled)
+    val isOverBeside = isOver && fitsInto(rowWidth - LeadWidth - 12.dp, overLabel)
+    // After the words, so that a mark on a line of its own starts at the edge.
+    val markGap = if (group.lossyService != null) 4.dp else 0.dp
     // While its matches load or show, the button is about them.
     val main = group.main?.let {
-        if (matchPicker?.loading == true || matchPicker?.choices != null) FfiTransferAction.CHOOSE_MATCH else it
+        if (matchPicker != null) FfiTransferAction.CHOOSE_MATCH else it
     }
+    val stoppable = group.items.filter { it.canCancel }
+    val isStopping = stoppable.isNotEmpty() && stoppable.all { it.item in state.stopping }
+    // Why an import was refused stands beside the buttons that asked for it.
+    val refusal = TransferRefusal.of(group, state.refusals)
+    val isBeside = choices != null && refusal?.asked == TransferRequest.IMPORT
     val button: (@Composable (Modifier) -> Unit)? = main?.let { action ->
         { width ->
             MainButton(
                 action = action,
-                picker = matchPicker,
-                onClick = {
-                    if (matchPicker?.choices != null) actions.closeMatches() else actions.start(action, group)
-                },
+                title = group.title,
+                isFinding = matchPicker != null && choices == null,
+                isOpen = choices != null,
+                isImporting = group.importSent,
+                onClick = { if (choices != null) actions.closeMatches() else actions.start(action, group) },
                 modifier = width,
             )
         }
@@ -358,7 +398,9 @@ private fun TransferRow(
                         .weight(1f)
                         .then(
                             when {
-                                group.isAlbum -> Modifier.opensSongs(songsOpen, onSongsOpen)
+                                group.isAlbum -> Modifier.opensSongs(songsOpen) {
+                                    actions.showSongs(group.groupId, it)
+                                }
                                 group.opensDetails -> Modifier
                                     .clip(SoulbeetShapes.sm)
                                     .clickable(role = Role.Button) { actions.showDetails(group.groupId) }
@@ -382,22 +424,24 @@ private fun TransferRow(
                     Column(Modifier.weight(1f)) {
                         Text(
                             text = group.title,
-                            style = type.body.copy(fontWeight = FontWeight.SemiBold),
+                            style = type.body.copy(fontWeight = FontWeight.SemiBold).inLinesOf(20.25.sp),
                             color = colors.textPrimary,
                         )
-                        if (group.isAlbum) {
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                if (group.artist.isNotBlank()) {
-                                    Text("${group.artist} ·", style = type.bodySm, color = colors.textSecondary)
-                                }
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (group.artist.isNotBlank()) {
+                                val artist = if (group.isAlbum) "${group.artist} ·" else group.artist
+                                val gap = if (group.isAlbum) 0.dp else markGap
+                                Text(artist, Modifier.padding(end = gap), style = line, color = colors.textSecondary)
+                            }
+                            if (group.isAlbum) {
+                                Row(Modifier.padding(end = markGap), verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         text = pluralStringResource(
                                             R.plurals.android_plural_tracks,
                                             group.items.size,
                                             group.items.size,
                                         ),
-                                        style = type.bodySm,
+                                        style = line,
                                         color = colors.textSecondary,
                                     )
                                     Spacer(Modifier.width(4.dp))
@@ -413,48 +457,90 @@ private fun TransferRow(
                                     )
                                 }
                             }
-                        } else if (group.artist.isNotBlank()) {
-                            Text(text = group.artist, style = type.bodySm, color = colors.textSecondary)
+                            group.lossyService?.let {
+                                LossyMark(it, Modifier.align(Alignment.CenterVertically))
+                            }
                         }
-                        rowLine(group)?.let { Text(text = it, style = type.bodySm, color = colors.textPrimary) }
+                        if (isOver && !isOverBeside) Text(overLabel, style = line, color = colors.textSecondary)
+                        // A part that does not fit goes to the next line as a whole.
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            val parts = rowLine(group)
+                            parts.forEachIndexed { nth, part ->
+                                Text(
+                                    text = if (nth < parts.lastIndex) "$part ·" else part,
+                                    style = line,
+                                    color = colors.textPrimary,
+                                )
+                            }
+                        }
                     }
                 }
-                if (isWide) button?.invoke(Modifier.widthIn(min = 168.dp))
-                RowEnd(group, rowWidth, actions.stop)
-                RowMenu(group.title, group.menu.filter { it != main }, margin) { actions.start(it, group) }
+                if (isWide) button?.invoke(Modifier.widthIn(min = 200.dp))
+                if (isOverBeside) {
+                    Text(overLabel, style = type.bodySm, color = colors.textSecondary)
+                } else if (!isOver) {
+                    RowEnd(group, rowWidth, isStopping) { actions.stop(stoppable) }
+                }
+                RowMenu(group.title, group.menu.filter { it != main }, isStopping, margin) { actions.start(it, group) }
             }
             if (!isWide && button != null) {
                 Spacer(Modifier.size(14.dp))
                 button(Modifier.fillMaxWidth())
             }
-            matchPicker?.error?.let {
-                Text(
-                    text = it,
-                    style = type.bodySm,
-                    color = colors.crimsonText,
-                    modifier = Modifier
-                        .padding(top = 10.dp)
-                        .semantics { liveRegion = LiveRegionMode.Polite },
-                )
+            if (refusal != null && !isBeside) {
+                // In a wide row it starts where the text does.
+                TransferReason(refusal.reason, Modifier.padding(start = if (isWide) 56.dp else 0.dp, top = 10.dp))
             }
         }
-        matchPicker?.choices?.let {
+        if (matchPicker != null && choices != null) {
             HorizontalDivider(color = colors.borderSubtle)
             MatchPickerSection(
-                choices = it,
-                busy = matchPicker.submitting,
+                choices = choices,
+                busy = group.importSent,
+                refusal = refusal?.reason?.takeIf { isBeside },
                 onChoose = { choice -> actions.import(matchPicker.itemKey, choice) },
             )
         }
-        if (songsOpen && group.isAlbum) {
+        if (songsOpen) {
             HorizontalDivider(color = colors.borderSubtle)
             Column(Modifier.padding(horizontal = margin, vertical = 4.dp)) {
                 group.items.forEach { item ->
-                    SongRow(item, rowWidth, onStop = { actions.stop(listOf(item)) })
+                    SongRow(item, rowWidth, isStopping = item.item in state.stopping) { actions.stop(listOf(item)) }
                 }
             }
         }
     }
+}
+
+/** The first and the last line are as high as those between them. */
+private fun TextStyle.inLinesOf(height: TextUnit) = copy(
+    lineHeight = height,
+    lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
+)
+
+@Composable
+private fun LossyMark(service: String, modifier: Modifier) {
+    val colors = LocalSoulbeetColors.current
+    Text(
+        text = stringResource(R.string.modal_lossy_chip, service.uppercase(Locale.ROOT)),
+        style = LocalSoulbeetTypography.current.monoXs,
+        color = colors.gold,
+        modifier = modifier
+            .background(colors.goldSurface, SoulbeetShapes.sm)
+            .border(1.dp, colors.gold.copy(alpha = 0.35f), SoulbeetShapes.sm)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    )
+}
+
+/** Why the server refused what was asked. */
+@Composable
+internal fun TransferReason(reason: String, modifier: Modifier = Modifier) {
+    Text(
+        text = reason,
+        style = LocalSoulbeetTypography.current.bodySm,
+        color = LocalSoulbeetColors.current.crimsonText,
+        modifier = modifier.semantics { liveRegion = LiveRegionMode.Polite },
+    )
 }
 
 private fun Modifier.opensSongs(open: Boolean, onChange: (Boolean) -> Unit) = this
@@ -471,14 +557,24 @@ private fun Modifier.opensSongs(open: Boolean, onChange: (Boolean) -> Unit) = th
 @Composable
 private fun MainButton(
     action: FfiTransferAction,
-    picker: MatchPickerUiState?,
+    title: String,
+    isFinding: Boolean,
+    isOpen: Boolean,
+    isImporting: Boolean,
     onClick: () -> Unit,
     modifier: Modifier,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
-    val isOpen = picker?.choices != null
-    val isBusy = picker?.isBusy == true
+    val isBusy = isFinding || isImporting
+    val label = stringResource(
+        when {
+            isImporting -> R.string.downloads_importing
+            isOpen -> R.string.downloads_hide_matches
+            isFinding -> R.string.downloads_finding_matches
+            else -> face(action).label
+        },
+    )
     val asks = action == FfiTransferAction.CHOOSE_MATCH || action == FfiTransferAction.PICK_SOURCE
     val isGold = asks && !isOpen
     Button(
@@ -491,7 +587,13 @@ private fun MainButton(
         ),
         border = if (isGold) null else BorderStroke(1.dp, colors.borderDefault),
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-        modifier = modifier.heightIn(min = 48.dp),
+        // Every row has one, so it says which it is.
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .semantics {
+                contentDescription = "$label: $title"
+                if (isBusy) disabled()
+            },
     ) {
         if (isBusy) {
             CircularProgressIndicator(
@@ -502,14 +604,9 @@ private fun MainButton(
             Spacer(Modifier.width(8.dp))
         }
         Text(
-            text = stringResource(
-                when {
-                    isOpen -> R.string.downloads_hide_matches
-                    picker?.loading == true -> R.string.downloads_finding_matches
-                    else -> face(action).label
-                },
-            ),
+            text = label,
             style = type.body.copy(fontWeight = FontWeight.SemiBold),
+            textAlign = TextAlign.Center,
         )
         if (isOpen && !isBusy) {
             Spacer(Modifier.width(8.dp))
@@ -519,14 +616,12 @@ private fun MainButton(
 }
 
 @Composable
-private fun RowEnd(group: FfiTransferGroup, rowWidth: Dp, onStop: (List<FfiTransferItem>) -> Unit) {
+private fun RowEnd(group: FfiTransferGroup, rowWidth: Dp, isStopping: Boolean, onStop: () -> Unit) {
     val colors = LocalSoulbeetColors.current
-    val type = LocalSoulbeetTypography.current
     when (group.section) {
         FfiTransferSection.NEEDS_SOURCE, FfiTransferSection.NEEDS_MATCH, FfiTransferSection.FAILED -> {}
         FfiTransferSection.IN_PROGRESS -> {
-            val stoppable = group.items.filter { it.canCancel }
-            if (stoppable.isEmpty()) {
+            if (group.items.none { it.canCancel }) {
                 // As large as the ring before it, which it follows.
                 CircularProgressIndicator(
                     color = colors.accentText,
@@ -537,24 +632,23 @@ private fun RowEnd(group: FfiTransferGroup, rowWidth: Dp, onStop: (List<FfiTrans
             } else {
                 StopButton(
                     percent = group.percent.toInt(),
-                    label = stringResource(
-                        if (group.isAlbum) R.string.downloads_cancel_album else R.string.downloads_cancel_download,
-                    ),
-                    onClick = { onStop(stoppable) },
+                    action = if (group.isAlbum) R.string.downloads_cancel_album else R.string.downloads_cancel_download,
+                    title = group.title,
+                    isStopping = isStopping,
+                    onClick = onStop,
                 )
             }
         }
-        FfiTransferSection.COMPLETED ->
-            if (group.items.all { it.state == FfiTransferState.CANCELLED }) {
-                Text(
-                    text = stringResource(R.string.downloads_state_cancelled),
-                    style = type.bodySm,
-                    color = colors.textSecondary,
-                )
-            } else {
-                InLibrary(room = rowWidth - LeadWidth - 12.dp)
-            }
+        FfiTransferSection.COMPLETED -> InLibrary(room = rowWidth - LeadWidth - 12.dp)
     }
+}
+
+/** Whether [label] with [beside] it fits into [room] on one line. */
+@Composable
+private fun fitsInto(room: Dp, label: String, beside: Dp = 0.dp): Boolean {
+    val style = LocalSoulbeetTypography.current.bodySm
+    val words = rememberTextMeasurer().measure(label, style, softWrap = false).size.width
+    return with(LocalDensity.current) { words.toDp() } + beside <= room
 }
 
 /** Only the check stays where the words do not fit into [room]. */
@@ -564,8 +658,7 @@ private fun InLibrary(room: Dp) {
     val colors = LocalSoulbeetColors.current
     val style = LocalSoulbeetTypography.current.bodySm
     val label = stringResource(R.string.downloads_state_in_library)
-    val words = rememberTextMeasurer().measure(label, style, softWrap = false).size.width
-    if (with(LocalDensity.current) { words.toDp() } + 22.dp <= room) {
+    if (fitsInto(room, label, beside = 22.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
                 imageVector = Icons.Outlined.Check,
@@ -603,13 +696,22 @@ private val RingStroke = 2.5.dp
 
 /** How much is downloaded, around the cross that stops it. The target reaches over the ring. */
 @Composable
-private fun StopButton(percent: Int, label: String, onClick: () -> Unit) {
+private fun StopButton(
+    percent: Int,
+    @StringRes action: Int,
+    title: String,
+    /** The server was asked to already. */
+    isStopping: Boolean,
+    onClick: () -> Unit,
+) {
     val colors = LocalSoulbeetColors.current
     IconButton(
-        onClick = onClick,
+        // It keeps its colours, and the focus, while it waits.
+        onClick = { if (!isStopping) onClick() },
         modifier = Modifier
             .reachesOver(start = 6.dp, end = 6.dp, vertical = TargetReach)
-            .size(48.dp),
+            .size(48.dp)
+            .semantics { if (isStopping) disabled() },
     ) {
         Canvas(Modifier.size(RingSize)) {
             val stroke = Stroke(width = RingStroke.toPx(), cap = StrokeCap.Round)
@@ -622,7 +724,7 @@ private fun StopButton(percent: Int, label: String, onClick: () -> Unit) {
         }
         Icon(
             imageVector = Icons.Outlined.Close,
-            contentDescription = label,
+            contentDescription = "${stringResource(action)}: $title",
             tint = colors.textSecondary,
             modifier = Modifier.size(14.dp),
         )
@@ -630,7 +732,7 @@ private fun StopButton(percent: Int, label: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun SongRow(item: FfiTransferItem, width: Dp, onStop: () -> Unit) {
+private fun SongRow(item: FfiTransferItem, width: Dp, isStopping: Boolean, onStop: () -> Unit) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     Row(
@@ -659,7 +761,9 @@ private fun SongRow(item: FfiTransferItem, width: Dp, onStop: () -> Unit) {
         if (item.canCancel) {
             StopButton(
                 percent = item.percent(),
-                label = "${stringResource(R.string.downloads_cancel_download)}: ${item.title}",
+                action = R.string.downloads_cancel_download,
+                title = item.title,
+                isStopping = isStopping,
                 onClick = onStop,
             )
         }
@@ -684,10 +788,10 @@ private fun songStatus(item: FfiTransferItem): String = when (item.state) {
 
 /** How it goes, and what still downloads behind a song that waits. */
 @Composable
-private fun rowLine(group: FfiTransferGroup): String? = listOfNotNull(
+private fun rowLine(group: FfiTransferGroup): List<String> = listOfNotNull(
     group.note?.let { noteText(it) },
     group.stillDownloading.toInt().takeIf { it > 0 }?.let { stringResource(R.string.downloads_still_downloading, it) },
-).joinToString(" · ").ifEmpty { null }
+)
 
 @Composable
 private fun noteText(note: FfiTransferNote): String = when (note) {
@@ -720,11 +824,19 @@ internal fun problemText(problem: FfiTransferProblem): Int = when (problem) {
     FfiTransferProblem.NOT_LISTED -> R.string.downloads_problem_not_listed
     FfiTransferProblem.ADDED_WITH_PROBLEM -> R.string.downloads_problem_added_with_problem
     FfiTransferProblem.ALREADY_OWNED -> R.string.downloads_problem_already_owned
+    FfiTransferProblem.NOT_FOUND -> R.string.downloads_problem_not_found
 }
 
 /** The dots, not their target, end where the text of other rows does. The target stays inside the card. */
 @Composable
-private fun RowMenu(title: String, menu: List<FfiTransferAction>, margin: Dp, onPick: (FfiTransferAction) -> Unit) {
+private fun RowMenu(
+    title: String,
+    menu: List<FfiTransferAction>,
+    /** The server was asked to stop all it can already. */
+    isStopping: Boolean,
+    margin: Dp,
+    onPick: (FfiTransferAction) -> Unit,
+) {
     if (menu.isEmpty()) return
     val colors = LocalSoulbeetColors.current
     val touches = remember { MutableInteractionSource() }
@@ -777,7 +889,7 @@ private fun RowMenu(title: String, menu: List<FfiTransferAction>, margin: Dp, on
                                     modifier = Modifier.padding(vertical = 6.dp),
                                 )
                             }
-                            RowMenuItem(action) {
+                            RowMenuItem(action, enabled = !isStopping || action != FfiTransferAction.STOP_DOWNLOADS) {
                                 expanded = false
                                 onPick(action)
                             }
@@ -813,7 +925,7 @@ private val DotsCircle = 24.dp
 private val DotsHalfWidth = 1.67.dp
 
 @Composable
-private fun RowMenuItem(action: FfiTransferAction, onClick: () -> Unit) {
+private fun RowMenuItem(action: FfiTransferAction, enabled: Boolean, onClick: () -> Unit) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val face = face(action)
@@ -823,7 +935,8 @@ private fun RowMenuItem(action: FfiTransferAction, onClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .clip(SoulbeetShapes.sm)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .alpha(if (enabled) 1f else 0.5f)
             .heightIn(min = 48.dp)
             .padding(horizontal = 10.dp, vertical = if (face.hint == null) 14.dp else 10.dp),
     ) {

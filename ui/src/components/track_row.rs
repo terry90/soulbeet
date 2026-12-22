@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dioxus::prelude::*;
 use shared::download::AcquireAndPlayStage;
+use shared::transfers::TransferProblem;
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 
 use crate::{
@@ -49,7 +50,7 @@ impl AcquireStageBadge {
     /// Maps a backend WebSocket [`AcquireAndPlayStage`] event into a row badge.
     /// Returns `None` once the track reaches `Ready` (the row should transition to `Owned`).
     pub fn from_stage(stage: &AcquireAndPlayStage) -> Option<Self> {
-        Self::from_stage_localized(stage, Translator(Locale::En))
+        Self::from_stage_localized(stage, crate::i18n::active_translator())
     }
 
     /// Locale-aware variant of [`AcquireStageBadge::from_stage`].
@@ -73,7 +74,7 @@ impl AcquireStageBadge {
                 message: Some(t.track_row_ambiguous_match().to_string()),
             }),
             AcquireAndPlayStage::Failed { failure } => Some(Self::Failed {
-                message: Some(failure.message.clone()),
+                message: Some(crate::problem_text(t, TransferProblem::of(failure)).to_string()),
             }),
             AcquireAndPlayStage::Ready { .. } => None,
         }

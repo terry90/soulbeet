@@ -6,8 +6,8 @@ use std::rc::Rc;
 use api::CancelDownloadRequest;
 use dioxus::prelude::*;
 use shared::download::{
-    apply_discard, clear_history, dismiss_rows, DownloadProgress, DownloadState, ImportChoice,
-    ImportRefusal, KeptImport, MatchChoices,
+    apply_discard, begin_import, clear_history, dismiss_rows, undo_import, DownloadProgress,
+    DownloadState, ImportChoice, KeptImport, MatchChoices,
 };
 use shared::transfers::{can_stop, history_items, transfer_cards, TransferCard, TransferRefusal};
 pub use shared::transfers::{TransferAction, TransferSection};
@@ -27,7 +27,8 @@ pub use discard::{
 pub use list::{ImportHandler, ListHandlers, MatchesShown, StopHandler, TransferList};
 pub use picker::{ChoicesLoader, MatchPicker};
 pub use rows::{
-    refusal_text, transfer_row, AcquireStage, AcquireTransferRow, ImportTarget, ListRow, RowEnd,
+    problem_text, refusal_text, transfer_row, AcquireStage, AcquireTransferRow, ImportTarget,
+    ListRow, RowEnd,
 };
 
 use crate::{
@@ -178,7 +179,10 @@ fn use_page_requests(mut downloads: Panel) -> TransferRequests {
         },
     );
     let mut refused = move |item: &str, choice: &ImportChoice, error: &ServerFnError| -> String {
-        let reason = note_refusal(&mut downloads.write(), item, choice, error, t);
+        let reason = import_refusal(error, choice, t);
+        if let Ok(mut rows) = downloads.try_write() {
+            note_refusal(&mut rows, item, error, &reason);
+        }
         // A row whose files are gone starts over with what is left to do, and cannot say why.
         if let Some(notices) = notices.filter(|_| kept_after(error) == Some(KeptImport::Gone)) {
             notices.show(reason.clone());
@@ -188,9 +192,17 @@ fn use_page_requests(mut downloads: Panel) -> TransferRequests {
     let import = use_callback(
         move |(item, choice): (String, ImportChoice)| -> Pin<Box<dyn Future<Output = Result<(), String>>>> {
             Box::pin(async move {
-                call_with_auth(auth, api::retry_import(item.clone(), choice.clone()))
-                    .await
-                    .map_err(|error| refused(&item, &choice, &error))
+                // One that is on its way already says what becomes of it.
+                if !(downloads.try_write()).is_ok_and(|mut rows| begin_import(&mut rows, &item)) {
+                    return Ok(());
+                }
+                let answer = api::retry_import(item.clone(), choice.clone());
+                call_with_auth(auth, answer).await.map_err(|error| {
+                    if let Ok(mut rows) = downloads.try_write() {
+                        undo_import(&mut rows, &item);
+                    }
+                    refused(&item, &choice, &error)
+                })
             })
         },
     );
@@ -253,7 +265,11 @@ pub fn HostedTransfers(hosted: HostedList, empty: Element) -> Element {
 }
 
 #[component]
-fn TransfersBody(hosted: HostedList, empty: Element) -> Element {
+fn TransfersBody(
+    hosted: HostedList,
+    empty: Element,
+    #[props(default)] is_shown: Option<Signal<bool>>,
+) -> Element {
     let t = use_i18n();
     let cards = hosted.cards;
     let shown = cards.read();
@@ -263,12 +279,11 @@ fn TransfersBody(hosted: HostedList, empty: Element) -> Element {
         .map(|item| rows::acquire_row(t, item))
         .collect();
     rows.extend(shown.iter().map(|card| transfer_row(t, card)));
-    if rows.is_empty() {
-        return empty;
-    }
     rsx! {
         TransferList {
             rows,
+            empty: Some(empty),
+            is_shown,
             handlers: hosted.handlers,
             on_clear: move |()| hosted.requests.clear.call(history_items(&cards.peek())),
         }
@@ -327,14 +342,14 @@ fn NoTransfers(hint: &'static str, loaded: bool) -> Element {
 pub fn TransfersEmptyState(hint: &'static str) -> Element {
     let t = use_i18n();
     rsx! {
-        div { class: "flex flex-col items-center justify-center text-center py-12 px-6 rounded-[12px] bg-beet-surface border border-beet-border-subtle",
-            div { class: "w-11 h-11 rounded-full bg-beet-surface-high border border-beet-border-subtle flex items-center justify-center text-beet-text-tertiary mb-3",
+        div { class: "flex flex-col items-center justify-center text-center py-[48px] px-[24px] rounded-[12px] bg-beet-surface border border-beet-border-subtle",
+            div { class: "w-[44px] h-[44px] rounded-full bg-beet-surface-high border border-beet-border-subtle flex items-center justify-center text-beet-text-tertiary mb-[12px]",
                 IconDownload { size: 18 }
             }
             p { class: "text-[14px] font-medium text-beet-text-primary",
                 "{t.downloads_none_active()}"
             }
-            p { class: "mt-1 text-[13px] text-beet-text-secondary max-w-sm leading-relaxed",
+            p { class: "mt-[4px] text-[13px] text-beet-text-secondary max-w-[384px] leading-relaxed",
                 "{hint}"
             }
         }
@@ -495,7 +510,7 @@ pub fn TransfersDrawer(
 
           // Content
           div { class: "flex-1 overflow-y-auto studio-scrollbar px-[16px] py-[20px]",
-            TransfersBody { hosted: hosted.clone(), empty }
+            TransfersBody { hosted: hosted.clone(), empty, is_shown: Some(is_open) }
           }
 
           if let Some(open_activity) = on_open_activity {
@@ -567,9 +582,7 @@ fn kept_after(error: &ServerFnError) -> Option<KeptImport> {
             code: api::REFUSAL_CODE,
             details: Some(details),
             ..
-        } => serde_json::from_value::<ImportRefusal>(details.clone())
-            .ok()
-            .map(|refusal| refusal.kept),
+        } => KeptImport::of(details),
         _ => None,
     }
 }
@@ -579,8 +592,21 @@ pub fn transfer_refusal(error: &ServerFnError, t: Translator) -> String {
     import_refusal(error, &ImportChoice::Auto, t)
 }
 
+/// Why a source could not be taken.
+pub fn source_refusal(error: &ServerFnError, t: Translator) -> String {
+    refusal_with(error, t, TransferRefusal::of_source)
+}
+
 /// Why an import with `choice` failed. The words a server sends with its refusal are English.
 pub fn import_refusal(error: &ServerFnError, choice: &ImportChoice, t: Translator) -> String {
+    refusal_with(error, t, |refusal| refusal.of_choice(choice))
+}
+
+fn refusal_with(
+    error: &ServerFnError,
+    t: Translator,
+    of_request: impl Fn(TransferRefusal) -> TransferRefusal,
+) -> String {
     // It also logs the error itself.
     let friendly = friendly_error_in(error, t);
     match error {
@@ -590,29 +616,28 @@ pub fn import_refusal(error: &ServerFnError, choice: &ImportChoice, t: Translato
             ..
         } => {
             let refusal = (details.as_ref()).map_or(TransferRefusal::Other, TransferRefusal::of);
-            refusal_text(t, refusal.of_choice(choice)).to_string()
+            refusal_text(t, of_request(refusal)).to_string()
         }
         ServerFnError::ServerError { code, .. } if *code != 401 => t.errors_try_again().to_string(),
         _ => friendly,
     }
 }
 
-/// Why the server refused an import of `item`, which offers nothing more once its files are gone.
+/// The server refused an import of `item`, which offers nothing more once its files are gone.
 fn note_refusal(
     rows: &mut HashMap<String, DownloadProgress>,
     item: &str,
-    choice: &ImportChoice,
     error: &ServerFnError,
-    t: Translator,
-) -> String {
-    let reason = import_refusal(error, choice, t);
-    if kept_after(error) == Some(KeptImport::Gone) {
-        if let Some(row) = rows.get_mut(item) {
-            row.retryable = false;
-            row.error = Some(reason.clone());
-        }
+    reason: &str,
+) {
+    if kept_after(error) != Some(KeptImport::Gone) {
+        return;
     }
-    reason
+    // It can be over by now, thanks to another device.
+    if let Some(row) = rows.get_mut(item).filter(|row| row.keeps_download()) {
+        row.retryable = false;
+        row.error = Some(reason.to_string());
+    }
 }
 
 #[cfg(test)]
@@ -620,6 +645,7 @@ mod tests {
     use super::*;
     use dioxus::core::ElementId;
     use dioxus::fullstack::RequestError;
+    use shared::download::ImportRefusal;
     use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 
     const T: Translator = Translator(soulbeet_i18n::Locale::En);
@@ -759,6 +785,7 @@ mod tests {
         };
         let failed = AcquireStage::Failed {
             reason: "No matching source found.".into(),
+            told: None,
             can_pick_source: false,
         };
         let html = drawer(Shown {
@@ -859,7 +886,9 @@ mod tests {
             ),
         ] {
             let mut rows = panel(vec![kept("a")]);
-            assert_eq!(note_refusal(&mut rows, "a", choice, &error, T), reason);
+            let said = import_refusal(&error, choice, T);
+            assert_eq!(said, reason);
+            note_refusal(&mut rows, "a", &error, &said);
             assert_eq!(rows["a"].retryable, offers, "{reason}");
             assert_eq!(rows["a"].error.is_some(), !offers, "{reason}");
         }
@@ -1014,7 +1043,8 @@ mod tests {
         );
 
         let mut dom = inline(rows());
-        let remove = crate::listeners(&mut dom, "click")[0];
+        // The dots after it are built first.
+        let remove = crate::listeners(&mut dom, "click")[1];
         crate::click(&mut dom, remove);
         let html = dioxus_ssr::render(&dom);
         assert!(!html.contains("Failed"), "{html}");
@@ -1033,13 +1063,13 @@ mod tests {
             local_path: Some("/downloads/Night Garden".into()),
             ..kept("Hollow Pines\\Night Garden\\01 Cold Frame.flac")
         }]);
-        let clicks = crate::listeners(&mut dom, "click");
+        let dots = crate::listeners(&mut dom, "click")[0];
         let plain = dioxus_ssr::render(&dom);
         for technical in ["No close match", "/downloads", ".flac"] {
             assert!(!plain.contains(technical), "{technical} in {plain}");
         }
         // Details, then the discard, end the menu.
-        let items = crate::click_and_find(&mut dom, clicks[1], "click");
+        let items = crate::click_and_find(&mut dom, dots, "click");
         crate::click(&mut dom, items[items.len() - 2]);
         let html = dioxus_ssr::render(&dom);
         assert!(html.contains("Details for Cold Frame"), "{html}");
@@ -1047,7 +1077,7 @@ mod tests {
             assert!(html.contains(technical), "{technical} in {html}");
         }
 
-        let items = crate::click_and_find(&mut dom, clicks[1], "click");
+        let items = crate::click_and_find(&mut dom, dots, "click");
         crate::click(&mut dom, *items.last().unwrap());
         let html = dioxus_ssr::render(&dom);
         assert!(html.contains("Discard downloaded files</h2>"), "{html}");

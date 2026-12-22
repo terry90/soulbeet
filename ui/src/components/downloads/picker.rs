@@ -391,7 +391,7 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                 }
             }),
             if let Some(choices) = choices {
-                PickerBody { draft, choices, busy, on_choose, notice }
+                PickerBody { draft, choices, busy, on_choose, on_change: move |()| notice.set(None) }
             }
         }
         PickerNotice { text: notice() }
@@ -403,7 +403,7 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
 pub(super) fn PickerNotice(text: Option<String>) -> Element {
     rsx! {
         p {
-            class: if text.is_some() { "mt-[8px] text-[13px] text-beet-crimson-text break-words" } else { "sr-only" },
+            class: if text.is_some() { "mt-[10px] text-[13px] text-beet-crimson-text break-words" } else { "sr-only" },
             role: "status",
             aria_live: "polite",
             if let Some(text) = &text { "{text}" }
@@ -417,8 +417,12 @@ pub(super) fn PickerBody(
     draft: PickerDraft,
     choices: MatchChoices,
     busy: bool,
+    /// Why the last choice was refused, where the client says so beside the buttons.
+    #[props(default)]
+    refusal: Option<String>,
     on_choose: Callback<ImportChoice>,
-    notice: Signal<Option<String>>,
+    /// Another choice than the last one is made.
+    on_change: Callback<()>,
 ) -> Element {
     let t = use_i18n();
     let PickerDraft {
@@ -463,7 +467,7 @@ pub(super) fn PickerBody(
                                 checked: method() == mode,
                                 onchange: move |_| {
                                     method.set(mode);
-                                    notice.set(None);
+                                    on_change.call(());
                                 }
                             }
                             "{name}"
@@ -489,7 +493,7 @@ pub(super) fn PickerBody(
                             selected,
                             on_select: move |i: usize| {
                                 picked.set(keys.get(i).cloned());
-                                notice.set(None);
+                                on_change.call(());
                             },
                         }
                     }
@@ -511,25 +515,28 @@ pub(super) fn PickerBody(
                     TagFields { kind: choices.kind, missing: choices.missing_tags, tags, submit }
                 },
             }
-            div { class: "flex flex-wrap items-center justify-end gap-2 max-sm:[&>button]:flex-1 max-sm:[&>button]:basis-full",
-                if choices.kind == MatchKind::Album {
+            div {
+                div { class: "flex flex-wrap items-center justify-end gap-2 max-sm:[&>button]:flex-1 max-sm:[&>button]:basis-full",
+                    if choices.kind == MatchKind::Album {
+                        RowAction {
+                            busy,
+                            onclick: move |_| on_choose.call(ImportChoice::AsSingletons),
+                            "{t.downloads_picker_import_singletons()}"
+                        }
+                    }
                     RowAction {
                         busy,
-                        onclick: move |_| on_choose.call(ImportChoice::AsSingletons),
-                        "{t.downloads_picker_import_singletons()}"
+                        disabled,
+                        variant: RowActionVariant::Primary,
+                        onclick: move |_| submit.call(()),
+                        if method() == Method::Tags {
+                            "{t.downloads_picker_tag_import()}"
+                        } else {
+                            "{t.downloads_picker_import_match()}"
+                        }
                     }
                 }
-                RowAction {
-                    busy,
-                    disabled,
-                    variant: RowActionVariant::Primary,
-                    onclick: move |_| submit.call(()),
-                    if method() == Method::Tags {
-                        "{t.downloads_picker_tag_import()}"
-                    } else {
-                        "{t.downloads_picker_import_match()}"
-                    }
-                }
+                PickerNotice { text: refusal }
             }
         }
     }

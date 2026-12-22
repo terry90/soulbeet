@@ -23,12 +23,13 @@ use shared::recommendation::{
 use shared::replaygain::ReplayGainInfo;
 use shared::vibe::{SimilarLibraryTrack, TrackSoundProfile, VibeFilter};
 use ui::{
-    format_candidate_reason, friendly_error, web_cover_art_url, Auth,
+    format_candidate_reason, friendly_error, transfer_refusal, web_cover_art_url, Auth,
     ConnectHubStatus, DrawerTab, PendingDropQueue, PlayerContext, PlayerState, PlayerTrack,
     ShareModalTarget,
 };
 
 use crate::navidrome_web::{SubsonicAlbumSummary, SubsonicPlaylistSummary};
+use crate::views::active_translator;
 
 use super::connect::save_device_name;
 #[cfg(target_arch = "wasm32")]
@@ -1894,7 +1895,7 @@ impl WebStudioContext {
             let response = auth
                 .call(api::acquire_and_play((*request).clone()))
                 .await
-                .map_err(|error| friendly_error(&error));
+                .map_err(|error| transfer_refusal(&error, active_translator()));
             let effect = apply_acquire_response(
                 &mut studio.acquire_states.write(),
                 &key,

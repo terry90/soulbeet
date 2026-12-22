@@ -574,13 +574,12 @@ pub(crate) async fn list_import_jobs(
             Vec::new()
         };
 
-        let error = if view.job.state == JobState::NeedsDecision {
-            view.slots
-                .iter()
-                .find(|slot| slot.state == JobState::NeedsDecision)
-                .and_then(|slot| slot.row.as_ref()?.error.clone())
+        let (error, failure) = if view.job.state == JobState::NeedsDecision {
+            let undecided = (view.slots.iter()).find(|slot| slot.state == JobState::NeedsDecision);
+            (undecided.and_then(|slot| slot.row.as_ref()?.error.clone()), None)
         } else {
-            job_failure(&view).map(|f| f.message)
+            let failure = job_failure(&view);
+            (failure.as_ref().map(|f| f.message.clone()), failure)
         };
         summaries.push(ImportJobSummary {
             job_id: view.job.id.clone(),
@@ -589,6 +588,7 @@ pub(crate) async fn list_import_jobs(
             title,
             state: view.job.state.as_str().to_string(),
             error,
+            failure,
             candidates,
         });
     }
@@ -1179,9 +1179,15 @@ mod tests {
         fail_slot(&acq, &jobs[2], server_restarted_search()).await;
 
         assert_eq!(clear_finished_import_jobs(&acq, &ctx).await.unwrap(), 2);
-        let mut left: Vec<String> = (list_import_jobs(&acq, &ctx).await.unwrap().into_iter())
-            .map(|job| job.job_id)
-            .collect();
+        let left = list_import_jobs(&acq, &ctx).await.unwrap();
+        // A client says why in its own words, from the kind of the failure.
+        let failed = left.iter().find(|job| job.job_id == jobs[2]).unwrap();
+        assert_eq!(failed.failure, Some(server_restarted_search()));
+        assert_eq!(
+            failed.error.as_ref(),
+            failed.failure.as_ref().map(|failure| &failure.message)
+        );
+        let mut left: Vec<String> = left.into_iter().map(|job| job.job_id).collect();
         left.sort();
         let mut unresolved = vec![jobs[2].clone(), jobs[3].clone(), missed_scan];
         unresolved.sort();

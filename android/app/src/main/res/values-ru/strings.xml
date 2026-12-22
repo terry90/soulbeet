@@ -1060,6 +1060,7 @@
     <string name="downloads_finding_matches">Поиск совпадений…</string>
     <string name="downloads_hide_matches">Скрыть совпадения</string>
     <string name="downloads_importer_output">Вывод импортера</string>
+    <string name="downloads_importing">Импорт…</string>
     <string name="downloads_label_file">Файл</string>
     <string name="downloads_label_kept_in">Сохранено в</string>
     <string name="downloads_label_result">Результат</string>
@@ -1080,6 +1081,7 @@
     <string name="downloads_problem_disk_full">На сервере закончилось место</string>
     <string name="downloads_problem_download_failed">Загрузка не завершилась</string>
     <string name="downloads_problem_not_added">Не удалось добавить в медиатеку</string>
+    <string name="downloads_problem_not_found">Ни у одного источника нет этой песни</string>
     <string name="downloads_problem_not_listed">Сохранено, но пока не видно в медиатеке</string>
     <string name="downloads_problem_source_offline">Источник отключился</string>
     <string name="downloads_problem_source_refused">Источник не отправил файл</string>
@@ -1092,6 +1094,7 @@
     <string name="downloads_refused_link">Эта ссылка не подходит. Для трека нужна запись MusicBrainz, для альбома нужен релиз.</string>
     <string name="downloads_refused_match">Этот релиз не подходит. Выберите другое совпадение.</string>
     <string name="downloads_refused_moved_on">Возможно, загрузка уже завершена или обработана на другом устройстве.</string>
+    <string name="downloads_refused_source_gone">Этот источник больше недоступен. Повторите поиск.</string>
     <string name="downloads_state_cancelled">Отменено</string>
     <string name="downloads_state_completed">Завершено</string>
     <string name="downloads_state_failed">Ошибка</string>
@@ -1117,6 +1120,7 @@
     <string name="library_added_to_playlist_toast">Добавлено в «%1$s»</string>
     <string name="library_created_playlist_toast">Плейлист «%1$s» создан</string>
     <string name="modal_applying">Применение...</string>
+    <string name="modal_lossy_chip">LOSSY · %1$s</string>
     <string name="settings_advanced_changed">Показать изменённые настройки</string>
     <string name="settings_advanced_mixes">Миксы Обзора</string>
     <string name="settings_advanced_queue">Очередь и радио</string>

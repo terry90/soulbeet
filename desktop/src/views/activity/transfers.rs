@@ -62,7 +62,12 @@ fn use_desktop_transfers() -> DesktopTransfers {
         )),
         matches: Some(use_callback(move |shown: MatchesShown| {
             rsx! {
-                Matches { choices: shown.choices, busy: shown.busy, on_choose: shown.on_choose }
+                Matches {
+                    choices: shown.choices,
+                    busy: shown.busy,
+                    refusal: shown.refusal,
+                    on_choose: shown.on_choose,
+                }
             }
         })),
     };
@@ -124,11 +129,28 @@ fn release_line(t: Translator, candidate: &MatchCandidate) -> String {
     parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 
+const SHOWN_RELEASES: usize = 6;
+
 /// The releases a kept download can be imported as.
 #[component]
-fn Matches(choices: MatchChoices, busy: bool, on_choose: Callback<ImportChoice>) -> Element {
+fn Matches(
+    choices: MatchChoices,
+    busy: bool,
+    /// Why the last choice was refused.
+    refusal: Option<String>,
+    on_choose: Callback<ImportChoice>,
+) -> Element {
     let t = use_i18n();
     let mut link = use_signal(String::new);
+    // The release tried last. The reason stands under it, as the list can be longer than the window.
+    let mut tried = use_signal(|| None::<String>);
+    let refused = rsx! {
+        p {
+            role: "status",
+            class: if refusal.is_some() { "w-full mt-[10px] text-[13px] text-beet-crimson-text" } else { "sr-only" },
+            {refusal.clone()}
+        }
+    };
     rsx! {
         div { class: "mt-[14px] pt-[14px] border-t border-beet-border-subtle space-y-3",
             div {
@@ -145,10 +167,10 @@ fn Matches(choices: MatchChoices, busy: bool, on_choose: Callback<ImportChoice>)
                 }
             }
             div { class: "space-y-2",
-                for candidate in choices.candidates.iter().take(6) {
+                for candidate in choices.candidates.iter().take(SHOWN_RELEASES) {
                     div {
                         key: "{candidate.data_source}-{candidate.id}",
-                        class: "p-2.5 rounded-[10px] bg-beet-surface-low border border-beet-border-subtle flex items-center justify-between gap-3",
+                        class: "p-2.5 rounded-[10px] bg-beet-surface-low border border-beet-border-subtle flex flex-wrap items-center justify-between gap-x-3",
                         div { class: "min-w-0 flex-1 [overflow-wrap:anywhere]",
                             p { class: "text-[13px] font-medium text-beet-text-primary",
                                 "{candidate.artist} - {candidate.title}"
@@ -172,10 +194,17 @@ fn Matches(choices: MatchChoices, busy: bool, on_choose: Callback<ImportChoice>)
                                     data_source: candidate.data_source.clone(),
                                     id: candidate.id.clone(),
                                 };
-                                move |_| on_choose.call(choice.clone())
+                                let id = candidate.id.clone();
+                                move |_| {
+                                    tried.set(Some(id.clone()));
+                                    on_choose.call(choice.clone());
+                                }
                             },
                             IconCheck { size: 12 }
                             span { "{t.settings_desktop_activity_use_match()}" }
+                        }
+                        if tried.read().as_ref() == Some(&candidate.id) {
+                            {refused.clone()}
                         }
                     }
                 }
@@ -193,9 +222,15 @@ fn Matches(choices: MatchChoices, busy: bool, on_choose: Callback<ImportChoice>)
                     r#type: "button",
                     disabled: busy || link().trim().is_empty(),
                     class: "h-8 px-3 rounded-[8px] bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text text-[12px] font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed",
-                    onclick: move |_| on_choose.call(ImportChoice::MusicBrainz(link.peek().trim().to_string())),
+                    onclick: move |_| {
+                        tried.set(None);
+                        on_choose.call(ImportChoice::MusicBrainz(link.peek().trim().to_string()));
+                    },
                     "{t.settings_desktop_activity_apply_link()}"
                 }
+            }
+            if tried.read().is_none() {
+                {refused}
             }
         }
     }
@@ -361,7 +396,8 @@ mod tests {
                 let (answer, wait) = oneshot::channel();
                 ANSWER.set(Some(wait));
                 let mut dom = lost_download();
-                let [button, dots, ..] = clickable(dom.rebuild_to_vec()).collect::<Vec<_>>()[..]
+                // The last of a row is built first.
+                let [dots, button, ..] = clickable(dom.rebuild_to_vec()).collect::<Vec<_>>()[..]
                 else {
                     panic!("no button and menu")
                 };
@@ -441,7 +477,7 @@ mod tests {
             ..song("Kept.flac", State::ImportSkipped)
         }]);
         let clicks: Vec<ElementId> = clickable(dom.rebuild_to_vec()).collect();
-        let menu = click(&mut dom, clicks[1]);
+        let menu = click(&mut dom, clicks[0]);
         click(&mut dom, menu[menu.len() - 2]);
         let html = dioxus_ssr::render(&dom);
         for told in [

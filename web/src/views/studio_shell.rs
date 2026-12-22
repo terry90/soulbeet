@@ -6,10 +6,11 @@ use shared::changelog::{changelog, running_version};
 use shared::download::DownloadableItem;
 use shared::recommendation::ContextualMixKind;
 use shared::system::NavidromeStatus;
+use shared::transfers::TransferProblem;
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 use ui::{
-    format_mix_title, friendly_error, use_is_overlay_viewport, use_player, AcquireStage,
-    AcquireStageBadge, AcquireTransferRow, AddToPlaylistModal, AlbumDeleteGuardModal,
+    format_mix_title, friendly_error, problem_text, use_is_overlay_viewport, use_player,
+    AcquireStage, AcquireStageBadge, AcquireTransferRow, AddToPlaylistModal, AlbumDeleteGuardModal,
     CommandPalette, CreateEditPlaylistModal, Downloads, DrawerTab, IconDownload, IconLoader, Modal,
     MultiListenerGuardModal, PaletteCategory, PaletteCommand, SearchPrefill, SearchReset,
     ShareModal, ShortcutsModal, SidebarPlaylistItem, StatusAction, StatusBanner, StudioMobileNav,
@@ -30,7 +31,7 @@ use crate::web_player::{
 };
 use crate::Route;
 
-fn active_translator() -> Translator {
+pub(crate) fn active_translator() -> Translator {
     dioxus::core::Runtime::try_current()
         .and_then(|_| try_consume_context::<Signal<Locale>>())
         .map(|sig| Translator(sig()))
@@ -53,8 +54,11 @@ pub(crate) fn acquire_transfer_rows(
                 AcquireStageBadge::Importing | AcquireStageBadge::Indexing => AcquireStage::Adding,
                 AcquireStageBadge::NeedsManualChoice { .. } => AcquireStage::NeedsSource,
                 AcquireStageBadge::Failed { message } => AcquireStage::Failed {
-                    reason: spoken(message)
+                    reason: (item.failure.as_ref())
+                        .map(|failure| problem_text(t, TransferProblem::of(failure)).to_string())
+                        .or_else(|| spoken(message))
                         .unwrap_or_else(|| t.library_acquire_failed_body().to_string()),
+                    told: (item.failure.as_ref()).map(|failure| failure.message.clone()),
                     can_pick_source: item.manual_choice.is_some(),
                 },
             },
@@ -2036,6 +2040,7 @@ mod tests {
             job_id: None,
             request: None,
             index: None,
+            import_sent: false,
         }
     }
 

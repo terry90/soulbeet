@@ -7,6 +7,7 @@ use shared::client::{AlbumDeleteGuardPreview, DeleteGuardPreview};
 #[cfg(test)]
 use shared::download::DownloadProgress;
 use shared::download::{AcquireAndPlayRequest, AcquireAndPlayStage, DownloadableGroup};
+use shared::failure::Failure;
 use shared::navidrome::DiscoveryTrack;
 use ui::{
     discovery_days_remaining, AcquireStageBadge, PendingDropQueue, PlayerState, PlayerTrack,
@@ -47,6 +48,8 @@ pub struct AcquireTrackState {
     pub job_id: Option<String>,
     pub catalog_id: Option<String>,
     pub badge: AcquireStageBadge,
+    /// Why the server gave up on it.
+    pub failure: Option<Failure>,
     pub manual_choice: Option<(String, Vec<DownloadableGroup>)>,
     pub auto_play: bool,
     pub(super) playback_device_id: Option<String>,
@@ -67,6 +70,7 @@ impl AcquireTrackState {
             job_id: None,
             catalog_id,
             badge: AcquireStageBadge::Acquiring { label: None },
+            failure: None,
             manual_choice: None,
             auto_play,
             playback_device_id,

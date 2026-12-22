@@ -1012,6 +1012,7 @@
     <string name="downloads_finding_matches">Recherche des éditions…</string>
     <string name="downloads_hide_matches">Masquer les éditions</string>
     <string name="downloads_importer_output">Sortie de l\'importateur</string>
+    <string name="downloads_importing">Importation…</string>
     <string name="downloads_label_file">Fichier</string>
     <string name="downloads_label_kept_in">Conservé dans</string>
     <string name="downloads_label_result">Résultat</string>
@@ -1032,6 +1033,7 @@
     <string name="downloads_problem_disk_full">Le serveur n\'a plus d\'espace libre</string>
     <string name="downloads_problem_download_failed">Le téléchargement n\'a pas abouti</string>
     <string name="downloads_problem_not_added">Impossible à ajouter à votre bibliothèque</string>
+    <string name="downloads_problem_not_found">Aucune source n\'a ce titre</string>
     <string name="downloads_problem_not_listed">Enregistré, mais pas encore visible dans votre bibliothèque</string>
     <string name="downloads_problem_source_offline">La source s\'est déconnectée</string>
     <string name="downloads_problem_source_refused">La source n\'a pas envoyé le fichier</string>
@@ -1044,6 +1046,7 @@
     <string name="downloads_refused_link">Ce lien ne convient pas. Il faut un enregistrement MusicBrainz pour un titre, une sortie pour un album.</string>
     <string name="downloads_refused_match">Cette édition ne convient pas. Choisissez-en une autre.</string>
     <string name="downloads_refused_moved_on">Ce téléchargement est peut-être déjà terminé, ou géré sur un autre appareil.</string>
+    <string name="downloads_refused_source_gone">Cette source n\'est plus disponible. Relancez la recherche.</string>
     <string name="downloads_state_cancelled">Annulé</string>
     <string name="downloads_state_completed">Terminé</string>
     <string name="downloads_state_failed">Échec</string>
@@ -1067,6 +1070,7 @@
     <string name="library_added_to_playlist_toast">Ajouté à « %1$s »</string>
     <string name="library_created_playlist_toast">Playlist « %1$s » créée</string>
     <string name="modal_applying">Application...</string>
+    <string name="modal_lossy_chip">LOSSY · %1$s</string>
     <string name="settings_advanced_changed">Afficher les paramètres modifiés</string>
     <string name="settings_advanced_mixes">Mix Découverte</string>
     <string name="settings_advanced_queue">File d\'attente et radio</string>

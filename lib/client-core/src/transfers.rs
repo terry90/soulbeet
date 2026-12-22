@@ -8,9 +8,9 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use shared::download::{
-    apply_discard, apply_snapshot, clear_history, dismiss_rows, AcquireAndPlayEvent,
-    AutoDownloadEvent, DiscardOutcome, DiscardReply, DownloadEvent, DownloadProgress,
-    DownloadState, ImportChoice, ImportRefusal, IndexState, JobDiagnostics, KeptImport,
+    apply_discard, apply_snapshot, begin_import, clear_history, dismiss_rows, undo_import,
+    AcquireAndPlayEvent, AutoDownloadEvent, DiscardOutcome, DiscardReply, DownloadEvent,
+    DownloadProgress, DownloadState, ImportChoice, IndexState, JobDiagnostics, KeptImport,
     MatchChoices, SkipKind,
 };
 use shared::events::{CurationPatch, DomainRevisions, StateDomain};
@@ -441,8 +441,35 @@ impl TransfersClient {
         let _ = self.snapshot_tx.send(snap);
     }
 
+    /// Stops the downloads of `items`, one after the other. Tells why the server refused one, if
+    /// it did.
+    pub async fn stop_downloads(&self, items: &[String]) -> CoreResult<()> {
+        let asked: Vec<DownloadProgress> = {
+            let rows = &self.inner.read().await.raw_rows;
+            items
+                .iter()
+                .filter_map(|item| rows.get(item).cloned())
+                .collect()
+        };
+        let mut stopped = Ok(());
+        for row in asked {
+            // It can end while the songs before it are stopped. A new connection empties the list
+            // until the server sends it again, so a missing song has not ended.
+            let row = match self.inner.read().await.raw_rows.get(&row.item) {
+                Some(now) if !can_stop(now) => continue,
+                Some(now) => now.clone(),
+                None => row,
+            };
+            let answer = self.cancel_download(&row.id, &row.source, row.backend.as_deref());
+            if let Err(refused) = answer.await {
+                stopped = Err(refused);
+            }
+        }
+        stopped
+    }
+
     /// Cancels an active transfer on the server (`POST /api/downloads/cancel`).
-    pub async fn cancel_download(
+    async fn cancel_download(
         &self,
         id: &str,
         source: &str,
@@ -510,6 +537,18 @@ impl TransfersClient {
                 "item key must not be empty".to_string(),
             ));
         }
+        // One that is on its way already says what becomes of it.
+        if !self.update_rows(|rows| begin_import(rows, item)).await {
+            return Ok(());
+        }
+        let answer = self.retry_import(item, choice).await;
+        if answer.is_err() {
+            self.update_rows(|rows| undo_import(rows, item)).await;
+        }
+        answer
+    }
+
+    async fn retry_import(&self, item: &str, choice: ImportChoice) -> CoreResult<()> {
         let url = self.endpoint_url("/api/downloads/retry-import")?;
         let body = json!({
             "item": item,
@@ -1116,8 +1155,7 @@ fn error_details(body: &str) -> Option<Value> {
 
 /// Whether the import a request was refused for is still kept, from the refusal's body.
 fn refusal_kept(body: &str) -> Option<KeptImport> {
-    let refusal: ImportRefusal = serde_json::from_value(error_details(body)?).ok()?;
-    Some(refusal.kept)
+    KeptImport::of(&error_details(body)?)
 }
 
 /// The body can be a page of a proxy, so only a refusal of the server's own is read.
@@ -1735,6 +1773,79 @@ mod tests {
                 assert_eq!(rows["needs-match.flac"].keeps_download(), still_offered);
                 assert!(rows["failed-import.flac"].keeps_download());
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refusal_for_a_reason_this_client_does_not_know_still_says_what_is_kept() {
+        let mut newer = refusal("Gone");
+        let code = newer.pointer_mut("/data/ServerError/details/failure/code");
+        *code.unwrap() = json!("a_code_of_a_later_server");
+        let (client, _) = client_with(mixed_album(), StatusCode::CONFLICT, newer).await;
+        let answer = client.resolve_import_choice("needs-match.flac", ImportChoice::Auto);
+        let refused = answer.await.err();
+        assert!(
+            matches!(refused, Some(CoreError::TransferRefused { gone: true, .. })),
+            "{refused:?}"
+        );
+        let rows = client.inner.read().await.raw_rows.clone();
+        assert!(!rows["needs-match.flac"].keeps_download());
+    }
+
+    #[tokio::test]
+    async fn an_import_is_sent_once_until_the_server_refuses_it_or_sends_its_row_again() {
+        let item = "needs-match.flac";
+        let (client, requests) = client_with(mixed_album(), StatusCode::OK, json!(null)).await;
+        let import = || client.resolve_import_choice(item, ImportChoice::Auto);
+        import().await.unwrap();
+        assert!(client.snapshot().await.cards[0].import_sent());
+        import().await.unwrap();
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        let again = mixed_album().into_iter().filter(|row| row.item == item);
+        apply_snapshot(&mut client.inner.write().await.raw_rows, again.collect());
+        import().await.unwrap();
+        assert_eq!(requests.lock().unwrap().len(), 2);
+
+        let (client, _) = client_with(mixed_album(), StatusCode::CONFLICT, refusal("Kept")).await;
+        let refused = client.resolve_import_choice(item, ImportChoice::Auto).await;
+        assert!(refused.is_err());
+        assert!(!client.snapshot().await.cards[0].import_sent());
+    }
+
+    #[tokio::test]
+    async fn stopping_an_album_skips_only_the_songs_that_are_known_to_have_ended() {
+        type Rows = HashMap<String, DownloadProgress>;
+        let ended: fn(&mut Rows) = |rows| {
+            rows.get_mut("b.flac").unwrap().state = DownloadState::Imported;
+        };
+        let disconnected: fn(&mut Rows) = |rows| rows.clear();
+        for (change, stopped) in [
+            (ended, vec!["a.flac", "c.flac"]),
+            (disconnected, vec!["a.flac", "b.flac", "c.flac"]),
+        ] {
+            let songs = ["a.flac", "b.flac", "c.flac"];
+            let rows = songs.map(|song| finished_row(song, DownloadState::Queued));
+            let (mut client, _) =
+                client_with(rows.to_vec(), StatusCode::OK, json!(null)).await;
+            let asked = Arc::new(StdMutex::new(Vec::new()));
+            let (seen, inner) = (asked.clone(), client.inner.clone());
+            let app = Router::new().fallback(move |Json(payload): Json<Value>| {
+                let (seen, inner) = (seen.clone(), inner.clone());
+                async move {
+                    let id = payload["req"]["id"].as_str().unwrap().to_string();
+                    seen.lock().unwrap().push(id);
+                    change(&mut inner.write().await.raw_rows);
+                    Json(json!(null))
+                }
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let server = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+            client.soulbeet_base_url = Some(server);
+            client.stop_downloads(&songs.map(String::from)).await.unwrap();
+            assert_eq!(*asked.lock().unwrap(), stopped);
         }
     }
 

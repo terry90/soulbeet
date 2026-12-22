@@ -35,7 +35,7 @@ use shared::client::{
 };
 use shared::download::{
     AcquireAndPlayEvent, AcquireAndPlayInitialStatus, AcquireAndPlayRequest,
-    AcquireAndPlayResponse, AcquireAndPlayStage, CurationPatch, DiscardReply, DownloadProgress,
+    AcquireAndPlayResponse, AcquireAndPlayStage, CurationPatch, DiscardReply,
     ImportChoice, JobDiagnostics, MatchChoices, StateDomain,
 };
 use shared::endless::{EndlessFeel, EndlessRequest, EndlessTrack, QueueItemOrigin};
@@ -2756,14 +2756,16 @@ pub(crate) fn transfer_refusal(
     notices: ui::Notices,
     error: &CoreError,
 ) -> String {
+    let reason = refusal_reason(t, error);
+    if matches!(error, CoreError::TransferRefused { gone: true, .. }) {
+        notices.show(reason.clone());
+    }
+    reason
+}
+
+fn refusal_reason(t: ui::Translator, error: &CoreError) -> String {
     match error {
-        CoreError::TransferRefused { reason, gone } => {
-            let reason = ui::refusal_text(t, *reason);
-            if *gone {
-                notices.show(reason.into());
-            }
-            reason.into()
-        }
+        CoreError::TransferRefused { reason, .. } => ui::refusal_text(t, *reason).into(),
         CoreError::ServerHttp { status: 401, .. } => t.errors_session_expired().into(),
         _ => discard_error(t, error),
     }
@@ -5556,28 +5558,8 @@ impl DesktopStudio {
     /// Stops the downloads of these items. The error says why the server refused one of them.
     pub async fn cancel_server_transfers(self, items: Vec<String>) -> Result<(), String> {
         let core = self.transfers_core()?;
-        let mut stopped = Ok(());
-        for item in items {
-            // It can end while the songs before it are stopped.
-            let Some(row) = self.stoppable_transfer(&item) else {
-                continue;
-            };
-            let answer = core.cancel_download(&row.id, &row.source, row.backend.as_deref());
-            if let Err(e) = answer.await {
-                stopped = Err(transfer_refusal(
-                    self.settings_translator(),
-                    self.notices,
-                    &e,
-                ));
-            }
-        }
-        stopped
-    }
-
-    fn stoppable_transfer(&self, item: &str) -> Option<DownloadProgress> {
-        let snapshot = self.transfers_snapshot.peek();
-        let mut stoppable = snapshot.cards.iter().flat_map(|card| card.stoppable());
-        stoppable.find(|row| row.item == item).cloned()
+        let stopped = core.stop_downloads(&items).await;
+        stopped.map_err(|e| transfer_refusal(self.settings_translator(), self.notices, &e))
     }
 
     pub async fn fetch_transfer_match_choices(self, item: String) -> Result<MatchChoices, String> {
@@ -6589,6 +6571,7 @@ impl DesktopStudio {
         let core_opt = self.core.peek().clone();
         let client = self.http_client();
         let mut studio = *self;
+        let t = self.settings_translator();
 
         spawn(async move {
             let url = format!("{}/api/acquire-and-play", base.trim_end_matches('/'));
@@ -6730,10 +6713,11 @@ impl DesktopStudio {
                             }
                         },
                         Err(err) => {
+                            tracing::warn!("Instant Play got no usable answer: {err}");
                             studio.acquiring_tracks.write().insert(
                                 row_key,
                                 AcquireStageBadge::Failed {
-                                    message: Some(format!("Invalid response: {err}")),
+                                    message: Some(t.errors_try_again().into()),
                                 },
                             );
                         }
@@ -6742,18 +6726,20 @@ impl DesktopStudio {
                 Ok(resp) => {
                     let code = resp.status().as_u16();
                     let body = resp.text().await.unwrap_or_default();
+                    tracing::warn!("Instant Play was refused: HTTP {code}: {}", body.trim());
                     studio.acquiring_tracks.write().insert(
                         row_key,
                         AcquireStageBadge::Failed {
-                            message: Some(format!("HTTP {code}: {}", body.trim())),
+                            message: Some(t.errors_try_again().into()),
                         },
                     );
                 }
                 Err(err) => {
+                    tracing::warn!("Instant Play did not reach the server: {}", err.without_url());
                     studio.acquiring_tracks.write().insert(
                         row_key,
                         AcquireStageBadge::Failed {
-                            message: Some(err.to_string()),
+                            message: Some(t.errors_server_unreachable().into()),
                         },
                     );
                 }
@@ -9040,20 +9026,15 @@ async fn handle_desktop_acquire_event(
                 remote.title
             ));
         }
-        AcquireAndPlayStage::Failed { ref failure } => {
-            studio
-                .active_acquire_requests
-                .write()
-                .remove(&event.request_id);
-            studio.acquiring_tracks.write().insert(
-                row_key,
-                AcquireStageBadge::Failed {
-                    message: Some(failure.message.clone()),
-                },
-            );
-        }
-        ref in_progress => {
-            if let Some(badge) = AcquireStageBadge::from_stage(in_progress) {
+        ref stage => {
+            if matches!(stage, AcquireAndPlayStage::Failed { .. }) {
+                studio
+                    .active_acquire_requests
+                    .write()
+                    .remove(&event.request_id);
+            }
+            let t = studio.settings_translator();
+            if let Some(badge) = AcquireStageBadge::from_stage_localized(stage, t) {
                 studio.acquiring_tracks.write().insert(row_key, badge);
             }
         }
@@ -10624,6 +10605,44 @@ pub fn remote_album_download_key(album: &RemoteCatalogAlbum) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_download_request_is_told_in_plain_words() {
+        use shared::transfers::TransferRefusal;
+        let t = ui::Translator(ui::Locale::En);
+        let refused = |reason| CoreError::TransferRefused {
+            reason,
+            gone: false,
+        };
+        let http = |status| CoreError::ServerHttp {
+            status,
+            body: "raw words of a server".into(),
+        };
+        for (error, said) in [
+            (
+                refused(TransferRefusal::MovedOn),
+                t.downloads_refused_moved_on(),
+            ),
+            (
+                refused(TransferRefusal::FilesGone),
+                t.downloads_refused_files_gone(),
+            ),
+            (
+                refused(TransferRefusal::LinkUnusable),
+                t.downloads_refused_link(),
+            ),
+            (refused(TransferRefusal::Other), t.errors_try_again()),
+            (http(401), t.errors_session_expired()),
+            (http(403), t.errors_try_again()),
+            (http(500), t.errors_try_again()),
+            (
+                CoreError::Offline("no route to host".into()),
+                t.errors_server_unreachable(),
+            ),
+        ] {
+            assert_eq!(refusal_reason(t, &error), said, "{error}");
+        }
+    }
 
     #[test]
     fn account_tasks_survive_setup_and_shell_unmounts_and_serialize_relogin() {

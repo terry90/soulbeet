@@ -5,7 +5,9 @@ import android.graphics.Canvas
 import android.view.WindowManager
 import android.view.inspector.WindowInspector
 import androidx.activity.ComponentDialog
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
@@ -14,6 +16,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -22,6 +25,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.requestFocus
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CompletableDeferred
@@ -34,6 +39,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
@@ -44,6 +50,8 @@ import org.soulbeet.app.UiNotice
 import org.soulbeet.app.data.DiscardReviewUiState
 import org.soulbeet.app.data.DiscardStep
 import org.soulbeet.app.data.TransferImportController
+import org.soulbeet.app.data.TransferRefusal
+import org.soulbeet.app.data.TransferRequest
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.screens.TransfersSheet
 import org.soulbeet.core.FfiException
@@ -111,13 +119,14 @@ class TransfersSheetTest {
         kept: FfiTransferItem? = items.firstOrNull { it.state == FfiTransferState.NEEDS_MATCH },
         removable: List<String> = emptyList(),
         details: FfiTransferDetails = noTransferDetails,
+        lossyService: String? = null,
     ) = FfiTransferGroup(
         groupId = title, batchId = title, isAlbum = items.size > 1, title = title, artist = items.first().artist,
         section = section, note = note, percent = percent.toUByte(), items = items.toList(),
         activeCount = items.count { it.isActive }.toUInt(),
         needsAttentionCount = items.count { it.needsAttention }.toUInt(),
         completedCount = items.count { it.state == FfiTransferState.IN_LIBRARY }.toUInt(),
-        keptItem = kept?.item, removable = removable,
+        keptItem = kept?.item, importSent = false, lossyService = lossyService, removable = removable,
         stillDownloading = if (items.any { it.needsAttention }) items.count { it.canCancel }.toUInt() else 0u,
         main = when {
             section >= FfiTransferSection.IN_PROGRESS -> null
@@ -186,36 +195,41 @@ class TransfersSheetTest {
         )
     }
 
+    @Composable
+    private fun Sheet() {
+        SoulbeetTheme {
+            TransfersSheet(
+                state = state.value,
+                onDismiss = { asked += "close" },
+                onStopTransfers = { items -> asked += "stop ${items.map { it.title }}" },
+                onClearHistory = { asked += "clear $it" },
+                onDismissTransfers = { asked += "dismiss $it" },
+                onReviewDiscard = { item, title -> asked += "review $item $title" },
+                onCheckDiscardAgain = { asked += "check" },
+                onConfirmDiscard = { asked += "confirm" },
+                onCloseDiscardReview = {
+                    asked += "keep"
+                    state.value = state.value.copy(discardReview = null)
+                },
+                onFindMatches = {
+                    asked += "match $it"
+                    imports?.findMatches(it)
+                },
+                onCloseMatchPicker = { asked += "hide" },
+                onResolveImportChoice = { item, choice ->
+                    asked += "import $item $choice"
+                    imports?.import(item, choice)
+                },
+            )
+        }
+    }
+
     private fun show(vararg groups: FfiTransferGroup) {
         // Buttons take focus for a keyboard or a remote only.
         InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
         state.value = listing(*groups)
         compose.setContent {
-            SoulbeetTheme {
-                TransfersSheet(
-                    state = state.value,
-                    onDismiss = { asked += "close" },
-                    onStopTransfers = { items -> asked += "stop ${items.map { it.title }}" },
-                    onClearHistory = { asked += "clear $it" },
-                    onDismissTransfers = { asked += "dismiss $it" },
-                    onReviewDiscard = { item, title -> asked += "review $item $title" },
-                    onCheckDiscardAgain = { asked += "check" },
-                    onConfirmDiscard = { asked += "confirm" },
-                    onCloseDiscardReview = {
-                        asked += "keep"
-                        state.value = state.value.copy(discardReview = null)
-                    },
-                    onFindMatches = {
-                        asked += "match $it"
-                        imports?.findMatches(it)
-                    },
-                    onCloseMatchPicker = { asked += "hide" },
-                    onResolveImportChoice = { item, choice ->
-                        asked += "import $item $choice"
-                        imports?.import(item, choice)
-                    },
-                )
-            }
+            Sheet()
         }
         compose.focusSheet()
     }
@@ -380,7 +394,8 @@ class TransfersSheetTest {
     @Test
     fun theRingOfAnAlbumStopsAllThatStillLoadsAndThatOfASongOnlyTheSong() {
         show(copperSeason)
-        compose.onNodeWithContentDescription("Cancel album downloads").assertHeightIsAtLeast(48.dp).performClick()
+        compose.onNodeWithContentDescription("Cancel album downloads: Copper Season")
+            .assertHeightIsAtLeast(48.dp).performClick()
         compose.onNodeWithText("Copper Season").performClick()
         save("transfers-loading")
         compose.onNodeWithText("44%").assertIsDisplayed()
@@ -426,7 +441,8 @@ class TransfersSheetTest {
         )
         show(album, paperLanterns)
         save("transfers-failed-loading")
-        compose.onNodeWithText("The source went offline · 3 still downloading").assertIsDisplayed()
+        compose.onNodeWithText("The source went offline ·").assertIsDisplayed()
+        compose.onNodeWithText("3 still downloading").assertIsDisplayed()
         compose.onNodeWithContentDescription("More options for Copper Season").performClick()
         compose.focusSheet()
         save("menu-failed-loading")
@@ -478,7 +494,7 @@ class TransfersSheetTest {
     fun whatIsTouchedReachesOverTheRowAndStaysLarge() {
         show(nightGarden, quietAntenna)
         for ((button, answer) in listOf(
-            "Cancel download" to "stop [Quiet Antenna]",
+            "Cancel download: Quiet Antenna" to "stop [Quiet Antenna]",
             "More options for Night Garden" to "",
         )) {
             compose.onNodeWithContentDescription(button).performScrollTo()
@@ -547,7 +563,7 @@ class TransfersSheetTest {
                 )
                 if (reason.fetchSemanticsNodes().isEmpty()) unread += "$asks, list first: $listFirst"
                 else reason[0].assertIsDisplayed()
-                compose.runOnIdle { assertNull(state.value.matchPickerState?.takeIf { it.isBusy }) }
+                compose.runOnIdle { assertNull(state.value.matchPickerState) }
             }
         }
         assertEquals(emptyList<String>(), unread)
@@ -634,7 +650,7 @@ class TransfersSheetTest {
         val order = tops("Choose match", "Import with current tags", "Details", "Discard downloaded files…")
         assertEquals(order.sorted(), order)
         compose.onNodeWithText("Choose match").performClick()
-        picker(MatchPickerUiState(itemKey = "Low Water.flac", loading = true))
+        picker(MatchPickerUiState(itemKey = "Low Water.flac"))
         compose.onNodeWithText("Finding matches…").assertIsDisplayed()
         compose.runOnIdle { assertEquals("match Low Water.flac", asked.last()) }
     }
@@ -691,14 +707,21 @@ class TransfersSheetTest {
     fun theButtonSaysWhatItDoesUntilTheMatchesAreOpen() {
         show(nightGarden)
         compose.onNodeWithText("Choose match").assertHeightIsAtLeast(48.dp).performClick()
-        val finding = MatchPickerUiState(itemKey = "Cold Frame.flac", loading = true)
+        val finding = MatchPickerUiState(itemKey = "Cold Frame.flac")
         picker(finding)
         compose.onNodeWithText("Finding matches…").performClick()
         compose.runOnIdle { assertEquals(listOf("match Cold Frame.flac"), asked) }
 
-        picker(finding.copy(loading = false, error = "Could not reach the server. Check your connection."))
+        compose.runOnIdle {
+            state.value = state.value.copy(
+                matchPickerState = null,
+                transferRefusals = mapOf(
+                    "Cold Frame.flac" to TransferRefusal(TransferRequest.FIND_MATCHES, "Could not reach the server."),
+                ),
+            )
+        }
         save("transfers-refused")
-        compose.onNodeWithText("Could not reach the server. Check your connection.").assertIsDisplayed()
+        compose.onNodeWithText("Could not reach the server.").assertIsDisplayed()
         compose.onNodeWithText("Choose match").assertIsDisplayed()
 
         val match = FfiMatchCandidate(
@@ -707,10 +730,7 @@ class TransfersSheetTest {
             lengthSecs = null, tracks = FfiTrackFit(matched = 4u, total = 5u, extraFiles = 0u),
         )
         picker(
-            finding.copy(
-                loading = false,
-                choices = FfiMatchChoices(FfiMatchKind.ALBUM, listOf(match), missingTags = false),
-            ),
+            finding.copy(choices = FfiMatchChoices(FfiMatchKind.ALBUM, listOf(match), missingTags = false)),
         )
         save("transfers-matches")
         compose.onNodeWithText("Use").performScrollTo().performClick()
@@ -720,6 +740,149 @@ class TransfersSheetTest {
             assertEquals(listOf("match Cold Frame.flac", "import Cold Frame.flac $choice", "hide"), asked)
         }
     }
+
+    @Test
+    fun whyAChosenMatchWasRefusedStandsUnderIt() {
+        val matches = listOf("Vinyl", "Cassette").map { title ->
+            FfiMatchCandidate(
+                dataSource = "MusicBrainz", id = title, artist = "Hollow Pines", title = title, album = null,
+                year = null, country = null, disambig = null, perMille = 874u, differs = emptyList(),
+                lengthSecs = null, tracks = null,
+            )
+        }
+        show(nightGarden)
+        picker(
+            MatchPickerUiState("Cold Frame.flac", FfiMatchChoices(FfiMatchKind.ALBUM, matches, missingTags = false)),
+        )
+        compose.onAllNodesWithText("Use")[0].performScrollTo().performClick()
+        val refusal = TransferRefusal(TransferRequest.IMPORT, "That release does not fit.")
+        compose.runOnIdle {
+            state.value = state.value.copy(transferRefusals = mapOf("Cold Frame.flac" to refusal))
+        }
+        compose.onNodeWithText(refusal.reason).performScrollTo()
+        save("transfers-match-refused")
+        val order = listOf("Vinyl", refusal.reason, "Cassette").map {
+            compose.onNodeWithText(it, substring = true, useUnmergedTree = true).fetchSemanticsNode().positionInRoot.y
+        }
+        assertEquals(order.sorted(), order)
+    }
+
+    @Test
+    fun anImportThatIsOnItsWayIsNotSentAgain() {
+        show(lowWater)
+        compose.runOnIdle { state.value = listing(lowWater.copy(importSent = true)) }
+        save("transfers-importing")
+        compose.onNodeWithText("Try again").assertDoesNotExist()
+        compose.onNodeWithText("Importing…").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(emptyList<String>(), asked) }
+    }
+
+    @Test
+    fun aStoppedAlbumWaitsForTheServerAndItsRowSaysWhyThatWasRefused() {
+        val songs = listOf("Kiln Weather.flac", "Low Furnace.flac")
+        show(copperSeason)
+        val ring = "Cancel album downloads: Copper Season"
+        compose.runOnIdle { state.value = state.value.copy(stoppingTransfers = songs.toSet()) }
+        compose.onNodeWithContentDescription(ring).assertIsNotEnabled().performTouchInput { click() }
+        compose.runOnIdle { assertEquals(emptyList<String>(), asked) }
+
+        val refusal = TransferRefusal(TransferRequest.STOP, "Something went wrong. Try again.")
+        compose.runOnIdle {
+            state.value = state.value.copy(
+                stoppingTransfers = emptySet(), transferRefusals = songs.associateWith { refusal },
+            )
+        }
+        save("transfers-stop-refused")
+        compose.onNodeWithText(refusal.reason).assertIsDisplayed()
+        compose.onNodeWithContentDescription(ring).performClick()
+        compose.runOnIdle { assertEquals(listOf("stop [Kiln Weather, Low Furnace]"), asked) }
+    }
+
+    @Test
+    fun aLossyServiceIsNamedOnTheLineOfTheArtist() {
+        show(
+            group(
+                "Quiet Antenna", FfiTransferSection.IN_PROGRESS,
+                item("Quiet Antenna", "Fen", FfiTransferState.DOWNLOADING, progress = 62.0),
+                note = FfiTransferNote.Downloading(62u), percent = 62, lossyService = "YouTube Music",
+            ),
+        )
+        save("transfers-lossy")
+        val mark = compose.onNodeWithText("LOSSY · YOUTUBE MUSIC", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val artist = compose.onNodeWithText("Fen", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertEquals((artist.top + artist.bottom).value / 2, (mark.top + mark.bottom).value / 2, 0.5f)
+        // Its words start 6 dp inside it.
+        assertEquals(8f + 6f, (mark.left - artist.right).value, 0.6f)
+        // The mark makes the row no higher.
+        val note = compose.onNodeWithText("Downloading 62%", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertEquals(artist.bottom.value, note.top.value, 0.5f)
+    }
+
+    @Test
+    fun theLinesOfARowStandAsFarApartAsOnTheOtherClients() {
+        show(nightGarden)
+        fun top(text: String) = compose.onNodeWithText(text, useUnmergedTree = true).getUnclippedBoundsInRoot().top.value
+        assertEquals(20f, top("Hollow Pines ·") - top("Night Garden"), 0.5f)
+    }
+
+    @Test
+    fun aRowKeepsTheFocusWhenTheOneAboveItLeavesTheCard() {
+        val amber = group(
+            "Amber", FfiTransferSection.IN_PROGRESS,
+            item("Amber", "Senders", FfiTransferState.DOWNLOADING), note = FfiTransferNote.Downloading(90u),
+        )
+        show(amber, quietAntenna)
+        val ring = compose.onNodeWithContentDescription("Cancel download: Quiet Antenna")
+        ring.requestFocus()
+        ring.assertIsFocused()
+        compose.runOnIdle { state.value = listing(quietAntenna) }
+        ring.assertIsFocused()
+    }
+
+    @Test
+    fun anOpenAlbumIsStillOpenAfterThePhoneIsTurned() {
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        state.value = listing(copperSeason)
+        val turned = StateRestorationTester(compose)
+        turned.setContent { Sheet() }
+        compose.focusSheet()
+        compose.onNodeWithText("Copper Season").performClick()
+        compose.onNodeWithText("Kiln Weather").assertExists()
+        turned.emulateSavedInstanceStateRestore()
+        compose.focusSheet()
+        compose.onNodeWithText("Kiln Weather").assertExists()
+    }
+
+    /** With letters of twice their size, every word keeps to the lines of the list. */
+    private fun assertLargeTextKeepsItsMargin(name: String, clear: String, cancelled: String) {
+        RuntimeEnvironment.setFontScale(2f)
+        show(nightSwim, paperLanterns)
+        save("large-$name")
+        val sheet = drawn()
+        val width = sheet.width / 2f
+        for (text in listOf(clear, cancelled)) {
+            val shown = compose.onNodeWithText(text, useUnmergedTree = true).performScrollTo()
+            val bounds = shown.getUnclippedBoundsInRoot()
+            assertTrue("$text ends at ${bounds.right}", bounds.right.value <= width - 20f + 0.5f)
+            val layouts = mutableListOf<TextLayoutResult>()
+            shown.fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+            val layout = layouts.single()
+            val longest = (0 until layout.lineCount).maxOf { layout.getLineRight(it) }
+            assertTrue("$text is cut: $longest of ${layout.size}", longest <= layout.size.width + 1f && !layout.didOverflowHeight)
+        }
+        val title = compose.onNodeWithText("Night Swim", useUnmergedTree = true).performScrollTo()
+        val layouts = mutableListOf<TextLayoutResult>()
+        title.fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+        assertTrue("lines of the title: ${layouts.single().lineCount}", layouts.single().lineCount <= 2)
+    }
+
+    @Test
+    @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun largeGermanTextKeepsItsMargin() = assertLargeTextKeepsItsMargin("de", "Verlauf leeren", "Abgebrochen")
+
+    @Test
+    @Config(qualifiers = "ru-w320dp-h640dp-xhdpi")
+    fun largeRussianTextKeepsItsMargin() = assertLargeTextKeepsItsMargin("ru", "Очистить историю", "Отменено")
 
     @Test
     fun theReviewNamesEveryFileAndKeepsThemFirst() {

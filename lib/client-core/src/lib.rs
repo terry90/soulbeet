@@ -1213,18 +1213,13 @@ impl SoulbeetCore {
         self.transfers.snapshot().await
     }
 
-    pub async fn cancel_download(
-        &self,
-        id: &str,
-        source: &str,
-        backend: Option<&str>,
-    ) -> CoreResult<()> {
+    pub async fn stop_downloads(&self, items: &[String]) -> CoreResult<()> {
         if self.is_offline_only() {
             return Err(CoreError::Offline(
                 "cancel download disabled in offline_only mode".into(),
             ));
         }
-        self.transfers.cancel_download(id, source, backend).await
+        self.transfers.stop_downloads(items).await
     }
 
     pub async fn fetch_import_choices(

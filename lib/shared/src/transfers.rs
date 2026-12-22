@@ -84,6 +84,47 @@ pub enum TransferProblem {
     AddedWithProblem,
     /// The library has it, and the server still keeps the new copy.
     AlreadyOwned,
+    /// No source had it.
+    NotFound,
+}
+
+impl TransferProblem {
+    /// What went wrong, from the reason the server gave.
+    pub fn of(failure: &Failure) -> Self {
+        use FailureCode as Code;
+        match (failure.code, failure.stage) {
+            (Code::PeerOffline | Code::TransferConnectionFailed, _) => Self::SourceOffline,
+            (
+                Code::TransferRejectedNotShared
+                | Code::TransferRejectedPeerBusy
+                | Code::TransferRejectedFailureLimit
+                | Code::TransferRejectedOther,
+                _,
+            )
+            | (Code::SourceFileChanged, Stage::Transfer) => Self::SourceRefused,
+            (Code::TransferTimedOut | Code::TransferStuckInRemoteQueue, _) => Self::TookTooLong,
+            (
+                Code::AudioCorrupt
+                | Code::AudioSilent
+                | Code::AudioTruncated
+                | Code::AudioFakeLossless
+                | Code::ReplacementDurationMismatch
+                | Code::TransferSizeMismatch
+                | Code::TransferChecksumMismatch,
+                _,
+            ) => Self::BadFile,
+            (Code::DownloadDiskFull | Code::ImportDiskFull, _) => Self::DiskFull,
+            (Code::SourceFileChanged, _) | (_, Stage::Import | Stage::Index) => Self::NotAdded,
+            (
+                Code::SearchNoResults
+                | Code::SearchAllFiltered
+                | Code::SearchQueryRejected
+                | Code::MetadataNotFound,
+                _,
+            ) => Self::NotFound,
+            _ => Self::DownloadFailed,
+        }
+    }
 }
 
 /// Why the server refused what was asked of a download, for clients to say in their own words.
@@ -99,6 +140,8 @@ pub enum TransferRefusal {
     LinkUnusable,
     /// What was typed cannot be read.
     InputUnusable,
+    /// The source picked is not known any more, so another search has to find one.
+    SourceGone,
     Other,
 }
 
@@ -108,7 +151,7 @@ impl TransferRefusal {
         let failure = Failure::deserialize(details)
             .or_else(|_| ImportRefusal::deserialize(details).map(|refusal| refusal.failure));
         match failure.map(|failure| (failure.code, failure.stage)) {
-            Ok((FailureCode::UnknownHandle, _)) => Self::MovedOn,
+            Ok((FailureCode::UnknownHandle | FailureCode::WrongJobState, _)) => Self::MovedOn,
             Ok((
                 FailureCode::ImportFilesGone
                 | FailureCode::SourceFileChanged
@@ -117,7 +160,17 @@ impl TransferRefusal {
             )) => Self::FilesGone,
             Ok((FailureCode::ImportChoiceInvalid, Stage::Input)) => Self::MatchUnusable,
             Ok((FailureCode::InvalidInput, Stage::Input)) => Self::InputUnusable,
+            Ok((FailureCode::ExpiredHandle, _)) => Self::SourceGone,
             _ => Self::Other,
+        }
+    }
+
+    /// Why a source was refused. The server does not say whether it is the source or the song that
+    /// it does not know, and a list that shows the source has the song.
+    pub fn of_source(self) -> Self {
+        match self {
+            Self::MovedOn => Self::SourceGone,
+            refusal => refusal,
         }
     }
 
@@ -188,7 +241,6 @@ fn whole_percent(percent: f64) -> u8 {
 
 /// Why a row is under Failed.
 pub fn problem(row: &DownloadProgress) -> TransferProblem {
-    use FailureCode as Code;
     use TransferProblem as Problem;
     match row.state {
         DownloadState::Imported if matches!(row.index, Some(IndexState::Failed(_))) => {
@@ -201,34 +253,12 @@ pub fn problem(row: &DownloadProgress) -> TransferProblem {
         DownloadState::ImportSkipped => return Problem::NotAdded,
         _ => {}
     }
-    match row.failure.as_ref().map(|f| (f.code, f.stage)) {
-        Some((Code::PeerOffline | Code::TransferConnectionFailed, _)) => Problem::SourceOffline,
-        Some((
-            Code::TransferRejectedNotShared
-            | Code::TransferRejectedPeerBusy
-            | Code::TransferRejectedFailureLimit
-            | Code::TransferRejectedOther,
-            _,
-        ))
-        | Some((Code::SourceFileChanged, Stage::Transfer)) => Problem::SourceRefused,
-        Some((Code::SourceFileChanged, _)) => Problem::NotAdded,
-        Some((Code::TransferTimedOut | Code::TransferStuckInRemoteQueue, _)) => {
-            Problem::TookTooLong
+    match row.failure.as_ref().map(TransferProblem::of) {
+        None | Some(Problem::DownloadFailed | Problem::NotFound) if row.retryable => {
+            Problem::NotAdded
         }
-        Some((
-            Code::AudioCorrupt
-            | Code::AudioSilent
-            | Code::AudioTruncated
-            | Code::AudioFakeLossless
-            | Code::ReplacementDurationMismatch
-            | Code::TransferSizeMismatch
-            | Code::TransferChecksumMismatch,
-            _,
-        )) => Problem::BadFile,
-        Some((Code::DownloadDiskFull | Code::ImportDiskFull, _)) => Problem::DiskFull,
-        Some((_, Stage::Import | Stage::Index)) => Problem::NotAdded,
-        _ if row.retryable => Problem::NotAdded,
-        _ => Problem::DownloadFailed,
+        None => Problem::DownloadFailed,
+        Some(problem) => problem,
     }
 }
 
@@ -494,6 +524,11 @@ impl TransferCard {
         (self.rows.iter())
             .filter(|row| row.keeps_download() && row.skip != Some(SkipKind::AlreadyInLibrary))
             .min_by_key(|row| section(row))
+    }
+
+    /// Whether its import was asked for already, and the server has not answered with a new row.
+    pub fn import_sent(&self) -> bool {
+        self.importable().is_some_and(|row| row.import_sent)
     }
 
     /// The items "Remove from list" takes off.
@@ -797,6 +832,11 @@ mod tests {
                 Stage::Transfer,
                 TransferProblem::SourceRefused,
             ),
+            (
+                FailureCode::SearchNoResults,
+                Stage::SourceSearch,
+                TransferProblem::NotFound,
+            ),
             // The files changed here, after the source sent them.
             (
                 FailureCode::SourceFileChanged,
@@ -938,6 +978,8 @@ mod tests {
                 MatchUnusable,
             ),
             (FailureCode::InvalidInput, Stage::Input, InputUnusable),
+            (FailureCode::ExpiredHandle, Stage::Input, SourceGone),
+            (FailureCode::WrongJobState, Stage::Input, MovedOn),
             (FailureCode::ImportChoiceInvalid, Stage::Import, Other),
             (FailureCode::BackendUnreachable, Stage::Transfer, Other),
         ] {
@@ -954,6 +996,15 @@ mod tests {
         assert_eq!(FilesGone.of_choice(&link), FilesGone);
         let unknown = serde_json::json!({ "code": "from_a_newer_server" });
         assert_eq!(TransferRefusal::of(&unknown), Other);
+    }
+
+    #[test]
+    fn a_source_that_is_not_known_any_more_asks_for_another_search() {
+        assert_eq!(
+            TransferRefusal::MovedOn.of_source(),
+            TransferRefusal::SourceGone
+        );
+        assert_eq!(TransferRefusal::Other.of_source(), TransferRefusal::Other);
     }
 
     #[test]

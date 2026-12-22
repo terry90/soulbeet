@@ -1012,6 +1012,7 @@
     <string name="downloads_finding_matches">Buscando coincidencias…</string>
     <string name="downloads_hide_matches">Ocultar coincidencias</string>
     <string name="downloads_importer_output">Salida del importador</string>
+    <string name="downloads_importing">Importando…</string>
     <string name="downloads_label_file">Archivo</string>
     <string name="downloads_label_kept_in">Guardado en</string>
     <string name="downloads_label_result">Resultado</string>
@@ -1032,6 +1033,7 @@
     <string name="downloads_problem_disk_full">El servidor se quedó sin espacio</string>
     <string name="downloads_problem_download_failed">La descarga no terminó</string>
     <string name="downloads_problem_not_added">No se pudo añadir a tu biblioteca</string>
+    <string name="downloads_problem_not_found">Ninguna fuente tiene esta canción</string>
     <string name="downloads_problem_not_listed">Guardado, pero tu biblioteca aún no lo muestra</string>
     <string name="downloads_problem_source_offline">La fuente se desconectó</string>
     <string name="downloads_problem_source_refused">La fuente no envió el archivo</string>
@@ -1044,6 +1046,7 @@
     <string name="downloads_refused_link">Ese enlace no encaja. Una canción necesita una grabación de MusicBrainz, un álbum un lanzamiento.</string>
     <string name="downloads_refused_match">Ese lanzamiento no encaja. Elige otra coincidencia.</string>
     <string name="downloads_refused_moved_on">Puede que esta descarga ya haya terminado o se haya gestionado en otro dispositivo.</string>
+    <string name="downloads_refused_source_gone">Esta fuente ya no está disponible. Vuelve a buscar.</string>
     <string name="downloads_state_cancelled">Cancelado</string>
     <string name="downloads_state_completed">Completado</string>
     <string name="downloads_state_failed">Fallido</string>
@@ -1067,6 +1070,7 @@
     <string name="library_added_to_playlist_toast">Añadido a \"%1$s\"</string>
     <string name="library_created_playlist_toast">Playlist \"%1$s\" creada</string>
     <string name="modal_applying">Aplicando...</string>
+    <string name="modal_lossy_chip">LOSSY · %1$s</string>
     <string name="settings_advanced_changed">Mostrar ajustes modificados</string>
     <string name="settings_advanced_mixes">Mixes de Descubrimiento</string>
     <string name="settings_advanced_queue">Cola y radio</string>
