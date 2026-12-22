@@ -4,7 +4,9 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.WindowManager
 import android.view.inspector.WindowInspector
+import androidx.activity.ComponentActivity
 import androidx.activity.ComponentDialog
+import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
@@ -22,7 +24,7 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.StateRestorationTester
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
@@ -97,7 +99,7 @@ internal val noTransferDetails = FfiTransferDetails(
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "en-w390dp-h844dp-xhdpi")
 class TransfersSheetTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     private val state = mutableStateOf(AppUiState())
     private val asked = mutableListOf<String>()
@@ -1123,6 +1125,66 @@ class TransfersSheetTest {
         compose.runOnIdle { state.value = state.value.copy(matchPickers = open("Cold Frame.flac")) }
         field.performScrollTo().assertTextEquals(link)
     }
+
+    /** As the app does it, always from the same place, which is how what is saved finds its way back. */
+    private fun fillActivity() {
+        compose.runOnUiThread { compose.activity.setContent { Sheet() } }
+        compose.focusSheet()
+    }
+
+    /** What the view model holds is in [state], as it outlives the activity. */
+    private fun turnThereAndBack(isAsLeft: () -> Unit) {
+        for (side in listOf("w844dp-h390dp-land", "w390dp-h844dp-port")) {
+            RuntimeEnvironment.setQualifiers("+$side")
+            compose.activityRule.scenario.recreate()
+            fillActivity()
+            isAsLeft()
+        }
+        assertEquals(emptyList<String>(), asked)
+    }
+
+    private fun assertMatchesStayWhenTurned(fontScale: Float) {
+        RuntimeEnvironment.setFontScale(fontScale)
+        state.value = listing(nightGarden)
+        fillActivity()
+        val second = opened(editions) { draft ->
+            draft.copy(picked = draft.found.candidates[1].key, waysOpen = true, openWay = ImportWay.LINK)
+        }
+        compose.runOnIdle { state.value = state.value.copy(matchPickers = mapOf("Cold Frame.flac" to second)) }
+        val link = "https://musicbrainz.org/release/5f8c"
+        val field = compose.onNodeWithContentDescription("MusicBrainz release link or ID")
+        field.performScrollTo().performTextInput(link)
+        field.assertIsFocused()
+
+        turnThereAndBack {
+            compose.onNodeWithText("Hide matches").performScrollTo().assertIsDisplayed()
+            compose.onAllNodes(isSelectable())[1].performScrollTo().assertIsSelected()
+            field.performScrollTo().assertTextEquals(link)
+            compose.onNodeWithText("Import with this link").performScrollTo().assertIsEnabled()
+        }
+    }
+
+    @Test
+    fun theMatchesStayOpenWithTheChoiceAndTheLinkWhenThePhoneIsTurnedThereAndBack() = assertMatchesStayWhenTurned(1f)
+
+    @Test
+    fun theMatchesStayOpenWithTheChoiceAndTheLinkWhenThePhoneIsTurnedWithLargeText() = assertMatchesStayWhenTurned(2f)
+
+    private fun assertDetailsStayWhenTurned(fontScale: Float) {
+        RuntimeEnvironment.setFontScale(fontScale)
+        state.value = listing(copperSeason, nightGarden, quietAntenna)
+        fillActivity()
+        compose.onNodeWithText("Quiet Antenna").performScrollTo().performClick()
+        compose.onNodeWithText("Details for Quiet Antenna").assertIsDisplayed()
+
+        turnThereAndBack { compose.onNodeWithText("Details for Quiet Antenna").assertIsDisplayed() }
+    }
+
+    @Test
+    fun theDetailsStayOpenWhenThePhoneIsTurnedThereAndBack() = assertDetailsStayWhenTurned(1f)
+
+    @Test
+    fun theDetailsStayOpenWhenThePhoneIsTurnedWithLargeText() = assertDetailsStayWhenTurned(2f)
 
     /** With letters of twice their size, every word keeps to the lines of the list. */
     private fun assertLargeTextKeepsItsMargin(name: String, clear: String, cancelled: String) {
