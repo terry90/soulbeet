@@ -23,6 +23,7 @@ pub mod replaygain;
 pub mod resume;
 pub mod search_norm;
 pub mod slskd;
+pub mod source_pick;
 pub mod system;
 pub mod transfers;
 pub mod vibe;
