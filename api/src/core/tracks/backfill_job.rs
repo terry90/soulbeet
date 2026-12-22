@@ -1808,6 +1808,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_review_offers_only_what_can_be_replaced() {
+        let shelf = Shelf::new("rp-offer").await;
+        shelf.put("A/x.flac", b"tagged since the last Navidrome scan");
+        let review = shelf.review().await;
+        let listed: Vec<_> = review.files.iter().map(|f| f.file_name.as_str()).collect();
+        assert_eq!(listed, ["cover.jpg"]);
+        shelf.confirm(all_of(&review)).await.unwrap();
+        let done = wait_until_terminal(&shelf.uid).await;
+        assert_eq!((done.artwork_written, done.kept_changed), (1, 0));
+
+        std::fs::rename(shelf.at("A/y.flac"), shelf.at("kept.flac")).unwrap();
+        std::os::unix::fs::symlink(shelf.at("kept.flac"), shelf.at("A/y.flac")).unwrap();
+        assert!(shelf.review().await.files.is_empty());
+        assert_eq!(shelf.read("A/x.lrc"), b"old-lyrics");
+        clear_for_user(&shelf.uid).await;
+    }
+
+    #[tokio::test]
     async fn a_file_that_changes_between_review_and_execution_is_kept() {
         let shelf = Shelf::new("rp-stale").await;
         let review = shelf.review().await;

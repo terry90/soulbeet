@@ -167,7 +167,11 @@ pub(crate) async fn review_library_in(
             .filter(|song| !song.missing && !hidden.contains(&song.id))
             .filter_map(|song| {
                 let path = resolve_song_path(&song, music_path.as_deref(), &learned, &mut roots)?;
-                let audio = std::fs::canonicalize(path).ok()?;
+                let audio = std::fs::canonicalize(&path).ok()?;
+                // As paths::local_file_in asks before the swap: no link, and Navidrome's size.
+                if audio != path || std::fs::metadata(&audio).ok()?.len() != song.size {
+                    return None;
+                }
                 let folder = scope.folder_of(&song, &audio).ok()?;
                 (only.as_ref().is_none_or(|only| *only == folder)).then_some((song, audio, folder))
             });
