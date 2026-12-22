@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
@@ -218,7 +217,7 @@ private fun pillRoom(action: MoodAction, titleStyle: TextStyle, width: Dp): Bool
     val density = LocalDensity.current
     val needed = remember(labels, titles, density, style, titleStyle) {
         with(density) {
-            val pill = labels.maxOf { measurer.width(it, style) }.toDp() + 56.dp
+            val pill = labels.maxOf { measurer.width(it, style) }.toDp() + 58.dp
             val title = titles.maxOf { measurer.width(it, titleStyle) }.toDp()
             // Beside a recovery the title may take two lines.
             if (plays) 32.dp + title + 8.dp + 48.dp + 8.dp + pill else 32.dp + title / 2 + 17.dp + 8.dp + pill
@@ -260,23 +259,20 @@ private fun SaveMixButton(editing: Boolean, ready: Boolean, onSave: () -> Unit) 
 private fun PlayMixButton(action: MoodAction.Play, withWords: Boolean, onPlay: () -> Unit) {
     val colors = LocalSoulbeetColors.current
     val lit = action.ready || action.starting
-    val ink = if (lit) colors.leafInk else colors.textMuted
     val play = stringResource(R.string.vibe_mood_play_mix)
     val starting = stringResource(R.string.vibe_mood_starting)
     PillButton(
         name = if (action.starting) starting else play,
-        words = listOf(play, starting).takeIf { withWords },
+        words = listOf(play),
+        working = starting,
+        icon = Icons.Filled.PlayArrow,
+        iconAlone = 24.dp,
+        withWords = withWords,
         enabled = lit,
         color = if (lit) colors.leafSolid else colors.surfaceHighest,
-        ink = ink,
+        ink = if (lit) colors.leafInk else colors.textMuted,
         onClick = { if (action.ready) onPlay() },
-    ) {
-        if (action.starting) {
-            CircularProgressIndicator(color = ink, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-        } else {
-            PillIcon(Icons.Filled.PlayArrow, 21.dp, ink, withWords)
-        }
-    }
+    )
 }
 
 @Composable
@@ -284,34 +280,30 @@ private fun RecoverButton(name: String, withWords: Boolean, onClick: () -> Unit)
     val colors = LocalSoulbeetColors.current
     PillButton(
         name = name,
-        words = listOf(name).takeIf { withWords },
-        enabled = true,
+        icon = Icons.Filled.Refresh,
+        iconAlone = 20.dp,
+        withWords = withWords,
         color = colors.surfaceHigh,
         ink = colors.textPrimary,
         border = BorderStroke(1.dp, colors.borderDefault),
         onClick = onClick,
-    ) { PillIcon(Icons.Filled.Refresh, 18.dp, colors.textPrimary, withWords) }
+    )
 }
 
-@Composable
-private fun PillIcon(icon: ImageVector, size: Dp, ink: Color, withWords: Boolean) {
-    // These icons leave a rim around their drawing, which may reach over their room of 16.
-    Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
-        Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.requiredSize(if (withWords) size else size + 3.dp))
-    }
-}
-
-/** [words] is all the button can say, or null where only its icon has room. It says [name]. */
+/** Says [name], with its icon alone where the words have no room. [words] and [working] are what else it can say. */
 @Composable
 private fun PillButton(
     name: String,
-    words: List<String>?,
-    enabled: Boolean,
+    icon: ImageVector,
+    iconAlone: Dp,
+    withWords: Boolean,
     color: Color,
     ink: Color,
     onClick: () -> Unit,
+    words: List<String> = emptyList(),
+    working: String? = null,
+    enabled: Boolean = true,
     border: BorderStroke? = null,
-    icon: @Composable () -> Unit,
 ) {
     Surface(
         onClick = onClick,
@@ -326,14 +318,15 @@ private fun PillButton(
             .testTag("MoodMain")
             .semantics { contentDescription = name },
     ) {
-        Row(
-            Modifier.padding(horizontal = if (words == null) 0.dp else 16.dp).clearAndSetSemantics {},
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        Box(
+            Modifier.padding(horizontal = if (withWords) 16.dp else 0.dp).clearAndSetSemantics {},
+            contentAlignment = Alignment.Center,
         ) {
-            icon()
-            if (words != null) {
-                ChangingWords(words, name, style = pillStyle(), contentAlignment = Alignment.CenterStart)
+            when {
+                withWords -> ChangingWords(words, name, working = working, style = pillStyle(), icon = icon)
+                name == working ->
+                    CircularProgressIndicator(color = ink, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                else -> Icon(icon, contentDescription = null, modifier = Modifier.size(iconAlone))
             }
         }
     }

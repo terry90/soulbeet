@@ -185,6 +185,12 @@ fn MainButton(
         MainAction::None => ("invisible", false, t.vibe_mood_play_mix()),
     };
     let starting = matches!(action, MainAction::Play { starting: true, .. });
+    let recovers = matches!(action, MainAction::Retry { .. } | MainAction::Reset);
+    let icon = if recovers {
+        rsx! { IconRefreshCw { size: 16 } }
+    } else {
+        rsx! { IconPlay { size: 16, filled: true } }
+    };
     rsx! {
         button {
             r#type: "button",
@@ -193,29 +199,26 @@ fn MainButton(
             title: if wide { None } else { Some(name) },
             aria_busy: starting,
             aria_disabled: !able,
-            class: "h-[48px] shrink-0 rounded-full inline-flex items-center justify-center gap-[8px] text-[15px] font-bold leading-[20px] whitespace-nowrap transition-colors {look} {class}",
+            class: "h-[48px] shrink-0 rounded-full inline-flex items-center justify-center text-[15px] font-bold leading-[20px] whitespace-nowrap transition-colors {look} {class}",
             onclick: move |_| match action {
                 MainAction::Play { ready: true, starting: false } => on_play.call(()),
                 MainAction::Retry { .. } => on_retry.call(()),
                 MainAction::Reset => on_reset.call(()),
                 MainAction::Play { .. } | MainAction::None => {}
             },
-            if starting {
-                IconLoader { size: 16, class: "animate-spin motion-reduce:animate-none".to_string() }
-            } else if matches!(action, MainAction::Retry { .. } | MainAction::Reset) {
-                IconRefreshCw { size: 16 }
-            } else {
-                IconPlay { size: 16, filled: true }
-            }
             span { class: "beet-mood-pill-words",
-                if matches!(action, MainAction::Retry { .. } | MainAction::Reset) {
-                    "{name}"
+                ChangingWords {
+                    words: if recovers { Vec::new() } else { vec![t.vibe_mood_play_mix().to_string()] },
+                    working: (!recovers).then(|| t.vibe_mood_starting().to_string()),
+                    showing: name,
+                    icon: icon.clone(),
+                }
+            }
+            span { class: "beet-mood-pill-icon hidden",
+                if starting {
+                    IconLoader { size: 18 }
                 } else {
-                    ChangingWords {
-                        words: vec![t.vibe_mood_play_mix().to_string(), t.vibe_mood_starting().to_string()],
-                        showing: name,
-                        align: "items-center justify-items-start",
-                    }
+                    {icon}
                 }
             }
         }
@@ -301,7 +304,7 @@ pub(super) fn MoodBar(props: MoodResultProps) -> Element {
     rsx! {
         div { class: "beet-mood-bar lg:hidden", "data-testid": "mood-bar",
             style {
-                "@container mood-bar (max-width:{from:.1}px){{.beet-mood-bar .beet-mood-pill{{width:48px;padding:0}}.beet-mood-bar .beet-mood-pill svg{{width:18px;height:18px}}.beet-mood-bar .beet-mood-pill-words{{display:none}}}}"
+                "@container mood-bar (max-width:{from:.1}px){{.beet-mood-bar .beet-mood-pill{{width:48px;padding:0}}.beet-mood-bar .beet-mood-pill svg{{width:18px;height:18px}}.beet-mood-bar .beet-mood-pill-words{{display:none}}.beet-mood-bar .beet-mood-pill-icon{{display:block}}}}"
             }
             div { class: "beet-mood-bar-row flex items-center gap-[8px] h-[72px] border-t border-beet-border-default bg-beet-surface-high",
                 div { class: "min-w-0 flex-1",
