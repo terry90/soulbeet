@@ -13,7 +13,6 @@
     <string name="android_common_add_to_playlist">Añadir a Playlist</string>
     <string name="android_common_add_to_queue">Añadir a la cola</string>
     <string name="android_common_all_caught_up">Todo al día</string>
-    <string name="android_common_apply">Aplicar</string>
     <string name="android_common_cancel">Cancelar</string>
     <string name="android_common_clear">Borrar</string>
     <string name="android_common_close">Cerrar</string>
@@ -58,7 +57,6 @@
     <string name="android_common_tune">Ajustar</string>
     <string name="android_common_unknown_artist">Artista desconocido</string>
     <string name="android_common_untitled_track">Canción sin título</string>
-    <string name="android_common_use">Usar</string>
     <string name="android_common_view">Ver</string>
     <string name="android_comp_acquire_upper">OBTENER</string>
     <string name="android_comp_acquiring_upper">OBTENIENDO...</string>
@@ -920,17 +918,11 @@
     <string name="android_track_sound_title">Perfil sonoro y similares</string>
     <string name="android_transfers_connecting">CONECTANDO</string>
     <string name="android_transfers_connecting_msg">Conectando con transferencias...</string>
-    <string name="android_transfers_differs">Difiere: %1$s</string>
     <string name="android_transfers_disconnected">DESCONECTADO</string>
     <string name="android_transfers_disconnected_sub">Las actualizaciones en vivo están en pausa. Reconecta para ver descargas activas.</string>
     <string name="android_transfers_disconnected_title">Desconectado de transferencias</string>
     <string name="android_transfers_empty_sub">Las descargas iniciadas desde Buscar, Descubrir o la web aparecerán aquí en vivo.</string>
     <string name="android_transfers_empty_title">Sin transferencias activas</string>
-    <string name="android_transfers_match_picker">Selector de coincidencia</string>
-    <string name="android_transfers_match_picker_sub">Elige la edición correcta o importa conservando las etiquetas.</string>
-    <string name="android_transfers_matched_tracks">%1$s/%2$s canciones</string>
-    <string name="android_transfers_mb_placeholder">Enlace o ID de MusicBrainz</string>
-    <string name="android_transfers_no_auto_matches">No se encontraron coincidencias automáticas. Pega un enlace/ID de MusicBrainz abajo o elige Importar con las etiquetas actuales.</string>
     <string name="android_transfers_offline_sub">Vuelve en línea para ver descargas activas y elegir coincidencias.</string>
     <string name="android_transfers_reconnect">Reconectar</string>
     <string name="android_transfers_title">Transferencias</string>
@@ -1000,6 +992,7 @@
     <string name="downloads_adding_to_library">Añadiendo a la biblioteca</string>
     <string name="downloads_already_in">%1$d ya en tu biblioteca</string>
     <string name="downloads_batch_cancelled">%1$d canceladas</string>
+    <string name="downloads_batch_failed">%1$d fallidas</string>
     <string name="downloads_cancel_album">Cancelar descargas del álbum</string>
     <string name="downloads_cancel_download">Cancelar descarga</string>
     <string name="downloads_check_gone">Soulbeet ya no puede comprobar esta canción. Búscala en tu biblioteca.</string>

@@ -2229,10 +2229,10 @@ fn a_native_app_gets_the_sections_and_actions_of_the_list() {
     assert_eq!(matching.removable, Vec::<String>::new());
     assert_eq!(failed.section, FfiTransferSection::Failed);
     assert_eq!(
-        failed.note,
-        Some(FfiTransferNote::Problem {
+        failed.notes,
+        [FfiTransferNote::Problem {
             problem: FfiTransferProblem::DownloadFailed
-        })
+        }]
     );
     assert_eq!(
         (failed.main, failed.menu),

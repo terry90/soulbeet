@@ -521,7 +521,8 @@ class AcquireAndSyncLifecycleTest {
             title = "Discovery",
             artist = "Daft Punk",
             section = FfiTransferSection.IN_PROGRESS,
-            note = FfiTransferNote.Downloading(50u),
+            notes = listOf(FfiTransferNote.Downloading(50u)),
+            songOffers = emptyList(),
             percent = 50u,
             items = listOf(
                 FfiTransferItem(
@@ -558,7 +559,6 @@ class AcquireAndSyncLifecycleTest {
             opensDetails = true,
             details = noTransferDetails,
             removable = emptyList(),
-            stillDownloading = 0u,
         )
         val state = AppUiState(
             albums = listOf(localAlbum),
@@ -904,7 +904,8 @@ class AcquireAndSyncLifecycleTest {
                     title = "Discovery",
                     artist = "Daft Punk",
                     section = FfiTransferSection.IN_PROGRESS,
-                    note = FfiTransferNote.Downloading(63u),
+                    notes = listOf(FfiTransferNote.Downloading(63u)),
+                    songOffers = emptyList(),
                     percent = 63u,
                     items = listOf(progAlbumItem),
                     activeCount = 1u,
@@ -918,7 +919,6 @@ class AcquireAndSyncLifecycleTest {
                     opensDetails = true,
                     details = noTransferDetails,
                     removable = emptyList(),
-                    stillDownloading = 0u,
                 ),
                 FfiTransferGroup(
                     groupId = "g-cancel",
@@ -927,7 +927,8 @@ class AcquireAndSyncLifecycleTest {
                     title = "Homework",
                     artist = "Daft Punk",
                     section = FfiTransferSection.COMPLETED,
-                    note = null,
+                    notes = emptyList(),
+                    songOffers = emptyList(),
                     percent = 0u,
                     items = listOf(cancelAlbumItem),
                     activeCount = 0u,
@@ -941,7 +942,6 @@ class AcquireAndSyncLifecycleTest {
                     opensDetails = true,
                     details = noTransferDetails,
                     removable = emptyList(),
-                    stillDownloading = 0u,
                 ),
                 FfiTransferGroup(
                     groupId = "g-match",
@@ -950,7 +950,8 @@ class AcquireAndSyncLifecycleTest {
                     title = "Human After All",
                     artist = "Daft Punk",
                     section = FfiTransferSection.NEEDS_MATCH,
-                    note = null,
+                    notes = emptyList(),
+                    songOffers = emptyList(),
                     percent = 100u,
                     items = listOf(matchAlbumItem),
                     activeCount = 0u,
@@ -964,7 +965,6 @@ class AcquireAndSyncLifecycleTest {
                     opensDetails = false,
                     details = noTransferDetails,
                     removable = emptyList(),
-                    stillDownloading = 0u,
                 ),
             ),
             history = listOf("job-cancel", cancelAlbumItem.item),

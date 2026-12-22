@@ -1,5 +1,6 @@
 package org.soulbeet.app.ui.screens
 
+import androidx.annotation.PluralsRes
 import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -110,8 +111,9 @@ import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import java.util.Locale
 import kotlin.math.roundToInt
-import org.soulbeet.app.MatchPickerUiState
 import org.soulbeet.app.R
+import org.soulbeet.app.data.MatchDraft
+import org.soulbeet.app.data.MatchPickerUiState
 import org.soulbeet.app.data.TransferRefusal
 import org.soulbeet.app.data.TransferRequest
 import org.soulbeet.app.theme.LocalSoulbeetColors
@@ -119,6 +121,7 @@ import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.ChangingWords
 import org.soulbeet.core.FfiImportChoice
+import org.soulbeet.core.FfiSongOffer
 import org.soulbeet.core.FfiTransferAction
 import org.soulbeet.core.FfiTransferGroup
 import org.soulbeet.core.FfiTransferItem
@@ -136,7 +139,10 @@ private val SongWidth = 128.dp
 
 /** What is open, and what the server was asked, beside the downloads themselves. */
 internal class TransferListState(
-    val matchPicker: MatchPickerUiState? = null,
+    /** By the item of the kept import. */
+    val matchPickers: Map<String, MatchPickerUiState> = emptyMap(),
+    /** The connection is gone, so nothing is sent. */
+    val heldBack: Boolean = false,
     /** The items the server was asked to stop. */
     val stopping: Set<String> = emptySet(),
     /** By item. */
@@ -152,9 +158,11 @@ internal class TransferListActions(
     val remove: (items: List<String>) -> Unit,
     val reviewDiscard: (item: String, title: String) -> Unit,
     val findMatches: (item: String) -> Unit,
-    val closeMatches: () -> Unit,
+    val closeMatches: (item: String) -> Unit,
+    val editMatches: (item: String, change: (MatchDraft) -> MatchDraft) -> Unit,
     val import: (item: String, choice: FfiImportChoice) -> Unit,
-    val showDetails: (groupId: String) -> Unit,
+    /** By the id of a group, or by the item of a song in it. */
+    val showDetails: (id: String) -> Unit,
     val showSongs: (groupId: String, show: Boolean) -> Unit,
 )
 
@@ -171,6 +179,15 @@ private fun TransferListActions.start(action: FfiTransferAction, group: FfiTrans
         // Picked in Search.
         FfiTransferAction.PICK_SOURCE -> {}
     }
+}
+
+/** What is asked of one song of an album. */
+private fun TransferListActions.startSong(action: FfiTransferAction, item: String) = when (action) {
+    FfiTransferAction.TRY_AGAIN -> import(item, FfiImportChoice.Auto)
+    FfiTransferAction.DETAILS -> showDetails(item)
+    FfiTransferAction.REMOVE_FROM_LIST -> remove(listOf(item))
+    // Asked for by the card.
+    else -> {}
 }
 
 /** What needs its listener, then what is moving, then what is over. The groups come in this order. */
@@ -351,8 +368,10 @@ private fun TransferRow(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val line = type.bodySm.inLinesOf(19.5.sp)
-    val matchPicker = state.matchPicker?.takeIf { it.itemKey == group.keptItem }
-    val choices = matchPicker?.choices
+    val kept = group.keptItem
+    val matchPicker = kept?.let { state.matchPickers[it] }
+    val isFinding = matchPicker?.isFinding == true
+    val openDraft = matchPicker?.draft?.takeIf { matchPicker.isOpen }
     val songsOpen = group.isAlbum && group.groupId in state.openAlbums
     val isWide = listWidth >= WideList
     // What is seen ends as far from the right edge of the card as it starts from the left one.
@@ -366,30 +385,36 @@ private fun TransferRow(
     val markGap = if (group.lossyService != null) 4.dp else 0.dp
     // While its matches load or show, the button is about them.
     val main = group.main?.let {
-        if (matchPicker != null) FfiTransferAction.CHOOSE_MATCH else it
+        if (isFinding || openDraft != null) FfiTransferAction.CHOOSE_MATCH else it
     }
     val stoppable = group.items.filter { it.canCancel }
     val isStopping = stoppable.isNotEmpty() && stoppable.all { it.item in state.stopping }
-    // Why an import was refused stands beside the buttons that asked for it.
-    val refusal = TransferRefusal.of(group, state.refusals)
-    val isBeside = choices != null && refusal?.asked == TransferRequest.IMPORT
+    val notStopped = TransferRefusal.of(group, state.refusals, setOf(TransferRequest.STOP))
+    // While the picker is open, an answer to what was asked in it stands in it.
+    val notImported =
+        TransferRefusal.of(group, state.refusals, setOf(TransferRequest.FIND_MATCHES, TransferRequest.IMPORT))
+    val isInside = openDraft?.asked != null
     val button: (@Composable (Modifier) -> Unit)? = group.main?.let { action ->
         { width ->
             MainButton(
                 action = action,
                 title = group.title,
                 isKept = group.keptItem != null,
-                isFinding = matchPicker != null && choices == null,
-                isOpen = choices != null,
+                isFinding = isFinding,
+                isOpen = openDraft != null,
                 isImporting = group.importSent,
-                onClick = { if (choices != null) actions.closeMatches() else actions.start(action, group) },
+                onClick = {
+                    if (kept != null && openDraft != null) actions.closeMatches(kept) else actions.start(action, group)
+                },
                 modifier = width,
             )
         }
     }
 
     Column(modifier.fillMaxWidth()) {
-        Column(Modifier.padding(horizontal = margin, vertical = 14.dp)) {
+        // The picker starts with air of its own.
+        val below = if (openDraft != null) 0.dp else 14.dp
+        Column(Modifier.padding(start = margin, top = 14.dp, end = margin, bottom = below)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -467,7 +492,7 @@ private fun TransferRow(
                         if (isOver && !isOverBeside) Text(overLabel, style = line, color = colors.textSecondary)
                         // A part that does not fit goes to the next line as a whole.
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            val parts = rowLine(group)
+                            val parts = group.notes.map { noteText(it) }
                             parts.forEachIndexed { nth, part ->
                                 Text(
                                     text = if (nth < parts.lastIndex) "$part ·" else part,
@@ -484,31 +509,52 @@ private fun TransferRow(
                 } else if (!isOver) {
                     RowEnd(group, rowWidth, isStopping) { actions.stop(stoppable) }
                 }
-                RowMenu(group.title, group.menu.filter { it != main }, isStopping, margin) { actions.start(it, group) }
+                RowMenu(
+                    title = group.title,
+                    menu = group.menu.filter { it != main },
+                    isStopping = isStopping,
+                    isImporting = group.importSent,
+                    margin = margin,
+                ) { actions.start(it, group) }
             }
             if (!isWide && button != null) {
                 Spacer(Modifier.size(14.dp))
                 button(Modifier.fillMaxWidth())
             }
-            if (refusal != null && !isBeside) {
+            listOfNotNull(notStopped, notImported.takeUnless { isInside }).forEach {
                 // In a wide row it starts where the text does.
-                TransferReason(refusal.reason, Modifier.padding(start = if (isWide) 56.dp else 0.dp, top = 10.dp))
+                TransferReason(it.reason, Modifier.padding(start = if (isWide) 56.dp else 0.dp, top = 10.dp))
             }
         }
-        if (matchPicker != null && choices != null) {
-            HorizontalDivider(color = colors.borderSubtle)
-            MatchPickerSection(
-                choices = choices,
-                busy = group.importSent,
-                refusal = refusal?.reason?.takeIf { isBeside },
-                onChoose = { choice -> actions.import(matchPicker.itemKey, choice) },
+        if (kept != null && openDraft != null) {
+            MatchPicker(
+                draft = openDraft,
+                locks = PickerLocks(busy = group.importSent, heldBack = state.heldBack),
+                isWide = isWide,
+                reload = matchPicker?.reloadRefusal?.let { MatchReload(it, isLoading = isFinding) },
+                refusal = notImported?.reason?.takeIf { isInside },
+                actions = MatchPickerActions(
+                    edit = { actions.editMatches(kept, it) },
+                    import = { actions.import(kept, it) },
+                    loadAgain = { actions.findMatches(kept) },
+                ),
+                modifier = Modifier.padding(horizontal = margin),
             )
         }
         if (songsOpen) {
             HorizontalDivider(color = colors.borderSubtle)
             Column(Modifier.padding(horizontal = margin, vertical = 4.dp)) {
                 group.items.forEach { item ->
-                    SongRow(item, rowWidth, isStopping = item.item in state.stopping) { actions.stop(listOf(item)) }
+                    SongRow(
+                        item = item,
+                        offer = group.songOffers.find { it.item == item.item },
+                        width = rowWidth,
+                        margin = margin,
+                        isStopping = item.item in state.stopping,
+                        isImporting = group.importSent,
+                        onStop = { actions.stop(listOf(item)) },
+                        onPick = { actions.startSong(it, item.item) },
+                    )
                 }
             }
         }
@@ -516,7 +562,7 @@ private fun TransferRow(
 }
 
 /** The first and the last line are as high as those between them. */
-private fun TextStyle.inLinesOf(height: TextUnit) = copy(
+internal fun TextStyle.inLinesOf(height: TextUnit) = copy(
     lineHeight = height,
     lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
 )
@@ -570,14 +616,15 @@ private fun MainButton(
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
-    val isBusy = isFinding || isImporting
+    // What is open can be hidden also while it is imported or loads again.
+    val isBusy = !isOpen && (isFinding || isImporting)
     val word = stringResource(face(action).label)
     val finding = stringResource(R.string.downloads_finding_matches)
     val importing = stringResource(R.string.downloads_importing)
     val hide = stringResource(R.string.downloads_hide_matches)
     val label = when {
-        isImporting -> importing
         isOpen -> hide
+        isImporting -> importing
         isFinding -> finding
         else -> word
     }
@@ -739,8 +786,19 @@ private fun StopButton(
     }
 }
 
+/** One state for each song, in the order of the album. */
 @Composable
-private fun SongRow(item: FfiTransferItem, width: Dp, isStopping: Boolean, onStop: () -> Unit) {
+private fun SongRow(
+    item: FfiTransferItem,
+    /** Why it failed, and what is behind its dots. */
+    offer: FfiSongOffer?,
+    width: Dp,
+    margin: Dp,
+    isStopping: Boolean,
+    isImporting: Boolean,
+    onStop: () -> Unit,
+    onPick: (FfiTransferAction) -> Unit,
+) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     Row(
@@ -748,20 +806,41 @@ private fun SongRow(item: FfiTransferItem, width: Dp, isStopping: Boolean, onSto
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 52.dp),
+            .heightIn(min = 52.dp)
+            .padding(vertical = 6.dp),
     ) {
-        Text(
-            text = item.title,
-            style = type.body.copy(fontWeight = FontWeight.Normal, fontSize = 14.sp),
-            color = colors.textPrimary,
-            modifier = Modifier.weight(1f),
-        )
-        if (item.state == FfiTransferState.IN_LIBRARY) {
-            InLibrary(room = width - SongWidth - 12.dp)
-        } else {
+        Column(Modifier.weight(1f)) {
             Text(
+                text = item.title,
+                style = type.body.copy(fontWeight = FontWeight.Normal, fontSize = 14.sp),
+                color = colors.textPrimary,
+            )
+            offer?.let {
+                Text(
+                    text = stringResource(problemText(it.problem)),
+                    style = type.bodySm.inLinesOf(19.5.sp),
+                    color = colors.textSecondary,
+                )
+            }
+        }
+        when (item.state) {
+            FfiTransferState.IN_LIBRARY -> InLibrary(room = width - SongWidth - 12.dp)
+            FfiTransferState.FAILED -> Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.widthIn(max = width / 2),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.ErrorOutline,
+                    contentDescription = null,
+                    tint = colors.crimsonText,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(text = songStatus(item), style = type.bodySm, color = colors.crimsonText)
+            }
+            else -> Text(
                 text = songStatus(item),
-                style = type.bodySm,
+                style = type.bodySm.copy(textAlign = TextAlign.End),
                 color = colors.textSecondary,
                 modifier = Modifier.widthIn(max = width / 2),
             )
@@ -775,6 +854,7 @@ private fun SongRow(item: FfiTransferItem, width: Dp, isStopping: Boolean, onSto
                 onClick = onStop,
             )
         }
+        RowMenu(item.title, offer?.menu.orEmpty(), isStopping = false, isImporting, margin, onPick)
     }
 }
 
@@ -794,17 +874,16 @@ private fun songStatus(item: FfiTransferItem): String = when (item.state) {
     FfiTransferState.CANCELLED -> stringResource(R.string.downloads_state_cancelled)
 }
 
-/** How it goes, and what still downloads behind a song that waits. */
-@Composable
-private fun rowLine(group: FfiTransferGroup): List<String> = listOfNotNull(
-    group.note?.let { noteText(it) },
-    group.stillDownloading.toInt().takeIf { it > 0 }?.let { stringResource(R.string.downloads_still_downloading, it) },
-)
-
 @Composable
 private fun noteText(note: FfiTransferNote): String = when (note) {
-    is FfiTransferNote.AlreadyIn -> stringResource(R.string.downloads_already_in, note.songs.toInt())
     is FfiTransferNote.Problem -> stringResource(problemText(note.problem))
+    is FfiTransferNote.NeedAttention -> countOf(R.plurals.downloads_need_attention, note.songs)
+    is FfiTransferNote.AlreadyIn -> stringResource(R.string.downloads_already_in, note.songs.toInt())
+    is FfiTransferNote.ImportedSongs -> stringResource(R.string.activity_count_imported, note.songs.toInt())
+    is FfiTransferNote.StillDownloading -> stringResource(R.string.downloads_still_downloading, note.songs.toInt())
+    is FfiTransferNote.AddingSongs -> countOf(R.plurals.downloads_adding_count, note.songs)
+    is FfiTransferNote.Cancelled -> stringResource(R.string.downloads_batch_cancelled, note.songs.toInt())
+    is FfiTransferNote.FailedSongs -> stringResource(R.string.downloads_batch_failed, note.songs.toInt())
     is FfiTransferNote.Downloading -> stringResource(R.string.downloads_downloading_pct, note.percent.toString())
     is FfiTransferNote.Queued -> {
         val position = note.position?.toString()
@@ -817,8 +896,11 @@ private fun noteText(note: FfiTransferNote): String = when (note) {
     }
     is FfiTransferNote.Waiting -> stringResource(R.string.downloads_state_waiting_ahead, note.ahead.toString())
     FfiTransferNote.Adding -> stringResource(R.string.downloads_adding_to_library)
-    is FfiTransferNote.Cancelled -> stringResource(R.string.downloads_batch_cancelled, note.songs.toInt())
 }
+
+@Composable
+private fun countOf(@PluralsRes words: Int, songs: UInt): String =
+    pluralStringResource(words, songs.toInt(), songs.toInt())
 
 @StringRes
 internal fun problemText(problem: FfiTransferProblem): Int = when (problem) {
@@ -842,6 +924,8 @@ private fun RowMenu(
     menu: List<FfiTransferAction>,
     /** The server was asked to stop all it can already. */
     isStopping: Boolean,
+    /** The kept download is being imported. */
+    isImporting: Boolean,
     margin: Dp,
     onPick: (FfiTransferAction) -> Unit,
 ) {
@@ -897,7 +981,16 @@ private fun RowMenu(
                                     modifier = Modifier.padding(vertical = 6.dp),
                                 )
                             }
-                            RowMenuItem(action, enabled = !isStopping || action != FfiTransferAction.STOP_DOWNLOADS) {
+                            val isAsked = when (action) {
+                                FfiTransferAction.STOP_DOWNLOADS -> isStopping
+                                FfiTransferAction.TRY_AGAIN,
+                                FfiTransferAction.MATCH_AGAIN,
+                                FfiTransferAction.CHOOSE_MATCH,
+                                FfiTransferAction.CURRENT_TAGS,
+                                -> isImporting
+                                else -> false
+                            }
+                            RowMenuItem(action, enabled = !isAsked) {
                                 expanded = false
                                 onPick(action)
                             }

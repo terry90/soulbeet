@@ -28,15 +28,14 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.core.FfiSongResult
-import org.soulbeet.core.FfiTransferGroup
+import org.soulbeet.core.FfiTransferDetails
 import org.soulbeet.core.FfiTransferResult
 
 /** The technical side of a download, which the list itself leaves out. What is not known is left out here. */
 @Composable
-internal fun TransferDetailsDialog(group: FfiTransferGroup, onClose: () -> Unit) {
+internal fun TransferDetailsDialog(title: String, details: FfiTransferDetails, onClose: () -> Unit) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
-    val details = group.details
     val bytes = { bytes: Long -> listOf(formatBytes(bytes)).takeIf { bytes > 0 }.orEmpty() }
     val lines = listOf(
         R.string.downloads_label_result to details.results.flatMap { resultLines(it, alone = details.results.size == 1) },
@@ -53,7 +52,7 @@ internal fun TransferDetailsDialog(group: FfiTransferGroup, onClose: () -> Unit)
         containerColor = colors.surfaceHigh,
         title = {
             Text(
-                text = stringResource(R.string.downloads_details_for, group.title),
+                text = stringResource(R.string.downloads_details_for, title),
                 style = type.titleMd,
                 color = colors.textPrimary,
             )

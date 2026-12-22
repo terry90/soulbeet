@@ -13,8 +13,11 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 import org.soulbeet.app.data.DiscardStep
 import org.soulbeet.app.data.TransferCleanupController
+import org.soulbeet.app.data.MatchDraft
+import org.soulbeet.app.data.MatchPickerUiState
 import org.soulbeet.app.data.TransferRefusal
 import org.soulbeet.app.data.TransferRequest
+import org.soulbeet.app.data.key
 import org.soulbeet.app.data.withTransfers
 import org.soulbeet.app.ui.noTransferDetails
 import org.soulbeet.core.FfiDiscardReply
@@ -36,8 +39,8 @@ class TransferCleanupControllerTest {
         val asked = mutableListOf<String>()
         val replies = ArrayDeque<suspend () -> FfiDiscardReply>()
         val discarded = mutableListOf<Pair<String, Int>>()
-        val picker = MatchPickerUiState(itemKey = "other.flac")
-        val state = MutableStateFlow(AppUiState(matchPickerState = picker))
+        val pickers = mapOf("other.flac" to MatchPickerUiState(MatchDraft.of(matches()), isOpen = true))
+        val state = MutableStateFlow(AppUiState(matchPickers = pickers))
         val notices = mutableListOf<String>()
         val stops = ArrayDeque<suspend () -> Unit>()
         val core = object : CoreClient by ConnectRemoteControlTest.StubCoreClient(emptyMap()) {
@@ -90,7 +93,7 @@ class TransferCleanupControllerTest {
 
     private fun transferGroup(item: FfiTransferItem, kept: String?) = FfiTransferGroup(
         groupId = item.id, batchId = null, isAlbum = false, title = item.title, artist = item.artist,
-        section = FfiTransferSection.IN_PROGRESS, note = null, stillDownloading = 0u, percent = 0u,
+        section = FfiTransferSection.IN_PROGRESS, notes = emptyList(), songOffers = emptyList(), percent = 0u,
         items = listOf(item), activeCount = 0u, needsAttentionCount = 0u, completedCount = 0u,
         keptItem = kept, importSent = false, lossyService = null, main = null, menu = emptyList(),
         opensDetails = true, details = noTransferDetails, removable = emptyList(),
@@ -105,7 +108,7 @@ class TransferCleanupControllerTest {
         h.controller.dismiss(listOf("failed.flac"))
         advanceUntilIdle()
         assertEquals(listOf("clear [finished.flac]", "dismiss [failed.flac]"), h.asked)
-        assertEquals(h.picker, h.state.value.matchPickerState)
+        assertEquals(h.pickers, h.state.value.matchPickers)
         assertNull(h.state.value.discardReview)
     }
 
@@ -168,6 +171,31 @@ class TransferCleanupControllerTest {
     }
 
     @Test
+    fun aChoiceOutlivesALostConnectionAndAMovedRowButNotItsDownload() {
+        val draft = MatchDraft.of(matches(edition("r1"))).copy(picked = edition("r1").key)
+        val open = mapOf("k.flac" to MatchPickerUiState(draft, isOpen = true))
+        val state = AppUiState(matchPickers = open)
+        val song = song("k")
+        fun pickers(item: FfiTransferItem?, kept: Boolean = false, connected: Boolean = true) = state.withTransfers(
+            FfiTransferSnapshot(
+                connected = connected, items = listOfNotNull(item), history = emptyList(),
+                groups = listOfNotNull(item?.let { transferGroup(it, "k.flac".takeIf { kept }) }),
+                activeCount = 0u, needsAttentionCount = 0u,
+            ),
+        ).matchPickers
+        val unsure = song.copy(state = FfiTransferState.NEEDS_MATCH)
+        assertEquals(open, pickers(unsure, kept = true))
+        assertEquals(open, pickers(null, connected = false))
+        assertEquals("on its way back", open, pickers(null))
+        // It can come back unsure, but does not open by itself then.
+        val closed = open.mapValues { it.value.copy(isOpen = false) }
+        assertEquals(closed, pickers(song.copy(state = FfiTransferState.ORGANIZING)))
+        for (over in listOf(FfiTransferState.IN_LIBRARY, FfiTransferState.QUEUED, FfiTransferState.CANCELLED)) {
+            assertEquals("$over", emptyMap<String, MatchPickerUiState>(), pickers(song.copy(state = over)))
+        }
+    }
+
+    @Test
     fun aDiscardWaitsForItsReviewAndGoesOutOnce() = runTest {
         val h = Harness(this)
         h.reply(review("s1"), FfiDiscardReply.Discarded(deleted = 2u, left = emptyList()))
@@ -185,7 +213,7 @@ class TransferCleanupControllerTest {
         assertEquals(listOf("preview $kept", "discard $kept s1"), h.asked)
         assertNull(h.state.value.discardReview)
         assertEquals(listOf("Night Garden" to 2), h.discarded)
-        assertEquals(h.picker, h.state.value.matchPickerState)
+        assertEquals(h.pickers, h.state.value.matchPickers)
     }
 
     @Test

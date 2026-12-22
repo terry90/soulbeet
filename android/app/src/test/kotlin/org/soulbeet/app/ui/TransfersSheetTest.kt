@@ -9,21 +9,28 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.text.TextLayoutResult
@@ -34,7 +41,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -46,22 +52,26 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.ConnectRemoteControlTest
-import org.soulbeet.app.MatchPickerUiState
 import org.soulbeet.app.UiNotice
 import org.soulbeet.app.data.DiscardReviewUiState
 import org.soulbeet.app.data.DiscardStep
+import org.soulbeet.app.data.ImportWay
+import org.soulbeet.app.data.MatchDraft
+import org.soulbeet.app.data.MatchPickerUiState
 import org.soulbeet.app.data.TransferImportController
 import org.soulbeet.app.data.TransferRefusal
 import org.soulbeet.app.data.TransferRequest
+import org.soulbeet.app.data.key
+import org.soulbeet.app.edition
+import org.soulbeet.app.matches
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.screens.TransfersSheet
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiImportChoice
-import org.soulbeet.core.FfiMatchCandidate
 import org.soulbeet.core.FfiMatchChoices
 import org.soulbeet.core.FfiMatchKind
+import org.soulbeet.core.FfiSongOffer
 import org.soulbeet.core.FfiSongResult
-import org.soulbeet.core.FfiTrackFit
 import org.soulbeet.core.FfiTransferAction
 import org.soulbeet.core.FfiTransferDetails
 import org.soulbeet.core.FfiTransferGroup
@@ -116,6 +126,7 @@ class TransfersSheetTest {
         section: FfiTransferSection,
         vararg items: FfiTransferItem,
         note: FfiTransferNote? = null,
+        songOffers: List<FfiSongOffer> = emptyList(),
         percent: Int = 100,
         kept: FfiTransferItem? = items.firstOrNull { it.state == FfiTransferState.NEEDS_MATCH },
         removable: List<String> = emptyList(),
@@ -123,12 +134,12 @@ class TransfersSheetTest {
         lossyService: String? = null,
     ) = FfiTransferGroup(
         groupId = title, batchId = title, isAlbum = items.size > 1, title = title, artist = items.first().artist,
-        section = section, note = note, percent = percent.toUByte(), items = items.toList(),
+        section = section, notes = notesOf(note, items.toList()), percent = percent.toUByte(), items = items.toList(),
         activeCount = items.count { it.isActive }.toUInt(),
         needsAttentionCount = items.count { it.needsAttention }.toUInt(),
         completedCount = items.count { it.state == FfiTransferState.IN_LIBRARY }.toUInt(),
         keptItem = kept?.item, importSent = false, lossyService = lossyService, removable = removable,
-        stillDownloading = if (items.any { it.needsAttention }) items.count { it.canCancel }.toUInt() else 0u,
+        songOffers = songOffers,
         main = when {
             section >= FfiTransferSection.IN_PROGRESS -> null
             kept == null -> FfiTransferAction.REMOVE_FROM_LIST.takeIf { removable.isNotEmpty() }
@@ -149,6 +160,13 @@ class TransfersSheetTest {
         opensDetails = items.size == 1 && section >= FfiTransferSection.IN_PROGRESS,
         details = details,
     )
+
+    /** What still downloads behind a song that waits is told as well. */
+    private fun notesOf(first: FfiTransferNote?, items: List<FfiTransferItem>): List<FfiTransferNote> {
+        val downloads = if (items.any { it.needsAttention }) items.count { it.canCancel } else 0
+        val behind = FfiTransferNote.StillDownloading(downloads.toUInt()).takeIf { downloads > 0 }
+        return listOfNotNull(first, behind)
+    }
 
     private val nightGarden = group(
         "Night Garden", FfiTransferSection.NEEDS_MATCH,
@@ -216,7 +234,13 @@ class TransfersSheetTest {
                     asked += "match $it"
                     imports?.findMatches(it)
                 },
-                onCloseMatchPicker = { asked += "hide" },
+                onCloseMatchPicker = { asked += "hide $it" },
+                onEditMatchDraft = { item, change ->
+                    val pickers = state.value.matchPickers
+                    val picker = pickers.getValue(item)
+                    val changed = picker.copy(draft = picker.draft?.let(change))
+                    state.value = state.value.copy(matchPickers = pickers + (item to changed))
+                },
                 onResolveImportChoice = { item, choice ->
                     asked += "import $item $choice"
                     imports?.import(item, choice)
@@ -330,9 +354,15 @@ class TransfersSheetTest {
         }
     }
 
-    private fun picker(state: MatchPickerUiState) = compose.runOnIdle {
-        this.state.value = this.state.value.copy(matchPickerState = state)
+    private fun picker(state: MatchPickerUiState, item: String = "Cold Frame.flac") = compose.runOnIdle {
+        this.state.value = this.state.value.copy(matchPickers = mapOf(item to state))
     }
+
+    private val editions =
+        matches(edition("r1"), edition("r2", disambig = "Tour CD", matched = 3, difference = "Year and track list differ"))
+
+    private fun opened(found: FfiMatchChoices, change: (MatchDraft) -> MatchDraft = { it }) =
+        MatchPickerUiState(change(MatchDraft.of(found)), isOpen = true)
 
     private fun tops(vararg texts: String) =
         texts.map { compose.onNodeWithText(it).fetchSemanticsNode().positionInRoot.y }
@@ -423,7 +453,7 @@ class TransfersSheetTest {
         // Nor does it close when one of its songs moves it to another section.
         val failed = copperSeason.copy(
             section = FfiTransferSection.FAILED,
-            note = FfiTransferNote.Problem(FfiTransferProblem.SOURCE_OFFLINE),
+            notes = listOf(FfiTransferNote.Problem(FfiTransferProblem.SOURCE_OFFLINE)),
         )
         compose.runOnIdle { state.value = listing(failed) }
         compose.onNodeWithText("Kiln Weather").assertIsDisplayed()
@@ -564,7 +594,7 @@ class TransfersSheetTest {
                 )
                 if (reason.fetchSemanticsNodes().isEmpty()) unread += "$asks, list first: $listFirst"
                 else reason[0].assertIsDisplayed()
-                compose.runOnIdle { assertNull(state.value.matchPickerState) }
+                compose.runOnIdle { assertEquals(emptyMap<String, MatchPickerUiState>(), state.value.matchPickers) }
             }
         }
         assertEquals(emptyList<String>(), unread)
@@ -651,7 +681,7 @@ class TransfersSheetTest {
         val order = tops("Choose match", "Import with current tags", "Details", "Discard downloaded files…")
         assertEquals(order.sorted(), order)
         compose.onNodeWithText("Choose match").performClick()
-        picker(MatchPickerUiState(itemKey = "Low Water.flac"))
+        picker(MatchPickerUiState(isFinding = true), "Low Water.flac")
         compose.onNodeWithText("Finding matches…").assertIsDisplayed()
         compose.runOnIdle { assertEquals("match Low Water.flac", asked.last()) }
     }
@@ -708,37 +738,73 @@ class TransfersSheetTest {
     fun theButtonSaysWhatItDoesUntilTheMatchesAreOpen() {
         show(nightGarden)
         compose.onNodeWithText("Choose match").assertHeightIsAtLeast(48.dp).performClick()
-        val finding = MatchPickerUiState(itemKey = "Cold Frame.flac")
-        picker(finding)
+        picker(MatchPickerUiState(isFinding = true))
         compose.onNodeWithText("Finding matches…").performClick()
         compose.runOnIdle { assertEquals(listOf("match Cold Frame.flac"), asked) }
 
+        val refusal = TransferRefusal(TransferRequest.FIND_MATCHES, "Could not reach the server.")
         compose.runOnIdle {
             state.value = state.value.copy(
-                matchPickerState = null,
-                transferRefusals = mapOf(
-                    "Cold Frame.flac" to TransferRefusal(TransferRequest.FIND_MATCHES, "Could not reach the server."),
-                ),
+                matchPickers = emptyMap(), transferRefusals = mapOf("Cold Frame.flac" to refusal),
             )
         }
         save("transfers-refused")
         compose.onNodeWithText("Could not reach the server.").assertIsDisplayed()
         compose.onNodeWithText("Choose match").assertIsDisplayed()
 
-        val match = FfiMatchCandidate(
-            dataSource = "MusicBrainz", id = "r1", artist = "Hollow Pines", title = "Night Garden", album = null,
-            year = 2019u, country = "GB", disambig = null, perMille = 874u, differs = listOf("tracks"),
-            lengthSecs = null, tracks = FfiTrackFit(matched = 4u, total = 5u, extraFiles = 0u),
-        )
-        picker(
-            finding.copy(choices = FfiMatchChoices(FfiMatchKind.ALBUM, listOf(match), missingTags = false)),
-        )
-        save("transfers-matches")
-        compose.onNodeWithText("Use").performScrollTo().performClick()
+        picker(opened(editions))
         compose.onNodeWithText("Hide matches").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(listOf("match Cold Frame.flac", "hide Cold Frame.flac"), asked) }
+    }
+
+    @Test
+    fun aReleaseIsImportedOnlyOnceItIsPicked() {
+        show(nightGarden)
+        picker(opened(editions))
+        save("transfers-matches")
+        compose.onAllNodes(isSelectable()).assertCountEquals(2)
+        for (line in listOf("Studio edition ·", "4 of 5 tracks match", "Year and track list differ")) {
+            compose.onAllNodesWithText(line, useUnmergedTree = true)[0].performScrollTo().assertIsDisplayed()
+        }
+        compose.onNodeWithText("Import selected edition").performScrollTo()
+            .assertHeightIsAtLeast(48.dp).assertIsNotEnabled().performTouchInput { click() }
+        compose.runOnIdle { assertEquals(emptyList<String>(), asked) }
+
+        compose.onAllNodes(isSelectable())[1].performScrollTo().performClick().assertIsSelected()
+        save("transfers-match-picked")
+        compose.onNodeWithText("Import selected edition").performScrollTo().assertIsEnabled().performClick()
+        val choice = FfiImportChoice.Candidate(dataSource = "MusicBrainz", id = "r2")
+        compose.runOnIdle { assertEquals(listOf("import Cold Frame.flac $choice"), asked) }
+    }
+
+    @Test
+    fun theOtherWaysToImportAreFoldedAndEachSendsWhatWasTyped() {
+        show(nightGarden)
+        picker(opened(editions))
+        compose.onNodeWithText("Use a MusicBrainz link").assertDoesNotExist()
+        compose.onNodeWithText("Other ways to import").performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
+        save("transfers-other-ways")
+        compose.onNodeWithText("Use a MusicBrainz link").performScrollTo().performClick()
+        val link = "https://musicbrainz.org/release/5f8c"
+        compose.onNodeWithText("Import with this link").performScrollTo().assertIsNotEnabled()
+        compose.onNodeWithContentDescription("MusicBrainz release link or ID").performScrollTo().performTextInput(link)
+        compose.onNodeWithText("Import with this link").performScrollTo().performClick()
+        compose.onNodeWithText("Edit tags").performScrollTo().performClick()
+        // One way is open at a time, and what was typed in the other stays.
+        compose.onNodeWithText("Import with this link").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Artist / Album Artist (required)").performScrollTo()
+            .performTextReplacement("Hollow Pines Trio")
+        save("transfers-edit-tags")
+        compose.onNodeWithText("Import with these tags").performScrollTo().performClick()
+        compose.onNodeWithText("Import tracks separately").performScrollTo().performClick()
+        val tags = FfiImportChoice.AsIsWithTags("Hollow Pines Trio", "", "Night Garden", "Hollow Pines Trio", "2021")
         compose.runOnIdle {
-            val choice = FfiImportChoice.Candidate(dataSource = "MusicBrainz", id = "r1")
-            assertEquals(listOf("match Cold Frame.flac", "import Cold Frame.flac $choice", "hide"), asked)
+            assertEquals(
+                listOf(FfiImportChoice.MusicBrainz(link), tags, FfiImportChoice.AsSingletons)
+                    .map { "import Cold Frame.flac $it" },
+                asked,
+            )
+            assertEquals(link, state.value.matchPickers.getValue("Cold Frame.flac").draft?.link)
         }
     }
 
@@ -753,39 +819,193 @@ class TransfersSheetTest {
             return listOf(button.left, button.right, button.top - title, button.bottom - title)
         }
         val rest = says("Treffer wählen")
-        val finding = MatchPickerUiState(itemKey = "Cold Frame.flac")
-        picker(finding)
+        picker(MatchPickerUiState(isFinding = true))
         assertEquals(rest, says("Treffer werden gesucht…"))
-        picker(finding.copy(choices = FfiMatchChoices(FfiMatchKind.ALBUM, emptyList(), missingTags = false)))
+        picker(opened(matches()))
         assertEquals(rest, says("Treffer ausblenden"))
         compose.runOnIdle { state.value = listing(nightGarden.copy(importSent = true)) }
         assertEquals(rest, says("Wird importiert…"))
     }
 
+    private fun top(text: String) =
+        compose.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode().positionInRoot.y
+
     @Test
-    fun whyAChosenMatchWasRefusedStandsUnderIt() {
-        val matches = listOf("Vinyl", "Cassette").map { title ->
-            FfiMatchCandidate(
-                dataSource = "MusicBrainz", id = title, artist = "Hollow Pines", title = title, album = null,
-                year = null, country = null, disambig = null, perMille = 874u, differs = emptyList(),
-                lengthSecs = null, tracks = null,
-            )
-        }
+    fun whyAChosenMatchWasRefusedStandsUnderTheButtonThatAskedAndTheChoiceStays() {
         show(nightGarden)
-        picker(
-            MatchPickerUiState("Cold Frame.flac", FfiMatchChoices(FfiMatchKind.ALBUM, matches, missingTags = false)),
-        )
-        compose.onAllNodesWithText("Use")[0].performScrollTo().performClick()
+        val picked = opened(editions) { it.copy(picked = editions.candidates[1].key, asked = ImportWay.MATCH) }
+        picker(picked)
         val refusal = TransferRefusal(TransferRequest.IMPORT, "That release does not fit.")
         compose.runOnIdle {
             state.value = state.value.copy(transferRefusals = mapOf("Cold Frame.flac" to refusal))
         }
-        compose.onNodeWithText(refusal.reason).performScrollTo()
+        compose.onNodeWithText(refusal.reason).performScrollTo().assertIsDisplayed()
         save("transfers-match-refused")
-        val order = listOf("Vinyl", refusal.reason, "Cassette").map {
-            compose.onNodeWithText(it, substring = true, useUnmergedTree = true).fetchSemanticsNode().positionInRoot.y
-        }
+        val order = listOf("Import selected edition", refusal.reason, "Other ways to import").map(::top)
         assertEquals(order.sorted(), order)
+        compose.onAllNodes(isSelectable())[1].assertIsSelected()
+        compose.onNodeWithText("Import selected edition").assertIsEnabled()
+
+        // In another way, it stands under the button of that way.
+        picker(opened(editions) { it.copy(waysOpen = true, openWay = ImportWay.LINK, link = "x", asked = ImportWay.LINK) })
+        compose.onNodeWithText(refusal.reason).performScrollTo()
+        val below = listOf("Import selected edition", "Import with this link", refusal.reason, "Edit tags").map(::top)
+        assertEquals(below.sorted(), below)
+    }
+
+    @Test
+    fun anImportOnItsWayLocksTheChoiceAndKeepsEveryLineInPlace() {
+        show(nightGarden)
+        picker(opened(editions) { it.copy(picked = editions.candidates[0].key, asked = ImportWay.MATCH) })
+        val lines = listOf("Import selected edition", "Other ways to import", "Hide matches")
+        val before = lines.map { compose.onNodeWithText(it, useUnmergedTree = true).getUnclippedBoundsInRoot() }
+        compose.runOnIdle {
+            state.value = state.value.copy(
+                transferSnapshot = listing(nightGarden.copy(importSent = true)).transferSnapshot,
+            )
+        }
+        save("transfers-match-importing")
+        val button = compose.onNodeWithText("Importing…").assertIsNotEnabled().getUnclippedBoundsInRoot()
+        assertEquals(((before[0].top + before[0].bottom) / 2).value, ((button.top + button.bottom) / 2).value, 0.5f)
+        for ((line, bounds) in lines.zip(before).drop(1)) {
+            val now = compose.onNodeWithText(line, useUnmergedTree = true).getUnclippedBoundsInRoot()
+            assertEquals(line, bounds.top.value, now.top.value, 0.5f)
+        }
+        compose.onNodeWithText("Importing…").performTouchInput { click() }
+        compose.onAllNodes(isSelectable())[1].performScrollTo().assertIsNotEnabled().performTouchInput { click() }
+        compose.runOnIdle { assertEquals(emptyList<String>(), asked) }
+        // It can still be hidden.
+        compose.onNodeWithText("Hide matches").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(listOf("hide Cold Frame.flac"), asked) }
+    }
+
+    @Test
+    fun matchesThatDidNotLoadAgainStayUnderTheirReason() {
+        show(nightGarden)
+        val picked = opened(editions) { it.copy(picked = editions.candidates[0].key) }
+        picker(picked.copy(reloadRefusal = "Could not reach the server."))
+        save("transfers-matches-old")
+        compose.onNodeWithText("Could not reach the server.").performScrollTo().assertIsDisplayed()
+        compose.onAllNodes(isSelectable()).assertCountEquals(2)
+        compose.onNodeWithText("Try again").assertHeightIsAtLeast(48.dp).performClick()
+        compose.runOnIdle { assertEquals(listOf("match Cold Frame.flac"), asked) }
+    }
+
+    @Test
+    fun aRecordingWithoutMatchesAsksForALinkFirst() {
+        val single = group(
+            "Low Water", FfiTransferSection.NEEDS_MATCH, item("Low Water", "Tidal Glass", FfiTransferState.NEEDS_MATCH),
+        )
+        show(single)
+        picker(opened(matches(kind = FfiMatchKind.TRACK)), "Low Water.flac")
+        save("transfers-no-matches")
+        compose.onAllNodes(isSelectable()).assertCountEquals(0)
+        compose.onNodeWithContentDescription("MusicBrainz recording link or ID").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Import with this link").performScrollTo().assertIsNotEnabled()
+        compose.onNodeWithText("Other ways to import").performScrollTo().performClick()
+        compose.onNodeWithText("Import tracks separately").assertDoesNotExist()
+    }
+
+    /** Five songs of one album: two in the library, one on its way, one that waits and one that failed. */
+    private fun mixedAlbum(): FfiTransferGroup {
+        fun song(name: String, state: FfiTransferState, progress: Double = 100.0) =
+            item(name, "Hollow Pines", state, "Night Garden", progress)
+        val failed = song("Last Frost", FfiTransferState.FAILED)
+        val said = FfiSongResult.Problem(FfiTransferProblem.SOURCE_OFFLINE, "peer offline")
+        return group(
+            "Night Garden", FfiTransferSection.NEEDS_MATCH,
+            song("Cold Frame", FfiTransferState.IN_LIBRARY), song("Greenhouse Radio", FfiTransferState.IN_LIBRARY),
+            song("Moth Lantern", FfiTransferState.QUEUED, 0.0), song("Wisteria", FfiTransferState.NEEDS_MATCH), failed,
+        ).copy(
+            notes = listOf(
+                FfiTransferNote.AlreadyIn(2u), FfiTransferNote.StillDownloading(1u), FfiTransferNote.FailedSongs(1u),
+            ),
+            songOffers = listOf(
+                FfiSongOffer(
+                    item = failed.item, problem = FfiTransferProblem.SOURCE_OFFLINE,
+                    menu = listOf(FfiTransferAction.DETAILS, FfiTransferAction.REMOVE_FROM_LIST),
+                    details = noTransferDetails.copy(results = listOf(FfiTransferResult(said, listOf("Last Frost")))),
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun aMixedAlbumCountsEverySongOnceAndAFailedOneHasItsOwnReasonAndDots() {
+        show(mixedAlbum())
+        for (part in listOf("2 already in your library ·", "1 still downloading ·", "1 failed")) {
+            compose.onNodeWithText(part).assertIsDisplayed()
+        }
+        compose.onNodeWithText("Night Garden").performClick()
+        save("transfers-mixed-album")
+        compose.onAllNodesWithText("In library").assertCountEquals(2)
+        compose.onNodeWithText("The source went offline").performScrollTo().assertIsDisplayed()
+        compose.onAllNodesWithContentDescription("More options for", substring = true).assertCountEquals(2)
+        compose.onNodeWithContentDescription("More options for Last Frost").performScrollTo()
+            .assertHeightIsAtLeast(48.dp).performClick()
+        compose.focusSheet()
+        compose.onNodeWithText("Remove from list").performClick()
+        compose.runOnIdle { assertEquals(listOf("dismiss [Last Frost.flac]"), asked) }
+        compose.onNodeWithContentDescription("More options for Last Frost").performClick()
+        compose.focusSheet()
+        compose.onNodeWithText("Details").performClick()
+        compose.focusSheet()
+        compose.onNodeWithText("Details for Last Frost").assertIsDisplayed()
+        compose.onNodeWithText("peer offline").assertIsDisplayed()
+    }
+
+    @Test
+    fun aFailedSongIsTriedAgainOnceByItself() {
+        val failed = item("Last Frost", "Hollow Pines", FfiTransferState.FAILED, "Night Garden")
+        val album = group(
+            "Night Garden", FfiTransferSection.FAILED,
+            item("Cold Frame", "Hollow Pines", FfiTransferState.IN_LIBRARY, "Night Garden"), failed, kept = failed,
+        ).copy(
+            songOffers = listOf(
+                FfiSongOffer(
+                    item = failed.item, problem = FfiTransferProblem.NOT_ADDED,
+                    menu = listOf(FfiTransferAction.TRY_AGAIN, FfiTransferAction.DETAILS), details = noTransferDetails,
+                ),
+            ),
+        )
+        show(album)
+        compose.onNodeWithText("Night Garden").performClick()
+        val tryAgain = {
+            compose.onNodeWithContentDescription("More options for Last Frost").performScrollTo().performClick()
+            compose.focusSheet()
+            compose.onAllNodesWithText("Try again").onLast()
+        }
+        tryAgain().performClick()
+        val asksOnce = listOf("import Last Frost.flac ${FfiImportChoice.Auto}")
+        compose.runOnIdle { assertEquals(asksOnce, asked) }
+        compose.runOnIdle { state.value = listing(album.copy(importSent = true)) }
+        tryAgain().assertIsNotEnabled().performTouchInput { click() }
+        compose.runOnIdle { assertEquals(asksOnce, asked) }
+    }
+
+    @Test
+    @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun onANarrowGermanPhoneTheNameOfAFailedSongKeepsItsRoom() {
+        show(mixedAlbum())
+        compose.onNodeWithText("Night Garden").performClick()
+        val name = compose.onNodeWithText("Last Frost").performScrollTo().getUnclippedBoundsInRoot()
+        save("transfers-mixed-album-de-320")
+        val word = compose.onAllNodesWithText("Fehlgeschlagen").onLast().getUnclippedBoundsInRoot()
+        assertTrue("$name $word", name.right <= word.left)
+    }
+
+    @Test
+    @Config(qualifiers = "ru-w320dp-h640dp-xhdpi")
+    fun thePickerFitsANarrowRussianPhone() {
+        show(nightGarden)
+        picker(
+            opened(editions) {
+                it.copy(picked = editions.candidates[1].key, waysOpen = true, openWay = ImportWay.TAGS)
+            },
+        )
+        save("transfers-picker-ru-320")
+        compose.onNodeWithText("Импортировать выбранное").performScrollTo().assertHeightIsAtLeast(48.dp)
+        save("transfers-picker-ru-320-button")
     }
 
     @Test
