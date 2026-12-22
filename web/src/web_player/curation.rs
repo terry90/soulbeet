@@ -1,6 +1,7 @@
-//! Track and album curation mutations (`keep_track`, `star_track`, `rate_track`,
-//! `drop_track`, delete guard modals, and pending-drop queue operations) on `WebStudioContext`.
+//! Track and album curation mutations (`decide`, `rate_track`, delete guard modals, and
+//! pending-drop queue operations) on `WebStudioContext`.
 
+use dioxus::core::spawn_forever;
 use dioxus::logger::tracing::warn;
 use dioxus::prelude::*;
 use shared::client::{
@@ -9,14 +10,14 @@ use shared::client::{
 };
 use soulbeet_i18n::Translator;
 use ui::{
-    classify_album_guard_mode, classify_guard_mode, current_translator, friendly_error,
+    classify_album_guard_mode, classify_guard_mode, current_translator, friendly_error, song_ids,
     AlbumDeletion, AlbumGuardModalMode, Auth, GuardModalMode, PendingDropItem, PlayerContext,
-    PlayerTrack, Removal, SongRemovals,
+    PlayerTrack, Removal, SongDecision, SongRemovals,
 };
 
 use super::studio_context::WebStudioContext;
 use super::triage::{drop_standing, DropStanding};
-use super::types::{triage_guard_keys, GuardModalState};
+use super::types::GuardModalState;
 use super::waiting_drops;
 
 fn drop_request(item: &PendingDropItem, removal: Removal) -> DropTrackRequest {
@@ -52,398 +53,173 @@ fn may_still_arrive(error: &ServerFnError) -> bool {
 }
 
 impl WebStudioContext {
-    pub fn keep_track(&mut self, auth: Auth, player: PlayerContext, track: PlayerTrack) {
+    /// Every button, key and menu entry that decides about a song ends here.
+    pub fn decide(
+        &mut self,
+        auth: Auth,
+        player: PlayerContext,
+        track: PlayerTrack,
+        decision: SongDecision,
+    ) {
+        match decision {
+            SongDecision::Drop if track.is_discovery => self.drop_pick(auth, player, track),
+            SongDecision::Drop | SongDecision::Remove => self.ask_to_remove(auth, track),
+            SongDecision::Keep => self.keep_pick(auth, player, track, false),
+            SongDecision::FavoriteAndKeep => self.keep_pick(auth, player, track, true),
+            SongDecision::Favorite(true) if track.is_discovery => {
+                self.keep_pick(auth, player, track, true)
+            }
+            SongDecision::Favorite(on) => self.star_track(auth, player, track, on),
+            SongDecision::Radio => self.start_radio(auth, player, track),
+        }
+    }
+
+    /// Keeps a Discovery song, `favorite` also as a favorite. The song counts as kept only after
+    /// the server has said so.
+    fn keep_pick(
+        &mut self,
+        auth: Auth,
+        player: PlayerContext,
+        track: PlayerTrack,
+        favorite: bool,
+    ) {
         match self.drop_standing(&track) {
             DropStanding::None => {}
             DropStanding::Undoable(key) if self.undo.undo(&key) => {}
             DropStanding::Undoable(_) | DropStanding::Sent => return,
         }
-        let mut studio = *self;
-        let title = track.title.clone();
-        let disc_id = track.discovery_track_id.clone();
-        let orig_song_id = track.id.clone();
-        let prev_is_discovery = track.is_discovery;
-        let prev_days_remaining = track.days_remaining;
-        let guard_keys = triage_guard_keys(disc_id.as_deref(), &orig_song_id);
-
-        // Synchronous dual-key in-flight guard blocks rapid double-clicks across surfaces
-        if guard_keys
-            .iter()
-            .any(|k| self.in_flight_triage.peek().contains(k))
-        {
+        let decision = if favorite {
+            SongDecision::FavoriteAndKeep
+        } else {
+            SongDecision::Keep
+        };
+        let ids = song_ids(track.discovery_track_id.as_deref(), &track.id);
+        if !self.decisions.begin(&ids, decision) {
             return;
         }
-        if !guard_keys.is_empty() {
-            let mut in_flight = self.in_flight_triage.write();
-            for key in &guard_keys {
-                in_flight.insert(key.clone());
+        let user = auth.peek_user_id();
+        let mut studio = *self;
+        spawn_forever(async move {
+            let (song_id, discovery_track_id) = (track.id.clone(), track.discovery_track_id.clone());
+            let sent = if favorite {
+                let req = StarTrackRequest { song_id, starred: true, discovery_track_id };
+                auth.call(api::curation_star(req)).await
+            } else {
+                let req = KeepTrackRequest {
+                    song_id,
+                    discovery_track_id,
+                    target_folder_id: None,
+                };
+                auth.call(api::curation_keep(req)).await
+            };
+            if auth.peek_user_id() != user || studio.decisions.is_gone() {
+                return;
             }
-        }
-        {
-            let mut kept = self.optimistic_kept.write();
-            for key in &guard_keys {
-                kept.insert(key.clone());
-            }
-        }
-
-        // Immediate optimistic UI update (0ms card removal; never stamps fake star ratings!)
-        // Preserve `discovery_track_id` until server confirmation so rollback can always match.
-        if !orig_song_id.is_empty() {
-            player.state_signal().write().apply_curation_update(
-                &orig_song_id,
-                None,
-                None,
-                true,
-            );
-            self.record_curation_override_with_discovery(
-                &orig_song_id,
-                None,
-                None,
-                Some(false),
-            );
-        }
-        if let Some(ref did) = disc_id {
-            if !did.is_empty() && *did != orig_song_id {
-                player
-                    .state_signal()
-                    .write()
-                    .apply_curation_update(did, None, None, true);
-            }
-        }
-        {
-            let mut inspected = self.inspected_track.write();
-            if let Some(t) = inspected.as_mut() {
-                let matches = (!orig_song_id.is_empty() && t.id == orig_song_id)
-                    || (disc_id.is_some() && t.discovery_track_id == disc_id);
-                if matches {
-                    t.is_discovery = false;
-                    t.days_remaining = None;
-                }
-            }
-        }
-
-        let req = KeepTrackRequest {
-            song_id: orig_song_id.clone(),
-            discovery_track_id: disc_id.clone(),
-            target_folder_id: None,
-        };
-
-        spawn(async move {
-            match auth.call(api::curation_keep(req)).await {
-                Ok(res) => {
-                    let effective_id = if !res.song_id.is_empty() {
-                        res.song_id.clone()
-                    } else if !orig_song_id.is_empty() {
-                        orig_song_id.clone()
-                    } else {
-                        disc_id.clone().unwrap_or_default()
-                    };
-                    if !effective_id.is_empty() {
-                        player.state_signal().write().apply_curation_update(
-                            &effective_id,
-                            None,
-                            None,
-                            true,
-                        );
-                        studio.record_curation_override_with_discovery(
-                            &effective_id,
-                            None,
-                            None,
-                            Some(false),
-                        );
-                    }
-                    {
-                        let mut st = player.state_signal();
-                        let mut w = st.write();
-                        w.finalize_promoted_discovery(&effective_id, disc_id.as_deref());
-                        if !orig_song_id.is_empty() && orig_song_id != effective_id {
-                            w.finalize_promoted_discovery(&orig_song_id, disc_id.as_deref());
-                        }
-                    }
-                    studio.finalize_inspected_promoted_discovery(
-                        &effective_id,
-                        &orig_song_id,
-                        disc_id.as_deref(),
-                    );
-                    studio.prune_triage_entry(&effective_id, disc_id.as_deref());
-                    {
-                        let mut kept = studio.optimistic_kept.write();
-                        for key in &guard_keys {
-                            kept.remove(key);
-                        }
-                        kept.remove(&effective_id);
-                    }
-                    if !guard_keys.is_empty() {
-                        let mut in_flight = studio.in_flight_triage.write();
-                        for key in &guard_keys {
-                            in_flight.remove(key);
-                        }
-                    }
-                    if res.archival_upgrade_queued {
-                        studio.show_toast(format!(
-                            "Kept \"{title}\" in library · archival FLAC upgrade queued"
-                        ));
-                    } else {
-                        studio.show_toast(format!("Kept \"{title}\" in permanent library"));
-                    }
+            let t = current_translator();
+            match sent {
+                Ok(kept) => {
+                    studio.show_kept(player, &track, &kept.song_id, favorite);
+                    studio.decisions.end_kept(&ids);
+                    studio.decisions.say(if favorite { t.player_favorited() } else { t.player_kept() });
                 }
                 Err(e) => {
-                    {
-                        let mut kept = studio.optimistic_kept.write();
-                        for key in &guard_keys {
-                            kept.remove(key);
-                        }
-                    }
-                    if !guard_keys.is_empty() {
-                        let mut in_flight = studio.in_flight_triage.write();
-                        for key in &guard_keys {
-                            in_flight.remove(key);
-                        }
-                    }
-                    if prev_is_discovery {
-                        if !orig_song_id.is_empty() {
-                            studio.record_curation_override_with_discovery(
-                                &orig_song_id,
-                                None,
-                                None,
-                                Some(true),
-                            );
-                        }
-                        player.state_signal().write().restore_discovery_state(
-                            &orig_song_id,
-                            disc_id.as_deref(),
-                            prev_days_remaining,
-                        );
-                        let mut inspected = studio.inspected_track.write();
-                        if let Some(t) = inspected.as_mut() {
-                            let matches = (!orig_song_id.is_empty() && t.id == orig_song_id)
-                                || (disc_id.is_some() && t.discovery_track_id == disc_id);
-                            if matches {
-                                t.is_discovery = true;
-                                t.discovery_track_id = disc_id.clone();
-                                t.days_remaining = prev_days_remaining;
-                            }
-                        }
-                    }
-                    studio.show_toast(format!("Keep failed: {}", friendly_error(&e)));
+                    studio.decisions.end_refused(&ids);
+                    let reason = friendly_error(&e);
+                    studio.show_toast(t.player_keep_failed(&track.title, &reason));
                 }
             }
         });
     }
 
-    pub fn star_track(
+    /// The song is a library song now, everywhere it is shown.
+    fn show_kept(
+        &mut self,
+        player: PlayerContext,
+        track: &PlayerTrack,
+        kept_id: &str,
+        favorite: bool,
+    ) {
+        let pick = track.discovery_track_id.as_deref();
+        let ids = song_ids(Some(kept_id), &track.id);
+        let starred = favorite.then_some(true);
+        for id in &ids {
+            {
+                let mut state = player.state_signal();
+                let mut state = state.write();
+                state.apply_curation_update(id, starred, None, true);
+                state.finalize_promoted_discovery(id, pick);
+            }
+            self.record_curation_override_with_discovery(id, starred, None, Some(false));
+        }
+        let kept_id = ids.first().map_or("", String::as_str);
+        if favorite {
+            self.sync_starred_list(track, kept_id, true, None);
+        }
+        self.finalize_inspected_promoted_discovery(kept_id, &track.id, pick);
+        self.prune_triage_entry(kept_id, pick);
+    }
+
+    fn star_track(
         &mut self,
         auth: Auth,
         player: PlayerContext,
         track: PlayerTrack,
         starred: bool,
     ) {
-        let mut studio = *self;
         let song_id = track.id.clone();
-        let disc_id = track.discovery_track_id.clone();
-        let title = track.title.clone();
-        let track_for_list = track.clone();
-        let is_disc_promote = starred && track.is_discovery;
-        let prev_days_remaining = track.days_remaining;
-        let guard_keys = triage_guard_keys(disc_id.as_deref(), &song_id);
-
-        if is_disc_promote {
-            if guard_keys
-                .iter()
-                .any(|k| self.in_flight_triage.peek().contains(k))
-            {
-                return;
-            }
-            if !guard_keys.is_empty() {
-                let mut in_flight = self.in_flight_triage.write();
-                for key in &guard_keys {
-                    in_flight.insert(key.clone());
-                }
-            }
-            let mut kept = self.optimistic_kept.write();
-            for key in &guard_keys {
-                kept.insert(key.clone());
-            }
+        if song_id.is_empty() {
+            return;
         }
-
+        let mut studio = *self;
         let req = StarTrackRequest {
             song_id: song_id.clone(),
             starred,
-            discovery_track_id: disc_id.clone(),
+            discovery_track_id: track.discovery_track_id.clone(),
         };
+        player
+            .state_signal()
+            .write()
+            .apply_curation_update(&song_id, Some(starred), None, false);
+        studio.record_curation_override_with_discovery(&song_id, Some(starred), None, None);
 
-        // Optimistic UI update across player + visible TrackRows + triage deck (never stamps fake stars!)
-        // Preserve `discovery_track_id` until server confirmation so error rollback always matches.
-        if !song_id.is_empty() {
-            player.state_signal().write().apply_curation_update(
-                &song_id,
-                Some(starred),
-                None,
-                is_disc_promote,
-            );
-            studio.record_curation_override_with_discovery(
-                &song_id,
-                Some(starred),
-                None,
-                is_disc_promote.then_some(false),
-            );
-        }
-        if is_disc_promote {
-            if let Some(ref did) = disc_id {
-                if !did.is_empty() && *did != song_id {
-                    player.state_signal().write().apply_curation_update(
-                        did,
-                        Some(starred),
-                        None,
-                        true,
-                    );
-                }
+        let user = auth.peek_user_id();
+        spawn_forever(async move {
+            let sent = auth.call(api::curation_star(req)).await;
+            if auth.peek_user_id() != user || studio.decisions.is_gone() {
+                return;
             }
-            let mut inspected = self.inspected_track.write();
-            if let Some(t) = inspected.as_mut() {
-                let matches = (!song_id.is_empty() && t.id == song_id)
-                    || (disc_id.is_some() && t.discovery_track_id == disc_id);
-                if matches {
-                    t.starred = starred;
-                    t.is_discovery = false;
-                    t.days_remaining = None;
+            match sent {
+                Ok(res) if res.promoted_discovery => {
+                    studio.show_kept(player, &track, &res.song_id, true);
                 }
-            }
-        }
-
-        spawn(async move {
-            match auth.call(api::curation_star(req)).await {
                 Ok(res) => {
-                    let final_starred = res.starred.unwrap_or(starred);
-                    let effective_id = if !res.song_id.is_empty() {
-                        res.song_id.clone()
-                    } else {
-                        song_id.clone()
-                    };
-                    let promoted = res.promoted_discovery || is_disc_promote;
-                    if !effective_id.is_empty() {
-                        player.state_signal().write().apply_curation_update(
-                            &effective_id,
-                            Some(final_starred),
-                            None,
-                            promoted,
-                        );
-                        studio.record_curation_override_with_discovery(
-                            &effective_id,
-                            Some(final_starred),
-                            None,
-                            promoted.then_some(false),
-                        );
-                        studio.sync_starred_list(
-                            &track_for_list,
-                            &effective_id,
-                            final_starred,
-                            None,
-                        );
+                    let starred = res.starred.unwrap_or(starred);
+                    for id in song_ids(Some(&res.song_id), &song_id) {
+                        player
+                            .state_signal()
+                            .write()
+                            .apply_curation_update(&id, Some(starred), None, false);
+                        studio.record_curation_override_with_discovery(&id, Some(starred), None, None);
                     }
-                    if promoted {
-                        {
-                            let mut st = player.state_signal();
-                            let mut w = st.write();
-                            w.finalize_promoted_discovery(&effective_id, disc_id.as_deref());
-                            if !song_id.is_empty() && song_id != effective_id {
-                                w.finalize_promoted_discovery(&song_id, disc_id.as_deref());
-                            }
-                        }
-                        studio.finalize_inspected_promoted_discovery(
-                            &effective_id,
-                            &song_id,
-                            disc_id.as_deref(),
-                        );
-                        studio.prune_triage_entry(&effective_id, disc_id.as_deref());
-                        if res.archival_upgrade_queued {
-                            studio.show_toast(format!(
-                                "Favorited & kept \"{title}\" · archival FLAC upgrade queued"
-                            ));
-                        } else {
-                            studio.show_toast(format!(
-                                "Favorited & kept \"{title}\" in permanent library"
-                            ));
-                        }
-                    } else if res.archival_upgrade_queued {
-                        studio.show_toast(format!(
-                            "Starred \"{title}\" · archival FLAC upgrade queued"
-                        ));
-                    }
-                    if is_disc_promote {
-                        {
-                            let mut kept = studio.optimistic_kept.write();
-                            for key in &guard_keys {
-                                kept.remove(key);
-                            }
-                            kept.remove(&effective_id);
-                        }
-                        if !guard_keys.is_empty() {
-                            let mut in_flight = studio.in_flight_triage.write();
-                            for key in &guard_keys {
-                                in_flight.remove(key);
-                            }
-                        }
+                    studio.sync_starred_list(&track, &song_id, starred, None);
+                    if starred {
+                        studio.decisions.say(current_translator().player_favorited());
                     }
                 }
                 Err(e) => {
-                    if is_disc_promote {
-                        {
-                            let mut kept = studio.optimistic_kept.write();
-                            for key in &guard_keys {
-                                kept.remove(key);
-                            }
-                        }
-                        if !guard_keys.is_empty() {
-                            let mut in_flight = studio.in_flight_triage.write();
-                            for key in &guard_keys {
-                                in_flight.remove(key);
-                            }
-                        }
-                        if song_id.is_empty() {
-                            if let Some(ref did) = disc_id {
-                                if !did.is_empty() {
-                                    player.state_signal().write().apply_curation_update(
-                                        did,
-                                        Some(!starred),
-                                        None,
-                                        false,
-                                    );
-                                }
-                            }
-                        }
-                        player.state_signal().write().restore_discovery_state(
-                            &song_id,
-                            disc_id.as_deref(),
-                            prev_days_remaining,
-                        );
-                        let mut inspected = studio.inspected_track.write();
-                        if let Some(t) = inspected.as_mut() {
-                            let matches = (!song_id.is_empty() && t.id == song_id)
-                                || (disc_id.is_some() && t.discovery_track_id == disc_id);
-                            if matches {
-                                t.starred = !starred;
-                                t.is_discovery = true;
-                                t.discovery_track_id = disc_id.clone();
-                                t.days_remaining = prev_days_remaining;
-                            }
-                        }
-                    }
-                    if !song_id.is_empty() {
-                        player.state_signal().write().apply_curation_update(
-                            &song_id,
-                            Some(!starred),
-                            None,
-                            false,
-                        );
-                        studio.record_curation_override_with_discovery(
-                            &song_id,
-                            Some(!starred),
-                            None,
-                            is_disc_promote.then_some(true),
-                        );
-                    }
-                    studio.show_toast(format!("Star failed: {}", friendly_error(&e)));
+                    player
+                        .state_signal()
+                        .write()
+                        .apply_curation_update(&song_id, Some(!starred), None, false);
+                    studio.record_curation_override_with_discovery(
+                        &song_id,
+                        Some(!starred),
+                        None,
+                        None,
+                    );
+                    let t = current_translator();
+                    let reason = friendly_error(&e);
+                    studio.show_toast(t.player_favorite_failed(&track.title, &reason));
                 }
             }
         });
@@ -625,14 +401,19 @@ impl WebStudioContext {
         drop_standing(&self.pending_drops.peek(), |key| self.undo.is_open(key), track)
     }
 
-    /// A Discovery song leaves at once and can be brought back for five seconds. For a library
-    /// song the delete guard asks first.
-    pub fn drop_track(&mut self, auth: Auth, player: PlayerContext, track: PlayerTrack) {
-        if track.is_discovery {
+    /// A Discovery song leaves at once and can be brought back for five seconds.
+    fn drop_pick(&mut self, auth: Auth, player: PlayerContext, track: PlayerTrack) {
+        let ids = song_ids(track.discovery_track_id.as_deref(), &track.id);
+        // A second press must not cut short the time to undo the first.
+        if self.drop_standing(&track) == DropStanding::None
+            && self.decisions.begin(&ids, SongDecision::Drop)
+        {
             self.remove_with_undo(auth, player, track, Removal::Drop);
-            return;
         }
+    }
 
+    /// For a library song the delete guard asks first.
+    fn ask_to_remove(&mut self, auth: Auth, track: PlayerTrack) {
         if track.id.is_empty() || self.pending_drops.peek().waits(&PendingDropItem::from(&track)) {
             return;
         }
@@ -716,7 +497,10 @@ impl WebStudioContext {
         );
         match removal {
             _ if !offered => {}
-            Removal::Drop => waiting_drops::remember(&user_id, &item),
+            Removal::Drop => {
+                waiting_drops::remember(&user_id, &item);
+                self.mark_song_deleted(&item.song_id);
+            }
             Removal::Delete => self.mark_song_deleted(&item.song_id),
             Removal::Hide => {}
         }
@@ -724,7 +508,7 @@ impl WebStudioContext {
 
     fn unhide_song(&mut self, item: &PendingDropItem, removal: Removal) {
         self.pending_drops.write().show(item);
-        if removal == Removal::Delete {
+        if removal != Removal::Hide {
             self.deleted_song_ids.write().retain(|id| *id != item.song_id);
         }
     }
@@ -817,9 +601,11 @@ impl WebStudioContext {
         if found.is_empty() {
             return;
         }
-        let is_open = |item: &PendingDropItem| self.undo.is_open(&item.undo_key());
+        let undo = self.undo;
+        let is_open = |item: &PendingDropItem| undo.is_open(&item.undo_key());
         for item in found.iter().filter(|item| !is_open(item)) {
             self.pending_drops.write().hide(item.clone(), Removal::Drop);
+            self.mark_song_deleted(&item.song_id);
         }
         ui::sleep_ms(wait).await;
         if auth.peek_user_id().as_ref() != Some(&user_id) {
@@ -828,7 +614,7 @@ impl WebStudioContext {
         let (due, _) = waiting_drops::waiting(&user_id);
         for item in found {
             if !due.contains(&item) {
-                self.pending_drops.write().show(&item);
+                self.unhide_song(&item, Removal::Drop);
             } else if !self.undo.is_open(&item.undo_key()) {
                 self.send_drop(auth, player, item, Removal::Drop).await;
             }

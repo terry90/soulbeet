@@ -11,6 +11,8 @@ pub enum StarStripSize {
     Compact,
     #[default]
     Standard,
+    /// Targets of 44 px in every window, for the full player.
+    Finger,
 }
 
 /// Computes the next rating value when a star (`1..=5`) is clicked.
@@ -81,11 +83,13 @@ pub fn StarStrip(
     let (icon_size, btn_class) = match size {
         StarStripSize::Compact => (14u32, "w-6 h-6 [@media(hover:none)]:w-9 [@media(hover:none)]:h-9"),
         StarStripSize::Standard => (18u32, "w-8 h-8 [@media(hover:none)]:w-9 [@media(hover:none)]:h-9"),
+        StarStripSize::Finger => (20u32, "size-[44px]"),
     };
 
     rsx! {
         div {
-            class: "inline-flex items-center gap-0.5 {class}",
+            class: "inline-flex items-center {class}",
+            class: if size != StarStripSize::Finger { "gap-0.5" },
             role: "radiogroup",
             aria_label: "{aria_label}",
             onmouseleave: move |_| hover_rating.set(None),

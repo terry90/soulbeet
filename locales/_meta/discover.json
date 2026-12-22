@@ -14,20 +14,22 @@
     "max_chars": 24,
     "context": "Discovery lane for adaptive evolving mixes"
   },
-  "discover.keep": {
-    "slot": "triage_action",
-    "max_chars": 14,
-    "context": "Action to keep a discovered track in the library"
-  },
   "discover.skip": {
     "slot": "triage_action",
     "max_chars": 14,
     "context": "Action to dismiss or skip a discovered track"
   },
-  "discover.drop": {
-    "slot": "triage_action",
-    "max_chars": 14,
-    "context": "Action to drop a discovered track"
+  "discover.new_picks_heading": {
+    "slot": "section_heading",
+    "max_chars": 24,
+    "context": "Heading over the card with one new song from Discovery at a time",
+    "android": "app"
+  },
+  "discover.pick_of": {
+    "slot": "counter",
+    "max_chars": 18,
+    "context": "Which of the new songs the card shows, for example 1 of 6. The spaces do not break",
+    "android": "app"
   },
   "discover.triage_skip": {
     "slot": "triage_action",

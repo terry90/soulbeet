@@ -11,8 +11,9 @@ use ui::i18n::{
 };
 use ui::{
     format_duration, format_mix_sleeve_tag_localized, friendly_error, mix_sleeve_theme,
-    render_mix_sleeve_stage, use_i18n, use_player, CollectionActions, IconListPlus, IconRefreshCw,
-    MixSleeveLayout, PlayerTrack, StudioMenuItem, TrackRow, TrackRowState,
+    render_mix_sleeve_stage, use_i18n, use_player, CollectionActions, DecisionSong, IconListPlus,
+    IconRefreshCw, MixSleeveLayout, PlayerTrack, SongDecision, StudioMenuItem, TrackRow,
+    TrackRowState,
 };
 
 use super::detail_views::{use_detail_route, DetailBackPill, DetailKind, DetailPageSkeleton};
@@ -721,26 +722,12 @@ pub fn MixDetailPage(slug: String) -> Element {
                                         let t_queue = track.clone();
                                         let t_pl = track.clone();
                                         let t_star = track.clone();
-                                        let t_keep = track.clone();
+                                        let t_decide = track.clone();
                                         let t_drop = track.clone();
                                         let t_rate = track.clone();
                                         let t_share = track.clone();
                                         let t_inspect = track.clone();
-                                        let row_state = if offline_only && !track.is_offline_cached {
-                                            TrackRowState::OfflineUnavailable
-                                        } else if track.is_discovery {
-                                            TrackRowState::PendingDiscovery {
-                                                days_remaining: track.days_remaining,
-                                                reason_label: track.reason_label.clone(),
-                                                rating: track.rating,
-                                            }
-                                        } else {
-                                            TrackRowState::Owned {
-                                                is_offline_cached: track.is_offline_cached,
-                                                starred: track.starred,
-                                                rating: track.rating,
-                                            }
-                                        };
+                                        let row_state = TrackRowState::of(track, offline_only);
                                         rsx! {
                                             TrackRow {
                                                 key: "mix-trk-{idx}-{track.id}",
@@ -771,9 +758,10 @@ pub fn MixDetailPage(slug: String) -> Element {
                                                 },
                                                 on_artist_click: move |artist| studio.navigate_to_artist(nav, artist),
                                                 on_album_click: move |album| studio.navigate_to_album(nav, album),
-                                                on_keep: move |_| studio.keep_track(auth, player, t_keep.clone()),
-                                                on_drop: move |_| studio.drop_track(auth, player, t_drop.clone()),
-                                                on_star: move |next| studio.star_track(auth, player, t_star.clone(), next),
+                                                song: DecisionSong::from(track),
+                                                on_decide: move |decision| studio.decide(auth, player, t_decide.clone(), decision),
+                                                on_drop: move |_| studio.decide(auth, player, t_drop.clone(), SongDecision::Remove),
+                                                on_star: move |next| studio.decide(auth, player, t_star.clone(), SongDecision::Favorite(next)),
                                                 on_rate: move |r| studio.rate_track(auth, player, t_rate.clone(), r),
                                                 on_share: move |_| studio.open_share_track(&t_share),
                                                 on_inspect: move |_| studio.inspect_track(auth, t_inspect.clone()),

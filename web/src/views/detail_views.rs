@@ -13,9 +13,9 @@ use soulbeet_i18n::{use_i18n, use_locale_signal, Locale, Translator};
 use ui::{
     format_duration, friendly_error, resolve_playlist_mix_sleeve_slug, use_player,
     web_cover_art_url, AlbumEditionsPickerModal, ArtFallbackKind, CollectionActions, ConfirmModal,
-    CoverImage, IconChevronLeft, IconCopy, IconDisc3, IconDownload, IconListMusic, IconListPlus, IconLoader,
+    CoverImage, DecisionSong, IconChevronLeft, IconCopy, IconDisc3, IconDownload, IconListMusic, IconListPlus, IconLoader,
     IconPencil, IconPlay, IconRadio, IconSearch, IconShare2, IconTrash2, IconUser, IconX, MenuTone,
-    PlayerTrack, PlaylistArtwork, ShareModalTarget, StudioMenuDivider, StudioMenuItem, TrackIndex,
+    PlayerTrack, PlaylistArtwork, ShareModalTarget, SongDecision, StudioMenuDivider, StudioMenuItem, TrackIndex,
     TrackRow, TrackRowState,
 };
 
@@ -700,24 +700,17 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                         let t_queue = track.clone();
                                         let t_pl = track.clone();
                                         let t_star = track.clone();
+                                        let t_decide = track.clone();
                                         let t_rate = track.clone();
                                         let t_share = track.clone();
                                         let t_inspect = track.clone();
                                         let t_drop = track.clone();
                                         let on_drop_library = (!offline_only).then(|| {
                                             EventHandler::new(move |()| {
-                                                studio.drop_track(auth, player, t_drop.clone());
+                                                studio.decide(auth, player, t_drop.clone(), SongDecision::Remove);
                                             })
                                         });
-                                        let row_state = if offline_only && !track.is_offline_cached {
-                                            TrackRowState::OfflineUnavailable
-                                        } else {
-                                            TrackRowState::Owned {
-                                                is_offline_cached: track.is_offline_cached,
-                                                starred: track.starred,
-                                                rating: track.rating,
-                                            }
-                                        };
+                                        let row_state = TrackRowState::of(track, offline_only);
 
                                         let on_move_up = (can_edit_entries && idx > 0).then(|| {
                                             EventHandler::new(move |()| edit_entry.call((idx, Some(idx - 1))))
@@ -764,7 +757,9 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                                 },
                                                 on_artist_click: move |artist| studio.navigate_to_artist(nav, artist),
                                                 on_album_click: move |album| studio.navigate_to_album(nav, album),
-                                                on_star: move |next| studio.star_track(auth, player, t_star.clone(), next),
+                                                on_star: move |next| studio.decide(auth, player, t_star.clone(), SongDecision::Favorite(next)),
+                                                song: DecisionSong::from(track),
+                                                on_decide: move |decision| studio.decide(auth, player, t_decide.clone(), decision),
                                                 on_rate: move |r| studio.rate_track(auth, player, t_rate.clone(), r),
                                                 on_share: move |_| studio.open_share_track(&t_share),
                                                 on_inspect: move |_| studio.inspect_track(auth, t_inspect.clone()),
@@ -1325,24 +1320,17 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                     let t_queue = track.clone();
                                     let t_pl = track.clone();
                                     let t_star = track.clone();
+                                    let t_decide = track.clone();
                                     let t_rate = track.clone();
                                     let t_share = track.clone();
                                     let t_inspect = track.clone();
                                     let t_drop = track.clone();
                                     let on_drop_library = (!offline_only).then(|| {
                                         EventHandler::new(move |()| {
-                                            studio.drop_track(auth, player, t_drop.clone());
+                                            studio.decide(auth, player, t_drop.clone(), SongDecision::Remove);
                                         })
                                     });
-                                    let row_state = if offline_only && !track.is_offline_cached {
-                                        TrackRowState::OfflineUnavailable
-                                    } else {
-                                        TrackRowState::Owned {
-                                            is_offline_cached: track.is_offline_cached,
-                                            starred: track.starred,
-                                            rating: track.rating,
-                                        }
-                                    };
+                                    let row_state = TrackRowState::of(track, offline_only);
                                     rsx! {
                                         TrackRow {
                                             key: "alb-det-{idx}-{track.id}",
@@ -1369,7 +1357,9 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                                 studio.open_add_to_playlist(t_pl.title.clone(), vec![t_pl.id.clone()]);
                                             },
                                             on_artist_click: move |artist| studio.navigate_to_artist(nav, artist),
-                                            on_star: move |next| studio.star_track(auth, player, t_star.clone(), next),
+                                            on_star: move |next| studio.decide(auth, player, t_star.clone(), SongDecision::Favorite(next)),
+                                            song: DecisionSong::from(track),
+                                            on_decide: move |decision| studio.decide(auth, player, t_decide.clone(), decision),
                                             on_rate: move |r| studio.rate_track(auth, player, t_rate.clone(), r),
                                             on_share: move |_| studio.open_share_track(&t_share),
                                             on_inspect: move |_| studio.inspect_track(auth, t_inspect.clone()),

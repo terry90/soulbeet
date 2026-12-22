@@ -46,10 +46,10 @@ use shared::recommendation::{
 use tokio::sync::{broadcast, mpsc, watch};
 use ui::{
     classify_guard_mode, classify_local_playlist_category, discovery_days_remaining,
-    percent_encode_param, withdraw_removals, AcquireStageBadge, DrawerTab, GuardModalMode,
+    percent_encode_param, withdraw_removals, AcquireStageBadge, Decisions, DrawerTab, GuardModalMode,
     PendingDropItem, PendingDropQueue, PlaybackFailure, PlaybackStatus, PlayerCommand,
     PlayerContext, PlayerState, PlayerTrack, Removal, RepeatMode, ShareModalTarget,
-    SidebarPlaylistItem, SignInFailure, SongRemovals, StudioNavSection,
+    SidebarPlaylistItem, SignInFailure, SongDecision, SongRemovals, StudioNavSection,
 };
 use uuid::Uuid;
 
@@ -67,6 +67,7 @@ use crate::mini_player::open_mini_player_window;
 use crate::views::ActivityTab;
 
 mod collections;
+mod decisions;
 mod history;
 pub(crate) mod lyrics;
 mod playlist_imports;
@@ -669,9 +670,7 @@ pub enum MiniPlayerAction {
     Next,
     Previous,
     Seek(f64),
-    Star(PlayerTrack, bool),
-    Keep(PlayerTrack),
-    Drop(PlayerTrack),
+    Decide(PlayerTrack, SongDecision),
     RestoreStudio,
     Closed(u64),
 }
@@ -1274,10 +1273,11 @@ pub async fn load_home_snapshot(core: &SoulbeetCore, offline_only: bool) -> Home
     }
 }
 
+/// The songs that wait for a decision, each with the profile of Discovery that found it.
 pub async fn load_pending_discovery_tracks(
     core: &SoulbeetCore,
     offline_only: bool,
-) -> Vec<PlayerTrack> {
+) -> Vec<(PlayerTrack, Option<String>)> {
     let cached_ids = load_cached_track_ids(core).await;
     let triage_sql = format!(
         "SELECT * FROM discovery_tracks WHERE LOWER(status) = 'pending' AND {} ORDER BY updated_at DESC LIMIT 100",
@@ -1300,9 +1300,9 @@ pub async fn load_pending_discovery_tracks(
     rows.iter()
         .map(|d| {
             let local = d.song_id.as_ref().and_then(|sid| local_tracks.get(sid));
-            discovery_to_player_track(d, local, &cached_ids)
+            (discovery_to_player_track(d, local, &cached_ids), d.profile_slug.clone())
         })
-        .filter(|t| !offline_only || t.is_offline_cached)
+        .filter(|(track, _)| !offline_only || track.is_offline_cached)
         .collect()
 }
 
@@ -2517,8 +2517,7 @@ pub struct DesktopStudio {
     pub discovery_progress: Signal<Option<DiscoveryProgress>>,
     pub pending_drops: Signal<PendingDropQueue>,
     pub undo: ui::UndoHost,
-    pub in_flight_triage: Signal<HashSet<String>>,
-    pub optimistic_kept: Signal<HashSet<String>>,
+    pub decisions: Decisions,
     pub discovery_generating: Signal<bool>,
     pub discovery_progress_label: Signal<Option<String>>,
     pub discovery_progress_pct: Signal<Option<u8>>,
@@ -2668,18 +2667,6 @@ fn format_imported_tracks_toast(titles: &[String]) -> String {
     }
 }
 
-/// Builds all non-empty deduplicated triage guard keys (`discovery_track_id` and `song_id`).
-fn triage_guard_keys(disc_id: Option<&str>, song_id: &str) -> Vec<String> {
-    let mut keys = Vec::new();
-    if let Some(did) = disc_id.filter(|s| !s.is_empty()) {
-        keys.push(did.to_string());
-    }
-    if !song_id.is_empty() && !keys.iter().any(|k| k == song_id) {
-        keys.push(song_id.to_string());
-    }
-    keys
-}
-
 /// Why a request about a download failed, for the card that asked. A card whose files are gone
 /// starts over with what is left to do and cannot say it, so a notice does.
 pub(crate) fn transfer_refusal(
@@ -2745,22 +2732,6 @@ async fn enqueue_removal(
     })
     .await?;
     Ok(())
-}
-
-fn clear_triage_keys(
-    keys: &[String],
-    mut kept: Signal<HashSet<String>>,
-    mut in_flight: Signal<HashSet<String>>,
-) {
-    if keys.is_empty() {
-        return;
-    }
-    let mut kept = kept.write();
-    let mut in_flight = in_flight.write();
-    for key in keys {
-        kept.remove(key);
-        in_flight.remove(key);
-    }
 }
 
 fn truncate_error_text(text: &str, max_chars: usize) -> String {
@@ -5832,349 +5803,18 @@ impl DesktopStudio {
 
     // --- Offline-First Outbox Curation Actions ---
 
-    fn finalize_inspected_promoted_discovery(
-        &mut self,
-        song_id: &str,
-        discovery_track_id: Option<&str>,
-    ) {
-        let mut inspected = self.inspected_track.write();
-        if let Some(t) = inspected.as_mut() {
-            let matches = (!song_id.is_empty() && t.id == song_id)
-                || discovery_track_id
-                    .filter(|d| !d.is_empty())
-                    .is_some_and(|did| t.discovery_track_id.as_deref() == Some(did));
-            if matches {
-                t.is_discovery = false;
-                t.discovery_track_id = None;
-                t.days_remaining = None;
-            }
-        }
-    }
-
-    async fn finish_curation(&mut self, core: &Arc<SoulbeetCore>, guard_keys: &[String]) {
+    async fn finish_curation(&mut self, core: &Arc<SoulbeetCore>) {
         self.bump_library();
         self.refresh_outbox_counts().await;
         if !self.is_current_core(core) {
             return;
         }
-        clear_triage_keys(guard_keys, self.optimistic_kept, self.in_flight_triage);
         if !core.is_offline_only() {
             let _ = core.drain_outbox().await;
             if self.is_current_core(core) {
                 self.refresh_outbox_counts().await;
             }
         }
-    }
-
-    pub fn keep_track(&mut self, player: PlayerContext, track: PlayerTrack) {
-        let disc_id = track.discovery_track_id.clone();
-        let song_id = track.id.clone();
-        let prev_is_discovery = track.is_discovery;
-        let prev_days = track.days_remaining;
-        let guard_keys = triage_guard_keys(disc_id.as_deref(), &song_id);
-
-        // Synchronous dual-key in-flight guard blocks rapid double-clicks across surfaces
-        if guard_keys
-            .iter()
-            .any(|k| self.in_flight_triage.peek().contains(k))
-        {
-            return;
-        }
-        if !guard_keys.is_empty() {
-            let mut in_flight = self.in_flight_triage.write();
-            for key in &guard_keys {
-                in_flight.insert(key.clone());
-            }
-        }
-        {
-            let mut kept = self.optimistic_kept.write();
-            for key in &guard_keys {
-                kept.insert(key.clone());
-            }
-        }
-
-        // Immediate optimistic UI update (never stamps fake star ratings!)
-        // Preserve `discovery_track_id` until outbox confirmation so rollback always matches.
-        if !song_id.is_empty() {
-            player
-                .state_signal()
-                .write()
-                .apply_curation_update(&song_id, None, None, true);
-        }
-        if let Some(ref did) = disc_id {
-            if !did.is_empty() && *did != song_id {
-                player
-                    .state_signal()
-                    .write()
-                    .apply_curation_update(did, None, None, true);
-            }
-        }
-        {
-            let mut inspected = self.inspected_track.write();
-            if let Some(t) = inspected.as_mut() {
-                let matches = (!song_id.is_empty() && t.id == song_id)
-                    || (disc_id.is_some() && t.discovery_track_id == disc_id);
-                if matches {
-                    t.is_discovery = false;
-                    t.days_remaining = None;
-                }
-            }
-        }
-        self.push_mini_snapshot(player);
-
-        let Some(core) = self.core.peek().clone() else {
-            clear_triage_keys(&guard_keys, self.optimistic_kept, self.in_flight_triage);
-            if prev_is_discovery {
-                player.state_signal().write().restore_discovery_state(
-                    &song_id,
-                    disc_id.as_deref(),
-                    prev_days,
-                );
-                let mut inspected = self.inspected_track.write();
-                if let Some(t) = inspected.as_mut() {
-                    let matches = (!song_id.is_empty() && t.id == song_id)
-                        || (disc_id.is_some() && t.discovery_track_id == disc_id);
-                    if matches {
-                        t.is_discovery = true;
-                        t.discovery_track_id = disc_id.clone();
-                        t.days_remaining = prev_days;
-                    }
-                }
-            }
-            self.push_mini_snapshot(player);
-            return;
-        };
-        let mut studio = *self;
-        spawn_studio_task(self.core, async move {
-            if !studio.is_current_core(&core) {
-                return;
-            }
-            let res = core
-                .enqueue_mutation(OutboxMutation::Keep {
-                    song_id: song_id.clone(),
-                    discovery_track_id: disc_id.clone(),
-                    target_folder_id: None,
-                })
-                .await;
-            if !studio.is_current_core(&core) {
-                return;
-            }
-            if let Err(err) = res {
-                clear_triage_keys(&guard_keys, studio.optimistic_kept, studio.in_flight_triage);
-                if prev_is_discovery {
-                    player.state_signal().write().restore_discovery_state(
-                        &song_id,
-                        disc_id.as_deref(),
-                        prev_days,
-                    );
-                    let mut inspected = studio.inspected_track.write();
-                    if let Some(t) = inspected.as_mut() {
-                        let matches = (!song_id.is_empty() && t.id == song_id)
-                            || (disc_id.is_some() && t.discovery_track_id == disc_id);
-                        if matches {
-                            t.is_discovery = true;
-                            t.discovery_track_id = disc_id.clone();
-                            t.days_remaining = prev_days;
-                        }
-                    }
-                }
-                studio.push_mini_snapshot(player);
-                studio.notices.show(format!("Keep failed: {err}"));
-                return;
-            }
-            player
-                .state_signal()
-                .write()
-                .finalize_promoted_discovery(&song_id, disc_id.as_deref());
-            studio.finalize_inspected_promoted_discovery(&song_id, disc_id.as_deref());
-            studio.push_mini_snapshot(player);
-            studio.notices.show(format!(
-                "Kept \"{}\" in permanent library",
-                track.title
-            ));
-            studio.finish_curation(&core, &guard_keys).await;
-        });
-    }
-
-    pub fn star_track(&mut self, player: PlayerContext, track: PlayerTrack, starred: bool) {
-        let promoted = starred && track.is_discovery;
-        let disc_id = track.discovery_track_id.clone();
-        let song_id = track.id.clone();
-        let prev_days = track.days_remaining;
-        let guard_keys = triage_guard_keys(disc_id.as_deref(), &song_id);
-
-        if promoted {
-            if guard_keys
-                .iter()
-                .any(|k| self.in_flight_triage.peek().contains(k))
-            {
-                return;
-            }
-            if !guard_keys.is_empty() {
-                let mut in_flight = self.in_flight_triage.write();
-                for key in &guard_keys {
-                    in_flight.insert(key.clone());
-                }
-            }
-            let mut kept = self.optimistic_kept.write();
-            for key in &guard_keys {
-                kept.insert(key.clone());
-            }
-        }
-
-        // Never stamps fake star ratings! Preserve `discovery_track_id` until confirmed.
-        if !song_id.is_empty() {
-            player.state_signal().write().apply_curation_update(
-                &song_id,
-                Some(starred),
-                None,
-                promoted,
-            );
-        }
-        if promoted {
-            if let Some(ref did) = disc_id {
-                if !did.is_empty() && *did != song_id {
-                    player.state_signal().write().apply_curation_update(
-                        did,
-                        Some(starred),
-                        None,
-                        true,
-                    );
-                }
-            }
-        }
-        {
-            let mut inspected = self.inspected_track.write();
-            if let Some(t) = inspected.as_mut() {
-                let matches = (!song_id.is_empty() && t.id == song_id)
-                    || (disc_id.is_some() && t.discovery_track_id == disc_id);
-                if matches {
-                    t.starred = starred;
-                    if promoted {
-                        t.is_discovery = false;
-                        t.days_remaining = None;
-                    }
-                }
-            }
-        }
-        self.push_mini_snapshot(player);
-
-        let Some(core) = self.core.peek().clone() else {
-            if !song_id.is_empty() {
-                player.state_signal().write().apply_curation_update(
-                    &song_id,
-                    Some(!starred),
-                    None,
-                    false,
-                );
-            } else if let Some(ref did) = disc_id {
-                if !did.is_empty() {
-                    player.state_signal().write().apply_curation_update(
-                        did,
-                        Some(!starred),
-                        None,
-                        false,
-                    );
-                }
-            }
-            if promoted {
-                clear_triage_keys(&guard_keys, self.optimistic_kept, self.in_flight_triage);
-                player.state_signal().write().restore_discovery_state(
-                    &song_id,
-                    disc_id.as_deref(),
-                    prev_days,
-                );
-            }
-            {
-                let mut inspected = self.inspected_track.write();
-                if let Some(t) = inspected.as_mut() {
-                    let matches = (!song_id.is_empty() && t.id == song_id)
-                        || (disc_id.is_some() && t.discovery_track_id == disc_id);
-                    if matches {
-                        t.starred = !starred;
-                        if promoted {
-                            t.is_discovery = true;
-                            t.discovery_track_id = disc_id.clone();
-                            t.days_remaining = prev_days;
-                        }
-                    }
-                }
-            }
-            self.push_mini_snapshot(player);
-            return;
-        };
-        let mut studio = *self;
-        spawn_studio_task(self.core, async move {
-            if !studio.is_current_core(&core) {
-                return;
-            }
-            let res = core
-                .enqueue_mutation(OutboxMutation::Star {
-                    song_id: song_id.clone(),
-                    starred,
-                    discovery_track_id: disc_id.clone(),
-                })
-                .await;
-            if !studio.is_current_core(&core) {
-                return;
-            }
-            if let Err(err) = res {
-                if !song_id.is_empty() {
-                    player.state_signal().write().apply_curation_update(
-                        &song_id,
-                        Some(!starred),
-                        None,
-                        false,
-                    );
-                } else if let Some(ref did) = disc_id {
-                    if !did.is_empty() {
-                        player.state_signal().write().apply_curation_update(
-                            did,
-                            Some(!starred),
-                            None,
-                            false,
-                        );
-                    }
-                }
-                if promoted {
-                    clear_triage_keys(&guard_keys, studio.optimistic_kept, studio.in_flight_triage);
-                    player.state_signal().write().restore_discovery_state(
-                        &song_id,
-                        disc_id.as_deref(),
-                        prev_days,
-                    );
-                }
-                {
-                    let mut inspected = studio.inspected_track.write();
-                    if let Some(t) = inspected.as_mut() {
-                        let matches = (!song_id.is_empty() && t.id == song_id)
-                            || (disc_id.is_some() && t.discovery_track_id == disc_id);
-                        if matches {
-                            t.starred = !starred;
-                            if promoted {
-                                t.is_discovery = true;
-                                t.discovery_track_id = disc_id.clone();
-                                t.days_remaining = prev_days;
-                            }
-                        }
-                    }
-                }
-                studio.push_mini_snapshot(player);
-                studio.notices.show(format!("Star update failed: {err}"));
-                return;
-            }
-            if promoted {
-                player
-                    .state_signal()
-                    .write()
-                    .finalize_promoted_discovery(&song_id, disc_id.as_deref());
-                studio.finalize_inspected_promoted_discovery(&song_id, disc_id.as_deref());
-                studio.push_mini_snapshot(player);
-            }
-            studio
-                .finish_curation(&core, if promoted { &guard_keys } else { &[] })
-                .await;
-        });
     }
 
     pub fn rate_track(&mut self, player: PlayerContext, track: PlayerTrack, rating: u8) {
@@ -6258,28 +5898,8 @@ impl DesktopStudio {
                 studio.notices.show(format!("Rating update failed: {err}"));
                 return;
             }
-            studio.finish_curation(&core, &[]).await;
+            studio.finish_curation(&core).await;
         });
-    }
-
-    /// A Discovery song leaves at once and can be brought back for five seconds. For a library
-    /// song the delete guard asks first, and allows nothing while it is still loading.
-    pub fn drop_track(&mut self, player: PlayerContext, track: PlayerTrack) {
-        if track.is_discovery {
-            self.remove_with_undo(player, track, Removal::Drop);
-            return;
-        }
-        if self.pending_drops.peek().waits(&PendingDropItem::from(&track)) {
-            return;
-        }
-        self.guard_preview.set(Some(fail_closed_guard_preview(
-            track.id.clone(),
-            self.settings_translator()
-                .guard_inspecting_protection()
-                .into(),
-        )));
-        self.guard_modal_track.set(Some(track.clone()));
-        self.audit_delete_guard(track.id);
     }
 
     /// Hides the song and takes it out of the queue. The outbox gets it when Undo is over.
@@ -6347,7 +5967,7 @@ impl DesktopStudio {
                         .apply_curation_update(&item.song_id, Some(false), Some(1), false);
                     self.push_mini_snapshot(player);
                 }
-                self.finish_curation(&core, &[]).await;
+                self.finish_curation(&core).await;
                 // The lists have read the library again by now, so no row comes back for a moment.
                 if self.is_current_core(&core) {
                     self.pending_drops.write().show(&item);
@@ -8202,8 +7822,7 @@ impl DesktopStudio {
                     let core = Arc::new(core);
                     studio.pin_downloads.peek().cancel(None);
                     studio.collections.clear();
-                    studio.in_flight_triage.write().clear();
-                    studio.optimistic_kept.write().clear();
+                    studio.decisions.end_all();
                     withdraw_removals(studio.undo);
                     studio.pending_drops.set(PendingDropQueue::default());
                     studio.endless_sync.set(EndlessSync::Loading);
@@ -8321,8 +7940,7 @@ impl DesktopStudio {
         // What can still be undone must not enter the shared outbox during a switch of accounts.
         withdraw_removals(self.undo);
         self.pending_drops.set(PendingDropQueue::default());
-        self.in_flight_triage.write().clear();
-        self.optimistic_kept.write().clear();
+        self.decisions.end_all();
         self.acquiring_tracks.write().clear();
         self.active_acquire_requests.write().clear();
         self.pending_acquire_events.write().clear();
@@ -9959,8 +9577,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let discovery_progress = use_signal(|| None::<DiscoveryProgress>);
     let pending_drops = use_signal(PendingDropQueue::default);
     let undo = ui::use_undo_host();
-    let in_flight_triage = use_signal(HashSet::<String>::new);
-    let optimistic_kept = use_signal(HashSet::<String>::new);
+    let decisions = ui::use_decisions_provider();
     let discovery_generating = use_signal(|| false);
     let discovery_progress_label = use_signal(|| None::<String>);
     let discovery_progress_pct = use_signal(|| None::<u8>);
@@ -10143,8 +9760,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         discovery_progress,
         pending_drops,
         undo,
-        in_flight_triage,
-        optimistic_kept,
+        decisions,
         discovery_generating,
         discovery_progress_label,
         discovery_progress_pct,
@@ -10501,14 +10117,8 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                     MiniPlayerAction::Seek(pos) => {
                         p_ctx.dispatch(PlayerCommand::Seek(pos));
                     }
-                    MiniPlayerAction::Star(track, starred) => {
-                        st.star_track(p_ctx, track, starred);
-                    }
-                    MiniPlayerAction::Keep(track) => {
-                        st.keep_track(p_ctx, track);
-                    }
-                    MiniPlayerAction::Drop(track) => {
-                        st.drop_track(p_ctx, track);
+                    MiniPlayerAction::Decide(track, decision) => {
+                        st.decide(p_ctx, track, decision);
                     }
                     MiniPlayerAction::RestoreStudio => {
                         st.close_mini_player();
@@ -11579,21 +11189,6 @@ mod tests {
     }
 
     #[test]
-    fn triage_guard_keys_collects_both_non_empty_deduplicated_keys() {
-        assert_eq!(
-            triage_guard_keys(Some("disc-1"), "song-9"),
-            vec!["disc-1".to_string(), "song-9".to_string()]
-        );
-        assert_eq!(
-            triage_guard_keys(Some("same"), "same"),
-            vec!["same".to_string()]
-        );
-        assert_eq!(triage_guard_keys(Some("disc-1"), ""), vec!["disc-1".to_string()]);
-        assert_eq!(triage_guard_keys(None, "song-9"), vec!["song-9".to_string()]);
-        assert!(triage_guard_keys(Some(""), "").is_empty());
-    }
-
-    #[test]
     fn discovery_progress_summary_and_error_parser_handle_running_and_already_running() {
         let running = DiscoveryProgress {
             status: GenerationStatus::Running,
@@ -12623,6 +12218,7 @@ mod tests {
 
         let detail = Rc::new(Cell::new(None::<ScopeId>));
         let mut dom = VirtualDom::new(|| {
+            ui::use_decisions_provider();
             let showing = use_context::<Signal<bool>>();
             rsx! { if showing() { Detail {} } }
         });
@@ -12634,11 +12230,12 @@ mod tests {
     }
 
     #[test]
-    fn album_curation_releases_guards_and_displaced_drops_after_back() {
+    fn a_decision_is_answered_and_a_displaced_drop_shown_after_back() {
         let (mut dom, page, mut showing) = mounted_album_detail();
-        let keys = triage_guard_keys(Some("discovery"), "song");
-        let (kept, in_flight, mut drops, displaced) = dom.in_scope(ScopeId::APP, || {
-            let guards: HashSet<_> = keys.iter().cloned().collect();
+        let song = ui::song_ids(Some("discovery"), "song");
+        let (decisions, mut drops, displaced) = dom.in_scope(ScopeId::APP, || {
+            let decisions = consume_context::<Decisions>();
+            assert!(decisions.begin(&song, SongDecision::Keep));
             let drop = |id: &str| PendingDropItem {
                 song_id: id.into(),
                 discovery_track_id: None,
@@ -12648,17 +12245,16 @@ mod tests {
             queue.hide(drop("first"), Removal::Drop);
             queue.hide(drop("second"), Removal::Drop);
             (
-                Signal::new(guards.clone()),
-                Signal::new(guards),
+                decisions,
                 Signal::new(queue),
                 drop("first"),
             )
         });
         let (release, wait) = tokio::sync::oneshot::channel();
         dom.in_scope(page, || {
-            spawn_studio_task(kept, async move {
+            spawn_studio_task(drops, async move {
                 wait.await.unwrap();
-                clear_triage_keys(&keys, kept, in_flight);
+                decisions.end_kept(&song);
                 drops.write().show(&displaced);
             });
         });
@@ -12669,8 +12265,8 @@ mod tests {
         release.send(()).unwrap();
         dom.process_events();
         dom.in_scope(ScopeId::APP, || {
-            assert!(kept.peek().is_empty());
-            assert!(in_flight.peek().is_empty());
+            let song = ["song".to_string()];
+            assert!(decisions.was_kept(&song) && !decisions.is_running(&song));
             assert!(!drops.peek().is_hidden("first"));
             assert!(drops.peek().is_hidden("second"));
         });
@@ -12893,7 +12489,7 @@ mod tests {
 
         let triage_tracks = load_pending_discovery_tracks(&core, false).await;
         assert_eq!(triage_tracks.len(), 1, "discover triage queue must exclude seasonal rows");
-        assert_eq!(triage_tracks[0].id, "song-roll");
+        assert_eq!(triage_tracks[0].0.id, "song-roll");
     }
 
     #[tokio::test]
