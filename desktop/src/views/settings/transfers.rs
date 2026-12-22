@@ -4,113 +4,93 @@ use std::future::Future;
 use std::pin::Pin;
 
 use dioxus::prelude::*;
-use shared::download::{ImportChoice, MatchCandidate, MatchChoices};
-use shared::transfers::{history_items, TransferCard};
+use shared::download::{ImportChoice, JobDiagnostics, MatchCandidate, MatchChoices};
 use ui::{
-    transfer_row, use_i18n, use_player, DiscardAnswer, DiscardRequests, DiscardReview,
-    DiscardTarget, IconCheck, ListHandlers, ListRow, MatchesShown, RowOptions, TransferAction,
-    TransferList, Translator,
+    use_hosted_list, use_i18n, use_player, AcquireHandlers, DiscardAnswer, DiscardRequests,
+    HostedList, HostedTransfers, IconCheck, MatchesShown, TransferRequests, TransfersEmptyState,
+    Translator,
 };
 
 use crate::desktop_state::use_desktop_studio;
 
-fn rows(t: Translator, cards: &[TransferCard]) -> Vec<ListRow> {
-    let options = RowOptions {
-        retry_and_details: false,
-    };
-    (cards.iter())
-        .map(|card| transfer_row(t, card, options))
-        .collect()
+/// The downloads of the server, or why there are none.
+pub(crate) struct DesktopTransfers {
+    pub list: HostedList,
+    pub empty: Element,
 }
 
-#[component]
-pub(super) fn ServerTransfers() -> Element {
+pub(crate) fn use_desktop_transfers() -> DesktopTransfers {
     let t = use_i18n();
     let studio = use_desktop_studio();
     let player = use_player();
-    let cards = studio.transfers_snapshot.read().cards.clone();
-    let mut reviewing = use_signal(|| None::<DiscardTarget>);
-
-    let on_action = use_callback(move |(key, action): (String, TransferAction)| {
-        let snapshot = studio.transfers_snapshot.peek();
-        let Some(card) = snapshot.cards.iter().find(|card| card.key == key) else {
-            return;
-        };
-        match action {
-            TransferAction::RemoveFromList => studio.dismiss_transfers(card.removable()),
-            TransferAction::Discard => reviewing.set(card.kept().map(|row| DiscardTarget {
-                item: row.item.clone(),
-                title: card.title.clone(),
-            })),
-            _ => {}
-        }
+    let is_listed = use_memo(move || studio.has_soulbeet_server() && !player.offline_only());
+    let cards = use_memo(move || match is_listed() {
+        true => studio.transfers_snapshot.read().cards.clone(),
+        false => vec![],
     });
-    let stop = use_callback(
-        move |items: Vec<String>| -> Pin<Box<dyn Future<Output = Result<(), String>>>> {
-            Box::pin(studio.cancel_server_transfers(items))
+    let requests = TransferRequests {
+        stop: use_callback(
+            move |items: Vec<String>| -> Pin<Box<dyn Future<Output = Result<(), String>>>> {
+                Box::pin(studio.cancel_server_transfers(items))
+            },
+        ),
+        load_choices: use_callback(
+            move |item: String| -> Pin<Box<dyn Future<Output = Result<MatchChoices, String>>>> {
+                Box::pin(studio.fetch_transfer_match_choices(item))
+            },
+        ),
+        import: use_callback(
+            move |(item, choice): (String, ImportChoice)| -> Pin<Box<dyn Future<Output = Result<(), String>>>> {
+                Box::pin(studio.resolve_transfer_match(item, choice))
+            },
+        ),
+        discard: DiscardRequests {
+            preview: use_callback(move |item| -> DiscardAnswer {
+                Box::pin(studio.preview_discard(item))
+            }),
+            discard: use_callback(move |(item, scope)| -> DiscardAnswer {
+                Box::pin(studio.discard_downloads(item, scope))
+            }),
         },
-    );
-    let load_choices = use_callback(
-        move |item: String| -> Pin<Box<dyn Future<Output = Result<MatchChoices, String>>>> {
-            Box::pin(studio.fetch_transfer_match_choices(item))
-        },
-    );
-    let import = use_callback(
-        move |(item, choice): (String, ImportChoice)| -> Pin<Box<dyn Future<Output = Result<(), String>>>> {
-            Box::pin(studio.resolve_transfer_match(item, choice))
-        },
-    );
-    let matches = use_callback(move |shown: MatchesShown| {
-        rsx! {
-            Matches { choices: shown.choices, busy: shown.busy, on_choose: shown.on_choose }
-        }
-    });
-    let requests = DiscardRequests {
-        preview: use_callback(move |item| -> DiscardAnswer {
-            Box::pin(studio.preview_discard(item))
-        }),
-        discard: use_callback(move |(item, scope)| -> DiscardAnswer {
-            Box::pin(studio.discard_downloads(item, scope))
-        }),
+        dismiss: use_callback(move |items| studio.dismiss_transfers(items)),
+        clear: use_callback(move |items| studio.clear_transfer_history(items)),
+        diagnostics: Some(use_callback(
+            move |job_id: String| -> Pin<Box<dyn Future<Output = Result<JobDiagnostics, String>>>> {
+                Box::pin(studio.job_diagnostics(job_id))
+            },
+        )),
+        matches: Some(use_callback(move |shown: MatchesShown| {
+            rsx! {
+                Matches { choices: shown.choices, busy: shown.busy, on_choose: shown.on_choose }
+            }
+        })),
     };
-
-    let nothing = if !studio.has_soulbeet_server() {
+    let list = use_hosted_list(cards, vec![], AcquireHandlers::default(), requests);
+    let missing = if !studio.has_soulbeet_server() {
         Some(t.settings_desktop_activity_connect_transfers_hint())
     } else if player.offline_only() {
         Some(t.settings_desktop_activity_offline_transfers_hint())
     } else {
         None
     };
+    let empty = match missing {
+        Some(hint) => rsx! {
+            div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-[20px] text-[13px] text-beet-text-secondary",
+                "{hint}"
+            }
+        },
+        None => rsx! { TransfersEmptyState { hint: t.downloads_empty_inline_hint() } },
+    };
+    DesktopTransfers { list, empty }
+}
+
+#[component]
+pub(super) fn ServerTransfers() -> Element {
+    let t = use_i18n();
+    let DesktopTransfers { list, empty } = use_desktop_transfers();
     rsx! {
         section { aria_label: t.activity_tab_transfers(),
-            if let Some(hint) = nothing {
-                div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 text-[13px] text-beet-text-secondary",
-                    "{hint}"
-                }
-            } else if cards.is_empty() {
-                div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-6 text-center text-[13px] text-beet-text-tertiary",
-                    "{t.settings_desktop_activity_no_transfers()}"
-                }
-            } else {
-                TransferList {
-                    rows: rows(t, &cards),
-                    handlers: ListHandlers {
-                        on_action,
-                        stop: Some(stop),
-                        load_choices,
-                        import,
-                        matches: Some(matches),
-                        sources: None,
-                    },
-                    on_clear: move |()| {
-                        studio.clear_transfer_history(history_items(&studio.transfers_snapshot.peek().cards));
-                    },
-                }
-            }
-        }
-        // Outside the list, which goes with its last row.
-        if let Some(target) = reviewing() {
-            DiscardReview { target, requests, on_close: move |_| reviewing.set(None) }
+            HostedTransfers { hosted: list, empty }
         }
     }
 }
@@ -227,28 +207,59 @@ mod tests {
         DownloadProgress::queued(item.into(), "peer".into(), item.into(), 1).with_state(state)
     }
 
-    fn page(rows_of: Vec<DownloadProgress>) -> String {
-        let mut dom = VirtualDom::new_with_props(
-            |downloads: Vec<DownloadProgress>| {
-                let handlers = ListHandlers {
-                    on_action: use_callback(|_| {}),
-                    stop: None,
-                    load_choices: use_callback(|_| {
-                        Box::pin(std::future::pending())
-                            as Pin<Box<dyn Future<Output = Result<MatchChoices, String>>>>
-                    }),
-                    import: use_callback(|_| {
-                        Box::pin(std::future::pending())
-                            as Pin<Box<dyn Future<Output = Result<(), String>>>>
-                    }),
-                    matches: None,
-                    sources: None,
-                };
-                let cards = transfer_cards(&downloads);
-                rsx! { TransferList { rows: rows(use_i18n(), &cards), handlers, on_clear: |_| {} } }
+    /// The list of these downloads on a server that answers as `answer` does.
+    fn use_list(
+        downloads: Signal<Vec<DownloadProgress>>,
+        answer: Callback<(), Pin<Box<dyn Future<Output = String>>>>,
+    ) -> HostedList {
+        let cards = use_memo(move || transfer_cards(&*downloads.read()));
+        let requests = TransferRequests {
+            stop: use_callback(move |_| {
+                let answer = answer.call(());
+                Box::pin(async move { Err(answer.await) })
+                    as Pin<Box<dyn Future<Output = Result<(), String>>>>
+            }),
+            load_choices: use_callback(move |_| {
+                let answer = answer.call(());
+                Box::pin(async move { Err(answer.await) })
+                    as Pin<Box<dyn Future<Output = Result<MatchChoices, String>>>>
+            }),
+            import: use_callback(move |_| {
+                let answer = answer.call(());
+                Box::pin(async move { Err(answer.await) })
+                    as Pin<Box<dyn Future<Output = Result<(), String>>>>
+            }),
+            discard: DiscardRequests {
+                preview: use_callback(|_| Box::pin(std::future::pending()) as DiscardAnswer),
+                discard: use_callback(|_| Box::pin(std::future::pending()) as DiscardAnswer),
             },
-            rows_of,
-        );
+            dismiss: use_callback(|_| {}),
+            clear: use_callback(|_| {}),
+            diagnostics: Some(use_callback(|job_id: String| {
+                Box::pin(async move { Err(format!("asked about {job_id}")) })
+                    as Pin<Box<dyn Future<Output = Result<JobDiagnostics, String>>>>
+            })),
+            matches: None,
+        };
+        use_hosted_list(cards, vec![], AcquireHandlers::default(), requests)
+    }
+
+    fn silent_page(rows: Vec<DownloadProgress>) -> VirtualDom {
+        VirtualDom::new_with_props(
+            |rows: Vec<DownloadProgress>| {
+                let downloads = use_signal(|| rows);
+                let answer = use_callback(|()| {
+                    Box::pin(std::future::pending()) as Pin<Box<dyn Future<Output = String>>>
+                });
+                let hosted = use_list(downloads, answer);
+                rsx! { HostedTransfers { hosted, empty: rsx! {} } }
+            },
+            rows,
+        )
+    }
+
+    fn page(rows: Vec<DownloadProgress>) -> String {
+        let mut dom = silent_page(rows);
         dom.rebuild_in_place();
         dioxus_ssr::render(&dom)
     }
@@ -281,23 +292,12 @@ mod tests {
                 }]
             });
             use_hook(|| DOWNLOADS.set(Some(downloads)));
-            let handlers = ListHandlers {
-                on_action: use_callback(|_| {}),
-                stop: None,
-                load_choices: use_callback(move |_| {
-                    Box::pin(async move { Err(nothing_kept(notices).await) })
-                        as Pin<Box<dyn Future<Output = Result<MatchChoices, String>>>>
-                }),
-                import: use_callback(move |_| {
-                    Box::pin(async move { Err(nothing_kept(notices).await) })
-                        as Pin<Box<dyn Future<Output = Result<(), String>>>>
-                }),
-                matches: None,
-                sources: None,
-            };
-            let cards = transfer_cards(&*downloads.read());
+            let answer = use_callback(move |()| {
+                Box::pin(nothing_kept(notices)) as Pin<Box<dyn Future<Output = String>>>
+            });
+            let hosted = use_list(downloads, answer);
             rsx! {
-                TransferList { rows: rows(use_i18n(), &cards), handlers, on_clear: |_| {} }
+                HostedTransfers { hosted, empty: rsx! {} }
                 ui::FloatingNotice { notices }
             }
         })
@@ -352,9 +352,9 @@ mod tests {
                     panic!("no button and menu")
                 };
                 if imports {
-                    // The current tags, then the discard, end the menu.
+                    // The current tags, the details and the discard end the menu.
                     let menu = click(&mut dom, dots);
-                    click(&mut dom, menu[menu.len() - 2]);
+                    click(&mut dom, menu[menu.len() - 3]);
                 } else {
                     click(&mut dom, button);
                 }
@@ -412,8 +412,30 @@ mod tests {
             at += found.unwrap_or_else(|| panic!("{text} in {html}"));
         }
         assert_eq!(html.matches("Clear history<").count(), 1, "{html}");
-        // A kept import waits for a choice in both sections that need the listener.
-        assert_eq!(html.matches("Choose match").count(), 2, "{html}");
+        // As on the web, a failed import is tried again and an unsure one asks for its match.
+        assert_eq!(html.matches("Choose match").count(), 1, "{html}");
+        assert_eq!(html.matches("Try again").count(), 1, "{html}");
         assert!(!html.contains("raw words"), "{html}");
+    }
+
+    #[tokio::test]
+    async fn the_details_of_a_download_come_from_the_server_of_the_app() {
+        let mut dom = silent_page(vec![DownloadProgress {
+            job_id: Some("job-1".into()),
+            local_path: Some("/downloads/Night Garden".into()),
+            retryable: true,
+            ..song("Kept.flac", State::ImportSkipped)
+        }]);
+        let clicks: Vec<ElementId> = clickable(dom.rebuild_to_vec()).collect();
+        let menu = click(&mut dom, clicks[1]);
+        click(&mut dom, menu[menu.len() - 2]);
+        let html = dioxus_ssr::render(&dom);
+        for told in [
+            "Details for Kept",
+            "/downloads/Night Garden",
+            "asked about job-1",
+        ] {
+            assert!(html.contains(told), "{told} in {html}");
+        }
     }
 }

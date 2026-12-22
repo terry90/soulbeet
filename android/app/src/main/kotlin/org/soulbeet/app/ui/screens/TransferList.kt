@@ -200,6 +200,7 @@ private fun SectionHeading(section: FfiTransferSection, listWidth: Dp, onClearHi
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val (title, hint) = when (section) {
+        FfiTransferSection.NEEDS_SOURCE -> R.string.downloads_needs_source to R.string.downloads_needs_source_hint
         FfiTransferSection.NEEDS_MATCH -> R.string.downloads_state_needs_match to R.string.downloads_needs_match_hint
         FfiTransferSection.FAILED -> R.string.downloads_state_failed to null
         FfiTransferSection.IN_PROGRESS -> R.string.downloads_state_in_progress to null
@@ -209,7 +210,7 @@ private fun SectionHeading(section: FfiTransferSection, listWidth: Dp, onClearHi
         Row(verticalAlignment = Alignment.CenterVertically) {
             // With how far inside its icon the drawing starts, which is where the cards do.
             val icon: Triple<ImageVector, Color, Dp>? = when (section) {
-                FfiTransferSection.NEEDS_MATCH -> Triple(Icons.Outlined.WarningAmber, colors.gold, 0.75.dp)
+                FfiTransferSection.NEEDS_SOURCE, FfiTransferSection.NEEDS_MATCH -> Triple(Icons.Outlined.WarningAmber, colors.gold, 0.75.dp)
                 FfiTransferSection.FAILED -> Triple(Icons.Outlined.ErrorOutline, colors.crimsonText, 1.5.dp)
                 else -> null
             }
@@ -267,7 +268,7 @@ private enum class MainAction(@StringRes val label: Int) {
 }
 
 private fun FfiTransferGroup.needsAttention() =
-    section == FfiTransferSection.NEEDS_MATCH || section == FfiTransferSection.FAILED
+    section < FfiTransferSection.IN_PROGRESS
 
 private fun FfiTransferGroup.mainAction(): MainAction? = when {
     !needsAttention() -> null
@@ -479,7 +480,7 @@ private fun RowEnd(group: FfiTransferGroup, rowWidth: Dp, onStop: (List<FfiTrans
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     when (group.section) {
-        FfiTransferSection.NEEDS_MATCH, FfiTransferSection.FAILED -> {}
+        FfiTransferSection.NEEDS_SOURCE, FfiTransferSection.NEEDS_MATCH, FfiTransferSection.FAILED -> {}
         FfiTransferSection.IN_PROGRESS -> {
             val stoppable = group.items.filter { it.canCancel }
             if (stoppable.isEmpty()) {

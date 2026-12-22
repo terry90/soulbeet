@@ -10,7 +10,8 @@ use serde_json::{json, Value};
 use shared::download::{
     apply_discard, apply_snapshot, clear_history, dismiss_rows, AcquireAndPlayEvent,
     AutoDownloadEvent, DiscardOutcome, DiscardReply, DownloadEvent, DownloadProgress,
-    DownloadState, ImportChoice, ImportRefusal, IndexState, KeptImport, MatchChoices, SkipKind,
+    DownloadState, ImportChoice, ImportRefusal, IndexState, JobDiagnostics, KeptImport,
+    MatchChoices, SkipKind,
 };
 use shared::events::{CurationPatch, DomainRevisions, StateDomain};
 use shared::navidrome::DiscoveryProgress;
@@ -481,6 +482,21 @@ impl TransfersClient {
             return Err(self.import_refused(item, resp).await);
         }
         Ok(resp.json::<MatchChoices>().await?)
+    }
+
+    /// What the server recorded about a download (`POST /api/downloads/diagnostics`).
+    pub async fn job_diagnostics(&self, job_id: &str) -> CoreResult<JobDiagnostics> {
+        let url = self.endpoint_url("/api/downloads/diagnostics")?;
+        let body = json!({ "job_id": job_id });
+        let resp = self.authorized_post(&url).await.json(&body).send().await?;
+        if !resp.status().is_success() {
+            let status = resp.status().as_u16();
+            return Err(transfer_refused(
+                status,
+                &resp.text().await.unwrap_or_default(),
+            ));
+        }
+        Ok(resp.json().await?)
     }
 
     /// Resolves a skipped or failed import (`POST /api/downloads/retry-import`).
@@ -1003,7 +1019,7 @@ pub(crate) fn build_snapshot(
     TransferSnapshot {
         connected,
         active_count: count(items.iter().filter(|item| item.is_active).count()),
-        needs_attention_count: count(attention_count(raw_rows.values())),
+        needs_attention_count: count(attention_count(&cards)),
         items,
         cards,
     }
@@ -1249,6 +1265,18 @@ mod tests {
             })
         }
 
+        async fn diagnostics_handler(Json(payload): Json<Value>) -> Json<JobDiagnostics> {
+            assert_eq!(payload, json!({ "job_id": "job-1" }));
+            Json(JobDiagnostics {
+                job_id: "job-1".into(),
+                state: "failed".into(),
+                failure: None,
+                attempts: vec![],
+                search_stats: None,
+                timeline: vec![],
+            })
+        }
+
         async fn retry_handler(Json(payload): Json<Value>) -> StatusCode {
             assert_eq!(payload["item"], "Artist/Album/01 - Song.flac");
             assert_eq!(payload["choice"], "AsIs");
@@ -1272,6 +1300,7 @@ mod tests {
             .route("/api/downloads/updates", get(ws_handler))
             .route("/api/downloads/cancel", post(cancel_handler))
             .route("/api/downloads/import-choices", post(choices_handler))
+            .route("/api/downloads/diagnostics", post(diagnostics_handler))
             .route("/api/downloads/retry-import", post(retry_handler))
             .route("/api/users/password", post(password_handler));
 
@@ -1314,6 +1343,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(choices.kind, MatchKind::Album);
+        assert_eq!(client.job_diagnostics("job-1").await.unwrap().state, "failed");
         client
             .resolve_import_choice("Artist/Album/01 - Song.flac", ImportChoice::AsIs)
             .await

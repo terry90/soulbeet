@@ -1010,6 +1010,8 @@
     <string name="downloads_finding_matches">Treffer werden gesucht…</string>
     <string name="downloads_hide_matches">Treffer ausblenden</string>
     <string name="downloads_needs_match_hint">Wähle die richtige Veröffentlichung, um diese Titel zu deiner Mediathek hinzuzufügen.</string>
+    <string name="downloads_needs_source">Quelle nötig</string>
+    <string name="downloads_needs_source_hint">Wähle, woher dieser Titel geladen werden soll.</string>
     <string name="downloads_percent">%1$s %%</string>
     <string name="downloads_problem_added_with_problem">Zur Mediathek hinzugefügt, aber nicht alles hat geklappt</string>
     <string name="downloads_problem_already_owned">Bereits in deiner Mediathek</string>

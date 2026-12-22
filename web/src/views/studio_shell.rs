@@ -75,9 +75,7 @@ pub(crate) fn acquire_transfer_rows(
 #[derive(Clone, Copy)]
 pub(crate) struct StudioBackHistory(pub Signal<Vec<Route>>);
 
-/// Counts items requiring user attention across downloads (non-AlreadyInLibrary `ImportSkipped`
-/// and `Failed`, deduplicated by non-empty `batch_id` so multi-track albums count once) and
-/// acquisitions awaiting manual source choice (`NeedsManualChoice`) or failed (`Failed`).
+/// How many downloads and Instant Play requests wait for their listener.
 #[cfg(test)]
 fn count_needs_attention(
     downloads: &std::collections::HashMap<String, shared::download::DownloadProgress>,
@@ -2092,7 +2090,8 @@ mod tests {
         })
         .collect();
 
-        let dl_count = shared::transfers::attention_count(downloads.values());
+        let cards = shared::transfers::transfer_cards(downloads.values());
+        let dl_count = shared::transfers::attention_count(&cards);
         let extra_count = crate::web_player::count_acquire_needs_attention(acquires.values());
         let shell_count = count_needs_attention(&downloads, &acquires);
 

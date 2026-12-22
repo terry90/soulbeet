@@ -1010,6 +1010,8 @@
     <string name="downloads_finding_matches">Buscando coincidencias…</string>
     <string name="downloads_hide_matches">Ocultar coincidencias</string>
     <string name="downloads_needs_match_hint">Elige el lanzamiento correcto para añadir estas canciones a tu biblioteca.</string>
+    <string name="downloads_needs_source">Necesita fuente</string>
+    <string name="downloads_needs_source_hint">Elige de dónde descargar esta canción.</string>
     <string name="downloads_percent">%1$s %%</string>
     <string name="downloads_problem_added_with_problem">Añadido a tu biblioteca, pero no todo salió bien</string>
     <string name="downloads_problem_already_owned">Ya está en tu biblioteca</string>

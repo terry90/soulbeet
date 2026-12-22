@@ -710,12 +710,10 @@ impl WebStudioContext {
         count_acquire_needs_attention(self.acquire_states.read().values())
     }
 
-    /// Count of grouped downloads and Acquire & Play requests currently awaiting user
-    /// action (`ImportSkipped` excluding `AlreadyInLibrary`, `Failed`, `NeedsManualChoice`,
-    /// or failed Acquire & Play requests).
+    /// How many downloads and Instant Play requests wait for their listener.
     pub fn needs_attention_count(&self) -> usize {
-        let dl_count = shared::transfers::attention_count(self.downloads.read().values());
-        dl_count + self.acquire_needs_attention_count()
+        let cards = shared::transfers::transfer_cards(self.downloads.read().values());
+        shared::transfers::attention_count(&cards) + self.acquire_needs_attention_count()
     }
 
     /// Pending rolling discovery tracks for core Triage surfaces, excluding seasonal pack tracks

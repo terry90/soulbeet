@@ -2378,6 +2378,7 @@ impl From<TransferItem> for FfiTransferItem {
 /// The sections of the list, in its order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiTransferSection {
+    NeedsSource,
     NeedsMatch,
     Failed,
     InProgress,
@@ -2387,6 +2388,7 @@ pub enum FfiTransferSection {
 impl From<TransferSection> for FfiTransferSection {
     fn from(v: TransferSection) -> Self {
         match v {
+            TransferSection::NeedsSource => Self::NeedsSource,
             TransferSection::NeedsMatch => Self::NeedsMatch,
             TransferSection::Failed => Self::Failed,
             TransferSection::InProgress => Self::InProgress,

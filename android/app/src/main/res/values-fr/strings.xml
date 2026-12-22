@@ -1010,6 +1010,8 @@
     <string name="downloads_finding_matches">Recherche des éditions…</string>
     <string name="downloads_hide_matches">Masquer les éditions</string>
     <string name="downloads_needs_match_hint">Choisissez la bonne édition pour ajouter ces titres à votre bibliothèque.</string>
+    <string name="downloads_needs_source">Source à choisir</string>
+    <string name="downloads_needs_source_hint">Choisissez d\'où télécharger ce titre.</string>
     <string name="downloads_percent">%1$s %%</string>
     <string name="downloads_problem_added_with_problem">Ajouté à votre bibliothèque, mais tout n\'a pas fonctionné</string>
     <string name="downloads_problem_already_owned">Déjà dans votre bibliothèque</string>

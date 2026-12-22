@@ -10,6 +10,7 @@ use shared::download::{
     ImportRefusal, KeptImport, MatchChoices,
 };
 use shared::transfers::{can_stop, history_items, transfer_cards, TransferCard, TransferRefusal};
+pub use shared::transfers::{TransferAction, TransferSection};
 use soulbeet_i18n::{use_i18n, Translator};
 
 mod details;
@@ -18,16 +19,15 @@ mod discard;
 mod list;
 mod picker;
 mod rows;
-pub use details::{DetailsDialog, RowDetails};
-pub use diagnostics::JobDiagnosticsPanel;
+pub use details::{DetailsDialog, LiveDetails, RowDetails};
+pub use diagnostics::{DiagnosticsLoader, JobDiagnosticsPanel};
 pub use discard::{
     read_discard, read_preview, DiscardAnswer, DiscardRequests, DiscardReview, DiscardTarget,
 };
 pub use list::{ImportHandler, ListHandlers, MatchesShown, StopHandler, TransferList};
 pub use picker::{ChoicesLoader, MatchPicker};
 pub use rows::{
-    refusal_text, transfer_row, AcquireStage, AcquireTransferRow, ImportTarget, ListRow,
-    ListSection, RowEnd, RowOptions, TransferAction,
+    refusal_text, transfer_row, AcquireStage, AcquireTransferRow, ImportTarget, ListRow, RowEnd,
 };
 
 use crate::{
@@ -54,38 +54,48 @@ enum OpenDialog {
     Discard(DiscardTarget),
 }
 
-/// The web list with what it needs around it, so the drawer and Activity stay the same.
-#[derive(Clone, PartialEq)]
-struct HostedList {
-    downloads: Panel,
-    acquire_items: Vec<AcquireTransferRow>,
-    handlers: ListHandlers,
-    discard: DiscardRequests,
-    dialog: Signal<Option<OpenDialog>>,
+/// What a list asks the server, in the way of its client.
+#[derive(Clone, Copy, PartialEq)]
+pub struct TransferRequests {
+    pub stop: StopHandler,
+    pub load_choices: ChoicesLoader,
+    pub import: ImportHandler,
+    pub discard: DiscardRequests,
+    /// Takes failures with nothing kept off the list.
+    pub dismiss: Callback<Vec<String>>,
+    /// Takes finished songs off the list.
+    pub clear: Callback<Vec<String>>,
+    /// None asks the server of the page.
+    pub diagnostics: Option<DiagnosticsLoader>,
+    /// Shows the matches in place of the shared picker.
+    pub matches: Option<Callback<MatchesShown, Element>>,
 }
 
 /// What the page does with an Instant Play request, by its key.
-#[derive(Clone, Copy, PartialEq)]
-struct AcquireHandlers {
-    on_pick_source: Option<EventHandler<String>>,
-    on_retry: Option<EventHandler<String>>,
-    on_dismiss: Option<EventHandler<String>>,
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct AcquireHandlers {
+    pub on_pick_source: Option<EventHandler<String>>,
+    pub on_retry: Option<EventHandler<String>>,
+    pub on_dismiss: Option<EventHandler<String>>,
 }
 
-fn card_of(downloads: Panel, key: &str) -> Option<TransferCard> {
-    (transfer_cards(downloads.peek().values()).into_iter()).find(|card| card.key == key)
+/// A list with what it needs around it, so the drawer and Activity stay the same.
+#[derive(Clone, PartialEq)]
+pub struct HostedList {
+    cards: Memo<Vec<TransferCard>>,
+    acquire_items: Vec<AcquireTransferRow>,
+    handlers: ListHandlers,
+    requests: TransferRequests,
+    dialog: Signal<Option<OpenDialog>>,
 }
 
-fn use_hosted_list(
-    mut downloads: Panel,
+pub fn use_hosted_list(
+    cards: Memo<Vec<TransferCard>>,
     acquire_items: Vec<AcquireTransferRow>,
     acquire: AcquireHandlers,
+    requests: TransferRequests,
 ) -> HostedList {
-    let t = use_i18n();
-    let auth = try_use_context::<Auth>();
-    let notices = try_use_context::<Notices>();
     let mut dialog = use_signal(|| None::<OpenDialog>);
-
     let asked = acquire_items.clone();
     let on_action = use_callback(move |(key, action): (String, TransferAction)| {
         if action == TransferAction::Details {
@@ -104,13 +114,11 @@ fn use_hosted_list(
             }
             return;
         }
-        let Some(card) = card_of(downloads, &key) else {
+        let Some(card) = cards.peek().iter().find(|card| card.key == key).cloned() else {
             return;
         };
         match action {
-            TransferAction::RemoveFromList => {
-                dismiss_rows(&mut downloads.write(), &card.removable());
-            }
+            TransferAction::RemoveFromList => requests.dismiss.call(card.removable()),
             TransferAction::Discard => dialog.set(card.kept().map(|row| {
                 OpenDialog::Discard(DiscardTarget {
                     item: row.item.clone(),
@@ -120,7 +128,27 @@ fn use_hosted_list(
             _ => {}
         }
     });
+    HostedList {
+        cards,
+        acquire_items,
+        handlers: ListHandlers {
+            on_action,
+            stop: Some(requests.stop),
+            load_choices: requests.load_choices,
+            import: requests.import,
+            matches: requests.matches,
+            sources: None,
+        },
+        requests,
+        dialog,
+    }
+}
 
+/// The requests of the web, which go to the server of the page.
+fn use_page_requests(mut downloads: Panel) -> TransferRequests {
+    let t = use_i18n();
+    let auth = try_use_context::<Auth>();
+    let notices = try_use_context::<Notices>();
     let stop = use_callback(
         move |items: Vec<String>| -> Pin<Box<dyn Future<Output = Result<(), String>>>> {
             Box::pin(async move {
@@ -149,7 +177,6 @@ fn use_hosted_list(
             })
         },
     );
-
     let mut refused = move |item: &str, choice: &ImportChoice, error: &ServerFnError| -> String {
         let reason = note_refusal(&mut downloads.write(), item, choice, error, t);
         // A row whose files are gone starts over with what is left to do, and cannot say why.
@@ -176,20 +203,19 @@ fn use_hosted_list(
             })
         },
     );
-
-    HostedList {
-        downloads,
-        acquire_items,
-        handlers: ListHandlers {
-            on_action,
-            stop: Some(stop),
-            load_choices,
-            import,
-            matches: None,
-            sources: None,
-        },
+    TransferRequests {
+        stop,
+        load_choices,
+        import,
         discard: use_discard_requests(downloads),
-        dialog,
+        dismiss: use_callback(move |items: Vec<String>| {
+            dismiss_rows(&mut downloads.write(), &items);
+        }),
+        clear: use_callback(move |items: Vec<String>| {
+            clear_history(&mut downloads.write(), &items);
+        }),
+        diagnostics: None,
+        matches: None,
     }
 }
 
@@ -216,60 +242,49 @@ fn use_discard_requests(mut downloads: Panel) -> DiscardRequests {
     }
 }
 
-/// The list, or what stands in for it while there is none.
+/// The list, or `empty` while there is none, with its dialogs beside it: an update of a row does
+/// not take them away.
 #[component]
-fn TransfersBody(hosted: HostedList, empty_hint: &'static str, loaded: bool) -> Element {
+pub fn HostedTransfers(hosted: HostedList, empty: Element) -> Element {
+    rsx! {
+        TransfersBody { hosted: hosted.clone(), empty }
+        TransferDialogs { hosted }
+    }
+}
+
+#[component]
+fn TransfersBody(hosted: HostedList, empty: Element) -> Element {
     let t = use_i18n();
-    let mut downloads = hosted.downloads;
-    let options = RowOptions {
-        retry_and_details: true,
-    };
+    let cards = hosted.cards;
+    let shown = cards.read();
+    let songs = || shown.iter().flat_map(|card| &card.rows);
     let mut rows: Vec<ListRow> = (hosted.acquire_items.iter())
-        .filter(|item| !item.is_downloading_as_one_of(downloads.read().values()))
+        .filter(|item| !item.is_downloading_as_one_of(songs()))
         .map(|item| rows::acquire_row(t, item))
         .collect();
-    rows.extend(
-        (transfer_cards(downloads.read().values()).iter())
-            .map(|card| transfer_row(t, card, options)),
-    );
+    rows.extend(shown.iter().map(|card| transfer_row(t, card)));
     if rows.is_empty() {
-        return if loaded {
-            rsx! { TransfersEmptyState { hint: empty_hint } }
-        } else {
-            rsx! {
-                div {
-                    role: "status",
-                    aria_busy: "true",
-                    class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 flex items-center gap-2 text-[13px] text-beet-text-tertiary",
-                    IconLoader { size: 14 }
-                    span { "{t.downloads_loading_active()}" }
-                }
-            }
-        };
+        return empty;
     }
     rsx! {
         TransferList {
             rows,
             handlers: hosted.handlers,
-            on_clear: move |()| {
-                let items = history_items(&transfer_cards(downloads.peek().values()));
-                clear_history(&mut downloads.write(), &items);
-            },
+            on_clear: move |()| hosted.requests.clear.call(history_items(&cards.peek())),
         }
     }
 }
 
-/// The dialogs of a list, beside it: an update of a row does not take them away.
 #[component]
 fn TransferDialogs(hosted: HostedList) -> Element {
     let t = use_i18n();
     let mut dialog = hosted.dialog;
     match dialog() {
         Some(OpenDialog::Discard(target)) => rsx! {
-            DiscardReview { target, requests: hosted.discard, on_close: move |_| dialog.set(None) }
+            DiscardReview { target, requests: hosted.requests.discard, on_close: move |_| dialog.set(None) }
         },
         Some(OpenDialog::Details(key)) => {
-            let cards = transfer_cards(hosted.downloads.read().values());
+            let cards = hosted.cards.read();
             let details = (cards.iter().find(|card| card.key == key))
                 .map(|card| details::transfer_details(t, card))
                 .or_else(|| {
@@ -277,19 +292,39 @@ fn TransferDialogs(hosted: HostedList) -> Element {
                         .find(|item| item.list_key() == key)
                         .map(AcquireTransferRow::details)
                 });
-            match details {
-                Some(details) => {
-                    rsx! { DetailsDialog { details, on_close: move |_| dialog.set(None) } }
+            rsx! {
+                LiveDetails {
+                    key: "{key}",
+                    details,
+                    load_diagnostics: hosted.requests.diagnostics,
+                    on_close: move |_| dialog.set(None),
                 }
-                None => rsx! {},
             }
         }
         None => rsx! {},
     }
 }
 
+/// What stands in for the web list until it is known, and while nothing is on it.
 #[component]
-fn TransfersEmptyState(hint: &'static str) -> Element {
+fn NoTransfers(hint: &'static str, loaded: bool) -> Element {
+    let t = use_i18n();
+    if loaded {
+        return rsx! { TransfersEmptyState { hint } };
+    }
+    rsx! {
+        div {
+            role: "status",
+            aria_busy: "true",
+            class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-[16px] flex items-center gap-[8px] text-[13px] text-beet-text-tertiary",
+            IconLoader { size: 14 }
+            span { "{t.downloads_loading_active()}" }
+        }
+    }
+}
+
+#[component]
+pub fn TransfersEmptyState(hint: &'static str) -> Element {
     let t = use_i18n();
     rsx! {
         div { class: "flex flex-col items-center justify-center text-center py-12 px-6 rounded-[12px] bg-beet-surface border border-beet-border-subtle",
@@ -331,18 +366,51 @@ pub struct DownloadsProps {
     pub loaded: bool,
 }
 
+fn use_page_list(
+    downloads: Panel,
+    acquire_items: Vec<AcquireTransferRow>,
+    acquire: AcquireHandlers,
+) -> HostedList {
+    let cards = use_memo(move || transfer_cards(downloads.read().values()));
+    use_hosted_list(cards, acquire_items, acquire, use_page_requests(downloads))
+}
+
+/// The drawer of the web.
 #[component]
-pub fn Downloads(mut props: DownloadsProps) -> Element {
+pub fn Downloads(props: DownloadsProps) -> Element {
     let t = use_i18n();
-    let hosted = use_hosted_list(
+    let hosted = use_page_list(
         props.downloads,
-        props.acquire_items.clone(),
+        props.acquire_items,
         AcquireHandlers {
             on_pick_source: props.on_pick_acquire_source,
             on_retry: props.on_retry_acquire,
             on_dismiss: props.on_dismiss_acquire,
         },
     );
+    rsx! {
+        TransfersDrawer {
+            is_open: props.is_open,
+            return_focus_to: props.return_focus_to,
+            on_open_activity: props.on_open_activity,
+            hosted,
+            empty: rsx! { NoTransfers { hint: t.downloads_empty_drawer_hint(), loaded: props.loaded } },
+        }
+    }
+}
+
+/// The Transfers list over the page, from the right.
+#[component]
+pub fn TransfersDrawer(
+    mut is_open: Signal<bool>,
+    /// Where focus goes back to once the drawer closes: the toggle that opened it.
+    return_focus_to: ReadSignal<Option<Rc<MountedData>>>,
+    #[props(default)] on_open_activity: Option<EventHandler<()>>,
+    hosted: HostedList,
+    /// What stands in for the list while nothing is on it.
+    empty: Element,
+) -> Element {
+    let t = use_i18n();
 
     // Keys and screen readers start in the drawer once it opens, and go
     // back to the toggle when it closes (including via external Escape):
@@ -350,21 +418,21 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
     let mut close_button = use_signal(|| None::<Rc<MountedData>>);
     let mut was_open = use_signal(|| false);
     use_effect(move || {
-        let now_open = (props.is_open)();
+        let now_open = is_open();
         let prev_open = *was_open.peek();
         if now_open && !prev_open {
             focus(close_button.peek().clone());
         } else if !now_open && prev_open {
-            focus(props.return_focus_to.peek().clone());
+            focus(return_focus_to.peek().clone());
         }
         was_open.set(now_open);
     });
     let mut close_drawer = move || {
-        props.is_open.set(false);
-        focus(props.return_focus_to.peek().clone());
+        is_open.set(false);
+        focus(return_focus_to.peek().clone());
     };
 
-    let open = (*props.is_open)();
+    let open = is_open();
     // Closed, it turns hidden once the fade ends, so browsers neither paint
     // nor composite it, and inert right away, so clicks, keys and screen
     // readers pass it by while it fades. Opening shows it at once, so its
@@ -426,10 +494,10 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
 
           // Content
           div { class: "flex-1 overflow-y-auto studio-scrollbar px-[16px] py-[20px]",
-            TransfersBody { hosted: hosted.clone(), empty_hint: t.downloads_empty_drawer_hint(), loaded: props.loaded }
+            TransfersBody { hosted: hosted.clone(), empty }
           }
 
-          if let Some(open_activity) = props.on_open_activity {
+          if let Some(open_activity) = on_open_activity {
             div { class: "px-[16px] py-[12px] border-t border-beet-border-subtle shrink-0 flex",
               button {
                 r#type: "button",
@@ -453,7 +521,7 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
     }
 }
 
-/// The Transfers list of the Activity page.
+/// The Transfers list on the Activity page of the web.
 #[component]
 pub fn InlineTransfers(
     downloads: Panel,
@@ -464,7 +532,7 @@ pub fn InlineTransfers(
     #[props(default = true)] loaded: bool,
 ) -> Element {
     let t = use_i18n();
-    let hosted = use_hosted_list(
+    let hosted = use_page_list(
         downloads,
         acquire_items,
         AcquireHandlers {
@@ -474,8 +542,10 @@ pub fn InlineTransfers(
         },
     );
     rsx! {
-        TransfersBody { hosted: hosted.clone(), empty_hint: t.downloads_empty_inline_hint(), loaded }
-        TransferDialogs { hosted }
+        HostedTransfers {
+            hosted,
+            empty: rsx! { NoTransfers { hint: t.downloads_empty_inline_hint(), loaded } },
+        }
     }
 }
 
@@ -922,7 +992,10 @@ mod tests {
                 .filter(|row| matches!(row.item.as_str(), "album/listed" | "album/failed"))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(shared::transfers::attention_count(&rows()), 1);
+        assert_eq!(
+            shared::transfers::attention_count(&transfer_cards(&rows())),
+            1
+        );
         // First the failure, then what is history without it.
         assert_eq!(
             taken_by_two_clicks(rows()),
@@ -937,7 +1010,8 @@ mod tests {
         assert!(html.contains("Completed"), "{html}");
         dom.in_runtime(|| {
             let list = LIST.with(|list| list.borrow().unwrap());
-            assert_eq!(shared::transfers::attention_count(list.peek().values()), 0);
+            let cards = transfer_cards(list.peek().values());
+            assert_eq!(shared::transfers::attention_count(&cards), 0);
         });
     }
 
@@ -967,6 +1041,32 @@ mod tests {
         let html = dioxus_ssr::render(&dom);
         assert!(html.contains("Discard downloaded files</h2>"), "{html}");
         assert_eq!(left(&dom).len(), 1);
+    }
+
+    #[test]
+    fn details_stay_until_they_are_closed_while_their_row_comes_and_goes() {
+        let song = || {
+            row(
+                "Hollow Pines/Night Garden/01 Cold Frame.flac",
+                DownloadState::InProgress,
+            )
+        };
+        let show = |dom: &mut VirtualDom, rows: Vec<DownloadProgress>| {
+            let mut list = LIST.with(|list| list.borrow().unwrap());
+            dom.in_scope(ScopeId::ROOT, || list.set(panel(rows)));
+            crate::settle_and_find(dom, "click")
+        };
+        let mut dom = inline(vec![song()]);
+        let clicks = crate::listeners(&mut dom, "click");
+        let opened = crate::click_and_find(&mut dom, *clicks.last().unwrap(), "click");
+        let is_open = |dom: &VirtualDom| dioxus_ssr::render(dom).contains("Details for Cold Frame");
+        assert!(is_open(&dom));
+        show(&mut dom, vec![]);
+        assert!(is_open(&dom));
+        crate::click(&mut dom, *opened.last().unwrap());
+        assert!(!is_open(&dom));
+        show(&mut dom, vec![song()]);
+        assert!(!is_open(&dom));
     }
 
     #[test]

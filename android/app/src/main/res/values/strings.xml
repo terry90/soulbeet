@@ -1010,6 +1010,8 @@
     <string name="downloads_finding_matches">Finding matches…</string>
     <string name="downloads_hide_matches">Hide matches</string>
     <string name="downloads_needs_match_hint">Choose the right release to add these tracks to your library.</string>
+    <string name="downloads_needs_source">Needs a source</string>
+    <string name="downloads_needs_source_hint">Pick where to download this song from.</string>
     <string name="downloads_percent">%1$s%%</string>
     <string name="downloads_problem_added_with_problem">Added to your library, but not everything worked</string>
     <string name="downloads_problem_already_owned">Already in your library</string>

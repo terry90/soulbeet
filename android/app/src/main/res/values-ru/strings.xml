@@ -1058,6 +1058,8 @@
     <string name="downloads_finding_matches">Поиск совпадений…</string>
     <string name="downloads_hide_matches">Скрыть совпадения</string>
     <string name="downloads_needs_match_hint">Выберите правильный релиз, чтобы добавить эти треки в медиатеку.</string>
+    <string name="downloads_needs_source">Нужен источник</string>
+    <string name="downloads_needs_source_hint">Выберите, откуда скачать этот трек.</string>
     <string name="downloads_percent">%1$s%%</string>
     <string name="downloads_problem_added_with_problem">Добавлено в медиатеку, но не все получилось</string>
     <string name="downloads_problem_already_owned">Уже в медиатеке</string>

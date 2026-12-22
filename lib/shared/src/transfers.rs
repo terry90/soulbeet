@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::backends::{self, BackendMeta, Delivery};
 use crate::download::{
     batch_album, DownloadProgress, DownloadState, ImportChoice, ImportRefusal, IndexState, SkipKind,
 };
@@ -14,6 +15,7 @@ use crate::failure::{Failure, FailureCode, Stage};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TransferSection {
+    NeedsSource,
     NeedsMatch,
     Failed,
     InProgress,
@@ -23,8 +25,32 @@ pub enum TransferSection {
 impl TransferSection {
     /// Whether it waits for its listener, which the badges count.
     pub fn needs_attention(self) -> bool {
-        matches!(self, Self::NeedsMatch | Self::Failed)
+        matches!(self, Self::NeedsSource | Self::NeedsMatch | Self::Failed)
     }
+}
+
+/// What a row of the list offers, in the order of its menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TransferAction {
+    PickSource,
+    /// The same request once more: the kept import, else what the list itself knows how to repeat.
+    TryAgain,
+    MatchAgain,
+    ChooseMatch,
+    CurrentTags,
+    /// Stops the songs of an album that still download behind the one it waits for.
+    StopDownloads,
+    Details,
+    RemoveFromList,
+    /// Opens the review of a discard. By itself it deletes nothing.
+    Discard,
+}
+
+/// The button of a row, and what is behind its dots.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TransferOffer {
+    pub main: Option<TransferAction>,
+    pub menu: Vec<TransferAction>,
 }
 
 /// Where one song stands.
@@ -160,7 +186,8 @@ fn whole_percent(percent: f64) -> u8 {
     percent.round().clamp(0.0, 100.0) as u8
 }
 
-fn problem(row: &DownloadProgress) -> TransferProblem {
+/// Why a row is under Failed.
+pub fn problem(row: &DownloadProgress) -> TransferProblem {
     use FailureCode as Code;
     use TransferProblem as Problem;
     match row.state {
@@ -180,10 +207,11 @@ fn problem(row: &DownloadProgress) -> TransferProblem {
             Code::TransferRejectedNotShared
             | Code::TransferRejectedPeerBusy
             | Code::TransferRejectedFailureLimit
-            | Code::TransferRejectedOther
-            | Code::SourceFileChanged,
+            | Code::TransferRejectedOther,
             _,
-        )) => Problem::SourceRefused,
+        ))
+        | Some((Code::SourceFileChanged, Stage::Transfer)) => Problem::SourceRefused,
+        Some((Code::SourceFileChanged, _)) => Problem::NotAdded,
         Some((Code::TransferTimedOut | Code::TransferStuckInRemoteQueue, _)) => {
             Problem::TookTooLong
         }
@@ -202,6 +230,47 @@ fn problem(row: &DownloadProgress) -> TransferProblem {
         _ if row.retryable => Problem::NotAdded,
         _ => Problem::DownloadFailed,
     }
+}
+
+/// How a song ended.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SongResult<'a> {
+    Failure(&'a Failure),
+    /// In the words of the server.
+    Said(&'a str),
+    InLibrary,
+    Cancelled,
+}
+
+fn song_result(row: &DownloadProgress) -> Option<SongResult<'_>> {
+    let failure = match &row.index {
+        Some(IndexState::Failed(failure)) => Some(failure),
+        _ => row.failure.as_ref(),
+    };
+    if let Some(failure) = failure {
+        return Some(SongResult::Failure(failure));
+    }
+    if let Some(said) = row.error.as_deref().filter(|_| !row.in_flight()) {
+        return Some(SongResult::Said(said));
+    }
+    match song_status(row) {
+        SongStatus::InLibrary => Some(SongResult::InLibrary),
+        SongStatus::Cancelled => Some(SongResult::Cancelled),
+        _ => None,
+    }
+}
+
+/// The technical side of a card, which the list itself leaves out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TransferDetails {
+    pub service: Option<&'static BackendMeta>,
+    pub sources: Vec<String>,
+    pub size_bytes: u64,
+    pub speed_bps: f64,
+    pub file: Option<String>,
+    pub kept_in: Option<String>,
+    pub output: Option<String>,
+    pub job_id: Option<String>,
 }
 
 /// One download on the list: an album, or a song by itself. It is in one section only.
@@ -241,8 +310,94 @@ impl TransferCard {
             .unwrap_or(TransferSection::Completed)
     }
 
+    /// What it offers, the same on every client.
+    pub fn offer(&self) -> TransferOffer {
+        use TransferAction as Action;
+        let section = self.section();
+        if !section.needs_attention() {
+            return TransferOffer::default();
+        }
+        let (main, mut menu) = match self.importable() {
+            Some(_) if section == TransferSection::Failed => (
+                Some(Action::TryAgain),
+                vec![Action::ChooseMatch, Action::CurrentTags],
+            ),
+            Some(_) => (
+                Some(Action::ChooseMatch),
+                vec![Action::MatchAgain, Action::CurrentTags],
+            ),
+            None if self.removable().is_empty() => (None, vec![]),
+            None => (Some(Action::RemoveFromList), vec![]),
+        };
+        if self.still_downloading() > 0 {
+            menu.push(Action::StopDownloads);
+        }
+        menu.push(Action::Details);
+        if self.kept().is_some() {
+            menu.push(Action::Discard);
+        }
+        TransferOffer { main, menu }
+    }
+
+    /// Whether pressing the row itself opens its details. An album shows its songs instead.
+    pub fn opens_details(&self) -> bool {
+        !self.is_album && !self.section().needs_attention()
+    }
+
+    pub fn details(&self) -> TransferDetails {
+        let kept = self.kept();
+        let main = kept.unwrap_or(&self.rows[0]);
+        let mut sources: Vec<String> = Vec::new();
+        for source in self.rows.iter().map(|row| row.source.trim()) {
+            if !source.is_empty() && !sources.iter().any(|known| known == source) {
+                sources.push(source.to_string());
+            }
+        }
+        TransferDetails {
+            service: main.backend.as_deref().and_then(backends::meta),
+            sources,
+            size_bytes: self.rows.iter().map(|row| row.size).sum(),
+            speed_bps: (self.rows.iter())
+                .filter(|row| row.state == DownloadState::InProgress)
+                .map(|row| row.speed.max(0.0))
+                .sum(),
+            file: (!self.is_album).then(|| main.item.clone()),
+            kept_in: kept.and_then(|row| row.local_path.clone()),
+            output: main.import_output.clone(),
+            job_id: (main.job_id.clone())
+                .or_else(|| self.rows.iter().find_map(|row| row.job_id.clone())),
+        }
+    }
+
+    /// Every different result as `say` words it, with the songs it is about.
+    pub fn results<T: PartialEq>(
+        &self,
+        say: impl Fn(&DownloadProgress, SongResult<'_>) -> T,
+    ) -> Vec<(T, Vec<String>)> {
+        let mut found: Vec<(T, Vec<String>)> = Vec::new();
+        for row in &self.rows {
+            let Some(result) = song_result(row).map(|result| say(row, result)) else {
+                continue;
+            };
+            let song = self.song_title(row);
+            match found.iter_mut().find(|(known, _)| *known == result) {
+                Some((_, songs)) => songs.push(song),
+                None => found.push((result, vec![song])),
+            }
+        }
+        found
+    }
+
+    /// The service of its songs that has lossy files only, if there is one.
+    pub fn lossy_service(&self) -> Option<&'static BackendMeta> {
+        (self.rows.iter())
+            .filter_map(|row| backends::meta(row.backend.as_deref()?))
+            .find(|service| service.delivery == Delivery::LossyOnly)
+    }
+
     pub fn note(&self) -> Option<TransferNote> {
         match self.section() {
+            TransferSection::NeedsSource => None,
             TransferSection::NeedsMatch => match self.count(SongStatus::InLibrary) {
                 0 => None,
                 n => Some(TransferNote::AlreadyIn(n)),
@@ -253,8 +408,10 @@ impl TransferCard {
                         .filter(|row| section(row) == TransferSection::Failed)
                         .map(problem)
                 };
-                // A song the library has lacks nothing, one that failed does.
-                (problems().find(|problem| *problem != TransferProblem::AlreadyOwned))
+                // What the button is about comes first. A song the library has lacks nothing, one
+                // that failed does.
+                (self.importable().map(problem))
+                    .or_else(|| problems().find(|p| *p != TransferProblem::AlreadyOwned))
                     .or_else(|| problems().next())
                     .map(TransferNote::Problem)
             }
@@ -378,8 +535,8 @@ pub fn transfer_cards<'a>(
 }
 
 /// How many downloads wait for their listener.
-pub fn attention_count<'a>(rows: impl IntoIterator<Item = &'a DownloadProgress>) -> usize {
-    (transfer_cards(rows).iter())
+pub fn attention_count(cards: &[TransferCard]) -> usize {
+    (cards.iter())
         .filter(|card| card.section().needs_attention())
         .count()
 }
@@ -631,6 +788,17 @@ mod tests {
                 Stage::Import,
                 TransferProblem::NotAdded,
             ),
+            (
+                FailureCode::SourceFileChanged,
+                Stage::Transfer,
+                TransferProblem::SourceRefused,
+            ),
+            // The files changed here, after the source sent them.
+            (
+                FailureCode::SourceFileChanged,
+                Stage::Verify,
+                TransferProblem::NotAdded,
+            ),
         ] {
             let row = song("a.flac", State::Queued).failed_with(failure(code, stage));
             assert_eq!(
@@ -719,6 +887,21 @@ mod tests {
     }
 
     #[test]
+    fn the_reason_of_a_failed_album_is_about_what_its_button_tries_again() {
+        let offline = failure(FailureCode::PeerOffline, Stage::Transfer);
+        let not_added = failure(FailureCode::ImportBeetsFailed, Stage::Import);
+        let album = card(&[
+            track("01 Offline.flac", State::Queued).failed_with(offline),
+            kept(track("02 Kept.flac", State::Queued).failed_with(not_added)),
+        ]);
+        assert_eq!(album.importable().unwrap().item, "02 Kept.flac");
+        assert_eq!(
+            album.note(),
+            Some(TransferNote::Problem(TransferProblem::NotAdded))
+        );
+    }
+
+    #[test]
     fn a_card_that_waits_says_how_much_still_downloads() {
         let coming = [
             track("02.flac", State::InProgress),
@@ -775,16 +958,74 @@ mod tests {
             track("01.flac", State::Imported),
             track("02.flac", State::Failed("offline".into())),
         ];
-        assert_eq!(attention_count(&rows), 1);
+        assert_eq!(attention_count(&transfer_cards(&rows)), 1);
         let mut panel = (rows.iter())
             .map(|row| (row.item.clone(), row.clone()))
             .collect();
         let removable = card(&rows).removable();
         assert_eq!(crate::download::dismiss_rows(&mut panel, &removable), 1);
-        assert_eq!(attention_count(panel.values()), 0);
         let left = transfer_cards(panel.values());
+        assert_eq!(attention_count(&left), 0);
         assert_eq!(left[0].section(), TransferSection::Completed);
         assert_eq!(history_items(&left), ["01.flac"]);
+    }
+
+    #[test]
+    fn a_card_offers_what_is_left_to_do_and_deleting_only_while_files_are_kept() {
+        use TransferAction::*;
+        let failed = || State::Failed("timed out".into());
+        let undecided = kept(track("01.flac", State::ImportSkipped));
+        let cases = [
+            (
+                vec![undecided.clone()],
+                Some(ChooseMatch),
+                vec![MatchAgain, CurrentTags, Details, Discard],
+            ),
+            (
+                vec![kept(track("01.flac", failed()))],
+                Some(TryAgain),
+                vec![ChooseMatch, CurrentTags, Details, Discard],
+            ),
+            (
+                vec![undecided, track("02.flac", State::InProgress)],
+                Some(ChooseMatch),
+                vec![MatchAgain, CurrentTags, StopDownloads, Details, Discard],
+            ),
+            (
+                vec![track("01.flac", failed())],
+                Some(RemoveFromList),
+                vec![Details],
+            ),
+            (
+                vec![missed(track("01.flac", State::Imported))],
+                Some(RemoveFromList),
+                vec![Details],
+            ),
+            (
+                vec![kept(owned(track("01.flac", State::ImportSkipped)))],
+                None,
+                vec![Details, Discard],
+            ),
+            (vec![track("01.flac", State::InProgress)], None, vec![]),
+            (vec![track("01.flac", State::Imported)], None, vec![]),
+        ];
+        for (rows, main, menu) in cases {
+            let offer = card(&rows).offer();
+            assert!(offer.menu.is_sorted(), "{:?}", offer.menu);
+            assert_eq!(offer, TransferOffer { main, menu }, "{rows:?}");
+        }
+    }
+
+    #[test]
+    fn a_download_from_a_service_with_lossy_files_only_is_known() {
+        let from = |backend: &str| DownloadProgress {
+            backend: Some(backend.into()),
+            ..track(backend, State::Imported)
+        };
+        let peer = from(crate::slskd::BACKEND_ID);
+        assert_eq!(card(std::slice::from_ref(&peer)).lossy_service(), None);
+        let service = card(&[peer, from(crate::ytdlp::BACKEND_ID)]).lossy_service();
+        assert_eq!(service.unwrap().name, "YouTube Music");
     }
 
     #[test]
@@ -802,7 +1043,9 @@ mod tests {
             titles,
             ["another undecided", "Undecided", "failed", "moving", "done"]
         );
-        assert_eq!(attention_count(&rows), 3);
+        assert!(TransferSection::NeedsSource < TransferSection::NeedsMatch);
+        assert!(TransferSection::NeedsSource.needs_attention());
+        assert_eq!(attention_count(&cards), 3);
     }
 
     #[test]

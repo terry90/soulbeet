@@ -18,13 +18,14 @@ use shared::library_import::{
     LibraryImportMode, LibraryImportResolveAction,
 };
 use shared::playlist_import::ImportJobSummary;
+use shared::transfers::{attention_count, transfer_cards};
 use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
     dashboard::DeletionHistoryTab, friendly_error, import_refusal, transfer_refusal, use_player,
     Chevron, ChoicesLoader, DetailsDialog, IconChevronRight, IconClock, IconDisc3, IconDownload,
     IconLibrary, IconLoader, IconMusic, IconPause, IconPlay, IconRefreshCw, IconX, ImportHandler,
     ImportTarget, InlineTransfers, JobDiagnosticsPanel, LibraryImportModal, ListHandlers, ListRow,
-    ListSection, MatchPicker, RowDetails, RowEnd, TransferAction, TransferList,
+    MatchPicker, RowDetails, RowEnd, TransferAction, TransferList, TransferSection,
 };
 
 use crate::auth::use_auth;
@@ -683,7 +684,7 @@ fn LibraryImportItemRow(
 /// A song of a playlist import on the shared list. Its download is a row of Transfers too, and
 /// only there its files can be discarded.
 fn import_job_row(t: Translator, job: &ImportJobSummary) -> ListRow {
-    use ListSection as Section;
+    use TransferSection as Section;
     use TransferAction as Action;
     let (section, note, main, menu, end) = match job.state.as_str() {
         "needs_source_choice" => (
@@ -1372,7 +1373,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
 
     // Snapshots and live badge computations
     let downloads_snapshot = studio.downloads.read().clone();
-    let transfers_attention = shared::transfers::attention_count(downloads_snapshot.values());
+    let transfers_attention = attention_count(&transfer_cards(downloads_snapshot.values()));
     let transfers_processing = downloads_snapshot.values().filter(|d| d.in_flight()).count();
 
     let acquire_needs_attention = studio.acquire_needs_attention_count();
@@ -2545,7 +2546,7 @@ mod tests {
     #[test]
     fn a_playlist_import_is_one_row_of_the_shared_list() {
         use shared::playlist_import::HISTORY_STATES;
-        use ListSection as Section;
+        use TransferSection as Section;
         use TransferAction::*;
 
         let t = Translator(soulbeet_i18n::Locale::En);

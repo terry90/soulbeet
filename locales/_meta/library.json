@@ -237,6 +237,14 @@
     "context": "Takes finished songs off the transfers list. Music stays in the library",
     "android": "app"
   },
+  "downloads.needs_source": {
+    "context": "Heading over songs their listener has to pick a download source for",
+    "android": "app"
+  },
+  "downloads.needs_source_hint": {
+    "context": "Under the heading of songs without a download source",
+    "android": "app"
+  },
   "downloads.needs_match_hint": {
     "context": "Under the heading of music that waits for its listener to pick a release",
     "android": "app"

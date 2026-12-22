@@ -1239,6 +1239,18 @@ impl SoulbeetCore {
         self.transfers.fetch_import_choices(item).await
     }
 
+    pub async fn job_diagnostics(
+        &self,
+        job_id: &str,
+    ) -> CoreResult<shared::download::JobDiagnostics> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(
+                "diagnostics disabled in offline_only mode".into(),
+            ));
+        }
+        self.transfers.job_diagnostics(job_id).await
+    }
+
     pub async fn resolve_import_choice(
         &self,
         item: &str,

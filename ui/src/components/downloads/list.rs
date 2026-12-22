@@ -9,12 +9,12 @@ use std::rc::Rc;
 use dioxus::core::{spawn_forever, Runtime, Task};
 use dioxus::prelude::*;
 use shared::download::{ImportChoice, MatchChoices};
-use shared::transfers::SongStatus;
+use shared::transfers::{SongStatus, TransferAction, TransferSection};
 use soulbeet_i18n::{use_i18n, Translator};
 
 use super::focus;
 use super::picker::{use_picker_draft, ChoicesLoader, PickerBody, PickerNotice};
-use super::rows::{ImportTarget, ListRow, ListSection, RowEnd, SongRow, TransferAction};
+use super::rows::{ImportTarget, ListRow, RowEnd, SongRow};
 use crate::{
     button_classes, restore_focus_to_trigger, ButtonShape, ButtonSize, ButtonVariant,
     IconAlertCircle, IconAlertTriangle, IconCheck, IconChevronDown, IconChevronUp, IconDisc3,
@@ -96,23 +96,23 @@ fn action_icon(action: TransferAction) -> Element {
     }
 }
 
-fn section_title(t: Translator, section: ListSection) -> &'static str {
+fn section_title(t: Translator, section: TransferSection) -> &'static str {
     match section {
-        ListSection::NeedsSource => t.downloads_needs_source(),
-        ListSection::NeedsMatch => t.downloads_state_needs_match(),
-        ListSection::Failed => t.downloads_state_failed(),
-        ListSection::InProgress => t.downloads_state_in_progress(),
-        ListSection::Completed => t.downloads_state_completed(),
+        TransferSection::NeedsSource => t.downloads_needs_source(),
+        TransferSection::NeedsMatch => t.downloads_state_needs_match(),
+        TransferSection::Failed => t.downloads_state_failed(),
+        TransferSection::InProgress => t.downloads_state_in_progress(),
+        TransferSection::Completed => t.downloads_state_completed(),
     }
 }
 
-fn section_id(section: ListSection) -> &'static str {
+fn section_id(section: TransferSection) -> &'static str {
     match section {
-        ListSection::NeedsSource => "needs-source",
-        ListSection::NeedsMatch => "needs-match",
-        ListSection::Failed => "failed",
-        ListSection::InProgress => "in-progress",
-        ListSection::Completed => "completed",
+        TransferSection::NeedsSource => "needs-source",
+        TransferSection::NeedsMatch => "needs-match",
+        TransferSection::Failed => "failed",
+        TransferSection::InProgress => "in-progress",
+        TransferSection::Completed => "completed",
     }
 }
 
@@ -250,10 +250,10 @@ fn Section(
     let section = rows[0].section;
     let title = section_title(t, section);
     let hint = match section {
-        ListSection::NeedsSource => Some(t.downloads_needs_source_hint()),
-        ListSection::NeedsMatch => Some(t.downloads_needs_match_hint()),
-        ListSection::Completed => Some(t.downloads_clear_history_hint()),
-        ListSection::Failed | ListSection::InProgress => None,
+        TransferSection::NeedsSource => Some(t.downloads_needs_source_hint()),
+        TransferSection::NeedsMatch => Some(t.downloads_needs_match_hint()),
+        TransferSection::Completed => Some(t.downloads_clear_history_hint()),
+        TransferSection::Failed | TransferSection::InProgress => None,
     };
     // Rows with a button stand by themselves, the others share a card.
     let cards: Vec<Vec<ListRow>> = (rows.chunk_by(|a, b| a.main.is_none() && b.main.is_none()))
@@ -268,10 +268,10 @@ fn Section(
                 div { class: "flex items-center justify-between gap-[12px]",
                     div { class: "flex items-center gap-[8px] min-w-0",
                         match section {
-                            ListSection::NeedsSource | ListSection::NeedsMatch => rsx! {
+                            TransferSection::NeedsSource | TransferSection::NeedsMatch => rsx! {
                                 IconAlertTriangle { size: 18, class: "text-beet-gold" }
                             },
-                            ListSection::Failed => rsx! {
+                            TransferSection::Failed => rsx! {
                                 IconAlertCircle { size: 18, class: "text-beet-crimson-text" }
                             },
                             _ => rsx! {},
@@ -285,7 +285,7 @@ fn Section(
                             "{title}"
                         }
                     }
-                    if section == ListSection::Completed {
+                    if section == TransferSection::Completed {
                         button {
                             r#type: "button",
                             // The target is taller than the line it is on.
@@ -817,7 +817,7 @@ fn MenuItem(
 
 #[cfg(test)]
 mod tests {
-    use super::super::rows::{transfer_row, RowOptions};
+    use super::super::rows::transfer_row;
     use super::*;
     use dioxus::core::ElementId;
     use shared::download::{DownloadProgress, DownloadState as State, MatchKind};
@@ -918,13 +918,10 @@ mod tests {
                     matches: None,
                     sources: None,
                 };
-                let options = RowOptions {
-                    retry_and_details: true,
-                };
                 let shown = use_signal(|| rows);
                 use_hook(|| ROWS.set(Some(shown)));
                 let rows: Vec<ListRow> = (transfer_cards(&*shown.read()).iter())
-                    .map(|card| transfer_row(Translator(Locale::En), card, options))
+                    .map(|card| transfer_row(Translator(Locale::En), card))
                     .collect();
                 rsx! {
                     TransferList { rows, handlers, on_clear: |_| ask("clear".into()) }

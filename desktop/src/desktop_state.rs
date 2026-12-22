@@ -36,7 +36,7 @@ use shared::client::{
 use shared::download::{
     AcquireAndPlayEvent, AcquireAndPlayInitialStatus, AcquireAndPlayRequest,
     AcquireAndPlayResponse, AcquireAndPlayStage, CurationPatch, DiscardReply, DownloadProgress,
-    ImportChoice, MatchChoices, StateDomain,
+    ImportChoice, JobDiagnostics, MatchChoices, StateDomain,
 };
 use shared::endless::{EndlessFeel, EndlessRequest, EndlessTrack, QueueItemOrigin};
 use shared::navidrome::{DiscoveryProgress, GenerationStatus, ProfilePhase};
@@ -5592,6 +5592,13 @@ impl DesktopStudio {
         let core = self.transfers_core()?;
         let accepted = core.resolve_import_choice(&item, choice).await;
         accepted.map_err(|e| transfer_refusal(self.settings_translator(), self.notices, &e))
+    }
+
+    /// What the server recorded about a download.
+    pub async fn job_diagnostics(self, job_id: String) -> Result<JobDiagnostics, String> {
+        let core = self.transfers_core()?;
+        let recorded = core.job_diagnostics(&job_id).await;
+        recorded.map_err(|e| transfer_refusal(self.settings_translator(), self.notices, &e))
     }
 
     /// Takes finished songs off the list of transfers. The server is not asked.

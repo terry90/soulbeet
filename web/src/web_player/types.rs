@@ -34,8 +34,8 @@ pub(crate) fn count_total_needs_attention(
     downloads: &HashMap<String, DownloadProgress>,
     acquire_states: &HashMap<String, AcquireTrackState>,
 ) -> usize {
-    shared::transfers::attention_count(downloads.values())
-        + count_acquire_needs_attention(acquire_states.values())
+    let cards = shared::transfers::transfer_cards(downloads.values());
+    shared::transfers::attention_count(&cards) + count_acquire_needs_attention(acquire_states.values())
 }
 
 /// In-flight or terminal state for an `Acquire & Play` request.
