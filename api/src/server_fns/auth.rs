@@ -1312,6 +1312,22 @@ pub(crate) async fn apply_proxy_auth_login(
     }
 }
 
+/// What Navidrome's verdict means for a reverse proxy sign-in, which waits for
+/// it no longer than one with a password.
+#[cfg(feature = "server")]
+async fn proxy_sign_in_status(
+    verdict: impl std::future::Future<Output = NavidromeAuthResult>,
+) -> shared::system::NavidromeStatus {
+    use shared::system::NavidromeStatus;
+
+    match for_a_sign_in(verdict).await {
+        NavidromeAuthResult::Success => NavidromeStatus::Connected,
+        NavidromeAuthResult::AuthFailed => NavidromeStatus::InvalidCredentials,
+        NavidromeAuthResult::Unreachable => NavidromeStatus::Offline,
+        NavidromeAuthResult::NotConfigured => NavidromeStatus::Unknown,
+    }
+}
+
 /// Authenticates a user from a trusted reverse proxy header (such as `Remote-User` or
 /// `X-Authentik-Username`) when both `TRUST_PROXY_AUTH_HEADER` and `TRUST_PROXY_AUTH_CIDRS`
 /// are configured and the TCP peer IP matches the CIDR allowlist.
@@ -1360,12 +1376,7 @@ pub async fn proxy_login() -> Result<AuthResponse, ServerFnError> {
     let rename_allowed = CONFIG.navidrome_url().is_none();
     let navidrome_proxy_header_configured = CONFIG.navidrome_proxy_user_header().is_some();
 
-    let navidrome_status = match for_a_sign_in(try_navidrome_proxy_auth(&username)).await {
-        NavidromeAuthResult::Success => NavidromeStatus::Connected,
-        NavidromeAuthResult::AuthFailed => NavidromeStatus::InvalidCredentials,
-        NavidromeAuthResult::Unreachable => NavidromeStatus::Offline,
-        NavidromeAuthResult::NotConfigured => NavidromeStatus::Unknown,
-    };
+    let navidrome_status = proxy_sign_in_status(try_navidrome_proxy_auth(&username)).await;
 
     let (user, sync_libraries) = match apply_proxy_auth_login(
         &DB,
@@ -2535,8 +2546,9 @@ mod tests {
         assert!(asked.elapsed().as_secs() < 10, "{:?}", asked.elapsed());
 
         let asked = tokio::time::Instant::now();
-        let proxy = for_a_sign_in(navidrome_proxy_auth_at(&url, "Remote-User", "ann")).await;
-        assert!(matches!(proxy, NavidromeAuthResult::Unreachable));
+        let proxy =
+            proxy_sign_in_status(navidrome_proxy_auth_at(&url, "Remote-User", "ann")).await;
+        assert_eq!(proxy, shared::system::NavidromeStatus::Offline);
         assert!(asked.elapsed().as_secs() < 10, "{:?}", asked.elapsed());
     }
 
