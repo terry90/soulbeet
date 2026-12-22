@@ -1,8 +1,6 @@
 //! The line between the tools of a list and its rows. It is always there and always as high, so
 //! nothing under it moves when it speaks.
 
-use std::rc::Rc;
-
 use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 
@@ -78,9 +76,6 @@ pub fn ListStatus(
     /// The place of the list says the same, and a screen reader needs to hear it once.
     #[props(default)]
     said_below: bool,
-    /// Gets the line, which can take the focus from a button that goes away.
-    #[props(default)]
-    on_line: Option<EventHandler<Rc<MountedData>>>,
 ) -> Element {
     let t = use_i18n();
     let busy = tone == ListStatusTone::Busy;
@@ -95,12 +90,8 @@ pub fn ListStatus(
         div {
             class: "relative flex items-center h-[44px] text-[13px] leading-[18px] {color}",
             "data-list-status": "true",
+            // It can take the focus from a button that goes away.
             tabindex: "-1",
-            onmounted: move |evt| {
-                if let Some(line) = on_line {
-                    line.call(evt.data());
-                }
-            },
             if busy {
                 IconLoader { size: 16, class: "mr-[8px]" }
             }

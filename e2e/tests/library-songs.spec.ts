@@ -205,6 +205,37 @@ test('more songs wait for a refresh and come right after it', async ({ context, 
   await expect(page.getByRole('main').getByRole('listitem')).toHaveCount(121);
 });
 
+for (const width of [1280, 390]) {
+  const scrollTo = (page: Page, top: number) => page.getByRole('main').evaluate((main, to) => main.scrollTo(0, to), top);
+  const scrolled = (page: Page) => page.getByRole('main').evaluate((main) => main.scrollTop);
+
+  test(`a refresh that fails leaves the page where it was scrolled to, ${width} wide`, async ({ context, page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const { next } = await openTracks(context, page);
+    await (await next()).answer(many(0, 100));
+    await button(page, 'Refresh').click();
+    const refresh = await next();
+    await scrollTo(page, 2500);
+    await refresh.fail();
+    await expect(line(page)).toBeFocused();
+    await expect(line(page)).toContainText("Couldn't refresh.");
+    expect(await scrolled(page)).toBe(2500);
+  });
+
+  test(`a last page without songs leaves the page where it was scrolled to, ${width} wide`, async ({ context, page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const { next } = await openTracks(context, page);
+    await (await next()).answer(many(0, 100), 121);
+    await button(page, 'Load More Tracks (100 of 121)').click();
+    const more = await next();
+    await scrollTo(page, 2500);
+    await more.answer([], 100);
+    await expect(line(page)).toBeFocused();
+    await expect(page.getByRole('main').getByRole('button', { name: /^Load/ })).toHaveCount(0);
+    expect(await scrolled(page)).toBe(2500);
+  });
+}
+
 test('the keyboard stays in the list when a first load works at last', async ({ context, page }) => {
   const { next } = await openTracks(context, page);
   await (await next()).fail();

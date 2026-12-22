@@ -41,7 +41,7 @@ pub(super) fn use_kept_focus<R: SongRow>(list: SongListHandle<R>) {
         if button == PassingButton::More && list.peek().songs().len() > first_new {
             focus_row(first_new);
         } else {
-            list.focus_line();
+            focus_line();
         }
     });
     let mut focused = list.focused;
@@ -52,13 +52,22 @@ pub(super) fn use_kept_focus<R: SongRow>(list: SongListHandle<R>) {
     }
 }
 
-/// The row is where the button was, so nothing has to scroll.
+/// Keeps the focus in the list when the button that had it goes away.
+pub(super) fn focus_line() {
+    focus_in_place("document.querySelector('[data-list-status]')");
+}
+
 fn focus_row(index: usize) {
+    focus_in_place(&format!(
+        r#"document.querySelectorAll('[data-song-rows] [role="listitem"]')[{index}]
+            ?.querySelector('button:not([tabindex="-1"], :disabled)')"#
+    ));
+}
+
+/// The listener may have scrolled on since they pressed the button, so the page stays where it is.
+fn focus_in_place(element: &str) {
     document::eval(&format!(
-        r#"requestAnimationFrame(() => {{
-            const row = document.querySelectorAll('[data-song-rows] [role="listitem"]')[{index}];
-            row?.querySelector('button:not([tabindex="-1"], :disabled)')?.focus({{ preventScroll: true }});
-        }});"#
+        "requestAnimationFrame(() => {element}?.focus({{ preventScroll: true }}));"
     ));
 }
 

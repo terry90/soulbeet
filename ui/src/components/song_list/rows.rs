@@ -3,7 +3,7 @@
 use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 
-use super::focus::PassingButton;
+use super::focus::{focus_line, PassingButton};
 use super::{SongList, SongListHandle, SongRow};
 use crate::{IconAlertTriangle, IconSearch, ListMessage};
 
@@ -110,7 +110,7 @@ pub fn SongListEmpty<R: SongRow>(
                     if failed {
                         list.retry();
                     } else {
-                        list.focus_line();
+                        focus_line();
                         list.clear_filter();
                     }
                 },

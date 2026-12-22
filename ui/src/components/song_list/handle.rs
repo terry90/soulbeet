@@ -123,7 +123,6 @@ pub struct SongListHandle<R: 'static> {
     list: Signal<SongList<R>>,
     typed: Signal<String>,
     field: Signal<Option<Rc<MountedData>>>,
-    line: Signal<Option<Rc<MountedData>>>,
     pub(super) focused: CopyValue<Option<PassingButton>>,
     /// How many songs were there when more were asked for.
     pub(super) before_more: CopyValue<usize>,
@@ -238,25 +237,12 @@ impl<R: SongRow> SongListHandle<R> {
         self.field.set(Some(element));
     }
 
-    pub fn line_mounted(&mut self, element: Rc<MountedData>) {
-        self.line.set(Some(element));
-    }
-
     pub fn focus_field(&self) {
-        focus(self.field);
-    }
-
-    /// Keeps the focus in the list when the button that had it goes away.
-    pub fn focus_line(&self) {
-        focus(self.line);
-    }
-}
-
-fn focus(element: Signal<Option<Rc<MountedData>>>) {
-    if let Some(element) = element.peek().clone() {
-        spawn(async move {
-            let _ = element.set_focus(true).await;
-        });
+        if let Some(field) = self.field.peek().clone() {
+            spawn(async move {
+                let _ = field.set_focus(true).await;
+            });
+        }
     }
 }
 
@@ -272,7 +258,6 @@ pub fn use_song_list<R: SongRow, F: Future<Output = Option<SongPage<R>>> + 'stat
     let mut list = use_signal(SongList::<R>::default);
     let typed = use_signal(String::new);
     let field = use_signal(|| None);
-    let line = use_signal(|| None);
     let focused = use_hook(|| CopyValue::new(None));
     let before_more = use_hook(|| CopyValue::new(0));
     let play_songs = use_callback(play);
@@ -397,7 +382,6 @@ pub fn use_song_list<R: SongRow, F: Future<Output = Option<SongPage<R>>> + 'stat
         list,
         typed,
         field,
-        line,
         focused,
         before_more,
         queue_limit: limits.queue,

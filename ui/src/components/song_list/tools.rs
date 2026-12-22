@@ -6,7 +6,7 @@ use shared::navidrome::LibrarySongSort;
 use soulbeet_i18n::format::format_number;
 use soulbeet_i18n::{use_i18n, Translator};
 
-use super::focus::{use_kept_focus, PassingButton};
+use super::focus::{focus_line, use_kept_focus, PassingButton};
 use super::{SongListHandle, SongListLine, SongRow};
 use crate::{
     ButtonVariant, ChangingWords, IconChevronDown, IconChevronUp, IconLoader, IconPlay,
@@ -400,14 +400,13 @@ fn SongListStatus<R: SongRow>(list: SongListHandle<R>) -> Element {
             tone,
             said_below: matches!(line, SongListLine::Count { total: 0, .. }),
             on_retry: failed.then(|| EventHandler::new(move |()| {
-                list.focus_line();
+                focus_line();
                 if list.peek().settled() {
                     list.refresh();
                 } else {
                     list.retry();
                 }
             })),
-            on_line: move |line| list.line_mounted(line),
         }
     }
 }
