@@ -99,7 +99,7 @@ Set `OIDC_LINK_BY_USERNAME=false` if any of these is true:
 
 With it off, a first sign-in under the name of an existing account is refused. The owner signs in with their password and links single sign-on in **Settings > Account**.
 
-A refused first sign-in reads the same whether the name is free or taken, on the page, in its address and in the apps, so nobody can find out here which accounts exist. The server log has the reason.
+With `OIDC_AUTO_REGISTER` off, a refused first sign-in reads the same whether the name is free or taken, on the page, in its address and in the apps, so nobody can find out here which accounts exist. With it on, a free name gets an account, so this refusal does tell that the name is taken. The server log has the reason either way.
 
 ## Linking and unlinking
 
