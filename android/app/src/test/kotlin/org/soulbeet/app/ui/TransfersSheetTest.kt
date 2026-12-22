@@ -441,12 +441,15 @@ class TransfersSheetTest {
         val button = compose.onNodeWithText("Choose match").getUnclippedBoundsInRoot()
         val song = compose.onNodeWithText(names[1]).getUnclippedBoundsInRoot()
         val inLibrary = compose.onNodeWithText("In library").getUnclippedBoundsInRoot()
-        val dots = compose.onNodeWithContentDescription("More options for Night Garden", useUnmergedTree = true)
-            .getUnclippedBoundsInRoot()
         assertEquals(button.left.value, song.left.value, 0.5f)
         assertEquals(button.right.value, inLibrary.right.value, 0.5f)
-        // The dots are 3.3 dp wide, in the middle of their icon.
-        assertEquals(button.right.value, (dots.left + dots.right).value / 2 + 1.7f, 0.5f)
+        // The dots, not their button, which ends with the card.
+        val dots = compose.onNodeWithContentDescription("More options for Night Garden").getUnclippedBoundsInRoot()
+        val sheet = compose.drawScreen()
+        val middle = (dots.top + dots.bottom).value.toInt()
+        val across = edges(sheet.width) { sheet.getPixel(it, middle) }.filter { it > dots.left.value }
+        assertEquals("end of the dots", button.right.value, across.last { it < dots.right.value - 2f }, 1f)
+        assertEquals("end of their button", button.right.value + 14f, dots.right.value, 0.5f)
     }
 
     @Test
@@ -571,7 +574,8 @@ class TransfersSheetTest {
         }
         val (left, top, right, bottom) = menu
         assertEquals("width of the menu", 280f, right - left, 0f)
-        assertEquals("right edge of the menu", content.right.value, right, 0f)
+        // On the narrowest phone the margin of the page moves it past the end of the card's content.
+        assertEquals("right edge of the menu", maxOf(content.right.value, 16f + 280f), right, 0f)
         if (top > dots.top.value) {
             assertEquals("under the dots", 4f, top - dots.bottom.value, 0f)
         } else {

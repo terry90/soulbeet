@@ -8,8 +8,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
-import androidx.compose.foundation.indication
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -28,14 +26,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.Album
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
@@ -60,7 +55,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberTooltipState
-import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -100,17 +94,10 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntRect
-import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupPositionProvider
-import androidx.compose.ui.window.PopupProperties
 import java.util.Locale
 import kotlin.math.roundToInt
 import org.soulbeet.app.MatchPickerUiState
@@ -121,6 +108,10 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.ChangingWords
+import org.soulbeet.app.ui.components.DotsMenu
+import org.soulbeet.app.ui.components.MenuDivider
+import org.soulbeet.app.ui.components.MenuEntry
+import org.soulbeet.app.ui.components.MenuTone
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiTransferAction
 import org.soulbeet.core.FfiTransferGroup
@@ -490,7 +481,7 @@ private fun TransferRow(
                 } else if (!isOver) {
                     RowEnd(group, rowWidth, isStopping) { actions.stop(stoppable) }
                 }
-                RowMenu(group.title, group.menu.filter { it != main }, isStopping, margin) { actions.start(it, group) }
+                RowMenu(group, group.menu.filter { it != main }, isStopping, margin) { actions.start(it, group) }
             }
             if (!isWide && button != null) {
                 Spacer(Modifier.size(14.dp))
@@ -848,7 +839,7 @@ internal fun problemText(problem: FfiTransferProblem): Int = when (problem) {
 /** The dots, not their target, end where the text of other rows does. The target stays inside the card. */
 @Composable
 private fun RowMenu(
-    title: String,
+    group: FfiTransferGroup,
     menu: List<FfiTransferAction>,
     /** The server was asked to stop all it can already. */
     isStopping: Boolean,
@@ -856,127 +847,25 @@ private fun RowMenu(
     onPick: (FfiTransferAction) -> Unit,
 ) {
     if (menu.isEmpty()) return
-    val colors = LocalSoulbeetColors.current
-    val touches = remember { MutableInteractionSource() }
-    var expanded by remember { mutableStateOf(false) }
-    Box(Modifier.reachesOver(start = 12.dp, end = margin, vertical = TargetReach)) {
-        Box(
-            contentAlignment = Alignment.CenterEnd,
-            modifier = Modifier
-                .size(48.dp)
-                .clickable(interactionSource = touches, indication = null, role = Role.Button) { expanded = true },
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .padding(end = margin + DotsHalfWidth - DotsCircle / 2)
-                    .size(DotsCircle)
-                    .clip(SoulbeetShapes.full)
-                    .background(if (expanded) colors.surfaceHighest else Color.Transparent)
-                    .indication(touches, ripple()),
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.MoreVert,
-                    contentDescription = stringResource(R.string.android_common_more_options_item_cd, title),
-                    tint = if (expanded) colors.textPrimary else colors.textSecondary,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-        }
-        if (expanded) {
-            val density = LocalDensity.current
-            Popup(
-                popupPositionProvider = remember(margin, density) {
-                    with(density) { MenuPlace(end = margin.roundToPx(), gap = 4.dp.roundToPx()) }
-                },
-                onDismissRequest = { expanded = false },
-                properties = PopupProperties(focusable = true),
-            ) {
-                Surface(
-                    color = colors.surfaceHigh,
-                    shape = SoulbeetShapes.md,
-                    border = BorderStroke(1.dp, colors.borderDefault),
-                    shadowElevation = 8.dp,
-                    modifier = Modifier.width(280.dp),
-                ) {
-                    Column(Modifier.verticalScroll(rememberScrollState()).padding(5.dp)) {
-                        menu.forEach { action ->
-                            if (action == FfiTransferAction.DISCARD && menu.size > 1) {
-                                HorizontalDivider(
-                                    color = colors.borderDefault,
-                                    modifier = Modifier.padding(vertical = 6.dp),
-                                )
-                            }
-                            RowMenuItem(action, enabled = !isStopping || action != FfiTransferAction.STOP_DOWNLOADS) {
-                                expanded = false
-                                onPick(action)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** Ends where the content of its card does, under the dots or, without room there, above them. */
-private class MenuPlace(private val end: Int, private val gap: Int) : PopupPositionProvider {
-    override fun calculatePosition(
-        anchorBounds: IntRect,
-        windowSize: IntSize,
-        layoutDirection: LayoutDirection,
-        popupContentSize: IntSize,
-    ): IntOffset {
-        val lowest = windowSize.height - popupContentSize.height
-        val under = anchorBounds.bottom + gap
-        val above = anchorBounds.top - gap - popupContentSize.height
-        return IntOffset(
-            x = (anchorBounds.right - end - popupContentSize.width).coerceAtLeast(0),
-            y = if (under > lowest && above >= 0) above else under.coerceIn(0, lowest.coerceAtLeast(0)),
-        )
-    }
-}
-
-private val DotsCircle = 24.dp
-
-/** Of the dots drawn in the middle of their 20 dp icon. */
-private val DotsHalfWidth = 1.67.dp
-
-@Composable
-private fun RowMenuItem(action: FfiTransferAction, enabled: Boolean, onClick: () -> Unit) {
-    val colors = LocalSoulbeetColors.current
-    val type = LocalSoulbeetTypography.current
-    val face = face(action)
-    val deletes = action == FfiTransferAction.DISCARD
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(SoulbeetShapes.sm)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .alpha(if (enabled) 1f else 0.5f)
-            .heightIn(min = 48.dp)
-            .padding(horizontal = 10.dp, vertical = if (face.hint == null) 14.dp else 10.dp),
+    DotsMenu(
+        label = stringResource(R.string.android_common_more_options_item_cd, group.title),
+        title = group.title,
+        subtitle = group.artist.ifBlank { null },
+        dotsToEnd = margin,
+        modifier = Modifier.reachesOver(start = 12.dp, end = margin, vertical = TargetReach),
     ) {
-        Icon(
-            imageVector = face.icon,
-            contentDescription = null,
-            tint = if (deletes) colors.crimsonText else colors.textSecondary,
-            modifier = Modifier.size(20.dp),
-        )
-        Column {
-            Text(
-                text = stringResource(face.label),
-                style = type.body.copy(fontSize = 14.sp, lineHeight = 20.sp),
-                color = if (deletes) colors.crimsonText else colors.textPrimary,
+        menu.forEach { action ->
+            val face = face(action)
+            val deletes = action == FfiTransferAction.DISCARD
+            if (deletes && menu.size > 1) MenuDivider()
+            MenuEntry(
+                icon = face.icon,
+                label = stringResource(face.label),
+                hint = face.hint?.let { stringResource(it) },
+                tone = if (deletes) MenuTone.DANGER else MenuTone.PLAIN,
+                enabled = !isStopping || action != FfiTransferAction.STOP_DOWNLOADS,
+                onClick = { onPick(action) },
             )
-            face.hint?.let {
-                Text(
-                    text = stringResource(it),
-                    style = type.bodySm.copy(fontSize = 12.sp, lineHeight = 17.sp),
-                    color = colors.textSecondary,
-                )
-            }
         }
     }
 }

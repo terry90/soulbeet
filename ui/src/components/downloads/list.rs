@@ -16,11 +16,10 @@ use super::focus;
 use super::picker::{use_picker_draft, AskedHere, ChoicesLoader, PickerBody, PickerNotice};
 use super::rows::{ImportTarget, ListRow, RowEnd, SongRow};
 use crate::{
-    button_classes, restore_focus_to_trigger, ButtonShape, ButtonSize, ButtonVariant,
-    ChangingWords, IconAlertCircle, IconAlertTriangle, IconCheck, IconChevronDown, IconChevronUp,
-    IconDisc3, IconFolderInput, IconInfo, IconListMusic, IconMoreHorizontal, IconMusic,
-    IconRefreshCw, IconSlidersHorizontal, IconTrash2, IconX, LossyChip, MenuTriggerRef, Notices,
-    StudioMenu,
+    button_classes, ButtonShape, ButtonSize, ButtonVariant, ChangingWords, IconAlertCircle,
+    IconAlertTriangle, IconCheck, IconChevronDown, IconChevronUp, IconDisc3, IconFolderInput,
+    IconInfo, IconListMusic, IconMusic, IconRefreshCw, IconSlidersHorizontal, IconTrash2, IconX,
+    LossyChip, MenuTone, Notices, StudioMenuButton, StudioMenuDivider, StudioMenuItem,
 };
 
 /// From this width on, the main button of a row fits beside its text.
@@ -686,7 +685,13 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
                     },
                 }
                 if !menu.is_empty() {
-                    RowMenu { title: row.title.clone(), actions: menu, stopping: stops_all, on_action: act }
+                    RowMenu {
+                        title: row.title.clone(),
+                        artist: row.artist.clone(),
+                        actions: menu,
+                        stopping: stops_all,
+                        on_action: act,
+                    }
                 }
             }
             div { class: if wide { "pl-[56px]" } else { "" },
@@ -889,93 +894,58 @@ fn Song(song: SongRow, stopping: bool, on_stop: EventHandler<String>) -> Element
 #[component]
 fn RowMenu(
     title: String,
+    artist: String,
     actions: Vec<TransferAction>,
     /// The server was asked to stop all it can already.
     stopping: bool,
     on_action: Callback<TransferAction>,
 ) -> Element {
     let t = use_i18n();
-    let mut open = use_signal(|| false);
-    let mut trigger = use_signal(|| None::<MenuTriggerRef>);
-    let name = t.track_row_actions_for(&title);
-    let on_pick = use_callback(move |action| {
-        open.set(false);
-        restore_focus_to_trigger(trigger());
-        on_action.call(action);
-    });
     let mut others = actions;
     let all = others.len();
     others.retain(|action| *action != TransferAction::Discard);
     let has_discard = others.len() < all;
     rsx! {
-        // It ends on the margin of the card, and so does its menu.
-        div { class: "relative shrink-0 -ml-[12px]",
-            button {
-                r#type: "button",
-                aria_haspopup: "menu",
-                aria_expanded: open(),
-                aria_label: "{name}",
-                title: "{name}",
-                // The dots, not their target, end where the text of other rows does. The target ends
-                // with the card, so the dots sit 1 px off its middle.
-                class: "group/dots -mr-[14px] w-[44px] h-[44px] pl-[2px] rounded-full inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary aria-expanded:text-beet-text-primary transition-colors cursor-pointer",
-                onmounted: move |e| trigger.set(Some(MenuTriggerRef(e.data()))),
-                onclick: move |_| open.toggle(),
-                span { class: "w-[32px] h-[32px] rounded-full inline-flex items-center justify-center group-hover/dots:bg-beet-surface-high group-aria-expanded/dots:bg-beet-surface-highest transition-colors",
-                    IconMoreHorizontal { size: 18 }
+        StudioMenuButton {
+            label: t.track_row_actions_for(&title),
+            // The dots, not their target, end where the text of other rows does. The target ends
+            // with the card, so the dots sit 1 px off its middle.
+            class: "-ml-[12px] -mr-[14px] w-[44px] h-[44px] pl-[2px] rounded-full text-beet-text-secondary hover:text-beet-text-primary aria-expanded:text-beet-text-primary",
+            title,
+            subtitle: artist,
+            for action in others.iter().copied() {
+                RowMenuItem {
+                    key: "{action:?}",
+                    action,
+                    disabled: stopping && action == TransferAction::StopDownloads,
+                    on_action,
                 }
             }
-            if open() {
-                StudioMenu {
-                    aria_label: name.clone(),
-                    trigger_el: trigger(),
-                    on_close: move |_| open.set(false),
-                    for action in others.iter().copied() {
-                        MenuItem {
-                            key: "{action:?}",
-                            action,
-                            disabled: stopping && action == TransferAction::StopDownloads,
-                            on_pick,
-                        }
-                    }
-                    if has_discard {
-                        if !others.is_empty() {
-                            div { role: "separator", class: "my-[6px] border-t border-beet-border-default" }
-                        }
-                        MenuItem { action: TransferAction::Discard, on_pick }
-                    }
+            if has_discard {
+                if !others.is_empty() {
+                    StudioMenuDivider {}
                 }
+                RowMenuItem { action: TransferAction::Discard, on_action }
             }
         }
     }
 }
 
 #[component]
-fn MenuItem(
+fn RowMenuItem(
     action: TransferAction,
     #[props(default)] disabled: bool,
-    on_pick: EventHandler<TransferAction>,
+    on_action: Callback<TransferAction>,
 ) -> Element {
     let t = use_i18n();
-    let (icon_tone, text_tone) = match action {
-        TransferAction::Discard => ("text-beet-crimson-text", "text-beet-crimson-text"),
-        _ => ("text-beet-text-secondary", "text-beet-text-primary"),
-    };
     rsx! {
-        button {
-            r#type: "button",
-            role: "menuitem",
+        StudioMenuItem {
+            icon: action_icon(action),
+            label: action_label(t, action),
+            hint: action_hint(t, action).map(str::to_string),
+            tone: if action == TransferAction::Discard { MenuTone::Danger } else { MenuTone::Plain },
             disabled,
-            // A menu of 288 px, or as wide as a menu gets.
-            class: "w-full min-w-[min(274px,calc(18rem-14px))] min-h-[44px] flex items-start gap-[12px] p-[10px] rounded-[8px] text-left hover:bg-beet-surface-highest focus:bg-beet-surface-highest transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-wait",
-            onclick: move |_| on_pick.call(action),
-            span { class: "h-[20px] inline-flex items-center shrink-0 {icon_tone}", {action_icon(action)} }
-            span { class: "min-w-0 flex-1",
-                span { class: "block text-[14px] font-medium leading-[20px] {text_tone}", "{action_label(t, action)}" }
-                if let Some(hint) = action_hint(t, action) {
-                    span { class: "block text-[12px] leading-[1.45] text-beet-text-secondary", "{hint}" }
-                }
-            }
+            on_pick: move |()| on_action.call(action),
         }
     }
 }
