@@ -559,20 +559,6 @@ pub fn format_profile_phase_short_localized(phase: ProfilePhase, t: Translator) 
     }
 }
 
-/// Formats a `ProfilePhase` into its localized full status phrase.
-pub fn format_profile_phase_full_localized(phase: ProfilePhase, t: Translator) -> &'static str {
-    match phase {
-        ProfilePhase::Waiting => t.discover_phase_waiting(),
-        ProfilePhase::PullingCandidates => t.discover_phase_pulling_candidates(),
-        ProfilePhase::GeneratingRecommendations => t.discover_phase_generating_recommendations(),
-        ProfilePhase::SearchingSoulseek => t.discover_phase_searching_soulseek(),
-        ProfilePhase::Downloading => t.discover_phase_downloading(),
-        ProfilePhase::Importing => t.discover_phase_importing(),
-        ProfilePhase::Done => t.discover_phase_done(),
-        ProfilePhase::Skipped => t.discover_phase_skipped(),
-    }
-}
-
 /// Localized equivalent of [`ContextualMixSummary::preparation_status_label`].
 pub fn format_mix_prep_status_localized(
     mix: &ContextualMixSummary,

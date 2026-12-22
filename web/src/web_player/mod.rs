@@ -258,10 +258,6 @@ pub fn WebStudioProvider(children: Element) -> Element {
 
     let auto_download_signal = use_signal(|| None::<shared::download::AutoDownloadEvent>);
     use_context_provider(|| AutoDownloadSignal(auto_download_signal));
-    use_context_provider(|| ui::LiveDiscoverySync {
-        progress: discovery_progress,
-        ws_connected,
-    });
 
     let studio = use_context_provider(|| WebStudioContext {
         bootstrap,

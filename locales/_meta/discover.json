@@ -147,13 +147,6 @@
       "BPM"
     ]
   },
-  "discover.nav_unlinked_username": {
-    "slot": "banner",
-    "context": "Banner explaining Navidrome linking requirement",
-    "protected_terms": [
-      "Navidrome"
-    ]
-  },
   "discover.no_listening_data": {
     "slot": "status",
     "context": "Empty listening data state in Discovery",

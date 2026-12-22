@@ -1,7 +1,6 @@
 pub mod album;
 pub mod confirm_modal;
 pub mod dashboard;
-pub mod discovery;
 pub mod downloads;
 pub mod error_display;
 pub mod floating_notice;
