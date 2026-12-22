@@ -690,14 +690,17 @@ impl DownloadProgress {
     }
 }
 
-/// Applies `rows`, a `DownloadEvent::Snapshot`, to the panel's rows. A row the panel holds in
-/// flight that the snapshot leaves out ended in a row the panel never got, so the snapshot
-/// replaces every row in flight. The rows already over stay until the user clears them.
+/// Applies `rows`, a `DownloadEvent::Snapshot`, to the panel's rows. The snapshot has every row
+/// of a job that is in flight or whose download is kept, so one it leaves out ended in a row the
+/// panel never got, and goes. The rows already over stay until the user clears them.
 pub fn apply_snapshot(
     panel: &mut std::collections::HashMap<String, DownloadProgress>,
     rows: Vec<DownloadProgress>,
 ) {
-    panel.retain(|_, row| !row.in_flight());
+    let has_to_be_listed = |row: &DownloadProgress| {
+        row.in_flight() || (row.keeps_download() && row.job_id.is_some())
+    };
+    panel.retain(|_, row| !has_to_be_listed(row));
     // What became of an import asked for before is not known any more.
     for row in panel.values_mut() {
         row.import_sent = false;
@@ -1772,6 +1775,32 @@ mod tests {
         );
         assert_eq!(panel["running.flac"], running);
         assert_eq!(panel["new.flac"], new);
+    }
+
+    #[test]
+    fn a_snapshot_without_a_kept_download_takes_its_row_off() {
+        let kept = |item: &str| DownloadProgress {
+            retryable: true,
+            ..row_in(item, DownloadState::ImportSkipped)
+        };
+        let of_job = |item: &str, slot| {
+            let job = "job".into();
+            // As a client gets it.
+            let sent = serde_json::to_value(kept(item).with_job(JobSlot { job, slot }));
+            serde_json::from_value::<DownloadProgress>(sent.unwrap()).unwrap()
+        };
+        let rows = [
+            of_job("still kept.flac", 0),
+            of_job("discarded elsewhere.flac", 1),
+            // The server cannot list a row that belongs to no job.
+            kept("without a job.flac"),
+        ];
+        let mut panel: std::collections::HashMap<_, _> =
+            (rows.iter().cloned().map(|row| (row.item.clone(), row))).collect();
+        apply_snapshot(&mut panel, vec![rows[0].clone()]);
+        let mut items: Vec<&str> = panel.keys().map(String::as_str).collect();
+        items.sort();
+        assert_eq!(items, ["still kept.flac", "without a job.flac"]);
     }
 
     #[test]
