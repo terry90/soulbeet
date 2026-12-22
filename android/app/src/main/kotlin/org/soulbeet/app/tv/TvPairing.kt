@@ -84,6 +84,7 @@ internal fun TvPairing(viewModel: MainViewModel, state: AppUiState) {
         busy = pairing.isRedeeming || state.connecting != null || state.isCompletingInitialSync,
         failure = pairing.failure,
         codeSpent = pairing.codeSpent,
+        onEdited = viewModel::forgetPairingFailure,
         onLink = viewModel::redeemManualPairingCode,
     )
 }
@@ -105,6 +106,8 @@ internal fun TvPairingContent(
     busy: Boolean,
     failure: SignInFailure?,
     codeSpent: Boolean,
+    /** The code a failure was about is another one now. */
+    onEdited: () -> Unit,
     onLink: (String, String) -> Unit,
 ) {
     var address by remember { mutableStateOf("") }
@@ -156,7 +159,10 @@ internal fun TvPairingContent(
                         busy = busy,
                         failure = failure.takeIf { attempted },
                         codeSpent = codeSpent,
-                        onEdit = { attempted = false },
+                        onEdit = {
+                            attempted = false
+                            onEdited()
+                        },
                         onSubmit = { code ->
                             attempted = true
                             onLink(address, code)
