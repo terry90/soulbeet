@@ -2173,6 +2173,49 @@ mod tests {
         assert!(navi.ratings_written.lock().unwrap().is_empty());
     }
 
+    /// Another client kept the song while this one still held its Drop for Undo.
+    #[tokio::test]
+    async fn a_late_drop_of_a_song_that_was_kept_changes_nothing() {
+        let lib = Library::new().await;
+        insert_pending_discovery(&lib, "dt-late", "s1", "Marrow Choir/late.flac").await;
+        let file = lib.root.join("music/alice/A/x.flac");
+        let music_root = lib.root.join("music");
+        let guard = Guard::new(&lib.db, &*lib.fake, Some(&music_root));
+        let navi = FakeCurationNavi::new(lib.fake.clone());
+        let effects: Arc<dyn DiscoveryEffects> = Arc::new(StubDiscoveryEffects::default());
+        let queue = test_queue();
+        let alice = test_ctx("alice");
+        let keep = KeepTrackRequest {
+            song_id: "s1".into(),
+            discovery_track_id: Some("dt-late".into()),
+            target_folder_id: None,
+        };
+        keep_track_in(&guard, &navi, &effects, &queue, &alice, &keep).await.unwrap();
+        lib.song("s1", "alice/A/x.flac", b"audio");
+
+        // With the Discovery ID the song is no pick any more, without it a library song that asks.
+        for discovery_track_id in [Some("dt-late".to_string()), None] {
+            let named = discovery_track_id.is_some();
+            let late = DropTrackRequest {
+                song_id: "s1".into(),
+                discovery_track_id,
+                confirm_delete: false,
+                reason: None,
+            };
+            match drop_track_in(&guard, &navi, &queue, &alice, &late).await {
+                Err(failure) if named => assert_eq!(failure.code, FailureCode::ExpiredHandle),
+                Ok(asked) if !named => {
+                    assert_eq!(asked.action, CurationAction::ConfirmationRequired);
+                    assert!(!asked.deleted_from_disk);
+                }
+                other => panic!("{named}: {other:?}"),
+            }
+        }
+        assert!(file.exists());
+        assert!(navi.stars_written.lock().unwrap().is_empty());
+        assert!(navi.ratings_written.lock().unwrap().is_empty());
+    }
+
     #[tokio::test]
     async fn drop_with_confirm_delete_false_never_mutates_navidrome_on_shared_track() {
         let lib = Library::new().await;
