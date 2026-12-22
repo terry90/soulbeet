@@ -976,6 +976,38 @@ async fn nothing_called_cancel_can_be_pressed_while_songs_are_sent() {
 }
 
 #[tokio::test]
+async fn the_message_of_a_page_goes_when_the_page_comes_into_sight() {
+    let shown = || NOTICE.with(|notice| notice.borrow().unwrap());
+    let mut dom = page(false);
+    open_album(&mut dom, "Driftwood Codes");
+    with_pick(&mut dom, |pick| {
+        pick.toggle_all(SOULSEEK_CARD);
+        pick.download();
+    });
+    put_in_front(&mut dom, false);
+    let queued = EnqueueStatus::Enqueued;
+    answer(&mut dom, Ok(vec![queued.clone(), not_shared(), queued]));
+    assert!(dom.in_scope(ScopeId::ROOT, || shown().message()).is_some());
+    put_in_front(&mut dom, true);
+    assert_eq!(dom.in_scope(ScopeId::ROOT, || shown().message()), None);
+
+    // One of another page stays.
+    let other = PickMessage {
+        text: "Queued".into(),
+        all_queued: true,
+        detail: None,
+        transfers: true,
+        opened_for: Some(album("Another Album")),
+    };
+    dom.in_scope(ScopeId::ROOT, || shown().show(other));
+    put_in_front(&mut dom, false);
+    put_in_front(&mut dom, true);
+    assert!(dom.in_scope(ScopeId::ROOT, || shown().message()).is_some());
+    open_album(&mut dom, "Another Album");
+    assert_eq!(dom.in_scope(ScopeId::ROOT, || shown().message()), None);
+}
+
+#[tokio::test]
 async fn transfers_is_read_only_after_it_changed() {
     let mut dom = page(false);
     open_album(&mut dom, "Driftwood Codes");

@@ -195,9 +195,19 @@ impl PickHandle {
         self.of_open(|page| page.answers).unwrap_or(0)
     }
 
+    /// What a message said of the page is on the page itself.
     pub(super) fn came_into_sight(&self) {
         let mut views = self.views;
         *views.write() += 1;
+        self.take_message_back();
+    }
+
+    fn take_message_back(&self) {
+        let open = *self.open.peek();
+        let pages = self.pages.peek();
+        if let Some(page) = pages.iter().find(|page| Some(page.round) == open) {
+            self.notice.clear_of(&page.query);
+        }
     }
 
     pub(super) fn went_out_of_sight(&self) {
@@ -279,6 +289,7 @@ impl PickHandle {
         let (mut now_ms, mut open) = (self.now_ms, self.open);
         now_ms.set(clock());
         open.set(Some(round));
+        self.take_message_back();
         self.watch();
     }
 
