@@ -7,7 +7,7 @@ use shared::client::{
     ConnectDevice, ConnectQueueItem, DevicePlatform as Platform, PlaybackSnapshot,
 };
 use shared::device_move::{
-    self, DeviceMove, DeviceTap, MoveAnswer, MoveArrivals, MoveEnd, MovePhase, MusicThere,
+    self, DeviceMove, DeviceTap, KnownDevice, MoveAnswer, MoveArrivals, MoveEnd, MovePhase, MusicThere,
 };
 
 use crate::ffi::{FfiConnectDevice, FfiMoveReceipt, FfiPlaybackSnapshot};
@@ -300,12 +300,37 @@ pub fn on_device_tap(
     }
 }
 
-/// The number behind each name that a device before it has as well: none, 2, 3.
+/// Another device that this phone met. It stays known when it leaves.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiKnownDevice {
+    pub id: String,
+    pub name: String,
+    /// Behind the name if another device had it first.
+    pub number: Option<u32>,
+}
+
+/// Takes over who is new and who has another name by now.
 #[uniffi::export]
-pub fn numbers_of_equal_names(names: Vec<String>) -> Vec<Option<u32>> {
-    device_move::numbers_of_equal_names(names.iter().map(String::as_str))
+pub fn meet_devices(
+    known: Vec<FfiKnownDevice>,
+    online: Vec<FfiConnectDevice>,
+    here: String,
+) -> Vec<FfiKnownDevice> {
+    let mut met = known
         .into_iter()
-        .map(|number| number.and_then(|number| u32::try_from(number).ok()))
+        .map(|met| KnownDevice {
+            id: met.id,
+            name: met.name,
+            number: met.number.and_then(|number| usize::try_from(number).ok()),
+        })
+        .collect();
+    device_move::meet(&mut met, &as_devices(online), &here);
+    met.into_iter()
+        .map(|met| FfiKnownDevice {
+            id: met.id,
+            name: met.name,
+            number: met.number.and_then(|number| u32::try_from(number).ok()),
+        })
         .collect()
 }
 

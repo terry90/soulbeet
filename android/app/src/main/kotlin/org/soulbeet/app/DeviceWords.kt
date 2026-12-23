@@ -5,7 +5,8 @@ import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiDevicePlatform
-import org.soulbeet.core.numbersOfEqualNames
+import org.soulbeet.core.FfiKnownDevice
+import org.soulbeet.core.meetDevices
 import org.soulbeet.media.MediaPlaybackUiState
 
 /** The device whose music the phone shows and controls. */
@@ -79,24 +80,19 @@ data class KnownDevice(val id: String, val label: String)
 
 /** The one list for everything that names a device, with and without a screen. */
 internal class KnownDevices {
-    /** Every name of every device. Nothing leaves, so a number belongs to its device for good. */
-    private val met = mutableListOf<Pair<String, String>>()
+    private var met = emptyList<FfiKnownDevice>()
 
     /** In the order in which the phone met them, and who else is there by now. */
     @Synchronized
     fun meet(state: FfiConnectState?, here: String): List<KnownDevice> {
-        for (device in state?.devices.orEmpty()) {
-            val now = device.deviceId to device.name.trim()
-            if (now.first != here && met.lastOrNull { it.first == now.first } != now) met += now
-        }
-        val labels = met.zip(numbersOfEqualNames(met.map { it.second })) { (id, name), number ->
-            KnownDevice(id, if (number != null) "$name ($number)" else name)
-        }
-        return labels.associateBy { it.id }.values.toList()
+        met = meetDevices(met, state?.devices.orEmpty(), here)
+        return met.map { KnownDevice(it.id, if (it.number != null) "${it.name} (${it.number})" else it.name) }
     }
 
     @Synchronized
-    fun forget() = met.clear()
+    fun forget() {
+        met = emptyList()
+    }
 }
 
 /** The names of the other devices. */

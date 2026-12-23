@@ -1,7 +1,6 @@
 //! A move of the music from one device to another: what the devices tell each other about it, and
 //! what the device that asked for it may say.
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde::{Deserialize, Serialize};
@@ -428,20 +427,6 @@ pub fn on_device_tap(
     }
 }
 
-/// The number behind the name of a device when another one before it has the same name, in the
-/// order of `names`: none, 2, 3.
-pub fn numbers_of_equal_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<Option<usize>> {
-    let mut seen: HashMap<String, usize> = HashMap::new();
-    names
-        .into_iter()
-        .map(|name| {
-            let count = seen.entry(name.trim().to_lowercase()).or_default();
-            *count += 1;
-            (*count > 1).then_some(*count)
-        })
-        .collect()
-}
-
 /// Another device that this client met. It stays known when it leaves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KnownDevice {
@@ -846,10 +831,7 @@ mod tests {
     }
 
     #[test]
-    fn equal_names_get_numbers_and_rows_keep_their_place() {
-        let names = ["Firefox", "Kitchen", "firefox ", "Firefox", "Kitchen"];
-        assert_eq!(numbers_of_equal_names(names), [None, None, Some(2), Some(3), Some(2)]);
-
+    fn rows_keep_their_place() {
         let ids = |known: &[&str], online: &[&str]| {
             let named = |ids: &[&str]| ids.iter().map(|id| device(id, None)).collect::<Vec<_>>();
             let mut met = Vec::new();

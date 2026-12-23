@@ -38,6 +38,14 @@ class DeviceWordsTest {
     }
 
     @Test
+    fun aNameThatIsAloneHasNoNumber() {
+        assertEquals(listOf("kitchen"), labels(device("k", "kitchen")))
+        assertEquals(listOf("Kitchen"), labels(device("k", "Kitchen")))
+        assertEquals(listOf("Attic"), labels(device("k", "Attic")))
+        assertEquals("it has its old name again", listOf("Kitchen"), labels(device("k", "Kitchen")))
+    }
+
+    @Test
     fun aLongNameIsCutBeforeItsNumber() {
         assertEquals("Samsung Internet on And…", shortName("Samsung Internet on Android"))
         assertEquals("Samsung Internet on… (2)", shortName("Samsung Internet on Android (2)"))
