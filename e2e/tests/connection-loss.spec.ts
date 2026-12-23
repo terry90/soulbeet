@@ -737,6 +737,31 @@ for (const hasOwnNews of [false, true]) {
   });
 }
 
+test('a song that went on under a second job ended as that one did', async ({ context, page }) => {
+  const updates = await answerUpdates(page);
+  updates.list([]);
+  await freshSession(context, page, 'connection');
+  await askForSong(page, started);
+  await toActivity(page);
+  const row = rows(main(page));
+  await expect(row.getByText('Downloading')).toBeVisible();
+  const asked: string[] = [];
+  await page.route('**/api/downloads/diagnostics', async (route) => {
+    const { job_id } = route.request().postDataJSON() as { job_id: string };
+    asked.push(job_id);
+    const isFirst = job_id === 'job-1';
+    await route.fulfill({ json: isFirst ? { job_id, state: 'failed', continued_by: 'job-2' } : { job_id, state: 'done' } });
+  });
+
+  await lose(updates);
+  await expect(retry(main(page))).toBeVisible();
+  updates.list([]);
+  await expect(row.getByText('In library')).toBeVisible();
+  await expect(row).toHaveCount(1);
+  await expect(main(page).getByRole('button', { name: /^Try again/ })).toHaveCount(0);
+  expect(asked).toEqual(['job-1', 'job-2']);
+});
+
 test('a song that still downloads is waited for', async ({ context, page }) => {
   const updates = await answerUpdates(page);
   updates.list([]);
