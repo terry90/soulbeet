@@ -366,7 +366,7 @@ fn SaveButton(
     let t = use_i18n();
     let name = if editing { t.vibe_mood_update_living_mix() } else { t.vibe_mood_save_living_mix() };
     let shape = if wide {
-        "w-full px-[16px] border border-beet-border-default bg-beet-surface-high"
+        "w-full px-[10px] border border-beet-border-default bg-beet-surface-high"
     } else {
         "w-[48px] bg-beet-surface-highest"
     };

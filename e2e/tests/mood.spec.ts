@@ -392,6 +392,8 @@ for (const language of ['en', 'de', 'fr', 'es', 'ru']) {
       const button = (await main(page).boundingBox())!;
       expect(button.y - (line.y + line.height)).toBeGreaterThanOrEqual(8);
       expect(button.width).toBeLessThanOrEqual(line.width + 0.5);
+      const cut = await panel(page).getByTestId('mood-save').locator('span').evaluate((name) => name.scrollWidth - name.clientWidth);
+      expect(cut).toBeLessThanOrEqual(0);
     });
   });
 }
