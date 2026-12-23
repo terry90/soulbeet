@@ -47,6 +47,38 @@ test('removed songs come back to their places, and only the keyboard moves the f
   await expect.poll(() => titles(page)).toEqual(whole);
 });
 
+test.describe('in German with large letters', () => {
+  test.use({ locale: 'de' });
+
+  test('the notice shortens the name, and the queue keeps room for it', async ({ context, page }) => {
+    await openLibrary(context, page, 'Unter den Dächern der leeren Stadt im Regen');
+    await page.goto('/album/night');
+    await main(page).getByRole('button', { name: 'Abspielen', exact: true }).first().click();
+    await page.getByRole('button', { name: 'Warteschlange umschalten' }).click();
+    await page.addStyleTag({ content: '[role="status"] p, [role="status"] button { font-size: 28px !important; line-height: 40px !important; }' });
+    await queue(page).getByRole('button', { name: 'Bearbeiten', exact: true }).click();
+    await queue(page).getByRole('button', { name: 'Song 3 aus Warteschlange entfernen' }).click();
+    await expect(notice(page)).toHaveText('Song 3 entfernt');
+    await queue(page).locator('[data-queue-remove]').nth(1).click();
+    await expect(notice(page)).toHaveText('Unter den Dächern der leeren Stadt im Regen entfernt');
+    const words = await notice(page).evaluate((p) => {
+      const range = document.createRange();
+      const last = p.lastChild as Text;
+      range.setStart(last, last.data.indexOf('entfernt'));
+      range.setEnd(last, last.data.length);
+      const [box, own, name] = [p.getBoundingClientRect(), range.getBoundingClientRect(), p.querySelector('.truncate')!];
+      return { inside: own.bottom <= box.bottom && own.right <= box.right + 1, cut: name.scrollWidth > name.clientWidth };
+    });
+    expect(words).toEqual({ inside: true, cut: true });
+
+    // The last song can be scrolled clear of the notice.
+    await page.locator('#queue-songs').evaluate((list) => { list.scrollTop = list.scrollHeight; });
+    const last = (await queue(page).locator('[data-slot]').last().boundingBox())!;
+    const over = (await undo(page).locator('xpath=..').boundingBox())!;
+    expect(last.y + last.height).toBeLessThanOrEqual(over.y);
+  });
+});
+
 test('the place of Undo takes no press for a moment', async ({ context, page }) => {
   await openLibrary(context, page);
   await playAlbum(page);

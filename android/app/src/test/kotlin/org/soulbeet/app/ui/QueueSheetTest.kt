@@ -391,6 +391,25 @@ class QueueSheetTest {
     }
 
     @Test
+    @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun theLastSongIsNotUnderANoticeWithLargeLettersEither() {
+        RuntimeEnvironment.setFontScale(2f)
+        val many = listOf("Moth Lantern") + (2..40).map { "Song $it" }
+        val dropped = UndoMessage.Text(R.string.undo_deleting, "The Rain Over The Old Greenhouse")
+        show(queueState(many, playing = 0).copy(undoNotice = notice(dropped)))
+        val list = compose.onNode(hasScrollToIndexAction())
+        list.performScrollToNode(hasContentDescription(text(R.string.player_endless_toggle_aria)))
+        // From above the notice.
+        list.performTouchInput { down(topCenter + Offset(0f, 60f)); repeat(4) { moveBy(Offset(0f, -400f)) }; up() }
+        val endless = compose.onNodeWithContentDescription(text(R.string.player_endless_toggle_aria)).getUnclippedBoundsInRoot()
+        val message = compose.onNodeWithContentDescription(text(R.string.undo_deleting, "The Rain Over The Old Greenhouse"))
+            .getUnclippedBoundsInRoot()
+        assertTrue("$message needs more than two lines", message.height > 100.dp)
+        assertTrue("$endless above $message", endless.bottom < message.top)
+        save("queue-notice-large-de")
+    }
+
+    @Test
     fun endlessOpensItsStylesBelowItsRow() {
         show()
         val row = titleTop(text(R.string.player_endless_label))

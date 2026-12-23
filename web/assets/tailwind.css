@@ -1710,6 +1710,9 @@
   .max-w-lg {
     max-width: var(--container-lg);
   }
+  .max-w-max {
+    max-width: max-content;
+  }
   .max-w-md {
     max-width: var(--container-md);
   }
@@ -1793,6 +1796,12 @@
   }
   .flex-1 {
     flex: 1;
+  }
+  .flex-\[1_1_7em\] {
+    flex: 1 1 7em;
+  }
+  .flex-\[1_1_8ch\] {
+    flex: 1 1 8ch;
   }
   .flex-\[1_1_9\.5rem\] {
     flex: 1 1 9.5rem;
@@ -3657,9 +3666,6 @@
   .pb-\[48px\] {
     padding-bottom: 48px;
   }
-  .pb-\[88px\] {
-    padding-bottom: 88px;
-  }
   .pb-\[calc\(1rem\+env\(safe-area-inset-bottom\,0px\)\)\] {
     padding-bottom: calc(1rem + env(safe-area-inset-bottom,0px));
   }
@@ -3788,6 +3794,9 @@
   }
   .align-\[calc\(0\.35em-8px\)\] {
     vertical-align: calc(0.35em - 8px);
+  }
+  .align-bottom {
+    vertical-align: bottom;
   }
   .align-top {
     vertical-align: top;
@@ -4120,6 +4129,9 @@
   }
   .whitespace-nowrap {
     white-space: nowrap;
+  }
+  .whitespace-pre {
+    white-space: pre;
   }
   .whitespace-pre-line {
     white-space: pre-line;

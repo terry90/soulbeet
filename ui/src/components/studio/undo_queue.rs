@@ -151,6 +151,7 @@ impl SongRemovals {
 
         let (back, left) = (item.clone(), cut.clone());
         let offer = UndoOffer::new(item.undo_key(), removal.notice(t, &item.title))
+            .naming(&item.title)
             .on_undo(move || {
                 self.waiting.write().show(&back);
                 if let Some(cut) = cut {

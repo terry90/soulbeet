@@ -119,13 +119,13 @@ import org.soulbeet.app.ui.components.PreparingPulseDot
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.TrackRow
 import org.soulbeet.app.ui.components.UndoNoticeBar
-import org.soulbeet.app.ui.components.UndoPlace
+import org.soulbeet.app.ui.components.fitsInto
+import org.soulbeet.app.ui.components.rememberUndoRoom
 import org.soulbeet.app.ui.components.isActiveMixSlug
 import org.soulbeet.app.ui.components.overEnd
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.app.ui.components.tabIcon
 import org.soulbeet.app.ui.components.tabListPadding
-import org.soulbeet.app.ui.components.undoNoticeAt
 import org.soulbeet.core.FfiAlbum
 import org.soulbeet.core.FfiArtist
 import org.soulbeet.core.FfiDiscoveryTrack
@@ -1240,7 +1240,8 @@ internal fun ContainerDetailSheet(
         scrimColor = colors.scrim,
     ) {
         FloatingNotice(notice, onDismissNotice)
-        SheetList(rowSpacing = 6.dp, contentKey = detail.kind to detail.id) {
+        val undoRoom = rememberUndoRoom(least = 24.dp)
+        SheetList(rowSpacing = 6.dp, contentKey = detail.kind to detail.id, end = undoRoom.height) {
             sheetSection(spacing = 16.dp) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1546,9 +1547,9 @@ internal fun ContainerDetailSheet(
             }
         }
         UndoNoticeBar(
-            notice = state.undoNoticeAt(UndoPlace.Container),
+            undoNotice = state.undoNotice,
             onUndo = onUndo,
-            modifier = Modifier.overEnd().navigationBarsPadding().padding(16.dp),
+            modifier = Modifier.overEnd().navigationBarsPadding().fitsInto(undoRoom).padding(16.dp),
         )
     }
 

@@ -1,11 +1,12 @@
 use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 
-use crate::{monotonic_ms, use_undo, UndoNotice, UndoPlace, UNDO_MS};
+use crate::{monotonic_ms, use_undo, NamedMessage, UndoNotice, UndoPlace, UNDO_MS};
 
-const BOX: &str = "min-h-[48px] pl-[14px] border flex items-center gap-[8px] rounded-[12px]";
-const WORDS: &str = "min-w-0 flex-1 py-[10px] line-clamp-2 break-words text-[14px] leading-[20px] font-medium";
-const UNDO: &str = "shrink-0 px-[14px] text-[14px] leading-[20px] font-semibold";
+// With large letters Undo goes below the words before it leaves them no room.
+const BOX: &str = "min-h-[48px] pl-[14px] border flex flex-wrap items-center gap-x-[8px] rounded-[12px]";
+const WORDS: &str = "min-w-0 flex-[1_1_7em] py-[10px] break-words text-[14px] leading-[20px] font-medium";
+const UNDO: &str = "shrink-0 ml-auto min-h-[44px] flex items-center px-[14px] text-[14px] leading-[20px] font-semibold";
 
 /// Shows the newest action that can be taken back, in front of the page and without moving it.
 /// Of several places on screen only the innermost one shows it.
@@ -49,7 +50,11 @@ pub fn UndoNotices(
                     }
                 },
             }
-            div { class: "relative",
+            div {
+                class: "relative",
+                onresize: move |e: Event<ResizeData>| {
+                    host.measured(e.get_border_box_size().map_or(0.0, |size| size.height));
+                },
                 if let Some(gone) = gone {
                     div {
                         aria_hidden: "true",
@@ -58,7 +63,7 @@ pub fn UndoNotices(
                             "pointer-events-auto opacity-0 z-10 border-transparent {BOX} {}",
                             if shown.is_some() { "absolute inset-0" } else { "" },
                         ),
-                        span { class: WORDS, "{gone.message}" }
+                        span { class: WORDS, Message { notice: gone } }
                         UndoWord {}
                     }
                 }
@@ -74,6 +79,30 @@ pub fn UndoNotices(
                 }
             }
         }
+    }
+}
+
+/// Two lines are enough where the message ends with the name. Any other words take the lines they
+/// need, and the name shares one with what comes before it.
+#[component]
+fn Message(notice: UndoNotice) -> Element {
+    let Some(NamedMessage { before, open, name, close, after }) = notice.named() else {
+        return rsx! {
+            span { class: "line-clamp-2", "{notice.message}" }
+        };
+    };
+    rsx! {
+        span { class: "inline-flex flex-wrap max-w-full align-bottom",
+            if !before.is_empty() {
+                span { class: "max-w-full whitespace-pre-wrap", "{before}" }
+            }
+            span { class: "flex-[1_1_8ch] max-w-max min-w-0 flex whitespace-pre",
+                "{open}"
+                span { class: "min-w-0 truncate", "{name}" }
+                "{close}"
+            }
+        }
+        "{after}"
     }
 }
 
@@ -95,12 +124,12 @@ fn UndoSnackbar(notice: UndoNotice, on_undo: EventHandler<String>) -> Element {
             p {
                 class: "{WORDS} text-beet-text-primary",
                 title: "{notice.message}",
-                "{notice.message}"
+                Message { notice: notice.clone() }
             }
             button {
                 r#type: "button",
                 "data-undo": "true",
-                class: "{UNDO} self-stretch min-h-[44px] text-beet-leaf-text hover:bg-beet-leaf-surface transition-colors duration-150 cursor-pointer",
+                class: "{UNDO} self-stretch text-beet-leaf-text hover:bg-beet-leaf-surface transition-colors duration-150 cursor-pointer",
                 onclick: move |_| on_undo.call(notice.key.clone()),
                 "{t.modal_undo()}"
             }
@@ -189,12 +218,12 @@ mod tests {
     #[tokio::test]
     async fn one_place_shows_the_notice_and_every_place_can_announce_it() {
         let page = html(false);
-        assert_eq!(page.matches("Removed Cold Frame</p>").count(), 1);
+        assert_eq!(page.matches("Removed Cold Frame</span></p>").count(), 1);
         assert!(page.contains("--beet-countdown-duration:5000ms"));
         assert!(!page.contains("modal.dismiss"));
 
         let both = html(true);
-        assert_eq!(both.matches("Removed Cold Frame</p>").count(), 1);
+        assert_eq!(both.matches("Removed Cold Frame</span></p>").count(), 1);
         assert_eq!(both.matches("aria-live=\"polite\"").count(), 2);
         let drawer = both.split("class=\"pointer-events-none drawer\"").nth(1).unwrap();
         assert!(drawer.contains("Removed Cold Frame"), "the drawer lies in front of the page");
@@ -207,19 +236,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_name_gives_way_and_never_the_words_behind_it() {
+        #[component]
+        fn German() -> Element {
+            let host = use_undo_host();
+            use_hook(move || {
+                host.offer(UndoOffer::new("a", "„Cold Frame“ wird gelöscht").naming("Cold Frame"));
+            });
+            rsx! { UndoNotices { place: UndoPlace::Page } }
+        }
+        let mut dom = VirtualDom::new(German);
+        dom.rebuild_in_place();
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        let html = dioxus_ssr::render(&dom);
+        let words = html.split("</p>").next().unwrap();
+        assert!(words.contains("truncate\">Cold Frame</span>“</span></span> wird gelöscht"), "{html}");
+        assert!(!words.contains("line-clamp"), "{html}");
+    }
+
+    #[tokio::test]
     async fn a_place_counts_only_while_it_is_on_screen() {
         let mut dom = VirtualDom::new_with_props(Shell, ShellProps { drawer: true, undone: false });
         let places = listeners(&mut dom, "resize");
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
         let in_drawer = |dom: &VirtualDom| {
             let html = dioxus_ssr::render(dom);
-            assert_eq!(html.matches("Removed Cold Frame</p>").count(), 1, "{html}");
+            assert_eq!(html.matches("Removed Cold Frame</span></p>").count(), 1, "{html}");
             html.find("drawer").unwrap() < html.find("Removed Cold Frame").unwrap()
         };
         assert!(in_drawer(&dom));
-        resize(&mut dom, places[1], 0.0);
+        // Every place has one that measures it and one that measures the notice.
+        resize(&mut dom, places[2], 0.0);
         assert!(!in_drawer(&dom));
-        resize(&mut dom, places[1], 288.0);
+        resize(&mut dom, places[2], 288.0);
         assert!(in_drawer(&dom));
     }
 
@@ -229,6 +278,6 @@ mod tests {
         let undo = listeners(&mut dom, "click")[0];
         resize(&mut dom, undo, 0.0);
         let html = dioxus_ssr::render(&dom);
-        assert!(html.contains("Removed Cold Frame</p>"), "{html}");
+        assert!(html.contains("Removed Cold Frame</span></p>"), "{html}");
     }
 }

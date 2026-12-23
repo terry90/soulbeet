@@ -12,19 +12,26 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AppUiState
@@ -106,13 +113,62 @@ class UndoNoticeBarTest {
         assertEquals(listOf("drop:Wisteria", "drop:Cold Frame"), pressed)
     }
 
-    @Test
-    fun itsWordsAreAsFarFromBothEdges() {
-        show(notice("Cold Frame"))
+    /** Its words are as far from both edges. */
+    private fun assertUndo(isBelow: Boolean) {
+        val undoWord = RuntimeEnvironment.getApplication().getString(R.string.modal_undo)
         val card = compose.onNodeWithTag("under").getUnclippedBoundsInRoot()
-        val message = compose.onNodeWithText("Cold Frame", substring = true, useUnmergedTree = true).getUnclippedBoundsInRoot()
-        val undo = compose.onNodeWithText("Undo", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val message = compose.onNodeWithText("Cold", substring = true, useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val undo = compose.onNodeWithText(undoWord, useUnmergedTree = true).getUnclippedBoundsInRoot()
         assertEquals((message.left - card.left).value, (card.right - undo.right).value, 0.6f)
+        if (isBelow) assertTrue("$undo below $message", undo.top >= message.bottom)
+        else assertTrue("$undo beside $message", undo.left >= message.right && undo.top < message.bottom)
+    }
+
+    @Test
+    fun undoIsBesideTheWords() {
+        show(notice("Cold Frame"))
+        assertUndo(isBelow = false)
+    }
+
+    @Test
+    @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun undoGoesBelowTheWordsWhenLargeLettersLeaveThemNoRoom() {
+        RuntimeEnvironment.setFontScale(2f)
+        show(notice("Cold Frame"))
+        assertUndo(isBelow = true)
+    }
+
+    @Test
+    fun onlyTheNameOfTheSongIsShortened() {
+        // A line of ten letters.
+        fun lines(before: String, after: String) = { name: String -> (before.length + name.length + after.length + 9) / 10 }
+        assertEquals("Cold Frame", fittingName("Cold Frame", lines("", " deleted")))
+        assertEquals("two lines", "Rain Over T\u2026", fittingName("Rain Over The Old Greenhouse", lines("", " deleted")))
+        assertEquals("the lines that the other words need", "Rain Over The\u2026", fittingName("Rain Over The Old Greenhouse", lines("", " is being deleted from it")))
+        assertEquals("half of a sign is none", "1234567\u2026", fittingName("1234567\uD83C\uDF3F and more", lines("", " is deleted.")))
+    }
+
+    private fun assertEndsWhole(message: Int, end: String) {
+        val title = "A Very Long Song Name That Goes On And On, Remastered For The Second Time"
+        shown = SystemClock.elapsedRealtime().let { UndoNotice("drop:1", UndoMessage.Text(message, title), it + 4_000, it) }
+        compose.setContent { SoulbeetTheme { UndoNoticeBar(shown, onUndo = {}) } }
+        val app = RuntimeEnvironment.getApplication()
+        val whole = compose.onNodeWithContentDescription(app.getString(message, title)).assertIsDisplayed()
+        val lines = mutableListOf<TextLayoutResult>()
+        whole.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(lines) }
+        val text = lines.single().layoutInput.text.text
+        assertTrue(text, text.endsWith(end) && "\u2026" in text)
+        assertFalse("cut", lines.single().didOverflowHeight)
+    }
+
+    @Test
+    fun aLongNameLeavesTheWordThatSaysWhatHappened() = assertEndsWhole(R.string.undo_not_deleted, "wasn’t deleted")
+
+    @Test
+    @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun withLargeLettersToo() {
+        RuntimeEnvironment.setFontScale(2f)
+        assertEndsWhole(R.string.undo_deleting, "aus der Mediathek gelöscht")
     }
 
     private val album = ContainerDetailUi(
@@ -122,14 +178,17 @@ class UndoNoticeBarTest {
     )
 
     @Test
-    fun onlyTheWindowInFrontShowsTheNotice() {
-        val open = AppUiState(undoNotice = notice("Cold Frame"))
-        fun places(state: AppUiState) = UndoPlace.entries.filter { state.undoNoticeAt(it) != null }
-        assertEquals(listOf(UndoPlace.Page), places(open))
-        assertEquals(listOf(UndoPlace.NowPlaying), places(open.copy(showNowPlayingSheet = true)))
-        assertEquals(listOf(UndoPlace.Queue), places(open.copy(showNowPlayingSheet = true, showQueueSheet = true)))
-        assertEquals(listOf(UndoPlace.Container), places(open.copy(selectedContainer = album)))
-        assertNull(AppUiState().undoNoticeAt(UndoPlace.Page))
+    fun thePageStaysBelowASheetThatIsDrawnFirst() {
+        var page by mutableStateOf(false)
+        compose.setContent {
+            SoulbeetTheme {
+                if (page) UndoNoticeBar(notice("Cold Frame"), onUndo = { pressed += "page" })
+                Dialog(onDismissRequest = {}) { UndoNoticeBar(notice("Cold Frame"), onUndo = { pressed += "sheet" }) }
+            }
+        }
+        compose.runOnIdle { page = true }
+        compose.onNodeWithText("Undo").performClick()
+        assertEquals(listOf("sheet"), pressed)
     }
 
     @Test

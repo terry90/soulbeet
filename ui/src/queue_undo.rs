@@ -52,23 +52,24 @@ impl QueueUndo {
         let title = state.peek().queue.get(index).map(|t| t.title.clone());
         let cut = self.player.remove_from_queue(index);
         if let (Some(title), Some(cut)) = (title, cut) {
-            self.offer(current_translator().player_removed_song(&title), cut);
+            self.offer(current_translator().player_removed_song(&title), &title, cut);
         }
     }
 
     pub fn clear_up_next(self) {
         if let Some(cut) = self.player.clear_up_next() {
             let message = current_translator().player_cleared_songs(cut.len() as u64);
-            self.offer(message, cut);
+            self.offer(message, "", cut);
         }
     }
 
-    fn offer(mut self, message: String, cut: QueueCut) {
+    fn offer(mut self, message: String, title: &str, cut: QueueCut) {
         let (player, mut returned) = (self.player, self.returned);
         let hold = cut.hold();
         self.next_key += 1;
         self.host.offer(
             UndoOffer::new(format!("{GROUP}:{}", self.next_key), message)
+                .naming(title)
                 .group(GROUP)
                 .on_undo(move || returned.set(player.restore_to_queue(cut)))
                 .on_commit(move || async move {

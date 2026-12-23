@@ -7,46 +7,54 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.delay
-import org.soulbeet.app.AppUiState
 import org.soulbeet.app.R
 import org.soulbeet.app.data.UndoHost
 import org.soulbeet.app.data.UndoMessage
@@ -55,18 +63,31 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 
-/** The windows that can show the notice with Undo. */
-internal enum class UndoPlace { Page, NowPlaying, Queue, Container }
+/** The page and the open sheets that have a place for the notice, as they lie above each other. */
+class UndoWindows {
+    private val open = mutableStateListOf<Any>()
 
-/** The notice for [place], if that window is the one in front. */
-internal fun AppUiState.undoNoticeAt(place: UndoPlace): UndoNotice? {
-    val front = when {
-        selectedContainer != null -> UndoPlace.Container
-        showQueueSheet -> UndoPlace.Queue
-        showNowPlayingSheet -> UndoPlace.NowPlaying
-        else -> UndoPlace.Page
+    /** The page can be drawn after a sheet that was open before, and still lies below it. */
+    internal fun add(window: Any, isSheet: Boolean) = open.add(if (isSheet) open.size else 0, window)
+
+    internal fun remove(window: Any) = open.remove(window)
+
+    internal fun isInFront(window: Any) = open.lastOrNull() === window
+}
+
+val LocalUndoWindows = staticCompositionLocalOf { UndoWindows() }
+
+/** Whether the window this is drawn in lies in front, which is the one that was opened last. */
+@Composable
+private fun isInFront(): Boolean {
+    val windows = LocalUndoWindows.current
+    val window = remember { Any() }
+    val isSheet = LocalView.current.parent is DialogWindowProvider
+    DisposableEffect(windows) {
+        windows.add(window, isSheet)
+        onDispose { windows.remove(window) }
     }
-    return undoNotice.takeIf { place == front }
+    return windows.isInFront(window)
 }
 
 /** Keeps the place of a notice for a moment after it has gone. */
@@ -87,11 +108,13 @@ private class RestingPlace {
 }
 
 /**
- * Says what was done and takes it back. It lies over the screen, so place it with [modifier]. For
+ * Says what was done and takes it back. Every window with a place for it gets the notice, and the
+ * one in front shows it. It lies over the screen, so place it with [modifier]. For
  * [UndoHost.PLACE_REST_MS] after a notice has gone its place takes no press.
  */
 @Composable
-fun UndoNoticeBar(notice: UndoNotice?, onUndo: (key: String) -> Unit, modifier: Modifier = Modifier) {
+fun UndoNoticeBar(undoNotice: UndoNotice?, onUndo: (key: String) -> Unit, modifier: Modifier = Modifier) {
+    val notice = undoNotice.takeIf { isInFront() }
     val place = remember { RestingPlace() }
     val restsUntilMs = place.restsUntilMs(notice)
     var rests by remember(restsUntilMs) { mutableStateOf(SystemClock.elapsedRealtime() < restsUntilMs) }
@@ -138,21 +161,8 @@ private fun Notice(notice: UndoNotice, onUndo: (key: String) -> Unit, modifier: 
             shadowElevation = 6.dp,
         ) {
             Box {
-                Row(
-                    modifier = Modifier.heightIn(min = 48.dp).padding(start = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = notice.message.text(),
-                        style = type.body.copy(fontWeight = FontWeight.Medium),
-                        color = colors.textPrimary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(vertical = 8.dp)
-                            .semantics { liveRegion = LiveRegionMode.Polite },
-                    )
+                WordsAndButton {
+                    Message(notice.message, Modifier.padding(start = 16.dp, top = 8.dp, bottom = 8.dp))
                     TextButton(
                         onClick = { onUndo(notice.key) },
                         modifier = Modifier.heightIn(min = 48.dp),
@@ -183,6 +193,26 @@ private fun Notice(notice: UndoNotice, onUndo: (key: String) -> Unit, modifier: 
     }
 }
 
+/** With large letters the button goes below the words before it leaves them no room. */
+@Composable
+private fun WordsAndButton(content: @Composable () -> Unit) {
+    val letter = LocalSoulbeetTypography.current.body.fontSize
+    Layout(content) { (words, button), constraints ->
+        val undo = button.measure(constraints.copy(minWidth = 0, minHeight = 0))
+        val start = 16.dp.roundToPx()
+        val beside = constraints.maxWidth - undo.width
+        // Seven times the size in sp would grow less, as large letters do.
+        val isBelow = beside - start < letter.roundToPx() * 7
+        val room = if (isBelow) constraints.maxWidth - start else beside
+        val message = words.measure(Constraints.fixedWidth(room))
+        val height = if (isBelow) message.height + undo.height else maxOf(message.height, undo.height)
+        layout(constraints.maxWidth, height) {
+            message.place(0, if (isBelow) 0 else (height - message.height) / 2)
+            undo.place(constraints.maxWidth - undo.width, if (isBelow) message.height else (height - undo.height) / 2)
+        }
+    }
+}
+
 /** Takes no room of its own and lies over what follows, [top] below what comes before. */
 internal fun Modifier.overContent(top: Dp): Modifier = zIndex(1f).layout { measurable, constraints ->
     val placeable = measurable.measure(constraints.copy(minHeight = 0))
@@ -195,8 +225,73 @@ internal fun Modifier.overEnd(): Modifier = zIndex(1f).layout { measurable, cons
     layout(placeable.width, 0) { placeable.place(0, -placeable.height) }
 }
 
+/** Two lines of words. Only the name of the song is shortened, and a screen reader hears all of it. */
 @Composable
-private fun UndoMessage.text(): String = when (this) {
-    is UndoMessage.Text -> stringResource(id, title)
-    is UndoMessage.Count -> pluralStringResource(id, count, count)
+private fun Message(message: UndoMessage, modifier: Modifier) {
+    val style = LocalTextStyle.current.merge(LocalSoulbeetTypography.current.body).copy(fontWeight = FontWeight.Medium)
+    BoxWithConstraints(modifier) {
+        val measurer = rememberTextMeasurer()
+        val (whole, shown) = when (message) {
+            is UndoMessage.Count -> pluralStringResource(message.id, message.count, message.count).let { it to it }
+            is UndoMessage.Text -> {
+                val words = stringResource(message.id)
+                val name = remember(message, words, style, constraints.maxWidth, LocalDensity.current) {
+                    val room = Constraints(maxWidth = constraints.maxWidth)
+                    fittingName(message.title) { measurer.measure(words.format(it), style, constraints = room).lineCount }
+                }
+                words.format(message.title) to words.format(name)
+            }
+        }
+        Text(
+            text = shown,
+            style = style,
+            color = LocalSoulbeetColors.current.textPrimary,
+            modifier = Modifier.semantics {
+                liveRegion = LiveRegionMode.Polite
+                if (shown != whole) contentDescription = whole
+            },
+        )
+    }
 }
+
+/**
+ * [title], or as much of it as leaves the message two lines. With large letters the other words may
+ * need more of them, and then it gets no more than they do with a very short name. [lines] counts
+ * them for a name.
+ */
+internal fun fittingName(title: String, lines: (name: String) -> Int): String {
+    fun shortened(length: Int) =
+        title.take(if (title[length - 1].isHighSurrogate()) length - 1 else length).trimEnd() + "…"
+    if (title.length <= SHORT_NAME) return title
+    val wanted = maxOf(2, lines(shortened(SHORT_NAME)))
+    if (lines(title) <= wanted) return title
+    var fits = SHORT_NAME
+    var tooLong = title.length
+    while (tooLong - fits > 1) {
+        val middle = (fits + tooLong) / 2
+        if (lines(shortened(middle)) <= wanted) fits = middle else tooLong = middle
+    }
+    return shortened(fits)
+}
+
+private const val SHORT_NAME = 8
+
+/** What the end of a list leaves free, so that the notice never covers the last row for good. */
+class UndoRoom(least: Dp, private val density: Density) {
+    /** It never shrinks, so that nothing moves when a notice goes. */
+    var height by mutableStateOf(least)
+        private set
+
+    fun fit(notice: Int) {
+        height = maxOf(height, with(density) { notice.toDp() })
+    }
+}
+
+@Composable
+fun rememberUndoRoom(least: Dp): UndoRoom {
+    val density = LocalDensity.current
+    return remember(density) { UndoRoom(least, density) }
+}
+
+/** Makes [room] as high as the notice with the margins that follow. */
+fun Modifier.fitsInto(room: UndoRoom): Modifier = onSizeChanged { room.fit(it.height) }

@@ -3,6 +3,8 @@ package org.soulbeet.app.ui
 import android.app.Application
 import android.content.ComponentName
 import android.os.Looper
+import android.view.inspector.WindowInspector
+import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotFocused
@@ -28,6 +30,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -40,7 +43,10 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.util.ReflectionHelpers
 import org.soulbeet.app.AnsweringServer
+import org.soulbeet.app.AppUiState
 import org.soulbeet.app.ConnectRemoteControlTest
+import org.soulbeet.app.ContainerDetailUi
+import org.soulbeet.app.ContainerKind
 import org.soulbeet.app.FakeQueueCuts
 import org.soulbeet.app.MainActivity
 import org.soulbeet.app.MainViewModel
@@ -48,6 +54,7 @@ import org.soulbeet.app.R
 import org.soulbeet.app.data.AppPreferencesStore
 import org.soulbeet.app.data.DeleteGuardPreviewUi
 import org.soulbeet.app.queueState
+import org.soulbeet.app.queueTrack
 import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.SoulbeetMediaLibraryService
@@ -201,6 +208,55 @@ class QueueTurnedPhoneTest(private val letters: Float) {
         assertEquals(asked, cuts.copies.size)
         assertTrue("only an app that closes sends it itself", server.sent.none { (path, _) -> path == "/api/curation/drop" })
     }
+
+    private fun change(to: AppUiState.() -> AppUiState) {
+        compose.runOnIdle { vm.updateUiStateForTest { it.to() } }
+        compose.waitForIdle()
+    }
+
+    /** One notice, in the window that lies on top of all, and its Undo works. */
+    private fun assertUndoInFront(what: String) {
+        pass(seconds = 1)
+        vm.dropDiscoveryTrackWithUndo("s1", "Moth Lantern", "d1")
+        compose.waitForIdle()
+        val undo = button(R.string.modal_undo)
+        val window = (undo.fetchSemanticsNode(what).root as ViewRootForTest).view.rootView
+        assertSame(what, WindowInspector.getGlobalWindowViews().last(), window)
+        undo.assertIsDisplayed().performClick()
+        assertNull(what, vm.uiState.value.undoNotice)
+        change { copy(notice = null) }
+    }
+
+    /** Opens these sheets in this order. */
+    private fun assertTheWindowInFrontHasIt(vararg ways: String) = inTheApp { turn ->
+        val album = ContainerDetailUi(
+            id = "night-garden", kind = ContainerKind.ALBUM, title = "Night Garden", subtitle = "Hollow Pines",
+            comment = null, coverArtId = null, pinTarget = null, isPinned = false,
+            tracks = List(3) { queueTrack("Track $it") },
+        )
+        val sheets = mapOf<String, AppUiState.() -> AppUiState>(
+            "player" to { copy(showNowPlayingSheet = true) },
+            "queue" to { copy(showQueueSheet = true) },
+            "album" to { copy(selectedContainer = album) },
+        )
+        for (way in ways) {
+            change { copy(showNowPlayingSheet = false, showQueueSheet = false, selectedContainer = null) }
+            way.split(" ").mapNotNull(sheets::get).forEach(::change)
+            assertUndoInFront("opened: $way")
+            turn { assertUndoInFront("turned: $way") }
+        }
+        assertTrue(core.enqueuedMutations.isEmpty())
+    }
+
+    @Test
+    fun theWindowInFrontShowsTheOnlyNotice() = assertTheWindowInFrontHasIt("", "player", "album")
+
+    // The widget opens the player above an album too.
+    @Test
+    fun theOneInFrontOfTwoSheetsShowsTheOnlyNotice() = assertTheWindowInFrontHasIt("player queue", "player album", "album player")
+
+    @Test
+    fun theOneInFrontOfThreeSheetsShowsTheOnlyNotice() = assertTheWindowInFrontHasIt("album player queue", "player queue album")
 
     @Test
     fun theDialogOfASongStaysAtItsSongFarDownTheList() = inTheApp { turn ->

@@ -71,6 +71,8 @@ import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.ListMessage
 import org.soulbeet.app.ui.components.UndoNoticeBar
+import org.soulbeet.app.ui.components.fitsInto
+import org.soulbeet.app.ui.components.rememberUndoRoom
 import org.soulbeet.app.ui.components.requestFocusIfPresent
 
 /** An index is the place in the queue itself. [onMove] alone counts in the order the songs play. */
@@ -91,9 +93,6 @@ class QueueActions(
 
 private val Margin = 16.dp
 private val RowGap = 4.dp
-
-/** Always free, so that the notice with Undo never covers the last song for good. */
-private val ListEnd = 88.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -165,6 +164,7 @@ internal fun QueueContent(
     LaunchedEffect(sections.order) { focus.follow(sections) }
     val change = remember { SongChange(SystemClock::elapsedRealtime) }
     SideEffect { change.follow(playingAt, entries.size) }
+    val undoRoom = rememberUndoRoom(least = 88.dp)
 
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
         if (entries.isEmpty()) {
@@ -197,16 +197,17 @@ internal fun QueueContent(
                         actions.onRemove(row.entry.index)
                     },
                     canTakeMinus = { !change.rests },
+                    end = undoRoom.height,
                 )
             }
         }
         UndoNoticeBar(
-            notice = state.undoNotice,
+            undoNotice = state.undoNotice,
             onUndo = { key ->
                 if (byKeyboard) focus.afterUndo(sections)
                 actions.onUndo(key)
             },
-            modifier = Modifier.align(Alignment.BottomCenter).padding(Margin),
+            modifier = Modifier.align(Alignment.BottomCenter).fitsInto(undoRoom).padding(Margin),
         )
     }
 }
@@ -301,6 +302,7 @@ private fun QueueList(
     focus: QueueFocus,
     onRemove: (QueueRow) -> Unit,
     canTakeMinus: () -> Boolean,
+    end: Dp,
 ) {
     val colors = LocalSoulbeetColors.current
     val haptics = LocalHapticFeedback.current
@@ -378,7 +380,7 @@ private fun QueueList(
     }
 
     Box(Modifier.clipToBounds()) {
-        LazyColumn(Modifier.fillMaxWidth(), state = list, contentPadding = PaddingValues(bottom = ListEnd)) {
+        LazyColumn(Modifier.fillMaxWidth(), state = list, contentPadding = PaddingValues(bottom = end)) {
             sections.playing?.let { row ->
                 item(key = PLAYING) {
                     PlayingCard(

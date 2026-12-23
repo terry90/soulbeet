@@ -131,11 +131,9 @@ import org.soulbeet.app.ui.components.SoulbeetPixelLogo
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.UndoNoticeBar
-import org.soulbeet.app.ui.components.UndoPlace
 import org.soulbeet.app.ui.components.hidesSongTools
 import org.soulbeet.app.ui.components.playControl
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
-import org.soulbeet.app.ui.components.undoNoticeAt
 import org.soulbeet.app.ui.screens.AddToPlaylistSheet
 import org.soulbeet.app.ui.screens.AlbumEditionsSheet
 import org.soulbeet.app.ui.screens.ConnectDevicesSheet
@@ -658,7 +656,7 @@ private fun MainStudioShell(
             }
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
                 UndoNoticeBar(
-                    notice = state.undoNoticeAt(UndoPlace.Page),
+                    undoNotice = state.undoNotice,
                     onUndo = viewModel::undo,
                     modifier = Modifier.undoNoticePlace(contentPadding),
                 )

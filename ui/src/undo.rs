@@ -46,11 +46,42 @@ pub fn monotonic_ms() -> u64 {
 pub struct UndoNotice {
     pub key: String,
     pub message: String,
+    /// The song the message names, if it names one.
+    pub name: String,
     /// On the clock of [`monotonic_ms`].
     pub deadline_ms: u64,
 }
 
+/// A message around the name of a song, which is what gets shorter where the room ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NamedMessage<'a> {
+    pub before: &'a str,
+    pub open: &'a str,
+    pub name: &'a str,
+    pub close: &'a str,
+    pub after: &'a str,
+}
+
 impl UndoNotice {
+    /// The name with its quotation marks and the words on both sides. None if words can only be
+    /// cut behind the name anyway.
+    pub(crate) fn named(&self) -> Option<NamedMessage<'_>> {
+        const MARKS: [char; 5] = ['“', '”', '„', '«', '»'];
+        let (before, after) = self.message.split_once(&self.name)?;
+        let open = before.rfind(MARKS).unwrap_or(before.len());
+        let close = after.find(MARKS).map_or(0, |at| {
+            at + after[at..].chars().next().map_or(0, char::len_utf8)
+        });
+        let named = NamedMessage {
+            before: &before[..open],
+            open: &before[open..],
+            name: &self.name,
+            close: &after[..close],
+            after: &after[close..],
+        };
+        (!self.name.is_empty() && !named.after.is_empty()).then_some(named)
+    }
+
     /// How much of the five seconds is gone, for a rail that starts in the middle.
     pub fn elapsed_ms(&self, now: u64) -> u64 {
         UNDO_MS - self.deadline_ms.saturating_sub(now).min(UNDO_MS)
@@ -68,6 +99,7 @@ impl UndoStack {
         &mut self,
         key: String,
         message: String,
+        name: String,
         group: Option<&'static str>,
         alone: bool,
         now: u64,
@@ -79,6 +111,7 @@ impl UndoStack {
             UndoNotice {
                 key,
                 message,
+                name,
                 deadline_ms,
             },
             group,
@@ -151,6 +184,7 @@ type Work = Pin<Box<dyn Future<Output = ()>>>;
 pub struct UndoOffer {
     key: String,
     message: String,
+    name: String,
     group: Option<&'static str>,
     alone: bool,
     undo: Box<dyn FnOnce()>,
@@ -163,12 +197,19 @@ impl UndoOffer {
         Self {
             key: key.into(),
             message: message.into(),
+            name: String::new(),
             group: None,
             alone: false,
             undo: Box::new(|| {}),
             commit: Box::new(|| Box::pin(async {})),
             leave: None,
         }
+    }
+
+    /// The song that the message names.
+    pub fn naming(mut self, name: impl Into<String>) -> Self {
+        self.name = name.into();
+        self
     }
 
     /// Actions that lose their meaning together, see [`UndoHost::withdraw_group`].
@@ -220,6 +261,7 @@ pub struct UndoHost {
     /// The notice that went less than [`UNDO_REST_MS`] ago.
     gone: Signal<Option<UndoNotice>>,
     rest: Callback<UndoNotice>,
+    height: Signal<f64>,
 }
 
 /// Creates the host and hands it to everything below. The client calls [`UndoHost::leave`] when it
@@ -275,6 +317,7 @@ pub fn use_undo_host() -> UndoHost {
     });
 
     let places = use_signal(Vec::new);
+    let height = use_signal(|| 0.0);
     use_context_provider(|| UndoHost {
         stack,
         offers,
@@ -284,6 +327,7 @@ pub fn use_undo_host() -> UndoHost {
         places,
         gone,
         rest,
+        height,
     })
 }
 
@@ -297,6 +341,7 @@ impl UndoHost {
         let displaced = self.stack.write().open(
             key.clone(),
             offer.message.clone(),
+            offer.name.clone(),
             offer.group,
             offer.alone,
             monotonic_ms(),
@@ -405,6 +450,18 @@ impl UndoHost {
         self.stack.read().is_open(key)
     }
 
+    /// How high the tallest notice was. It never gets less, so that a list with room for it at its
+    /// end stays where it is when the notice goes.
+    pub fn height(self) -> f64 {
+        (self.height)()
+    }
+
+    pub(crate) fn measured(mut self, height: f64) {
+        if height > *self.height.peek() {
+            self.height.set(height);
+        }
+    }
+
     /// The place in front, where the notice is shown.
     pub fn place(self) -> Option<UndoPlace> {
         self.places.read().iter().max().copied()
@@ -431,7 +488,7 @@ pub(crate) mod tests {
     use std::rc::Rc;
 
     fn open(stack: &mut UndoStack, key: &str, group: Option<&'static str>, now: u64) -> Vec<String> {
-        stack.open(key.into(), format!("Removed {key}"), group, group.is_some(), now)
+        stack.open(key.into(), format!("Removed {key}"), key.into(), group, group.is_some(), now)
     }
 
     #[test]
@@ -458,6 +515,29 @@ pub(crate) mod tests {
         assert_eq!(open(&mut stack, "queue", None, 20), ["queue"]);
         assert_eq!(stack.close_group("drop"), ["drop-2"]);
         assert_eq!(stack.close_all(), ["queue"]);
+    }
+
+    #[test]
+    fn a_message_is_only_cut_in_the_name_of_the_song() {
+        let parts = |message: &str, name: &str| {
+            let notice = UndoNotice {
+                key: String::new(),
+                message: message.into(),
+                name: name.into(),
+                deadline_ms: 0,
+            };
+            let named = notice.named();
+            named.map(|m| [m.before, m.open, m.name, m.close, m.after].map(str::to_string))
+        };
+        assert_eq!(parts("Cold Frame entfernt", "Cold Frame").unwrap(), ["", "", "Cold Frame", "", " entfernt"]);
+        assert_eq!(
+            parts("Suppression de « Cold Frame » de la bibliothèque", "Cold Frame").unwrap(),
+            ["Suppression de ", "« ", "Cold Frame", " »", " de la bibliothèque"],
+        );
+        // The end of these is the name.
+        assert_eq!(parts("Removed Cold Frame", "Cold Frame"), None);
+        assert_eq!(parts("Dropped “Cold Frame”", "Cold Frame"), None);
+        assert_eq!(parts("3 Titel entfernt", ""), None);
     }
 
     pub(crate) type Log = Rc<RefCell<Vec<String>>>;

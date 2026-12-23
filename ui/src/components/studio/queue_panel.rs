@@ -5,7 +5,7 @@ use shared::endless::EndlessFeel;
 use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
-    monotonic_ms, tab_after_key, use_player, use_queue_undo, IconChevronDown, IconListMusic,
+    monotonic_ms, tab_after_key, use_player, use_queue_undo, use_undo, IconChevronDown, IconListMusic,
     IconListPlus, IconLoader, IconRefreshCw, IconShuffle, ListMessage, PlayerState,
     QueueDisplayEntry, QueueDisplaySections, RepeatMode, Toggle, UNDO_REST_MS,
 };
@@ -214,6 +214,8 @@ pub(super) fn QueuePanel(
         };
     }
 
+    // Always enough for a notice of two lines, and as much as the tallest one took.
+    let end_room = (use_undo().height() + 28.0).max(88.0);
     let sections = state.display_sections();
     let ranges = sections.clone();
     let has_upcoming = !sections.up_next.is_empty() || !sections.endless.is_empty();
@@ -274,7 +276,9 @@ pub(super) fn QueuePanel(
                     }
                 },
                 // As wide as the drawer allows, whether or not a scrollbar takes room.
-                div { class: "w-[calc(100cqw-32px)] ml-[16px] pb-[88px]",
+                div {
+                    class: "w-[calc(100cqw-32px)] ml-[16px]",
+                    style: "padding-bottom:{end_room}px",
                     if let Some(entry) = sections.now_playing {
                         div { role: "list", "data-part": Part::Playing.id(), aria_label: "{t.player_now_playing()}",
                             {
@@ -826,7 +830,7 @@ mod tests {
         let html = dioxus_ssr::render(&dom);
         let order = places(&html, &["Play Lantern", "Play Frame", "Play Wisteria", "Play Drift", "Play Opener"]);
         assert!(order.is_sorted(), "{html}");
-        assert!(!html.contains("Cleared 3 songs</p>"), "{html}");
+        assert!(!html.contains("Cleared 3 songs</span></p>"), "{html}");
     }
 
     #[tokio::test]

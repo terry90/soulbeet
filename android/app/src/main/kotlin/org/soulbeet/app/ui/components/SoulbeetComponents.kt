@@ -1320,6 +1320,7 @@ internal fun SheetContent(
 internal fun SheetList(
     rowSpacing: Dp = 8.dp,
     contentKey: Any? = Unit,
+    end: Dp = 24.dp,
     content: LazyListScope.() -> Unit,
 ) {
     SheetContent {
@@ -1328,7 +1329,7 @@ internal fun SheetList(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = end),
             verticalArrangement = Arrangement.spacedBy(rowSpacing),
             content = content,
         )
