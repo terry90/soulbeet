@@ -34,8 +34,6 @@ use shared::navidrome::{DiscoveryProgress, DiscoveryTrack};
 use shared::notifications::UserNotificationDto;
 use shared::recommendation::{ContextualMixDefinition, ContextualMixSummary, UserCultureProfile};
 use shared::vibe::{TrackSoundProfile, VibeFilter};
-#[cfg(feature = "web")]
-use ui::PlaybackStatus;
 use ui::{
     use_offline_only_memo, AlbumDeletion, AutoDownloadSignal, ConnectHubStatus, DrawerTab, PendingDropQueue,
     PlayerCommand, PlayerContext, PlayerState, PlayerTrack, ShareModalTarget,

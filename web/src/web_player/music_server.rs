@@ -52,6 +52,14 @@ pub(super) fn fail_without_server(
     player_state.write().fail_playback(failure);
 }
 
+/// The song is there but does not start here, for example because another device plays.
+#[cfg_attr(not(any(feature = "web", test)), allow(dead_code))]
+pub(super) fn wait_for_play(mut player_state: Signal<PlayerState>) {
+    if player_state.peek().status.is_active() {
+        player_state.write().status = PlaybackStatus::Paused;
+    }
+}
+
 fn connected(bootstrap: &Option<ClientBootstrap>) -> bool {
     bootstrap
         .as_ref()
@@ -129,6 +137,25 @@ mod tests {
                 forget_missing_server(bootstrap, player, backup);
                 assert_eq!(player.peek().status, left);
                 assert_eq!(backup.peek().as_ref().unwrap().state.status, left);
+            }
+        });
+    }
+
+    #[test]
+    fn a_song_that_does_not_start_here_waits_for_play() {
+        in_dom(|| {
+            let failed = PlaybackStatus::Error(PlaybackFailure::Server);
+            for (status, left) in [
+                (PlaybackStatus::Loading, PlaybackStatus::Paused),
+                (
+                    PlaybackStatus::Recovering(Recovery::Retry),
+                    PlaybackStatus::Paused,
+                ),
+                (failed.clone(), failed),
+            ] {
+                let player = Signal::new(song(status));
+                wait_for_play(player);
+                assert_eq!(player.peek().status, left);
             }
         });
     }

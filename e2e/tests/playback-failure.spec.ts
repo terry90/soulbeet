@@ -45,6 +45,8 @@ const answer = (extra: object) => ({
 /** Stages a library with one album. What the server does with the first song can change later. */
 async function stageAlbum(page: Page) {
   const server: { stream: Stream; details: Details } = { stream: 'plays', details: 'known' };
+  // How often the page asked Soulbeet where the music is.
+  const soulbeet = { failsOnce: false, questions: 0 };
   const asked: string[] = [];
   const waiting: Route[] = [];
   const audio = silence();
@@ -63,6 +65,11 @@ async function stageAlbum(page: Page) {
     return route.fulfill({ response, json: { ...me, navidrome_status: 'Connected' } });
   });
   await page.route('**/api/client/bootstrap', async (route) => {
+    soulbeet.questions += 1;
+    if (soulbeet.failsOnce) {
+      soulbeet.failsOnce = false;
+      return route.fulfill({ status: 503, body: '' });
+    }
     const response = await route.fetch();
     if (!response.ok()) return route.fulfill({ response });
     const boot = (await response.json()) as Record<string, unknown>;
@@ -107,6 +114,7 @@ async function stageAlbum(page: Page) {
 
   return {
     server,
+    soulbeet,
     /** What the page asked for since the last look. */
     asked: () => asked.splice(0),
     letGo: () => Promise.all(waiting.splice(0).map((route) => route.abort().catch(() => undefined))),
@@ -123,6 +131,18 @@ async function playAlbum(page: Page) {
   await page.getByRole('main').getByRole('button', { name: 'Play', exact: true }).click();
   await expect(says(page, FIRST)).toBeVisible();
 }
+
+/** Opens the page again while Soulbeet does not say where the music is. */
+async function reloadWithoutAnAnswer(page: Page, stage: Awaited<ReturnType<typeof stageAlbum>>) {
+  stage.soulbeet.failsOnce = true;
+  await page.reload();
+  await expect.poll(() => stage.soulbeet.failsOnce).toBe(false);
+  await expect(says(page, FIRST)).toBeVisible();
+}
+
+const isSilent = (page: Page) => page.locator('audio').evaluateAll((decks) =>
+  decks.every((deck) => (deck as HTMLAudioElement).paused),
+);
 
 test('a refused song says so, and each press on Retry asks for it once', async ({ context, page }) => {
   const stage = await stageAlbum(page);
@@ -150,10 +170,7 @@ test('a refused song says so, and each press on Retry asks for it once', async (
   await expect(button(page, 'Play')).toBeVisible();
   // The MP3 version may load for the next press, but no sound starts.
   expect(stage.asked()).not.toContain('original');
-  const silent = await page.locator('audio').evaluateAll((decks) =>
-    decks.length > 0 && decks.every((deck) => (deck as HTMLAudioElement).paused),
-  );
-  expect(silent).toBe(true);
+  expect(await isSilent(page)).toBe(true);
 
   stage.server.stream = 'plays';
   await button(page, 'Play').click();
@@ -218,4 +235,59 @@ test('Next while the reason is looked up plays the next song in peace', async ({
   await expect(says(page, 'Static Harbor')).toBeVisible();
   await expect(button(page, 'Pause')).toBeVisible();
   expect(stage.asked()).toEqual([]);
+});
+
+for (const press of [RETRY, 'Next track']) {
+  test(`${press} asks Soulbeet again after an answer that failed`, async ({ context, page }) => {
+    const stage = await stageAlbum(page);
+    await freshSession(context, page, 'playback-no-answer');
+    await playAlbum(page);
+    await expect(button(page, 'Pause')).toBeVisible();
+    await reloadWithoutAnAnswer(page, stage);
+    await expect(says(page, 'Server not answering')).toBeVisible();
+    stage.soulbeet.questions = 0;
+
+    await button(page, press).click();
+    await expect(button(page, 'Pause')).toBeVisible();
+    await expect(says(page, press === RETRY ? FIRST : SECOND)).toBeVisible();
+    await expect(says(page, 'Static Harbor')).toBeVisible();
+    await expect.poll(() => isSilent(page)).toBe(false);
+    expect(stage.soulbeet.questions, 'one question for one press').toBe(1);
+  });
+}
+
+test('a paused song asks Soulbeet again when Play is pressed', async ({ context, page }) => {
+  const stage = await stageAlbum(page);
+  await freshSession(context, page, 'playback-paused-no-answer');
+  await playAlbum(page);
+  await button(page, 'Pause').click();
+  await expect(button(page, 'Play')).toBeVisible();
+  await reloadWithoutAnAnswer(page, stage);
+  await page.waitForTimeout(1_000);
+  await expect(button(page, 'Play'), 'it stays paused and says nothing').toBeVisible();
+  await expect(says(page, 'Static Harbor')).toBeVisible();
+  stage.soulbeet.questions = 0;
+
+  await button(page, 'Play').click();
+  await expect(button(page, 'Pause')).toBeVisible();
+  await expect.poll(() => isSilent(page)).toBe(false);
+  expect(stage.soulbeet.questions).toBe(1);
+});
+
+test('a paused song that does not load stays paused and silent', async ({ context, page }) => {
+  const stage = await stageAlbum(page);
+  await freshSession(context, page, 'playback-paused-refused');
+  await playAlbum(page);
+  await button(page, 'Pause').click();
+  await expect(button(page, 'Play')).toBeVisible();
+  stage.asked();
+  stage.server.stream = 'refused';
+  await page.reload();
+  await expect.poll(() => stage.asked()).toContain('original');
+  await page.waitForTimeout(1_000);
+  stage.server.stream = 'plays';
+  await page.waitForTimeout(2_000);
+  await expect(button(page, 'Play')).toBeVisible();
+  await expect(says(page, 'Static Harbor')).toBeVisible();
+  expect(await isSilent(page)).toBe(true);
 });

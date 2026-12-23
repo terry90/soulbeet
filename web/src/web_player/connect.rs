@@ -2060,7 +2060,7 @@ pub(super) fn use_connect_ws(
                                                                     // Only cancel a pending reload auto-resume; never kill active
                                                                     // local playback that happens to be `Loading` mid-track-transition.
                                                                     if engine.cancel_pending_restore_autoplay()
-                                                                        && player_ctx.state_signal().peek().status == PlaybackStatus::Loading
+                                                                        && player_ctx.state_signal().peek().status.is_starting()
                                                                     {
                                                                         engine.pause_local();
                                                                         player_ctx.state_signal().write().status = PlaybackStatus::Paused;

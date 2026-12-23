@@ -30,7 +30,7 @@ use super::session::{
     SESSION_TIMEUPDATE_SAVE_INTERVAL_MS,
 };
 #[cfg(feature = "web")]
-use super::music_server::fail_without_server;
+use super::music_server::{fail_without_server, wait_for_play};
 #[cfg(feature = "web")]
 use super::stream_end::{end_stream, StreamEnd};
 use super::studio_context::WebStudioContext;
@@ -58,6 +58,8 @@ pub(super) struct WebAudioEngine {
     js_preloaded_advance: Rc<RefCell<Option<(u64, String)>>>,
     js_already_seeked: Rc<Cell<bool>>,
     locale: Option<Signal<ui::Locale>>,
+    /// The session that waits for an answer to where the music is.
+    asking_in_session: Rc<Cell<Option<u64>>>,
 }
 
 #[cfg(feature = "web")]
@@ -499,9 +501,7 @@ pub(super) fn use_web_audio_engine(
                             &studio_ev.local_device_id.peek(),
                         );
                         if remote_active {
-                            if state_sig.peek().status == PlaybackStatus::Loading {
-                                state_sig.write().status = PlaybackStatus::Paused;
-                            }
+                            wait_for_play(state_sig);
                             checkpoint(applied_seek);
                         } else if let Some(b) = bridge_weak_ev.borrow().upgrade() {
                             // Reload auto-resume is not a user gesture; avoid wedging desktop AudioContext.
@@ -916,6 +916,7 @@ pub(super) fn use_web_audio_engine(
             js_preloaded_advance,
             js_already_seeked,
             locale,
+            asking_in_session: Rc::default(),
         }))
     });
 
@@ -1362,8 +1363,13 @@ pub(super) fn dispatch_local_player_command(
             if !wants_play {
                 engine.pending_restore_autoplay_gen.set(None);
                 engine.bridge.pause();
-            } else if player_state.peek().status == PlaybackStatus::Playing {
-                player_state.write().status = PlaybackStatus::Loading;
+            } else {
+                if player_state.peek().status == PlaybackStatus::Playing {
+                    player_state.write().status = PlaybackStatus::Loading;
+                }
+                if *studio.bootstrap_loaded.peek() {
+                    ask_for_server_again(auth, engine, studio, player_state);
+                }
             }
             persist_from_engine(
                 auth,
@@ -2019,9 +2025,7 @@ pub(super) fn start_web_audio_restore(
     };
     if state_snap.offline_only && !track.is_offline_cached {
         engine.pending_seek_secs.set(None);
-        if state_snap.status == PlaybackStatus::Loading {
-            player_state.write().status = PlaybackStatus::Paused;
-        }
+        wait_for_play(*player_state);
         return;
     }
 
@@ -2096,9 +2100,7 @@ pub(super) fn start_web_audio_restore(
 
     if !should_autoplay {
         engine.bridge.pause();
-        if player_state.peek().status == PlaybackStatus::Loading {
-            player_state.write().status = PlaybackStatus::Paused;
-        }
+        wait_for_play(*player_state);
         persist_from_engine(
             auth,
             engine,
@@ -2147,13 +2149,23 @@ fn reload_web_audio_track(
 
 /// The first question where the music is got no answer, so a new attempt asks again.
 #[cfg(feature = "web")]
-fn ask_for_server_again(auth: Auth, mut studio: WebStudioContext, player_state: Signal<PlayerState>) {
+fn ask_for_server_again(
+    auth: Auth,
+    engine: &WebAudioEngine,
+    mut studio: WebStudioContext,
+    player_state: Signal<PlayerState>,
+) {
     let session = *studio.session_gen.peek();
+    let asking = Rc::clone(&engine.asking_in_session);
+    if asking.replace(Some(session)) == Some(session) {
+        return;
+    }
     spawn(async move {
         let answer = auth.call(api::get_client_bootstrap()).await;
         if *studio.session_gen.peek() != session {
             return;
         }
+        asking.set(None);
         if let Some(boot) = answer.ok().filter(|boot| auth.peek_user_id().as_ref() == Some(&boot.user_id)) {
             studio.bootstrap.set(Some(boot));
         }
@@ -2200,7 +2212,7 @@ fn start_web_audio_track(
             autoplay,
         });
         if *studio.bootstrap_loaded.peek() {
-            ask_for_server_again(auth, studio, *player_state);
+            ask_for_server_again(auth, engine, studio, *player_state);
         }
         return;
     };
