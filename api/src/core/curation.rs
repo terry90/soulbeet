@@ -1072,10 +1072,9 @@ pub(crate) async fn rate_track_in(
 
     // The first lookup identifies the lock. Another write or sync could have
     // finished while we waited, so read the marker and identity again under it.
-    let _rating = match &pending_track {
-        Some(track) => Some(crate::core::ratings::lock_rating(&track.id).await),
-        None => None,
-    };
+    // A song of the library is locked too, so that no rating lands between the read and the write.
+    let lock = pending_track.as_ref().map_or(&req.song_id, |track| &track.id);
+    let _rating = crate::core::ratings::lock_rating(lock).await;
     let pending_track = match pending_track {
         Some(track) => {
             let current = find_pending_for_rating(guard, ctx, &req.song_id, Some(&track.id))
@@ -1096,6 +1095,21 @@ pub(crate) async fn rate_track_in(
         .get_song(ctx, &effective_id)
         .await?
         .ok_or_else(song_not_found)?;
+
+    let has = song.user_rating.unwrap_or(0);
+    if (req.replaces.as_ref()).is_some_and(|seen| has != req.rating && !seen.contains(&has)) {
+        return Ok(CurationResult {
+            song_id: effective_id,
+            action: CurationAction::NewerRatingKept,
+            promoted_discovery: false,
+            starred: Some(song.starred.is_some()),
+            rating: (has > 0).then_some(has),
+            deleted_from_disk: false,
+            archival_upgrade_queued: false,
+            guard_preview: None,
+            message: format!("Kept the newer rating of '{}'", song.title),
+        });
+    }
 
     let is_pending_discovery = pending_track.is_some();
     if let Some(track) = &pending_track {
@@ -2553,6 +2567,7 @@ mod tests {
                 song_id: "s1".into(),
                 rating: 0,
                 discovery_track_id: None,
+                replaces: None,
             },
         )
         .await
@@ -2683,6 +2698,7 @@ mod tests {
                 song_id: "s1".into(),
                 rating: 5,
                 discovery_track_id: Some("dt-rate".into()),
+                replaces: None,
             },
         )
         .await
@@ -2711,6 +2727,7 @@ mod tests {
                 song_id: "s1".into(),
                 rating: 1,
                 discovery_track_id: Some("dt-rate".into()),
+                replaces: None,
             },
         )
         .await
@@ -2738,6 +2755,7 @@ mod tests {
                 song_id: "s1".into(),
                 rating: 0,
                 discovery_track_id: Some("dt-rate".into()),
+                replaces: None,
             },
         )
         .await
@@ -2750,6 +2768,113 @@ mod tests {
             .unwrap();
         assert_eq!(row.status, DiscoveryStatus::Pending);
         assert_eq!(row.rating, None);
+    }
+
+    #[tokio::test]
+    async fn a_rating_that_waited_never_replaces_a_newer_one_and_its_song_stays() {
+        use crate::core::ratings::{sync_in, AutoDeletePermit, SyncDeps, SyncRuns};
+        use crate::models::user_settings::UpdateUserSettings;
+        use crate::test_navidrome::{native_song, NavidromeFor, NavidromeStub};
+
+        let lib = Library::new().await;
+        UserSettings::upsert_in(
+            &lib.db,
+            "alice",
+            UpdateUserSettings {
+                auto_delete_enabled: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let file = lib.root.join("music/alice/A/x.flac");
+        let (alice, guard, queue) = (test_ctx("alice"), lib.guard(), test_queue());
+        let effects: Arc<dyn DiscoveryEffects> = Arc::new(StubDiscoveryEffects::default());
+        let navi = FakeCurationNavi::new(lib.fake.clone());
+        let stub = NavidromeStub::start();
+        stub.header("/api/song", "X-Total-Count", "1");
+        let deps = SyncDeps {
+            db: &lib.db,
+            navidrome: &NavidromeFor(Ok(stub.client())),
+            guard: &guard,
+            queue: &queue,
+            discovery: &effects,
+            runs: &SyncRuns::default(),
+        };
+        let sync = |rating: u8| {
+            let mut song: serde_json::Value =
+                serde_json::from_str(&native_song("s1", "Band", "Song", 180., None)).unwrap();
+            song["libraryPath"] = serde_json::json!(lib.root.join("music"));
+            song["path"] = serde_json::json!("alice/A/x.flac");
+            song["size"] = serde_json::json!(5);
+            song["rating"] = serde_json::json!(rating);
+            stub.answer("/api/song", &[&format!("[{song}]")]);
+            sync_in(&deps, &alice, AutoDeletePermit::Allowed)
+        };
+        let request = |rating, replaces: &[u8]| RateTrackRequest {
+            song_id: "s1".into(),
+            rating,
+            discovery_track_id: None,
+            replaces: Some(replaces.to_vec()),
+        };
+        let written = || navi.ratings_written.lock().unwrap().len();
+
+        // One star was given while the song had none, and since then another device gave five.
+        lib.fake.rates("alice", "s1", 5);
+        let kept = rate_track_in(&guard, &navi, &effects, &queue, &alice, &request(1, &[0]))
+            .await
+            .unwrap();
+        assert_eq!(
+            (kept.action, kept.rating, written()),
+            (CurationAction::NewerRatingKept, Some(5), 0)
+        );
+        sync(5).await.unwrap();
+        assert!(file.exists(), "the song the listener gave five stars");
+
+        // Taking a rating off is a change as well.
+        lib.fake.rates("alice", "s1", 0);
+        let kept = rate_track_in(&guard, &navi, &effects, &queue, &alice, &request(1, &[4, 2]))
+            .await
+            .unwrap();
+        assert_eq!(
+            (kept.action, kept.rating, written()),
+            (CurationAction::NewerRatingKept, None, 0)
+        );
+
+        // Both a rating and the one before it may be what the song has.
+        lib.fake.rates("alice", "s1", 2);
+        for replaces in [&[4, 2][..], &[4]] {
+            // The second time the answer to the first one was lost.
+            let rated = rate_track_in(&guard, &navi, &effects, &queue, &alice, &request(1, replaces))
+                .await
+                .unwrap();
+            assert_eq!((rated.action, rated.rating), (CurationAction::Rated, Some(1)));
+        }
+        sync(1).await.unwrap();
+        assert!(!file.exists(), "nothing newer was there, so the setting counts");
+    }
+
+    #[tokio::test]
+    async fn a_client_without_the_field_replaces_whatever_the_song_has() {
+        let old: RateTrackRequest =
+            serde_json::from_str(r#"{"song_id":"s1","rating":2,"discovery_track_id":null}"#).unwrap();
+        assert_eq!(old.replaces, None);
+        assert!(!serde_json::to_string(&old).unwrap().contains("replaces"));
+        let lib = Library::new().await;
+        lib.fake.rates("alice", "s1", 5);
+        let navi = FakeCurationNavi::new(lib.fake.clone());
+        let effects: Arc<dyn DiscoveryEffects> = Arc::new(StubDiscoveryEffects::default());
+        let rated = rate_track_in(
+            &lib.guard(),
+            &navi,
+            &effects,
+            &test_queue(),
+            &test_ctx("alice"),
+            &old,
+        )
+        .await
+        .unwrap();
+        assert_eq!((rated.action, rated.rating), (CurationAction::Rated, Some(2)));
     }
 
     #[tokio::test]
@@ -2931,6 +3056,7 @@ mod tests {
                 song_id: "s1".into(),
                 rating: 1,
                 discovery_track_id: Some("lost-reply".into()),
+                replaces: None,
             },
         )
         .await
@@ -2976,6 +3102,7 @@ mod tests {
                 song_id: "s1".into(),
                 rating: 1,
                 discovery_track_id: Some("dt-order".into()),
+                replaces: None,
             },
         )
         .await
@@ -3064,6 +3191,7 @@ mod tests {
             song_id: "s1".into(),
             discovery_track_id: Some("late".into()),
             rating,
+            replaces: None,
         };
         lib.fake.rates("alice", "s1", 2);
         navi.fail_set_rating = true;

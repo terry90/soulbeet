@@ -10,6 +10,7 @@ use crate::db::now_unix;
 use crate::error::CoreResult;
 use crate::hearts;
 use crate::models::{OutboxMutation, OutboxRow, RefusedDecision};
+use crate::ratings;
 
 /// The kind of a row whose song was given back and whose message is still to be told.
 pub(crate) const REFUSED: &str = "refused";
@@ -311,11 +312,15 @@ pub(crate) async fn decided_again(
     ) {
         return Ok(());
     }
-    sqlx::query("DELETE FROM mutation_outbox WHERE song_id = ? AND dead_letter = 1 AND kind = ?")
-        .bind(mutation.song_id())
-        .bind(REFUSED)
-        .execute(conn)
-        .await?;
+    sqlx::query(
+        "DELETE FROM mutation_outbox WHERE song_id = ? AND dead_letter = 1 AND kind = ?
+             AND json_extract(payload_json, '$.' || ?) IS NULL",
+    )
+    .bind(mutation.song_id())
+    .bind(REFUSED)
+    .bind(ratings::STAYS)
+    .execute(conn)
+    .await?;
     Ok(())
 }
 
@@ -323,9 +328,11 @@ pub(crate) async fn decided_again(
 pub(crate) async fn take(pool: &SqlitePool) -> CoreResult<Vec<RefusedDecision>> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let rows: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT seq, payload_json FROM mutation_outbox WHERE dead_letter = 1 AND kind = ? ORDER BY seq",
+        "SELECT seq, payload_json FROM mutation_outbox WHERE dead_letter = 1 AND kind = ?
+             AND json_extract(payload_json, '$.' || ?) IS NULL ORDER BY seq",
     )
     .bind(REFUSED)
+    .bind(ratings::STAYS)
     .fetch_all(&mut *tx)
     .await?;
     let mut refused: Vec<RefusedDecision> = Vec::with_capacity(rows.len());

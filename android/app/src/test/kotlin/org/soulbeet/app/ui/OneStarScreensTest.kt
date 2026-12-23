@@ -231,7 +231,7 @@ class OneStarScreensTest {
         // Offline there is more to read further up. Between the rows nothing moves.
         assertEquals(places.zipWithNext { a, b -> b - a }, rows.map(::top).zipWithNext { a, b -> b - a })
         switch.assertDoesNotExist()
-        compose.onNodeWithText(text(R.string.settings_desktop_shares_offline_hint)).assertExists()
+        compose.onNodeWithText(text(R.string.settings_sharing_auto_delete_offline)).assertExists()
         compose.saveScreen("settings-offline")
     }
 

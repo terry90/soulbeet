@@ -654,6 +654,7 @@
   "settings.sharing.auto_delete_title": "Supprimer les titres de ma bibliothèque que je note une étoile",
   "settings.sharing.auto_delete_desc": "La synchronisation des notes peut supprimer définitivement des fichiers, y compris les titres que vous avez déjà notés une étoile. Vos propres favoris peuvent être concernés.",
   "settings.sharing.auto_delete_protected": "Un titre est gardé tant qu’un autre auditeur l’a dans ses favoris ou dans une playlist classique, ou l’a noté plus d’une étoile.",
+  "settings.sharing.auto_delete_offline": "Hors ligne, une étoile seule attend et n’est envoyée que si le titre n’a pas de note plus récente.",
   "settings.discovery.title": "Découverte musicale",
   "settings.discovery.weekly_title": "Mix Découverte",
   "settings.discovery.weekly_desc": "Télécharge automatiquement de nouveaux titres à écouter. À la fin du délai, ceux que vous n'avez pas gardés peuvent être supprimés.",

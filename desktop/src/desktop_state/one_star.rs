@@ -5,7 +5,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use client_core::error::CoreError;
-use client_core::{SoulbeetCore, TransferEvent};
+use client_core::{RefusedRating, SoulbeetCore, TransferEvent};
 use dioxus::prelude::*;
 use shared::events::StateDomain;
 use tokio::sync::broadcast::error::RecvError;
@@ -296,6 +296,17 @@ impl DesktopStudio {
         }
     }
 
+    /// Shows the rating that a song kept, unless the listener has chosen another one here since.
+    pub(super) fn show_kept_rating(&mut self, player: PlayerContext, song: &RefusedRating) {
+        if self.waiting_rating(&song.song_id).is_none() {
+            let track = PlayerTrack {
+                id: song.song_id.clone(),
+                ..PlayerTrack::default()
+            };
+            self.show_rating(player, &track, song.has);
+        }
+    }
+
     /// Shows a rating everywhere in this window. Nothing is stored.
     fn show_rating(&mut self, player: PlayerContext, track: &PlayerTrack, rating: u8) {
         self.change_players(player, |state| {
@@ -328,7 +339,10 @@ impl DesktopStudio {
             let Some(rating) = ratings.send(&key) else {
                 return;
             };
-            let kept = core.enqueue_mutation(mutation(&track, rating)).await;
+            let kept = match ratings.replaced(&key) {
+                Some(saw) if rating == 1 => core.enqueue_rating(mutation(&track, rating), saw).await,
+                _ => core.enqueue_mutation(mutation(&track, rating)).await,
+            };
             if !self.is_current_core(&core) {
                 return;
             }

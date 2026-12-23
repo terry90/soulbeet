@@ -947,10 +947,15 @@
     "context": "Second sentence under the red switch: what is never deleted",
     "android": "app"
   },
+  "settings.sharing.auto_delete_offline": {
+    "slot": "setting_description",
+    "max_chars": 110,
+    "context": "In the place of the second sentence under the red switch, which cannot be changed while Offline only is on. Never longer than that sentence",
+    "android": "app"
+  },
   "settings.desktop.shares_offline_hint": {
     "slot": "setting_description",
-    "context": "Why a setting of the account cannot be changed while Offline Only is on",
-    "android": "app"
+    "context": "Why a setting of the account cannot be changed while Offline Only is on"
   },
   "settings.common.not_saved": {
     "context": "Short words beside Retry when a setting could not be saved",

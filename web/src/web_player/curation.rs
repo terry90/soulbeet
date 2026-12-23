@@ -44,6 +44,7 @@ fn hide_requests(item: &PendingDropItem) -> (StarTrackRequest, RateTrackRequest)
         song_id: item.song_id.clone(),
         rating: 1,
         discovery_track_id: None,
+        replaces: None,
     };
     (star, rate)
 }
@@ -57,11 +58,13 @@ fn rating_key(track: &PlayerTrack) -> &str {
     }
 }
 
-fn rate_request(track: &PlayerTrack, rating: u8) -> RateTrackRequest {
+/// One star never replaces a rating that the listener did not see.
+fn rate_request(track: &PlayerTrack, rating: u8, saw: Option<u8>) -> RateTrackRequest {
     RateTrackRequest {
         song_id: track.id.clone(),
         rating,
         discovery_track_id: track.discovery_track_id.clone(),
+        replaces: saw.filter(|_| rating == 1).map(|saw| vec![saw]),
     }
 }
 
@@ -259,7 +262,7 @@ impl WebStudioContext {
         match (step, deletion) {
             (RatingStep::Wait, _) => {}
             (RatingStep::Hold, Some(deletion)) => {
-                let request = rate_request(&track, rating);
+                let request = rate_request(&track, rating, self.ratings.replaced(&key));
                 let undone = track.clone();
                 let user = auth.peek_user_id();
                 let leaving_user = user.clone();
@@ -324,15 +327,15 @@ impl WebStudioContext {
         let key = rating_key(&track).to_string();
         let session = *self.session_gen.peek();
         while let Some(rating) = self.ratings.send(&key) {
-            let answer = auth
-                .call(api::curation_rate(rate_request(&track, rating)))
-                .await;
+            let request = rate_request(&track, rating, self.ratings.replaced(&key));
+            let answer = auth.call(api::curation_rate(request)).await;
             if *self.session_gen.peek() != session {
                 return;
             }
             let end = match &answer {
                 Ok(res) => {
-                    let confirmed = res.rating.unwrap_or(rating).min(5);
+                    let is_newer = res.action == CurationAction::NewerRatingKept;
+                    let confirmed = res.rating.unwrap_or(if is_newer { 0 } else { rating }).min(5);
                     self.ratings.answered(&key, rating, confirmed)
                 }
                 Err(e) if may_still_arrive(e) && !track.id.is_empty() => {
@@ -354,6 +357,10 @@ impl WebStudioContext {
                     } else {
                         track.id.clone()
                     };
+                    if res.action == CurationAction::NewerRatingKept {
+                        let t = current_translator();
+                        self.show_toast(t.player_rating_newer_kept(&track.title));
+                    }
                     // Whatever the listener chose since then is newer than this answer.
                     let final_rating = match end {
                         RatingEnd::Settled(has) => Some(has),
@@ -1020,5 +1027,20 @@ impl WebStudioContext {
             let words = deletion_failure_words(t, &album_name, &failure_reason(&err, t), still_there);
             studio.show_toast(words);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_star_says_what_the_listener_saw() {
+        let track = PlayerTrack {
+            id: "a".into(),
+            ..PlayerTrack::default()
+        };
+        assert_eq!(rate_request(&track, 1, Some(0)).replaces, Some(vec![0]));
+        assert_eq!(rate_request(&track, 3, Some(0)).replaces, None);
     }
 }

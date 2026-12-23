@@ -7,6 +7,12 @@
   "player.keep_failed": "No se pudo guardar «{title}»: {error}",
   "player.rating_failed": "No se pudo valorar «{title}»: {error}",
   "player.decisions_failed": "Algunas decisiones no se pudieron guardar. Esas canciones vuelven a estar como antes.",
+  "player.rating_newer_kept": "«{title}» recibió una valoración más reciente en otro sitio, y se ha conservado esa.",
+  "player.rating_old_star_not_sent": "La estrella que diste antes a «{title}» no se ha enviado, porque el archivo podría borrarse por ella.",
+  "player.ratings_not_sent": {
+    "one": "No se ha enviado {count} valoración antigua. La canción conserva la que tiene.",
+    "other": "No se han enviado {count} valoraciones antiguas. Las canciones conservan las que tienen."
+  },
   "player.change_not_saved": "Este cambio no se ha guardado. Inténtalo de nuevo en un momento.",
   "player.share": "Compartir",
   "player.inspector_tab": "Inspector",

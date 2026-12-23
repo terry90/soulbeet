@@ -164,6 +164,11 @@ impl OpenRatings {
         self.open.get(song).map(|open| open.wished)
     }
 
+    /// What the server had when the open rating was given.
+    fn confirmed(&self, song: &str) -> Option<u8> {
+        self.open.get(song).map(|open| open.confirmed)
+    }
+
     /// The five seconds are over.
     pub fn release(&mut self, song: &str) -> RatingStep {
         let Some(open) = self.open.get_mut(song) else {
@@ -387,6 +392,12 @@ impl Ratings {
         self.open.read().shown(song)
     }
 
+    /// What an open rating replaces. The computer may have slept while it waited for Undo, so the
+    /// song may have another one by now.
+    pub fn replaced(self, song: &str) -> Option<u8> {
+        self.open.peek().confirmed(song)
+    }
+
     pub fn send(mut self, song: &str) -> Option<u8> {
         self.open.write().send(song, monotonic_ms())
     }
@@ -453,6 +464,7 @@ mod tests {
         let mut open = OpenRatings::default();
         assert_eq!(open.press("a", 3, 1, true, 0), Some(RatingStep::Hold));
         assert_eq!(open.send("a", 0), None, "one star waits for Undo");
+        assert_eq!(open.confirmed("a"), Some(3), "what the star replaces");
         assert_eq!(open.press("a", 1, 4, false, 100), Some(RatingStep::Send));
         assert_eq!(open.release("a"), RatingStep::Wait, "a late timer sends nothing");
         assert_eq!(open.take_back("a"), None);

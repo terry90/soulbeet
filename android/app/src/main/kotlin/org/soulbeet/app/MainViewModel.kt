@@ -7002,7 +7002,8 @@ class MainViewModel @JvmOverloads constructor(
                 runCatching { core.takeRefusedDeletions() }.getOrDefault(emptyList()),
             )
         }
-        if (keeps.isEmpty() && hearts.isEmpty() && deletions.isEmpty()) return@withLock false
+        val ratings = withContext(ioDispatcher) { runCatching { core.takeRefusedRatings() }.getOrDefault(emptyList()) }
+        if (keeps.isEmpty() && hearts.isEmpty() && deletions.isEmpty() && ratings.isEmpty()) return@withLock false
         for (heart in hearts) {
             if (!heartPresses.waitsFor(heart.songId)) {
                 _uiState.update { showHeart(it, heart.songId, !heart.starred) }
@@ -7022,6 +7023,12 @@ class MainViewModel @JvmOverloads constructor(
             decisions.cameBack()
         }
         deletions.forEach { bringBackDeleted(it.songId) }
+        for (song in ratings) {
+            // One star that waits for Undo is newer.
+            if (song.songId in oneStarRatings.waiting.value) continue
+            showRating(song.songId, song.has.toInt())
+            mediaRepository.applyCuration(FfiCurationPatch(song.songId, null, song.has, null, null))
+        }
         // The server may know more, for example that the song is gone.
         if (keeps.isNotEmpty() || deletions.isNotEmpty()) scheduleCoreDomainSync()
         val words = LocalizedContext.wrapSaved(appContext)
@@ -7030,7 +7037,12 @@ class MainViewModel @JvmOverloads constructor(
             1 -> words.getString(R.string.player_keep_failed, keeps.single().title, words.getString(R.string.errors_try_again))
             else -> words.getString(R.string.player_decisions_failed)
         }
-        val told = listOfNotNull(undeletedText(words, deletions), notKept, heartsBackText(words, hearts))
+        val told = listOfNotNull(
+            undeletedText(words, deletions),
+            notKept,
+            heartsBackText(words, hearts),
+            unsentRatingsText(words, ratings),
+        )
         showNotice(told.joinToString(" "), isError = true)
         true
     }

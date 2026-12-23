@@ -7,6 +7,12 @@
   "player.keep_failed": "Impossible de garder « {title} » : {error}",
   "player.rating_failed": "Impossible de noter « {title} » : {error}",
   "player.decisions_failed": "Certains choix n’ont pas pu être enregistrés. Ces titres sont redevenus comme avant.",
+  "player.rating_newer_kept": "« {title} » a reçu une note plus récente ailleurs, et c’est elle qui est gardée.",
+  "player.rating_old_star_not_sent": "L’étoile donnée plus tôt à « {title} » n’a pas été envoyée, car le fichier pourrait être supprimé.",
+  "player.ratings_not_sent": {
+    "one": "{count} ancienne note n’a pas été envoyée. Le titre garde celle qu’il a.",
+    "other": "{count} anciennes notes n’ont pas été envoyées. Les titres gardent celles qu’ils ont."
+  },
   "player.change_not_saved": "Ce changement n’a pas été enregistré. Réessaie dans un instant.",
   "player.share": "Partager",
   "player.inspector_tab": "Inspecteur",
