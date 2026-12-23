@@ -97,6 +97,7 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.ChangingWords
+import org.soulbeet.app.ui.components.FollowPresses
 import org.soulbeet.app.ui.components.MenuDivider
 import org.soulbeet.app.ui.components.MenuEntry
 import org.soulbeet.app.ui.components.MenuTone
@@ -169,6 +170,7 @@ private fun ImportSection(
         // Who comes back can find another song in view, so turning the phone is not leaving.
         onDispose { if (activity?.isChangingConfigurations != true) actions.show(false) }
     }
+    FollowPresses()
     val said = solvedWords(state)
     val heading = remember { FocusRequester() }
     var focused by remember { mutableStateOf<String?>(null) }

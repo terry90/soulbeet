@@ -977,20 +977,21 @@ impl ImportList {
         &mut self,
         batch: &str,
         control: ImportControl,
-        now: u64,
+        press: impl Into<Press>,
     ) -> Option<ImportRequest> {
+        let press = press.into();
         let known = self.batches.iter().find(|known| known.id == batch)?;
         let fits = match control {
             ImportControl::Cancel => !known.status.is_terminal(),
             control => control_of(known.status) == Some(control),
         };
-        if !fits || !self.freshness(now).allows_changes() {
+        if !fits || !self.freshness(press.ends).allows_changes() {
             return None;
         }
         let state = self.cards.entry(batch.to_string()).or_default();
         // Its question holds a press on Cancel.
         let is_held = control != ImportControl::Cancel
-            && is_too_soon([&mut state.control_changed_at, &mut self.moved_at], now);
+            && is_too_soon([&mut state.control_changed_at, &mut self.moved_at], press);
         if state.asked.is_some() || is_held {
             return None;
         }
@@ -1012,7 +1013,7 @@ impl ImportList {
         batch: &str,
         item: &str,
         choice: ImportChoice,
-        now: u64,
+        press: impl Into<Press>,
     ) -> Option<ImportRequest> {
         let mode = self.batches.iter().find(|known| known.id == batch)?.mode;
         // An import that looks nothing up tries again with the tags the file has.
@@ -1021,13 +1022,18 @@ impl ImportList {
             (_, choice) => choice,
         };
         let action = LibraryImportResolveAction::Choose(choice);
-        self.resolve(batch, item, action, Sent::Import, now)
+        self.resolve(batch, item, action, Sent::Import, press.into())
     }
 
     /// Takes a song off the list. No file is touched.
-    pub fn remove(&mut self, batch: &str, item: &str, now: u64) -> Option<ImportRequest> {
+    pub fn remove(
+        &mut self,
+        batch: &str,
+        item: &str,
+        press: impl Into<Press>,
+    ) -> Option<ImportRequest> {
         let action = LibraryImportResolveAction::Dismiss;
-        self.resolve(batch, item, action, Sent::Remove, now)
+        self.resolve(batch, item, action, Sent::Remove, press.into())
     }
 
     fn resolve(
@@ -1036,13 +1042,13 @@ impl ImportList {
         item: &str,
         action: LibraryImportResolveAction,
         sent: Sent,
-        now: u64,
+        press: Press,
     ) -> Option<ImportRequest> {
-        if !self.freshness(now).allows_changes() {
+        if !self.freshness(press.ends).allows_changes() {
             return None;
         }
         let state = self.cards.get_mut(batch)?;
-        if is_too_soon([&mut state.song_changed_at, &mut self.moved_at], now) {
+        if is_too_soon([&mut state.song_changed_at, &mut self.moved_at], press) {
             return None;
         }
         let (kind, song) = (OpenKind::ALL.into_iter()).find_map(|kind| {
@@ -1556,14 +1562,39 @@ impl ImportList {
     }
 }
 
-/// Whether a press comes too soon after one of these changes. If so, their time starts over: a
-/// press like that is one of a series.
-fn is_too_soon(changes: [&mut Option<u64>; 2], now: u64) -> bool {
-    let is_recent = |at: &Option<u64>| at.is_some_and(|at| now.saturating_sub(at) < SETTLES_MS);
+/// A press on a button, on the clock of its list.
+#[derive(Debug, Clone, Copy)]
+pub struct Press {
+    began: u64,
+    ends: u64,
+}
+
+impl Press {
+    /// Its finger or key went down `held_ms` before `now`.
+    pub fn new(now: u64, held_ms: u64) -> Self {
+        Self {
+            began: now.saturating_sub(held_ms),
+            ends: now,
+        }
+    }
+}
+
+/// A press without either, as a screen reader sends it.
+impl From<u64> for Press {
+    fn from(now: u64) -> Self {
+        Self::new(now, 0)
+    }
+}
+
+/// Whether a press was meant for what stood there before one of these changes, however long it is
+/// held. If so, their time starts over: a press like that is one of a series.
+fn is_too_soon(changes: [&mut Option<u64>; 2], press: Press) -> bool {
+    let is_recent =
+        |at: &Option<u64>| at.is_some_and(|at| press.began.saturating_sub(at) < SETTLES_MS);
     let is_too_soon = changes.iter().any(|at| is_recent(at));
     if is_too_soon {
         for at in changes {
-            *at = Some(now);
+            *at = Some(press.ends);
         }
     }
     is_too_soon
@@ -1974,6 +2005,34 @@ mod tests {
         // The time starts again with every press.
         assert_eq!(list.remove("one", "one-2", 6_998), None);
         assert!(list.remove("one", "one-2", 7_498).is_some());
+    }
+
+    #[test]
+    fn a_press_counts_from_the_moment_the_finger_goes_down() {
+        for (now, held_ms, counts) in [
+            (5_550, 450, false),
+            (5_650, 50, true),
+            // It was already down when the song came.
+            (5_700, 750, false),
+            (5_600, 0, true),
+        ] {
+            let mut server = Server::new(&songs(0, 2));
+            let mut list = open_page(&mut server);
+            list.event(server.ends("one-0", Item::Imported), 5_000);
+            let press = Press::new(now, held_ms);
+            let mut again = list.clone();
+            assert_eq!(list.remove("one", "one-1", press).is_some(), counts, "{now}");
+            let request = again.import("one", "one-1", ImportChoice::Auto, press);
+            assert_eq!(request.is_some(), counts, "{now}");
+
+            let mut server = Server::new(&songs(1, 0));
+            let mut list = open_page(&mut server);
+            let request = (list.control("one", ImportControl::Pause, 5_000)).expect("a request");
+            let answer = server.answer(&request.call);
+            list.answer(&request, Ok(answer), 5_000).unwrap();
+            let request = list.control("one", ImportControl::Resume, press);
+            assert_eq!(request.is_some(), counts, "{now}");
+        }
     }
 
     #[test]

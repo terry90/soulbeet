@@ -11,7 +11,7 @@ use shared::download::ImportChoice;
 use shared::failure::{is_from_a_proxy, Failure};
 use shared::import_card::{ImportControl, ImportRefusal, OpenKind};
 use shared::import_list::{
-    ImportAnswer, ImportCall, ImportList, ImportRequest, ImportsView, MOST_AT_ONCE,
+    ImportAnswer, ImportCall, ImportList, ImportRequest, ImportsView, Press, MOST_AT_ONCE,
 };
 use shared::library_import::{
     LibraryImportBatch, LibraryImportBatchDetail, LibraryImportItemStatus as ItemStatus,
@@ -236,8 +236,15 @@ impl LibraryImportsClient {
         self.change(|list, _| list.read_again(batch));
     }
 
-    pub async fn control(&self, batch: &str, control: ImportControl) -> Result<(), ImportRefusal> {
-        let request = self.change(|list, now| list.control(batch, control, now));
+    /// `held_ms` before now the finger or key of the press went down, here and below.
+    pub async fn control(
+        &self,
+        batch: &str,
+        control: ImportControl,
+        held_ms: u64,
+    ) -> Result<(), ImportRefusal> {
+        let request =
+            self.change(|list, now| list.control(batch, control, Press::new(now, held_ms)));
         self.ask(request).await
     }
 
@@ -246,14 +253,22 @@ impl LibraryImportsClient {
         batch: &str,
         item: &str,
         choice: ImportChoice,
+        held_ms: u64,
     ) -> Result<(), ImportRefusal> {
-        let request = self.change(|list, now| list.import(batch, item, choice.clone(), now));
+        let request = self.change(|list, now| {
+            list.import(batch, item, choice.clone(), Press::new(now, held_ms))
+        });
         (self.ask(request).await).map_err(|refusal| refusal.of_choice(&choice))
     }
 
     /// Takes a song off the list. No file is touched.
-    pub async fn remove(&self, batch: &str, item: &str) -> Result<(), ImportRefusal> {
-        let request = self.change(|list, now| list.remove(batch, item, now));
+    pub async fn remove(
+        &self,
+        batch: &str,
+        item: &str,
+        held_ms: u64,
+    ) -> Result<(), ImportRefusal> {
+        let request = self.change(|list, now| list.remove(batch, item, Press::new(now, held_ms)));
         self.ask(request).await
     }
 
@@ -702,7 +717,7 @@ mod tests {
 
         look_at_the_song().await;
         of.imports
-            .import("one", "song-1", ImportChoice::Auto)
+            .import("one", "song-1", ImportChoice::Auto, 0)
             .await
             .unwrap();
         let view = of
@@ -712,10 +727,10 @@ mod tests {
         assert_eq!(of.asked()[0], r#"song-1 {"Choose":"Auto"}"#);
 
         // A press right after the song took the place of another one does not count.
-        of.imports.remove("one", "song-2").await.unwrap();
+        of.imports.remove("one", "song-2", 0).await.unwrap();
         assert_eq!(of.asked(), Vec::<String>::new());
         look_at_the_song().await;
-        of.imports.remove("one", "song-2").await.unwrap();
+        of.imports.remove("one", "song-2", 0).await.unwrap();
         assert_eq!(of.asked()[0], r#"song-2 "Dismiss""#);
     }
 
@@ -781,13 +796,13 @@ mod tests {
         for silent in [503, 408, 524] {
             look_at_the_song().await;
             refusal(silent, "<html>Bad gateway</html>".into());
-            let paused = of.imports.control("one", ImportControl::Pause).await;
+            let paused = of.imports.control("one", ImportControl::Pause, 0).await;
             assert_eq!(paused, Err(ImportRefusal::NoAnswer), "{silent}");
         }
 
         look_at_the_song().await;
         refusal(500, "panicked at main.rs".into());
-        let tried = of.imports.import("one", "song-0", ImportChoice::Auto).await;
+        let tried = of.imports.import("one", "song-0", ImportChoice::Auto, 0).await;
         assert_eq!(tried, Err(ImportRefusal::Said(TransferRefusal::Other)));
     }
 
@@ -816,7 +831,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(600)).await;
         of.change(|imports| imports.is_slow = true);
         of.asked();
-        let tried = of.imports.import("one", "song-0", ImportChoice::Auto).await;
+        let tried = of.imports.import("one", "song-0", ImportChoice::Auto, 0).await;
         assert_eq!(tried, Ok(()));
         let sent = |view: &ImportsView| {
             let open = view.cards[0].open.as_ref()?;
@@ -856,7 +871,7 @@ mod tests {
             (0, 0, true)
         );
         of.imports
-            .control("one", ImportControl::Cancel)
+            .control("one", ImportControl::Cancel, 0)
             .await
             .unwrap();
         assert!(!of.asked().contains(&"cancel".to_string()));
