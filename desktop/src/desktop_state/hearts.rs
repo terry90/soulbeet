@@ -351,7 +351,7 @@ impl DesktopStudio {
         player: PlayerContext,
     ) {
         let telling = self.telling.peek().clone();
-        let _alone = telling.lock().await;
+        let alone = telling.lock().await;
         let account = self.account();
         let taken = take_refused(core, self.sync_status, || self.is_current_core(core)).await;
         let (hearts, deletions) = match taken {
@@ -390,6 +390,15 @@ impl DesktopStudio {
         let told: Vec<String> = told.into_iter().flatten().collect();
         if !told.is_empty() {
             self.notices.show(told.join(" "));
+            self.bump_library();
+        }
+        drop(alone);
+        // Its row left the library here. If the server did not give it back at once, a sync does.
+        let mut is_missing = false;
+        for song in &deletions {
+            is_missing |= matches!(core.get_track(&song.song_id).await, Ok(None));
+        }
+        if is_missing && core.sync_now(false).await.is_ok() && self.is_current_core(core) {
             self.bump_library();
         }
     }

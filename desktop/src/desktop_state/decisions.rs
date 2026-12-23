@@ -278,7 +278,7 @@ mod tests {
         assert!(was_refused(&core, seq).await);
         assert!(waiting().await.is_empty(), "the refusal alone changes nothing here");
         wait_again(&core, &song).await.unwrap();
-        assert_eq!(waiting().await, [song.clone()]);
+        assert_eq!(waiting().await, std::slice::from_ref(&song));
         sqlx::query("DELETE FROM mutation_outbox").execute(core.pool()).await.unwrap();
 
         let favorite = OutboxMutation::Star {
