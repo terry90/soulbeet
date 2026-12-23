@@ -32,7 +32,7 @@
     <string name="android_common_loading_tracks">Загрузка треков...</string>
     <string name="android_common_more_options_item_cd">Другие действия: %1$s</string>
     <string name="android_common_new_playlist">Новый плейлист</string>
-    <string name="android_common_offline_only_mode">Режим офлайн</string>
+    <string name="android_common_offline_only_mode">Только офлайн</string>
     <string name="android_common_offline_upper">ОФЛАЙН</string>
     <string name="android_common_play">Слушать</string>
     <string name="android_common_play_all">Слушать все</string>
@@ -219,7 +219,7 @@
     <string name="android_library_refresh_done">Медиатека обновлена.</string>
     <string name="android_library_refresh_failed">Не удалось обновить медиатеку. Попробуйте ещё раз.</string>
     <string name="android_library_refresh_failed_short">Не удалось обновить</string>
-    <string name="android_library_refresh_offline">Чтобы обновить медиатеку, выключите режим офлайн.</string>
+    <string name="android_library_refresh_offline">Чтобы обновить медиатеку, выйдите в сеть.</string>
     <string name="android_library_remove_from_playlist">Убрать из плейлиста</string>
     <string name="android_library_rename_edit">Переименовать / изменить</string>
     <string name="android_library_show_all_tracks">Показать все треки (%1$d)</string>
@@ -281,6 +281,7 @@
     <string name="android_mix_empty_tracks">В этом миксе пока нет треков для воспроизведения.</string>
     <string name="android_mix_loading_tracks">Загрузка треков микса...</string>
     <string name="android_mix_meta_library_pct">%1$s%% ИЗ МЕДИАТЕКИ</string>
+    <string name="android_mix_needs_server">Выйдите в сеть, чтобы увидеть треки этого микса.</string>
     <string name="android_mix_no_custom_playlists">Своих плейлистов пока нет. Создайте выше, чтобы добавить этот трек.</string>
     <string name="android_mix_prep_curating">Подбор</string>
     <string name="android_mix_prep_downloading">Загрузка</string>
@@ -812,7 +813,7 @@
     <string name="android_track_sound_loading">Анализ характера трека и похожих песен...</string>
     <string name="android_track_sound_no_similar">Похожих треков в вашей медиатеке пока не найдено.</string>
     <string name="android_track_sound_no_similar_offline">Нет похожих треков в кэше офлайн. Скачайте больше треков или выйдите в сеть.</string>
-    <string name="android_track_sound_offline">Режим офлайн: показаны сохранённые совпадения из локальной медиатеки.</string>
+    <string name="android_track_sound_offline">Только офлайн: показаны сохранённые совпадения из локальной медиатеки.</string>
     <string name="android_track_sound_similar_heading">Похожее звучание</string>
     <string name="android_track_sound_tempo">Темп</string>
     <string name="android_track_sound_title">Звуковой профиль и похожие</string>
@@ -1089,6 +1090,7 @@
     <string name="modal_offline_ask_requested">Сервер продолжит всё, что ещё в пути. Вы увидите это, когда снова будете в сети.</string>
     <string name="modal_offline_ask_unanswered">Сервер ещё не подтвердил ваш последний запрос. Проверьте его, когда снова будете в сети.</string>
     <string name="modal_offline_back_online">Снова в сети</string>
+    <string name="modal_offline_copy_later">«%1$s» сохранится здесь, когда вы выйдете в сеть</string>
     <string name="modal_offline_folder">Не удалось открыть папку с музыкой</string>
     <string name="modal_offline_folder_line">Выберите её снова, чтобы слушать то, что там сохранено.</string>
     <string name="modal_offline_folder_notice">Не удалось открыть папку с музыкой. Выберите её снова в настройках.</string>
@@ -1097,6 +1099,7 @@
     <string name="modal_offline_nothing_line">Выйдите в сеть, чтобы слушать медиатеку и сохранять музыку здесь.</string>
     <string name="modal_offline_nothing_phone">На этом телефоне нет сохранённой музыки</string>
     <string name="modal_offline_only">Только офлайн</string>
+    <string name="modal_offline_refused">Включён режим «Только офлайн». Сначала выйдите в сеть.</string>
     <string name="modal_offline_turn_on">Включить</string>
     <string name="modal_retry">Повторить</string>
     <string name="modal_saving">Сохранение...</string>
@@ -1222,7 +1225,7 @@
     <string name="playlists_importing">Импорт...</string>
     <string name="playlists_name_label">Название плейлиста</string>
     <string name="playlists_name_placeholder">Мой плейлист</string>
-    <string name="playlists_offline_save_hint">Выключите режим «Только офлайн», чтобы сохранять плейлисты.</string>
+    <string name="playlists_offline_save_hint">Выйдите в сеть, чтобы сохранять плейлисты.</string>
     <string name="playlists_preview_btn">Предпросмотр</string>
     <string name="playlists_public_only_hint">Только публичные плейлисты. Имеющиеся треки добавятся сразу, а недостающие встанут в очередь загрузки.</string>
     <string name="playlists_queue_playlist_default">Плейлист из очереди</string>
@@ -1252,7 +1255,7 @@
     <string name="playlists_review_name_taken">Плейлист с таким названием уже есть. Выберите другое.</string>
     <string name="playlists_review_no_answer">Сервер не ответил. Импорт мог начаться. Повторная проверка не импортирует дважды.</string>
     <string name="playlists_review_none_started">Ни один трек не удалось начать</string>
-    <string name="playlists_review_offline">Включён режим «Только офлайн». Выключите его, чтобы импортировать.</string>
+    <string name="playlists_review_offline">Включён режим «Только офлайн». Выйдите в сеть, чтобы импортировать.</string>
     <plurals name="playlists_review_open_refused">
         <item quantity="one">Проверить трек</item>
         <item quantity="few">Проверить треки</item>
@@ -1515,7 +1518,7 @@
     <string name="settings_advanced_volume">Громкость</string>
     <string name="settings_common_copied">Скопировано</string>
     <string name="settings_common_copy">Копировать</string>
-    <string name="settings_desktop_offline">Чтобы изменить настройки аккаунта, выключите режим «Только офлайн».</string>
+    <string name="settings_desktop_offline">Чтобы изменить настройки аккаунта, выйдите в сеть.</string>
     <string name="settings_discovery_expires_after_label">Дней на прослушивание</string>
     <string name="settings_discovery_invalid_name">Введите название плейлиста длиной от 1 до 255 символов.</string>
     <string name="settings_discovery_last_mix">Чтобы остановить все миксы, выключите «Миксы Обзора».</string>

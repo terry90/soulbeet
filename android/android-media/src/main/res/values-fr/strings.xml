@@ -23,7 +23,7 @@
     <string name="player_failed_offline">Vous êtes hors ligne</string>
     <string name="player_failed_offline_detail">Cet appareil n\'a pas de connexion.</string>
     <string name="player_failed_offline_only">Pas enregistré ici</string>
-    <string name="player_failed_offline_only_detail">Le mode hors ligne est activé et ce titre n\'est pas enregistré sur cet appareil.</string>
+    <string name="player_failed_offline_only_detail">Hors ligne uniquement est activé et ce titre n\'est pas enregistré sur cet appareil.</string>
     <string name="player_failed_server">Serveur injoignable</string>
     <string name="player_failed_server_detail">Votre serveur de musique ne répond pas.</string>
     <string name="player_go_online">Repasser en ligne</string>

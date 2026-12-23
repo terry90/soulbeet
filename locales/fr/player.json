@@ -184,7 +184,7 @@
   "player.failed_server": "Serveur injoignable",
   "player.failed_server_detail": "Votre serveur de musique ne répond pas.",
   "player.failed_offline_only": "Pas enregistré ici",
-  "player.failed_offline_only_detail": "Le mode hors ligne est activé et ce titre n'est pas enregistré sur cet appareil.",
+  "player.failed_offline_only_detail": "Hors ligne uniquement est activé et ce titre n'est pas enregistré sur cet appareil.",
   "player.failed_no_server": "Serveur non connecté",
   "player.failed_no_server_detail": "Connectez votre serveur de musique dans les paramètres pour écouter ce titre.",
   "player.failed_missing": "Titre supprimé",

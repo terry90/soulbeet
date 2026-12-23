@@ -38,7 +38,7 @@ The message takes the place of the artist name, and one button takes the place o
 | **Couldn't load this song** | The server answered, but the song did not arrive or cannot be played. | **Retry** |
 | **You're offline** | This device has no connection. | **Retry** |
 | **Server not answering** | Navidrome, or the proxy in front of it, does not answer. | **Retry** |
-| **Not saved here** | **Offline Only** is on and the song has no saved copy. | **Go online** turns **Offline Only** off and plays the song. |
+| **Not saved here** | **Offline only** is on and the song has no saved copy. | **Go online** turns **Offline only** off and plays the song. |
 | **No server connected** | No account is linked, or its sign-in ran out. | **Open Settings** |
 | **Removed from library** | Navidrome no longer has the song. | None |
 | **Not in your library yet** | The song is still on its way. | None |
@@ -53,7 +53,7 @@ On Home, choose Play beside an album, playlist or mix you listened to recently. 
 
 Home shows up to six collections. Soulbeet saves a position after the first few seconds, about every 15 seconds during playback, and when you pause or change songs. A song in its final seconds advances to the next one, or back to the beginning if the collection has ended. After a playlist changes, Soulbeet looks up the song by its ID before seeking. Older album plays from your library may appear without a saved time.
 
-Open Home on another player signed in to the same Soulbeet account to pick up a saved position. This needs a server and players that support Jump Back In. Desktop and Android keep positions locally while offline and send changes when you reconnect. In Offline Only, the shelf shows items with a downloaded song. Discovery previews and songs added automatically by Endless do not create bookmarks.
+Open Home on another player signed in to the same Soulbeet account to pick up a saved position. This needs a server and players that support Jump Back In. Desktop and Android keep positions locally while offline and send changes when you reconnect. With **Offline only** on, the shelf shows items with a downloaded song. Discovery previews and songs added automatically by Endless do not create bookmarks.
 
 ## Settings across devices
 
@@ -244,9 +244,15 @@ The desktop client (`desktop/`) is a native offline-first studio player built wi
 
 In Search, click a library album title to see its tracks without changing the queue. The play button on the cover starts playback. Select the artist to explore more releases. Going back restores your search and lets an album download continue.
 
-In **Offline Only** mode, album and artist playback skips missing or incomplete downloads. If a track is missing, reconnect and finish downloading it. The lyrics panel follows the current song when you seek or change position on a connected device.
+Desktop and Android have **Offline only** at the top of **Library**. While it is on, the app plays only the music saved on this device and leaves the server alone. If another device is being controlled, or a song, album or share is still on its way from the server, the app says what happens to it and asks before it turns the mode on. A lost connection never turns the mode on or off.
 
-After you reconnect, **Activity > Offline changes** in the desktop app shows the changes still waiting to sync. While the player waits for your Navidrome sign-in details, it keeps your listening history queued without using up its retries. Turning **Offline Only** back on pauses further submissions.
+While the mode is on, **Offline only** and **Go online** stand beside each other: in the header on Android, above your account in the side bar on desktop, and in the top bar when the window is too narrow for the side bar. On a narrow phone an icon or one round button stands for them. **Go online** shows **Connecting...** until the server answers, and **Back online** once it has. Without an answer the mode is off all the same, and the usual message about the connection says the rest.
+
+If nothing is saved on the device, **Library** says so. If the download folder on Android was moved or access to it was taken away, **Library** asks you to choose it again.
+
+With **Offline only** on, album and artist playback skips missing or incomplete downloads. If a track is missing, reconnect and finish downloading it. The lyrics panel follows the current song when you seek or change position on a connected device.
+
+After you reconnect, **Activity > Offline changes** in the desktop app shows the changes still waiting to sync. While the player waits for your Navidrome sign-in details, it keeps your listening history queued without using up its retries. Turning **Offline only** back on pauses further submissions.
 
 When Discovery is off for your account, **Discover** explains why **Refresh Discovery** is unavailable. Reconnect to a compatible Soulbeet server and turn on **Settings > Discovery > Discovery mixes**.
 

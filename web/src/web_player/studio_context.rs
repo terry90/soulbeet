@@ -1685,7 +1685,7 @@ impl WebStudioContext {
 
     pub fn start_radio(&mut self, auth: Auth, player: PlayerContext, track: PlayerTrack) {
         if player.offline_only() {
-            self.show_toast("Offline Only mode is active: Seed Radio requires a network connection.");
+            self.show_toast(active_translator().modal_offline_refused());
             return;
         }
         player.music_chosen();
@@ -1807,7 +1807,7 @@ impl WebStudioContext {
 
     pub fn play_contextual_mix(&mut self, auth: Auth, player: PlayerContext, slug: String) {
         if player.offline_only() {
-            self.show_toast("Offline Only mode is active: contextual mixes require a network connection.");
+            self.show_toast(active_translator().modal_offline_refused());
             return;
         }
         let mut studio = *self;
@@ -1893,7 +1893,7 @@ impl WebStudioContext {
 
     fn submit_acquire(&mut self, auth: Auth, player: PlayerContext, state: AcquireTrackState) {
         if player.offline_only() {
-            self.show_toast("Turn off Offline Only to download this track.");
+            self.show_toast(active_translator().modal_offline_refused());
             return;
         }
         let mut studio = *self;

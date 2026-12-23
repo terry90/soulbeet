@@ -192,6 +192,14 @@
     "context": "The same as a short message on other pages",
     "android": "app"
   },
+  "modal.offline_refused": {
+    "context": "A short message when something needs the server while Offline only is on",
+    "android": "app"
+  },
+  "modal.offline_copy_later": {
+    "context": "{name} is a song, an album or a playlist",
+    "android": "app"
+  },
   "modal.offline_back_online": {
     "context": "A short message once the server has answered after Go online",
     "android": "app"

@@ -32,7 +32,7 @@
     <string name="android_common_loading_tracks">Titel werden geladen...</string>
     <string name="android_common_more_options_item_cd">Mehr Optionen für %1$s</string>
     <string name="android_common_new_playlist">Neue Playlist</string>
-    <string name="android_common_offline_only_mode">Nur-Offline-Modus</string>
+    <string name="android_common_offline_only_mode">Nur offline</string>
     <string name="android_common_offline_upper">OFFLINE</string>
     <string name="android_common_play">Abspielen</string>
     <string name="android_common_play_all">Alle abspielen</string>
@@ -219,7 +219,7 @@
     <string name="android_library_refresh_done">Deine Mediathek ist aktuell.</string>
     <string name="android_library_refresh_failed">Deine Mediathek konnte nicht aktualisiert werden. Versuche es erneut.</string>
     <string name="android_library_refresh_failed_short">Nicht aktualisiert</string>
-    <string name="android_library_refresh_offline">Deaktiviere den Nur-Offline-Modus, um deine Mediathek zu aktualisieren.</string>
+    <string name="android_library_refresh_offline">Geh online, um deine Mediathek zu aktualisieren.</string>
     <string name="android_library_remove_from_playlist">Aus Playlist entfernen</string>
     <string name="android_library_rename_edit">Umbenennen / Bearbeiten</string>
     <string name="android_library_show_all_tracks">Alle %1$d Titel zeigen</string>
@@ -281,6 +281,7 @@
     <string name="android_mix_empty_tracks">Noch keine abspielbaren Titel in diesem Mix.</string>
     <string name="android_mix_loading_tracks">Mix-Titel werden geladen...</string>
     <string name="android_mix_meta_library_pct">%1$s%% MEDIATHEK</string>
+    <string name="android_mix_needs_server">Geh online, um die Titel dieses Mixes zu sehen.</string>
     <string name="android_mix_no_custom_playlists">Noch keine eigenen Playlists. Erstelle oben eine, um diesen Titel hinzuzufügen.</string>
     <string name="android_mix_prep_curating">Kuratiert</string>
     <string name="android_mix_prep_downloading">Laden</string>
@@ -776,7 +777,7 @@
     <string name="android_track_sound_loading">Klangprofil &amp; ähnliche Titel werden geladen...</string>
     <string name="android_track_sound_no_similar">Noch keine engen Treffer in deiner Mediathek gefunden.</string>
     <string name="android_track_sound_no_similar_offline">Keine zwischengespeicherten Treffer offline. Lade mehr Titel oder verbinde dich erneut.</string>
-    <string name="android_track_sound_offline">Offline-Modus: gespeicherte Treffer aus deiner lokalen Mediathek.</string>
+    <string name="android_track_sound_offline">Nur offline: gespeicherte Treffer aus deiner lokalen Mediathek.</string>
     <string name="android_track_sound_similar_heading">Klingt ähnlich</string>
     <string name="android_track_sound_tempo">Tempo</string>
     <string name="android_track_sound_title">Klangprofil &amp; Ähnliche</string>
@@ -1035,6 +1036,7 @@
     <string name="modal_offline_ask_requested">Der Server macht mit allem weiter, was noch unterwegs ist. Du siehst es, sobald du wieder online bist.</string>
     <string name="modal_offline_ask_unanswered">Der Server hat deine letzte Anfrage noch nicht bestätigt. Sieh nach, sobald du wieder online bist.</string>
     <string name="modal_offline_back_online">Wieder online</string>
+    <string name="modal_offline_copy_later">„%1$s“ wird hier gespeichert, sobald du online gehst</string>
     <string name="modal_offline_folder">Der Ordner mit deiner Musik lässt sich nicht öffnen</string>
     <string name="modal_offline_folder_line">Wähle ihn noch einmal, um zu hören, was dort gespeichert ist.</string>
     <string name="modal_offline_folder_notice">Der Ordner mit deiner Musik lässt sich nicht öffnen. Wähle ihn in den Einstellungen noch einmal.</string>
@@ -1043,6 +1045,7 @@
     <string name="modal_offline_nothing_line">Geh online, um deine Mediathek zu hören und Musik hier zu speichern.</string>
     <string name="modal_offline_nothing_phone">Keine Musik auf diesem Handy gespeichert</string>
     <string name="modal_offline_only">Nur offline</string>
+    <string name="modal_offline_refused">„Nur offline“ ist an. Geh zuerst online.</string>
     <string name="modal_offline_turn_on">Einschalten</string>
     <string name="modal_retry">Erneut versuchen</string>
     <string name="modal_saving">Speichern...</string>
@@ -1164,7 +1167,7 @@
     <string name="playlists_importing">Importiere...</string>
     <string name="playlists_name_label">Playlist-Name</string>
     <string name="playlists_name_placeholder">Meine Playlist</string>
-    <string name="playlists_offline_save_hint">Deaktiviere den Nur-Offline-Modus, um Playlists zu speichern.</string>
+    <string name="playlists_offline_save_hint">Geh online, um Playlists zu speichern.</string>
     <string name="playlists_preview_btn">Vorschau</string>
     <string name="playlists_public_only_hint">Nur öffentliche Playlists. Vorhandene Titel werden sofort hinzugefügt und fehlende automatisch eingereiht.</string>
     <string name="playlists_queue_playlist_default">Warteschlangen-Playlist</string>
@@ -1190,7 +1193,7 @@
     <string name="playlists_review_name_taken">Du hast schon eine Playlist mit diesem Namen. Wähle einen anderen Namen.</string>
     <string name="playlists_review_no_answer">Keine Antwort vom Server. Der Import läuft vielleicht schon. Erneut prüfen importiert nie doppelt.</string>
     <string name="playlists_review_none_started">Kein Titel konnte starten</string>
-    <string name="playlists_review_offline">„Nur offline“ ist an. Schalte es zum Importieren aus.</string>
+    <string name="playlists_review_offline">„Nur offline“ ist an. Geh zum Importieren online.</string>
     <plurals name="playlists_review_open_refused">
         <item quantity="one">Titel prüfen</item>
         <item quantity="other">Titel prüfen</item>
@@ -1391,7 +1394,7 @@
     <string name="settings_advanced_volume">Lautstärke</string>
     <string name="settings_common_copied">Kopiert</string>
     <string name="settings_common_copy">Kopieren</string>
-    <string name="settings_desktop_offline">Deaktiviere den Nur-Offline-Modus, um dein Konto zu bearbeiten.</string>
+    <string name="settings_desktop_offline">Geh online, um dein Konto zu bearbeiten.</string>
     <string name="settings_discovery_expires_after_label">Tage zum Anhören</string>
     <string name="settings_discovery_invalid_name">Gib einen Playlist-Namen mit 1 bis 255 Zeichen ein.</string>
     <string name="settings_discovery_last_mix">Deaktiviere „Entdecken-Mixe“, um alle Mixe zu stoppen.</string>

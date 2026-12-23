@@ -32,7 +32,7 @@
     <string name="android_common_loading_tracks">Chargement des titres...</string>
     <string name="android_common_more_options_item_cd">Plus d\'options pour %1$s</string>
     <string name="android_common_new_playlist">Nouvelle Playlist</string>
-    <string name="android_common_offline_only_mode">Mode hors ligne</string>
+    <string name="android_common_offline_only_mode">Hors ligne uniquement</string>
     <string name="android_common_offline_upper">HORS LIGNE</string>
     <string name="android_common_play">Lire</string>
     <string name="android_common_play_all">Tout lire</string>
@@ -219,7 +219,7 @@
     <string name="android_library_refresh_done">Votre bibliothèque est à jour.</string>
     <string name="android_library_refresh_failed">Impossible d’actualiser votre bibliothèque. Réessayez.</string>
     <string name="android_library_refresh_failed_short">Actualisation impossible</string>
-    <string name="android_library_refresh_offline">Désactivez le mode hors ligne pour actualiser votre bibliothèque.</string>
+    <string name="android_library_refresh_offline">Repassez en ligne pour actualiser votre bibliothèque.</string>
     <string name="android_library_remove_from_playlist">Retirer de la playlist</string>
     <string name="android_library_rename_edit">Renommer / Modifier</string>
     <string name="android_library_show_all_tracks">Afficher les %1$d titres</string>
@@ -281,6 +281,7 @@
     <string name="android_mix_empty_tracks">Aucun titre lisible dans ce mix pour l\'instant.</string>
     <string name="android_mix_loading_tracks">Chargement des titres du mix...</string>
     <string name="android_mix_meta_library_pct">%1$s%% BIBLIO</string>
+    <string name="android_mix_needs_server">Repassez en ligne pour voir les titres de ce mix.</string>
     <string name="android_mix_no_custom_playlists">Aucune playlist personnelle. Créez-en une ci-dessus pour ajouter ce titre.</string>
     <string name="android_mix_prep_curating">Sélection</string>
     <string name="android_mix_prep_downloading">Téléchargement</string>
@@ -776,7 +777,7 @@
     <string name="android_track_sound_loading">Analyse du profil sonore et des titres similaires...</string>
     <string name="android_track_sound_no_similar">Aucun titre proche trouvé dans votre bibliothèque pour le moment.</string>
     <string name="android_track_sound_no_similar_offline">Aucun titre en cache ne correspond hors ligne. Téléchargez plus de titres ou reconnectez-vous.</string>
-    <string name="android_track_sound_offline">Mode hors ligne : affichage des titres similaires enregistrés en local.</string>
+    <string name="android_track_sound_offline">Hors ligne uniquement : affichage des titres similaires enregistrés en local.</string>
     <string name="android_track_sound_similar_heading">Dans le même esprit</string>
     <string name="android_track_sound_tempo">Tempo</string>
     <string name="android_track_sound_title">Profil sonore et similaires</string>
@@ -1035,6 +1036,7 @@
     <string name="modal_offline_ask_requested">Le serveur continue tout ce qui est encore en cours. Vous le verrez une fois de retour en ligne.</string>
     <string name="modal_offline_ask_unanswered">Le serveur n’a pas encore confirmé votre dernière demande. Vérifiez-la une fois de retour en ligne.</string>
     <string name="modal_offline_back_online">De retour en ligne</string>
+    <string name="modal_offline_copy_later">« %1$s » sera enregistré ici dès que vous repasserez en ligne</string>
     <string name="modal_offline_folder">Impossible d’ouvrir le dossier de votre musique</string>
     <string name="modal_offline_folder_line">Choisissez-le à nouveau pour écouter ce que vous y avez enregistré.</string>
     <string name="modal_offline_folder_notice">Impossible d’ouvrir le dossier de votre musique. Choisissez-le à nouveau dans les Paramètres.</string>
@@ -1043,6 +1045,7 @@
     <string name="modal_offline_nothing_line">Repassez en ligne pour écouter votre bibliothèque et enregistrer de la musique ici.</string>
     <string name="modal_offline_nothing_phone">Aucune musique enregistrée sur ce téléphone</string>
     <string name="modal_offline_only">Hors ligne uniquement</string>
+    <string name="modal_offline_refused">Hors ligne uniquement est activé. Repassez d’abord en ligne.</string>
     <string name="modal_offline_turn_on">Activer</string>
     <string name="modal_retry">Réessayer</string>
     <string name="modal_saving">Enregistrement...</string>
@@ -1164,7 +1167,7 @@
     <string name="playlists_importing">Importation...</string>
     <string name="playlists_name_label">Nom de la playlist</string>
     <string name="playlists_name_placeholder">Ma playlist</string>
-    <string name="playlists_offline_save_hint">Désactivez le mode Hors ligne uniquement pour enregistrer des playlists.</string>
+    <string name="playlists_offline_save_hint">Repassez en ligne pour enregistrer des playlists.</string>
     <string name="playlists_preview_btn">Aperçu</string>
     <string name="playlists_public_only_hint">Playlists publiques uniquement. Les titres déjà présents sont ajoutés immédiatement et les manquants sont téléchargés automatiquement.</string>
     <string name="playlists_queue_playlist_default">Playlist de la file</string>
@@ -1190,7 +1193,7 @@
     <string name="playlists_review_name_taken">Vous avez déjà une playlist de ce nom. Choisissez un autre nom.</string>
     <string name="playlists_review_no_answer">Pas de réponse du serveur. L\'importation a peut-être commencé. Vérifier à nouveau n\'importe jamais deux fois.</string>
     <string name="playlists_review_none_started">Aucun titre n\'a pu démarrer</string>
-    <string name="playlists_review_offline">Le mode Hors ligne uniquement est actif. Désactivez-le pour importer.</string>
+    <string name="playlists_review_offline">Hors ligne uniquement est activé. Repassez en ligne pour importer.</string>
     <plurals name="playlists_review_open_refused">
         <item quantity="one">Vérifier le titre</item>
         <item quantity="other">Vérifier les titres</item>
@@ -1391,7 +1394,7 @@
     <string name="settings_advanced_volume">Volume</string>
     <string name="settings_common_copied">Copié</string>
     <string name="settings_common_copy">Copier</string>
-    <string name="settings_desktop_offline">Désactivez « Hors ligne uniquement » pour modifier votre compte.</string>
+    <string name="settings_desktop_offline">Repassez en ligne pour modifier votre compte.</string>
     <string name="settings_discovery_expires_after_label">Jours pour choisir</string>
     <string name="settings_discovery_invalid_name">Saisissez un nom de playlist de 1 à 255 caractères.</string>
     <string name="settings_discovery_last_mix">Pour arrêter tous les mix, désactivez les mix Découverte.</string>

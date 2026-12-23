@@ -1439,6 +1439,11 @@ class MainViewModel @JvmOverloads constructor(
         onSaveFailed = { showNotice(savedLanguageString(R.string.modal_offline_not_saved), isError = true) },
     )
 
+    /** Why something that only the server can do is refused. */
+    private fun needsServer(cfg: PersistedAppConfig): String = savedLanguageString(
+        if (cfg.offlineOnly) R.string.modal_offline_refused else MediaR.string.player_failed_no_server,
+    )
+
     private fun savedLanguageString(id: Int, vararg args: Any): String =
         LocalizedContext.wrapSaved(appContext).getString(id, *args)
 
@@ -4617,7 +4622,7 @@ class MainViewModel @JvmOverloads constructor(
         val cfg = _uiState.value.config
         if (!cfg.isConfigured) return
         if (cfg.offlineOnly) {
-            showNotice("Disable Offline Only to refresh Discover")
+            showNotice(needsServer(cfg))
             return
         }
         discoverRefreshJob?.cancel()
@@ -6331,7 +6336,7 @@ class MainViewModel @JvmOverloads constructor(
         if (mix.isPreparing && mix.trackCount == 0) {
             return Result.success(emptyList())
         }
-        return Result.failure(IllegalStateException("Connect online or pin ${mix.title} to inspect tracks"))
+        return Result.failure(IllegalStateException(savedLanguageString(R.string.android_mix_needs_server)))
     }
 
     /**
@@ -6872,7 +6877,7 @@ class MainViewModel @JvmOverloads constructor(
             )
 
             val preview = if (cfg.offlineOnly || !cfg.isConfigured) {
-                fallback(R.string.modal_offline_only)
+                fallback(if (cfg.offlineOnly) R.string.modal_offline_refused else MediaR.string.player_failed_no_server)
             } else {
                 apiClient.fetchGuardPreview(cfg, songId, title, artist).getOrElse {
                     fallback(R.string.android_guard_check_failed)
@@ -6893,7 +6898,7 @@ class MainViewModel @JvmOverloads constructor(
     fun requestAlbumDeletion(albumId: String, albumName: String, artistName: String) {
         val cfg = _uiState.value.config
         if (cfg.offlineOnly || !cfg.isConfigured) {
-            showNotice("Connect online to delete albums", isError = true)
+            showNotice(needsServer(cfg), isError = true)
             return
         }
         if (_uiState.value.albumDeleteInFlight) return
@@ -6927,7 +6932,7 @@ class MainViewModel @JvmOverloads constructor(
         }
         val cfg = _uiState.value.config
         if (cfg.offlineOnly || !cfg.isConfigured) {
-            showNotice("Connect online to delete albums", isError = true)
+            showNotice(needsServer(cfg), isError = true)
             return
         }
         if (_uiState.value.albumDeleteInFlight) return
@@ -7185,7 +7190,7 @@ class MainViewModel @JvmOverloads constructor(
     fun steerSeasonalPack(slug: String, steering: CultureSteeringOption) {
         val cfg = _uiState.value.config
         if (cfg.offlineOnly || !cfg.isConfigured) {
-            showNotice("Connect online to steer seasonal culture ratio")
+            showNotice(needsServer(cfg))
             return
         }
         val mySessionGen = sessionGen.get()
@@ -7315,7 +7320,7 @@ class MainViewModel @JvmOverloads constructor(
     ) {
         val cfg = _uiState.value.config
         if (cfg.offlineOnly || !cfg.isConfigured) {
-            showNotice("Connect online to edit Taste & Weather")
+            showNotice(needsServer(cfg))
             return
         }
         val mySessionGen = sessionGen.get()
@@ -8859,7 +8864,7 @@ class MainViewModel @JvmOverloads constructor(
                 pinLabels[target] = label
                 ManualPinDownloads.queue(target, missing.size)
                 if (core.isOfflineOnly()) {
-                    showNotice("$label will download when you go online")
+                    showNotice(savedLanguageString(R.string.modal_offline_copy_later, label))
                 } else {
                     runCatching {
                         SoulbeetWorkScheduler.enqueueManualPins(appContext)
@@ -9175,7 +9180,7 @@ class MainViewModel @JvmOverloads constructor(
         }
         val cfg = _uiState.value.config
         if (cfg.offlineOnly || !cfg.isConfigured) {
-            showNotice("Connect online to create a playlist", isError = true)
+            showNotice(needsServer(cfg), isError = true)
             return
         }
         if (!tryAcquirePlaylistMutation()) return
@@ -9258,7 +9263,7 @@ class MainViewModel @JvmOverloads constructor(
         }
         val cfg = _uiState.value.config
         if (cfg.offlineOnly || !cfg.isConfigured) {
-            showNotice("Connect online to edit playlists", isError = true)
+            showNotice(needsServer(cfg), isError = true)
             return
         }
         if (!tryAcquirePlaylistMutation()) return
@@ -9314,7 +9319,7 @@ class MainViewModel @JvmOverloads constructor(
     fun deletePlaylist(playlistId: String, playlistName: String): Boolean {
         val cfg = _uiState.value.config
         if (cfg.offlineOnly || !cfg.isConfigured) {
-            showNotice("Connect online to delete playlists", isError = true)
+            showNotice(needsServer(cfg), isError = true)
             return false
         }
         if (!tryAcquirePlaylistMutation()) return false
@@ -9388,7 +9393,7 @@ class MainViewModel @JvmOverloads constructor(
             return
         }
         if (cfg.offlineOnly || !cfg.isConfigured) {
-            showNotice("Connect online to add tracks to playlists", isError = true)
+            showNotice(needsServer(cfg), isError = true)
             return
         }
         if (!tryAcquirePlaylistMutation()) return
@@ -9420,7 +9425,7 @@ class MainViewModel @JvmOverloads constructor(
     fun removeTrackFromPlaylist(playlistId: String, track: FfiTrack) {
         val cfg = _uiState.value.config
         if (cfg.offlineOnly || !cfg.isConfigured) {
-            showNotice("Connect online to edit playlist tracks", isError = true)
+            showNotice(needsServer(cfg), isError = true)
             return
         }
         if (!tryAcquirePlaylistMutation()) return

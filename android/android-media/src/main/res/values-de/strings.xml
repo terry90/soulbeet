@@ -23,7 +23,7 @@
     <string name="player_failed_offline">Du bist offline</string>
     <string name="player_failed_offline_detail">Dieses Gerät hat keine Verbindung.</string>
     <string name="player_failed_offline_only">Hier nicht gespeichert</string>
-    <string name="player_failed_offline_only_detail">„Nur Offline“ ist an und dieser Titel ist nicht auf diesem Gerät gespeichert.</string>
+    <string name="player_failed_offline_only_detail">„Nur offline“ ist an und dieser Titel ist nicht auf diesem Gerät gespeichert.</string>
     <string name="player_failed_server">Server offline</string>
     <string name="player_failed_server_detail">Dein Musikserver antwortet nicht.</string>
     <string name="player_go_online">Online gehen</string>

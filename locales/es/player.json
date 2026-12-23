@@ -184,7 +184,7 @@
   "player.failed_server": "Servidor inaccesible",
   "player.failed_server_detail": "Tu servidor de música no responde.",
   "player.failed_offline_only": "No guardada aquí",
-  "player.failed_offline_only_detail": "El modo sin conexión está activado y esta canción no está guardada en este dispositivo.",
+  "player.failed_offline_only_detail": "Solo sin conexión está activado y esta canción no está guardada en este dispositivo.",
   "player.failed_no_server": "Sin servidor",
   "player.failed_no_server_detail": "Conecta tu servidor de música en Ajustes para escuchar esta canción.",
   "player.failed_missing": "Canción eliminada",

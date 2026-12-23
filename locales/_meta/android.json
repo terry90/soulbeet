@@ -1376,6 +1376,9 @@
     "context": "Offline message inside Taste & Weather dialog",
     "android": "app"
   },
+  "android_mix_needs_server": {
+    "android": "app"
+  },
   "android_discover_taste_error": {
     "slot": "android_subtitle",
     "max_chars": 84,

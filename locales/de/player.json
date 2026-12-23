@@ -184,7 +184,7 @@
   "player.failed_server": "Server offline",
   "player.failed_server_detail": "Dein Musikserver antwortet nicht.",
   "player.failed_offline_only": "Hier nicht gespeichert",
-  "player.failed_offline_only_detail": "„Nur Offline“ ist an und dieser Titel ist nicht auf diesem Gerät gespeichert.",
+  "player.failed_offline_only_detail": "„Nur offline“ ist an und dieser Titel ist nicht auf diesem Gerät gespeichert.",
   "player.failed_no_server": "Kein Server verbunden",
   "player.failed_no_server_detail": "Verbinde deinen Musikserver in den Einstellungen, um diesen Titel zu hören.",
   "player.failed_missing": "Nicht mehr vorhanden",

@@ -2882,7 +2882,7 @@ pub fn format_core_share_error(err: &CoreError) -> String {
         CoreError::NotConfigured(_) => {
             "Connect a Soulbeet server in Settings to use Track Sharing.".to_string()
         }
-        CoreError::Offline(_) => "Disable Offline Only mode to use Track Sharing.".to_string(),
+        CoreError::Offline(_) => ui::i18n::active_translator().modal_offline_refused().to_string(),
         CoreError::InvalidInput(msg) => msg.clone(),
         CoreError::Http(e) => format!("Could not reach Soulbeet server: {e}"),
         other => other.to_string(),
@@ -3113,7 +3113,7 @@ impl DesktopStudio {
         let offline = self.config.peek().offline_only
             || self.core.peek().as_ref().is_some_and(|c| c.is_offline_only());
         if offline {
-            self.show_notice("Disable Offline Only mode to share music.");
+            self.show_notice(ui::i18n::active_translator().modal_offline_refused());
             return;
         }
         self.share_modal.set(Some(target));
@@ -3143,7 +3143,7 @@ impl DesktopStudio {
             .clone()
             .ok_or_else(|| "Soulbeet client is not initialized yet.".to_string())?;
         if core.is_offline_only() || self.config.peek().offline_only {
-            return Err("Disable Offline Only mode to use Track Sharing.".to_string());
+            return Err(ui::i18n::active_translator().modal_offline_refused().to_string());
         }
         Ok(core)
     }
@@ -6493,7 +6493,7 @@ impl DesktopStudio {
     pub fn steer_seasonal_pack(&mut self, slug: String, steering: CultureSteering) {
         let cfg = self.config.peek().clone();
         if cfg.offline_only {
-            self.notices.show("Steering saved locally (offline mode).".into());
+            self.notices.show(ui::i18n::active_translator().modal_offline_refused().into());
             return;
         }
         let Some(base) = cfg.soulbeet_base_url.clone() else {
@@ -6549,7 +6549,7 @@ impl DesktopStudio {
         }
         let cfg = studio.config.peek().clone();
         if cfg.offline_only {
-            studio.notices.show("Disable Offline Only mode to refresh discovery.".into());
+            studio.notices.show(ui::i18n::active_translator().modal_offline_refused().into());
             return;
         }
         let Some(base) = cfg
@@ -6782,7 +6782,7 @@ impl DesktopStudio {
             return;
         };
         if core.is_offline_only() {
-            self.notices.show("Disable Offline Only mode to sync library".into());
+            self.notices.show(ui::i18n::active_translator().modal_offline_refused().into());
             return;
         }
         if self.sync_status.peek().syncing {
@@ -6998,7 +6998,7 @@ impl DesktopStudio {
                     studio.notices.show(if total == 0 {
                         format!("“{label}” is available offline")
                     } else if core.is_offline_only() {
-                        format!("Pinned “{label}”. Go online to download the music.")
+                        ui::i18n::active_translator().modal_offline_copy_later(&label)
                     } else if total == 1 {
                         format!("Downloading one song from “{label}”")
                     } else {
@@ -7324,9 +7324,7 @@ impl DesktopStudio {
     pub fn play_contextual_mix_by_slug(&mut self, player: PlayerContext, slug: String) {
         let cfg = self.config.peek().clone();
         if cfg.offline_only || player.offline_only() {
-            self.notices.show(
-                "Disable Offline Only mode to stream a Living Mix from your server.".into(),
-            );
+            self.notices.show(ui::i18n::active_translator().modal_offline_refused().into());
             return;
         }
         let Some(base) = cfg
@@ -8023,7 +8021,7 @@ impl DesktopStudio {
     fn playlist_endpoint_context(&mut self) -> Option<(String, Option<SoulbeetAuth>, reqwest::Client)> {
         let cfg = self.config.peek().clone();
         if cfg.offline_only {
-            self.notices.show("Disable Offline Only mode to edit playlists.".into());
+            self.notices.show(ui::i18n::active_translator().modal_offline_refused().into());
             return None;
         }
         let Some(base) = cfg
@@ -11405,7 +11403,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             format_core_share_error(&CoreError::Offline("offline".into())),
-            "Disable Offline Only mode to use Track Sharing."
+            "Offline only is on. Go online first."
         );
         assert_eq!(
             format_core_share_error(&CoreError::InvalidInput("Select a recipient".into())),

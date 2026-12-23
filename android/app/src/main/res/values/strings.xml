@@ -32,7 +32,7 @@
     <string name="android_common_loading_tracks">Loading tracks...</string>
     <string name="android_common_more_options_item_cd">More options for %1$s</string>
     <string name="android_common_new_playlist">New Playlist</string>
-    <string name="android_common_offline_only_mode">Offline Only Mode</string>
+    <string name="android_common_offline_only_mode">Offline only</string>
     <string name="android_common_offline_upper">OFFLINE</string>
     <string name="android_common_play">Play</string>
     <string name="android_common_play_all">Play All</string>
@@ -219,7 +219,7 @@
     <string name="android_library_refresh_done">Your library is up to date.</string>
     <string name="android_library_refresh_failed">Couldn’t refresh your library. Try again.</string>
     <string name="android_library_refresh_failed_short">Couldn\'t refresh</string>
-    <string name="android_library_refresh_offline">Turn off Offline Only to refresh your library.</string>
+    <string name="android_library_refresh_offline">Go online to refresh your library.</string>
     <string name="android_library_remove_from_playlist">Remove from playlist</string>
     <string name="android_library_rename_edit">Rename / Edit</string>
     <string name="android_library_show_all_tracks">Show all %1$d tracks</string>
@@ -281,6 +281,7 @@
     <string name="android_mix_empty_tracks">No playable tracks in this mix yet.</string>
     <string name="android_mix_loading_tracks">Loading mix tracks...</string>
     <string name="android_mix_meta_library_pct">%1$s%% LIBRARY</string>
+    <string name="android_mix_needs_server">Go online to see the songs of this mix.</string>
     <string name="android_mix_no_custom_playlists">No custom playlists yet. Create one above to add this track.</string>
     <string name="android_mix_prep_curating">Curating</string>
     <string name="android_mix_prep_downloading">Downloading</string>
@@ -776,7 +777,7 @@
     <string name="android_track_sound_loading">Reading track feel &amp; similar songs...</string>
     <string name="android_track_sound_no_similar">No close library matches found yet for this song.</string>
     <string name="android_track_sound_no_similar_offline">No cached tracks match this song while offline. Download more tracks or reconnect to browse similar music.</string>
-    <string name="android_track_sound_offline">Offline mode: showing saved matches from your local library.</string>
+    <string name="android_track_sound_offline">Offline only: showing saved matches from your local library.</string>
     <string name="android_track_sound_similar_heading">Sounds Like This</string>
     <string name="android_track_sound_tempo">Tempo</string>
     <string name="android_track_sound_title">Sound Profile &amp; Similar</string>
@@ -1035,6 +1036,7 @@
     <string name="modal_offline_ask_requested">The server carries on with everything that is still on its way. You’ll see it once you’re online again.</string>
     <string name="modal_offline_ask_unanswered">The server hasn’t confirmed your last request yet. Check it once you’re online again.</string>
     <string name="modal_offline_back_online">Back online</string>
+    <string name="modal_offline_copy_later">“%1$s” will be saved here once you go online</string>
     <string name="modal_offline_folder">Can’t open the folder with your music</string>
     <string name="modal_offline_folder_line">Choose it again to play what you saved there.</string>
     <string name="modal_offline_folder_notice">Can’t open the folder with your music. Choose it again in Settings.</string>
@@ -1043,6 +1045,7 @@
     <string name="modal_offline_nothing_line">Go online to play your library and to save music here.</string>
     <string name="modal_offline_nothing_phone">No music saved on this phone</string>
     <string name="modal_offline_only">Offline only</string>
+    <string name="modal_offline_refused">Offline only is on. Go online first.</string>
     <string name="modal_offline_turn_on">Turn on</string>
     <string name="modal_retry">Retry</string>
     <string name="modal_saving">Saving...</string>
@@ -1164,7 +1167,7 @@
     <string name="playlists_importing">Importing...</string>
     <string name="playlists_name_label">Playlist name</string>
     <string name="playlists_name_placeholder">My Playlist</string>
-    <string name="playlists_offline_save_hint">Disable Offline Only mode to save playlists.</string>
+    <string name="playlists_offline_save_hint">Go online to save playlists.</string>
     <string name="playlists_preview_btn">Preview</string>
     <string name="playlists_public_only_hint">Public playlists only. Tracks already in your library are added right away and missing tracks are queued automatically.</string>
     <string name="playlists_queue_playlist_default">Queue Playlist</string>
@@ -1190,7 +1193,7 @@
     <string name="playlists_review_name_taken">You already have a playlist with this name. Choose another name.</string>
     <string name="playlists_review_no_answer">No answer from the server. The import may have started. Checking again never imports twice.</string>
     <string name="playlists_review_none_started">No songs could start</string>
-    <string name="playlists_review_offline">Offline Only is on. Turn it off to import.</string>
+    <string name="playlists_review_offline">Offline only is on. Go online to import.</string>
     <plurals name="playlists_review_open_refused">
         <item quantity="one">Review song</item>
         <item quantity="other">Review songs</item>
@@ -1391,7 +1394,7 @@
     <string name="settings_advanced_volume">Volume</string>
     <string name="settings_common_copied">Copied</string>
     <string name="settings_common_copy">Copy</string>
-    <string name="settings_desktop_offline">Turn off Offline Only to make changes to your account.</string>
+    <string name="settings_desktop_offline">Go online to make changes to your account.</string>
     <string name="settings_discovery_expires_after_label">Days to review</string>
     <string name="settings_discovery_invalid_name">Enter a playlist name of 1 to 255 characters.</string>
     <string name="settings_discovery_last_mix">To stop all mixes, turn off Discovery mixes.</string>
