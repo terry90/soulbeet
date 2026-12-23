@@ -649,6 +649,7 @@ internal fun SlotNote(slot: CatalogSlot, canDownload: Boolean, lines: Int = 1, a
         is CatalogSlot.InTransfers -> Note(
             text = stringResource(if (slot.needsAttention) R.string.activity_badge_attention else R.string.downloads_state_imported),
             color = colors.gold,
+            lines = lines,
         )
     }
 }
