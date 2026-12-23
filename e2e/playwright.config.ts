@@ -1,6 +1,11 @@
 import { defineConfig, devices } from '@playwright/test';
 import { baseUrl, user90BaseUrl } from './helpers/env.js';
 
+// CI's leg for the projects that run alone has a stack of its own, so nothing there has to wait
+// for the projects the other legs run.
+const alone = process.env.E2E_LEG === 'alone';
+const shared = alone ? [] : ['chromium', 'mobile', 'user90'];
+
 // Stack lifecycles live outside this config (compose.e2e.yml in CI,
 // scripts/dev-stack.sh natively); the suite targets whatever E2E_BASE_URL
 // and E2E_USER90_BASE_URL point at.
@@ -76,7 +81,7 @@ export default defineConfig({
       // Changes the seeded admin's password, so it runs while no other spec
       // signs in as admin.
       name: 'navidrome',
-      dependencies: ['chromium', 'mobile', 'user90'],
+      dependencies: alone ? ['setup'] : shared,
       testMatch: /navidrome\.spec\.ts/,
       workers: 1,
       use: { ...devices['Desktop Chrome'] },
@@ -85,7 +90,7 @@ export default defineConfig({
       // Tests that mutate shared stub state (peer behavior, outages) run
       // alone, after everything else.
       name: 'failures',
-      dependencies: ['chromium', 'mobile', 'user90', 'navidrome'],
+      dependencies: [...shared, 'navidrome'],
       testMatch: /failures\.spec\.ts/,
       workers: 1,
       use: { ...devices['Desktop Chrome'] },

@@ -100,7 +100,7 @@ docker compose -f docker-compose.dev.yml up --build
 
 ### Published image builds
 
-The image workflow builds the server once per architecture. The tier builds use the same commit, build ID and `SOURCE_DATE_EPOCH=0` so they can reuse the server cache. The end-to-end build shares the epoch because Docker includes it in the cache key for `WORKDIR`.
+The image workflow builds the server once per architecture. The tier builds use the same commit, build ID and `SOURCE_DATE_EPOCH=0` so they can reuse the server cache. The end-to-end build shares the epoch because Docker includes it in the cache key for `WORKDIR`. On GitHub the browser tests run side by side in several legs, and those that change the whole instance have a leg of their own; `npx playwright test` in `e2e/` still runs all of them.
 
 The published images use the Unix epoch for the image creation time and rewritten file timestamps. Docker may show a creation date in 1970. Check the `org.opencontainers.image.created` and `org.opencontainers.image.revision` labels for the build time and source commit. The Dockerfile keeps the epoch out of the installation commands and precompiles Python bytecode with hashes so it remains valid after export.
 
