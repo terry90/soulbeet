@@ -121,7 +121,11 @@ pub(super) fn NowPlayingSheet(
     let strip = place.alone.is_some();
     let off = use_decision_off(current.as_ref().map(|track| DecisionSong::from(track).ids).unwrap_or_default());
     let room = if shows_lyrics { LYRICS_ROOM } else { COVER_ROOM };
-    let undo_top = if strip { "top-[52px]" } else { "top-[4px]" };
+    let undo_top = if strip {
+        "top-[52px] landscape:top-[4px] [@media(max-height:460px)]:portrait:top-[4px]"
+    } else {
+        "top-[4px]"
+    };
 
     rsx! {
         div {
@@ -145,7 +149,7 @@ pub(super) fn NowPlayingSheet(
                 }
             },
 
-            div { class: "shrink-0 flex items-center justify-between pl-[4px] pr-[5px] pt-[6px]",
+            div { class: "relative shrink-0 flex items-center justify-between pl-[4px] pr-[5px] pt-[6px]",
                 button {
                     r#type: "button",
                     aria_label: "{t.player_close_now_playing()}",
@@ -154,7 +158,20 @@ pub(super) fn NowPlayingSheet(
                     onclick: move |_| on_close.call(()),
                     IconChevronDown { size: 22 }
                 }
-                PlayingFrom { source, on_open_source, on_leave }
+                // On its side and on a low screen the line about another device has no room. Its sign
+                // has a place here, also while there is nothing to say.
+                div { class: "min-w-0 flex justify-center landscape:mx-[48px] [@media(max-height:460px)]:portrait:mx-[48px]",
+                    PlayingFrom { source, on_open_source, on_leave }
+                }
+                div { class: "hidden landscape:block [@media(max-height:460px)]:portrait:block absolute left-[52px] top-[6px]",
+                    MusicStrip {
+                        place: place.clone(),
+                        open: devices_open,
+                        sign: true,
+                        class: "rounded-[12px] border",
+                        on_open: on_open_connect,
+                    }
+                }
                 if let Some(track) = current.clone() {
                     More {
                         track,
@@ -171,15 +188,15 @@ pub(super) fn NowPlayingSheet(
                 }
             }
 
-            // It lies in the free band over the cover. Beside or without a cover it needs its own.
-            div {
-                class: "relative z-10 shrink-0",
-                class: if strip { "h-0 landscape:h-[48px] [@media(max-height:460px)]:portrait:h-[48px]" },
-                MusicStrip {
-                    place,
-                    open: devices_open,
-                    class: "absolute inset-x-[20px] top-[4px] !w-auto min-h-[44px] px-[13px] rounded-[12px] border",
-                    on_open: on_open_connect,
+            // It lies in the free band over the cover.
+            div { class: "relative z-10 shrink-0",
+                div { class: "absolute inset-x-[20px] top-[4px] landscape:hidden [@media(max-height:460px)]:portrait:hidden",
+                    MusicStrip {
+                        place,
+                        open: devices_open,
+                        class: "min-h-[44px] px-[13px] rounded-[12px] border",
+                        on_open: on_open_connect,
+                    }
                 }
                 UndoNotices {
                     place: UndoPlace::NowPlaying,

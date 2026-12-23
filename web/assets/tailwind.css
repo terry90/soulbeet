@@ -385,6 +385,9 @@
   .top-\[4px\] {
     top: 4px;
   }
+  .top-\[6px\] {
+    top: 6px;
+  }
   .top-\[7px\] {
     top: 7px;
   }
@@ -537,6 +540,9 @@
   }
   .left-\[12px\] {
     left: 12px;
+  }
+  .left-\[52px\] {
+    left: 52px;
   }
   .left-\[calc\(54px\+env\(safe-area-inset-left\,0px\)\)\] {
     left: calc(54px + env(safe-area-inset-left,0px));
@@ -1587,9 +1593,6 @@
   }
   .min-h-full {
     min-height: 100%;
-  }
-  .\!w-auto {
-    width: auto !important;
   }
   .w-0 {
     width: 0px;
@@ -7950,11 +7953,17 @@
     }
   }
   @media (orientation: landscape) {
+    .landscape\:top-\[4px\] {
+      top: 4px;
+    }
     .landscape\:right-auto {
       right: auto;
     }
     .landscape\:mx-0 {
       margin-inline: 0px;
+    }
+    .landscape\:mx-\[48px\] {
+      margin-inline: 48px;
     }
     .landscape\:mb-\[2px\] {
       margin-bottom: 2px;
@@ -7968,14 +7977,14 @@
       -webkit-box-orient: vertical;
       -webkit-line-clamp: 3;
     }
+    .landscape\:block {
+      display: block;
+    }
     .landscape\:hidden {
       display: none;
     }
     .landscape\:aspect-square {
       aspect-ratio: 1 / 1;
-    }
-    .landscape\:h-\[48px\] {
-      height: 48px;
     }
     .landscape\:h-auto {
       height: auto;
@@ -8294,11 +8303,17 @@
   }
   @media (max-height:460px) {
     @media (orientation: portrait) {
+      .\[\@media\(max-height\:460px\)\]\:portrait\:top-\[4px\] {
+        top: 4px;
+      }
+      .\[\@media\(max-height\:460px\)\]\:portrait\:mx-\[48px\] {
+        margin-inline: 48px;
+      }
+      .\[\@media\(max-height\:460px\)\]\:portrait\:block {
+        display: block;
+      }
       .\[\@media\(max-height\:460px\)\]\:portrait\:hidden {
         display: none;
-      }
-      .\[\@media\(max-height\:460px\)\]\:portrait\:h-\[48px\] {
-        height: 48px;
       }
       .\[\@media\(max-height\:460px\)\]\:portrait\:min-h-\[40px\] {
         min-height: 40px;

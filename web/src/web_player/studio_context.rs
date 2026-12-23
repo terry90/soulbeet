@@ -293,6 +293,13 @@ impl WebStudioContext {
             .and_then(|b| b.navidrome.clone())
     }
 
+    /// It is known where the music is, or that nobody says. Every change makes open pages load again.
+    pub(super) fn end_placeholders(&mut self) {
+        if !*self.bootstrap_loaded.peek() {
+            self.bootstrap_loaded.set(true);
+        }
+    }
+
     pub fn open_share_modal(&mut self, target: ShareModalTarget) {
         self.share_modal.set(Some(target));
     }

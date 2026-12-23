@@ -128,6 +128,10 @@ async fn hear_the_answer(
                 .write()
                 .takes(question, names_a_server)
             {
+                // Together with the server, or an open page asks for its album twice.
+                if names_a_server {
+                    studio.end_placeholders();
+                }
                 take_answer(boot, studio.bootstrap, player_state, may_start);
             }
         }
