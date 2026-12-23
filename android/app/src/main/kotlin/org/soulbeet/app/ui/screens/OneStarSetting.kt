@@ -234,9 +234,9 @@ internal fun SettingStatus(
     val texts = listOf(reason, reason.substringBefore(". ") + ".", "").map { why ->
         buildAnnotatedString {
             withStyle(SpanStyle(color = colors.crimsonText)) { append(problem) }
-            if (reason.isNotEmpty() && why.isNotEmpty()) append(" $why")
+            if (reason.isNotEmpty() && why.isNotEmpty()) append(if (problem.isEmpty()) why else " $why")
         }
-    }.distinct()
+    }.distinct().filter { it.isNotEmpty() }
     val icon = @Composable { Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(StatusIcon), tint = colors.crimsonText) }
     if (onRetry == null) {
         StatusLine(texts.first(), icon = icon)
@@ -329,10 +329,18 @@ private fun StatusLine(words: AnnotatedString, retry: (@Composable () -> Unit)? 
 
 /** [status] lies where [sentence] was, which keeps its room: nothing moves when it comes or goes. */
 @Composable
-internal fun InPlaceOf(sentence: String, status: (@Composable () -> Unit)?) {
+internal fun InPlaceOf(
+    sentence: String,
+    status: (@Composable () -> Unit)?,
+    /** Longer words that may lie there. The room is that of the longest. */
+    alsoRoomFor: List<String> = emptyList(),
+) {
     Layout(
         content = {
-            Box(Modifier.shownIf(status == null)) { SettingsDetail(sentence) }
+            Box {
+                Box(Modifier.shownIf(status == null)) { SettingsDetail(sentence) }
+                for (words in alsoRoomFor) Box(Modifier.shownIf(false)) { SettingsDetail(words) }
+            }
             Box { status?.invoke() }
         },
         modifier = Modifier.fillMaxWidth(),
