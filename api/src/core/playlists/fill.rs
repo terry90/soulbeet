@@ -19,9 +19,9 @@ use super::{
     TrackWrite, Written,
 };
 use crate::auth::{UserCtx, UserId};
-use crate::core::index::{library_songs, NavidromeOf, ServerNavidrome};
+use crate::core::index::{is_same_path, library_songs, NavidromeOf, ServerNavidrome};
 use crate::core::jobs::EnsureItem;
-use crate::core::library::navidrome_for;
+use crate::core::library::{navidrome_for, SongFacts};
 use crate::core::{database_failure, logged};
 use crate::ledger::store::{self, BatchPlaylist, BatchToFill};
 use crate::ledger::{JobState, Ledger, OrderEntry, SlotResult, JOB_KEPT_SECS};
@@ -194,7 +194,7 @@ pub(crate) enum JobSongs {
     Waiting,
     /// Dismissed, or no longer kept: nothing to place.
     Dismissed,
-    /// The songs Navidrome listed for its imports, each once, in slot order.
+    /// The songs Navidrome listed for its imports, each once, in the order of their files.
     Listed(Vec<String>),
     /// Files in the library folder `library` to look up in Navidrome: an import whose songs
     /// were not listed (its user had no Navidrome then), or the library's own copies of a
@@ -243,26 +243,8 @@ pub(crate) async fn songs_of_job(
         return Ok(JobSongs::Waiting);
     }
     // An album's import is on each of its slots: its songs and files are taken once.
-    let mut ids: Vec<String> = Vec::new();
-    let all_listed = results.iter().all(|result| match result {
-        SlotResult::Imported {
-            listed: Some(songs),
-            ..
-        } => {
-            for song in songs {
-                if !ids.contains(&song.song_id) {
-                    ids.push(song.song_id.clone());
-                }
-            }
-            true
-        }
-        _ => false,
-    });
-    if all_listed {
-        return Ok(JobSongs::Listed(ids));
-    }
     let mut items: Vec<ImportedItem> = Vec::new();
-    for result in results {
+    for result in &results {
         let files = match result {
             SlotResult::Imported { applied, .. } => applied,
             SlotResult::AlreadyInLibrary { existing } => existing,
@@ -272,6 +254,31 @@ pub(crate) async fn songs_of_job(
                 items.push(item.clone());
             }
         }
+    }
+    let mut songs: Vec<&SongFacts> = Vec::new();
+    let all_listed = results.iter().all(|result| match result {
+        SlotResult::Imported {
+            listed: Some(listed),
+            ..
+        } => {
+            for song in listed {
+                if !songs.iter().any(|kept| kept.song_id == song.song_id) {
+                    songs.push(song);
+                }
+            }
+            true
+        }
+        _ => false,
+    });
+    if all_listed {
+        // Navidrome can have listed them one after the other.
+        let place = |song: &SongFacts| {
+            let path = Path::new(song.path.as_deref()?);
+            items.iter().position(|item| is_same_path(path, &item.path))
+        };
+        songs.sort_by_cached_key(|song| place(song).unwrap_or(items.len()));
+        let ids = songs.iter().map(|song| song.song_id.clone()).collect();
+        return Ok(JobSongs::Listed(ids));
     }
     Ok(JobSongs::Lookup {
         library: PathBuf::from(&record.folder.path),
@@ -531,6 +538,7 @@ mod tests {
     };
     use serde_json::Map;
     use shared::failure::{Failure, FailureCode, RetryAdvice};
+    use soulbeet::navidrome::models::NativeSong;
 
     fn ids(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
@@ -792,6 +800,64 @@ mod tests {
         };
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].title, "Track 1");
+    }
+
+    #[tokio::test]
+    async fn an_album_keeps_the_order_of_its_songs_however_late_each_was_listed() {
+        use crate::core::jobs::test_support::duplicate_album_job;
+
+        let (acq, _effects) = Acquire::for_alice().await;
+        let job = duplicate_album_job(&acq, 3).await;
+        let song = |n: u32| {
+            let title = format!("Track {n}");
+            let song = native_song(&format!("s{n}"), "Marrow Choir", &title, 200.0, None);
+            SongFacts::from(&serde_json::from_str::<NativeSong>(&song).unwrap())
+        };
+        let applied: Vec<ImportedItem> = (1..=3)
+            .map(|n| ImportedItem {
+                path: format!("Marrow Choir/Winter Songs/03 - Track {n}.flac").into(),
+                recording_mbid: None,
+                artist: "Marrow Choir".into(),
+                title: format!("Track {n}"),
+                beets_id: Some(n),
+                release_mbid: None,
+                album: "Winter Songs".into(),
+                match_per_mille: None,
+            })
+            .collect();
+        // The second song was listed after the others.
+        for (slot, listed) in [
+            (0, vec![song(1), song(3)]),
+            (1, vec![song(2)]),
+            (2, vec![song(1), song(3)]),
+        ] {
+            let result = SlotResult::Imported {
+                applied: applied.clone(),
+                untagged: false,
+                listed: Some(listed),
+                replaced: vec![],
+                not_replaced: vec![],
+                slots: None,
+            };
+            sqlx::query(
+                "UPDATE job_tracks SET state = 'done', result = ? WHERE job_id = ? AND slot = ?",
+            )
+            .bind(serde_json::to_string(&result).unwrap())
+            .bind(&job)
+            .bind(slot)
+            .execute(&acq.db)
+            .await
+            .unwrap();
+        }
+        sqlx::query("UPDATE jobs SET state = 'done' WHERE id = ?")
+            .bind(&job)
+            .execute(&acq.db)
+            .await
+            .unwrap();
+        assert_eq!(
+            songs_of_job(&acq.db, &alice(), &job).await.unwrap(),
+            JobSongs::Listed(ids(&["s1", "s2", "s3"]))
+        );
     }
 
     #[tokio::test]

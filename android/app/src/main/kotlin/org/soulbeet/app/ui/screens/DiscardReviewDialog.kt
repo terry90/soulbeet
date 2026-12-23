@@ -49,6 +49,7 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.ChangingWords
+import org.soulbeet.app.ui.components.requestFocusIfPresent
 
 /** The height of what is said and listed, which grows with the text size. */
 private val BodyHeight = 232.sp
@@ -140,7 +141,7 @@ fun DiscardReviewDialog(
                 if (step is DiscardStep.Unconfirmed || step is DiscardStep.Refused) {
                     OutlinedButton(
                         onClick = {
-                            keep.requestFocus()
+                            keep.requestFocusIfPresent()
                             onCheckAgain()
                         },
                         shape = SoulbeetShapes.full,
@@ -192,7 +193,7 @@ fun DiscardReviewDialog(
                         enabled = !deleting,
                         words = words,
                     )
-                    LaunchedEffect(deleting) { if (!deleting) keep.requestFocus() }
+                    LaunchedEffect(deleting) { if (!deleting) keep.requestFocusIfPresent() }
                 } else {
                     Box(width) {
                         Box(Modifier.heightIn(min = 48.dp).padding(ButtonPadding)) { Label("", Color.White, words) }

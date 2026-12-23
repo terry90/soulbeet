@@ -3,16 +3,17 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use chrono::{DateTime, Local, TimeZone};
 use dioxus::prelude::*;
 use shared::backends::BackendMeta;
 use shared::transfers::{SongResult, TransferCard};
-use soulbeet_i18n::format::format_bytes;
+use soulbeet_i18n::format::{format_bytes, format_short_iso_date};
 use soulbeet_i18n::{use_i18n, Translator};
 
 use super::diagnostics::{DiagnosticsLoader, JobDiagnosticsSection};
 use crate::{
-    button_classes, friendly_failure_message, ButtonShape, ButtonSize, ButtonVariant, LossyChip,
-    Modal,
+    button_classes, failure_code_message, friendly_failure_message, ButtonShape, ButtonSize,
+    ButtonVariant, LossyChip, Modal,
 };
 
 /// What is known of a row. The dialog leaves out what is not.
@@ -20,6 +21,8 @@ use crate::{
 pub struct RowDetails {
     pub title: String,
     pub results: Vec<String>,
+    /// When the library was last looked through for it.
+    pub last_check: Option<String>,
     pub service: Option<String>,
     pub backend: Option<&'static BackendMeta>,
     pub source: Option<String>,
@@ -46,10 +49,16 @@ pub struct SourceFile {
 /// Every different result, in the words of the server where it gave any, under the names of its
 /// songs when an album has more than one.
 fn results(t: Translator, card: &TransferCard) -> Vec<String> {
-    let found = card.results(|_, result| match result {
+    let found = card.results(|row, result| match result {
+        // The words of every client, not those of the server.
+        SongResult::Failure(failure) if row.is_missed() => {
+            failure_code_message(failure.code, t).to_string()
+        }
         SongResult::Failure(failure) => friendly_failure_message(failure, t),
         SongResult::Said(said) => said.to_string(),
+        SongResult::WaitingForScan => t.downloads_result_waiting_scan().to_string(),
         SongResult::InLibrary => t.downloads_state_in_library().to_string(),
+        SongResult::Imported => t.downloads_state_imported().to_string(),
         SongResult::Cancelled => t.downloads_state_cancelled().to_string(),
     });
     let one = found.len() == 1;
@@ -61,12 +70,23 @@ fn results(t: Translator, card: &TransferCard) -> Vec<String> {
         .collect()
 }
 
+/// `at`, in seconds, as the clock and the calendar of `now` say it.
+fn clock_time<Z: TimeZone>(t: Translator, at: i64, now: &DateTime<Z>) -> Option<String> {
+    let at = DateTime::from_timestamp(at, 0)?.with_timezone(&now.timezone());
+    let (day, time) = (at.date_naive(), at.time().format("%H:%M"));
+    Some(match day == now.date_naive() {
+        true => t.downloads_last_check_today(time),
+        false => format!("{}, {time}", format_short_iso_date(t.0, &day.to_string())),
+    })
+}
+
 pub(super) fn transfer_details(t: Translator, card: &TransferCard) -> RowDetails {
     let known = card.details();
     let bytes = |bytes: u64| (bytes > 0).then(|| format_bytes(t.0, bytes));
     RowDetails {
         title: card.title.clone(),
         results: results(t, card),
+        last_check: (known.last_check).and_then(|at| clock_time(t, at, &Local::now())),
         service: known.service.map(|service| service.name.to_string()),
         backend: known.service,
         source: (!known.sources.is_empty()).then(|| known.sources.join(", ")),
@@ -111,6 +131,7 @@ pub fn DetailsDialog(
     let single = |label: &'static str, value: Option<String>| (label, value.into_iter().collect());
     let lines: Vec<(&'static str, Vec<String>)> = vec![
         (t.downloads_label_result(), details.results.clone()),
+        single(t.downloads_label_last_check(), details.last_check),
         single(t.downloads_label_service(), details.service),
         single(t.downloads_label_source(), details.source),
         single(t.downloads_label_size(), details.size),
@@ -189,5 +210,27 @@ pub fn DetailsDialog(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::FixedOffset;
+    use soulbeet_i18n::Locale;
+
+    #[test]
+    fn the_last_look_is_told_in_the_time_of_the_listener() {
+        let now = DateTime::parse_from_rfc3339("2026-12-21T23:40:00+02:00").unwrap();
+        let told = |locale, at: &str| {
+            let at = DateTime::parse_from_rfc3339(at).unwrap().timestamp();
+            clock_time::<FixedOffset>(Translator(locale), at, &now).unwrap()
+        };
+        assert_eq!(told(Locale::En, "2026-12-21T12:32:00Z"), "Today, 14:32");
+        // The day before in the time of the server.
+        assert_eq!(told(Locale::De, "2026-12-20T22:05:00Z"), "Heute, 00:05");
+        let earlier = "2026-12-20T21:59:00Z";
+        assert_eq!(told(Locale::En, earlier), "Dec 20, 2026, 23:59");
+        assert_eq!(told(Locale::Fr, earlier), "20 déc. 2026, 23:59");
     }
 }

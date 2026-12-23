@@ -79,7 +79,8 @@ pub fn StudioMenu(
         div {
             id: "{id}",
             popover: "manual",
-            class: "group/menu fixed inset-0 z-50 w-full h-full max-w-none max-h-none m-0 border-0 overflow-hidden bg-transparent text-inherit text-left data-[form=sheet]:bg-beet-sunken/75 pt-[calc(var(--beet-window-top,0px)+env(safe-area-inset-top,0px))] pb-[calc(var(--beet-window-edge,0px)+env(safe-area-inset-bottom,0px))] pl-[calc(var(--beet-window-edge,0px)+env(safe-area-inset-left,0px))] pr-[calc(var(--beet-window-edge,0px)+env(safe-area-inset-right,0px))]",
+            // It stays in front where the row of its button takes no press.
+            class: "group/menu fixed inset-0 z-50 pointer-events-auto w-full h-full max-w-none max-h-none m-0 border-0 overflow-hidden bg-transparent text-inherit text-left data-[form=sheet]:bg-beet-sunken/75 pt-[calc(var(--beet-window-top,0px)+env(safe-area-inset-top,0px))] pb-[calc(var(--beet-window-edge,0px)+env(safe-area-inset-bottom,0px))] pl-[calc(var(--beet-window-edge,0px)+env(safe-area-inset-left,0px))] pr-[calc(var(--beet-window-edge,0px)+env(safe-area-inset-right,0px))]",
             onmounted: move |_| {
                 document::eval(&open_menu_script(&id_mount));
             },
@@ -233,6 +234,12 @@ pub fn StudioMenuItem(
     count: Option<String>,
     #[props(default)] tone: MenuTone,
     #[props(default)] disabled: bool,
+    /// It is not offered any more. It does nothing, and keeps its place and the keyboard focus.
+    #[props(default)]
+    off: bool,
+    /// Pointer and finger pass over it for now.
+    #[props(default)]
+    is_held: bool,
     on_pick: EventHandler<()>,
 ) -> Element {
     let close = use_close_menu();
@@ -246,10 +253,14 @@ pub fn StudioMenuItem(
             r#type: "button",
             role: "menuitem",
             disabled,
-            class: "w-full flex items-start gap-[12px] px-[10px] py-[12px] group-data-[form=sheet]/menu:py-[14px] rounded-[8px] text-left text-[14px] leading-[20px] font-medium {text_tone} hover:bg-beet-surface-highest focus-visible:bg-beet-surface-highest focus-visible:ring-inset transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent",
+            aria_disabled: off.then_some(true),
+            class: if is_held { "pointer-events-none" },
+            class: "w-full flex items-start gap-[12px] px-[10px] py-[12px] group-data-[form=sheet]/menu:py-[14px] rounded-[8px] text-left text-[14px] leading-[20px] font-medium {text_tone} hover:bg-beet-surface-highest focus-visible:bg-beet-surface-highest focus-visible:ring-inset transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent aria-disabled:opacity-50 aria-disabled:cursor-default",
             onclick: move |_| {
-                close.call(());
-                on_pick.call(());
+                if !off {
+                    close.call(());
+                    on_pick.call(());
+                }
             },
             span { class: "h-[20px] inline-flex items-center shrink-0 {icon_tone}", {icon} }
             span { class: "min-w-0 flex-1",

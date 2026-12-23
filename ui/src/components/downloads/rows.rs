@@ -2,10 +2,9 @@
 //! imports alike.
 
 use shared::backends::BackendMeta;
-use shared::download::DownloadProgress;
 use shared::transfers::{
-    SongStatus, TransferAction, TransferCard, TransferNote, TransferProblem, TransferRefusal,
-    TransferSection,
+    is_active, problem, song_key, song_status, CheckOffer, LookEnd, SongStatus, TransferAction,
+    TransferCard, TransferNote, TransferProblem, TransferRefusal, TransferSection,
 };
 use soulbeet_i18n::Translator;
 
@@ -19,6 +18,9 @@ pub enum RowEnd {
     Stop(u8),
     Working,
     InLibrary,
+    AlreadyInLibrary,
+    /// Nobody says whether the library shows it.
+    Imported,
     Over(&'static str),
 }
 
@@ -29,11 +31,35 @@ pub struct ImportTarget {
     pub batch_label: Option<String>,
 }
 
+/// The songs of a row the library does not show, and where another look for them stands.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RowCheck {
+    pub missing: usize,
+    /// What is asked for.
+    pub items: Vec<String>,
+    pub offer: CheckOffer,
+    pub last: Option<i64>,
+    /// How a look ended that did not get through the library.
+    pub cut_short: Option<LookEnd>,
+    /// How the last look ended, as far as the list saw it.
+    pub ended: Option<LookEnd>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SongRow {
+    /// Its own, as if it stood on the list by itself.
+    pub key: String,
     pub item: String,
     pub title: String,
     pub status: SongStatus,
+    /// Why it failed.
+    pub reason: Option<&'static str>,
+    /// What it offers besides its album.
+    pub menu: Vec<TransferAction>,
+    /// Whether its own import is on its way already.
+    pub busy: bool,
+    /// Whether the library is looked through for it once more.
+    pub checking: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -54,6 +80,7 @@ pub struct ListRow {
     pub import: Option<ImportTarget>,
     /// Whether what its button asks for is on its way already.
     pub busy: bool,
+    pub check: Option<RowCheck>,
     /// The items whose download can still be stopped.
     pub stoppable: Vec<String>,
     /// Whether pressing the row itself opens its details.
@@ -63,19 +90,21 @@ pub struct ListRow {
 pub fn transfer_row(t: Translator, card: &TransferCard) -> ListRow {
     let section = card.section();
     let offer = card.offer();
-    let still_downloading = card.still_downloading();
     let stoppable: Vec<String> = card.stoppable().map(|row| row.item.clone()).collect();
     let end = match section {
-        TransferSection::InProgress if stoppable.is_empty() => RowEnd::Working,
-        TransferSection::InProgress => RowEnd::Stop(card.percent()),
-        TransferSection::Completed if card.is_cancelled() => {
-            RowEnd::Over(t.downloads_state_cancelled())
-        }
-        TransferSection::Completed => RowEnd::InLibrary,
+        TransferSection::InProgress if !stoppable.is_empty() => RowEnd::Stop(card.percent()),
+        TransferSection::InProgress if card.rows.iter().any(is_active) => RowEnd::Working,
+        TransferSection::Completed => match card.ending() {
+            Some(SongStatus::InLibrary) => RowEnd::InLibrary,
+            Some(SongStatus::AlreadyInLibrary) => RowEnd::AlreadyInLibrary,
+            Some(SongStatus::Imported) => RowEnd::Imported,
+            Some(SongStatus::Cancelled) => RowEnd::Over(t.downloads_state_cancelled()),
+            _ => RowEnd::None,
+        },
         _ => RowEnd::None,
     };
-    let note = (card.note().map(|note| note_text(t, note)).into_iter())
-        .chain((still_downloading > 0).then(|| t.downloads_still_downloading(still_downloading)))
+    let note = (card.notes().into_iter())
+        .map(|note| note_text(t, note))
         .collect();
     let songs = match card.is_album {
         true => &card.rows[..],
@@ -92,10 +121,18 @@ pub fn transfer_row(t: Translator, card: &TransferCard) -> ListRow {
         main: offer.main,
         menu: offer.menu,
         songs: (songs.iter())
-            .map(|row| SongRow {
-                item: row.item.clone(),
-                title: card.song_title(row),
-                status: shared::transfers::song_status(row),
+            .map(|row| {
+                let status = song_status(row);
+                SongRow {
+                    key: song_key(row),
+                    item: row.item.clone(),
+                    title: card.song_title(row),
+                    status,
+                    reason: (status == SongStatus::Failed).then(|| problem_text(t, problem(row))),
+                    menu: card.song_offer(row),
+                    busy: row.import_sent,
+                    checking: row.is_checking(),
+                }
             })
             .collect(),
         import: card.importable().map(|row| ImportTarget {
@@ -104,6 +141,14 @@ pub fn transfer_row(t: Translator, card: &TransferCard) -> ListRow {
                 .or_else(|| card.is_album.then(|| card.title.clone())),
         }),
         busy: card.import_sent(),
+        check: card.check().map(|offer| RowCheck {
+            missing: card.missing(),
+            items: card.checkable(),
+            offer,
+            last: card.last_check(),
+            cut_short: card.cut_short(),
+            ended: None,
+        }),
         stoppable,
         opens_details: card.opens_details(),
     }
@@ -111,8 +156,14 @@ pub fn transfer_row(t: Translator, card: &TransferCard) -> ListRow {
 
 fn note_text(t: Translator, note: TransferNote) -> String {
     match note {
-        TransferNote::AlreadyIn(songs) => t.downloads_already_in(songs as u64),
         TransferNote::Problem(problem) => problem_text(t, problem).to_string(),
+        TransferNote::NeedAttention(songs) => t.downloads_need_attention(songs as u64),
+        TransferNote::AlreadyIn(songs) => t.downloads_already_in(songs as u64),
+        TransferNote::ImportedSongs(songs) => t.activity_count_imported(songs),
+        TransferNote::StillDownloading(songs) => t.downloads_still_downloading(songs),
+        TransferNote::AddingSongs(songs) => t.downloads_adding_count(songs as u64),
+        TransferNote::Cancelled(songs) => t.downloads_batch_cancelled(songs),
+        TransferNote::FailedSongs(songs) => t.downloads_batch_failed(songs),
         TransferNote::Downloading(percent) => t.downloads_downloading_pct(percent),
         TransferNote::Queued {
             at_source,
@@ -124,8 +175,11 @@ fn note_text(t: Translator, note: TransferNote) -> String {
             (false, None) => t.downloads_state_queued().to_string(),
         },
         TransferNote::Waiting { ahead } => t.downloads_state_waiting_ahead(ahead),
+        TransferNote::Organizing => t.downloads_state_organizing().to_string(),
         TransferNote::Adding => t.downloads_adding_to_library().to_string(),
-        TransferNote::Cancelled(songs) => t.downloads_batch_cancelled(songs),
+        TransferNote::Imported => t.downloads_state_imported().to_string(),
+        TransferNote::CheckNeedsUpdate => t.downloads_check_needs_update().to_string(),
+        TransferNote::CheckGone => t.downloads_check_gone().to_string(),
     }
 }
 
@@ -139,7 +193,6 @@ pub fn problem_text(t: Translator, problem: TransferProblem) -> &'static str {
         TransferProblem::DiskFull => t.downloads_problem_disk_full(),
         TransferProblem::DownloadFailed => t.downloads_problem_download_failed(),
         TransferProblem::NotAdded => t.downloads_problem_not_added(),
-        TransferProblem::NotListed => t.downloads_problem_not_listed(),
         TransferProblem::AddedWithProblem => t.downloads_problem_added_with_problem(),
         TransferProblem::AlreadyOwned => t.downloads_problem_already_owned(),
         TransferProblem::NotFound => t.downloads_problem_not_found(),
@@ -190,14 +243,25 @@ impl AcquireTransferRow {
         format!("play:{}", self.key)
     }
 
-    /// Whether the song is on the list already as the download made for this request.
-    pub(super) fn is_downloading_as_one_of<'a>(
-        &self,
-        mut rows: impl Iterator<Item = &'a DownloadProgress>,
-    ) -> bool {
-        matches!(self.stage, AcquireStage::Downloading | AcquireStage::Adding)
-            && self.job_id.is_some()
-            && rows.any(|row| row.job_id == self.job_id)
+    /// The download on the list that was made for this request. The two are one row.
+    pub(super) fn listed<'a>(&self, cards: &'a [TransferCard]) -> Option<&'a TransferCard> {
+        let job = self.job_id.as_deref()?;
+        (cards.iter()).find(|card| {
+            card.rows
+                .iter()
+                .any(|row| row.job_id.as_deref() == Some(job))
+        })
+    }
+
+    /// Whether the request stands for the two: only it can start over once the download failed and
+    /// left nothing behind.
+    pub(super) fn stands_for(&self, card: &TransferCard) -> bool {
+        matches!(
+            self.stage,
+            AcquireStage::Failed { .. } | AcquireStage::NeedsSource
+        ) && card.section() == TransferSection::Failed
+            && card.kept().is_none()
+            && card.rows.iter().all(|row| row.job_id == self.job_id)
     }
 
     pub(super) fn details(&self) -> RowDetails {
@@ -216,7 +280,31 @@ impl AcquireTransferRow {
     }
 }
 
-pub(super) fn acquire_row(t: Translator, item: &AcquireTransferRow) -> ListRow {
+/// The rows of the list. A request and the download made for it are one.
+pub(super) fn list_rows(
+    t: Translator,
+    requests: &[AcquireTransferRow],
+    cards: &[TransferCard],
+) -> Vec<ListRow> {
+    let mut rows = Vec::new();
+    let mut behind = Vec::new();
+    for item in requests {
+        match item.listed(cards) {
+            Some(card) if !item.stands_for(card) => continue,
+            Some(card) => behind.push(&card.key),
+            None => {}
+        }
+        rows.push(acquire_row(t, item));
+    }
+    rows.extend(
+        (cards.iter())
+            .filter(|card| !behind.contains(&&card.key))
+            .map(|card| transfer_row(t, card)),
+    );
+    rows
+}
+
+fn acquire_row(t: Translator, item: &AcquireTransferRow) -> ListRow {
     use TransferAction as Action;
     let (section, note, main, menu) = match &item.stage {
         AcquireStage::NeedsSource => (
@@ -270,6 +358,7 @@ pub(super) fn acquire_row(t: Translator, item: &AcquireTransferRow) -> ListRow {
         songs: vec![],
         import: None,
         busy: false,
+        check: None,
         stoppable: vec![],
         opens_details: section == TransferSection::InProgress,
     }
@@ -278,7 +367,10 @@ pub(super) fn acquire_row(t: Translator, item: &AcquireTransferRow) -> ListRow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use shared::download::DownloadState as State;
+    use shared::download::{
+        DownloadProgress, DownloadState as State, IndexState, LibraryCheck, SkipKind,
+    };
+    use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
     use shared::transfers::transfer_cards;
     use soulbeet_i18n::Locale;
     use TransferAction::*;
@@ -294,6 +386,13 @@ mod tests {
         DownloadProgress {
             retryable: true,
             ..row
+        }
+    }
+
+    fn imported(row: DownloadProgress, index: Option<IndexState>) -> DownloadProgress {
+        DownloadProgress {
+            index,
+            ..row.with_state(State::Imported)
         }
     }
 
@@ -325,14 +424,74 @@ mod tests {
             ]),
             (RowEnd::Stop(50), "01 A.flac 02 B.flac".into())
         );
-        for (state, ending) in [
-            (State::Importing, RowEnd::Working),
-            (State::Imported, RowEnd::InLibrary),
-            (State::Cancelled, RowEnd::Over("Cancelled")),
-            (State::Failed("timed out".into()), RowEnd::None),
+        let ended = |state| song("a.flac", state);
+        let owned = DownloadProgress {
+            skip: Some(SkipKind::AlreadyInLibrary),
+            ..ended(State::ImportSkipped)
+        };
+        let unneeded = DownloadProgress {
+            library_check: Some(LibraryCheck::NotNeeded),
+            ..ended(State::Imported)
+        };
+        for (row, ending) in [
+            (ended(State::Importing), RowEnd::Working),
+            (
+                imported(ended(State::Queued), Some(IndexState::Waiting)),
+                RowEnd::Working,
+            ),
+            (
+                imported(ended(State::Queued), Some(IndexState::Listed)),
+                RowEnd::InLibrary,
+            ),
+            (owned, RowEnd::AlreadyInLibrary),
+            // A check is only for what the library shows.
+            (unneeded, RowEnd::Imported),
+            (ended(State::Imported), RowEnd::None),
+            (ended(State::Cancelled), RowEnd::Over("Cancelled")),
+            (ended(State::Failed("timed out".into())), RowEnd::None),
         ] {
-            assert_eq!(end(&[song("a.flac", state)]), nothing_to_stop(ending));
+            assert_eq!(end(&[row]), nothing_to_stop(ending));
         }
+    }
+
+    #[test]
+    fn a_missed_song_has_no_files_to_import_or_discard_and_one_way_to_look_again() {
+        let track = |item: &str, state| {
+            song(item, state).with_batch("b1".into(), "Hollow Pines - Night Garden".into())
+        };
+        let missed = |item: &str| DownloadProgress {
+            library_check: Some(LibraryCheck::Missed { at: Some(5) }),
+            job_id: Some("j1".into()),
+            ..imported(
+                track(item, State::Queued),
+                Some(IndexState::Failed(shared::failure::Failure::new(
+                    shared::failure::FailureCode::IndexNotFoundAfterScan,
+                    shared::failure::Stage::Index,
+                    shared::failure::RetryAdvice::SameSourceLater,
+                    "raw words",
+                ))),
+            )
+        };
+        let failed = DownloadProgress {
+            import_sent: true,
+            ..kept(track("03 C.flac", State::Failed("beets exited".into())))
+        };
+        let row = listed(&[missed("01 A.flac"), missed("02 B.flac"), failed]);
+        assert_eq!(row.section, Section::NeedsAttention);
+        assert_eq!((row.main, row.end), (Some(CheckLibrary), RowEnd::None));
+        assert_eq!(row.menu, [Details, RemoveFromList]);
+        assert_eq!((row.import, row.busy), (None, false));
+        assert_eq!(row.note, ["2 need attention", "1 failed"]);
+        let check = row.check.unwrap();
+        assert_eq!(check.items, ["01 A.flac", "02 B.flac"]);
+        assert_eq!((check.missing, check.last), (2, Some(5)));
+        let [missed, _, failed] = &row.songs[..] else {
+            panic!("{:?}", row.songs)
+        };
+        assert_eq!((missed.reason, &missed.menu[..]), (None, &[][..]));
+        assert_eq!(failed.reason, Some("Could not be added to your library"));
+        assert_eq!(failed.menu, [TryAgain, Details]);
+        assert!(failed.busy);
     }
 
     #[test]
@@ -346,7 +505,11 @@ mod tests {
             (undecided, vec!["2 still downloading"]),
             (
                 failed,
-                vec!["The download did not finish", "2 still downloading"],
+                vec![
+                    "The download did not finish",
+                    "2 still downloading",
+                    "1 failed",
+                ],
             ),
         ] {
             let rows = [
@@ -412,22 +575,66 @@ mod tests {
     }
 
     #[test]
-    fn an_instant_play_download_is_on_the_list_once() {
-        let of_job = |job: &str| DownloadProgress {
+    fn an_instant_play_request_and_its_download_are_one_row() {
+        let of_job = |job: &str, row: DownloadProgress| DownloadProgress {
             job_id: Some(job.into()),
-            ..song("a.flac", State::InProgress)
+            ..row
         };
-        let downloading = request(AcquireStage::Downloading);
-        assert!(downloading.is_downloading_as_one_of([&of_job("j1")].into_iter()));
-        assert!(!downloading.is_downloading_as_one_of([&of_job("j2")].into_iter()));
-        // What still needs its listener stays.
-        let waiting = request(AcquireStage::NeedsSource);
-        assert!(!waiting.is_downloading_as_one_of([&of_job("j1")].into_iter()));
-        let new = AcquireTransferRow {
-            job_id: None,
-            ..downloading
+        let failed = || AcquireStage::Failed {
+            reason: "Could not be added to your library".into(),
+            told: None,
+            can_pick_source: false,
         };
-        let other = song("a.flac", State::InProgress);
-        assert!(!new.is_downloading_as_one_of([&other].into_iter()));
+        let shown = |stage: AcquireStage, row: DownloadProgress| {
+            let cards = transfer_cards(&[row]);
+            let rows = list_rows(T, &[request(stage)], &cards);
+            (rows.into_iter())
+                .map(|row| (row.key, row.main))
+                .collect::<Vec<_>>()
+        };
+        let its_download = |main| vec![("item:a.flac".to_string(), main)];
+        let ended = |index| DownloadProgress {
+            library_check: Some(LibraryCheck::Missed { at: Some(5) }),
+            ..of_job("j1", imported(song("a.flac", State::Queued), index))
+        };
+        let missed = IndexState::Failed(Failure::new(
+            FailureCode::IndexNotFoundAfterScan,
+            Stage::Index,
+            RetryAdvice::SameSourceLater,
+            "x",
+        ));
+        let downloading = || of_job("j1", song("a.flac", State::InProgress));
+        for (stage, row, main) in [
+            (AcquireStage::Downloading, downloading(), None),
+            (failed(), downloading(), None),
+            (failed(), ended(Some(missed)), Some(CheckLibrary)),
+            (failed(), ended(Some(IndexState::Listed)), None),
+            (
+                failed(),
+                of_job("j1", kept(song("a.flac", State::ImportSkipped))),
+                Some(ChooseMatch),
+            ),
+            (
+                failed(),
+                of_job("j1", song("a.flac", State::Cancelled)),
+                None,
+            ),
+        ] {
+            let said = format!("{stage:?} {:?}", row.state);
+            assert_eq!(shown(stage, row), its_download(main), "{said}");
+        }
+        // Where the download left nothing behind, only the request can start over.
+        let gone = || song("a.flac", State::Failed("no".into()));
+        for (stage, main) in [
+            (failed(), TryAgain),
+            (AcquireStage::NeedsSource, PickSource),
+        ] {
+            let row = of_job("j1", gone());
+            assert_eq!(shown(stage, row), [("play:k1".to_string(), Some(main))]);
+        }
+        // The download of another request is a row of its own.
+        for row in [of_job("j2", gone()), gone()] {
+            assert_eq!(shown(failed(), row).len(), 2);
+        }
     }
 }

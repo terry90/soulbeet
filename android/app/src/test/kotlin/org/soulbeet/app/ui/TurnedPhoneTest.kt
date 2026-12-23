@@ -114,7 +114,6 @@ import org.soulbeet.core.FfiShareRecipient
 import org.soulbeet.core.FfiTransferAction
 import org.soulbeet.core.FfiTransferGroup
 import org.soulbeet.core.FfiTransferItem
-import org.soulbeet.core.FfiTransferNote
 import org.soulbeet.core.FfiTransferSection
 import org.soulbeet.core.FfiTransferSnapshot
 import org.soulbeet.core.FfiTransferState
@@ -331,13 +330,14 @@ internal class TurnedPhoneTest(private val opened: Opened, private val text: Flo
             id = "nine", item = "Low Water.flac", source = "peer", backend = "slskd", batchId = "b", batchLabel = "Night Garden",
             title = "Low Water", artist = "Hollow Pines", state = FfiTransferState.NEEDS_MATCH, progress = 100.0, speedBps = 0.0,
             sizeBytes = 1000uL, transferredBytes = 1000uL, error = null, skipReason = null, candidateCount = null,
-            canCancel = false, needsAttention = true, isActive = false, isWaiting = false,
+            canCancel = false, needsAttention = true, isActive = false,
+            problem = null, menu = emptyList(), importSent = false, isChecking = false, details = null,
         )
         private val transfers = FfiTransferGroup(
             groupId = "b", batchId = "b", isAlbum = false, title = "Low Water", artist = "Hollow Pines",
-            section = FfiTransferSection.NEEDS_MATCH, note = null as FfiTransferNote?, percent = 100u, items = listOf(waiting),
+            section = FfiTransferSection.NEEDS_MATCH, notes = emptyList(), percent = 100u, items = listOf(waiting),
             activeCount = 0u, needsAttentionCount = 1u, completedCount = 0u, keptItem = waiting.item, importSent = false,
-            lossyService = null, removable = emptyList(), stillDownloading = 0u, main = FfiTransferAction.CHOOSE_MATCH,
+            lossyService = null, removable = emptyList(), ending = null, check = null, main = FfiTransferAction.CHOOSE_MATCH,
             menu = listOf(FfiTransferAction.DETAILS), opensDetails = false,
             details = noTransferDetails.copy(service = "Soulseek", sizeBytes = 1000uL),
         )

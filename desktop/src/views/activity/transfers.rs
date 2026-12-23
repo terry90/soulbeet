@@ -35,6 +35,11 @@ fn use_desktop_transfers() -> DesktopTransfers {
                 Box::pin(studio.cancel_server_transfers(items))
             },
         ),
+        check: use_callback(
+            move |items: Vec<String>| -> Pin<Box<dyn Future<Output = Result<(), String>>>> {
+                Box::pin(studio.check_library(items))
+            },
+        ),
         load_choices: use_callback(
             move |item: String| -> Pin<Box<dyn Future<Output = Result<MatchChoices, String>>>> {
                 Box::pin(studio.fetch_transfer_match_choices(item))
@@ -236,7 +241,7 @@ mod tests {
     use client_core::error::CoreError;
     use dioxus::core::{ElementId, Mutation, Mutations};
     use dioxus::html::{PlatformEventData, SerializedMouseData};
-    use shared::download::{DownloadProgress, DownloadState as State};
+    use shared::download::{DownloadProgress, DownloadState as State, IndexState};
     use shared::transfers::{transfer_cards, TransferRefusal};
     use std::any::Any;
     use std::cell::RefCell;
@@ -249,6 +254,14 @@ mod tests {
         DownloadProgress::queued(item.into(), "peer".into(), item.into(), 1).with_state(state)
     }
 
+    /// Imported, and the library shows it.
+    fn listed(row: DownloadProgress) -> DownloadProgress {
+        DownloadProgress {
+            index: Some(IndexState::Listed),
+            ..row.with_state(State::Imported)
+        }
+    }
+
     /// The list of these downloads on a server that answers as `answer` does.
     fn use_list(
         downloads: Signal<Vec<DownloadProgress>>,
@@ -257,6 +270,11 @@ mod tests {
         let cards = use_memo(move || transfer_cards(&*downloads.read()));
         let requests = TransferRequests {
             stop: use_callback(move |_| {
+                let answer = answer.call(());
+                Box::pin(async move { Err(answer.await) })
+                    as Pin<Box<dyn Future<Output = Result<(), String>>>>
+            }),
+            check: use_callback(move |_| {
                 let answer = answer.call(());
                 Box::pin(async move { Err(answer.await) })
                     as Pin<Box<dyn Future<Output = Result<(), String>>>>
@@ -434,11 +452,11 @@ mod tests {
             ..song("Kept.flac", State::Failed("raw words".into()))
         };
         let html = page(vec![
-            track("01 A.flac", State::Imported),
+            listed(track("01 A.flac", State::Queued)),
             kept,
             failed,
             song("Moving.flac", State::InProgress),
-            song("Listed.flac", State::Imported),
+            listed(song("Listed.flac", State::Queued)),
         ]);
         let mut at = 0;
         for text in [

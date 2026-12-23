@@ -10,6 +10,7 @@ use std::fmt::{self, Display, Formatter};
 use dioxus::prelude::*;
 use shared::download::AcquireAndPlayRequest;
 use shared::playlist_import::ResolvedShareUrl;
+use shared::transfers::ListedSongs;
 use soulbeet_i18n::use_i18n;
 use ui::{
     is_link_wrong, link_failure_line, use_player, use_playlist_review, web_cover_art_url,
@@ -461,6 +462,10 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                     }) => {
                         let key = acquire_key(recording_mbid.as_deref(), None, &artist, &title);
                         let acquire_state = studio.acquire_states.read().get(&key).cloned();
+                        let on_list = ListedSongs::of(studio.downloads.read().values())
+                            .status(&artist, &title, album.as_deref())
+                            .and_then(AcquireStageBadge::of_listed)
+                            .filter(AcquireStageBadge::opens_transfers);
                         let is_owned = already_owned_song_id.is_some();
                         let display_cover = cover_url.clone().or_else(|| {
                             already_owned_song_id
@@ -530,7 +535,13 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                 }
 
                                 // Live acquisition status strip (when acquiring a non-owned track)
-                                if let Some(ref st) = acquire_state {
+                                if let Some(badge) = &on_list {
+                                    p {
+                                        role: "status",
+                                        class: "px-3.5 py-2.5 rounded-[10px] bg-beet-sunken border border-beet-border-default text-[12.5px] font-medium text-beet-text-primary",
+                                        "{badge.badge_label_localized(t)}"
+                                    }
+                                } else if let Some(ref st) = acquire_state {
                                     div {
                                         role: "status",
                                         aria_live: "polite",
@@ -551,6 +562,7 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                                     AcquireStageBadge::Failed { message } => {
                                                         message.clone().unwrap_or_else(|| t.share_capture_download_failed().to_string())
                                                     }
+                                                    other => other.badge_label_localized(t),
                                                 }
                                             }
                                         }
@@ -633,6 +645,15 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                                 IconListPlus { size: 16 }
                                                 span { "{t.player_add_to_queue()}" }
                                             }
+                                        }
+                                    } else if on_list.is_some() {
+                                        button {
+                                            r#type: "button",
+                                            class: "{primary_btn_cls}",
+                                            onclick: move |_| {
+                                                nav.push(Route::ActivityPage { tab: None });
+                                            },
+                                            "{t.activity_tab_transfers()}"
                                         }
                                     } else {
                                         button {

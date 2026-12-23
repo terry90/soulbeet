@@ -4,20 +4,22 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use shared::client::DeleteGuardPreview;
-#[cfg(test)]
-use shared::download::DownloadProgress;
-use shared::download::{AcquireAndPlayRequest, AcquireAndPlayStage, DownloadableGroup};
+use shared::download::{
+    AcquireAndPlayRequest, AcquireAndPlayStage, DownloadProgress, DownloadableGroup,
+};
 use shared::failure::Failure;
 use shared::navidrome::DiscoveryTrack;
+use shared::transfers::{song_status, SongStatus};
 use ui::{
     discovery_days_remaining, song_ids, AcquireStageBadge, PendingDropQueue, PlayerState,
     PlayerTrack,
 };
 
 /// Counts Acquire & Play requests currently requiring user attention
-/// (`NeedsManualChoice` or `Failed`).
+/// (`NeedsManualChoice` or `Failed`) that no download on the list stands for.
 pub(crate) fn count_acquire_needs_attention<'a>(
     acquire_states: impl IntoIterator<Item = &'a AcquireTrackState>,
+    downloads: &HashMap<String, DownloadProgress>,
 ) -> usize {
     acquire_states
         .into_iter()
@@ -27,8 +29,21 @@ pub(crate) fn count_acquire_needs_attention<'a>(
                 AcquireStageBadge::NeedsManualChoice { .. } | AcquireStageBadge::Failed { .. }
             )
         })
+        .filter(|s| s.listed(downloads).is_none())
         .count()
 }
+
+/// The same for the requests that are on their way.
+pub(super) fn count_active_acquires<'a>(
+    acquire_states: impl IntoIterator<Item = &'a AcquireTrackState>,
+    downloads: &HashMap<String, DownloadProgress>,
+) -> usize {
+    acquire_states
+        .into_iter()
+        .filter(|s| s.badge.is_in_flight() && s.listed(downloads).is_none())
+        .count()
+}
+
 
 /// Counts total items needing attention across downloads and Acquire & Play requests.
 #[cfg(test)]
@@ -37,7 +52,8 @@ pub(crate) fn count_total_needs_attention(
     acquire_states: &HashMap<String, AcquireTrackState>,
 ) -> usize {
     let cards = shared::transfers::transfer_cards(downloads.values());
-    shared::transfers::attention_count(&cards) + count_acquire_needs_attention(acquire_states.values())
+    shared::transfers::attention_count(&cards)
+        + count_acquire_needs_attention(acquire_states.values(), downloads)
 }
 
 /// In-flight or terminal state for an `Acquire & Play` request.
@@ -77,6 +93,27 @@ impl AcquireTrackState {
             playback_device_id,
             early_stages: HashMap::new(),
         }
+    }
+
+    /// The download on the list that was made for this request. The two are one and the same.
+    fn listed<'a>(
+        &self,
+        downloads: &'a HashMap<String, DownloadProgress>,
+    ) -> Option<&'a DownloadProgress> {
+        let job = self.job_id.as_deref()?;
+        (downloads.values()).find(|row| row.job_id.as_deref() == Some(job))
+    }
+
+    /// Whether its download tells all that is left of it. Only one that failed and left nothing
+    /// behind has to start over, which the request can.
+    pub(super) fn is_left_to_its_download(
+        &self,
+        downloads: &HashMap<String, DownloadProgress>,
+    ) -> bool {
+        matches!(self.badge, AcquireStageBadge::Failed { .. })
+            && self
+                .listed(downloads)
+                .is_some_and(|row| song_status(row) != SongStatus::Failed || row.keeps_download())
     }
 
     pub(super) fn retry(&self) -> Option<Self> {

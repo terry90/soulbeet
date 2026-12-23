@@ -1,17 +1,21 @@
 use dioxus::prelude::*;
 use shared::download::AcquireAndPlayStage;
-use shared::transfers::TransferProblem;
+use shared::transfers::{SongStatus, TransferProblem};
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 
 use super::album_row::{use_row_presses, AlbumHeart, AlbumRow, ALBUM_ROW_BUTTON};
+use crate::components::search::{InLibraryMark, ShowTransfersButton, SignPill};
 use crate::{
-    use_close_menu, AlbumFacts, DecisionSize, DecisionSong, DiscoveryDecision, IconChevronDown,
-    IconChevronUp, IconClock, IconDisc3, IconHeart, IconInfo, IconListMusic, IconListPlus,
-    IconLoader, IconMusic, IconPlay, IconPlus, IconRefreshCw, IconShare2, IconSlidersHorizontal,
-    IconStar, IconTrash2, IconUser, IconWifiOff, MenuTone, PlayerTrack, SongDecision, StarStrip,
-    StarStripSize, StudioMenuButton,
-    StudioMenuDivider, StudioMenuItem, WaitingSongs,
+    use_close_menu, AlbumFacts, DecisionSize, DecisionSong, DiscoveryDecision, IconAlertCircle,
+    IconChevronDown, IconChevronUp, IconClock, IconDisc3, IconHeart, IconInfo, IconListMusic,
+    IconListPlus, IconLoader, IconMusic, IconPlay, IconPlus, IconRefreshCw, IconShare2,
+    IconSlidersHorizontal, IconStar, IconTrash2, IconUser, IconWifiOff, MenuTone, PlayerTrack,
+    SongDecision, StarStrip, StarStripSize, StudioMenuButton, StudioMenuDivider, StudioMenuItem,
+    WaitingSongs,
 };
+
+/// What a song says that is not in the library, beside its tone.
+const CATALOG_PILL: &str = "sm:h-[32px] gap-1.5 sm:px-3 tabular-nums-mono text-[11px] font-semibold tracking-wider";
 
 /// Mount one more page as scrolling reaches the end. Playback always uses the full list.
 #[component]
@@ -43,9 +47,36 @@ pub enum AcquireStageBadge {
     Indexing,
     NeedsManualChoice { message: Option<String> },
     Failed { message: Option<String> },
+    /// Its file is there, and what is left to do with it is on the Transfers list.
+    NeedsAttention,
+    /// Imported, by a server that does not say whether the library shows it.
+    Imported,
+    InLibrary,
 }
 
 impl AcquireStageBadge {
+    /// The badge of a song that is on the Transfers list. None for one that has to be asked for
+    /// again.
+    pub fn of_listed(status: SongStatus) -> Option<Self> {
+        match status {
+            SongStatus::Queued | SongStatus::Downloading(_) => {
+                Some(Self::Acquiring { label: None })
+            }
+            SongStatus::Waiting | SongStatus::Organizing => Some(Self::Importing),
+            SongStatus::Adding => Some(Self::Indexing),
+            SongStatus::NeedsAttention | SongStatus::NeedsMatch => Some(Self::NeedsAttention),
+            SongStatus::Imported => Some(Self::Imported),
+            SongStatus::InLibrary | SongStatus::AlreadyInLibrary => Some(Self::InLibrary),
+            SongStatus::Failed | SongStatus::Cancelled => None,
+        }
+    }
+
+    /// Whether the song is there already as far as is known, so that asking for it again would
+    /// download it a second time.
+    pub fn opens_transfers(&self) -> bool {
+        matches!(self, Self::NeedsAttention | Self::Imported)
+    }
+
     /// Maps a backend WebSocket [`AcquireAndPlayStage`] event into a row badge.
     /// Returns `None` once the track reaches `Ready` (the row should transition to `Owned`).
     pub fn from_stage(stage: &AcquireAndPlayStage) -> Option<Self> {
@@ -96,6 +127,9 @@ impl AcquireStageBadge {
             Self::Indexing => "INDEXING…".to_string(),
             Self::NeedsManualChoice { .. } => "PICK SOURCE".to_string(),
             Self::Failed { .. } => "RETRY".to_string(),
+            Self::NeedsAttention => "NEEDS ATTENTION".to_string(),
+            Self::Imported => "IMPORTED".to_string(),
+            Self::InLibrary => "IN LIBRARY".to_string(),
         }
     }
 
@@ -109,6 +143,9 @@ impl AcquireStageBadge {
             Self::Indexing => t.track_row_indexing().to_string(),
             Self::NeedsManualChoice { .. } => t.track_row_pick_source_upper().to_string(),
             Self::Failed { .. } => t.track_row_retry_upper().to_string(),
+            Self::NeedsAttention => t.activity_badge_attention().to_string(),
+            Self::Imported => t.downloads_state_imported().to_string(),
+            Self::InLibrary => t.downloads_state_in_library().to_string(),
         }
     }
 }
@@ -179,7 +216,9 @@ pub fn is_primary_action_enabled(
         TrackRowState::UnownedCatalog { acquiring_stage } => match acquiring_stage {
             Some(stage) if stage.is_in_flight() => false,
             Some(AcquireStageBadge::NeedsManualChoice { .. }) => has_pick_source,
-            None | Some(AcquireStageBadge::Failed { .. }) => has_acquire,
+            None | Some(AcquireStageBadge::Failed { .. } | AcquireStageBadge::InLibrary) => {
+                has_acquire
+            }
             Some(_) => false,
         },
         TrackRowState::Owned { .. } | TrackRowState::PendingDiscovery { .. } => has_play,
@@ -302,6 +341,9 @@ pub fn TrackRow(
     #[props(default)] on_rate: Option<EventHandler<u8>>,
     #[props(default)] on_acquire: Option<EventHandler<()>>,
     #[props(default)] on_pick_source: Option<EventHandler<()>>,
+    /// Shows the Transfers list, for a song that only it can help.
+    #[props(default)]
+    on_show_transfers: Option<EventHandler<()>>,
     #[props(default)] on_share: Option<EventHandler<()>>,
     #[props(default)] on_inspect: Option<EventHandler<()>>,
     #[props(default)] on_artist_click: Option<EventHandler<String>>,
@@ -352,13 +394,17 @@ pub fn TrackRow(
         }
     );
 
+    let opens_transfers = matches!(
+        &state,
+        TrackRowState::UnownedCatalog { acquiring_stage: Some(stage) } if stage.opens_transfers()
+    );
     let can_primary_click = !held
-        && is_primary_action_enabled(
+        && (is_primary_action_enabled(
             &state,
             on_play.is_some(),
             on_acquire.is_some(),
             on_pick_source.is_some(),
-        );
+        ) || (opens_transfers && on_show_transfers.is_some()));
 
     // Put `border-transparent` exclusively in non-playing branches so Tailwind cascade never
     // overrides `border-beet-leaf-solid/25` on the playing row.
@@ -416,6 +462,11 @@ pub fn TrackRow(
         TrackRowState::UnownedCatalog {
             acquiring_stage: Some(AcquireStageBadge::NeedsManualChoice { .. }),
         } => t.track_row_pick_source_aria(&title, &artist),
+        TrackRowState::UnownedCatalog {
+            acquiring_stage: Some(stage),
+        } if stage.opens_transfers() => {
+            format!("{title}, {artist}: {}", stage.badge_label_localized(t))
+        }
         TrackRowState::UnownedCatalog { .. } => {
             t.track_row_acquire_play_artist_aria(&title, &artist)
         }
@@ -436,7 +487,12 @@ pub fn TrackRow(
                         handler.call(());
                     }
                 }
-                None | Some(AcquireStageBadge::Failed { .. }) => {
+                Some(stage) if stage.opens_transfers() => {
+                    if let Some(handler) = &on_show_transfers {
+                        handler.call(());
+                    }
+                }
+                None | Some(AcquireStageBadge::Failed { .. } | AcquireStageBadge::InLibrary) => {
                     if let Some(handler) = &on_acquire {
                         handler.call(());
                     }
@@ -845,88 +901,70 @@ pub fn TrackRow(
                     TrackRowState::UnownedCatalog { acquiring_stage } => {
                         match acquiring_stage {
                             Some(stage) if stage.is_in_flight() => {
-                                let label = stage.badge_label_localized(t);
                                 rsx! {
-                                    span { class: "inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] max-w-[150px] sm:max-w-none px-3 rounded-full bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text tabular-nums-mono text-[11px] font-semibold tracking-wider",
-                                        IconLoader { size: 13 }
-                                        span { class: "truncate", "{label}" }
+                                    SignPill {
+                                        sign: rsx! { IconLoader { size: 13 } },
+                                        words: stage.badge_label_localized(t),
+                                        class: "{CATALOG_PILL} bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text",
                                     }
                                 }
                             }
-                            Some(AcquireStageBadge::NeedsManualChoice { message }) => {
-                                let tip = message
-                                    .as_deref()
-                                    .unwrap_or_else(|| t.track_row_pick_source_manual());
-                                rsx! {
-                                    if let Some(pick_cb) = on_pick_source {
-                                        button {
-                                            r#type: "button",
-                                            title: "{tip}",
-                                            aria_label: t.track_row_pick_source_track_aria(&title),
-                                            class: "inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] max-w-[150px] sm:max-w-none px-3 rounded-full bg-beet-gold-surface border border-beet-gold/40 text-beet-gold hover:brightness-110 tabular-nums-mono text-[11px] font-semibold tracking-wider transition-[filter] duration-150 cursor-pointer",
-                                            onclick: move |evt| {
-                                                evt.stop_propagation();
-                                                pick_cb.call(());
-                                            },
-                                            IconSlidersHorizontal { size: 13 }
-                                            span { class: "truncate", "{t.track_row_pick_source_upper()}" }
-                                        }
-                                    } else {
-                                        span {
-                                            title: "{tip}",
-                                            class: "inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] max-w-[150px] sm:max-w-none px-3 rounded-full bg-beet-gold-surface border border-beet-gold/40 text-beet-gold tabular-nums-mono text-[11px] font-semibold tracking-wider",
-                                            IconSlidersHorizontal { size: 13 }
-                                            span { class: "truncate", "{t.track_row_pick_source_upper()}" }
-                                        }
-                                    }
+                            Some(AcquireStageBadge::NeedsManualChoice { message }) => rsx! {
+                                SignPill {
+                                    sign: rsx! { IconSlidersHorizontal { size: 13 } },
+                                    words: t.track_row_pick_source_upper(),
+                                    name: t.track_row_pick_source_track_aria(&title),
+                                    tip: (message.clone()).unwrap_or_else(|| t.track_row_pick_source_manual().to_string()),
+                                    class: "{CATALOG_PILL} bg-beet-gold-surface border border-beet-gold/40 text-beet-gold hover:brightness-110 transition-[filter] duration-150",
+                                    onclick: on_pick_source,
                                 }
-                            }
+                            },
                             Some(AcquireStageBadge::Failed { message }) => {
-                                let tip = message
-                                    .as_deref()
-                                    .unwrap_or_else(|| t.track_row_acquire_failed_retry());
+                                let (sign, words, name) = match on_acquire {
+                                    Some(_) => (
+                                        rsx! { IconRefreshCw { size: 13 } },
+                                        t.track_row_retry_upper(),
+                                        t.track_row_retry_acquiring_aria(&title),
+                                    ),
+                                    None => (
+                                        rsx! { IconAlertCircle { size: 13 } },
+                                        t.track_row_failed_upper(),
+                                        t.downloads_state_failed().to_string(),
+                                    ),
+                                };
                                 rsx! {
-                                    if let Some(acquire_cb) = on_acquire {
-                                        button {
-                                            r#type: "button",
-                                            title: "{tip}",
-                                            aria_label: t.track_row_retry_acquiring_aria(&title),
-                                            class: "inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] max-w-[150px] sm:max-w-none px-3 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/35 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-beet-text-primary tabular-nums-mono text-[11px] font-semibold tracking-wider transition-colors duration-150 cursor-pointer",
-                                            onclick: move |evt| {
-                                                evt.stop_propagation();
-                                                acquire_cb.call(());
-                                            },
-                                            IconRefreshCw { size: 13 }
-                                            span { class: "truncate", "{t.track_row_retry_upper()}" }
-                                        }
-                                    } else {
-                                        span {
-                                            title: "{tip}",
-                                            class: "inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] max-w-[150px] sm:max-w-none px-3 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/35 text-beet-crimson-text tabular-nums-mono text-[11px] font-semibold tracking-wider",
-                                            span { class: "truncate", "{t.track_row_failed_upper()}" }
-                                        }
+                                    SignPill {
+                                        sign,
+                                        words,
+                                        name,
+                                        tip: (message.clone()).unwrap_or_else(|| t.track_row_acquire_failed_retry().to_string()),
+                                        class: "{CATALOG_PILL} bg-beet-crimson-surface border border-beet-crimson-text/35 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-beet-text-primary transition-colors duration-150",
+                                        onclick: on_acquire,
                                     }
                                 }
                             }
-                            _ => {
-                                rsx! {
-                                    if let Some(acquire_cb) = on_acquire {
-                                        button {
-                                            r#type: "button",
-                                            aria_label: t.track_row_acquire_play_track_aria(&title),
-                                            title: t.track_row_acquire_and_play_lower(),
-                                            class: "inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] max-w-[150px] sm:max-w-none px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-accent-surface hover:border-beet-accent/40 hover:text-beet-accent-text text-[12px] font-medium transition-colors duration-150 cursor-pointer",
-                                            onclick: move |evt| {
-                                                evt.stop_propagation();
-                                                acquire_cb.call(());
-                                            },
-                                            IconPlus { size: 14 }
-                                            span { class: "hidden sm:inline truncate", "{t.track_row_acquire_and_play()}" }
-                                            span { class: "sm:hidden truncate", "{t.player_play()}" }
-                                        }
+                            Some(stage) if stage.opens_transfers() => rsx! {
+                                ShowTransfersButton {
+                                    imported: *stage == AcquireStageBadge::Imported,
+                                    on_show: on_show_transfers,
+                                    class: "sm:h-[32px]",
+                                }
+                            },
+                            Some(AcquireStageBadge::InLibrary) => rsx! {
+                                InLibraryMark { class: "sm:h-[32px]" }
+                            },
+                            _ => rsx! {
+                                if let Some(acquire) = on_acquire {
+                                    SignPill {
+                                        sign: rsx! { IconPlus { size: 14 } },
+                                        words: t.track_row_acquire_and_play(),
+                                        name: t.track_row_acquire_play_track_aria(&title),
+                                        tip: t.track_row_acquire_and_play_lower().to_string(),
+                                        class: "sm:h-[32px] gap-1.5 sm:px-3 bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-accent-surface hover:border-beet-accent/40 hover:text-beet-accent-text text-[12px] font-medium transition-colors duration-150",
+                                        onclick: acquire,
                                     }
                                 }
-                            }
+                            },
                         }
                     }
                     TrackRowState::OfflineUnavailable => {

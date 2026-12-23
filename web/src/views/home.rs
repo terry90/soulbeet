@@ -7,6 +7,7 @@ use dioxus::prelude::*;
 use shared::download::DownloadProgress;
 use shared::library_import::{LibraryImportBatchStatus, LibraryImportMode};
 use shared::system::{HealthLevel, NavidromeStatus, SystemHealth};
+use shared::transfers::is_active;
 use ui::soulbeet_i18n::{use_locale_signal, RichSegment};
 use ui::resume::{Card, ResumeCard};
 use ui::{
@@ -266,7 +267,7 @@ fn count_active_downloads(
     // belong to one ledger job. Untracked rows each represent a transfer.
     let mut jobs: HashSet<_> = playlist_job_ids.iter().map(String::as_str).collect();
     let mut untracked = 0;
-    for row in downloads.values().filter(|row| row.in_flight()) {
+    for row in downloads.values().filter(|row| is_active(row)) {
         if let Some(id) = row.job_id.as_deref() {
             jobs.insert(id);
         } else {
@@ -2050,7 +2051,9 @@ mod tests {
             job_id: None,
             request: None,
             index: None,
+            library_check: None,
             import_sent: false,
+            check_sent: false,
         }
     }
 
@@ -2111,6 +2114,17 @@ mod tests {
         assert_eq!(count_active_downloads(&downloads, &jobs), 3);
         assert_eq!(count_active_downloads(&downloads, &[]), 2);
         downloads.remove("untracked");
+        // A song that is looked for again waits for its listener, not for its download.
+        for row in downloads.values_mut() {
+            row.index = Some(IndexState::Failed(shared::failure::Failure::new(
+                shared::failure::FailureCode::IndexNotFoundAfterScan,
+                shared::failure::Stage::Index,
+                shared::failure::RetryAdvice::NotRetryable,
+                "not listed",
+            )));
+            row.library_check = Some(shared::download::LibraryCheck::Again { last: None });
+        }
+        assert_eq!(count_active_downloads(&downloads, &[]), 0);
         for row in downloads.values_mut() {
             row.index = Some(IndexState::Listed);
         }

@@ -43,6 +43,7 @@ use shared::navidrome::{DiscoveryProgress, GenerationStatus, ProfilePhase};
 use shared::recommendation::{
     ContextualMixKind, ContextualMixSummary, CultureSteering, SteerSeasonalPackRequest,
 };
+use shared::transfers::misses_in_library;
 use tokio::sync::{broadcast, mpsc, watch};
 use ui::{
     classify_guard_mode, classify_local_playlist_category, discovery_days_remaining,
@@ -5012,10 +5013,9 @@ impl DesktopStudio {
             self.pending_acquire_events.write().clear();
             self.downloading_albums.write().clear();
             if let Some(core) = core_opt {
-                spawn(async move {
-                    core.connect_client().disconnect().await;
-                    core.disconnect_transfers_ws().await;
-                });
+                // The core ends the connection of the transfers itself, and keeps what it cannot
+                // ask for again.
+                spawn(async move { core.connect_client().disconnect().await });
             }
         } else {
             self.drain_outbox_bg();
@@ -5368,9 +5368,6 @@ impl DesktopStudio {
 
             loop {
                 if gen_arc.load(Ordering::SeqCst) != my_gen || core.is_offline_only() {
-                    if core.is_offline_only() {
-                        core.disconnect_transfers_ws().await;
-                    }
                     break;
                 }
 
@@ -5651,6 +5648,13 @@ impl DesktopStudio {
         let core = self.transfers_core()?;
         let stopped = core.stop_downloads(&items).await;
         stopped.map_err(|e| transfer_refusal(self.settings_translator(), self.notices, &e))
+    }
+
+    /// Looks in the library again for these items. The error says why the server did not.
+    pub async fn check_library(self, items: Vec<String>) -> Result<(), String> {
+        let core = self.transfers_core()?;
+        let looked = core.check_library(&items).await;
+        looked.map_err(|e| transfer_refusal(self.settings_translator(), self.notices, &e))
     }
 
     pub async fn fetch_transfer_match_choices(self, item: String) -> Result<MatchChoices, String> {
@@ -8794,6 +8798,11 @@ async fn handle_desktop_acquire_event(
                 "\"{}\" needs attention in Activity",
                 remote.title
             ));
+        }
+        // Its download is on the list, and says the rest.
+        AcquireAndPlayStage::Failed { ref failure } if misses_in_library(failure) => {
+            (studio.active_acquire_requests.write()).remove(&event.request_id);
+            studio.acquiring_tracks.write().remove(&row_key);
         }
         ref stage => {
             if matches!(stage, AcquireAndPlayStage::Failed { .. }) {

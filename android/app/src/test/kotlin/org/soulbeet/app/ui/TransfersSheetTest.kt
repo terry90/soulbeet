@@ -1,33 +1,62 @@
 package org.soulbeet.app.ui
 
+import android.provider.Settings
 import android.view.WindowManager
 import android.view.inspector.WindowInspector
+import androidx.activity.ComponentActivity
 import androidx.activity.ComponentDialog
+import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isFocused
+import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.StateRestorationTester
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
+import androidx.compose.ui.test.swipe
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
+import androidx.compose.ui.unit.width
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -46,19 +75,26 @@ import org.robolectric.shadows.ShadowDialog
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.ConnectRemoteControlTest
 import org.soulbeet.app.MatchPickerUiState
+import org.soulbeet.app.R
 import org.soulbeet.app.UiNotice
 import org.soulbeet.app.data.DiscardReviewUiState
 import org.soulbeet.app.data.DiscardStep
 import org.soulbeet.app.data.TransferImportController
 import org.soulbeet.app.data.TransferRefusal
 import org.soulbeet.app.data.TransferRequest
+import org.soulbeet.app.theme.BeetBorderSubtle
+import org.soulbeet.app.theme.BeetSurface
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.screens.TransfersSheet
+import org.soulbeet.core.FfiCheckOffer
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiImportChoice
+import org.soulbeet.core.FfiLibraryCheck
+import org.soulbeet.core.FfiLookEnd
 import org.soulbeet.core.FfiMatchCandidate
 import org.soulbeet.core.FfiMatchChoices
 import org.soulbeet.core.FfiMatchKind
+import org.soulbeet.core.FfiNotListed
 import org.soulbeet.core.FfiSongResult
 import org.soulbeet.core.FfiTrackFit
 import org.soulbeet.core.FfiTransferAction
@@ -73,10 +109,15 @@ import org.soulbeet.core.FfiTransferSection
 import org.soulbeet.core.FfiTransferSnapshot
 import org.soulbeet.core.FfiTransferState
 import org.soulbeet.corebindings.CoreClient
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.abs
 
 internal val noTransferDetails = FfiTransferDetails(
     results = emptyList(), service = null, sources = emptyList(), sizeBytes = 0uL, speedBps = 0.0,
-    file = null, keptIn = null, output = null,
+    file = null, keptIn = null, output = null, lastCheck = null,
 )
 
 /** SOULBEET_SCREENSHOT_DIR saves the sheet and its review. */
@@ -84,7 +125,7 @@ internal val noTransferDetails = FfiTransferDetails(
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "en-w390dp-h844dp-xhdpi")
 class TransfersSheetTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     private val state = mutableStateOf(AppUiState())
     private val asked = mutableListOf<String>()
@@ -105,29 +146,35 @@ class TransfersSheetTest {
         transferredBytes = 1000uL, error = "raw words", skipReason = null, candidateCount = null,
         canCancel = state == FfiTransferState.QUEUED || state == FfiTransferState.DOWNLOADING,
         needsAttention = state == FfiTransferState.NEEDS_MATCH || state == FfiTransferState.FAILED,
-        isActive = state in listOf(FfiTransferState.QUEUED, FfiTransferState.DOWNLOADING, FfiTransferState.ORGANIZING),
-        isWaiting = false,
+        isActive = state in listOf(
+            FfiTransferState.QUEUED, FfiTransferState.DOWNLOADING, FfiTransferState.WAITING,
+            FfiTransferState.ORGANIZING, FfiTransferState.ADDING,
+        ),
+        problem = null, menu = emptyList(), importSent = false, isChecking = false, details = null,
     )
 
     private fun group(
         title: String,
         section: FfiTransferSection,
         vararg items: FfiTransferItem,
-        note: FfiTransferNote? = null,
+        notes: List<FfiTransferNote> = emptyList(),
         percent: Int = 100,
         kept: FfiTransferItem? = items.firstOrNull { it.state == FfiTransferState.NEEDS_MATCH },
         removable: List<String> = emptyList(),
         details: FfiTransferDetails = noTransferDetails,
         lossyService: String? = null,
+        check: FfiLibraryCheck? = null,
     ) = FfiTransferGroup(
         groupId = title, batchId = title, isAlbum = items.size > 1, title = title, artist = items.first().artist,
-        section = section, note = note, percent = percent.toUByte(), items = items.toList(),
+        section = section, notes = notes, percent = percent.toUByte(), items = items.toList(),
         activeCount = items.count { it.isActive }.toUInt(),
         needsAttentionCount = items.count { it.needsAttention }.toUInt(),
         completedCount = items.count { it.state == FfiTransferState.IN_LIBRARY }.toUInt(),
         keptItem = kept?.item, importSent = false, lossyService = lossyService, removable = removable,
-        stillDownloading = if (items.any { it.needsAttention }) items.count { it.canCancel }.toUInt() else 0u,
+        ending = items.first().state.takeIf { section == FfiTransferSection.COMPLETED }, check = check,
         main = when {
+            section == FfiTransferSection.NEEDS_ATTENTION ->
+                FfiTransferAction.CHECK_LIBRARY.takeIf { check != null && check.offer <= FfiCheckOffer.RUNNING }
             section >= FfiTransferSection.IN_PROGRESS -> null
             kept == null -> FfiTransferAction.REMOVE_FROM_LIST.takeIf { removable.isNotEmpty() }
             section == FfiTransferSection.FAILED -> FfiTransferAction.TRY_AGAIN
@@ -155,24 +202,24 @@ class TransfersSheetTest {
     private val lowWater = item("Low Water", "Tidal Glass", FfiTransferState.FAILED).let {
         group(
             "Low Water", FfiTransferSection.FAILED, it,
-            note = FfiTransferNote.Problem(FfiTransferProblem.NOT_ADDED), kept = it,
+            notes = listOf(FfiTransferNote.Problem(FfiTransferProblem.NOT_ADDED)), kept = it,
         )
     }
     private val glasshouse = group(
         "Glasshouse", FfiTransferSection.FAILED, item("Glasshouse", "Mira Vale", FfiTransferState.FAILED),
-        note = FfiTransferNote.Problem(FfiTransferProblem.SOURCE_OFFLINE), removable = listOf("Glasshouse.flac"),
+        notes = listOf(FfiTransferNote.Problem(FfiTransferProblem.SOURCE_OFFLINE)), removable = listOf("Glasshouse.flac"),
     )
     private val quietAntenna = group(
         "Quiet Antenna", FfiTransferSection.IN_PROGRESS,
         item("Quiet Antenna", "Senders", FfiTransferState.DOWNLOADING, progress = 62.0),
-        note = FfiTransferNote.Downloading(62u), percent = 62,
+        notes = listOf(FfiTransferNote.Downloading(62u)), percent = 62,
     )
     private val copperSeason = group(
         "Copper Season", FfiTransferSection.IN_PROGRESS,
         item("Brass Orchard", "Marrow Choir", FfiTransferState.IN_LIBRARY, "Copper Season"),
         item("Kiln Weather", "Marrow Choir", FfiTransferState.DOWNLOADING, "Copper Season", progress = 44.0),
         item("Low Furnace", "Marrow Choir", FfiTransferState.QUEUED, "Copper Season", progress = 0.0),
-        note = FfiTransferNote.Downloading(48u), percent = 48,
+        notes = listOf(FfiTransferNote.Downloading(48u)), percent = 48,
     )
     private val paperLanterns = group(
         "Paper Lanterns", FfiTransferSection.COMPLETED,
@@ -180,6 +227,49 @@ class TransfersSheetTest {
     )
     private val nightSwim = group(
         "Night Swim", FfiTransferSection.COMPLETED, item("Night Swim", "Tidal Glass", FfiTransferState.CANCELLED),
+    )
+
+    private fun over(title: String, artist: String, state: FfiTransferState) =
+        group(title, FfiTransferSection.COMPLETED, item(title, artist, state))
+
+    private fun missing(
+        title: String,
+        artist: String,
+        offer: FfiCheckOffer = FfiCheckOffer.READY,
+        ended: FfiLookEnd? = null,
+        notes: List<FfiTransferNote> = emptyList(),
+    ) = group(
+        title, FfiTransferSection.NEEDS_ATTENTION, item(title, artist, FfiTransferState.NEEDS_ATTENTION),
+        notes = notes, removable = listOf("$title.flac"),
+        check = FfiLibraryCheck(missing = 1u, items = listOf("$title.flac"), offer = offer, ended = ended),
+    )
+
+    /** One song misses, and every other word a song can say is there once. */
+    private fun mixedAlbum(offer: FfiCheckOffer = FfiCheckOffer.READY) = group(
+        "Copper Season", FfiTransferSection.NEEDS_ATTENTION,
+        item("Brass Orchard", "Marrow Choir", FfiTransferState.NEEDS_ATTENTION),
+        item("Kiln Weather", "Marrow Choir", FfiTransferState.IN_LIBRARY),
+        item("Low Furnace", "Marrow Choir", FfiTransferState.ALREADY_IN_LIBRARY),
+        item("Salt Lamp", "Marrow Choir", FfiTransferState.DOWNLOADING, progress = 44.0),
+        item("Clay Pigeon", "Marrow Choir", FfiTransferState.ADDING),
+        item("Slow Kiln", "Marrow Choir", FfiTransferState.CANCELLED),
+        item("Ash Window", "Marrow Choir", FfiTransferState.FAILED).copy(
+            problem = FfiTransferProblem.SOURCE_OFFLINE,
+            menu = listOf(FfiTransferAction.DETAILS, FfiTransferAction.REMOVE_FROM_LIST),
+            details = noTransferDetails.copy(
+                results = listOf(
+                    FfiTransferResult(
+                        FfiSongResult.Problem(FfiTransferProblem.SOURCE_OFFLINE, "peer went away"),
+                        listOf("Ash Window"),
+                    ),
+                ),
+            ),
+        ),
+        notes = listOf(
+            FfiTransferNote.NeedAttention(1u), FfiTransferNote.AlreadyIn(2u), FfiTransferNote.StillDownloading(1u),
+            FfiTransferNote.AddingSongs(1u), FfiTransferNote.Cancelled(1u), FfiTransferNote.FailedSongs(1u),
+        ),
+        check = FfiLibraryCheck(missing = 1u, items = listOf("Brass Orchard.flac"), offer = offer, ended = null),
     )
 
     private fun listing(vararg groups: FfiTransferGroup): AppUiState {
@@ -215,6 +305,7 @@ class TransfersSheetTest {
                     imports?.findMatches(it)
                 },
                 onCloseMatchPicker = { asked += "hide" },
+                onCheckLibrary = { asked += "look $it" },
                 onResolveImportChoice = { item, choice ->
                     asked += "import $item $choice"
                     imports?.import(item, choice)
@@ -223,9 +314,9 @@ class TransfersSheetTest {
         }
     }
 
-    private fun show(vararg groups: FfiTransferGroup) {
+    private fun show(vararg groups: FfiTransferGroup, byTouch: Boolean = false) {
         // Buttons take focus for a keyboard or a remote only.
-        InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(byTouch)
         state.value = listing(*groups)
         compose.setContent {
             Sheet()
@@ -284,9 +375,9 @@ class TransfersSheetTest {
             quietAntenna to null,
             group(
                 "Salt Lamp", FfiTransferSection.IN_PROGRESS, loading,
-                note = FfiTransferNote.Downloading(71u), percent = 71,
+                notes = listOf(FfiTransferNote.Downloading(71u)), percent = 71,
             ) to null,
-            group("Kiln Weather", FfiTransferSection.IN_PROGRESS, adding, note = FfiTransferNote.Adding) to null,
+            group("Kiln Weather", FfiTransferSection.IN_PROGRESS, adding, notes = listOf(FfiTransferNote.Adding)) to null,
             paperLanterns to null,
         )
         show(*cards.map { it.first }.toTypedArray())
@@ -296,9 +387,63 @@ class TransfersSheetTest {
         }
     }
 
+    /** What moved can be pressed again. */
+    private fun holdEnds() {
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(500)
+    }
+
+    private fun loading(title: String, percent: Int = 40) = group(
+        title, FfiTransferSection.IN_PROGRESS, item(title, "Senders", FfiTransferState.DOWNLOADING),
+        notes = listOf(FfiTransferNote.Downloading(percent.toUByte())), percent = percent,
+    )
+
+    private fun failed(title: String) = group(
+        title, FfiTransferSection.FAILED, item(title, "Mira Vale", FfiTransferState.FAILED),
+        notes = listOf(FfiTransferNote.Problem(FfiTransferProblem.SOURCE_OFFLINE)), removable = listOf("$title.flac"),
+    )
+
+    /** More than the screen shows. */
+    private fun many(row: (String) -> FfiTransferGroup) = (1..12).map { row("Quiet Antenna $it") }.toTypedArray()
+
+    /** The end of the list stands on the lower edge of the sheet, whatever comes or goes. */
+    private fun toTheEnd() {
+        holdEnds()
+        onSheet().performTouchInput { swipeUp() }
+        holdEnds()
+    }
+
+    private fun ringOf(title: String) = compose.onNodeWithContentDescription("Cancel download: $title")
+
+    private fun onSheet() = compose.onNode(isRoot() and hasAnyDescendant(hasText("Transfers")))
+
+    private fun placeOf(shown: SemanticsNodeInteraction): Offset = shown.fetchSemanticsNode().boundsInRoot.center
+
+    /** What a finger asks for at this place of the screen, whatever stands there. */
+    private fun press(place: Offset): List<String> {
+        asked.clear()
+        onSheet().performTouchInput { click(place) }
+        compose.waitForIdle()
+        return asked.toList()
+    }
+
+    /** Once the list is [now], a finger on its way to [place] works nothing. Later it does [what] stands there. */
+    private fun assertHeldAt(place: Offset, now: AppUiState, what: String) {
+        compose.runOnIdle { state.value = now }
+        assertEquals(emptyList<String>(), press(place))
+        holdEnds()
+        assertEquals(listOf(what), press(place))
+    }
+
     private fun picker(state: MatchPickerUiState) = compose.runOnIdle {
         this.state.value = this.state.value.copy(matchPickerState = state)
     }
+
+    private fun bounds(text: String) =
+        compose.onNodeWithText(text, useUnmergedTree = true).performScrollTo().getUnclippedBoundsInRoot()
+
+    private fun layoutOf(shown: SemanticsNode): TextLayoutResult = mutableListOf<TextLayoutResult>()
+        .also { shown.config[SemanticsActions.GetTextLayoutResult].action?.invoke(it) }.single()
 
     private fun tops(vararg texts: String) =
         texts.map { compose.onNodeWithText(it).fetchSemanticsNode().positionInRoot.y }
@@ -334,7 +479,7 @@ class TransfersSheetTest {
             item(names[0], "Hollow Pines", FfiTransferState.NEEDS_MATCH, "Night Garden"),
             item(names[1], "Hollow Pines", FfiTransferState.IN_LIBRARY, "Night Garden"),
             item(names[2], "Hollow Pines", FfiTransferState.CANCELLED, "Night Garden"),
-            note = FfiTransferNote.AlreadyIn(1u),
+            notes = listOf(FfiTransferNote.AlreadyIn(1u)),
         )
         show(album)
         compose.saveScreen("transfers-partial")
@@ -359,11 +504,701 @@ class TransfersSheetTest {
     }
 
     @Test
+    fun aSongTheLibraryDoesNotShowIsLookedForAgainAndSaysHowThatWent() {
+        show(nightGarden, missing("Harbor Light", "Static Harbor"), glasshouse, paperLanterns)
+        compose.saveScreen("library-missed")
+        val order = tops("Needs a match", "Needs attention", "Harbor Light", "Failed", "Completed")
+        assertEquals(order.sorted(), order)
+        compose.onNodeWithText("This song was imported", substring = true).assertExists()
+        compose.onNodeWithText("Discard downloaded files…").assertDoesNotExist()
+        val button = compose.onNodeWithText("Check library again").performScrollTo()
+        val rest = button.assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot()
+        button.performClick()
+        compose.runOnIdle { assertEquals(listOf("look [Harbor Light.flac]"), asked) }
+
+        for (offer in listOf(FfiCheckOffer.ASKED, FfiCheckOffer.RUNNING)) {
+            compose.runOnIdle {
+                state.value = listing(
+                    nightGarden, missing("Harbor Light", "Static Harbor", offer), glasshouse, paperLanterns,
+                )
+            }
+            val busy = compose.onNodeWithText("Checking library…").performScrollTo()
+            assertEquals(rest.height.value, busy.getUnclippedBoundsInRoot().height.value, 0f)
+            assertEquals(rest.width.value, busy.getUnclippedBoundsInRoot().width.value, 0f)
+            busy.performClick()
+        }
+        compose.saveScreen("library-checking")
+        compose.runOnIdle { assertEquals(1, asked.size) }
+
+        for ((ended, words) in listOf(
+            FfiLookEnd.NOT_THERE to "Checked again. Not there yet.",
+            FfiLookEnd.NO_ANSWER to "Your library didn’t answer. Try again later.",
+            FfiLookEnd.FAILED to "Something went wrong. Try again.",
+        )) {
+            compose.runOnIdle {
+                state.value = listing(
+                    nightGarden, missing("Harbor Light", "Static Harbor", ended = ended), glasshouse, paperLanterns,
+                )
+            }
+            val word = compose.onNodeWithText(words).performScrollTo().getUnclippedBoundsInRoot()
+            compose.saveScreen("library-${ended.name.lowercase().replace('_', '-')}")
+            val above = compose.onNodeWithText("Check library again").getUnclippedBoundsInRoot()
+            assertEquals(10f, (word.top - above.bottom).value, 0.5f)
+        }
+    }
+
+    @Test
+    fun aRefusedLookSaysWhyUnderItsButton() {
+        val miss = missing("Harbor Light", "Static Harbor", ended = FfiLookEnd.NOT_THERE)
+        show(miss)
+        val refusal = TransferRefusal(TransferRequest.CHECK_LIBRARY, "Could not reach the server.")
+        compose.runOnIdle {
+            state.value = state.value.copy(transferRefusals = mapOf("Harbor Light.flac" to refusal))
+        }
+        compose.onNodeWithText(refusal.reason).assertIsDisplayed()
+        compose.onNodeWithText("Checked again. Not there yet.").assertDoesNotExist()
+    }
+
+    @Test
+    fun whereNothingCanLookAgainTheRowSaysSoWithoutAButton() {
+        show(
+            missing(
+                "Harbor Light", "Static Harbor", FfiCheckOffer.NEEDS_UPDATE,
+                notes = listOf(FfiTransferNote.CheckNeedsUpdate),
+            ),
+            missing("Pale Signal", "Senders", FfiCheckOffer.GONE, notes = listOf(FfiTransferNote.CheckGone)),
+        )
+        compose.saveScreen("library-no-check")
+        compose.onNodeWithText("Check library again").assertDoesNotExist()
+        for (title in listOf("Harbor Light", "Pale Signal")) {
+            compose.onNodeWithContentDescription("More options for $title").assertIsDisplayed()
+        }
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        for (words in listOf(R.string.downloads_check_needs_update, R.string.downloads_check_gone)) {
+            compose.onNodeWithText(context.getString(words)).assertIsDisplayed()
+        }
+    }
+
+    @Test
+    fun whatIsOverSaysWhetherTheLibraryShowsIt() {
+        show(
+            paperLanterns,
+            over("Hollow Coast", "Mira Vale", FfiTransferState.ALREADY_IN_LIBRARY),
+            over("Tin Roof", "Fen", FfiTransferState.IMPORTED),
+            nightSwim,
+            byTouch = true,
+        )
+        compose.saveScreen("library-endings")
+        for ((title, words) in listOf(
+            "Paper Lanterns" to "In library", "Hollow Coast" to "Already in library",
+            "Tin Roof" to "Imported", "Night Swim" to "Cancelled",
+        )) {
+            // Beside the name, and as far from the edge of the card as the tile.
+            val (name, word) = bounds(title) to bounds(words)
+            assertTrue("$title $words", word.left > name.right && word.top < name.bottom)
+            assertEquals(words, 390f - 20f - 14f, word.right.value, 0.5f)
+        }
+    }
+
+    @Test
+    fun aLineInACardIsAsWideAsWhatStandsAboveIt() {
+        /** Where the lines across the cards start and end, in dp. */
+        fun lines(): Set<Pair<Float, Float>> {
+            val sheet = compose.drawScreen()
+            val line = BeetBorderSubtle.compositeOver(BeetSurface).toArgb()
+            fun isLine(pixel: Int) = listOf(0, 8, 16).all { abs((pixel shr it and 255) - (line shr it and 255)) <= 1 }
+            return (0 until sheet.height).mapNotNull { y ->
+                var longest = 0 to 0
+                var start = 0
+                for (x in 0..sheet.width) {
+                    if (x < sheet.width && isLine(sheet.getPixel(x, y))) continue
+                    if (x - start > longest.second - longest.first) longest = start to x
+                    start = x + 1
+                }
+                longest.takeIf { (from, to) -> to - from > 300 }?.let { (from, to) -> from / 2f to to / 2f }
+            }.toSet()
+        }
+        val album = group(
+            "Copper Season", FfiTransferSection.COMPLETED,
+            item("Kiln Weather", "Marrow Choir", FfiTransferState.IN_LIBRARY),
+            item("Low Furnace", "Marrow Choir", FfiTransferState.IN_LIBRARY),
+        )
+        show(album, paperLanterns)
+        compose.onNodeWithText("Copper Season").performClick()
+        val inner = 34f to 390f - 34f
+        assertTrue("${lines()}", inner in lines())
+        // Beside it only the round ends of the borders of the card.
+        assertTrue("${lines()}", lines().all { it == inner || it.first > 20f })
+    }
+
+    @Test
+    fun aSongInAnAlbumSaysThatItWasThereAsARowOfItsOwnDoes() {
+        fun tone() = layoutOf(compose.onNodeWithText("Already in library", useUnmergedTree = true).fetchSemanticsNode())
+            .layoutInput.style.color
+        show(over("Hollow Coast", "Mira Vale", FfiTransferState.ALREADY_IN_LIBRARY))
+        val ofRow = tone()
+        compose.runOnIdle { state.value = listing(mixedAlbum()) }
+        holdEnds()
+        compose.onNodeWithText("Copper Season").performClick()
+        assertEquals(ofRow, tone())
+    }
+
+    private val hasWords = SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult)
+
+    /** The words on the sheet that break inside one. */
+    private fun brokenWords(): List<String> =
+        compose.onAllNodes(hasWords, useUnmergedTree = true).fetchSemanticsNodes().map(::layoutOf).flatMap { layout ->
+            val text = layout.layoutInput.text.text
+            (0 until layout.lineCount - 1).map { layout.getLineEnd(it) }
+                .filter { !text[it - 1].isWhitespace() && text[it - 1] != '-' }
+                .map { text.substring(0, it) + "/" + text.substring(it) }
+        }
+
+    /** Large letters bring words under the title, and there under its icon, before they break inside one. */
+    private fun assertNoWordIsBroken(language: String) {
+        fun step(state: FfiTransferState, note: FfiTransferNote) =
+            group("$state", FfiTransferSection.IN_PROGRESS, item("Salt Lamp", "Fen", state), notes = listOf(note))
+                .copy(title = "Salt Lamp")
+        fun ended(state: FfiTransferState) = over("Tin Roof $state", "Fen", state).copy(title = "Tin Roof")
+        state.value = listing(
+            mixedAlbum(),
+            missing("Pale Moon", "Fen", ended = FfiLookEnd.NOT_THERE),
+            missing("Pale Sun", "Fen", FfiCheckOffer.GONE, notes = listOf(FfiTransferNote.CheckGone)), nightGarden,
+            *FfiTransferProblem.entries.map { problem ->
+                failed("$problem").copy(title = "Low Tide", notes = listOf(FfiTransferNote.Problem(problem)))
+            }.toTypedArray(),
+            loading("Amber"),
+            step(FfiTransferState.QUEUED, FfiTransferNote.Queued(atSource = true, position = 3u)),
+            step(FfiTransferState.WAITING, FfiTransferNote.Waiting(2u)),
+            step(FfiTransferState.ORGANIZING, FfiTransferNote.Organizing),
+            step(FfiTransferState.ADDING, FfiTransferNote.Adding),
+            step(FfiTransferState.IMPORTED, FfiTransferNote.Imported),
+            *listOf(
+                FfiTransferState.IN_LIBRARY, FfiTransferState.ALREADY_IN_LIBRARY, FfiTransferState.IMPORTED,
+                FfiTransferState.CANCELLED,
+            ).map(::ended).toTypedArray(),
+        )
+        openInActivity()
+        compose.onNodeWithText("Copper Season").performScrollTo().performClick()
+        val broken = listOf(1f, 1.5f, 2f).flatMap { scale ->
+            RuntimeEnvironment.setFontScale(scale)
+            turnTo("+$language-w320dp-h640dp-port-xhdpi")
+            compose.onNodeWithText("Kiln Weather").assertExists()
+            brokenWords().map { "$scale $it" }
+        }
+        assertEquals(emptyList<String>(), broken)
+    }
+
+    @Test
+    fun englishWordsStayWhole() = assertNoWordIsBroken("en")
+
+    @Test
+    fun germanWordsStayWhole() = assertNoWordIsBroken("de")
+
+    @Test
+    fun frenchWordsStayWhole() = assertNoWordIsBroken("fr")
+
+    @Test
+    fun spanishWordsStayWhole() = assertNoWordIsBroken("es")
+
+    @Test
+    fun russianWordsStayWhole() = assertNoWordIsBroken("ru")
+
+    @Test
+    fun whatIsOnItsWayIntoTheLibrarySaysWhichStepItIsAt() {
+        fun step(title: String, state: FfiTransferState, note: FfiTransferNote) =
+            group(title, FfiTransferSection.IN_PROGRESS, item(title, "Senders", state), notes = listOf(note))
+        show(
+            step("Quiet Antenna", FfiTransferState.WAITING, FfiTransferNote.Waiting(2u)),
+            step("Salt Lamp", FfiTransferState.ORGANIZING, FfiTransferNote.Organizing),
+            step("Kiln Weather", FfiTransferState.ADDING, FfiTransferNote.Adding),
+            step("Tin Roof", FfiTransferState.IMPORTED, FfiTransferNote.Imported),
+            byTouch = true,
+        )
+        compose.saveScreen("library-steps")
+        for (words in listOf("Waiting for library (2\u00a0ahead)", "Organizing", "Adding to library", "Imported")) {
+            compose.onNodeWithText(words).assertIsDisplayed()
+        }
+        compose.onNodeWithText("In library").assertDoesNotExist()
+    }
+
+    @Test
+    fun anAlbumWithAMissedSongCountsTheRestAndNamesEachSong() {
+        show(mixedAlbum(), byTouch = true)
+        compose.saveScreen("library-album")
+        for (part in listOf(
+            "1 needs attention\u00a0·", "2 already in your library\u00a0·", "1 still downloading\u00a0·",
+            "1 adding\u00a0·", "1 cancelled\u00a0·", "1 failed",
+        )) {
+            compose.onNodeWithText(part).assertIsDisplayed()
+        }
+        compose.onNodeWithText("Copper Season").performClick()
+        compose.saveScreen("library-album-songs")
+        for (words in listOf(
+            "Needs attention", "In library", "Already in library", "44%", "Adding to library", "Cancelled", "Failed",
+            "The source went offline",
+        )) {
+            compose.onAllNodesWithText(words).onLast().performScrollTo().assertIsDisplayed()
+        }
+
+        holdEnds()
+        // Its button is about the missed song, so only the failed one has a menu of its own.
+        compose.onNodeWithContentDescription("More options for Brass Orchard").assertDoesNotExist()
+        compose.onNodeWithContentDescription("More options for Ash Window").performScrollTo().performClick()
+        compose.focusSheet()
+        compose.saveScreen("library-song-menu")
+        compose.onNodeWithText("Remove from list").performClick()
+        compose.runOnIdle { assertEquals(listOf("dismiss [Ash Window.flac]"), asked) }
+        compose.onNodeWithContentDescription("More options for Ash Window").performClick()
+        compose.focusSheet()
+        compose.onNodeWithText("Details").performClick()
+        compose.focusSheet()
+        compose.onNodeWithText("Details for Ash Window").assertIsDisplayed()
+        compose.onNodeWithText("peer went away").assertIsDisplayed()
+    }
+
+    @Test
+    fun aMissedSongUnderAnotherQuestionIsLookedForFromItsOwnMenu() {
+        val menu = listOf(FfiTransferAction.CHECK_LIBRARY, FfiTransferAction.DETAILS)
+        fun album(isChecking: Boolean, ended: FfiLookEnd? = null) = group(
+            "Copper Season", FfiTransferSection.NEEDS_MATCH,
+            item("Brass Orchard", "Marrow Choir", FfiTransferState.NEEDS_MATCH),
+            item("Kiln Weather", "Marrow Choir", FfiTransferState.NEEDS_ATTENTION)
+                .copy(menu = menu, details = noTransferDetails, isChecking = isChecking),
+            notes = listOf(FfiTransferNote.NeedAttention(1u)),
+            check = FfiLibraryCheck(
+                missing = 1u, items = listOf("Kiln Weather.flac"),
+                offer = if (isChecking) FfiCheckOffer.RUNNING else FfiCheckOffer.READY, ended = ended,
+            ),
+        )
+        show(album(isChecking = false))
+        compose.onNodeWithText("Choose match").assertIsDisplayed()
+        compose.onNodeWithText("Copper Season").performClick()
+        holdEnds()
+        compose.onNodeWithContentDescription("More options for Kiln Weather").performScrollTo().performClick()
+        compose.focusSheet()
+        compose.onNodeWithText("Check library again").performClick()
+        compose.runOnIdle {
+            assertEquals(listOf("look [Kiln Weather.flac]"), asked)
+            state.value = listing(album(isChecking = true))
+        }
+        compose.onNodeWithText("Checking library…").assertIsDisplayed()
+        compose.runOnIdle { state.value = listing(album(isChecking = false, ended = FfiLookEnd.NOT_THERE)) }
+        compose.onNodeWithText("Checked again. Not there yet.").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun aFoundSongHandsTheFocusToTheHeadingOfTheNextOneOrOfWhereItWent() {
+        val harbor = missing("Harbor Light", "Static Harbor")
+        val found = over("Harbor Light", "Static Harbor", FfiTransferState.IN_LIBRARY)
+        val pale = missing("Pale Signal", "Senders")
+        show(harbor, pale)
+        val buttons = compose.onAllNodesWithText("Check library again")
+        buttons[0].requestFocus()
+        buttons[0].assertIsFocused()
+        // It keeps the focus as long as it is there.
+        compose.runOnIdle { state.value = listing(missing("Harbor Light", "Static Harbor", FfiCheckOffer.RUNNING), pale) }
+        compose.onNodeWithText("Checking library…").assertIsFocused()
+        compose.runOnIdle { state.value = listing(pale, found) }
+        compose.onNodeWithText("Needs attention").assertIsFocused()
+
+        // It is handed on once.
+        compose.onNodeWithText("Check library again").requestFocus()
+        compose.onNodeWithText("Check library again").assertIsFocused()
+        compose.runOnIdle {
+            state.value = listing(found, over("Pale Signal", "Senders", FfiTransferState.ALREADY_IN_LIBRARY))
+        }
+        compose.onNodeWithText("Completed").assertIsFocused()
+    }
+
+    @Test
+    fun aSongFoundAfterATapHandsTheFocusToTheHeadingWithoutScrolling() {
+        val harbor = missing("Harbor Light", "Static Harbor")
+        val loading = (1..12).map { nth ->
+            val title = "Quiet Antenna $nth"
+            group(title, FfiTransferSection.IN_PROGRESS, item(title, "Senders", FfiTransferState.DOWNLOADING))
+        }.toTypedArray()
+        val found = over("Harbor Light", "Static Harbor", FfiTransferState.IN_LIBRARY)
+        show(harbor, *loading, byTouch = true)
+        val button = compose.onNodeWithText("Check library again")
+        button.performClick()
+        button.assertIsNotFocused()
+        compose.runOnIdle {
+            assertEquals(listOf("look [Harbor Light.flac]"), asked)
+            state.value = listing(*loading, found)
+        }
+        compose.onNodeWithText("Completed").assertIsFocused().assertIsNotDisplayed()
+        compose.onNodeWithText("Quiet Antenna 1").assertIsDisplayed()
+
+        // Whoever went on to something else is left there.
+        compose.runOnIdle { state.value = listing(harbor, *loading) }
+        holdEnds()
+        button.performClick()
+        compose.onNodeWithContentDescription("Cancel download: Quiet Antenna 1").performClick()
+        compose.runOnIdle { state.value = listing(*loading, found) }
+        compose.onNodeWithText("Completed").assert(!isFocused())
+    }
+
+    @Test
+    fun aSongTakesTheFocusOfItsDotsWhenTheyLeave() {
+        fun album(state: FfiTransferState, vararg menu: FfiTransferAction) = group(
+            "Copper Season", FfiTransferSection.NEEDS_ATTENTION,
+            item("Brass Orchard", "Marrow Choir", FfiTransferState.NEEDS_ATTENTION),
+            item("Ash Window", "Marrow Choir", state).copy(menu = menu.toList()),
+            check = FfiLibraryCheck(1u, listOf("Brass Orchard.flac"), FfiCheckOffer.READY, ended = null),
+        )
+        show(album(FfiTransferState.FAILED, FfiTransferAction.TRY_AGAIN))
+        compose.onNodeWithText("Copper Season").performClick()
+        val dots = compose.onNodeWithContentDescription("More options for Ash Window")
+        dots.requestFocus()
+        dots.assertIsFocused()
+        compose.runOnIdle { state.value = listing(album(FfiTransferState.IN_LIBRARY)) }
+        compose.onNodeWithText("Ash Window").assertIsFocused()
+    }
+
+    @Test
+    fun oneLookForTheSongsOfAnAlbumIsReadOutOnce() {
+        val menu = listOf(FfiTransferAction.CHECK_LIBRARY, FfiTransferAction.DETAILS)
+        val missed = listOf("Kiln Weather", "Low Furnace")
+            .map { item(it, "Marrow Choir", FfiTransferState.NEEDS_ATTENTION).copy(menu = menu) }
+        show(
+            group(
+                "Copper Season", FfiTransferSection.NEEDS_MATCH,
+                item("Brass Orchard", "Marrow Choir", FfiTransferState.NEEDS_MATCH),
+                *missed.toTypedArray(),
+                check = FfiLibraryCheck(
+                    missing = 2u, items = missed.map { it.item }, offer = FfiCheckOffer.READY,
+                    ended = FfiLookEnd.NOT_THERE,
+                ),
+            ),
+        )
+        compose.onNodeWithText("Copper Season").performClick()
+        val said = compose.onAllNodesWithText("Checked again. Not there yet.").fetchSemanticsNodes()
+        assertEquals(2, said.size)
+        assertEquals(1, said.count { SemanticsProperties.LiveRegion in it.config })
+    }
+
+    @Test
+    fun aDownloadThatComesMovesTheRingsAboveItInAShortList() {
+        val (amber, quiet) = loading("Amber") to loading("Quiet Antenna")
+        show(amber, quiet, byTouch = true)
+        val place = placeOf(ringOf("Amber"))
+        assertEquals(listOf("stop [Amber]"), press(place))
+        assertHeldAt(place, listing(amber, quiet, loading("Salt Lamp")), "stop [Quiet Antenna]")
+    }
+
+    @Test
+    fun aListThatFillsTheScreenHoldsOnlyWhatMovedOnIt() {
+        val rows = many(::loading)
+        show(*rows, byTouch = true)
+        val third = placeOf(ringOf("Quiet Antenna 3"))
+        compose.runOnIdle { state.value = listing(*rows, loading("Salt Lamp")) }
+        assertEquals(listOf("stop [Quiet Antenna 3]"), press(third))
+        assertHeldAt(third, listing(loading("Amber"), *rows, loading("Salt Lamp")), "stop [Quiet Antenna 2]")
+
+        // At its end it moves down when it gets shorter.
+        toTheEnd()
+        val last = placeOf(ringOf("Salt Lamp"))
+        assertHeldAt(last, listing(loading("Amber"), *rows), "stop [Quiet Antenna 12]")
+    }
+
+    @Test
+    fun asManyTapsAsOneLikesOnClearHistoryStopNothing() {
+        val done = over("Paper Lanterns", "Static Harbor", FfiTransferState.IN_LIBRARY)
+        show(byTouch = true)
+        for (running in listOf(arrayOf(loading("Amber"), loading("Salt Lamp")), many(::loading))) {
+            compose.runOnIdle { state.value = listing(*running, done) }
+            toTheEnd()
+            val place = placeOf(compose.onNodeWithText("Clear history"))
+            assertEquals(listOf("clear [Paper Lanterns.flac]"), press(place))
+            val above = running[running.size - 2].title
+            assertHeldAt(place, listing(*running), "stop [$above]")
+        }
+    }
+
+    @Test
+    fun asManyTapsAsOneLikesOnRemoveFromListTakeOneRow() {
+        show(byTouch = true)
+        for (rows in listOf(arrayOf(failed("Amber"), failed("Salt Lamp")), many(::failed))) {
+            compose.runOnIdle { state.value = listing(*rows) }
+            toTheEnd()
+            val (above, last) = rows.takeLast(2).map { it.title }
+            val place = placeOf(compose.onNodeWithContentDescription("Remove from list: $last"))
+            assertEquals(listOf("dismiss [$last.flac]"), press(place))
+            assertHeldAt(place, listing(*rows.dropLast(1).toTypedArray()), "dismiss [$above.flac]")
+        }
+    }
+
+    @Test
+    fun matchesThatComeLateAreNotChosenByAFingerOnItsWayToAnotherRow() {
+        val finding = MatchPickerUiState(itemKey = "Cold Frame.flac")
+        val matches = (1..4).map { nth ->
+            FfiMatchCandidate(
+                dataSource = "MusicBrainz", id = "r$nth", artist = "Hollow Pines", title = "Pressing $nth", album = null,
+                year = 2019u, country = "GB", disambig = null, perMille = 874u, differs = emptyList(),
+                lengthSecs = null, tracks = null,
+            )
+        }
+        val found = finding.copy(choices = FfiMatchChoices(FfiMatchKind.ALBUM, matches, missingTags = false))
+        show(byTouch = true)
+        for (rows in listOf(arrayOf(failed("Amber")), many(::failed))) {
+            compose.runOnIdle { state.value = listing(nightGarden, *rows).copy(matchPickerState = finding) }
+            holdEnds()
+            // Every place a button had before they came, and where they are now.
+            val places = compose.onAllNodesWithContentDescription("Remove from list: ", substring = true)
+                .fetchSemanticsNodes().map { it.boundsInRoot }.filter { it.height > 40f }.map { it.center }
+            compose.runOnIdle { state.value = state.value.copy(matchPickerState = found) }
+            val use = compose.onAllNodesWithText("Use").fetchSemanticsNodes().map { it.boundsInRoot }
+            assertTrue("$places $use", places.isNotEmpty() && use.size == matches.size)
+            for (place in places + use.filter { it.height > 40f }.map { it.center }) {
+                assertEquals("$place", emptyList<String>(), press(place))
+            }
+        }
+    }
+
+    @Test
+    fun whatTheListenerScrolledCanBePressedAtOnce() {
+        val rows = many(::loading)
+        show(*rows, byTouch = true)
+        val before = placeOf(ringOf("Quiet Antenna 4"))
+        onSheet().performTouchInput { swipe(center, center - Offset(0f, 300f), durationMillis = 400) }
+        compose.waitForIdle()
+        val place = placeOf(ringOf("Quiet Antenna 4"))
+        assertTrue("$before $place", place.y < before.y - 100f)
+        assertEquals(listOf("stop [Quiet Antenna 4]"), press(place))
+    }
+
+    @Test
+    fun aFlickGoesOnWhileRowsMove() {
+        val rows = many(::loading)
+        show(*rows, byTouch = true)
+        fun flick(): Float {
+            val before = placeOf(ringOf("Quiet Antenna 5")).y
+            onSheet().performTouchInput { swipe(center, center - Offset(0f, 200f), durationMillis = 80) }
+            compose.waitForIdle()
+            return before - placeOf(ringOf("Quiet Antenna 5")).y
+        }
+        val free = flick()
+        assertTrue("$free", free > 250f)
+        ringOf("Quiet Antenna 1").performScrollTo()
+        compose.runOnIdle { state.value = listing(loading("Amber"), *rows) }
+        assertEquals(free, flick(), 20f)
+    }
+
+    @Test
+    @OptIn(ExperimentalTestApi::class)
+    fun aKeyWorksWhatMoved() {
+        val rows = many(::loading)
+        show(*rows)
+        val ring = ringOf("Quiet Antenna 2")
+        ring.requestFocus()
+        compose.runOnIdle { state.value = listing(loading("Amber"), *rows) }
+        ring.assertIsFocused().performKeyInput { pressKey(Key.Enter) }
+        compose.runOnIdle { assertEquals(listOf("stop [Quiet Antenna 2]"), asked) }
+    }
+
+    @Test
+    fun aTurnedPhoneHoldsNothing() {
+        state.value = listing(*many(::loading))
+        openInActivity()
+        for (side in sides) {
+            turnTo(side)
+            assertEquals(listOf("stop [Quiet Antenna 2]"), press(placeOf(ringOf("Quiet Antenna 2").performScrollTo())))
+        }
+    }
+
+    @Test
+    fun whatMovedUnderAFingerCannotBePressedForHalfASecond() {
+        val stop = "Cancel download: Quiet Antenna"
+        val harbor = missing("Harbor Light", "Static Harbor", FfiCheckOffer.RUNNING)
+        show(harbor, quietAntenna, nightSwim)
+        fun press(title: String) {
+            asked.clear()
+            compose.onNodeWithContentDescription(title).performClick()
+            compose.waitForIdle()
+        }
+        // Progress moves nothing.
+        compose.runOnIdle { state.value = listing(harbor, quietAntenna.copy(percent = 70u), nightSwim) }
+        press(stop)
+        assertEquals(listOf("stop [Quiet Antenna]"), asked)
+
+        val found = over("Harbor Light", "Static Harbor", FfiTransferState.IN_LIBRARY)
+        compose.runOnIdle { state.value = listing(quietAntenna, found, nightSwim) }
+        press(stop)
+        compose.onNodeWithText("Clear history").performClick()
+        compose.waitForIdle()
+        assertEquals(emptyList<String>(), asked)
+        // TalkBack presses what it reads, not a place.
+        compose.onNodeWithContentDescription(stop).performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        assertEquals(listOf("stop [Quiet Antenna]"), asked)
+        holdEnds()
+        press(stop)
+        assertEquals(listOf("stop [Quiet Antenna]"), asked)
+    }
+
+    @Test
+    fun aButtonThatDoesSomethingElseCannotBePressedForHalfASecond() {
+        val misses = item("Brass Orchard", "Marrow Choir", FfiTransferState.NEEDS_ATTENTION)
+        val failed = item("Ash Window", "Marrow Choir", FfiTransferState.FAILED)
+        fun album(section: FfiTransferSection, first: FfiTransferItem, check: FfiLibraryCheck?) =
+            group("Copper Season", section, first, failed, check = check, removable = listOf("Ash Window.flac"))
+        val check = FfiLibraryCheck(
+            missing = 1u, items = listOf("Brass Orchard.flac"), offer = FfiCheckOffer.RUNNING, ended = null,
+        )
+        show(album(FfiTransferSection.NEEDS_ATTENTION, misses, check))
+        compose.onNodeWithText("Checking library…").assertIsDisplayed()
+        val found = misses.copy(state = FfiTransferState.IN_LIBRARY)
+        compose.runOnIdle { state.value = listing(album(FfiTransferSection.FAILED, found, null)) }
+        compose.onNodeWithText("Remove from list").performClick()
+        compose.runOnIdle { assertEquals(emptyList<String>(), asked) }
+        holdEnds()
+        compose.onNodeWithText("Remove from list").performClick()
+        compose.runOnIdle { assertEquals(listOf("dismiss [Ash Window.flac]"), asked) }
+    }
+
+    @Test
+    fun theLineUnderAButtonHoldsWhatItMoves() {
+        val pale = missing("Pale Signal", "Senders")
+        show(missing("Harbor Light", "Static Harbor", FfiCheckOffer.RUNNING), pale)
+        compose.runOnIdle {
+            state.value = listing(missing("Harbor Light", "Static Harbor", ended = FfiLookEnd.NOT_THERE), pale)
+        }
+        // The sheet stands on the lower edge, so the line moves the button above it.
+        val buttons = compose.onAllNodesWithText("Check library again")
+        buttons[0].performClick()
+        compose.runOnIdle { assertEquals(emptyList<String>(), asked) }
+        buttons[1].performClick()
+        compose.runOnIdle { assertEquals(listOf("look [Pale Signal.flac]"), asked) }
+    }
+
+    @Test
+    fun anOpenMenuKeepsItsEntriesInTheirPlaces() {
+        val misses = item("Brass Orchard", "Marrow Choir", FfiTransferState.NEEDS_ATTENTION)
+        val check = FfiLibraryCheck(
+            missing = 1u, items = listOf("Brass Orchard.flac"), offer = FfiCheckOffer.READY, ended = null,
+        )
+        fun album(second: FfiTransferState, vararg menu: FfiTransferAction) = group(
+            "Copper Season", FfiTransferSection.NEEDS_ATTENTION, misses, item("Salt Lamp", "Marrow Choir", second),
+            check = check,
+        ).copy(menu = menu.toList())
+        show(album(FfiTransferState.DOWNLOADING, FfiTransferAction.STOP_DOWNLOADS, FfiTransferAction.DETAILS))
+        val dots = compose.onNodeWithContentDescription("More options for Copper Season")
+        dots.performClick()
+        compose.focusSheet()
+        fun top(word: String) = compose.onNodeWithText(word).getUnclippedBoundsInRoot().top
+        val before = top("Details")
+        compose.runOnIdle {
+            val failed = album(FfiTransferState.FAILED, FfiTransferAction.DETAILS, FfiTransferAction.REMOVE_FROM_LIST)
+            state.value = listing(failed)
+        }
+        compose.onNodeWithText("Remove from list").assertDoesNotExist()
+        assertEquals(before, top("Details"))
+        compose.onNodeWithText("Cancel album downloads").assertIsNotEnabled().performClick()
+        compose.runOnIdle { assertEquals(emptyList<String>(), asked) }
+        holdEnds()
+        compose.onNodeWithText("Details").performClick()
+        compose.focusSheet()
+        compose.onNodeWithText("Details for Copper Season").assertIsDisplayed()
+    }
+
+    @Test
+    fun theDetailsSayWhenTheLibraryWasLastLookedThrough() {
+        fun setClock(hours: Int) = Settings.System.putString(
+            RuntimeEnvironment.getApplication().contentResolver, Settings.System.TIME_12_24, "$hours",
+        )
+        setClock(24)
+        val now = Instant.now()
+        fun details(at: Instant) = noTransferDetails.copy(
+            results = listOf(FfiTransferResult(FfiSongResult.NotListed(FfiNotListed.NOT_THERE), listOf("Harbor Light"))),
+            lastCheck = at.epochSecond,
+        )
+        show(missing("Harbor Light", "Static Harbor").copy(menu = listOf(FfiTransferAction.DETAILS), details = details(now)))
+        compose.onNodeWithContentDescription("More options for Harbor Light").performClick()
+        compose.focusSheet()
+        compose.onNodeWithText("Details").performClick()
+        compose.focusSheet()
+        compose.saveScreen("library-details")
+        compose.onNodeWithText("Last check").assertIsDisplayed()
+        val clock = DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault())
+        compose.onNodeWithText("Today, ${clock.format(now)}").assertIsDisplayed()
+
+        val earlier = Instant.parse("2025-03-05T12:32:00Z")
+        compose.runOnIdle {
+            state.value = listing(missing("Harbor Light", "Static Harbor").copy(details = details(earlier)))
+        }
+        compose.onNodeWithText("Mar 5, 2025, ${clock.format(earlier)}").assertIsDisplayed()
+
+        setClock(12)
+        val later = Instant.parse("2025-03-05T18:32:00Z")
+        compose.runOnIdle {
+            state.value = listing(missing("Harbor Light", "Static Harbor").copy(details = details(later)))
+        }
+        val twelve = DateTimeFormatter.ofPattern("h:mm a", Locale.US).withZone(ZoneId.systemDefault())
+        val said = compose.onNodeWithText("Mar 5, 2025, ", substring = true).fetchSemanticsNode()
+            .config[SemanticsProperties.Text].single().text
+        // The space before the half of the day is one of several, by the version of Android.
+        assertEquals("Mar 5, 2025, ${twelve.format(later)}", said.replace('\u202f', ' '))
+    }
+
+    @Test
+    fun theDetailsSayInTheirOwnWordsWhyTheLibraryCouldNotBeLookedThrough() {
+        val reasons = mapOf(
+            FfiNotListed.UNREACHABLE to "Could not reach Navidrome.",
+            FfiNotListed.PAUSED to "Navidrome is temporarily paused after repeated connection failures.",
+            FfiNotListed.SIGN_IN to "Navidrome rejected the saved credentials.",
+            FfiNotListed.NOT_LINKED to "Connect your Navidrome account first.",
+            FfiNotListed.REFUSED to "Navidrome refused the request.",
+            FfiNotListed.SCAN_FAILED to "Navidrome library scan failed.",
+        )
+        fun because(why: FfiNotListed) = missing("Harbor Light", "Static Harbor").copy(
+            menu = listOf(FfiTransferAction.DETAILS),
+            details = noTransferDetails.copy(
+                results = listOf(FfiTransferResult(FfiSongResult.NotListed(why), listOf("Harbor Light"))),
+            ),
+        )
+        show(because(FfiNotListed.UNREACHABLE))
+        compose.onNodeWithContentDescription("More options for Harbor Light").performClick()
+        compose.focusSheet()
+        compose.onNodeWithText("Details").performClick()
+        compose.focusSheet()
+        for ((why, words) in reasons) {
+            compose.runOnIdle { state.value = listing(because(why)) }
+            compose.onNodeWithText(words).assertIsDisplayed()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun aNarrowGermanPhoneKeepsTitleAndButtonWhole() {
+        show(
+            missing("Harbor Light", "Static Harbor", ended = FfiLookEnd.NOT_THERE),
+            over("Hollow Coast", "Mira Vale", FfiTransferState.ALREADY_IN_LIBRARY),
+            over("Tin Roof", "Fen", FfiTransferState.IMPORTED),
+            byTouch = true,
+        )
+        compose.saveScreen("library-de-320")
+        compose.onNodeWithText("Mediathek erneut prüfen").assertHeightIsEqualTo(48.dp)
+        fun boundsOf(text: String) =
+            compose.onNodeWithText(text, useUnmergedTree = true).performScrollTo().getUnclippedBoundsInRoot()
+        assertEquals(320f - 20f - 14f, boundsOf("Importiert").right.value, 0.5f)
+        // These words are on the line under the artist.
+        val (artist, words) = boundsOf("Mira Vale") to boundsOf("Bereits in Mediathek")
+        assertEquals(artist.left.value, words.left.value, 0.5f)
+        assertEquals(19.5f, (words.top - artist.top).value, 0.5f)
+        compose.runOnIdle { state.value = listing(mixedAlbum()) }
+        holdEnds()
+        compose.onNodeWithText("Copper Season").performScrollTo().performClick()
+        compose.saveScreen("library-album-de-320")
+    }
+
+    @Test
     fun theRingOfAnAlbumStopsAllThatStillLoadsAndThatOfASongOnlyTheSong() {
         show(copperSeason)
         compose.onNodeWithContentDescription("Cancel album downloads: Copper Season")
             .assertHeightIsAtLeast(48.dp).performClick()
         compose.onNodeWithText("Copper Season").performClick()
+        holdEnds()
         compose.saveScreen("transfers-loading")
         compose.onNodeWithText("44%").assertIsDisplayed()
         compose.onNodeWithContentDescription("Cancel download: Low Furnace").performClick()
@@ -377,7 +1212,7 @@ class TransfersSheetTest {
     fun anOpenAlbumStaysOpenWhenTheDownloadAboveItLeaves() {
         val amber = group(
             "Amber", FfiTransferSection.IN_PROGRESS,
-            item("Amber", "Senders", FfiTransferState.DOWNLOADING), note = FfiTransferNote.Downloading(90u),
+            item("Amber", "Senders", FfiTransferState.DOWNLOADING), notes = listOf(FfiTransferNote.Downloading(90u)),
         )
         show(amber, copperSeason)
         compose.onNodeWithText("Copper Season").performClick()
@@ -389,7 +1224,7 @@ class TransfersSheetTest {
         // Nor does it close when one of its songs moves it to another section.
         val failed = copperSeason.copy(
             section = FfiTransferSection.FAILED,
-            note = FfiTransferNote.Problem(FfiTransferProblem.SOURCE_OFFLINE),
+            notes = listOf(FfiTransferNote.Problem(FfiTransferProblem.SOURCE_OFFLINE)),
         )
         compose.runOnIdle { state.value = listing(failed) }
         compose.onNodeWithText("Kiln Weather").assertIsDisplayed()
@@ -403,12 +1238,14 @@ class TransfersSheetTest {
             item("Kiln Weather", "Marrow Choir", FfiTransferState.DOWNLOADING, "Copper Season", progress = 44.0),
             item("Low Furnace", "Marrow Choir", FfiTransferState.QUEUED, "Copper Season", progress = 0.0),
             item("Salt Lamp", "Marrow Choir", FfiTransferState.DOWNLOADING, "Copper Season", progress = 71.0),
-            note = FfiTransferNote.Problem(FfiTransferProblem.SOURCE_OFFLINE),
+            notes = listOf(
+                FfiTransferNote.Problem(FfiTransferProblem.SOURCE_OFFLINE), FfiTransferNote.StillDownloading(3u),
+            ),
             removable = listOf("Brass Orchard.flac"),
         )
         show(album, paperLanterns)
         compose.saveScreen("transfers-failed-loading")
-        compose.onNodeWithText("The source went offline ·").assertIsDisplayed()
+        compose.onNodeWithText("The source went offline\u00a0·").assertIsDisplayed()
         compose.onNodeWithText("3 still downloading").assertIsDisplayed()
         compose.onNodeWithContentDescription("More options for Copper Season").performClick()
         compose.focusSheet()
@@ -434,9 +1271,10 @@ class TransfersSheetTest {
             "Night Garden", FfiTransferSection.NEEDS_MATCH,
             item(names[0], "Hollow Pines", FfiTransferState.NEEDS_MATCH, "Night Garden"),
             item(names[1], "Hollow Pines", FfiTransferState.IN_LIBRARY, "Night Garden"),
-            note = FfiTransferNote.AlreadyIn(1u),
+            notes = listOf(FfiTransferNote.AlreadyIn(1u)),
         )
         compose.runOnIdle { state.value = listing(album) }
+        holdEnds()
         compose.onNodeWithText("Night Garden").performClick()
         val button = compose.onNodeWithText("Choose match").getUnclippedBoundsInRoot()
         val song = compose.onNodeWithText(names[1]).getUnclippedBoundsInRoot()
@@ -510,6 +1348,7 @@ class TransfersSheetTest {
                     answer = CompletableDeferred()
                     state.value = listing(kept)
                 }
+                holdEnds()
                 if (asks == "a match") {
                     compose.onNodeWithText("Choose match").performClick()
                 } else {
@@ -633,14 +1472,14 @@ class TransfersSheetTest {
             "Night Garden", FfiTransferSection.FAILED,
             item(names[0], "Hollow Pines", FfiTransferState.FAILED, "Night Garden"),
             item(names[1], "Hollow Pines", FfiTransferState.IN_LIBRARY, "Night Garden"),
-            note = FfiTransferNote.Problem(FfiTransferProblem.NOT_ADDED), kept = item(names[0], "", FfiTransferState.FAILED),
+            notes = listOf(FfiTransferNote.Problem(FfiTransferProblem.NOT_ADDED)), kept = item(names[0], "", FfiTransferState.FAILED),
             details = FfiTransferDetails(
                 results = listOf(
                     FfiTransferResult(FfiSongResult.Problem(FfiTransferProblem.NOT_ADDED, said), listOf(names[0])),
                     FfiTransferResult(FfiSongResult.InLibrary, listOf(names[1])),
                 ),
                 service = "Soulseek", sources = listOf("vinyl_attic"), sizeBytes = 64_000_000uL, speedBps = 0.0,
-                file = null, keptIn = "/downloads/Night Garden", output = "Skipping.",
+                file = null, keptIn = "/downloads/Night Garden", output = "Skipping.", lastCheck = null,
             ),
         )
         show(failed)
@@ -703,6 +1542,7 @@ class TransfersSheetTest {
         picker(
             finding.copy(choices = FfiMatchChoices(FfiMatchKind.ALBUM, listOf(match), missingTags = false)),
         )
+        holdEnds()
         compose.saveScreen("transfers-matches")
         compose.onNodeWithText("Use").performScrollTo().performClick()
         compose.onNodeWithText("Hide matches").performScrollTo().performClick()
@@ -745,6 +1585,7 @@ class TransfersSheetTest {
         picker(
             MatchPickerUiState("Cold Frame.flac", FfiMatchChoices(FfiMatchKind.ALBUM, matches, missingTags = false)),
         )
+        holdEnds()
         // At the lower edge of the sheet, so what comes under it is out of sight at first.
         compose.onAllNodesWithText("Use")[4].performScrollTo().performClick()
         val refusal = TransferRefusal(TransferRequest.IMPORT, "That release does not fit.")
@@ -800,6 +1641,7 @@ class TransfersSheetTest {
                 stoppingTransfers = emptySet(), transferRefusals = songs.associateWith { refusal },
             )
         }
+        holdEnds()
         compose.saveScreen("transfers-stop-refused")
         compose.onNodeWithText(refusal.reason).assertIsDisplayed()
         compose.onNodeWithContentDescription(ring).performClick()
@@ -812,7 +1654,7 @@ class TransfersSheetTest {
             group(
                 "Quiet Antenna", FfiTransferSection.IN_PROGRESS,
                 item("Quiet Antenna", "Fen", FfiTransferState.DOWNLOADING, progress = 62.0),
-                note = FfiTransferNote.Downloading(62u), percent = 62, lossyService = "YouTube Music",
+                notes = listOf(FfiTransferNote.Downloading(62u)), percent = 62, lossyService = "YouTube Music",
             ),
         )
         compose.saveScreen("transfers-lossy")
@@ -838,7 +1680,7 @@ class TransfersSheetTest {
     fun aRowKeepsTheFocusWhenTheOneAboveItLeavesTheCard() {
         val amber = group(
             "Amber", FfiTransferSection.IN_PROGRESS,
-            item("Amber", "Senders", FfiTransferState.DOWNLOADING), note = FfiTransferNote.Downloading(90u),
+            item("Amber", "Senders", FfiTransferState.DOWNLOADING), notes = listOf(FfiTransferNote.Downloading(90u)),
         )
         show(amber, quietAntenna)
         val ring = compose.onNodeWithContentDescription("Cancel download: Quiet Antenna")
@@ -846,6 +1688,19 @@ class TransfersSheetTest {
         ring.assertIsFocused()
         compose.runOnIdle { state.value = listing(quietAntenna) }
         ring.assertIsFocused()
+    }
+
+    @Test
+    fun aRowKeepsTheFocusWhenASectionComesAboveIt() {
+        val loading = group(
+            "Quiet Antenna", FfiTransferSection.IN_PROGRESS,
+            item("Quiet Antenna", "Senders", FfiTransferState.DOWNLOADING),
+        )
+        show(loading)
+        val stop = compose.onNodeWithContentDescription("Cancel download: Quiet Antenna")
+        stop.requestFocus()
+        compose.runOnIdle { state.value = listing(missing("Harbor Light", "Static Harbor"), loading) }
+        stop.assertIsFocused()
     }
 
     @Test
@@ -861,6 +1716,88 @@ class TransfersSheetTest {
         compose.focusSheet()
         compose.onNodeWithText("Kiln Weather").assertExists()
     }
+
+    private val sides = listOf("+w844dp-h390dp-land", "+w390dp-h844dp-port")
+
+    private fun openInActivity() {
+        compose.activityRule.scenario.onActivity { it.setContent { Sheet() } }
+        compose.focusSheet()
+    }
+
+    private fun turnTo(side: String) {
+        RuntimeEnvironment.setQualifiers(side)
+        compose.activityRule.scenario.recreate()
+        openInActivity()
+    }
+
+    @Test
+    fun aTurnedPhoneKeepsTheLinkThatWasTyped() {
+        state.value = listing(nightGarden).copy(
+            matchPickerState = MatchPickerUiState(
+                itemKey = "Cold Frame.flac",
+                choices = FfiMatchChoices(FfiMatchKind.ALBUM, emptyList(), missingTags = false),
+            ),
+        )
+        openInActivity()
+        val field = compose.onNode(hasSetTextAction())
+        field.performScrollTo().performTextInput("musicbrainz.org/release/r1")
+        for (side in sides) {
+            turnTo(side)
+            field.performScrollTo().assertTextContains("musicbrainz.org/release/r1")
+        }
+    }
+
+    /** The phone is turned as the system does it, each time with the list scrolled far down. */
+    private fun assertTurnsWithoutHarm(scale: Float) {
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        RuntimeEnvironment.setFontScale(scale)
+        val harbor = missing("Harbor Light", "Static Harbor")
+        val rest = arrayOf(copperSeason, *(1..12).map { nth ->
+            val title = "Quiet Antenna $nth"
+            group(title, FfiTransferSection.IN_PROGRESS, item(title, "Senders", FfiTransferState.DOWNLOADING))
+        }.toTypedArray())
+        fun turn(to: String) {
+            turnTo(to)
+            compose.onNodeWithText("Kiln Weather").assertExists()
+        }
+        fun scrollDown() = compose.onNodeWithText("Quiet Antenna 12").performScrollTo().assertIsDisplayed()
+
+        state.value = listing(nightGarden, harbor, *rest)
+        openInActivity()
+        compose.onNodeWithText("Copper Season").performScrollTo().performClick()
+        for (side in sides) {
+            // During a review, which hands the focus to the next card as it ends.
+            compose.runOnIdle { state.value = listing(nightGarden, harbor, *rest) }
+            scrollDown()
+            review(DiscardStep.Review("s1", files))
+            turn(side)
+            compose.onNodeWithText("Keep files").assertIsFocused()
+            compose.runOnIdle { state.value = listing(harbor, *rest) }
+            compose.focusSheet()
+            val button = compose.onNodeWithText("Check library again")
+            button.assertIsFocused()
+
+            // Right after a song was found, and once its heading has the focus.
+            val found = over("Harbor Light", "Static Harbor", FfiTransferState.IN_LIBRARY)
+            scrollDown()
+            compose.runOnUiThread { state.value = listing(*rest, found) }
+            turn(side)
+            compose.onNodeWithText("Completed").assert(!isFocused())
+            compose.runOnIdle { state.value = listing(harbor, *rest) }
+            button.requestFocus()
+            scrollDown()
+            compose.runOnIdle { state.value = listing(*rest, found) }
+            compose.onNodeWithText("Completed").assertIsFocused()
+            turn(side)
+            compose.onNodeWithText("Completed").assert(!isFocused())
+        }
+    }
+
+    @Test
+    fun aTurnedPhoneKeepsTheSheet() = assertTurnsWithoutHarm(1f)
+
+    @Test
+    fun aTurnedPhoneWithLargeTextKeepsTheSheet() = assertTurnsWithoutHarm(2f)
 
     /** With letters of twice their size, every word keeps to the lines of the list. */
     private fun assertLargeTextKeepsItsMargin(name: String, clear: String, cancelled: String) {
@@ -954,13 +1891,22 @@ class TransfersSheetTest {
     }
 
     @Test
+    @Config(qualifiers = "de-w800dp-h1280dp-xhdpi")
+    fun onATabletAllButtonsStartOnOneLine() {
+        show(nightGarden, missing("Harbor Light", "Static Harbor"), lowWater, glasshouse, byTouch = true)
+        compose.saveScreen("library-tablet-de")
+        val places = listOf(
+            "Treffer wählen", "Mediathek erneut prüfen", "Erneut versuchen", "Aus der Liste entfernen",
+        ).map { word -> compose.onNodeWithText(word).getUnclippedBoundsInRoot().let { it.left to it.right } }
+        assertEquals("$places", 1, places.toSet().size)
+    }
+
+    @Test
     @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
     fun theConsequencesStayAboveTheActionsOnANarrowGermanPhone() {
         show(nightGarden, paperLanterns)
         compose.saveScreen("transfers-de-320")
-        // No room for the words, so the check stands for them.
-        compose.onNodeWithText("In Mediathek").assertDoesNotExist()
-        compose.onNodeWithContentDescription("In Mediathek").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("In Mediathek").performScrollTo().assertIsDisplayed()
         review(DiscardStep.Review("s1", files))
         compose.saveScreen("review-de-320")
         val (keep, delete) = tops("Dateien behalten", "4 Dateien löschen")

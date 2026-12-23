@@ -56,6 +56,19 @@ pub(crate) fn give_focus(dom: &mut VirtualDom, target: ElementId) {
     fire(dom, "focus", data, target);
 }
 
+/// Presses the button of the mouse down on `target`, and tells whether the browser's own action,
+/// which moves the keyboard focus, is still on.
+pub(crate) fn press(dom: &mut VirtualDom, target: ElementId) -> bool {
+    let data = PlatformEventData::new(Box::<SerializedMouseData>::default());
+    fire(dom, "mousedown", data, target)
+}
+
+/// Gives `target`, or something in it, the keyboard focus and runs what that starts.
+pub(crate) fn focus_in(dom: &mut VirtualDom, target: ElementId) {
+    let data = PlatformEventData::new(Box::<SerializedFocusData>::default());
+    fire(dom, "focusin", data, target);
+}
+
 /// Presses Escape at `target` and runs what that starts.
 pub(crate) fn press_escape(dom: &mut VirtualDom, target: ElementId) {
     key_down(dom, target, Key::Escape, Code::Escape, false);

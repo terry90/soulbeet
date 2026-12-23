@@ -404,12 +404,21 @@ pub(super) struct AskedHere(pub CopyValue<bool>);
 
 /// Why the last load or import failed. It is there before it has text, so it is read out.
 #[component]
-pub fn PickerNotice(text: Option<String>) -> Element {
+pub fn PickerNotice(
+    text: Option<String>,
+    /// Nothing went wrong.
+    #[props(default)]
+    quiet: bool,
+) -> Element {
     let asked_here = try_use_context::<AskedHere>();
     let is_awaited = move || asked_here.is_none_or(|asked| *asked.0.peek());
+    let tone = match quiet {
+        true => "text-beet-text-secondary",
+        false => "text-beet-crimson-text",
+    };
     rsx! {
         p {
-            class: if text.is_some() { "w-full mt-[10px] text-[13px] text-beet-crimson-text break-words" } else { "sr-only" },
+            class: if text.is_some() { "w-full mt-[10px] text-[13px] {tone} break-words" } else { "sr-only" },
             role: "status",
             aria_live: "polite",
             if let Some(text) = &text {

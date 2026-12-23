@@ -14,8 +14,7 @@ use dioxus::prelude::*;
 use shared::backends::BackendMeta;
 use shared::client::NavidromeSessionInfo;
 use shared::download::{
-    AcquireAndPlayRequest, AutoDownloadEvent, DirectSearchScope, DownloadProgress, DownloadQuery,
-    DownloadState,
+    AcquireAndPlayRequest, AutoDownloadEvent, DirectSearchScope, DownloadQuery,
 };
 use shared::metadata::{
     AlbumEdition, ArtistCatalog, CatalogAlbum, CatalogAlbumDetail, CatalogArtist, CatalogProvider,
@@ -26,6 +25,7 @@ use shared::search_norm::{
     album_dedup_key, base_song_title_key, canonical_artist_key, classify_track_variant,
     fold_search_text, track_dedup_key, TrackVariantKind,
 };
+use shared::transfers::ListedSongs;
 use soulbeet_i18n::{use_i18n, Translator};
 #[cfg(test)]
 use soulbeet_i18n::Locale;
@@ -35,8 +35,8 @@ use ui::{
     DownloadOptions, DownloadRowState, FallbackToast, FallbackToastData, IconCheck,
     IconChevronLeft, IconDisc3, IconDownload, IconLoader, IconMusic, IconPlay, IconRefreshCw,
     IconSearch, IconSlidersHorizontal, IconSparkles, IconWifiOff, IconX, PickMessage,
-    PickNoticeCard, PlayerTrack, SearchPrefill, SearchReset, SongDecision, StudioMenuButton, StudioMenuItem,
-    SystemStatus, TrackIndex, TrackRow, TrackRowState,
+    PickNoticeCard, PlayerTrack, SearchPrefill, SearchReset, SignPill, SongDecision, StudioMenuButton,
+    StudioMenuItem, SystemStatus, TrackIndex, TrackRow, TrackRowState,
 };
 
 use crate::auth::use_auth;
@@ -250,50 +250,59 @@ impl Display for SearchRouteQuery {
     }
 }
 
-/// Derives persistent download state for a catalog track from both local search state and
-/// `studio.downloads`, so returning to `/search?q=...` still reflects active/completed items.
-fn resolve_catalog_track_download_state(
-    local_state: DownloadRowState,
+/// Where a catalog song stands: on the Transfers list, else in what was asked for here.
+fn catalog_track_state(
+    listed: &ListedSongs,
+    asked: Option<&DownloadRowState>,
     folder_missing: bool,
-    downloads: &HashMap<String, DownloadProgress>,
-    artist: &str,
-    title: &str,
+    track: &CatalogTrack,
 ) -> DownloadRowState {
+    let is_pending = asked.is_some_and(DownloadRowState::is_pending);
+    let song = (track.artist.as_str(), track.title.as_str());
+    let status = listed.status_beside(song, track.album_title.as_deref(), is_pending);
+    match status.and_then(DownloadRowState::of_listed) {
+        Some(state) if state.opens_transfers() => state,
+        _ if folder_missing => DownloadRowState::Disabled,
+        Some(state) => state,
+        None => asked.cloned().unwrap_or_default(),
+    }
+}
+
+/// How Instant Play of a song goes. That it failed counts no more once the song came another way.
+fn catalog_acquire_entry(
+    listed: &ListedSongs,
+    asked: &HashMap<String, AcquireTrackState>,
+    track: &CatalogTrack,
+) -> Option<AcquireTrackState> {
+    let (artist, title) = (track.artist.as_str(), track.title.as_str());
+    let key = acquire_key(track.mbid.as_deref(), Some(&track.id), artist, title);
+    let entry = asked.get(&key)?;
+    let is_pending = !matches!(entry.badge, AcquireStageBadge::Failed { .. });
+    let album = track.album_title.as_deref();
+    let status = listed.status_beside((artist, title), album, is_pending);
+    let is_over = !is_pending && status.and_then(AcquireStageBadge::of_listed).is_some();
+    (!is_over).then(|| entry.clone())
+}
+
+/// The same for an album. Of what is on the list only songs that need attention count, since
+/// downloading the album would bring them a second time.
+fn catalog_album_state(
+    listed: &ListedSongs,
+    asked: Option<&DownloadRowState>,
+    folder_missing: bool,
+    album: &CatalogAlbum,
+    tracks: &[CatalogTrack],
+) -> DownloadRowState {
+    let songs = tracks
+        .iter()
+        .map(|track| (track.artist.as_str(), track.title.as_str()));
+    if listed.misses_songs_of(&album.artist, &album.title, songs) {
+        return DownloadRowState::NeedsAttention;
+    }
     if folder_missing {
         return DownloadRowState::Disabled;
     }
-    if !matches!(local_state, DownloadRowState::Idle) {
-        return local_state;
-    }
-    let norm_title = fold_search_text(title);
-    let norm_artist = fold_search_text(artist);
-    if norm_title.is_empty() {
-        return local_state;
-    }
-    let mut saw_done = false;
-    for dl in downloads.values() {
-        let haystack = fold_search_text(&dl.item);
-        if !haystack.contains(&norm_title) {
-            continue;
-        }
-        if !norm_artist.is_empty() && !haystack.contains(&norm_artist) {
-            continue;
-        }
-        match dl.state {
-            DownloadState::Queued
-            | DownloadState::InProgress
-            | DownloadState::Completed
-            | DownloadState::ImportQueued(_)
-            | DownloadState::Importing => return DownloadRowState::Downloading,
-            DownloadState::Imported => saw_done = true,
-            _ => {}
-        }
-    }
-    if saw_done {
-        DownloadRowState::Done
-    } else {
-        local_state
-    }
+    asked.cloned().unwrap_or_default()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -634,6 +643,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
     let mut user_folder = use_signal::<Option<Folder>>(|| None);
     let mut folder_checked = use_signal(|| false);
     let mut download_states = use_signal::<HashMap<String, DownloadRowState>>(HashMap::new);
+    let listed = use_memo(move || ListedSongs::of(studio.downloads.read().values()));
     let mut batch_to_item = use_signal::<HashMap<String, String>>(HashMap::new);
     let mut batch_to_name = use_signal::<HashMap<String, String>>(HashMap::new);
     let mut batch_to_query = use_signal::<HashMap<String, DownloadQuery>>(HashMap::new);
@@ -2194,21 +2204,17 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                         {
                                                             let track_for_src = track.clone();
                                                             let track_for_dl = track.clone();
-                                                            let dl_state = download_states.read().get(&track.id).cloned().unwrap_or_default();
-                                                            let eff_state = resolve_catalog_track_download_state(
-                                                                dl_state,
+                                                            let eff_state = catalog_track_state(
+                                                                &listed.read(),
+                                                                download_states.read().get(&track.id),
                                                                 folder_missing,
-                                                                &studio.downloads.read(),
-                                                                &track.artist,
-                                                                &track.title,
+                                                                track,
                                                             );
-                                                            let key = acquire_key(
-                                                                track.mbid.as_deref(),
-                                                                Some(&track.id),
-                                                                &track.artist,
-                                                                &track.title,
+                                                            let acq_entry = catalog_acquire_entry(
+                                                                &listed.read(),
+                                                                &acquire_map,
+                                                                track,
                                                             );
-                                                            let acq_entry = acquire_map.get(&key).cloned();
                                                             let acq_req = build_acquire_request(track);
                                                             let acq_track_id = track.id.clone();
                                                             let artist_id_click = track.artist_id.clone().unwrap_or_default();
@@ -2220,6 +2226,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                                         track: track.clone(),
                                                                         acquire_entry: acq_entry,
                                                                         download_state: eff_state,
+                                                                        on_show_transfers: move |()| studio.open_downloads_drawer(),
                                                                         on_acquire_and_play: move |_| {
                                                                             studio.trigger_acquire_and_play(
                                                                                 auth,
@@ -2293,8 +2300,13 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                             } else {
                                                                 None
                                                             };
-                                                            let dl_state = download_states.read().get(&aid).cloned().unwrap_or_default();
-                                                            let eff_state = if folder_missing { DownloadRowState::Disabled } else { dl_state };
+                                                            let eff_state = catalog_album_state(
+                                                                &listed.read(),
+                                                                download_states.read().get(&aid),
+                                                                folder_missing,
+                                                                album,
+                                                                detail.as_ref().map_or(&[], |detail| &detail.tracks),
+                                                            );
                                                             let alb_src = album.clone();
                                                             let alb_dl = album.clone();
                                                             let alb_ed = album.clone();
@@ -2325,6 +2337,8 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                                         detail,
                                                                         download_state: eff_state,
                                                                         download_states,
+                                                                        listed,
+                                                                        on_show_transfers: move |()| studio.open_downloads_drawer(),
                                                                         acquire_map: acquire_map.clone(),
                                                                         has_folder: download_allowed,
                                                                         on_toggle: move |_| toggle_expand_album(aid.clone()),
@@ -2445,16 +2459,13 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                             let alb_ed_title = alb.title.clone();
                                             let alb_ed_artist = alb.artist.clone();
                                             let alb_ed_ret = return_to_artist.clone();
-                                            let alb_dl_state = download_states
-                                                .read()
-                                                .get(&alb.id)
-                                                .cloned()
-                                                .unwrap_or_default();
-                                            let alb_eff_state = if folder_missing {
-                                                DownloadRowState::Disabled
-                                            } else {
-                                                alb_dl_state
-                                            };
+                                            let alb_eff_state = catalog_album_state(
+                                                &listed.read(),
+                                                download_states.read().get(&alb.id),
+                                                folder_missing,
+                                                &alb,
+                                                &det.tracks,
+                                            );
 
                                             rsx! {
                                                 // Album header
@@ -2502,18 +2513,21 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                             IconDisc3 { size: 13 }
                                                             span { "{t.search_editions_btn()}" }
                                                         }
-                                                        button {
-                                                            r#type: "button",
-                                                            class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-full bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
-                                                            onclick: move |evt: MouseEvent| {
-                                                                evt.stop_propagation();
-                                                                open_source_picker(DownloadQuery::new(vec![]).album(alb_src.to_album()));
-                                                            },
-                                                            IconSlidersHorizontal { size: 13 }
-                                                            span { "{t.search_download_options()}" }
+                                                        if !alb_eff_state.opens_transfers() {
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-full bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
+                                                                onclick: move |evt: MouseEvent| {
+                                                                    evt.stop_propagation();
+                                                                    open_source_picker(DownloadQuery::new(vec![]).album(alb_src.to_album()));
+                                                                },
+                                                                IconSlidersHorizontal { size: 13 }
+                                                                span { "{t.search_download_options()}" }
+                                                            }
                                                         }
                                                         DownloadIcon {
                                                             state: alb_eff_state,
+                                                            on_show_transfers: move |()| studio.open_downloads_drawer(),
                                                             on_download: move |_| {
                                                                 handle_auto_download(
                                                                     alb_dl.id.clone(),
@@ -2540,23 +2554,17 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                                 let track_src = track.clone();
                                                                 let track_src_pick = track.clone();
                                                                 let track_dl = track.clone();
-                                                                let dl_state = download_states
-                                                                    .read()
-                                                                    .get(&track.id)
-                                                                    .cloned()
-                                                                    .unwrap_or_default();
-                                                                let eff_state = if folder_missing {
-                                                                    DownloadRowState::Disabled
-                                                                } else {
-                                                                    dl_state
-                                                                };
-                                                                let key = acquire_key(
-                                                                    track.mbid.as_deref(),
-                                                                    Some(&track.id),
-                                                                    &track.artist,
-                                                                    &track.title,
+                                                                let eff_state = catalog_track_state(
+                                                                    &listed.read(),
+                                                                    download_states.read().get(&track.id),
+                                                                    folder_missing,
+                                                                    track,
                                                                 );
-                                                                let acq_entry = acquire_map.get(&key).cloned();
+                                                                let acq_entry = catalog_acquire_entry(
+                                                                    &listed.read(),
+                                                                    &acquire_map,
+                                                                    track,
+                                                                );
                                                                 let stage = acq_entry.as_ref().map(|e| e.badge.clone());
                                                                 let manual_choice = acq_entry.and_then(|e| e.manual_choice);
                                                                 let in_flight = stage
@@ -2591,30 +2599,33 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                                             }
                                                                         }
                                                                         div { class: "flex items-center gap-1 shrink-0",
-                                                                            AcquireActionPill {
-                                                                                stage,
-                                                                                manual_choice,
-                                                                                recording_mbid: track.mbid.clone(),
-                                                                                catalog_id: Some(track.id.clone()),
-                                                                                artist: track.artist.clone(),
-                                                                                title: track.title.clone(),
-                                                                                compact: true,
-                                                                                on_acquire: move |_| {
-                                                                                    let req = build_acquire_request(&track_acq);
-                                                                                    studio.trigger_acquire_and_play(
-                                                                                        auth,
-                                                                                        player,
-                                                                                        req,
-                                                                                        Some(track_acq.id.clone()),
-                                                                                    );
-                                                                                },
-                                                                                on_pick_source: move |modal: ManualChoiceModalState| {
-                                                                                    studio.manual_choice_modal.set(Some(modal));
-                                                                                },
+                                                                            if !eff_state.opens_transfers() {
+                                                                                AcquireActionPill {
+                                                                                    stage,
+                                                                                    manual_choice,
+                                                                                    recording_mbid: track.mbid.clone(),
+                                                                                    catalog_id: Some(track.id.clone()),
+                                                                                    artist: track.artist.clone(),
+                                                                                    title: track.title.clone(),
+                                                                                    compact: true,
+                                                                                    on_acquire: move |_| {
+                                                                                        let req = build_acquire_request(&track_acq);
+                                                                                        studio.trigger_acquire_and_play(
+                                                                                            auth,
+                                                                                            player,
+                                                                                            req,
+                                                                                            Some(track_acq.id.clone()),
+                                                                                        );
+                                                                                    },
+                                                                                    on_pick_source: move |modal: ManualChoiceModalState| {
+                                                                                        studio.manual_choice_modal.set(Some(modal));
+                                                                                    },
+                                                                                }
                                                                             }
                                                                             AlbumTrackOverflowActions {
                                                                                 track_title: track.title.clone(),
                                                                                 download_state: eff_state,
+                                                                                on_show_transfers: move |()| studio.open_downloads_drawer(),
                                                                                 on_download: move |_| {
                                                                                     handle_auto_download(
                                                                                         track_dl.id.clone(),
@@ -3115,21 +3126,17 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                     {
                                                         let track_for_src = track.clone();
                                                         let track_for_dl = track.clone();
-                                                        let dl_state = download_states.read().get(&track.id).cloned().unwrap_or_default();
-                                                        let eff_state = resolve_catalog_track_download_state(
-                                                            dl_state,
+                                                        let eff_state = catalog_track_state(
+                                                            &listed.read(),
+                                                            download_states.read().get(&track.id),
                                                             folder_missing,
-                                                            &studio.downloads.read(),
-                                                            &track.artist,
-                                                            &track.title,
+                                                            track,
                                                         );
-                                                        let key = acquire_key(
-                                                            track.mbid.as_deref(),
-                                                            Some(&track.id),
-                                                            &track.artist,
-                                                            &track.title,
+                                                        let acq_entry = catalog_acquire_entry(
+                                                            &listed.read(),
+                                                            &acquire_map,
+                                                            track,
                                                         );
-                                                        let acq_entry = acquire_map.get(&key).cloned();
                                                         let acq_req = build_acquire_request(track);
                                                         let acq_track_id = track.id.clone();
                                                         let art_id = track.artist_id.clone().unwrap_or_default();
@@ -3144,6 +3151,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                                     track: track.clone(),
                                                                     acquire_entry: acq_entry,
                                                                     download_state: eff_state,
+                                                                    on_show_transfers: move |()| studio.open_downloads_drawer(),
                                                                     on_acquire_and_play: move |_| {
                                                                         studio.trigger_acquire_and_play(
                                                                             auth,
@@ -3203,8 +3211,13 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                         let aid = album.id.clone();
                                                         let alb_title_open = album.title.clone();
                                                         let alb_artist_open = album.artist.clone();
-                                                        let dl_state = download_states.read().get(&aid).cloned().unwrap_or_default();
-                                                        let eff_state = if folder_missing { DownloadRowState::Disabled } else { dl_state };
+                                                        let eff_state = catalog_album_state(
+                                                            &listed.read(),
+                                                            download_states.read().get(&aid),
+                                                            folder_missing,
+                                                            album,
+                                                            &[],
+                                                        );
                                                         let alb_src = album.clone();
                                                         let alb_dl = album.clone();
                                                         let alb_ed = album.clone();
@@ -3234,6 +3247,8 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                                     detail: None,
                                                                     download_state: eff_state,
                                                                     download_states,
+                                                                    listed,
+                                                                    on_show_transfers: move |()| studio.open_downloads_drawer(),
                                                                     acquire_map: acquire_map.clone(),
                                                                     has_folder: download_allowed,
                                                                     on_toggle: move |_| {
@@ -3577,6 +3592,7 @@ struct CatalogTrackRowProps {
     track: CatalogTrack,
     acquire_entry: Option<AcquireTrackState>,
     download_state: DownloadRowState,
+    on_show_transfers: EventHandler<()>,
     on_acquire_and_play: EventHandler<()>,
     on_pick_acquire_source: EventHandler<ManualChoiceModalState>,
     on_artist_click: EventHandler<()>,
@@ -3613,6 +3629,8 @@ fn CatalogTrackRow(props: CatalogTrackRowProps) -> Element {
         let stage = stage.clone();
         let manual_choice = manual_choice.clone();
         let on_acquire = props.on_acquire_and_play;
+        let on_show_transfers = props.on_show_transfers;
+        let opens_transfers = props.download_state.opens_transfers();
         let on_pick = props.on_pick_acquire_source;
         let mbid = mbid_for_pick.clone();
         let catalog_id = catalog_id_for_pick.clone();
@@ -3621,6 +3639,7 @@ fn CatalogTrackRow(props: CatalogTrackRowProps) -> Element {
         move |evt: MouseEvent| {
             evt.stop_propagation();
             match &stage {
+                _ if opens_transfers => on_show_transfers.call(()),
                 Some(s) if s.is_in_flight() => {}
                 Some(AcquireStageBadge::NeedsManualChoice { .. }) => {
                     if let Some((search_id, groups)) = manual_choice.clone() {
@@ -3645,6 +3664,12 @@ fn CatalogTrackRow(props: CatalogTrackRowProps) -> Element {
         props.download_state,
         DownloadRowState::Idle | DownloadRowState::Disabled
     );
+    let opens_transfers = props.download_state.opens_transfers();
+    let art_label = if opens_transfers {
+        format!("{}: {}", track.title, t.activity_tab_transfers())
+    } else {
+        t.track_row_acquire_play_track_aria(&track.title)
+    };
 
     rsx! {
         div {
@@ -3654,7 +3679,7 @@ fn CatalogTrackRow(props: CatalogTrackRowProps) -> Element {
             button {
                 r#type: "button",
                 class: "relative w-10 h-10 sm:w-11 sm:h-11 shrink-0 bg-beet-surface border border-beet-border-subtle rounded-[6px] flex items-center justify-center overflow-hidden cursor-pointer disabled:cursor-default",
-                aria_label: t.track_row_acquire_play_track_aria(&track.title),
+                aria_label: "{art_label}",
                 disabled: in_flight,
                 onclick: on_art_click,
                 if let Some(url) = active_cover_url {
@@ -3673,7 +3698,7 @@ fn CatalogTrackRow(props: CatalogTrackRowProps) -> Element {
                 } else {
                     IconMusic { size: 18, class: "text-beet-text-disabled".to_string() }
                 }
-                if !in_flight {
+                if !in_flight && !opens_transfers {
                     span { class: "absolute inset-0 bg-beet-canvas/45 sm:bg-beet-canvas/65 opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 [@media(pointer:coarse)]:opacity-100 transition-opacity flex items-center justify-center text-beet-leaf-text",
                         IconPlay { size: 15, filled: true, class: "ml-0.5".to_string() }
                     }
@@ -3736,16 +3761,18 @@ fn CatalogTrackRow(props: CatalogTrackRowProps) -> Element {
 
             // Calm right actions: single primary Acquire & Play pill + unified `...` overflow menu
             div { class: "flex items-center gap-1.5 shrink-0",
-                AcquireActionPill {
-                    stage,
-                    manual_choice,
-                    recording_mbid: mbid_for_pick,
-                    catalog_id: catalog_id_for_pick,
-                    artist: artist_for_pick,
-                    title: title_for_pick,
-                    compact: false,
-                    on_acquire: props.on_acquire_and_play,
-                    on_pick_source: props.on_pick_acquire_source,
+                if !opens_transfers {
+                    AcquireActionPill {
+                        stage,
+                        manual_choice,
+                        recording_mbid: mbid_for_pick,
+                        catalog_id: catalog_id_for_pick,
+                        artist: artist_for_pick,
+                        title: title_for_pick,
+                        compact: false,
+                        on_acquire: props.on_acquire_and_play,
+                        on_pick_source: props.on_pick_acquire_source,
+                    }
                 }
 
                 if show_download_badge {
@@ -3753,29 +3780,33 @@ fn CatalogTrackRow(props: CatalogTrackRowProps) -> Element {
                         state: props.download_state.clone(),
                         on_download: props.on_download,
                         on_pick_source: Some(props.on_search_sources),
+                        on_show_transfers: props.on_show_transfers,
                     }
                 }
 
-                StudioMenuButton {
-                    label: t.search_more_options_for(&track.title),
-                    class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-[8px] text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high",
-                    size: 16,
-                    title: track.title.clone(),
-                    subtitle: track.artist.clone(),
-                    StudioMenuItem {
-                        icon: rsx! { IconSlidersHorizontal { size: 16 } },
-                        label: t.search_pick_source_manually(),
-                        on_pick: props.on_search_sources,
-                    }
-                    if has_folder {
+                // Its menu offers nothing but downloads.
+                if !opens_transfers {
+                    StudioMenuButton {
+                        label: t.search_more_options_for(&track.title),
+                        class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-[8px] text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high",
+                        size: 16,
+                        title: track.title.clone(),
+                        subtitle: track.artist.clone(),
                         StudioMenuItem {
-                            icon: rsx! { IconDownload { size: 16 } },
-                            label: t.search_download_to_library(),
-                            on_pick: props.on_download,
+                            icon: rsx! { IconSlidersHorizontal { size: 16 } },
+                            label: t.search_pick_source_manually(),
+                            on_pick: props.on_search_sources,
                         }
-                    } else {
-                        p { class: "max-w-[272px] px-[10px] py-[8px] text-[12px] leading-[17px] text-beet-text-tertiary",
-                            "{t.search_configure_folder_direct_dl()}"
+                        if has_folder {
+                            StudioMenuItem {
+                                icon: rsx! { IconDownload { size: 16 } },
+                                label: t.search_download_to_library(),
+                                on_pick: props.on_download,
+                            }
+                        } else {
+                            p { class: "max-w-[272px] px-[10px] py-[8px] text-[12px] leading-[17px] text-beet-text-tertiary",
+                                "{t.search_configure_folder_direct_dl()}"
+                            }
                         }
                     }
                 }
@@ -3796,6 +3827,7 @@ fn CatalogTrackRow(props: CatalogTrackRowProps) -> Element {
 fn AlbumTrackOverflowActions(
     track_title: String,
     download_state: DownloadRowState,
+    on_show_transfers: EventHandler<()>,
     on_download: EventHandler<()>,
     on_pick_source: EventHandler<()>,
     on_pick_source_badge: EventHandler<()>,
@@ -3806,6 +3838,7 @@ fn AlbumTrackOverflowActions(
         download_state,
         DownloadRowState::Idle | DownloadRowState::Disabled
     );
+    let opens_transfers = download_state.opens_transfers();
 
     rsx! {
         if show_badge {
@@ -3813,24 +3846,28 @@ fn AlbumTrackOverflowActions(
                 state: download_state,
                 on_download,
                 on_pick_source: Some(on_pick_source_badge),
+                on_show_transfers,
             }
         }
-        StudioMenuButton {
-            label: t.search_more_options_for(&track_title),
-            class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-[8px] text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high",
-            size: 16,
-            title: track_title.clone(),
-            if has_folder {
-                StudioMenuItem {
-                    icon: rsx! { IconDownload { size: 16 } },
-                    label: t.search_download_to_library(),
-                    on_pick: on_download,
+        // Its menu offers nothing but downloads.
+        if !opens_transfers {
+            StudioMenuButton {
+                label: t.search_more_options_for(&track_title),
+                class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-[8px] text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high",
+                size: 16,
+                title: track_title.clone(),
+                if has_folder {
+                    StudioMenuItem {
+                        icon: rsx! { IconDownload { size: 16 } },
+                        label: t.search_download_to_library(),
+                        on_pick: on_download,
+                    }
                 }
-            }
-            StudioMenuItem {
-                icon: rsx! { IconSlidersHorizontal { size: 16 } },
-                label: t.search_pick_source_manually(),
-                on_pick: on_pick_source,
+                StudioMenuItem {
+                    icon: rsx! { IconSlidersHorizontal { size: 16 } },
+                    label: t.search_pick_source_manually(),
+                    on_pick: on_pick_source,
+                }
             }
         }
     }
@@ -3852,66 +3889,52 @@ struct AcquireActionPillProps {
 #[component]
 fn AcquireActionPill(props: AcquireActionPillProps) -> Element {
     let t = use_i18n();
-    let h_cls = if props.compact {
-        "min-h-[36px] py-1.5 px-2.5"
+    let room = if props.compact {
+        "sm:px-2.5"
     } else {
-        "min-h-[36px] py-1.5 px-3"
+        "sm:px-3"
     };
     match &props.stage {
         Some(stage) if stage.is_in_flight() => rsx! {
-            span {
-                class: "inline-flex items-center gap-1.5 {h_cls} rounded-full bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text tabular-nums-mono text-[10px] font-semibold uppercase tracking-wide shrink-0",
-                IconLoader { size: 12 }
-                span { "{stage.badge_label_localized(t)}" }
+            SignPill {
+                sign: rsx! { IconLoader { size: 12 } },
+                words: stage.badge_label_localized(t),
+                class: "gap-1.5 {room} bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text tabular-nums-mono text-[10px] font-semibold uppercase tracking-wide",
             }
         },
         Some(AcquireStageBadge::NeedsManualChoice { message }) => {
-            let tip = message
-                .clone()
-                .unwrap_or_else(|| t.search_pick_a_source().to_string());
-            let manual_choice = props.manual_choice.clone();
-            let mbid = props.recording_mbid.clone();
-            let catalog_id = props.catalog_id.clone();
-            let artist = props.artist.clone();
-            let title = props.title.clone();
+            let tip = (message.clone()).unwrap_or_else(|| t.search_pick_a_source().to_string());
             rsx! {
-                button {
-                    r#type: "button",
-                    title: "{tip}",
-                    class: "inline-flex items-center gap-1.5 {h_cls} rounded-full bg-beet-accent-surface border border-beet-accent/40 text-beet-accent-text hover:bg-beet-accent-solid hover:text-beet-text-primary text-[11px] font-semibold transition-colors cursor-pointer shrink-0",
-                    onclick: move |evt: MouseEvent| {
-                        evt.stop_propagation();
-                        if let Some((search_id, groups)) = manual_choice.clone() {
+                SignPill {
+                    sign: rsx! { IconSlidersHorizontal { size: 12 } },
+                    words: t.search_pick_source_title_case(),
+                    tip,
+                    class: "gap-1.5 {room} bg-beet-accent-surface border border-beet-accent/40 text-beet-accent-text hover:bg-beet-accent-solid hover:text-beet-text-primary text-[11px] font-semibold transition-colors",
+                    onclick: move |()| {
+                        if let Some((search_id, groups)) = props.manual_choice.clone() {
                             props.on_pick_source.call(ManualChoiceModalState {
-                                recording_mbid: mbid.clone(),
-                                catalog_id: catalog_id.clone(),
-                                artist: artist.clone(),
-                                title: title.clone(),
+                                recording_mbid: props.recording_mbid.clone(),
+                                catalog_id: props.catalog_id.clone(),
+                                artist: props.artist.clone(),
+                                title: props.title.clone(),
                                 search_id,
                                 groups,
                             });
                         }
                     },
-                    IconSlidersHorizontal { size: 12 }
-                    span { "{t.search_pick_source_title_case()}" }
                 }
             }
         }
         Some(AcquireStageBadge::Failed { message }) => {
-            let tip = message
-                .clone()
-                .unwrap_or_else(|| t.search_retry_acquire_play().to_string());
+            let tip =
+                (message.clone()).unwrap_or_else(|| t.search_retry_acquire_play().to_string());
             rsx! {
-                button {
-                    r#type: "button",
-                    title: "{tip}",
-                    class: "inline-flex items-center gap-1.5 {h_cls} rounded-full bg-beet-crimson-surface border border-beet-crimson-text/35 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-beet-text-primary text-[11px] font-semibold transition-colors cursor-pointer shrink-0",
-                    onclick: move |evt: MouseEvent| {
-                        evt.stop_propagation();
-                        props.on_acquire.call(());
-                    },
-                    IconRefreshCw { size: 12 }
-                    span { "{t.modal_retry()}" }
+                SignPill {
+                    sign: rsx! { IconRefreshCw { size: 12 } },
+                    words: t.modal_retry(),
+                    tip,
+                    class: "gap-1.5 {room} bg-beet-crimson-surface border border-beet-crimson-text/35 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-beet-text-primary text-[11px] font-semibold transition-colors",
+                    onclick: props.on_acquire,
                 }
             }
         }
@@ -3920,7 +3943,7 @@ fn AcquireActionPill(props: AcquireActionPillProps) -> Element {
                 r#type: "button",
                 aria_label: t.track_row_acquire_and_play_lower(),
                 title: t.track_row_acquire_and_play(),
-                class: "inline-flex items-center gap-1.5 {h_cls} rounded-full bg-beet-leaf-surface border border-beet-leaf/25 text-beet-leaf-text hover:bg-beet-leaf-solid hover:text-beet-leaf-ink text-[11px] font-semibold transition-colors cursor-pointer shrink-0",
+                class: "inline-flex items-center justify-center gap-1.5 min-w-[36px] min-h-[36px] py-1.5 {room} rounded-full bg-beet-leaf-surface border border-beet-leaf/25 text-beet-leaf-text hover:bg-beet-leaf-solid hover:text-beet-leaf-ink text-[11px] font-semibold transition-colors cursor-pointer shrink-0",
                 onclick: move |evt: MouseEvent| {
                     evt.stop_propagation();
                     props.on_acquire.call(());
@@ -3941,6 +3964,8 @@ struct CatalogAlbumRowProps {
     detail: Option<CatalogAlbumDetail>,
     download_state: DownloadRowState,
     download_states: Signal<HashMap<String, DownloadRowState>>,
+    listed: Memo<ListedSongs>,
+    on_show_transfers: EventHandler<()>,
     acquire_map: HashMap<String, AcquireTrackState>,
     has_folder: bool,
     on_toggle: EventHandler<()>,
@@ -4058,18 +4083,20 @@ fn CatalogAlbumRow(props: CatalogAlbumRowProps) -> Element {
                         }
                     }
 
-                    button {
-                        r#type: "button",
-                        class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full inline-flex items-center justify-center hover:bg-beet-surface-highest transition-colors cursor-pointer group/src",
-                        aria_label: t.search_download_options(),
-                        title: t.search_download_options(),
-                        onclick: move |evt: MouseEvent| {
-                            evt.stop_propagation();
-                            props.on_search_sources.call(());
-                        },
-                        IconSlidersHorizontal {
-                            size: 15,
-                            class: "text-beet-text-secondary group-hover/src:text-beet-text-primary transition-colors".to_string(),
+                    if !props.download_state.opens_transfers() {
+                        button {
+                            r#type: "button",
+                            class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full inline-flex items-center justify-center hover:bg-beet-surface-highest transition-colors cursor-pointer group/src",
+                            aria_label: t.search_download_options(),
+                            title: t.search_download_options(),
+                            onclick: move |evt: MouseEvent| {
+                                evt.stop_propagation();
+                                props.on_search_sources.call(());
+                            },
+                            IconSlidersHorizontal {
+                                size: 15,
+                                class: "text-beet-text-secondary group-hover/src:text-beet-text-primary transition-colors".to_string(),
+                            }
                         }
                     }
 
@@ -4077,6 +4104,7 @@ fn CatalogAlbumRow(props: CatalogAlbumRowProps) -> Element {
                         state: props.download_state.clone(),
                         on_download: props.on_download,
                         on_pick_source: Some(props.on_search_sources),
+                        on_show_transfers: props.on_show_transfers,
                     }
                 }
             }
@@ -4104,24 +4132,17 @@ fn CatalogAlbumRow(props: CatalogAlbumRowProps) -> Element {
                                         let track_src = track.clone();
                                         let track_src_pick = track.clone();
                                         let track_dl = track.clone();
-                                        let dl_state = props
-                                            .download_states
-                                            .read()
-                                            .get(&track.id)
-                                            .cloned()
-                                            .unwrap_or_default();
-                                        let eff_state = if !has_folder {
-                                            DownloadRowState::Disabled
-                                        } else {
-                                            dl_state
-                                        };
-                                        let key = acquire_key(
-                                            track.mbid.as_deref(),
-                                            Some(&track.id),
-                                            &track.artist,
-                                            &track.title,
+                                        let eff_state = catalog_track_state(
+                                            &props.listed.read(),
+                                            props.download_states.read().get(&track.id),
+                                            !has_folder,
+                                            track,
                                         );
-                                        let acq_entry = props.acquire_map.get(&key).cloned();
+                                        let acq_entry = catalog_acquire_entry(
+                                            &props.listed.read(),
+                                            &props.acquire_map,
+                                            track,
+                                        );
                                         let stage = acq_entry.as_ref().map(|e| e.badge.clone());
                                         let manual_choice = acq_entry.and_then(|e| e.manual_choice);
                                         let in_flight = stage.as_ref().is_some_and(AcquireStageBadge::is_in_flight);
@@ -4151,20 +4172,23 @@ fn CatalogAlbumRow(props: CatalogAlbumRowProps) -> Element {
                                                     }
                                                 }
                                                 div { class: "flex items-center gap-1 shrink-0",
-                                                    AcquireActionPill {
-                                                        stage,
-                                                        manual_choice,
-                                                        recording_mbid: track.mbid.clone(),
-                                                        catalog_id: Some(track.id.clone()),
-                                                        artist: track.artist.clone(),
-                                                        title: track.title.clone(),
-                                                        compact: true,
-                                                        on_acquire: move |_| props.on_track_acquire.call(track_acq.clone()),
-                                                        on_pick_source: props.on_track_pick_acquire,
+                                                    if !eff_state.opens_transfers() {
+                                                        AcquireActionPill {
+                                                            stage,
+                                                            manual_choice,
+                                                            recording_mbid: track.mbid.clone(),
+                                                            catalog_id: Some(track.id.clone()),
+                                                            artist: track.artist.clone(),
+                                                            title: track.title.clone(),
+                                                            compact: true,
+                                                            on_acquire: move |_| props.on_track_acquire.call(track_acq.clone()),
+                                                            on_pick_source: props.on_track_pick_acquire,
+                                                        }
                                                     }
                                                     AlbumTrackOverflowActions {
                                                         track_title: track.title.clone(),
                                                         download_state: eff_state,
+                                                        on_show_transfers: props.on_show_transfers,
                                                         on_download: move |_| props.on_track_download.call(track_dl.clone()),
                                                         on_pick_source: move |_| props.on_track_search_sources.call(track_src.clone()),
                                                         on_pick_source_badge: move |_| props.on_track_search_sources.call(track_src_pick.clone()),
@@ -4228,6 +4252,102 @@ mod tests {
             client_name: "Soulbeet".into(),
             server_version: None,
         }
+    }
+
+    #[test]
+    fn a_song_the_library_does_not_show_leads_to_transfers_and_not_to_another_download() {
+        use shared::download::{DownloadProgress, DownloadState, IndexState};
+        use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
+        let song = |title: &str, index| DownloadProgress {
+            index,
+            ..DownloadProgress::queued(
+                format!("t-{title}"),
+                "peer".into(),
+                format!("Hollow Pines/Night Garden/{title}.flac"),
+                1,
+            )
+            .with_batch("b1".into(), "Hollow Pines - Night Garden".into())
+            .with_state(DownloadState::Imported)
+        };
+        let missed = IndexState::Failed(Failure::new(
+            FailureCode::IndexNotFoundAfterScan,
+            Stage::Index,
+            RetryAdvice::NotRetryable,
+            "",
+        ));
+        let rows = [
+            song("Tin Roof", Some(missed)),
+            song("Night Swim", Some(IndexState::Listed)),
+            song("Glasshouse", None),
+        ];
+        let tracks = ["Tin Roof", "Night Swim", "Glasshouse", "Wisteria"]
+            .map(|title| sample_catalog_track("Hollow Pines", title, Some("Night Garden"), None));
+        let album = CatalogAlbum {
+            id: "deezer:album:1".into(),
+            title: "Night Garden".into(),
+            artist: "Hollow Pines".into(),
+            artist_id: None,
+            release_date: None,
+            first_release_date: None,
+            cover_url: None,
+            mbid: None,
+            release_types: None,
+            track_count: Some(4),
+            provider: CatalogProvider::Deezer,
+        };
+
+        let listed = ListedSongs::of(&rows);
+        // Its request ended when the import did not show, and offered another one.
+        let asked = DownloadRowState::Failed("not listed".into());
+        for folder_missing in [false, true] {
+            let state = catalog_track_state(&listed, Some(&asked), folder_missing, &tracks[0]);
+            assert_eq!(state, DownloadRowState::NeedsAttention);
+            let state = catalog_album_state(&listed, Some(&asked), folder_missing, &album, &tracks);
+            assert_eq!(state, DownloadRowState::NeedsAttention);
+        }
+        let states = tracks
+            .each_ref()
+            .map(|track| catalog_track_state(&listed, None, false, track));
+        assert_eq!(
+            states,
+            [
+                DownloadRowState::NeedsAttention,
+                DownloadRowState::InLibrary,
+                DownloadRowState::Imported,
+                DownloadRowState::Idle,
+            ]
+        );
+
+        // It failed here, and came from another source.
+        let found = &tracks[1];
+        let state = |asked| catalog_track_state(&listed, Some(&asked), false, found);
+        assert_eq!(
+            state(DownloadRowState::Failed("timed out".into())),
+            DownloadRowState::InLibrary
+        );
+        for pending in [DownloadRowState::Searching, DownloadRowState::Done] {
+            assert_eq!(state(pending.clone()), pending);
+        }
+        let key = acquire_key(None, Some(&found.id), &found.artist, &found.title);
+        let entry = |badge: AcquireStageBadge, listed: &ListedSongs| {
+            let request = build_acquire_request(found);
+            let mut entry = AcquireTrackState::pending(request, None, false, None);
+            entry.badge = badge;
+            let asked = HashMap::from([(key.clone(), entry)]);
+            catalog_acquire_entry(listed, &asked, found).map(|entry| entry.badge)
+        };
+        let failed = AcquireStageBadge::Failed { message: None };
+        assert_eq!(entry(failed.clone(), &listed), None);
+        let still = entry(failed.clone(), &ListedSongs::default());
+        assert_eq!(still, Some(failed));
+        let importing = AcquireStageBadge::Importing;
+        assert_eq!(entry(importing.clone(), &listed), Some(importing));
+
+        let listed = ListedSongs::of(&rows[1..]);
+        assert_eq!(
+            catalog_album_state(&listed, None, false, &album, &[]),
+            DownloadRowState::Idle
+        );
     }
 
     #[test]

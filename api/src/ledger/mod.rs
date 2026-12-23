@@ -11,8 +11,8 @@ use crate::transfer_registry::TransferRegistry;
 use serde::{Deserialize, Serialize};
 use shared::backends::Delivery;
 use shared::download::{
-    DownloadProgress, DownloadQuery, DownloadableGroup, DownloadableItem, JobSlot, MatchChoices,
-    SearchStats,
+    DownloadProgress, DownloadQuery, DownloadableGroup, DownloadableItem, JobSlot, LibraryLook,
+    LibraryLookAnswer, MatchChoices, SearchStats,
 };
 use shared::failure::Failure;
 use shared::recommendation::normalize_for_matching;
@@ -240,10 +240,10 @@ pub struct IndexWait {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SlotResult {
-    /// beets imported `applied`, in its order. `listed` holds the song Navidrome lists for each
-    /// applied item, in `applied` order, once the index wait found them all; None while it waits
-    /// and for a user without Navidrome. A song's rating, star and play count are as of the
-    /// listing.
+    /// beets imported `applied`, in its order. `listed` holds the songs Navidrome lists for the
+    /// slots whose wait ended together, in `applied` order; None while the slot waits, when
+    /// Navidrome does not list its file, and for a user without Navidrome. A song's rating, star
+    /// and play count are as of the listing.
     Imported {
         applied: Vec<ImportedItem>,
         untagged: bool,
@@ -254,6 +254,11 @@ pub enum SlotResult {
         /// A replacing import's previewed songs whose copy it did not delete (D9).
         #[serde(default)]
         not_replaced: Vec<String>,
+        /// The slot each applied item is the file of, in `applied` order. None when beets named no
+        /// file for an item, and for an import stored before this was kept: each of its slots waits
+        /// for every item.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slots: Option<Vec<JobSlot>>,
     },
     /// beets skipped the slot's files as `existing`, the library's own copies.
     AlreadyInLibrary { existing: Vec<ImportedItem> },
@@ -735,6 +740,22 @@ pub enum Transitioned {
     NoOptions,
 }
 
+/// How long a song is left alone after a look at Navidrome that did not find it.
+const LOOK_PAUSE_SECS: i64 = 5;
+
+/// Whether LOOK_PAUSE_SECS are not over at `now`, both cut to whole seconds.
+fn is_just_missed(at: i64, now: i64) -> bool {
+    (0..=LOOK_PAUSE_SECS).contains(&(now - at))
+}
+
+/// What `look_again` did.
+#[derive(Debug, Default)]
+pub struct LookedAgain {
+    pub answer: LibraryLookAnswer,
+    /// The rows of the songs that wait for Navidrome again because of it.
+    pub moved: Vec<DownloadProgress>,
+}
+
 pub struct NewSearch {
     pub id: String,
     pub user: UserId,
@@ -780,6 +801,25 @@ impl std::fmt::Display for LedgerError {
 /// 8.3): progress ticks never reach the disk.
 type LiveRows = Arc<Mutex<HashMap<JobSlot, DownloadProgress>>>;
 
+/// Jobs with rows on their way to their user. While this lives the wait for Navidrome leaves them
+/// alone, so that how it ends is told last.
+#[must_use]
+pub struct Untold {
+    held: Arc<Mutex<Vec<String>>>,
+    jobs: HashSet<String>,
+}
+
+impl Drop for Untold {
+    fn drop(&mut self) {
+        let mut held = (self.held.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        for job in &self.jobs {
+            if let Some(at) = held.iter().position(|it| it == job) {
+                held.swap_remove(at);
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Ledger {
     writes: mpsc::UnboundedSender<Write>,
@@ -791,6 +831,10 @@ pub struct Ledger {
     /// The jobs whose failure the database kept refusing, or that their runner could not read
     /// (`strand`), in memory only.
     stranded: Arc<Mutex<HashSet<String>>>,
+    /// When the wait for Navidrome failed of the songs it failed for a moment ago.
+    missed: Arc<Mutex<HashMap<JobSlot, i64>>>,
+    /// The jobs of every `Untold`, once for each.
+    untold: Arc<Mutex<Vec<String>>>,
     /// No writer reads `writes`: requests are answered at once, events wait for `Recorded`.
     #[cfg(test)]
     recording: bool,
@@ -809,6 +853,8 @@ impl Ledger {
             live: live.clone(),
             db: None,
             stranded: Arc::default(),
+            missed: Arc::default(),
+            untold: Arc::default(),
             #[cfg(test)]
             recording: false,
         };
@@ -1007,6 +1053,59 @@ impl Ledger {
                 .remove(job);
         }
         Ok(changed)
+    }
+
+    /// Notes that the wait of `slots` for Navidrome failed at `now`, so that `look_again` leaves
+    /// them alone for a moment.
+    pub fn note_missed(&self, slots: Vec<JobSlot>, now: i64) {
+        let mut missed = (self.missed.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        missed.retain(|_, at| is_just_missed(*at, now));
+        missed.extend(slots.into_iter().map(|slot| (slot, now)));
+    }
+
+    /// Holds `jobs` back from the wait for Navidrome. Taken before what makes them wait is
+    /// recorded, and kept until the rows that say so were sent.
+    pub fn untold(&self, jobs: HashSet<String>) -> Untold {
+        (self.untold.lock())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(jobs.iter().cloned());
+        Untold {
+            held: self.untold.clone(),
+            jobs,
+        }
+    }
+
+    pub fn is_untold(&self, job: &str) -> bool {
+        (self.untold.lock())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|held| held == job)
+    }
+
+    /// The songs of `looks` as they stand. One of `user`'s whose wait for Navidrome failed more
+    /// than LOOK_PAUSE_SECS ago waits again from `now`; nothing else changes, so asking twice is
+    /// asking once.
+    pub async fn look_again(
+        &self,
+        user: &UserId,
+        looks: Vec<LibraryLook>,
+        now: i64,
+    ) -> Result<LookedAgain, LedgerError> {
+        let user = user.clone();
+        let just_missed = (self.missed.lock())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|(_, at)| is_just_missed(**at, now))
+            .map(|(slot, _)| slot.clone())
+            .collect();
+        self.write(|reply| Write::LookAgain {
+            user,
+            looks,
+            just_missed,
+            now,
+            reply,
+        })
+        .await
     }
 
     /// Records `search` as its user's for SEARCH_KEPT_SECS. A search of the same
@@ -1281,7 +1380,7 @@ pub fn start_server_ledger() {
 mod tests {
     use super::*;
     use crate::server_fns::download::test_support::{group, item};
-    use shared::download::{DownloadProgress, DownloadState, IndexState};
+    use shared::download::{DownloadProgress, DownloadState, IndexState, LibraryCheck};
     use shared::failure::{FailureCode, RetryAdvice, Stage};
 
     async fn ledger() -> (Ledger, SqlitePool, String, String) {
@@ -2108,6 +2207,7 @@ mod tests {
             listed: None,
             replaced: vec![],
             not_replaced: vec![],
+            slots: None,
         };
         ledger.record(JobEvent::ImportDone(Box::new(ImportDone {
             import: import(0, "01.flac"),
@@ -2177,6 +2277,55 @@ mod tests {
             rows.iter().map(|r| r.state.clone()).collect::<Vec<_>>(),
             vec![DownloadState::Imported, DownloadState::ImportSkipped]
         );
+    }
+
+    #[test]
+    fn an_import_result_is_read_by_the_versions_before_and_after_its_slots() {
+        /// SlotResult as versions without `slots` have it.
+        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum Earlier {
+            Imported {
+                applied: Vec<ImportedItem>,
+                untagged: bool,
+                listed: Option<Vec<SongFacts>>,
+                #[serde(default)]
+                replaced: Vec<Replacement>,
+                #[serde(default)]
+                not_replaced: Vec<String>,
+            },
+            AlreadyInLibrary {
+                existing: Vec<ImportedItem>,
+            },
+        }
+        // As a version without `slots` stored it.
+        let stored = r#"{"imported":{"applied":[{"path":"Zzqx Artist/Qzz Album/01 One.flac","recording_mbid":null,"artist":"Zzqx Artist","title":"One","beets_id":null,"release_mbid":null,"album":"Qzz Album","match_per_mille":null}],"untagged":false,"listed":null,"replaced":[],"not_replaced":[]}}"#;
+        let result: SlotResult = serde_json::from_str(stored).unwrap();
+        assert_eq!(serde_json::to_string(&result).unwrap(), stored);
+        let SlotResult::Imported {
+            applied,
+            slots: None,
+            ..
+        } = result
+        else {
+            panic!("{result:?}")
+        };
+        let slot = JobSlot {
+            job: "j1".into(),
+            slot: 1,
+        };
+        let now = SlotResult::Imported {
+            applied: applied.clone(),
+            untagged: false,
+            listed: None,
+            replaced: vec![],
+            not_replaced: vec![],
+            slots: Some(vec![slot]),
+        };
+        let written = serde_json::to_string(&now).unwrap();
+        assert_eq!(serde_json::from_str::<SlotResult>(&written).unwrap(), now);
+        let earlier: Earlier = serde_json::from_str(&written).unwrap();
+        assert_eq!(serde_json::to_string(&earlier).unwrap(), stored);
     }
 
     #[tokio::test]
@@ -3514,6 +3663,7 @@ mod tests {
                     listed: None,
                     replaced: vec![],
                     not_replaced: vec![],
+                    slots: None,
                 },
             )],
         })));
@@ -3557,6 +3707,200 @@ mod tests {
                 }
             )]
         );
+    }
+
+    /// Job `id` of `user`: slot 0 missed by the library, slot 1 still downloading, slot 2 listed.
+    async fn partly_missed(ledger: &Ledger, id: &str, user: &str, folder: &str) {
+        let items = ["a/01.flac", "a/02.flac", "a/03.flac"];
+        let picked = (0..).zip(items.map(|it| item("peer_a", "Carol", it)));
+        ledger
+            .create(
+                NewJob {
+                    picked: picked.collect(),
+                    ..job(id, user, folder, JobState::Queued, None)
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        for slot in [0, 2] {
+            let row = row_of(id, slot, items[slot as usize], DownloadState::Imported, 100);
+            let wait = IndexWait {
+                import: format!("/downloads/{}", items[slot as usize]),
+                library: "/music".into(),
+                items: vec![],
+                since: 10,
+                baseline: None,
+                checked: chrono::DateTime::from_timestamp(30, 0),
+            };
+            ledger.record(JobEvent::ImportDone(Box::new(ImportDone {
+                import: StoredImport {
+                    stamps: None,
+                    sources: vec![wait.import.clone().into()],
+                    files: vec![wait.import.clone().into()],
+                    target: "/music".into(),
+                    album: false,
+                    cleanup_root: None,
+                    choices: None,
+                    choice: DriverChoice::Auto,
+                    duplicates: DuplicateRule::Guarded,
+                    last_run: None,
+                    rows: vec![(row.job.clone().unwrap(), row.clone())],
+                },
+                results: vec![(
+                    row.job.clone().unwrap(),
+                    SlotResult::Imported {
+                        applied: vec![],
+                        untagged: false,
+                        listed: None,
+                        replaced: vec![],
+                        not_replaced: vec![],
+                        slots: None,
+                    },
+                )],
+                rows: vec![row.clone()],
+                next: JobState::Indexing,
+                index: Some(wait),
+            })));
+            let (state, index) = match slot {
+                0 => (
+                    JobState::Failed,
+                    IndexState::Failed(crate::core::index::not_found_after_scan()),
+                ),
+                _ => (JobState::Done, IndexState::Listed),
+            };
+            let row = DownloadProgress {
+                library_check: (slot == 0).then_some(LibraryCheck::Missed { at: Some(20) }),
+                index: Some(index),
+                ..row
+            };
+            ledger.record(JobEvent::Slots {
+                state,
+                rows: vec![row],
+            });
+        }
+        ledger.record(JobEvent::Slots {
+            state: JobState::Downloading,
+            rows: vec![row_of(id, 1, items[1], DownloadState::InProgress, 40)],
+        });
+        ledger.settled().await;
+    }
+
+    fn look(job: &str, item: &str) -> LibraryLook {
+        LibraryLook {
+            job_id: job.into(),
+            item: item.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn looking_again_moves_only_the_missed_songs_of_their_owner_and_only_once() {
+        let (ledger, db, alice, bob) = ledger().await;
+        partly_missed(&ledger, "j1", "alice", &alice).await;
+        partly_missed(&ledger, "j2", "bob", &bob).await;
+        let user = UserId::new("alice");
+        let looks = vec![
+            look("j1", "a/01.flac"),
+            look("j1", "a/02.flac"),
+            look("j1", "a/03.flac"),
+            look("j1", "picked before.flac"),
+            look("j2", "a/01.flac"),
+            look("no such job", "a/01.flac"),
+        ];
+        let count = "SELECT (SELECT COUNT(*) FROM jobs) || ' ' || (SELECT COUNT(*) FROM searches) \
+                     || ' ' || (SELECT COUNT(*) FROM job_attempts)";
+        let before: String = sqlx::query_scalar(count).fetch_one(&db).await.unwrap();
+
+        let looked = ledger.look_again(&user, looks.clone(), 77).await.unwrap();
+        let said = |rows: &[DownloadProgress]| {
+            (rows.iter())
+                .map(|row| (row.item.clone(), row.library_check, row.is_missed()))
+                .collect::<Vec<_>>()
+        };
+        let again = Some(LibraryCheck::Again { last: Some(20) });
+        assert_eq!(said(&looked.moved), [("a/01.flac".into(), again, true)]);
+        let rows = [
+            ("a/01.flac".to_string(), again, true),
+            ("a/02.flac".into(), None, false),
+            ("a/03.flac".into(), None, false),
+        ];
+        assert_eq!(said(&looked.answer.rows), rows);
+        let gone = ["picked before.flac", "a/01.flac", "a/01.flac"];
+        assert_eq!(looked.answer.gone, gone);
+        assert_eq!(
+            store::job_state(&db, "j1").await,
+            Some(JobState::Downloading)
+        );
+
+        // Pressed again, here or on another device, while it is looked for.
+        let changes = *ledger.changes().borrow();
+        let looked = ledger.look_again(&user, looks, 78).await.unwrap();
+        assert!(looked.moved.is_empty());
+        assert_eq!(said(&looked.answer.rows), rows);
+        assert_eq!(*ledger.changes().borrow(), changes);
+
+        let waiting = store::indexing_slots(&db).await.unwrap().slots;
+        let waits: Vec<_> = (waiting.iter())
+            .map(|s| {
+                (
+                    s.slot.job.as_str(),
+                    s.slot.slot,
+                    s.wait.since,
+                    s.wait.checked,
+                )
+            })
+            .collect();
+        assert_eq!(waits, [("j1", 0, 77, None)]);
+        // A list read anew says it too, and the song that still downloads is as it was.
+        let open = store::open_rows(&db, &user).await.unwrap();
+        assert_eq!(said(&open), [rows[0].clone(), rows[1].clone()]);
+        assert_eq!(open[1].transferred, 40);
+        let after: String = sqlx::query_scalar(count).fetch_one(&db).await.unwrap();
+        assert_eq!(after, before);
+    }
+
+    #[tokio::test]
+    async fn a_song_missed_before_an_upgrade_is_looked_for_again() {
+        let (ledger, db, alice, _) = ledger().await;
+        partly_missed(&ledger, "j1", "alice", &alice).await;
+        let user = UserId::new("alice");
+        let set = |change: &'static str| {
+            let db = db.clone();
+            async move {
+                sqlx::query(&format!(
+                    "UPDATE job_tracks SET {change} WHERE job_id = 'j1' AND slot = 0"
+                ))
+                .execute(&db)
+                .await
+                .unwrap();
+            }
+        };
+        let looks = || vec![look("j1", "a/01.flac")];
+        // A row as every version before this one stored it.
+        set("last_row = json_remove(last_row, '$.library_check')").await;
+        let looked = ledger.look_again(&user, looks(), 77).await.unwrap();
+        let again = Some(LibraryCheck::Again { last: None });
+        assert_eq!(looked.moved[0].library_check, again);
+
+        // The runner tells one wait from the next by its time, so no two have the same.
+        set("state = 'failed'").await;
+        ledger.look_again(&user, looks(), 77).await.unwrap();
+        let waiting = store::indexing_slots(&db).await.unwrap().slots;
+        assert_eq!(waiting[0].wait.since, 78);
+
+        // What cannot be waited for again is said to be gone, and nothing is stuck.
+        for lost in [
+            "result = NULL",
+            "index_wait = '{'",
+            "index_wait = NULL",
+            "last_row = '{'",
+        ] {
+            set("state = 'failed'").await;
+            set(lost).await;
+            let looked = ledger.look_again(&user, looks(), 90).await.unwrap();
+            assert!(looked.moved.is_empty(), "{lost}");
+            assert_eq!(looked.answer.gone, ["a/01.flac"], "{lost}");
+        }
     }
 
     #[tokio::test]

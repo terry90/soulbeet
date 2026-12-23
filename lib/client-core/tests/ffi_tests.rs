@@ -20,14 +20,15 @@ use client_core::db::{
 use client_core::ffi::{
     connect_row_to_remove, default_cache_policy, CoreEventListener, FfiAcquireAndPlayEvent, FfiAcquireAndPlayStage,
     FfiAudioQualityProfile, FfiAutoBrowseGroupKind, FfiAutoDownloadEvent, FfiAutoNodeKind,
-    FfiCachePolicy, FfiCacheStats, FfiClientConfig, FfiConnectCommand, FfiConnectEvent,
-    FfiConnectRepeatMode, FfiConnectState, FfiCurationPatch, FfiDevicePlatform, FfiDomainRevisions,
-    FfiDrainReport, FfiError, FfiManualReason, FfiNavidromeCredentials, FfiOutboxMutation,
-    FfiPersistedPlaybackSession, FfiPinTarget, FfiPlaybackSnapshot, FfiPlaybackSource,
-    FfiShareDirection, FfiShareTracksRequest, FfiSongResult, FfiSoulbeetAuth, FfiSyncReport,
-    FfiTrackSort, FfiTransferAction, FfiTransferGroup, FfiTransferNote, FfiTransferProblem,
-    FfiTransferResult, FfiTransferSection, FfiTransferSnapshot, FfiUserNotification,
-    FfiVoiceMatchKind, SoulbeetCoreHandle, TransferEventListener,
+    FfiCachePolicy, FfiCacheStats, FfiCheckOffer, FfiClientConfig, FfiConnectCommand,
+    FfiConnectEvent, FfiConnectRepeatMode, FfiConnectState, FfiCurationPatch, FfiDevicePlatform,
+    FfiDomainRevisions, FfiDrainReport, FfiError, FfiLibraryCheck, FfiLookEnd, FfiManualReason,
+    FfiNavidromeCredentials, FfiNotListed, FfiOutboxMutation, FfiPersistedPlaybackSession,
+    FfiPinTarget, FfiPlaybackSnapshot, FfiPlaybackSource, FfiShareDirection, FfiShareTracksRequest,
+    FfiSongResult, FfiSoulbeetAuth, FfiSyncReport, FfiTrackSort, FfiTransferAction,
+    FfiTransferGroup, FfiTransferNote, FfiTransferProblem, FfiTransferResult, FfiTransferSection,
+    FfiTransferSnapshot, FfiTransferState, FfiUserNotification, FfiVoiceMatchKind,
+    SoulbeetCoreHandle, TransferEventListener,
 };
 use client_core::models::{
     LocalAlbum, LocalArtist, LocalDiscoveryTrack, LocalPlaylist, LocalTrack,
@@ -2216,7 +2217,7 @@ async fn ffi_transfer_listener_forwards_acquire_and_play_auto_download_and_sync_
 #[test]
 fn a_native_app_gets_the_sections_and_actions_of_the_list() {
     use client_core::transfers::TransferSnapshot;
-    use shared::download::{DownloadProgress, DownloadState};
+    use shared::download::{DownloadProgress, DownloadState, IndexState};
     use shared::transfers::transfer_cards;
     use FfiTransferAction as Action;
 
@@ -2230,7 +2231,10 @@ fn a_native_app_gets_the_sections_and_actions_of_the_list() {
     };
     let failed = DownloadState::Failed("peer offline".into());
     let rows = [
-        song("Artist/Album/done.flac", DownloadState::Imported),
+        DownloadProgress {
+            index: Some(IndexState::Listed),
+            ..song("Artist/Album/done.flac", DownloadState::Imported)
+        },
         song("Artist/Album/failed.flac", failed),
         song("Artist/Album/queued.flac", DownloadState::Queued),
         kept,
@@ -2262,10 +2266,10 @@ fn a_native_app_gets_the_sections_and_actions_of_the_list() {
     assert_eq!(matching.removable, Vec::<String>::new());
     assert_eq!(failed.section, FfiTransferSection::Failed);
     assert_eq!(
-        failed.note,
-        Some(FfiTransferNote::Problem {
+        failed.notes,
+        [FfiTransferNote::Problem {
             problem: FfiTransferProblem::DownloadFailed
-        })
+        }]
     );
     assert_eq!(
         (failed.main, failed.menu),
@@ -2292,4 +2296,98 @@ fn a_native_app_gets_the_sections_and_actions_of_the_list() {
     assert_eq!((queued.main, queued.menu), (None, vec![]));
     assert!(queued.opens_details);
     assert_eq!(done.section, FfiTransferSection::Completed);
+    assert_eq!(done.ending, Some(FfiTransferState::InLibrary));
+}
+
+#[test]
+fn a_native_app_can_ask_for_the_songs_the_library_does_not_show() {
+    use client_core::transfers::TransferSnapshot;
+    use shared::download::{DownloadProgress, DownloadState, IndexState, LibraryCheck};
+    use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
+    use shared::transfers::{transfer_cards, LookEnd};
+    use FfiTransferAction as Action;
+
+    let song = |item: &str, state| {
+        DownloadProgress::queued(item.into(), "peer".into(), item.into(), 1)
+            .with_batch("b1".into(), "Hollow Pines - Night Garden".into())
+            .with_state(state)
+    };
+    let missed = DownloadProgress {
+        index: Some(IndexState::Failed(Failure::new(
+            FailureCode::IndexNotFoundAfterScan,
+            Stage::Index,
+            RetryAdvice::NotRetryable,
+            "not listed",
+        ))),
+        library_check: Some(LibraryCheck::Missed { at: Some(9) }),
+        job_id: Some("j1".into()),
+        ..song("missed.flac", DownloadState::Imported)
+    };
+    let kept = DownloadProgress {
+        retryable: true,
+        ..song("failed.flac", DownloadState::Failed("beets exited".into()))
+    };
+    let of = |rows: &[DownloadProgress]| {
+        let snapshot = FfiTransferSnapshot::from(TransferSnapshot {
+            connected: true,
+            cards: transfer_cards(rows),
+            looks: [("batch:b1".to_string(), LookEnd::NotThere)].into(),
+            ..TransferSnapshot::default()
+        });
+        assert_eq!(snapshot.history, Vec::<String>::new());
+        let [group]: [FfiTransferGroup; 1] = snapshot.groups.try_into().unwrap();
+        group
+    };
+
+    let group = of(&[missed.clone(), kept.clone()]);
+    assert_eq!(group.section, FfiTransferSection::NeedsAttention);
+    assert_eq!(group.main, Some(Action::CheckLibrary));
+    assert_eq!(
+        group.check,
+        Some(FfiLibraryCheck {
+            missing: 1,
+            items: vec!["missed.flac".into()],
+            offer: FfiCheckOffer::Ready,
+            ended: Some(FfiLookEnd::NotThere),
+        })
+    );
+    assert_eq!(
+        group.notes,
+        [
+            FfiTransferNote::NeedAttention { songs: 1 },
+            FfiTransferNote::FailedSongs { songs: 1 }
+        ]
+    );
+    assert_eq!(group.details.last_check, Some(9));
+    assert_eq!(
+        group.details.results[1].result,
+        FfiSongResult::NotListed {
+            why: FfiNotListed::NotThere
+        }
+    );
+    // The button is about the missed song, so the failed one has its own way on.
+    assert_eq!(group.kept_item, None);
+    let song = |title: &str| {
+        let found = group.items.iter().find(|item| item.title == title);
+        found.unwrap().clone()
+    };
+    assert_eq!(song("missed").state, FfiTransferState::NeedsAttention);
+    assert_eq!(
+        (song("missed").problem, song("missed").menu),
+        (None, vec![])
+    );
+    let failed = song("failed");
+    assert_eq!(failed.problem, Some(FfiTransferProblem::NotAdded));
+    assert_eq!(failed.menu, [Action::TryAgain, Action::Details]);
+    assert_eq!(failed.details.unwrap().results.len(), 1);
+
+    let needs_match = DownloadProgress {
+        state: DownloadState::ImportSkipped,
+        ..kept
+    };
+    let group = of(&[missed, needs_match]);
+    assert_eq!(group.section, FfiTransferSection::NeedsMatch);
+    let missed = (group.items.iter().find(|item| item.title == "missed")).unwrap();
+    assert_eq!(missed.menu, [Action::CheckLibrary, Action::Details]);
+    assert_eq!(missed.details.as_ref().unwrap().last_check, Some(9));
 }

@@ -56,6 +56,7 @@ import org.soulbeet.core.FfiMatchKind
 import org.soulbeet.core.FfiNavidromeCredentials
 import org.soulbeet.core.FfiNotificationListPage
 import org.soulbeet.core.FfiOnlineAlbumMatch
+import org.soulbeet.core.FfiOnlineTrackMatch
 import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.core.FfiOutboxRow
 import org.soulbeet.core.FfiOutboxSummary
@@ -86,6 +87,7 @@ import org.soulbeet.core.FfiTrack
 import org.soulbeet.core.FfiTrackPage
 import org.soulbeet.core.FfiTrackSort
 import org.soulbeet.core.FfiTransferSnapshot
+import org.soulbeet.core.FfiTransferState
 import org.soulbeet.core.FfiVoiceMatchResult
 import org.soulbeet.core.SourcePickHandle
 import org.soulbeet.core.SourcePickListener
@@ -962,6 +964,10 @@ class ShareViewModelTest {
         override suspend fun cacheStats(): FfiCacheStats = throw UnsupportedOperationException()
         override suspend fun clearUnpinnedCache(): ULong = 0uL
         override suspend fun stopDownloads(items: List<String>) = Unit
+        override suspend fun checkLibrary(items: List<String>) = Unit
+        override suspend fun listedSongs(songs: List<FfiOnlineTrackMatch>): List<FfiTransferState?> = songs.map { null }
+        override suspend fun missesSongsOf(album: FfiOnlineAlbumMatch, songs: List<FfiOnlineTrackMatch>) = false
+        override suspend fun forgetLooks() = Unit
         override suspend fun changePassword(currentPassword: String, newPassword: String): String? = null
         override fun clearEventListener() = Unit
         override suspend fun clearNavidromeCredentials() = Unit

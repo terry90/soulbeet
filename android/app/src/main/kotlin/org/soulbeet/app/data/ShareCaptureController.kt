@@ -143,11 +143,14 @@ class ShareCaptureController(
         }
     }
 
+    /** Null where [isListed] led the listener to the download that is there already. */
     suspend fun addTrackToLibrary(
         config: PersistedAppConfig,
         track: ResolvedShareUrlUi.Track,
-    ): Result<String> {
+        isListed: suspend () -> Boolean,
+    ): Result<String>? {
         _state.update { it.copy(isSubmittingAction = true, actionStatusMessage = "Adding to library...") }
+        if (isListed()) return null
         val outcome = apiClient.acquireAndPlay(
             config = config,
             artist = track.artist,

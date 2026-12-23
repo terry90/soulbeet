@@ -621,9 +621,6 @@
   .-mx-\[14px\] {
     margin-inline: calc(14px * -1);
   }
-  .-mx-\[16px\] {
-    margin-inline: calc(16px * -1);
-  }
   .-mx-\[var\(--side\)\] {
     margin-inline: calc(var(--side) * -1);
   }
@@ -1779,9 +1776,6 @@
   .max-w-\[140px\] {
     max-width: 140px;
   }
-  .max-w-\[150px\] {
-    max-width: 150px;
-  }
   .max-w-\[160px\] {
     max-width: 160px;
   }
@@ -2016,8 +2010,8 @@
   .basis-\[128px\] {
     flex-basis: 128px;
   }
-  .basis-\[200px\] {
-    flex-basis: 200px;
+  .basis-\[160px\] {
+    flex-basis: 160px;
   }
   .basis-\[276px\] {
     flex-basis: 276px;
@@ -5266,6 +5260,10 @@
     --tw-content: '';
     content: var(--tw-content);
   }
+  .before\:content-\[attr\(data-words\)\]::before {
+    --tw-content: attr(data-words);
+    content: var(--tw-content);
+  }
   .after\:absolute::after {
     content: var(--tw-content);
     position: absolute;
@@ -6581,6 +6579,9 @@
     .sm\:p-10 {
       padding: calc(var(--spacing) * 10);
     }
+    .sm\:px-2 {
+      padding-inline: calc(var(--spacing) * 2);
+    }
     .sm\:px-2\.5 {
       padding-inline: calc(var(--spacing) * 2.5);
     }
@@ -7484,6 +7485,9 @@
   }
   .\[data-bottom-bar\]\:visible:is(data-bottom-bar) {
     visibility: visible;
+  }
+  .\[\&\>\*\]\:pointer-events-none > * {
+    pointer-events: none;
   }
   @media (width < 40rem) {
     .max-sm\:\[\&\>\*\]\:grow > * {

@@ -770,6 +770,14 @@
     "context": "Under the heading of music that waits for its listener to pick a release",
     "android": "app"
   },
+  "downloads.song_not_listed_hint": {
+    "context": "Under the heading Needs attention, about one song",
+    "android": "app"
+  },
+  "downloads.songs_not_listed_hint": {
+    "context": "Under the heading Needs attention, about several songs",
+    "android": "app"
+  },
   "downloads.choose_match": {
     "slot": "android_button",
     "max_chars": 28,
@@ -830,6 +838,18 @@
     "context": "How a download ended, in front of it",
     "android": "app"
   },
+  "downloads.label_last_check": {
+    "context": "When the library was last looked through for a song, in front of the time",
+    "android": "app"
+  },
+  "downloads.last_check_today": {
+    "context": "When the library was last looked through for a song, when that was today. {time} is a clock time, such as 14:32",
+    "android": "app"
+  },
+  "downloads.result_waiting_scan": {
+    "context": "The result of a song that is being added, in its details",
+    "android": "app"
+  },
   "downloads.label_service": {
     "context": "The download service, such as Soulseek, in front of it",
     "android": "app"
@@ -868,8 +888,36 @@
     "context": "Under Import with current tags",
     "android": "app"
   },
+  "downloads.check_library": {
+    "context": "Button that looks again for a song that was imported and does not show in the library",
+    "android": "app"
+  },
+  "downloads.checking_library": {
+    "context": "The same button while it looks",
+    "android": "app"
+  },
+  "downloads.still_not_listed": {
+    "context": "Under the button, once the song was not found again",
+    "android": "app"
+  },
+  "downloads.library_no_answer": {
+    "context": "Under the button, once the look for the song ended without an answer of the library",
+    "android": "app"
+  },
+  "downloads.check_needs_update": {
+    "context": "In place of the button, with an older server",
+    "android": "app"
+  },
+  "downloads.check_gone": {
+    "context": "In place of the button, once the server does not know the download any more",
+    "android": "app"
+  },
   "downloads.discard_files_hint": {
     "context": "Under Discard downloaded files",
+    "android": "app"
+  },
+  "downloads.need_attention": {
+    "context": "Songs of an album that were imported and do not show in the library",
     "android": "app"
   },
   "downloads.already_in": {
@@ -878,6 +926,10 @@
   },
   "downloads.still_downloading": {
     "context": "Songs of an album, after the reason another song of it waits or failed",
+    "android": "app"
+  },
+  "downloads.adding_count": {
+    "context": "Songs of an album that are downloaded and on their way into the library",
     "android": "app"
   },
   "downloads.downloading_pct": {
@@ -906,9 +958,6 @@
     "android": "app"
   },
   "downloads.problem_not_added": {
-    "android": "app"
-  },
-  "downloads.problem_not_listed": {
     "android": "app"
   },
   "downloads.problem_added_with_problem": {
@@ -960,6 +1009,18 @@
     "context": "The library lists the song",
     "android": "app"
   },
+  "downloads.state_already_in_library": {
+    "context": "The library had the song before the download",
+    "android": "app"
+  },
+  "downloads.state_organizing": {
+    "context": "A downloaded song that is tagged and moved to its place",
+    "android": "app"
+  },
+  "downloads.state_imported": {
+    "context": "The song was imported, and nobody says whether the library shows it",
+    "android": "app"
+  },
   "downloads.state_queued": {
     "android": "app"
   },
@@ -979,6 +1040,10 @@
     "android": "app"
   },
   "downloads.adding_to_library": {
+    "android": "app"
+  },
+  "downloads.batch_failed": {
+    "context": "Songs of an album",
     "android": "app"
   },
   "downloads.batch_cancelled": {
@@ -1423,6 +1488,12 @@
   "activity.tab_history": {
     "slot": "filter_tab",
     "max_chars": 16
+  },
+  "activity.badge_attention": {
+    "android": "app"
+  },
+  "activity.count_imported": {
+    "android": "app"
   },
   "activity.reason_no_mb_match": {
     "protected_terms": [

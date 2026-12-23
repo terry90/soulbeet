@@ -41,6 +41,7 @@ pub use crate::transfers::{
     error_details, TransferEvent, TransferItem, TransferSnapshot, TransferState, TransfersClient,
 };
 pub use shared::endless::{EndlessFeel, EndlessRequest, EndlessResponse, EndlessTrack};
+pub use shared::transfers::ListedSongs;
 
 uniffi::setup_scaffolding!();
 
@@ -1244,6 +1245,11 @@ impl SoulbeetCore {
         self.transfers.snapshot().await
     }
 
+    /// The songs on the list, to find those a catalog names.
+    pub async fn listed_songs(&self) -> ListedSongs {
+        self.transfers.listed_songs().await
+    }
+
     pub async fn stop_downloads(&self, items: &[String]) -> CoreResult<()> {
         if self.is_offline_only() {
             return Err(CoreError::Offline(
@@ -1251,6 +1257,19 @@ impl SoulbeetCore {
             ));
         }
         self.transfers.stop_downloads(items).await
+    }
+
+    pub async fn check_library(&self, items: &[String]) -> CoreResult<()> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(
+                "library check disabled in offline_only mode".into(),
+            ));
+        }
+        self.transfers.check_library(items).await
+    }
+
+    pub async fn forget_looks(&self) {
+        self.transfers.forget_looks().await;
     }
 
     pub async fn fetch_import_choices(

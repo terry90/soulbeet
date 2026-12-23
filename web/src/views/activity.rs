@@ -19,7 +19,7 @@ use shared::library_import::{
     LibraryImportMode, LibraryImportResolveAction,
 };
 use shared::playlist_import::ImportJobSummary;
-use shared::transfers::{attention_count, transfer_cards, TransferProblem};
+use shared::transfers::{attention_count, is_active, transfer_cards, TransferProblem};
 use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
     dashboard::DeletionHistoryTab, friendly_error, import_refusal, problem_text, source_refusal,
@@ -578,7 +578,8 @@ fn import_job_row(t: Translator, job: &ImportJobSummary, is_asked: bool) -> List
                 match state {
                     "searching" => t.activity_job_searching(),
                     "downloading" => t.downloads_state_downloading(),
-                    "importing" | "indexing" => t.downloads_adding_to_library(),
+                    "importing" => t.downloads_state_organizing(),
+                    "indexing" => t.downloads_adding_to_library(),
                     _ => t.downloads_state_queued(),
                 }
                 .to_string(),
@@ -604,6 +605,7 @@ fn import_job_row(t: Translator, job: &ImportJobSummary, is_asked: bool) -> List
             batch_label: None,
         }),
         busy: is_asked,
+        check: None,
         stoppable: vec![],
         opens_details: matches!(section, Section::InProgress | Section::Completed),
     }
@@ -1229,12 +1231,10 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
     // Snapshots and live badge computations
     let downloads_snapshot = studio.downloads.read().clone();
     let transfers_attention = attention_count(&transfer_cards(downloads_snapshot.values()));
-    let transfers_processing = downloads_snapshot.values().filter(|d| d.in_flight()).count();
+    let transfers_processing = downloads_snapshot.values().filter(|d| is_active(d)).count();
 
     let acquire_needs_attention = studio.acquire_needs_attention_count();
-    let active_acquires = (studio.acquire_states.read().values())
-        .filter(|item| item.badge.is_in_flight())
-        .count();
+    let active_acquires = studio.active_acquires_count();
 
     let all_batches = library_batches.read().clone();
     let total_batches = all_batches.len();
@@ -1755,6 +1755,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                 handlers: ListHandlers {
                                     on_action: on_import_action,
                                     stop: None,
+                                    check: None,
                                     load_choices: load_matches,
                                     import: import_track,
                                     matches: None,
@@ -2463,7 +2464,7 @@ mod tests {
             ("queued", "Queued"),
             ("searching", "Searching"),
             ("downloading", "Downloading"),
-            ("importing", "Adding to library"),
+            ("importing", "Organizing"),
             ("indexing", "Adding to library"),
         ] {
             let row = row(state);

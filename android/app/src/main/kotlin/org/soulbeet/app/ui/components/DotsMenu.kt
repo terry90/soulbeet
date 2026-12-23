@@ -38,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -113,15 +114,18 @@ fun DotsMenu(
     dotsToEnd: Dp = DotsToEnd,
     /** Asked at every press. */
     takesPress: () -> Boolean = { true },
+    open: MutableState<Boolean> = remember { mutableStateOf(false) },
+    dots: Modifier = Modifier,
+    entries: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
-    var open by remember { mutableStateOf(false) }
+    var isOpen by open
     Box(modifier) {
         IconButton(
-            onClick = { if (!busy && takesPress()) open = true },
+            onClick = { if (!busy && takesPress()) isOpen = true },
             enabled = enabled,
-            modifier = Modifier
+            modifier = dots
                 .size(48.dp)
                 .then(if (circle) Modifier.quietCircle(enabled) else Modifier)
                 .semantics { contentDescription = label },
@@ -137,17 +141,18 @@ fun DotsMenu(
                 Icon(
                     imageVector = Icons.Filled.MoreVert,
                     contentDescription = null,
-                    tint = if (open) colors.textPrimary else tint,
+                    tint = if (isOpen) colors.textPrimary else tint,
                     modifier = Modifier.offset(x = DotsToEnd - dotsToEnd).size(20.dp),
                 )
             }
         }
-        if (open) {
+        if (isOpen) {
             Menu(
                 title = title,
                 subtitle = subtitle,
                 fromEnd = if (circle) 0.dp else dotsToEnd,
-                onClose = { open = false },
+                onClose = { isOpen = false },
+                entries = entries,
                 content = content,
             )
         }
@@ -171,6 +176,7 @@ private fun Menu(
     subtitle: String?,
     fromEnd: Dp,
     onClose: () -> Unit,
+    entries: Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
@@ -189,7 +195,7 @@ private fun Menu(
             SheetHead(title, subtitle, onClose)
             HorizontalDivider(color = colors.borderDefault, modifier = Modifier.padding(horizontal = PageMargin))
             Column(
-                Modifier
+                entries
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
@@ -227,7 +233,7 @@ private fun Menu(
             contentColor = colors.textPrimary,
             border = BorderStroke(1.dp, colors.borderDefault),
             shadowElevation = 8.dp,
-            modifier = Modifier.alpha(if (fits == true) 1f else 0f),
+            modifier = entries.alpha(if (fits == true) 1f else 0f),
         ) {
             Column(
                 Modifier

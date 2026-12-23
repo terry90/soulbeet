@@ -861,6 +861,7 @@ fn result_document(
             listed,
             replaced,
             not_replaced,
+            slots: _,
         } => {
             let job = &view.job;
             let matches_wanted = match (job.kind, &job.wanted.album, job.wanted.tracks.first()) {

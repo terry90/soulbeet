@@ -506,9 +506,15 @@ pub struct DownloadProgress {
     /// For an imported row, whether Navidrome lists its file; None before its wait and without Navidrome
     #[serde(default)]
     pub index: Option<IndexState>,
+    /// What else is known of an imported row's place in the library. An older server says nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_check: Option<LibraryCheck>,
     /// This client asked for another import, and the server has not sent the row again since.
     #[serde(skip)]
     pub import_sent: bool,
+    /// The same for another look at the library.
+    #[serde(skip)]
+    pub check_sent: bool,
 }
 
 /// Whether Navidrome lists an imported row's file.
@@ -518,6 +524,21 @@ pub enum IndexState {
     Waiting,
     Listed,
     Failed(Failure),
+}
+
+/// Whether an imported row's file can be looked for in the library, beside what `index` says.
+/// Times are Unix seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryCheck {
+    /// The server does not look for it, so the import was the last step.
+    NotNeeded,
+    /// It was not found, and the server can look again.
+    Missed { at: Option<i64> },
+    /// The server looks again, for its listener. `last` is the look before this one.
+    Again { last: Option<i64> },
+    /// The server does not know the download any more. A client reads this from its answer.
+    Gone,
 }
 
 /// One file of a ledger job: the job's id and the file's slot in it.
@@ -575,7 +596,9 @@ impl DownloadProgress {
             job_id: None,
             request: None,
             index: None,
+            library_check: None,
             import_sent: false,
+            check_sent: false,
         }
     }
 
@@ -653,25 +676,58 @@ impl DownloadProgress {
             | DownloadState::Completed
             | DownloadState::ImportQueued(_)
             | DownloadState::Importing => true,
-            DownloadState::Imported => self.index == Some(IndexState::Waiting),
+            DownloadState::Imported => {
+                self.index == Some(IndexState::Waiting) || self.is_looked_for_again()
+            }
             DownloadState::ImportSkipped | DownloadState::Failed(_) | DownloadState::Cancelled => {
                 false
             }
         }
     }
 
-    /// Whether the server still holds this row's downloaded files for another import.
+    /// Whether the server still holds this row's downloaded files for another import. Never for an
+    /// import the library does not show: its files can be the only copy.
     pub fn keeps_download(&self) -> bool {
-        self.retryable && !self.in_flight()
+        self.retryable && !self.in_flight() && !self.is_missed() && !self.is_unconfirmed()
+    }
+
+    /// Whether the library did not list this row's file when the server last looked.
+    pub fn is_missed(&self) -> bool {
+        self.state == DownloadState::Imported && matches!(self.index, Some(IndexState::Failed(_)))
+    }
+
+    /// Whether this row was imported and nobody says if the library lists its file.
+    pub fn is_unconfirmed(&self) -> bool {
+        self.state == DownloadState::Imported
+            && self.failure.is_none()
+            && self.index.is_none()
+            && self.library_check != Some(LibraryCheck::NotNeeded)
+    }
+
+    fn is_looked_for_again(&self) -> bool {
+        self.is_missed() && matches!(self.library_check, Some(LibraryCheck::Again { .. }))
+    }
+
+    /// Whether another look at the library is on its way or was just asked for.
+    pub fn is_checking(&self) -> bool {
+        self.is_looked_for_again() || (self.is_missed() && self.check_sent)
+    }
+
+    /// Whether the server can look for this row's file in the library again.
+    pub fn can_check(&self) -> bool {
+        self.is_missed()
+            && !self.is_checking()
+            && self.job_id.is_some()
+            && matches!(self.library_check, Some(LibraryCheck::Missed { .. }))
     }
 
     /// Whether nothing is left to finish, decide or lose here: the library lists the song, or
-    /// had it before, or its listener cancelled it. Without Navidrome an import has no `index`.
+    /// had it before, or its listener cancelled it, or the server does not look for imports.
     pub fn is_history(&self) -> bool {
         self.is_over()
             && match self.state {
                 DownloadState::Imported => {
-                    self.failure.is_none() && matches!(self.index, None | Some(IndexState::Listed))
+                    self.failure.is_none() && !self.is_missed() && !self.is_unconfirmed()
                 }
                 DownloadState::ImportSkipped => self.skip == Some(SkipKind::AlreadyInLibrary),
                 DownloadState::Cancelled => true,
@@ -682,7 +738,7 @@ impl DownloadProgress {
     /// Whether this row is no history but its listener may still take it off the list, such as a
     /// failed download: nothing of it is kept.
     pub fn can_dismiss(&self) -> bool {
-        self.is_over() && !self.is_history()
+        self.is_over() && !self.is_history() && !self.is_checking() && !self.is_unconfirmed()
     }
 
     fn is_over(&self) -> bool {
@@ -692,16 +748,21 @@ impl DownloadProgress {
 
 /// Applies `rows`, a `DownloadEvent::Snapshot`, to the panel's rows. A row the panel holds in
 /// flight that the snapshot leaves out ended in a row the panel never got, so the snapshot
-/// replaces every row in flight. The rows already over stay until the user clears them.
+/// replaces every row in flight. The rows already over stay until the user clears them, and so
+/// does a song the library was asked for again: how that went is not known, so it is still missed.
 pub fn apply_snapshot(
     panel: &mut std::collections::HashMap<String, DownloadProgress>,
     rows: Vec<DownloadProgress>,
 ) {
-    panel.retain(|_, row| !row.in_flight());
-    // What became of an import asked for before is not known any more.
     for row in panel.values_mut() {
+        if let Some(LibraryCheck::Again { last }) = row.library_check {
+            row.library_check = Some(LibraryCheck::Missed { at: last });
+        }
+        // What became of a request sent before is not known any more.
         row.import_sent = false;
+        row.check_sent = false;
     }
+    panel.retain(|_, row| !row.in_flight() && !row.is_unconfirmed());
     for row in rows {
         panel.insert(row.item.clone(), row);
     }
@@ -726,6 +787,102 @@ pub fn undo_import(
 ) {
     if let Some(row) = panel.get_mut(item) {
         row.import_sent = false;
+    }
+}
+
+/// How many songs a server looks for in the library again for one request.
+pub const MAX_LIBRARY_LOOKS: usize = 500;
+
+/// One song to look for in the library again.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct LibraryLook {
+    pub job_id: String,
+    pub item: String,
+}
+
+/// The server's answer to a request to look again.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LibraryLookAnswer {
+    /// The songs asked for as they stand now, whether they are looked for or were found already.
+    pub rows: Vec<DownloadProgress>,
+    /// The items it knows nothing of any more.
+    pub gone: Vec<String>,
+}
+
+impl LibraryLookAnswer {
+    /// Adds the answer to another part of the same looks.
+    pub fn join(&mut self, part: Self) {
+        self.rows.extend(part.rows);
+        self.gone.extend(part.gone);
+    }
+}
+
+/// Notes that the songs of `items` which the server can look for again are asked for, and returns
+/// them. None are left when all are looked for already, so that nothing is sent twice.
+pub fn begin_check(
+    panel: &mut std::collections::HashMap<String, DownloadProgress>,
+    items: &[String],
+) -> Vec<LibraryLook> {
+    let mut looks = Vec::new();
+    for item in items {
+        let Some(row) = panel.get_mut(item).filter(|row| row.can_check()) else {
+            continue;
+        };
+        row.check_sent = true;
+        looks.extend(row.job_id.clone().map(|job_id| LibraryLook {
+            job_id,
+            item: item.clone(),
+        }));
+    }
+    looks
+}
+
+/// Takes back what `begin_check` noted, for a request that was not answered.
+pub fn undo_check(
+    panel: &mut std::collections::HashMap<String, DownloadProgress>,
+    looks: &[LibraryLook],
+) {
+    for look in looks {
+        if let Some(row) = panel.get_mut(&look.item) {
+            row.check_sent = false;
+        }
+    }
+}
+
+/// Brings the panel in line with the answer to `begin_check`. A row the server sent again since
+/// is newer than the answer.
+pub fn apply_check(
+    panel: &mut std::collections::HashMap<String, DownloadProgress>,
+    answer: LibraryLookAnswer,
+) {
+    let asked = |panel: &std::collections::HashMap<String, DownloadProgress>, item: &str| {
+        panel.get(item).is_some_and(|row| row.check_sent)
+    };
+    for row in answer.rows {
+        if asked(panel, &row.item) {
+            panel.insert(row.item.clone(), row);
+        }
+    }
+    for item in answer.gone {
+        if let Some(row) = panel.get_mut(&item).filter(|row| row.check_sent) {
+            row.check_sent = false;
+            row.library_check = Some(LibraryCheck::Gone);
+        }
+    }
+}
+
+/// Notes whether the server looks for songs again when asked, `checks`. It can be another one than
+/// the one that sent the rows.
+pub fn note_checks(panel: &mut std::collections::HashMap<String, DownloadProgress>, checks: bool) {
+    for row in panel.values_mut().filter(|row| row.is_missed()) {
+        match row.library_check {
+            None if checks => row.library_check = Some(LibraryCheck::Missed { at: None }),
+            Some(LibraryCheck::Missed { .. } | LibraryCheck::Again { .. }) if !checks => {
+                row.library_check = None;
+                row.check_sent = false;
+            }
+            _ => {}
+        }
     }
 }
 
@@ -1158,6 +1315,9 @@ pub enum DownloadEvent {
         build_id: String,
         server_epoch: String,
         revisions: DomainRevisions,
+        /// Whether the server looks for an imported song in the library again when asked.
+        #[serde(default)]
+        checks_library: bool,
     },
     /// Monotonic domain invalidation event emitted whenever server-side state changes.
     DomainChanged {
@@ -1526,9 +1686,21 @@ mod tests {
             ..row("a", None, ImportSkipped)
         };
         let owned = skipped(SkipKind::AlreadyInLibrary);
+        let checked = |library_check| DownloadProgress {
+            library_check: Some(library_check),
+            ..imported(Some(IndexState::Failed(failure())))
+        };
+        let unneeded = DownloadProgress {
+            library_check: Some(LibraryCheck::NotNeeded),
+            ..imported(None)
+        };
         for over in [
-            imported(None),
+            unneeded.clone(),
             imported(Some(IndexState::Listed)),
+            DownloadProgress {
+                index: Some(IndexState::Listed),
+                ..checked(LibraryCheck::Again { last: None })
+            },
             owned.clone(),
             row("a", None, Cancelled),
         ] {
@@ -1544,9 +1716,11 @@ mod tests {
             skipped(SkipKind::NothingToImport),
             skipped(SkipKind::NoMatch { candidates: None }),
             row("a", None, ImportSkipped),
-            imported(None).with_failure(failure()),
+            unneeded.with_failure(failure()),
             imported(Some(IndexState::Listed)).with_failure(failure()),
             imported(Some(IndexState::Failed(failure()))),
+            checked(LibraryCheck::Missed { at: Some(1) }),
+            checked(LibraryCheck::Gone),
         ] {
             assert!(
                 !unresolved.is_history() && unresolved.can_dismiss(),
@@ -1560,6 +1734,8 @@ mod tests {
             row("a", None, ImportQueued(1)),
             row("a", None, Importing),
             imported(Some(IndexState::Waiting)),
+            imported(None),
+            checked(LibraryCheck::Again { last: Some(1) }),
         ] {
             assert!(!moving.is_history() && !moving.can_dismiss(), "{moving:?}");
         }
@@ -1568,25 +1744,36 @@ mod tests {
     #[test]
     fn clearing_takes_only_downloads_that_are_finished_as_a_whole() {
         use DownloadState::*;
+        let listed = |item, batch| DownloadProgress {
+            index: Some(IndexState::Listed),
+            ..row(item, Some(batch), Imported)
+        };
         let missed = DownloadProgress {
             index: Some(IndexState::Failed(failure())),
             ..row("missed", None, Imported)
         };
         let mut rows = panel(vec![
-            row("album/1", Some("b"), Imported),
+            listed("album/1", "b"),
             row("album/2", Some("b"), InProgress),
             row("single", None, Queued),
-            row("other/1", Some("c"), Imported),
+            listed("other/1", "c"),
             missed,
+            row("unconfirmed", None, Imported),
         ]);
-        let items: Vec<String> = ["album/1", "single", "other/1", "missed", "missing"]
-            .map(String::from)
-            .into();
+        let items = [
+            "album/1",
+            "single",
+            "other/1",
+            "missed",
+            "unconfirmed",
+            "missing",
+        ];
+        let items: Vec<String> = items.map(String::from).into();
         assert_eq!(clear_history(&mut rows, &items), 1);
-        assert_eq!(rows.len(), 4);
+        assert_eq!(rows.len(), 5);
         assert!(!rows.contains_key("other/1"));
 
-        rows.insert("album/2".into(), row("album/2", Some("b"), Imported));
+        rows.insert("album/2".into(), listed("album/2", "b"));
         assert_eq!(clear_history(&mut rows, &items), 1);
         assert!(rows.contains_key("album/2") && !rows.contains_key("album/1"));
     }
@@ -1792,6 +1979,133 @@ mod tests {
         panel.insert(kept.item.clone(), kept);
         assert!(begin_import(&mut panel, "a.flac"));
         assert!(begin_import(&mut panel, "not on the list.flac"));
+    }
+
+    fn missed(item: &str, library_check: Option<LibraryCheck>) -> DownloadProgress {
+        DownloadProgress {
+            index: Some(IndexState::Failed(failure())),
+            library_check,
+            job_id: Some("j1".into()),
+            ..row(item, None, DownloadState::Imported)
+        }
+    }
+
+    const MISSED: Option<LibraryCheck> = Some(LibraryCheck::Missed { at: Some(3) });
+
+    #[test]
+    fn a_check_is_sent_once_and_only_for_songs_the_server_can_look_for() {
+        let no_job = DownloadProgress {
+            job_id: None,
+            ..missed("no-job", MISSED)
+        };
+        let mut rows = panel(vec![
+            missed("a", MISSED),
+            missed("b", MISSED),
+            missed("old-server", None),
+            missed("gone", Some(LibraryCheck::Gone)),
+            missed("running", Some(LibraryCheck::Again { last: None })),
+            no_job,
+            row("moving", None, DownloadState::InProgress),
+        ]);
+        let items: Vec<String> = rows.keys().cloned().chain(["missing".into()]).collect();
+        let mut looks = begin_check(&mut rows, &items);
+        looks.sort_by(|a, b| a.item.cmp(&b.item));
+        let look = |item: &str| LibraryLook {
+            job_id: "j1".into(),
+            item: item.into(),
+        };
+        assert_eq!(looks, [look("a"), look("b")]);
+        assert!(rows["a"].is_checking() && !rows["a"].can_dismiss());
+        assert!(begin_check(&mut rows, &items).is_empty());
+
+        undo_check(&mut rows, &looks);
+        assert_eq!(rows["a"], missed("a", MISSED));
+        assert_eq!(begin_check(&mut rows, &["a".into()]), [look("a")]);
+    }
+
+    #[test]
+    fn the_answer_to_a_check_replaces_only_rows_nothing_newer_came_for() {
+        let listed = |item| DownloadProgress {
+            index: Some(IndexState::Listed),
+            library_check: None,
+            ..missed(item, None)
+        };
+        let again = |item| missed(item, Some(LibraryCheck::Again { last: Some(3) }));
+        let mut rows = panel(["a", "b", "c", "d"].map(|item| missed(item, MISSED)).into());
+        let items: Vec<String> = rows.keys().cloned().collect();
+        begin_check(&mut rows, &items);
+        // It was found before the answer came.
+        rows.insert("b".into(), listed("b"));
+        let answer = LibraryLookAnswer {
+            rows: vec![again("a"), again("b"), listed("d"), again("not asked for")],
+            gone: vec!["c".into(), "b".into()],
+        };
+        apply_check(&mut rows, answer);
+        assert_eq!(rows["a"], again("a"));
+        assert_eq!(rows["b"], listed("b"));
+        assert_eq!(rows["c"], missed("c", Some(LibraryCheck::Gone)));
+        assert_eq!(rows["d"], listed("d"));
+        assert_eq!(rows.len(), 4);
+    }
+
+    #[test]
+    fn a_song_that_was_looked_for_while_the_list_was_away_is_still_missed() {
+        let sent = DownloadProgress {
+            check_sent: true,
+            ..missed("sent", MISSED)
+        };
+        let mut rows = panel(vec![
+            missed("lost", Some(LibraryCheck::Again { last: Some(3) })),
+            missed("running", Some(LibraryCheck::Again { last: Some(3) })),
+            sent,
+            row("unconfirmed", None, DownloadState::Imported),
+        ]);
+        let running = rows["running"].clone();
+        apply_snapshot(&mut rows, vec![running.clone()]);
+        assert_eq!(rows["lost"], missed("lost", MISSED));
+        assert_eq!(rows["sent"], missed("sent", MISSED));
+        assert_eq!(rows["running"], running);
+        // The complete list of an older server had nothing more to say of it.
+        assert!(!rows.contains_key("unconfirmed"));
+    }
+
+    #[test]
+    fn only_a_server_that_looks_again_is_asked_for_the_songs_missed_before() {
+        let mut rows = panel(vec![
+            missed("a", None),
+            missed("b", MISSED),
+            missed("gone", Some(LibraryCheck::Gone)),
+        ]);
+        note_checks(&mut rows, true);
+        assert!(rows["a"].can_check() && rows["b"].can_check());
+        assert_eq!(rows["b"].library_check, MISSED);
+        assert!(!rows["gone"].can_check());
+
+        begin_check(&mut rows, &["a".into()]);
+        note_checks(&mut rows, false);
+        assert_eq!(rows["a"], missed("a", None));
+        assert_eq!(rows["b"], missed("b", None));
+        assert!(!rows["a"].can_check());
+    }
+
+    #[test]
+    fn what_a_server_says_of_the_library_is_optional_both_ways() {
+        let old = r#"{"Hello":{"build_id":"b","server_epoch":"e","revisions":{}}}"#;
+        assert!(matches!(
+            serde_json::from_str(old).unwrap(),
+            DownloadEvent::Hello {
+                checks_library: false,
+                ..
+            }
+        ));
+        let wire = serde_json::to_value(missed("a", MISSED)).unwrap();
+        assert_eq!(
+            wire["library_check"],
+            serde_json::json!({"missed": {"at": 3}})
+        );
+        assert!(wire.get("check_sent").is_none());
+        let plain = serde_json::to_value(row("a", None, DownloadState::Queued)).unwrap();
+        assert!(plain.get("library_check").is_none());
     }
 
     #[test]

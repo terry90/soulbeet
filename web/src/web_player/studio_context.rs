@@ -21,11 +21,12 @@ use shared::recommendation::{
     UserCultureProfile,
 };
 use shared::replaygain::ReplayGainInfo;
+use shared::transfers::ListedSongs;
 use shared::vibe::{SimilarLibraryTrack, TrackSoundProfile, VibeFilter};
 use ui::{
-    format_candidate_reason, friendly_error, transfer_refusal, web_cover_art_url, AlbumDeletion,
-    Auth, ConnectHubStatus, DrawerTab, OtherDevice, PendingDropQueue, PlayerContext, PlayerState,
-    PlayerTrack, ShareModalTarget, WaitingSongs,
+    format_candidate_reason, friendly_error, transfer_refusal, web_cover_art_url,
+    AcquireStageBadge, AlbumDeletion, Auth, ConnectHubStatus, DrawerTab, OtherDevice,
+    PendingDropQueue, PlayerContext, PlayerState, PlayerTrack, ShareModalTarget, WaitingSongs,
 };
 
 use crate::navidrome_web::{SubsonicAlbumSummary, SubsonicPlaylistSummary};
@@ -38,9 +39,10 @@ use super::mix_context::{local_browser_hour, local_browser_weekday};
 use super::sync_ws::{apply_acquire_response, AcquireEffect};
 use super::triage::{triage_press, TriagePress};
 use super::types::{
-    acquire_key, count_acquire_needs_attention, discovery_track_days_remaining,
-    is_player_track_hidden_by_pending_drop, pick_ids, AcquireTrackState, ConnectUiAction,
-    GuardModalState, LiveNotificationToastState, ManualChoiceModalState, PlaylistModalState,
+    acquire_key, count_acquire_needs_attention, count_active_acquires,
+    discovery_track_days_remaining, is_player_track_hidden_by_pending_drop, pick_ids,
+    AcquireTrackState, ConnectUiAction, GuardModalState, LiveNotificationToastState,
+    ManualChoiceModalState, PlaylistModalState,
     SharedBatchModalRequest, TrackCurationOverride,
 };
 
@@ -712,21 +714,30 @@ impl WebStudioContext {
             .downloads
             .read()
             .values()
-            .filter(|d| d.in_flight())
+            .filter(|d| shared::transfers::is_active(d))
             .count();
-        let acq_count = self
-            .acquire_states
-            .read()
-            .values()
-            .filter(|s| s.badge.is_in_flight())
-            .count();
-        dl_count + acq_count
+        dl_count + self.active_acquires_count()
+    }
+
+    /// Requests on their way that no download on the list stands for yet.
+    pub fn active_acquires_count(&self) -> usize {
+        count_active_acquires(self.acquire_states.read().values(), &self.downloads.read())
     }
 
     /// Count of Acquire & Play requests currently awaiting user action
     /// (`NeedsManualChoice` or `Failed`).
     pub fn acquire_needs_attention_count(&self) -> usize {
-        count_acquire_needs_attention(self.acquire_states.read().values())
+        count_acquire_needs_attention(self.acquire_states.read().values(), &self.downloads.read())
+    }
+
+    /// Lets go of the requests their downloads stand for, which would come back once the download
+    /// is taken off the list.
+    pub(super) fn leave_requests_to_downloads(&mut self) {
+        let downloads = self.downloads.read();
+        let is_left = |state: &AcquireTrackState| state.is_left_to_its_download(&downloads);
+        if self.acquire_states.read().values().any(is_left) {
+            (self.acquire_states.write()).retain(|_, state| !is_left(state));
+        }
     }
 
     /// How many downloads and Instant Play requests wait for their listener.
@@ -1939,6 +1950,18 @@ impl WebStudioContext {
     fn submit_acquire(&mut self, auth: Auth, player: PlayerContext, state: AcquireTrackState) {
         if player.offline_only() {
             self.show_toast("Turn off Offline Only to download this track.");
+            return;
+        }
+        let songs = ListedSongs::of(self.downloads.peek().values());
+        let listed = songs.status(
+            &state.request.artist,
+            &state.request.title,
+            state.request.album.as_deref(),
+        );
+        if (listed.and_then(AcquireStageBadge::of_listed))
+            .is_some_and(|badge| badge.opens_transfers())
+        {
+            self.open_downloads_drawer();
             return;
         }
         let mut studio = *self;

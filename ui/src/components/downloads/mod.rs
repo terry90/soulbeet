@@ -6,10 +6,13 @@ use std::rc::Rc;
 use api::CancelDownloadRequest;
 use dioxus::prelude::*;
 use shared::download::{
-    apply_discard, begin_import, clear_history, dismiss_rows, undo_import, DownloadProgress,
-    DownloadState, ImportChoice, KeptImport, MatchChoices,
+    apply_check, apply_discard, begin_check, begin_import, clear_history, dismiss_rows,
+    note_checks, undo_check, undo_import, DownloadProgress, DownloadState, ImportChoice,
+    KeptImport, LibraryLookAnswer, MatchChoices, MAX_LIBRARY_LOOKS,
 };
-use shared::transfers::{can_stop, history_items, transfer_cards, TransferCard, TransferRefusal};
+use shared::transfers::{
+    can_stop, find_card, history_items, transfer_cards, TransferCard, TransferRefusal,
+};
 pub use shared::transfers::{TransferAction, TransferSection};
 use soulbeet_i18n::{use_i18n, Translator};
 
@@ -18,13 +21,16 @@ mod diagnostics;
 mod discard;
 mod list;
 mod picker;
+mod presses;
 mod rows;
 pub use details::{DetailsDialog, LiveDetails, RowDetails, SourceFile};
 pub use diagnostics::{DiagnosticsLoader, JobDiagnosticsPanel};
 pub use discard::{
     read_discard, read_preview, DiscardAnswer, DiscardRequests, DiscardReview, DiscardTarget,
 };
-pub use list::{ImportHandler, ListHandlers, MatchesShown, StopHandler, TransferList};
+pub use list::{
+    CheckHandler, ImportHandler, ListHandlers, MatchesShown, StopHandler, TransferList,
+};
 pub use picker::{ChoicesLoader, MatchPicker, PickerNotice};
 pub use rows::{
     problem_text, refusal_text, transfer_row, AcquireStage, AcquireTransferRow, ImportTarget,
@@ -59,6 +65,7 @@ enum OpenDialog {
 #[derive(Clone, Copy, PartialEq)]
 pub struct TransferRequests {
     pub stop: StopHandler,
+    pub check: CheckHandler,
     pub load_choices: ChoicesLoader,
     pub import: ImportHandler,
     pub discard: DiscardRequests,
@@ -112,10 +119,14 @@ pub fn use_hosted_list(
             };
             if let Some(handler) = handler {
                 handler.call(item.key.clone());
+                // The download behind it goes too, or it would come forward in its place.
+                if let Some(card) = item.listed(&cards.peek()) {
+                    requests.dismiss.call(card.removable());
+                }
             }
             return;
         }
-        let Some(card) = cards.peek().iter().find(|card| card.key == key).cloned() else {
+        let Some(card) = find_card(&cards.peek(), &key) else {
             return;
         };
         match action {
@@ -135,6 +146,7 @@ pub fn use_hosted_list(
         handlers: ListHandlers {
             on_action,
             stop: Some(requests.stop),
+            check: Some(requests.check),
             load_choices: requests.load_choices,
             import: requests.import,
             matches: requests.matches,
@@ -178,6 +190,50 @@ fn use_page_requests(mut downloads: Panel) -> TransferRequests {
             })
         },
     );
+    let check = use_callback(
+        move |items: Vec<String>| -> Pin<Box<dyn Future<Output = Result<(), String>>>> {
+            Box::pin(async move {
+                let looks = (downloads.try_write())
+                    .map_or_else(|_| vec![], |mut rows| begin_check(&mut rows, &items));
+                if looks.is_empty() {
+                    return Ok(());
+                }
+                let mut answer = Ok(LibraryLookAnswer::default());
+                for part in looks.chunks(MAX_LIBRARY_LOOKS) {
+                    let part = call_with_auth(auth, api::check_library(part.to_vec())).await;
+                    answer = answer.and_then(|mut all: LibraryLookAnswer| {
+                        all.join(part?);
+                        Ok(all)
+                    });
+                    if answer.is_err() {
+                        break;
+                    }
+                }
+                let Ok(mut rows) = downloads.try_write() else {
+                    return answer
+                        .map(|_| ())
+                        .map_err(|error| transfer_refusal(&error, t));
+                };
+                match answer {
+                    Ok(answer) => {
+                        apply_check(&mut rows, answer);
+                        Ok(())
+                    }
+                    // An open page can meet an older server. The rows say so in place of their button.
+                    Err(ServerFnError::ServerError {
+                        code: 404 | 405, ..
+                    }) => {
+                        note_checks(&mut rows, false);
+                        Ok(())
+                    }
+                    Err(error) => {
+                        undo_check(&mut rows, &looks);
+                        Err(transfer_refusal(&error, t))
+                    }
+                }
+            })
+        },
+    );
     let mut refused = move |item: &str, choice: &ImportChoice, error: &ServerFnError| -> String {
         let reason = import_refusal(error, choice, t);
         if let Ok(mut rows) = downloads.try_write() {
@@ -217,6 +273,7 @@ fn use_page_requests(mut downloads: Panel) -> TransferRequests {
     );
     TransferRequests {
         stop,
+        check,
         load_choices,
         import,
         discard: use_discard_requests(downloads),
@@ -272,16 +329,9 @@ fn TransfersBody(
 ) -> Element {
     let t = use_i18n();
     let cards = hosted.cards;
-    let shown = cards.read();
-    let songs = || shown.iter().flat_map(|card| &card.rows);
-    let mut rows: Vec<ListRow> = (hosted.acquire_items.iter())
-        .filter(|item| !item.is_downloading_as_one_of(songs()))
-        .map(|item| rows::acquire_row(t, item))
-        .collect();
-    rows.extend(shown.iter().map(|card| transfer_row(t, card)));
     rsx! {
         TransferList {
-            rows,
+            rows: rows::list_rows(t, &hosted.acquire_items, &cards.read()),
             empty: Some(empty),
             is_shown,
             handlers: hosted.handlers,
@@ -300,8 +350,8 @@ fn TransferDialogs(hosted: HostedList) -> Element {
         },
         Some(OpenDialog::Details(key)) => {
             let cards = hosted.cards.read();
-            let details = (cards.iter().find(|card| card.key == key))
-                .map(|card| details::transfer_details(t, card))
+            let details = find_card(&cards, &key)
+                .map(|card| details::transfer_details(t, &card))
                 .or_else(|| {
                     (hosted.acquire_items.iter())
                         .find(|item| item.list_key() == key)
@@ -645,7 +695,7 @@ mod tests {
     use super::*;
     use dioxus::core::ElementId;
     use dioxus::fullstack::RequestError;
-    use shared::download::ImportRefusal;
+    use shared::download::{ImportRefusal, IndexState, LibraryCheck};
     use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 
     const T: Translator = Translator(soulbeet_i18n::Locale::En);
@@ -807,6 +857,41 @@ mod tests {
         assert!(at("No matching source found.") < at("Try again"), "{html}");
     }
 
+    #[test]
+    fn an_instant_play_song_the_library_does_not_show_is_not_offered_for_another_download() {
+        let job_id = Some("j1".to_string());
+        let missed = DownloadProgress {
+            job_id: job_id.clone(),
+            index: Some(IndexState::Failed(Failure::new(
+                FailureCode::IndexNotFoundAfterScan,
+                Stage::Index,
+                RetryAdvice::SameSourceLater,
+                "x",
+            ))),
+            library_check: Some(LibraryCheck::Missed { at: None }),
+            ..row("Night Swim.flac", DownloadState::Imported)
+        };
+        let html = drawer(Shown {
+            open: true,
+            rows: vec![missed],
+            requests: vec![AcquireTransferRow {
+                key: "k1".into(),
+                title: "Night Swim".into(),
+                artist: "Mira Vale".into(),
+                stage: AcquireStage::Failed {
+                    reason: "Could not be added to your library".into(),
+                    told: None,
+                    can_pick_source: false,
+                },
+                service: None,
+                job_id,
+            }],
+        });
+        assert!(html.contains("Check library again"), "{html}");
+        assert!(!html.contains("Try again"), "{html}");
+        assert!(!html.contains("Could not be added"), "{html}");
+    }
+
     /// A refusal as the client gets it: built by the server's helper and
     /// sent through JSON.
     fn refused(code: FailureCode, message: &str, kept: KeptImport) -> ServerFnError {
@@ -955,6 +1040,10 @@ mod tests {
         let of_album = |row: DownloadProgress| {
             row.with_batch("b1".into(), "Hollow Pines - Night Garden".into())
         };
+        let listed = |item| DownloadProgress {
+            index: Some(IndexState::Listed),
+            ..row(item, Imported)
+        };
         let missed = Failure::new(
             FailureCode::IndexNotFoundAfterScan,
             Stage::Index,
@@ -962,7 +1051,7 @@ mod tests {
             "raw",
         );
         vec![
-            of_album(row("album/listed", Imported)),
+            of_album(listed("album/listed")),
             of_album(kept("album/match")),
             of_album(row("album/failed", Failed("peer offline".into()))),
             DownloadProgress {
@@ -970,12 +1059,12 @@ mod tests {
                 ..kept("owned copy kept")
             },
             DownloadProgress {
-                index: Some(shared::download::IndexState::Failed(missed)),
+                index: Some(IndexState::Failed(missed)),
                 ..row("scan missed", Imported)
             },
             row("downloading", InProgress),
             row("failed", Failed("peer offline".into())),
-            row("listed", Imported),
+            listed("listed"),
             row("cancelled", Cancelled),
         ]
     }
@@ -1012,13 +1101,23 @@ mod tests {
     }
 
     #[test]
+    fn why_a_song_is_missed_is_told_without_the_words_of_the_server() {
+        let cards = transfer_cards(&every_ending());
+        let missed = find_card(&cards, "item:scan missed").unwrap();
+        assert_eq!(
+            details::transfer_details(T, &missed).results,
+            ["The imported tracks did not appear in Navidrome after scanning."]
+        );
+    }
+
+    #[test]
     fn no_click_takes_a_song_off_the_list_that_still_needs_someone() {
         // A failure goes by itself, history as a whole. The album waits, so all of it stays.
         assert_eq!(
             taken_by_two_clicks(every_ending()),
             [
-                vec!["failed".to_string()],
-                vec!["scan missed".into()],
+                vec!["scan missed".to_string()],
+                vec!["failed".into()],
                 vec!["cancelled".into(), "listed".into()],
             ]
         );

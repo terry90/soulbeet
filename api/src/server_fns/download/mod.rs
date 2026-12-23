@@ -2,14 +2,14 @@ use dioxus::fullstack::{WebSocketOptions, Websocket};
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use shared::download::{
-    DiscardOutcome, DiscardPreview, DownloadEvent, DownloadableItem, ImportChoice, MatchChoices,
-    QueuedDownload,
+    DiscardOutcome, DiscardPreview, DownloadEvent, DownloadableItem, ImportChoice, LibraryLook,
+    LibraryLookAnswer, MatchChoices, QueuedDownload,
 };
 
 #[cfg(feature = "server")]
 use dioxus::logger::tracing::{info, warn};
 #[cfg(feature = "server")]
-use shared::download::DownloadProgress;
+use shared::download::{DownloadProgress, MAX_LIBRARY_LOOKS};
 #[cfg(feature = "server")]
 use tokio::sync::broadcast;
 
@@ -17,7 +17,8 @@ use tokio::sync::broadcast;
 use crate::{
     base_url::{BaseUrl, BaseUrlError},
     server_fns::{
-        failure_error, forbidden_error, import_refusal_error, refusal_error, server_error,
+        bad_request_error, failure_error, forbidden_error, import_refusal_error, refusal_error,
+        server_error,
     },
     AuthSession,
 };
@@ -132,6 +133,7 @@ fn hello_frame(user: &UserId) -> DownloadEvent {
         build_id: crate::build_id::BUILD_ID.to_string(),
         server_epoch: crate::events::server_epoch().to_string(),
         revisions: crate::events::current_revisions(user),
+        checks_library: true,
     }
 }
 
@@ -435,6 +437,30 @@ pub async fn retry_import(item: String, choice: ImportChoice) -> Result<(), Serv
         .map_err(import_refusal_error)
 }
 
+/// Looks in the library again for imported songs it did not list. It only asks Navidrome: nothing
+/// is searched, downloaded or imported, and no file changes.
+#[post("/api/downloads/check-library", auth: AuthSession)]
+pub async fn check_library(looks: Vec<LibraryLook>) -> Result<LibraryLookAnswer, ServerFnError> {
+    let looks = each_song_once(looks)?;
+    let now = chrono::Utc::now().timestamp();
+    crate::core::index::look_again(&crate::ledger::LEDGER, &auth.0.id(), looks, now)
+        .await
+        .map_err(server_error)
+}
+
+/// The one ledger writer goes through `looks` song by song while everybody else waits.
+#[cfg(feature = "server")]
+fn each_song_once(mut looks: Vec<LibraryLook>) -> Result<Vec<LibraryLook>, ServerFnError> {
+    let mut seen = std::collections::HashSet::new();
+    looks.retain(|look| seen.insert(look.clone()));
+    match looks.len() {
+        0..=MAX_LIBRARY_LOOKS => Ok(looks),
+        songs => Err(bad_request_error(format!(
+            "{songs} songs in one request, {MAX_LIBRARY_LOOKS} are the most"
+        ))),
+    }
+}
+
 /// The matches a skipped row can be imported with.
 #[post("/api/downloads/import-choices", auth: AuthSession)]
 pub async fn import_choices(item: String) -> Result<MatchChoices, ServerFnError> {
@@ -487,6 +513,25 @@ pub async fn forget_import_retries(items: Vec<String>) -> Result<(), ServerFnErr
 #[cfg(all(test, feature = "server"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_to_look_again_has_every_song_once_and_an_end() {
+        let songs = |count: usize| -> Vec<LibraryLook> {
+            (0..count)
+                .map(|song| LibraryLook {
+                    job_id: "j1".into(),
+                    item: format!("{song}.flac"),
+                })
+                .collect()
+        };
+        let most = songs(MAX_LIBRARY_LOOKS);
+        let twice = [most.clone(), most.clone()].concat();
+        assert_eq!(each_song_once(twice).unwrap(), most);
+        assert!(matches!(
+            each_song_once(songs(MAX_LIBRARY_LOOKS + 1)),
+            Err(ServerFnError::ServerError { code: 400, .. })
+        ));
+    }
 
     #[test]
     fn a_socket_opens_with_the_build_then_the_unfinished_rows_as_its_client_asked() {
@@ -627,7 +672,13 @@ mod tests {
         match frames_for(rx.recv().await, Some(true), Some(true), None, &db, &alice).await {
             Ok(frames) => {
                 assert_eq!(frames.len(), 2);
-                assert!(matches!(frames[0], DownloadEvent::Hello { .. }));
+                assert!(matches!(
+                    frames[0],
+                    DownloadEvent::Hello {
+                        checks_library: true,
+                        ..
+                    }
+                ));
                 match &frames[1] {
                     DownloadEvent::Snapshot(rows) => assert_eq!(
                         rows.iter()
