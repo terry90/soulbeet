@@ -319,7 +319,11 @@ test('mix removal names the affected playlists and only saves after confirmation
   }
   expect(writes).toHaveLength(0);
   await page.getByRole('switch', { name: 'Enable Fresh Picks playlist' }).click();
-  const result = await save(dialog.getByRole('button', { name: 'Turn off', exact: true }));
+  const turnOff = dialog.getByRole('button', { name: 'Turn off', exact: true });
+  await expect(turnOff).toBeVisible();
+  // A press right after the question opened is no answer to it.
+  await page.waitForTimeout(600);
+  const result = await save(turnOff);
   expect(result.discovery_profiles.split(',').sort()).toEqual(['Adventurous', 'Conservative']);
   expect(result.discovery_enabled).toBe(true);
   expect(writes).toHaveLength(1);

@@ -1,7 +1,9 @@
 use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 
-use crate::{button_classes, Button, ButtonShape, ButtonSize, ButtonVariant, Modal};
+use crate::{
+    button_classes, use_press_place, Button, ButtonShape, ButtonSize, ButtonVariant, Modal,
+};
 
 #[derive(Props, PartialEq, Clone)]
 pub struct ConfirmModalProps {
@@ -12,6 +14,9 @@ pub struct ConfirmModalProps {
     /// Enter by mistake does nothing, and both buttons are as large as a finger needs.
     #[props(into, default)]
     pub keep_label: Option<String>,
+    /// What that button can say instead while the question is open. It has room for both.
+    #[props(into, default)]
+    pub keep_other: Option<String>,
     #[props(into, default)]
     pub confirm_label: Option<String>,
     #[props(default = false)]
@@ -36,6 +41,15 @@ pub fn ConfirmModal(props: ConfirmModalProps) -> Element {
         ButtonVariant::Primary
     };
 
+    let mut foot = use_press_place();
+    // The second press of a double one on what opened the question is not an answer to it.
+    use_hook(|| foot.press());
+    let on_confirm = move |_| {
+        if foot.press() {
+            props.on_confirm.call(());
+        }
+    };
+
     rsx! {
         Modal {
             on_close: move |_| props.on_cancel.call(()),
@@ -53,13 +67,20 @@ pub fn ConfirmModal(props: ConfirmModalProps) -> Element {
                             class: button_classes(ButtonVariant::Secondary, ButtonSize::Lg, ButtonShape::Pill),
                             autofocus: true,
                             onclick: move |_| props.on_cancel.call(()),
-                            "{keep}"
+                            if let Some(other) = &props.keep_other {
+                                span { class: "grid",
+                                    span { class: "col-start-1 row-start-1", "{keep}" }
+                                    span { class: "col-start-1 row-start-1 invisible", aria_hidden: "true", "{other}" }
+                                }
+                            } else {
+                                "{keep}"
+                            }
                         }
                         button {
                             r#type: "button",
                             class: button_classes(confirm_variant, ButtonSize::Lg, ButtonShape::Pill),
                             disabled: props.held,
-                            onclick: move |_| props.on_confirm.call(()),
+                            onclick: on_confirm,
                             "{confirm_label}"
                         }
                     }
@@ -76,7 +97,7 @@ pub fn ConfirmModal(props: ConfirmModalProps) -> Element {
                             variant: confirm_variant,
                             size: ButtonSize::Md,
                             disabled: props.held,
-                            onclick: move |_| props.on_confirm.call(()),
+                            onclick: on_confirm,
                             "{confirm_label}"
                         }
                     }
@@ -145,6 +166,61 @@ mod tests {
             "{html}"
         );
         assert!(stop.1.contains("bg-beet-crimson-solid"), "{html}");
+    }
+
+    #[test]
+    fn a_press_right_after_the_question_opened_is_no_answer_to_it() {
+        for keep in [None, Some("Keep it".to_string())] {
+            let mut dom = VirtualDom::new_with_props(
+                |keep_label: Option<String>| {
+                    let mut answers = use_signal(|| 0);
+                    rsx! {
+                        ConfirmModal {
+                            message: "Remove this item?".to_string(),
+                            keep_label,
+                            on_confirm: move |()| answers += 1,
+                            on_cancel: |()| {},
+                        }
+                        "{answers} answers"
+                    }
+                },
+                keep,
+            );
+            let everything = crate::listeners(&mut dom, "click");
+            let mut press = || {
+                for button in &everything {
+                    crate::click(&mut dom, *button);
+                }
+                dioxus_ssr::render(&dom)
+            };
+            let html = press();
+            assert!(html.contains("0 answers"), "{html}");
+            std::thread::sleep(std::time::Duration::from_millis(510));
+            let html = press();
+            assert!(html.contains("1 answers"), "{html}");
+        }
+    }
+
+    #[test]
+    fn the_button_that_changes_nothing_has_the_room_of_both_things_it_can_say() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                ConfirmModal {
+                    message: "No files are deleted.".to_string(),
+                    keep_label: "Keep importing",
+                    keep_other: "Keep it paused",
+                    on_confirm: |_| {},
+                    on_cancel: |_| {},
+                }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        for words in ["Keep importing", "Keep it paused"] {
+            let room = crate::opening_tag(&html, &format!(">{words}<"));
+            assert!(room.contains("col-start-1 row-start-1"), "{room}");
+        }
+        assert!(crate::opening_tag(&html, ">Keep it paused<").contains("aria-hidden"));
     }
 
     #[test]
