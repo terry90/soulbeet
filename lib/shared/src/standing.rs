@@ -31,7 +31,7 @@ pub enum Standing {
 /// What is left to do for something that is downloaded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Left {
-    /// Its listener has to say what it is.
+    /// Its listener has to say what it is, or whether its import is tried again.
     NeedsMatch,
     /// It is imported, and the library does not show it.
     NotShown,
@@ -266,7 +266,10 @@ pub fn standing_of(rows: &[&DownloadProgress]) -> Standing {
     }) {
         return Standing::Ready;
     }
-    if let Some(left) = statuses().filter_map(Left::of).min_by_key(|left| *left as u8) {
+    // The server keeps what it could not import until its listener decides.
+    let kept = |row: &DownloadProgress| row.keeps_download().then_some(Left::NeedsMatch);
+    let left = rows().filter_map(|row| Left::of(song_status(row)).or_else(|| kept(row)));
+    if let Some(left) = left.min_by_key(|left| *left as u8) {
         return Standing::InTransfers(left);
     }
     let mut lost = rows().filter(|row| row.state != DownloadState::Cancelled);
@@ -278,7 +281,7 @@ pub fn standing_of(rows: &[&DownloadProgress]) -> Standing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::download::{IndexState, SkipKind};
+    use crate::download::{IndexState, RequestEnd, SkipKind};
     use crate::failure::{Failure, FailureCode, RetryAdvice, Stage};
     use DownloadState::{Cancelled, ImportSkipped, Imported, InProgress, Queued};
 
@@ -530,6 +533,55 @@ mod tests {
         let state =
             |in_library| known.album(Asked::No, in_library, ("Static Harbor", "Greatest Hits"), []);
         assert_eq!((state(true), state(false)), (Standing::Ready, FREE));
+    }
+
+    #[test]
+    fn only_what_will_not_come_is_offered_again_in_search_and_in_download_options() {
+        let states = [
+            Queued,
+            InProgress,
+            DownloadState::Completed,
+            DownloadState::ImportQueued(0),
+            DownloadState::ImportQueued(2),
+            DownloadState::Importing,
+            Imported,
+            ImportSkipped,
+            DownloadState::Failed(String::new()),
+            Cancelled,
+        ];
+        let looks = [
+            None,
+            Some(IndexState::Waiting),
+            Some(IndexState::Listed),
+            Some(missed()),
+        ];
+        let skips = [
+            None,
+            Some(SkipKind::AlreadyInLibrary),
+            Some(SkipKind::NoMatch { candidates: None }),
+        ];
+        let mut differ = Vec::new();
+        for state in &states {
+            for index in &looks {
+                for skip in &skips {
+                    for retryable in [false, true] {
+                        let row = DownloadProgress {
+                            index: index.clone(),
+                            skip: *skip,
+                            retryable,
+                            ..row("a/1.flac", state.clone(), 100.0)
+                        };
+                        let standing = standing_of(&[&row]);
+                        let is_offered = matches!(standing, Standing::Free | Standing::Failed(_));
+                        let is_over = matches!(row.request_end(), RequestEnd::WontCome(_));
+                        if is_offered != is_over {
+                            differ.push(format!("{state:?} {index:?} {skip:?} {retryable} {standing:?}"));
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(differ, [""; 0]);
     }
 
     fn missed() -> IndexState {

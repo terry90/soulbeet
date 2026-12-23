@@ -404,7 +404,7 @@ mod tests {
     use crate::components::search::{bare_album, use_pick_notice, CatalogSlot};
     use crate::components::simple::settle;
     use futures::channel::oneshot;
-    use shared::download::{AskedAlbum, DownloadProgress, DownloadState};
+    use shared::download::{AskedAlbum, DownloadProgress, DownloadState, IndexState};
     use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
     use shared::metadata::CatalogProvider;
     use std::cell::RefCell;
@@ -584,7 +584,11 @@ mod tests {
         };
         let coming = after_list(own(DownloadState::InProgress, 40.0), 0);
         assert!(coming.starts_with("Getting { percent: Some(40) }"), "{coming}");
-        let come = after_list(own(DownloadState::Imported, 100.0), 0);
+        let mut come = own(DownloadState::Imported, 100.0);
+        let unsaid = after_list(come.clone(), 0);
+        assert!(unsaid.starts_with("InTransfers"), "nobody says if it is listed: {unsaid}");
+        come[0].index = Some(IndexState::Listed);
+        let come = after_list(come, 0);
         assert!(come.starts_with("Ready"), "{come}");
         let lost = after_list(own(DownloadState::Failed("raw words".into()), 0.0), 0);
         assert!(lost.starts_with("Failed Some(\"The download did not finish\")"), "{lost}");
