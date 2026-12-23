@@ -25,12 +25,12 @@ use shared::search_norm::{
 use shared::standing::{has_whole_album, OnItsWay};
 use soulbeet_i18n::use_i18n;
 use ui::{
-    bare_album, catalog_page, friendly_error, use_album_asks, use_catalog_search,
+    bare_album, catalog_page, friendly_error, search_for_album, use_album_asks, use_catalog_search,
     use_focus_after_press, use_folder_answer, use_player, use_search_commands,
     AlbumEditionsPickerModal, CatalogActions, CatalogAlbumPage, CatalogArtistPage, CatalogResults,
     CatalogSlot, CatalogSongPage, DirectSearchPage, DownloadOptions, FolderCheck, MissedLine,
-    PageMiss, Pending, PlayerTrack, SearchCommandSet, SearchField, SearchFilter, SearchHead,
-    SearchPrefill, SearchReset, SearchTabs,
+    PageMiss, Pending, PlayerTrack, ReleaseKind, SearchCommandSet, SearchField, SearchFilter,
+    SearchHead, SearchPrefill, SearchReset, SearchTabs,
 };
 
 use crate::auth::use_auth;
@@ -223,6 +223,8 @@ struct Page {
     /// The row that gets the focus back.
     opened_by: String,
     miss: Option<PageMiss>,
+    /// The tab chosen on the page of an artist.
+    releases: Option<ReleaseKind>,
     shows: PageOf,
 }
 
@@ -414,24 +416,35 @@ fn parse_duration_secs(raw: Option<&str>) -> Option<u32> {
     }
 }
 
-/// The library comes above the catalog. When it is late, the first row in view keeps its place, so
-/// that no finger lands on another one.
+/// The library comes above the catalog. When it is late, what is in view keeps its place, so that no
+/// finger lands on another row. A row that the library has goes away, so the next one is held, and
+/// with all of them gone their list. After a scroll or a touch the place is the listener's.
 async fn hold_first_row() {
     let held = document::eval(
         "const panel = document.querySelector('[role=tabpanel][id^=search-]'); \
-        const rows = [...(panel?.querySelectorAll('[role=listitem]') ?? [])]; \
-        const row = rows.find((row) => row.getBoundingClientRect().top >= 64); \
-        if (row) { \
-            const top = row.getBoundingClientRect().top; \
-            let box = row.parentElement; \
+        const held = [...(panel?.querySelectorAll('[role=listitem]') ?? [])] \
+            .map((row) => [row, row.getBoundingClientRect().top]) \
+            .filter(([, top]) => top >= 64 && top < innerHeight); \
+        if (held.length) { \
+            const list = held[0][0].parentElement; \
+            held.push([list, list.getBoundingClientRect().top]); \
+            let box = list; \
             while (box && !(/auto|scroll/.test(getComputedStyle(box).overflowY) && box.scrollHeight > box.clientHeight)) box = box.parentElement; \
             box ??= document.scrollingElement; \
+            const heard = box === document.scrollingElement ? document : box; \
+            const moves = ['scroll', 'touchstart']; \
+            const end = () => { \
+                watch.disconnect(); \
+                moves.forEach((move) => heard.removeEventListener(move, end)); \
+            }; \
             const watch = new MutationObserver(() => { \
-                const by = row.isConnected ? row.getBoundingClientRect().top - top : 0; \
-                if (by) { watch.disconnect(); box.scrollTop += by; } \
+                const still = held.find(([row]) => row.isConnected); \
+                const by = still ? still[0].getBoundingClientRect().top - still[1] : 0; \
+                if (by) { end(); box.scrollTop += by; } \
             }); \
             watch.observe(panel, { childList: true, subtree: true }); \
-            setTimeout(() => watch.disconnect(), 1000); \
+            moves.forEach((move) => heard.addEventListener(move, end, { passive: true })); \
+            setTimeout(end, 1000); \
         } \
         return true;",
     );
@@ -845,6 +858,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
             request,
             opened_by: pressed.take().unwrap_or(row),
             miss: None,
+            releases: None,
             shows,
         });
         if !known {
@@ -994,12 +1008,14 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         };
         let choice = player.music_choice();
         spawn(async move {
-            let wanted = album_dedup_key(&album.artist, &album.title);
-            let found = find_albums(&info, &wanted.1).await.unwrap_or_default();
+            let look = |text: String| {
+                let info = info.clone();
+                async move { find_albums(&info, &text).await.ok() }
+            };
+            let names = |owned: &SubsonicAlbumSummary| album_dedup_key(&owned.artist, &owned.name);
+            let found = search_for_album(&album.artist, &album.title, look, names).await;
             // The one with the most songs, when there are more editions of it.
-            let owned = (found.into_iter())
-                .filter(|owned| album_dedup_key(&owned.artist, &owned.name) == wanted)
-                .max_by_key(|owned| owned.song_count);
+            let owned = (found.into_iter().flatten()).max_by_key(|owned| owned.song_count);
             match owned {
                 Some(owned) if player.music_choice() == choice => play_local_album.call(owned.id),
                 Some(_) => {}
@@ -1270,7 +1286,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                     aria_labelledby: "search-{active_filter.as_slug()}-tab",
                     class: "pt-[20px] sm:pt-[24px] space-y-[24px] sm:space-y-[32px]",
                     match page {
-                        Some(Page { request, miss, shows, .. }) => rsx! {
+                        Some(Page { request, miss, releases, shows, .. }) => rsx! {
                             match shows {
                                 PageOf::Artist { name, catalog, .. } => rsx! {
                                     CatalogArtistPage {
@@ -1282,6 +1298,12 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                         on_back: go_back,
                                         on_retry: move |()| ask_page.call(request),
                                         on_settings: open_settings,
+                                        releases,
+                                        on_releases: move |kind| {
+                                            if let Some(page) = pages.write().last_mut() {
+                                                page.releases = kind;
+                                            }
+                                        },
                                     }
                                 },
                                 PageOf::Album { album, tracks } => rsx! {

@@ -19,8 +19,8 @@ use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
     bare_album, catalog_page, use_catalog_search, use_player, CatalogActions, CatalogAlbumPage,
     CatalogArtistPage, CatalogResults, CatalogSlot, CatalogSongPage, DirectSearchPage,
-    DownloadOptions, FolderCheck, IconSearch, NoticeCard, PageMiss, Pending, SearchBack,
-    SearchCommandSet, SearchField, SearchFilter, SearchHead, SearchMixes, SearchTabs,
+    DownloadOptions, FolderCheck, IconSearch, NoticeCard, PageMiss, Pending, ReleaseKind,
+    SearchBack, SearchCommandSet, SearchField, SearchFilter, SearchHead, SearchMixes, SearchTabs,
     StudioNavSection,
 };
 
@@ -40,6 +40,8 @@ struct Page {
     /// The row that gets the focus back.
     opened_by: Option<String>,
     miss: Option<PageMiss>,
+    /// The tab chosen on the page of an artist.
+    releases: Option<ReleaseKind>,
     shows: PageOf,
 }
 
@@ -113,6 +115,7 @@ impl SearchPlace {
             request,
             opened_by: row,
             miss: None,
+            releases: None,
             shows,
         });
         if !known {
@@ -681,7 +684,7 @@ pub fn SearchView() -> Element {
                 aria_labelledby: "search-{filter().as_slug()}-tab",
                 class: "pt-[20px] sm:pt-[24px] space-y-[24px] sm:space-y-[32px]",
                 match page {
-                    Some(Page { request, miss, shows, .. }) => match shows {
+                    Some(Page { request, miss, releases, shows, .. }) => match shows {
                         PageOf::LibraryArtist { id, name } => rsx! {
                             LibraryArtistPage {
                                 key: "{request}",
@@ -724,6 +727,13 @@ pub fn SearchView() -> Element {
                                 on_back,
                                 on_retry: move |()| place.ask.call(request),
                                 on_settings: open_settings,
+                                releases,
+                                on_releases: move |kind| {
+                                    let mut pages = place.pages;
+                                    if let Some(page) = pages.write().last_mut() {
+                                        page.releases = kind;
+                                    };
+                                },
                             }
                         },
                         PageOf::Album { album, tracks } => rsx! {

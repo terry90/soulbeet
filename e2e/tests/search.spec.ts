@@ -3,7 +3,7 @@
 // filtering, album tracklists, artist discographies, deep-catalog switch) and
 // automatic MusicBrainz fallback.
 
-import type { Locator, Page, WebSocketRoute } from '@playwright/test';
+import type { BrowserContext, Locator, Page, WebSocketRoute } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 import {
   catalogRow,
@@ -438,11 +438,17 @@ test('an album whose last message was lost is free after the connection came bac
 });
 
 test('the focus comes back to what opened a page, one page at a time', async ({ context, page }) => {
+  const name = 'Blue Öyster Cult';
+  await page.route('**/api/metadata/artist', async (route) => {
+    const response = await route.fetch();
+    const catalog = (await response.json()) as { albums: object[] };
+    catalog.albums.push(record('Driftwood Single', { artist: name, release_types: ['Single'] }));
+    return route.fulfill({ response, json: catalog });
+  });
   await freshSession(context, page, 'search-focus');
   await performSearch(page, 'Blue oyster', 'ALL');
   const row = catalogRow(page, 'Agents of Fortune');
   const back = page.getByRole('button', { name: 'Back to results' });
-  const name = 'Blue Öyster Cult';
 
   // The tile of an artist, and from their page an album and the way back to them.
   const tile = catalogSection(page).getByRole('button', { name: new RegExp(`^${name}`) }).first();
@@ -455,6 +461,17 @@ test('the focus comes back to what opened a page, one page at a time', async ({ 
   await expect(page.getByRole('heading', { name: 'Agents of Fortune', exact: true })).toBeVisible();
   await page.getByRole('button', { name: `Back to ${name}` }).click();
   await expect(release).toBeFocused();
+
+  // The tab they were going through is still chosen.
+  const singles = page.getByRole('tab', { name: 'Singles' });
+  await singles.click();
+  const single = page.getByRole('list', { name: 'Albums, EPs & Singles' }).getByRole('button', {
+    name: 'Driftwood Single', exact: true,
+  });
+  await single.click();
+  await page.getByRole('button', { name: `Back to ${name}` }).click();
+  await expect(singles).toHaveAttribute('aria-selected', 'true');
+  await expect(single).toBeFocused();
   await back.click();
   await expect(tile).toBeFocused();
 
@@ -491,25 +508,55 @@ const ownSong = (at: number) => ({
   id: `own-${at}`, title: `Tidal Song ${at}`, artist: 'Mira Vale', album: 'Glasshouse', duration: 200,
 });
 
-test('a library that answers late moves no row from under the finger', async ({ context, page }) => {
+/** A search on a phone whose library has not answered yet, and `answer` lets it. */
+async function searchBeforeTheLibrary(context: BrowserContext, page: Page, found: object, user: string) {
   await page.setViewportSize({ width: 390, height: 700 });
   let answer = () => {};
   const held = new Promise<void>((resolve) => {
     answer = resolve;
   });
-  await answerLibrary(page, { song: [0, 1, 2, 3, 4, 5].map(ownSong) }, held);
+  await answerLibrary(page, found, held);
   await answerCatalog(page, { tracks: Array.from({ length: 20 }, (_, at) => song(`Wave ${at}`)) });
-  await freshSession(context, page, 'search-late');
+  await freshSession(context, page, user);
   await openSoulseekSearch(page);
   await page.locator('#search-query').fill('tidal');
-  const row = catalogRow(page, 'Wave 0');
   // The catalog does not wait longer than this for the library.
-  await expect(row).toBeVisible({ timeout: 5_000 });
-  const before = await row.boundingBox();
+  await expect(catalogRow(page, 'Wave 0')).toBeVisible({ timeout: 5_000 });
+  return answer;
+}
+
+const top = async (row: Locator) => Math.round((await row.boundingBox())!.y);
+
+test('a library that answers late moves no row from under the finger', async ({ context, page }) => {
+  // It has the first song of the catalog, whose row goes away.
+  const first = { id: 'own-wave', title: 'Wave 0', artist: 'Static Harbor', duration: 245 };
+  const found = { song: [first, ...[0, 1, 2, 3, 4, 5].map(ownSong)] };
+  const answer = await searchBeforeTheLibrary(context, page, found, 'search-late');
+  const row = catalogRow(page, 'Wave 1');
+  const before = await top(row);
   answer();
   await expect(page.getByText('Tidal Song 0')).toBeAttached();
-  await page.waitForTimeout(300);
-  expect(Math.abs((await row.boundingBox())!.y - before!.y)).toBeLessThan(1);
+  await expect.poll(() => top(row)).toBe(before);
+});
+
+test('a late library leaves the list where the listener has scrolled it', async ({ context, page }) => {
+  const answer = await searchBeforeTheLibrary(context, page, {}, 'search-late-scroll');
+  const row = catalogRow(page, 'Wave 3');
+  const before = await top(row);
+  const answered = page.waitForResponse((response) => response.url().includes('search3'));
+  answer();
+  await answered;
+  await page.waitForTimeout(100);
+  await page.mouse.move(195, 400);
+  await page.mouse.wheel(0, 120);
+  await expect.poll(() => top(row)).toBeLessThan(before - 100);
+  const scrolled = await top(row);
+  // Anything that changes in the list afterwards.
+  await page.evaluate(async () => {
+    document.querySelector('[role=tabpanel][id^=search-]')!.append(document.createElement('i'));
+    await new Promise(requestAnimationFrame);
+  });
+  expect(await top(row)).toBe(scrolled);
 });
 
 test('the library shows artists, tracks and albums in the order of the catalog', async ({ context, page }) => {

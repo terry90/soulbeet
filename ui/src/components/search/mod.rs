@@ -1,5 +1,7 @@
 mod album_asks;
-pub use album_asks::{use_album_asks, use_album_asks_provider, AlbumAsks, LibraryAlbum};
+pub use album_asks::{
+    search_for_album, use_album_asks, use_album_asks_provider, AlbumAsks, LibraryAlbum,
+};
 
 mod catalog;
 pub use catalog::{focus_if, CatalogSlot, CatalogSubheading, SearchBack, SearchHeading};
@@ -18,7 +20,8 @@ pub use catalog_search::{catalog_page, use_catalog_search, CatalogSearcher};
 mod catalog_view;
 pub use catalog_view::{
     bare_album, song_state, ArtistAvatar, CatalogActions, CatalogAlbumPage,
-    CatalogArtistPage, CatalogResults, CatalogSongPage, CatalogState, SearchFilter, SearchTabs,
+    CatalogArtistPage, CatalogResults, CatalogSongPage, CatalogState, ReleaseKind, SearchFilter,
+    SearchTabs,
 };
 
 pub mod context;

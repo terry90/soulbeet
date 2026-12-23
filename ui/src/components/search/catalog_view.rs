@@ -854,6 +854,9 @@ pub fn CatalogArtistPage(
     on_back: EventHandler<()>,
     on_retry: EventHandler<()>,
     on_settings: EventHandler<()>,
+    /// The tab of the releases. The page holds it, so it is still chosen after Back.
+    releases: Option<ReleaseKind>,
+    on_releases: EventHandler<Option<ReleaseKind>>,
 ) -> Element {
     let t = use_i18n();
     let artist = catalog.as_ref().map(|catalog| catalog.artist.clone());
@@ -911,6 +914,8 @@ pub fn CatalogArtistPage(
                                 albums: catalog.albums.clone(),
                                 complete: catalog.albums_complete && catalog.singles_complete,
                                 folder: catalog.top_tracks.is_empty(),
+                                picked: releases,
+                                on_pick: on_releases,
                             }
                         }
                     }
@@ -957,7 +962,7 @@ fn OtherArtists(name: String, others: Vec<CatalogArtist>) -> Element {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ReleaseKind {
+pub enum ReleaseKind {
     Album,
     Ep,
     Single,
@@ -990,15 +995,16 @@ fn Discography(
     complete: bool,
     /// Nothing above says where downloads go.
     folder: bool,
+    picked: Option<ReleaseKind>,
+    on_pick: EventHandler<Option<ReleaseKind>>,
 ) -> Element {
     let t = use_i18n();
     let folder = folder && !use_can_download();
-    let mut picked = use_signal(|| None::<ReleaseKind>);
     let kinds: Vec<ReleaseKind> = [ReleaseKind::Album, ReleaseKind::Ep, ReleaseKind::Single]
         .into_iter()
         .filter(|kind| albums.iter().any(|album| ReleaseKind::of(album) == *kind))
         .collect();
-    let shown = picked().filter(|kind| kinds.contains(kind));
+    let shown = picked.filter(|kind| kinds.contains(kind));
     let tabs: Vec<Option<ReleaseKind>> =
         std::iter::once(None).chain(kinds.iter().copied().map(Some)).collect();
     let words = tabs.iter().enumerate().map(|(at, kind)| {
@@ -1025,7 +1031,7 @@ fn Discography(
                     selected,
                     on_select: {
                         let tabs = tabs.clone();
-                        move |at: usize| picked.set(tabs[at])
+                        move |at: usize| on_pick.call(tabs[at])
                     },
                     class: "mb-[8px]",
                 }
@@ -1506,7 +1512,13 @@ mod tests {
             use_app();
             let single = CatalogAlbum { release_types: Some(vec!["Single".into()]), ..album("Salt") };
             rsx! {
-                Discography { albums: vec![album("Discovery"), single], complete, folder: false }
+                Discography {
+                    albums: vec![album("Discovery"), single],
+                    complete,
+                    folder: false,
+                    picked: None,
+                    on_pick: |_| {},
+                }
             }
         }
         let html = |complete: bool| {
