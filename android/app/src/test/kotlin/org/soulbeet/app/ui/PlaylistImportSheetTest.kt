@@ -51,6 +51,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
@@ -777,6 +778,32 @@ class PlaylistImportSheetTest {
 
     @Test @Config(sdk = [34], qualifiers = "en-w360dp-h640dp-xhdpi", fontScale = 2f)
     fun aSecondTapOnPreviewImportsNothingInLargeTextWithAKeptImport() = aSecondTapOnPreviewImportsNothing(withKept = true)
+
+    @Test @Config(sdk = [34], qualifiers = "en-w640dp-h360dp-land-xhdpi")
+    fun aSecondQuickTapTicksNoSongInALowSheet() {
+        val songs = PlaylistReviewUi(collection, hasFolder = true)
+        val link = ShareCaptureUiState(isOpen = true, isImport = true, isEditingLink = true, rawText = collection.sourceUrl)
+        show(link)
+        button("Preview").performScrollTo().performClick()
+        compose.runOnIdle { state.value = link.copy(isEditingLink = false, review = songs) }
+        button("Clear selection").performScrollTo().performClick()
+        assertEquals("songs", songs.chosen, review.chosen)
+        waitForTheNextTap()
+        button("Clear selection").performClick()
+        assertEquals(emptySet<Int>(), review.chosen)
+        button("Select all").performClick()
+        assertEquals("after a meant tap the next may be quick", songs.chosen, review.chosen)
+
+        compose.runOnIdle { review = imported() }
+        waitForTheNextTap()
+        button("Review song").performScrollTo().performClick()
+        val again = review.again
+        button("Clear selection").performScrollTo().performClick()
+        assertEquals("refused songs", again, review.again)
+        waitForTheNextTap()
+        button("Clear selection").performClick()
+        assertEquals(emptySet<Int>(), review.again)
+    }
 
     /** The songs come where Preview, a grey row or "Review songs" was tapped. */
     @Test

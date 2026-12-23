@@ -700,7 +700,7 @@ private fun LazyListScope.songs(
                 },
                 onUse = onNaming,
             )
-            CountRow(review.chosen.size, review.locked, actions.toggleAll)
+            CountRow(review.chosen.size, review.locked) { if (taps.isMeant()) actions.toggleAll() }
         }
     }
     itemsIndexed(review.collection.tracks, key = { _, track -> track.index }) { nth, track ->
@@ -945,7 +945,7 @@ private fun LazyListScope.refusedSongs(
                         .semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }
-            if (result.canRetry) CountRow(review.again.size, review.locked, actions.toggleAll)
+            if (result.canRetry) CountRow(review.again.size, review.locked) { if (taps.isMeant()) actions.toggleAll() }
         }
     }
     itemsIndexed(result.refusedSongs, key = { _, song -> song.position }) { nth, song ->
