@@ -137,6 +137,15 @@ test('guests, other formats and a missing year stand where they belong', async (
   await expect(page.getByRole('main')).not.toContainText('2016');
 });
 
+test('an album of lossless files names its format once, at any bitrate', async ({ context, page }) => {
+  for (const suffix of ['ape', 'wv', 'aif']) {
+    await page.unrouteAll();
+    await openAlbum(context, page, [803, 911, 764].map((bitRate, nth) =>
+      song(`${suffix}${nth}`, `Song ${nth}`, { suffix, bitRate, bitDepth: undefined, samplingRate: undefined })));
+    await expect(page.getByRole('main').getByText(new RegExp(suffix, 'i'))).toHaveText([`·${suffix.toUpperCase()}`]);
+  }
+});
+
 test('starting, pausing, the drawers and the heart ask for one stream, no seek and no new queue', async ({ context, page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const calls = await openAlbum(context, page, nightGarden);

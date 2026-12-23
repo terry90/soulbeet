@@ -991,7 +991,7 @@ fn format_local_codec_badge(suffix: Option<&str>, bit_rate: Option<i64>) -> Opti
     if ext.is_empty() {
         return None;
     }
-    if matches!(ext.as_str(), "FLAC" | "ALAC" | "WAV" | "WV" | "APE") {
+    if shared::metadata::is_lossless_format(&ext) {
         Some(ext)
     } else if let Some(br) = bit_rate.filter(|&b| b > 0) {
         Some(format!("{ext} {br}"))

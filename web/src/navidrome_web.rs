@@ -453,7 +453,7 @@ mod wire {
         if ext.is_empty() {
             return None;
         }
-        if matches!(ext.as_str(), "FLAC" | "ALAC" | "WAV" | "AIFF") {
+        if shared::metadata::is_lossless_format(&ext) {
             if let (Some(depth), Some(rate)) = (bit_depth, sampling_rate) {
                 if depth > 0 && rate > 0 {
                     let khz = (rate as f64) / 1000.0;
