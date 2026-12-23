@@ -593,7 +593,7 @@ test('an unplayed album appears on Home and empty Playlists keeps disk imports i
       },
     });
   });
-  const importDisk = page.getByRole('tabpanel').getByRole('button', { name: 'Import from Disk' });
+  const importDisk = page.getByRole('tabpanel').getByRole('button', { name: 'New import' });
   await importDisk.click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByText(/0 already indexed/)).toBeVisible();
@@ -668,12 +668,12 @@ test('renders LibraryEmptyActions when Navidrome is connected with an empty libr
     ),
   ).toBeVisible();
   await expect(panel.getByRole('button', { name: 'Import Playlist', exact: true })).toBeVisible();
-  await expect(panel.getByRole('button', { name: 'Import from Disk', exact: true })).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'New import', exact: true })).toBeVisible();
   await expect(panel.getByRole('link', { name: 'Search & Acquire', exact: true })).toBeVisible();
 
   await page.getByRole('tab', { name: 'Tracks', exact: true }).click();
   await expect(panel.getByRole('button', { name: 'Import Playlist', exact: true })).toBeVisible();
-  await expect(panel.getByRole('button', { name: 'Import from Disk', exact: true })).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'New import', exact: true })).toBeVisible();
   await expect(panel.getByRole('link', { name: 'Search & Acquire', exact: true })).toBeVisible();
 });
 

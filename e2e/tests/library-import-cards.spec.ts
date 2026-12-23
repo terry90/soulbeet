@@ -77,14 +77,15 @@ async function openImports(context: BrowserContext, page: Page, first: Imports) 
   });
   await page.route('**/api/library-import/items/*/resolve', async (route) => {
     const id = decodeURIComponent(route.request().url().split('/').at(-2)!);
-    asked.push(`${id} ${JSON.stringify(route.request().postDataJSON().action)}`);
+    const { action } = route.request().postDataJSON();
+    asked.push(`${id} ${JSON.stringify(action)}`);
     if (!answers) return;
     const solved = imports.songs.find((one) => one.id === id)!;
     const unit = solved.status === 'failed' ? 'failed_units' : 'needs_decision_units';
     const now = imports.batches[0]!;
     imports = {
       batches: [{ ...now, [unit]: now[unit] - 1, updated_at: '2026-12-22 09:51:00' }],
-      songs: imports.songs.filter((one) => one !== solved),
+      songs: imports.songs.map((one) => (one === solved ? { ...one, status: action === 'Dismiss' ? 'dismissed' : 'imported' } : one)),
     };
     await route.fulfill({ json: songs(null, 0, 50) });
   });
