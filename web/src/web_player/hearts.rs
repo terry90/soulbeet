@@ -216,11 +216,11 @@ struct StoredHeart {
 }
 
 impl StoredHeart {
-    /// How long another page still has Undo for it.
+    /// How long another page still has Undo for it. With more time left than any page gives, the
+    /// clock was put back and nobody holds it any more.
     fn held_for(&self, now_ms: i64) -> Option<u32> {
         let left = self.held_until_ms? - now_ms;
-        // A clock that was put back does not hold a heart for longer.
-        (left > 0).then(|| left.min(HELD_MS) as u32)
+        (1..=HELD_MS).contains(&left).then_some(left as u32)
     }
 
     /// The library may have given a Discovery song its own id since.
@@ -476,7 +476,10 @@ mod tests {
         };
         assert_eq!(read(10_001), (0, Some(6_999)));
         assert_eq!(read(17_000), (1, None), "that page did not send it");
-        assert_eq!(read(-90_000), (0, Some(7_000)), "the clock was put back");
+        for _look in 0..2 {
+            assert_eq!(read(-90_000), (1, None), "the clock was put back");
+        }
+        assert_eq!(read(10_000), (0, Some(7_000)), "just pressed");
         assert_eq!(stored.of_listener("ben", 10_001), (Vec::new(), None));
 
         // The window closes before that, so the next page sends it.
