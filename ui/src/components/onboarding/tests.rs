@@ -347,12 +347,12 @@ fn a_folder_import_starts_with_untouched_files_and_one_tab_stop() {
         assert!(radio.contains(&format!("aria-checked=\"{chosen}\"")), "{radio}");
         assert!(radio.contains(if chosen { "tabindex=\"0\"" } else { "tabindex=\"-1\"" }), "{radio}");
     }
-    // Skip, another folder, scan.
-    click(&mut dom, targets[2]);
+    // Skip, scan, another folder.
+    click(&mut dom, targets[1]);
     assert_eq!(given.heard(), ["disk RegisterAsIs None"]);
 
-    click(&mut dom, targets[1]);
     click(&mut dom, targets[2]);
+    click(&mut dom, targets[1]);
     let html = dioxus_ssr::render(&dom);
     assert!(shown(&html).contains("Enter a folder path first."), "{html}");
     assert!(opening_tag(&html, "id=\"first-songs-folder-path\"").contains("aria-invalid=\"true\""), "{html}");
@@ -587,8 +587,8 @@ async fn a_link_or_a_path_in_its_field_keeps_the_guide_whatever_the_library_does
     assert_eq!(home.shows(), "shelves");
 
     let mut home = Home::new("", StartingWay::Disk);
-    // Without Skip the button for another folder is the first one.
-    let another = listening(&home.dom, "onclick")[0];
+    // Without Skip the button for another folder comes after the scan.
+    let another = listening(&home.dom, "onclick")[1];
     click(&mut home.dom, another);
     let field = listening(&home.dom, "oninput")[1];
     type_words(&mut home.dom, field, "/srv/music");
@@ -756,4 +756,12 @@ async fn a_focus_the_page_has_lost_does_not_keep_the_guide_above_the_music() {
     assert_eq!(home.shows(), "guide", "the usual moment first");
     home.wait(2_000).await;
     assert_eq!(home.shows(), "shelves");
+}
+
+#[test]
+fn the_main_button_of_a_panel_comes_first_for_tab_and_screen_readers() {
+    let folder = GuideFolder::Set("/music/jamie".into());
+    let html = Given { first_way: StartingWay::Disk, folder, ..Given::default() }.html();
+    let at = |words: &str| html.find(words).unwrap_or_else(|| panic!("{words} in {html}"));
+    assert!(at("Scan &#38; review files") < at("Use another folder"));
 }

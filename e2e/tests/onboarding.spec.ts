@@ -729,6 +729,25 @@ test('a button the guide takes away leaves its focus to a place that stays', asy
   await expect(page.getByRole('heading', { name: 'Recently added' })).toBeFocused();
 });
 
+test('the main button of a panel is first to Tab and stays where it was drawn', async ({
+  context,
+  page,
+}) => {
+  await freshSession(context, page, 'onboarding-button-order');
+  const guide = await openWay(page, DISK);
+  const main = guide.getByRole('button', { name: 'Scan & review files' });
+  const other = guide.getByRole('button', { name: 'Use another folder' });
+  const precedes = async () =>
+    main.evaluate((a, b) => Boolean(a.compareDocumentPosition(b!) & Node.DOCUMENT_POSITION_FOLLOWING), await other.elementHandle());
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const wide = [await main.boundingBox(), await other.boundingBox()];
+  expect(wide[1]!.x).toBeLessThan(wide[0]!.x);
+  expect(wide[1]!.y).toBe(wide[0]!.y);
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect((await main.boundingBox())!.y).toBeLessThan((await other.boundingBox())!.y);
+  expect(await precedes()).toBe(true);
+});
+
 test('a folder path keeps the guide only while it stands in its field', async ({ context, page }) => {
   await stageConnectedLibrary(page);
   let albums: string[] = [];

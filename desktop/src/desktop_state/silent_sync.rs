@@ -3,6 +3,7 @@ use std::sync::Arc;
 use client_core::SoulbeetCore;
 use dioxus::prelude::*;
 use shared::client::ClientBootstrap;
+use tokio::sync::Mutex;
 use ui::PlayerContext;
 
 use super::{verify_desktop_config, AccountTasks, DesktopConfig, DesktopStudio, SyncUiStatus};
@@ -38,8 +39,13 @@ fn is_unlinked(bootstrap: Option<&ClientBootstrap>) -> bool {
 async fn linked_meanwhile(
     config: &DesktopConfig,
     mut bootstrap: Signal<Option<ClientBootstrap>>,
+    asking: &Mutex<()>,
     current: impl Fn() -> bool,
 ) -> bool {
+    // Every return of the window asks, and a slow server is still busy with the last one.
+    let Ok(_open) = asking.try_lock() else {
+        return false;
+    };
     let Ok(Some(boot)) = verify_desktop_config(config).await else {
         return false;
     };
@@ -50,6 +56,9 @@ async fn linked_meanwhile(
     bootstrap.set(Some(boot));
     linked
 }
+
+/// Held while the server is asked for the account.
+static ASKING: Mutex<()> = Mutex::const_new(());
 
 impl DesktopStudio {
     /// Reads the library and brings the page up to date without a notice.
@@ -105,7 +114,7 @@ impl DesktopStudio {
         let config = self.config.peek().clone();
         AccountTasks::run(self.account_tasks, async move {
             let current = || studio.is_online_with(&core);
-            if linked_meanwhile(&config, studio.bootstrap, current).await {
+            if linked_meanwhile(&config, studio.bootstrap, &ASKING, current).await {
                 studio.read_library(player);
             }
         });
@@ -217,23 +226,53 @@ mod tests {
         let dom = VirtualDom::new(|| rsx! {});
         let bootstrap = dom.in_scope(ScopeId::ROOT, || Signal::new(None));
         let unlinked = || is_unlinked(bootstrap.peek().as_ref());
+        let asking = Mutex::new(());
         assert!(!unlinked(), "the server has not said it yet");
 
         let before = server_with(false).await;
-        assert!(!linked_meanwhile(&before, bootstrap, || true).await);
+        assert!(!linked_meanwhile(&before, bootstrap, &asking, || true).await);
         assert!(unlinked());
         let after = server_with(true).await;
-        assert!(!linked_meanwhile(&after, bootstrap, || false).await, "another account is open");
+        assert!(!linked_meanwhile(&after, bootstrap, &asking, || false).await, "another account is open");
         assert!(unlinked());
-        assert!(linked_meanwhile(&after, bootstrap, || true).await);
+        assert!(linked_meanwhile(&after, bootstrap, &asking, || true).await);
         assert!(!unlinked());
 
         let gone = DesktopConfig {
             soulbeet_base_url: Some("http://127.0.0.1:9".into()),
             ..Default::default()
         };
-        assert!(!linked_meanwhile(&gone, bootstrap, || true).await);
+        assert!(!linked_meanwhile(&gone, bootstrap, &asking, || true).await);
         assert!(!unlinked(), "no answer changes nothing");
+    }
+
+    #[tokio::test]
+    async fn a_window_that_returns_again_sends_no_second_question_while_one_is_open() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = DesktopConfig {
+            soulbeet_base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
+            ..Default::default()
+        };
+        let dom = VirtualDom::new(|| rsx! {});
+        let bootstrap = dom.in_scope(ScopeId::ROOT, || Signal::new(None));
+        let asking = Mutex::new(());
+        let ask = || linked_meanwhile(&config, bootstrap, &asking, || true);
+        let server = async {
+            let (first, _) = listener.accept().await.unwrap();
+            let second = tokio::time::timeout(std::time::Duration::from_millis(500), listener.accept());
+            let second = second.await.is_ok();
+            drop(first);
+            second
+        };
+        let returns = async {
+            tokio::join!(ask(), async {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                tokio::time::timeout(std::time::Duration::from_secs(2), ask()).await
+            })
+        };
+        let (second, _) = tokio::join!(server, returns);
+        assert!(!second, "one question at a time");
+        assert!(asking.try_lock().is_ok(), "the next return asks again");
     }
 
     #[tokio::test]

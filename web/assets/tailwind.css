@@ -6587,14 +6587,23 @@
     .\@min-\[600px\]\:flex-row {
       flex-direction: row;
     }
+    .\@min-\[600px\]\:flex-row-reverse {
+      flex-direction: row-reverse;
+    }
     .\@min-\[600px\]\:flex-wrap {
       flex-wrap: wrap;
+    }
+    .\@min-\[600px\]\:flex-wrap-reverse {
+      flex-wrap: wrap-reverse;
     }
     .\@min-\[600px\]\:items-center {
       align-items: center;
     }
     .\@min-\[600px\]\:justify-between {
       justify-content: space-between;
+    }
+    .\@min-\[600px\]\:justify-end {
+      justify-content: flex-end;
     }
     .\@min-\[600px\]\:p-\[24px\] {
       padding: 24px;

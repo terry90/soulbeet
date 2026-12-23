@@ -105,6 +105,14 @@ pub(super) fn McpSetup(
                             }
                         }
                         div { class: BUTTONS,
+                            if is_admin {
+                                button {
+                                    r#type: "button",
+                                    class: "{PILL} {SECONDARY}",
+                                    onclick: move |_| on_open_settings_system.call(()),
+                                    "{t.home_onboarding_open_settings()}"
+                                }
+                            }
                             button {
                                 r#type: "button",
                                 class: "{PILL} {SECONDARY}",
@@ -113,14 +121,6 @@ pub(super) fn McpSetup(
                                     access.restart();
                                 },
                                 "{t.modal_retry()}"
-                            }
-                            if is_admin {
-                                button {
-                                    r#type: "button",
-                                    class: "{PILL} {SECONDARY}",
-                                    onclick: move |_| on_open_settings_system.call(()),
-                                    "{t.home_onboarding_open_settings()}"
-                                }
                             }
                         }
                     }

@@ -271,12 +271,6 @@ pub(super) fn AssistantPanel(
                     p { class: "min-w-0 break-words", "{t.home_onboarding_mcp_safety_note()}" }
                 }
                 div { class: BUTTONS,
-                    button {
-                        r#type: "button",
-                        class: "{PILL} {SECONDARY}",
-                        onclick: move |_| on_settings.call(GuideSettings::Account),
-                        "{t.home_onboarding_mcp_connected_apps_btn()}"
-                    }
                     button { r#type: "button", class: "{PILL} {PRIMARY}", onclick: copy,
                         ChangingWords {
                             words: vec![
@@ -292,6 +286,12 @@ pub(super) fn AssistantPanel(
                                 }
                             },
                         }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "{PILL} {SECONDARY}",
+                        onclick: move |_| on_settings.call(GuideSettings::Account),
+                        "{t.home_onboarding_mcp_connected_apps_btn()}"
                     }
                 }
                 CopyFailed { failed: copy_failed() }

@@ -24,9 +24,9 @@ pub use waiting::{FirstSongsWaiting, Unread};
 const PILL: &str = "inline-flex items-center justify-center gap-[8px] min-h-[44px] max-w-full px-[20px] py-[4px] rounded-full text-[14px] leading-[20px] font-semibold cursor-pointer transition-[color,background-color,border-color,filter] duration-150";
 const PRIMARY: &str = "bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105";
 const SECONDARY: &str = "bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest hover:border-beet-border-strong";
-/// The buttons of a panel: on phones the main one first and all of them as wide as the panel, on
-/// wide pages beside each other with the main one last.
-const BUTTONS: &str = "flex min-w-0 max-w-full flex-col-reverse gap-[8px] @min-[600px]:flex-row @min-[600px]:flex-wrap @min-[600px]:items-center";
+/// The buttons of a panel, the main one first for Tab and screen readers. On phones all of them are
+/// as wide as the panel, on wide pages the row is turned round so that the main one is drawn last.
+const BUTTONS: &str = "flex min-w-0 max-w-full flex-col gap-[8px] @min-[600px]:flex-row-reverse @min-[600px]:flex-wrap-reverse @min-[600px]:items-center @min-[600px]:justify-end";
 /// The one big card of the page.
 const CARD: &str = "min-w-0 rounded-[16px] border border-beet-border-default bg-beet-surface-low p-[14px] @min-[600px]:p-[24px]";
 

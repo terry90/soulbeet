@@ -112,25 +112,6 @@ pub(super) fn DiskPanel(
                     div { class: BUTTONS,
                         button {
                             r#type: "button",
-                            class: "{PILL} {SECONDARY}",
-                            onclick: move |_| {
-                                external.set(!other_folder);
-                                path_missing.set(false);
-                            },
-                            ChangingWords {
-                                words: vec![
-                                    t.home_onboarding_disk_use_personal_folder().to_string(),
-                                    t.home_onboarding_disk_other_folder().to_string(),
-                                ],
-                                showing: if other_folder {
-                                    t.home_onboarding_disk_use_personal_folder()
-                                } else {
-                                    t.home_onboarding_disk_other_folder()
-                                },
-                            }
-                        }
-                        button {
-                            r#type: "button",
                             class: "{PILL} {PRIMARY}",
                             onclick: move |_| {
                                 let source_path = if other_folder {
@@ -149,6 +130,25 @@ pub(super) fn DiskPanel(
                                 }
                             },
                             "{t.home_onboarding_disk_scan_btn()}"
+                        }
+                        button {
+                            r#type: "button",
+                            class: "{PILL} {SECONDARY}",
+                            onclick: move |_| {
+                                external.set(!other_folder);
+                                path_missing.set(false);
+                            },
+                            ChangingWords {
+                                words: vec![
+                                    t.home_onboarding_disk_use_personal_folder().to_string(),
+                                    t.home_onboarding_disk_other_folder().to_string(),
+                                ],
+                                showing: if other_folder {
+                                    t.home_onboarding_disk_use_personal_folder()
+                                } else {
+                                    t.home_onboarding_disk_other_folder()
+                                },
+                            }
                         }
                     }
                 },
