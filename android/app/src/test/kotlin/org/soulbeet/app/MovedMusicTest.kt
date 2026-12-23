@@ -5,12 +5,15 @@ import android.content.Context
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import java.time.Duration
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -22,7 +25,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
+import org.soulbeet.app.data.PersistedAppConfig
+import org.soulbeet.core.FfiConnectCommand
 import org.soulbeet.core.FfiConnectDevice
+import org.soulbeet.core.FfiConnectEvent
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.core.FfiMoveReceipt
@@ -296,6 +303,58 @@ class MovedMusicTest {
         waitFor { vm.disconnectSessionJob?.isCompleted == true }
         waitFor { ControlledPlayer.current.value == null }
         assertEquals(emptyMap<String, Any>(), saved.all)
+    }
+
+    /** The studio sends its song here, and the connection breaks while it still loads. */
+    @Test
+    fun aSongThatWasSentPlaysAfterABreakOnlyWhileItIsStillWaitedFor() = runTest(dispatcher) {
+        for ((away, plays) in listOf(3_000L to 1, 11_000L to 0)) {
+            val scope = CoroutineScope(SupervisorJob() + dispatcher)
+            val here = SoulbeetMediaRepository()
+            val bridge = ConnectRemoteControlTest.FakeConnectPlaybackBridge()
+            val room = ConnectRemoteControlTest.StubCoreClient(listOf("a").associateWith { sampleTrack(it, it, "Artist") })
+            val controller = SoulbeetConnectController(
+                appContext = null,
+                appScope = scope,
+                playbackBridge = bridge,
+                mediaRepository = here,
+                ioDispatcher = dispatcher,
+                mainDispatcher = dispatcher,
+                coreAwaitProvider = { room },
+                coreGetProvider = { room },
+                configProvider = { PersistedAppConfig(deviceId = "phone") },
+            )
+            fun loads(starts: Boolean) {
+                here.updateActiveTrack("a", "a", "", "", null, 200_000, listOf("a"), 0, false, false, 0, false, null)
+                here.updatePlaybackStatus(false, isBuffering = starts, 0, 200_000, playWhenReady = starts)
+                runCurrent()
+            }
+            try {
+                controller.attachCore(room)
+                val listener = requireNotNull(room.capturedEventListener)
+                val sent = remoteSnapshot(listOf("a"), playing = true)
+                listener.onConnectEvent(FfiConnectEvent.Command("pc", FfiConnectCommand.TransferPlayback("pc", sent, "m1")))
+                runCurrent()
+                assertEquals(1, bridge.playQueueCalls.size)
+                loads(starts = true)
+
+                listener.onConnectStateChanged(FfiConnectState(false, emptyList(), null, emptyMap()))
+                runCurrent()
+                assertEquals("paused when the connection is lost", 1, bridge.pauseCount)
+                loads(starts = false)
+                ShadowSystemClock.advanceBy(Duration.ofMillis(away))
+
+                val waits = sent.copy(isPlaying = false, receipt = FfiMoveReceipt("m1", settled = false))
+                listener.onConnectStateChanged(
+                    FfiConnectState(true, listOf(device("phone", waits, active = true), device("pc", null)), "phone", emptyMap()),
+                )
+                runCurrent()
+                assertEquals("back after $away ms", plays, bridge.playCount)
+            } finally {
+                controller.detachAndDisconnect(room)
+                scope.cancel()
+            }
+        }
     }
 
     @Test
