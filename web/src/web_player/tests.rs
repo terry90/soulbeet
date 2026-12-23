@@ -200,6 +200,7 @@ fn pending_acquire(catalog: &str, play: bool, device: Option<&str>) -> AcquireTr
             release_mbid: Some("release-1".into()),
             duration_s: Some(308),
             prefer_fast: false,
+            play_now: Some(false),
         },
         Some(catalog.into()),
         play,

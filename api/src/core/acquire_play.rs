@@ -13,7 +13,6 @@
 //!    allowing clients to animate the `seam-light` sweep and start streaming immediately.
 //! 5. Records indexed downloads and applies the listener's automatic upgrade preference.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,15 +24,15 @@ use shared::download::{
 };
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::metadata::Track;
-use soulbeet::ImportMode;
+use soulbeet::{ImportMode, VerifyPolicy};
 use sqlx::SqlitePool;
 use tokio::sync::broadcast;
 use tracing::{info, warn};
 
 use crate::auth::UserCtx;
 use crate::core::acquire::{
-    backend_of, enqueue_and_watch_with_policy, numbered, prepare_target, Acquisition, NewBatch,
-    AUTO_SELECT_SCORE_THRESHOLD,
+    backend_of, catalog_expected_durations, enqueue_and_watch_with_policy, numbered,
+    prepare_target, Acquisition, NewBatch, AUTO_SELECT_SCORE_THRESHOLD,
 };
 use crate::core::archival::record_and_maybe_auto_upgrade_in;
 use crate::core::database_failure;
@@ -348,6 +347,15 @@ pub(crate) async fn acquire_and_play_in(
     })
 }
 
+/// How thoroughly the file of a song is checked. Only somebody who waits to hear it gets the
+/// quicker check, everybody else keeps the file.
+pub(crate) fn verify_policy(req: &AcquireAndPlayRequest) -> VerifyPolicy {
+    match req.play_now {
+        Some(false) => VerifyPolicy::Standard,
+        Some(true) | None => VerifyPolicy::Fast,
+    }
+}
+
 enum EnqueueAttempt {
     Enqueued {
         routed_id: String,
@@ -363,6 +371,8 @@ async fn try_enqueue_picked(
     ledger: &Ledger,
     ctx: &UserCtx,
     folder: &Folder,
+    req: &AcquireAndPlayRequest,
+    wanted: &DownloadQuery,
     request_id: &str,
     batch_id: &str,
     job_id: &str,
@@ -438,8 +448,9 @@ async fn try_enqueue_picked(
         target,
         import_mode: ImportMode::Singleton,
         duplicates,
-        verify_policy: soulbeet::VerifyPolicy::Fast,
+        verify_policy: verify_policy(req),
     };
+    let expected_durations = catalog_expected_durations(&picked_items, wanted);
     let acquisition = Acquisition {
         job: job_id.to_string(),
         items: picked_items,
@@ -453,7 +464,7 @@ async fn try_enqueue_picked(
         Arc::clone(backend),
         fresh,
         acquisition,
-        HashMap::new(),
+        expected_durations,
         lossy_fallback,
     )
     .await;
@@ -609,6 +620,7 @@ async fn run_acquire_and_play_pipeline(
         return;
     }
 
+    let wanted = DownloadQuery::new(vec![track.clone()]);
     let picked = all_groups.remove(0);
     let mut active_job_id = job_id.clone();
     let mut active_batch_id = batch_id.clone();
@@ -617,6 +629,8 @@ async fn run_acquire_and_play_pipeline(
         &ledger,
         &ctx,
         &folder,
+        &req,
+        &wanted,
         &request_id,
         &active_batch_id,
         &active_job_id,
@@ -719,14 +733,13 @@ async fn run_acquire_and_play_pipeline(
             let fb_job_id = uuid::Uuid::new_v4().to_string();
             let fb_batch_id = uuid::Uuid::new_v4().to_string();
             let fb_search_id = uuid::Uuid::new_v4().to_string();
-            let query = DownloadQuery::new(vec![track.clone()]);
             if let Err(e) = ledger
                 .create(
                     NewJob {
                         id: fb_job_id.clone(),
                         user: ctx.id(),
                         folder_id: folder.id.clone(),
-                        wanted: query.clone(),
+                        wanted: wanted.clone(),
                         import_mode: ImportMode::Singleton,
                         state: JobState::Searching,
                         search_id: Some(fb_search_id.clone()),
@@ -738,7 +751,7 @@ async fn run_acquire_and_play_pipeline(
                         id: fb_search_id.clone(),
                         user: ctx.id(),
                         backend: None,
-                        query,
+                        query: wanted.clone(),
                         spec: None,
                     }),
                 )
@@ -811,6 +824,8 @@ async fn run_acquire_and_play_pipeline(
                 &ledger,
                 &ctx,
                 &folder,
+                &req,
+                &wanted,
                 &request_id,
                 &active_batch_id,
                 &active_job_id,
@@ -1642,6 +1657,7 @@ mod tests {
                 release_mbid: None,
                 duration_s: None,
                 prefer_fast: true,
+                play_now: None,
             },
         )
         .await
@@ -1712,6 +1728,7 @@ mod tests {
                 release_mbid: None,
                 duration_s: None,
                 prefer_fast: true,
+                play_now: None,
             },
         )
         .await
@@ -1809,6 +1826,7 @@ mod tests {
                 release_mbid: None,
                 duration_s: None,
                 prefer_fast: true,
+                play_now: None,
             },
         )
         .await
@@ -2122,6 +2140,7 @@ mod tests {
                 release_mbid: None,
                 duration_s: None,
                 prefer_fast: true,
+                play_now: None,
             },
         )
         .await
@@ -2396,6 +2415,7 @@ mod tests {
                 release_mbid: None,
                 duration_s: None,
                 prefer_fast: true,
+                play_now: None,
             },
         )
         .await
@@ -2492,6 +2512,7 @@ mod tests {
                 release_mbid: None,
                 duration_s: None,
                 prefer_fast: true,
+                play_now: None,
             },
         )
         .await
@@ -2584,6 +2605,7 @@ mod tests {
                 release_mbid: None,
                 duration_s: None,
                 prefer_fast: true,
+                play_now: None,
             },
         )
         .await
@@ -2681,6 +2703,7 @@ mod tests {
                 release_mbid: None,
                 duration_s: None,
                 prefer_fast: false,
+                play_now: None,
             },
         )
         .await
@@ -2783,6 +2806,7 @@ mod tests {
                     release_mbid: None,
                     duration_s: None,
                     prefer_fast: false,
+                    play_now: None,
                 },
             )
             .await
@@ -2801,6 +2825,69 @@ mod tests {
                 .await
                 .expect("every source refused");
             assert_eq!(stub.requests().len(), sources, "{lossy_fallback:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_song_somebody_waits_to_hear_gets_the_quicker_check() {
+        let db = test_db::migrated().await;
+        let ledger = Ledger::start(db.clone());
+        // The words of each app, as it sends them.
+        let play = r#""prefer_fast":true,"play_now":true"#;
+        let download_only = r#""release_mbid":"r-1","prefer_fast":false,"play_now":false"#;
+        let from_share = r#""album":"Come Over","prefer_fast":false,"play_now":false"#;
+        for (user, said, policy) in [
+            ("plays", play, VerifyPolicy::Fast),
+            ("downloads-only", download_only, VerifyPolicy::Standard),
+            ("shares", from_share, VerifyPolicy::Standard),
+            ("old-app-plays", r#""prefer_fast":true"#, VerifyPolicy::Fast),
+            ("old-app-downloads", r#""prefer_fast":false"#, VerifyPolicy::Fast),
+        ] {
+            let request = format!(
+                r#"{{"artist":"Kowloon","title":"Wake Up","duration_s":245,{said}}}"#
+            );
+            let request: AcquireAndPlayRequest = serde_json::from_str(&request).unwrap();
+            let (ctx, _folder, _dir) = seed_user(&db, user).await;
+            let stub = StubBackend::new(vec![ScriptedOutcome::Enqueued]);
+            let file = item_on(DEFAULT_DOWNLOAD_BACKEND, "peer", "Wake Up", "wake.flac");
+            stub.script_polls(vec![Ok(search_result(
+                "search",
+                SearchState::Completed,
+                vec![group("peer", vec![file], 0.95)],
+            ))]);
+            let backends = StubBackends::default().with(DEFAULT_DOWNLOAD_BACKEND, stub.clone());
+            let resp = acquire_and_play_in(
+                &db,
+                &ledger,
+                Arc::new(StubNavidrome(None)),
+                &backends,
+                &[&shared::backends::SLSKD],
+                None,
+                &ctx,
+                request,
+            )
+            .await
+            .unwrap();
+            let AcquireAndPlayInitialStatus::Started { job_id, .. } = resp.status else {
+                panic!("{user}: nothing started");
+            };
+            // The rule is stored before the source is asked for the file.
+            let is_asked = async {
+                while stub.requests().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(10), is_asked)
+                .await
+                .expect("the source is asked");
+            let rule: String = sqlx::query_scalar("SELECT transfer_policy FROM jobs WHERE id = ?")
+                .bind(job_id)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+            let rule: crate::ledger::TransferPolicy = serde_json::from_str(&rule).unwrap();
+            assert_eq!(rule.verify_policy, policy, "{user}");
+            assert_eq!(rule.expected_durations.get(&0), Some(&245), "{user}");
         }
     }
 }

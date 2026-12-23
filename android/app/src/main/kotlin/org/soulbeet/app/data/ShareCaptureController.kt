@@ -155,7 +155,7 @@ class ShareCaptureController(
             album = track.album,
             recordingMbid = track.recordingMbid,
             durationSecs = track.durationSecs,
-            preferFast = false,
+            playNow = false,
         )
         return when (outcome) {
             is AcquireAndPlayOutcome.AlreadyOwned -> {

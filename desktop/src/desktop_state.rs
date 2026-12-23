@@ -2444,6 +2444,7 @@ async fn ask_for_song(
         duration_s: (remote.duration_secs > 0).then_some(remote.duration_secs),
         // A song that is wanted at once comes from the fastest source.
         prefer_fast: play,
+        play_now: Some(play),
     };
     let mut req = client
         .post(&url)
@@ -13058,6 +13059,7 @@ mod tests {
         assert!(request.starts_with("POST /api/acquire-and-play "), "{request}");
         assert!(request.to_ascii_lowercase().contains("cookie: auth_token=signed-in"), "{request}");
         assert!(request.contains(r#""prefer_fast":false"#), "Download only is in no hurry: {request}");
+        assert!(request.contains(r#""play_now":false"#), "nobody waits to hear it: {request}");
         assert!(requests.recv().await.is_none(), "nothing else was asked for");
     }
 

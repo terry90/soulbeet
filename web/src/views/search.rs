@@ -1159,11 +1159,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         ui::song_state(asked, downloads.values(), &track.artist, &track.title)
     };
     let get_song = use_callback(move |(track, play): (CatalogTrack, bool)| {
-        let request = AcquireAndPlayRequest {
-            // A song that is wanted at once comes from the fastest source.
-            prefer_fast: play,
-            ..build_acquire_request(&track)
-        };
+        let request = build_acquire_request(&track, play);
         studio.trigger_acquire(auth, player, request, Some(track.id), play);
     });
     let actions = CatalogActions {
@@ -1666,7 +1662,7 @@ fn enabled_backend_ids(backends: &[BackendMeta]) -> Vec<String> {
     backends.iter().map(|meta| meta.id.to_string()).collect()
 }
 
-fn build_acquire_request(track: &CatalogTrack) -> AcquireAndPlayRequest {
+fn build_acquire_request(track: &CatalogTrack, play: bool) -> AcquireAndPlayRequest {
     let duration_s = track
         .duration_secs
         .or_else(|| parse_duration_secs(track.duration.as_deref()));
@@ -1677,7 +1673,9 @@ fn build_acquire_request(track: &CatalogTrack) -> AcquireAndPlayRequest {
         recording_mbid: track.mbid.clone(),
         release_mbid: track.release_mbid.clone(),
         duration_s,
-        prefer_fast: true,
+        // A song that is wanted at once comes from the fastest source.
+        prefer_fast: play,
+        play_now: Some(play),
     }
 }
 

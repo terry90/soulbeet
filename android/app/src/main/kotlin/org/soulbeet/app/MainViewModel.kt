@@ -7924,8 +7924,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     album = albumName,
                     recordingMbid = mbid,
                     durationSecs = durationSecs,
-                    // A song that is wanted at once comes from the fastest source.
-                    preferFast = play,
+                    playNow = play,
                 )
                 if (sessionGen.get() != mySessionGen) return@launch
                 when (outcome) {

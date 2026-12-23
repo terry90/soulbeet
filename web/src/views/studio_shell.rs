@@ -2068,6 +2068,7 @@ mod tests {
                 release_mbid: None,
                 duration_s: None,
                 prefer_fast: true,
+                play_now: Some(true),
             };
             let mut state = AcquireTrackState::pending(request, None, true, None);
             state.badge = badge;

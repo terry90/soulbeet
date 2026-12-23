@@ -7,6 +7,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -78,6 +80,31 @@ class ShareCaptureControllerTest {
         assertEquals("Daft Punk", resolved.artist)
         assertEquals("Digital Love", resolved.title)
         assertEquals(301L, resolved.durationSecs)
+    }
+
+    @Test
+    fun aSharedSongIsAddedForNobodyWhoWaitsToHearIt() = runTest {
+        var sent = JSONObject()
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor(
+                Interceptor { chain ->
+                    val body = Buffer().also { chain.request().body!!.writeTo(it) }.readUtf8()
+                    sent = JSONObject(body).getJSONObject("req")
+                    val answer = """{"request_id": "r", "status": {"kind": "started", "batch_id": "b", "job_id": "j", "backend_ids": []}}"""
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(answer.toResponseBody("application/json".toMediaType()))
+                        .build()
+                },
+            )
+            .build()
+        val song = ResolvedShareUrlUi.Track("spotify", "https://open.spotify.com/track/1", "Hollow Pines", "Moth Lantern")
+        val added = ShareCaptureController(SoulbeetApiClient(mockHttp)).addTrackToLibrary(signedInConfig, song)
+        assertTrue(added.isSuccess)
+        assertEquals(false, sent.opt("play_now"))
     }
 
     @Test

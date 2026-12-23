@@ -15,6 +15,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -44,6 +46,7 @@ import java.util.concurrent.TimeUnit
 class CatalogDownloadsViewModelTest {
     private val main = StandardTestDispatcher()
     private val asked = ConcurrentLinkedQueue<String>()
+    private val requests = ConcurrentLinkedQueue<JSONObject>()
     private val answers = ConcurrentHashMap(mapOf(ACQUIRE to STARTED))
     private val core = ConnectRemoteControlTest.StubCoreClient(tracks = mapOf("s-1" to owned("s-1"), "s-2" to owned("s-2")))
     private val song = catalogSong("Tidal Memory")
@@ -67,6 +70,10 @@ class CatalogDownloadsViewModelTest {
             OkHttpClient.Builder().addInterceptor { chain ->
                 val path = chain.request().url.encodedPath
                 asked += path
+                if (path == ACQUIRE) {
+                    val sent = Buffer().also { chain.request().body!!.writeTo(it) }.readUtf8()
+                    requests += JSONObject(sent).getJSONObject("req")
+                }
                 val answer = answers[path]
                 Response.Builder()
                     .request(chain.request()).protocol(Protocol.HTTP_1_1).code(if (answer == null) 500 else 200).message("-")
@@ -150,6 +157,7 @@ class CatalogDownloadsViewModelTest {
         val before = vm.musicChoice()
         vm.pressRemoteTrack(song)
         accepted(vm)
+        assertEquals("somebody waits to hear it", listOf(true), requests.map { it.opt("play_now") })
         assertEquals("nothing plays before it is there", before, vm.musicChoice())
         vm.onAcquireAndPlayEvent(arrives("s-1"))
         waitFor("it never played") { vm.musicChoice() != before }
@@ -167,6 +175,7 @@ class CatalogDownloadsViewModelTest {
         vm.pressRemoteTrack(song)
         accepted(vm)
         assertEquals(2, downloads())
+        assertEquals("nobody waits to hear it", listOf(false, false), requests.map { it.opt("play_now") })
         vm.onAcquireAndPlayEvent(arrives("s-1"))
         waitFor("it never came") { vm.slot() is TrackAcquireState.InLibrary }
         testScheduler.advanceUntilIdle()
