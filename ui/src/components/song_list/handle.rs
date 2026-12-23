@@ -668,13 +668,14 @@ mod tests {
     async fn a_late_play_all_never_replaces_what_was_started_after_it() {
         let here: fn() -> Element = || rsx! { LocalPlayerProvider { Songs {} } };
         type Press = fn(PlayerContext);
-        let presses: [(&str, Press); 7] = [
+        let presses: [(&str, Press); 8] = [
             ("a song", |p| p.play_track(PlayerTrack::default())),
             ("an album", |p| p.play_queue(vec![PlayerTrack::default()], 0)),
             ("a mix", |p| p.play_queue_shuffled(vec![PlayerTrack::default()])),
             ("a song of the queue", |p| p.select_queue_index(0)),
             ("the next song", |p| p.next()),
             ("the end of the queue", |p| drop(p.clear_up_next())),
+            ("a song added to Up next", |p| p.enqueue_last(PlayerTrack::default())),
             ("Offline Only", |p| p.set_offline_only(true)),
         ];
         for (whose, app) in [("here", here), ("in the kitchen", SongsForTheKitchen)] {
@@ -695,15 +696,10 @@ mod tests {
             let mut screen = Screen::show(app).await;
             screen.answer(0, page(0, 100, 300)).await;
             screen.act(|list| list.play(true)).await;
-            screen
-                .command(|p| {
-                    p.set_volume(0.4);
-                    p.enqueue_last(PlayerTrack::default());
-                })
-                .await;
+            screen.command(|p| p.set_volume(0.4)).await;
             screen.answer(0, page(0, 200, 300)).await;
             screen.answer(0, page(200, 100, 300)).await;
-            assert_eq!(played(), [(300, true, false)], "volume and Up next start nothing");
+            assert_eq!(played(), [(300, true, false)], "the volume starts nothing");
         }
     }
 
