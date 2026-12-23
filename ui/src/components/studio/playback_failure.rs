@@ -130,8 +130,8 @@ pub fn PlaybackNoticeLine(
     };
     if notice == PlaybackNotice::Trying {
         return rsx! {
-            div { class: "mt-0.5 flex flex-wrap content-start min-w-0 overflow-hidden",
-                div { class: "@container grow basis-0 min-w-0 overflow-hidden",
+            div { class: "mt-0.5 flex flex-wrap content-start min-w-0",
+                div { class: "@container grow basis-0 min-w-0",
                     div { class: "@max-[2px]:invisible", {children} }
                 }
                 div { class: "grow-[999999] shrink-0 flex items-center overflow-y-clip",
@@ -642,6 +642,7 @@ mod tests {
                     html.contains("shrink-0 flex items-center overflow-y-clip"),
                     "the words stand in the middle of the artist's line: {html}"
                 );
+                assert!(!html.contains("overflow-hidden"), "a badge stays whole");
             }
         }
     }

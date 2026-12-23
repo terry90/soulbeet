@@ -43,7 +43,7 @@ const answer = (extra: object) => ({
 });
 
 /** Stages a library with one album. What the server does with the first song can change later. */
-async function stageAlbum(page: Page) {
+async function stageAlbum(page: Page, { discovery = false } = {}) {
   const server: { stream: Stream; details: Details } = { stream: 'plays', details: 'known' };
   // Whether Soulbeet says where the music is, and how often the page asked.
   const soulbeet: { next: 'answers' | 'fails once' | 'waits'; questions: number } = { next: 'answers', questions: 0 };
@@ -86,6 +86,12 @@ async function stageAlbum(page: Page) {
     soulbeet.next = 'answers';
     return route.fulfill({ status: 503, body: '' });
   });
+  if (discovery) {
+    await page.route('**/api/discovery/pending*', (route) => route.fulfill({ json: [{
+      id: 'pick', song_id: 'lanterns', title: FIRST, artist: 'Static Harbor', album: 'Glass Atlas', path: 'lanterns.wav',
+      folder_id: 'f', profile: 'Balanced', rating: null, status: 'Pending', created_at: new Date().toISOString(),
+    }] }));
+  }
   await page.route('**/rest/**', (route) =>
     route.fulfill(answer({ playlists: {}, albumList2: {}, starred2: {}, artists: {} })),
   );
@@ -278,6 +284,32 @@ test('an attempt is read whole, or the artist stays', async ({ context, page }) 
   expect(seen).toEqual({
     260: ['Static Harbor'], 390: ['Trying again…'], 768: ['Trying again…'], 1280: ['Trying again…'],
   });
+});
+
+test('an attempt leaves the line of a Discovery song as it was where the words do not fit', async ({ context, page }) => {
+  const stage = await stageAlbum(page, { discovery: true });
+  await freshSession(context, page, 'playback-attempt-discovery');
+  await playAlbum(page);
+  await expect(button(page, 'Pause')).toBeVisible();
+
+  const lines = async () => {
+    const seen: Record<number, string> = {};
+    for (const width of [320, 768, 820]) {
+      await page.setViewportSize({ width, height: 800 });
+      // The narrow bar shows the artist, the wide one has only room for the badge.
+      const line = width < 768 ? says(page, 'Static Harbor') : bar(page).getByRole('img').filter({ visible: true });
+      seen[width] = (await page.screenshot({ clip: (await line.boundingBox())!, animations: 'disabled' })).toString('base64');
+    }
+    return seen;
+  };
+  const playing = await lines();
+  Object.assign(stage.server, { stream: 'refused', details: 'waits' });
+  await button(page, 'Next track').click();
+  await button(page, 'Previous track').click();
+  await expect(says(page, 'Trying again…')).toBeVisible();
+  const trying = await lines();
+  await expect(says(page, 'Trying again…'), 'the attempt was still under way').toHaveCount(1);
+  for (const width of [320, 768, 820]) expect(trying[width] === playing[width], `${width} px`).toBe(true);
 });
 
 test('an expired sign-in leads to Settings', async ({ context, page }) => {
