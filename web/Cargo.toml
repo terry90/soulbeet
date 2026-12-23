@@ -16,10 +16,14 @@ js-sys = "0.3"
 web-sys = { version = "0.3.91", features = [
     "AbortController",
     "AbortSignal",
+    "Blob",
+    "BlobPropertyBag",
+    "Headers",
     "RequestInit",
     "Storage",
     "Window",
     "Navigator",
+    "Performance",
     "Geolocation",
     "Position",
     "Coordinates",
@@ -28,6 +32,7 @@ web-sys = { version = "0.3.91", features = [
     "Location",
     "History",
     "Document",
+    "DomRect",
     "Element",
     "HtmlElement",
     "EventTarget",
@@ -46,7 +51,7 @@ tokio = { version = "1.48.0", features = ["macros", "rt-multi-thread", "net", "t
 
 [dev-dependencies]
 flate2 = "1.1"
-tokio = { version = "1.48.0", features = ["macros", "rt-multi-thread", "time"] }
+tokio = { version = "1.48.0", features = ["macros", "rt-multi-thread", "time", "test-util"] }
 tower = { version = "0.5.2", features = ["util"] }
 
 [features]

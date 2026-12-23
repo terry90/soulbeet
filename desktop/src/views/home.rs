@@ -1,19 +1,25 @@
 //! Home reads local library data while account bookmarks sync in the background.
 
+use std::sync::Arc;
+
 use client_core::models::PinTarget;
+use client_core::SoulbeetCore;
 use dioxus::prelude::*;
 use ui::{
-    use_i18n, use_player, IconCloudCheck, IconDiscover, IconDownload, IconLibrary, IconListPlus,
-    IconPlay, IconRefreshCw, IconShuffle, StudioNavSection, TrackRow, TrackRowState,
+    use_favorite_rows, use_i18n, use_player, ChangingWords, DecisionSong, IconCloudCheck,
+    IconDiscover, IconDownload, IconPlay, IconRefreshCw, IconShuffle, SongDecision,
+    StudioNavSection, TrackRow, TrackRowState, SONG_ROWS,
 };
 
 use crate::desktop_state::{
-    desktop_cover_art_url, filter_tracks_for_offline_play, load_home_snapshot, load_tracks_for_album,
-    load_tracks_for_playlist, use_desktop_studio, DesktopStudio, HomeSnapshot, StarredPlay,
+    desktop_cover_art_url, filter_tracks_for_offline_play, load_library_starred_tracks,
+    load_tracks_for_album, load_tracks_for_playlist, use_desktop_studio, DesktopStudio, StarredPlay,
+    HOME_STARRED_PREVIEW,
 };
-use ui::resume::{Card, ResumeCard};
-use ui::PlayerContext;
+use ui::resume::{use_late_starts, Card, ResumeCard};
+use ui::{PlayerContext, PlayerTrack};
 use crate::local_album::{play_local_album, LocalAlbumCard};
+use crate::views::first_songs::{navidrome_state, read_home, FirstSongsPlace, Songs};
 
 #[derive(Clone, Copy)]
 struct ResumeRevision(Signal<u64>);
@@ -102,6 +108,46 @@ fn use_resume_cards(studio: DesktopStudio, player: PlayerContext) -> Vec<Card> {
     items().unwrap_or_default()
 }
 
+enum HomeStart {
+    Card(Box<Card>),
+    /// With the count of the pressed hearts, as it was before the favorites were read.
+    Starred(StarredPlay, u64),
+}
+
+/// Reads the songs behind a button of Home and hands them to `play`, unless the listener chose
+/// other music meanwhile. `play` gets None when the favorites could not be read.
+fn use_home_starts(
+    core: Signal<Option<Arc<SoulbeetCore>>>,
+    player: PlayerContext,
+    mut play: impl FnMut(HomeStart, Option<Vec<PlayerTrack>>) + 'static,
+) -> Callback<HomeStart> {
+    let late = use_late_starts(player);
+    let play = use_callback(move |(what, tracks)| play(what, tracks));
+    use_callback(move |what: HomeStart| {
+        let wanted = late.press();
+        if matches!(&what, HomeStart::Card(card) if card.toggle_current(player)) {
+            return;
+        }
+        let Some(core) = core.peek().clone() else {
+            return;
+        };
+        spawn(async move {
+            let tracks = match &what {
+                HomeStart::Starred(..) => load_library_starred_tracks(&core).await.ok(),
+                HomeStart::Card(card) if card.point.playlist => {
+                    Some(load_tracks_for_playlist(&core, &card.point.collection_id).await)
+                }
+                HomeStart::Card(card) => {
+                    Some(load_tracks_for_album(&core, &card.point.collection_id).await)
+                }
+            };
+            if wanted() {
+                play.call((what, tracks));
+            }
+        });
+    })
+}
+
 #[component]
 pub fn HomeView() -> Element {
     let t = use_i18n();
@@ -112,43 +158,23 @@ pub fn HomeView() -> Element {
     // All reactive reads happen INSIDE `use_resource` so Dioxus tracks `core`,
     // `library_revision`, and `offline_only` automatically!
     let snapshot = use_resource(move || {
-        let core = studio.core.read().clone();
+        let _core = studio.core.read();
         let _rev = (studio.library_revision)();
-        let offline = player.offline_only();
-        async move {
-            match core {
-                Some(c) => load_home_snapshot(&c, offline).await,
-                None => HomeSnapshot::default(),
-            }
-        }
+        read_home(studio, player.offline_only())
     });
 
-    let cards = use_resume_cards(studio, player);
-    let mut play_request = use_signal(|| 0u64);
-    let play_card = use_callback(move |card: Card| {
-        let request = play_request.peek().wrapping_add(1);
-        play_request.set(request);
-        if card.toggle_current(player) {
-            return;
-        }
-        let Some(core) = studio.core.peek().clone() else {
-            return;
-        };
-        let generation = player.state_signal().peek().queue_generation;
-        let device = player.remote_device_id();
-        spawn(async move {
-            let id = &card.point.collection_id;
-            let tracks = if card.point.playlist {
-                load_tracks_for_playlist(&core, id).await
-            } else {
-                load_tracks_for_album(&core, id).await
-            };
-            if request != *play_request.peek()
-                || generation != player.state_signal().peek().queue_generation
-                || device != player.remote_device_id()
-            {
-                return;
+    let mut cards = use_resume_cards(studio, player);
+    cards.retain(|card| !card.removed(player));
+    let start = use_home_starts(studio.core, player, move |what, tracks| match what {
+        HomeStart::Starred(action, began) => match tracks {
+            Some(tracks) => {
+                let tracks = studio.favorites_now(&tracks, began);
+                studio.play_starred(player, tracks, action, t);
             }
+            None => studio.notices.show(t.library_favorites_failed().into()),
+        },
+        HomeStart::Card(card) => {
+            let tracks = tracks.unwrap_or_default();
             let tracks = filter_tracks_for_offline_play(tracks, player.offline_only());
             if tracks.is_empty() {
                 studio.notices.show(if card.point.playlist {
@@ -159,33 +185,28 @@ pub fn HomeView() -> Element {
                 return;
             }
             player.resume_collection(tracks, &card.point);
+            let id = card.point.collection_id;
             if card.point.playlist {
-                player.set_playback_source(card.slug, Some(id.clone()));
+                player.set_playback_source(card.slug, Some(id));
             } else {
-                player.set_album_source(Some(id.clone()));
+                player.set_album_source(Some(id));
             }
-        });
+        }
     });
+    let play_starred = move |action| {
+        start.call(HomeStart::Starred(action, studio.pressed_hearts.peek().now()));
+    };
 
-    let play_starred = use_callback(move |action: StarredPlay| {
-        let Some(core) = studio.core.peek().clone() else { return };
-        let request = play_request.peek().wrapping_add(1);
-        play_request.set(request);
-        let generation = player.state_signal().peek().queue_generation;
-        let device = player.remote_device_id();
-        spawn(async move {
-            let tracks = crate::desktop_state::load_library_starred_tracks(&core).await;
-            if request == *play_request.peek()
-                && generation == player.state_signal().peek().queue_generation
-                && device == player.remote_device_id()
-            {
-                studio.play_starred(player, tracks, action, t);
-            }
-        });
-    });
-
-    let data = snapshot.read().clone().unwrap_or_default();
+    let read = snapshot.read().clone().flatten();
     let sync_st = studio.sync_status.read().clone();
+    let navidrome = navidrome_state(studio.bootstrap.read().as_ref());
+    let songs = Songs::of(read.as_ref(), &sync_st, offline_only, navidrome);
+    let read = read.unwrap_or_default();
+    let mut data = read.data;
+    let mut favorites = studio.favorites_now(&data.starred_tracks, read.began);
+    favorites.truncate(HOME_STARRED_PREVIEW as usize);
+    let favorite_rows = use_favorite_rows("home-favorites", &favorites);
+    data.recent_tracks = studio.without_leaving(data.recent_tracks);
     let current_id = player.current_track().map(|t| t.id);
     let is_playing = player.is_playing();
 
@@ -197,8 +218,10 @@ pub fn HomeView() -> Element {
                     h2 { class: "text-[22px] font-bold tracking-[-0.02em] text-beet-text-primary",
                         "{t.nav_home()}"
                     }
-                    p { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary mt-1",
-                        "{t.home_desktop_library_stats(data.total_track_count, data.cached_track_count)}"
+                    p {
+                        class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary mt-1",
+                        class: if !songs.is_known() { "invisible" },
+                        "{t.home_desktop_library_stats(data.total_track_count.unwrap_or(0), data.cached_track_count)}"
                     }
                 }
                 div { class: "flex items-center gap-2",
@@ -217,31 +240,12 @@ pub fn HomeView() -> Element {
                         class: "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none text-[12px] font-medium cursor-pointer transition-colors",
                         onclick: move |_| studio.sync_now(false),
                         IconRefreshCw { size: 14 }
-                        span { if sync_st.syncing { "{t.discover_syncing()}" } else { "{t.home_desktop_sync_now()}" } }
+                        SyncWords { songs, syncing: sync_st.syncing }
                     }
                 }
             }
 
-            // Empty Library Prompt
-            if data.total_track_count == 0 {
-                div { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-3",
-                    IconLibrary { size: 32, class: "mx-auto text-beet-accent-text".to_string() }
-                    h3 { class: "text-[17px] font-semibold text-beet-text-primary",
-                        "{t.home_desktop_empty_title()}"
-                    }
-                    p { class: "text-[13px] text-beet-text-secondary max-w-md mx-auto",
-                        "{t.home_desktop_empty_body()}"
-                    }
-                    button {
-                        r#type: "button",
-                        disabled: sync_st.syncing || offline_only,
-                        class: "inline-flex items-center gap-2 h-10 px-5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold hover:brightness-105 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer",
-                        onclick: move |_| studio.sync_now(true),
-                        IconRefreshCw { size: 15 }
-                        span { "{t.home_desktop_run_full_sync()}" }
-                    }
-                }
-            }
+            FirstSongsPlace { songs, navidrome }
 
             if !cards.is_empty() {
                 section { class: "space-y-3",
@@ -258,7 +262,7 @@ pub fn HomeView() -> Element {
                                     ResumeCard {
                                         key: "{playlist}-{item.point.collection_id}",
                                         card: item.clone(),
-                                        on_play: move |_| play_card.call(play.clone()),
+                                        on_play: move |_| start.call(HomeStart::Card(Box::new(play.clone()))),
                                         button {
                                             r#type: "button", title: item.title.clone(),
                                             class: "block w-full text-left text-[14px] font-semibold text-beet-text-primary truncate rounded-[4px] after:absolute after:inset-0 after:rounded-[14px] cursor-pointer",
@@ -328,7 +332,7 @@ pub fn HomeView() -> Element {
             }
 
             // Starred
-            if !data.starred_tracks.is_empty() {
+            if !favorites.is_empty() {
                 section { class: "space-y-3",
                     div { class: "flex flex-wrap items-center justify-between gap-2",
                         h3 { class: "text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary",
@@ -350,77 +354,57 @@ pub fn HomeView() -> Element {
                             button {
                                 r#type: "button",
                                 class: "inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[12px] font-semibold cursor-pointer",
-                                onclick: move |_| play_starred.call(StarredPlay::All),
+                                onclick: move |_| play_starred(StarredPlay::All),
                                 IconPlay { size: 12, filled: true }
                                 span { "{t.home_desktop_play_all()}" }
                             }
                             button {
                                 r#type: "button",
                                 class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 text-[12px] font-medium cursor-pointer",
-                                onclick: move |_| play_starred.call(StarredPlay::Shuffle),
+                                onclick: move |_| play_starred(StarredPlay::Shuffle),
                                 IconShuffle { size: 12 }
                                 span { "{t.player_shuffle()}" }
                             }
                         }
                     }
-                    div { class: "space-y-1", role: "list",
-                        for track in data.starred_tracks.iter() {
+                    div { id: "home-favorites", class: SONG_ROWS, role: "list", aria_label: t.home_starred_tracks_aria(),
+                        for track in favorites.iter() {
                             {
+                                let rows = favorite_rows.clone();
                                 let song_id = track.id.clone();
                                 let t_star = track.clone();
                                 let t_rate = track.clone();
-                                let t_keep = track.clone();
+                                let t_decide = track.clone();
                                 let t_drop = track.clone();
                                 let t_share = track.clone();
                                 let t_inspect = track.clone();
                                 let t_pl = track.clone();
                                 let row_playing = current_id.as_deref() == Some(track.id.as_str()) && is_playing;
-                                let row_state = if offline_only && !track.is_offline_cached {
-                                    TrackRowState::OfflineUnavailable
-                                } else if track.is_discovery {
-                                    TrackRowState::PendingDiscovery {
-                                        days_remaining: track.days_remaining,
-                                        reason_label: track.reason_label.clone(),
-                                        rating: track.rating,
-                                    }
-                                } else {
-                                    TrackRowState::Owned {
-                                        is_offline_cached: track.is_offline_cached,
-                                        starred: track.starred,
-                                        rating: track.rating,
-                                    }
-                                };
+                                let row_state = TrackRowState::of(track, offline_only);
                                 rsx! {
-                                    div {
+                                    TrackRow {
                                         key: "star-{track.id}",
-                                        class: "flex items-center gap-1",
-                                        div { class: "flex-1 min-w-0",
-                                            TrackRow {
-                                                title: track.title.clone(),
-                                                artist: track.artist.clone(),
-                                                album: track.album.clone(),
-                                                cover_art_url: track.cover_art_url.clone(),
-                                                duration_secs: track.duration_secs,
-                                                codec_badge: track.codec_badge.clone(),
-                                                is_playing: row_playing,
-                                                state: row_state,
-                                                on_play: move |_| play_starred.call(StarredPlay::Track(song_id.clone())),
-                                                on_keep: move |_| studio.keep_track(player, t_keep.clone()),
-                                                on_drop: move |_| studio.drop_track(player, t_drop.clone()),
-                                                on_star: move |next| studio.star_track(player, t_star.clone(), next),
-                                                on_rate: move |r| studio.rate_track(player, t_rate.clone(), r),
-                                                on_share: move |_| studio.open_share_track(&t_share),
-                                                on_inspect: move |_| studio.inspect_track(t_inspect.clone()),
-                                            }
-                                        }
-                                        button {
-                                            r#type: "button",
-                                            title: "{t.home_desktop_add_to_playlist()}",
-                                            aria_label: t.home_desktop_add_to_playlist_aria(&track.title),
-                                            class: "w-7 h-7 rounded-md inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-leaf-text hover:bg-beet-surface-high shrink-0 cursor-pointer transition-colors",
-                                            onclick: move |_| studio.open_add_to_playlist(t_pl.clone()),
-                                            IconListPlus { size: 14 }
-                                        }
+                                        class: rows.class(&track.id),
+                                        title: track.title.clone(),
+                                        artist: track.artist.clone(),
+                                        album: track.album.clone(),
+                                        cover_art_url: track.cover_art_url.clone(),
+                                        duration_secs: track.duration_secs,
+                                        codec_badge: track.codec_badge.clone(),
+                                        is_playing: row_playing,
+                                        state: row_state,
+                                        on_play: move |_| play_starred(StarredPlay::Track(song_id.clone())),
+                                        song: DecisionSong::from(track),
+                                        on_decide: move |decision| studio.decide(player, t_decide.clone(), decision),
+                                        on_drop: move |_| studio.decide(player, t_drop.clone(), SongDecision::Remove),
+                                        on_star: move |next| {
+                                            rows.press(&t_star.id);
+                                            studio.star_among_favorites(player, t_star.clone(), next);
+                                        },
+                                        on_rate: move |r| studio.rate_track(player, t_rate.clone(), r),
+                                        on_share: move |_| studio.open_share_track(&t_share),
+                                        on_inspect: move |_| studio.inspect_track(t_inspect.clone()),
+                                        on_add_to_playlist: move |_| studio.open_add_to_playlist(t_pl.clone()),
                                     }
                                 }
                             }
@@ -435,67 +419,42 @@ pub fn HomeView() -> Element {
                     h3 { class: "text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary",
                         "{t.home_desktop_recently_played_added()}"
                     }
-                    div { class: "space-y-1", role: "list",
+                    div { class: SONG_ROWS, role: "list",
                         for (idx, track) in data.recent_tracks.iter().take(12).enumerate() {
                             {
                                 let all = data.recent_tracks.clone();
                                 let t_star = track.clone();
                                 let t_rate = track.clone();
-                                let t_keep = track.clone();
+                                let t_decide = track.clone();
                                 let t_drop = track.clone();
                                 let t_share = track.clone();
                                 let t_inspect = track.clone();
                                 let t_pl = track.clone();
                                 let can_add_playlist = !track.is_discovery;
                                 let row_playing = current_id.as_deref() == Some(track.id.as_str()) && is_playing;
-                                let row_state = if offline_only && !track.is_offline_cached {
-                                    TrackRowState::OfflineUnavailable
-                                } else if track.is_discovery {
-                                    TrackRowState::PendingDiscovery {
-                                        days_remaining: track.days_remaining,
-                                        reason_label: track.reason_label.clone(),
-                                        rating: track.rating,
-                                    }
-                                } else {
-                                    TrackRowState::Owned {
-                                        is_offline_cached: track.is_offline_cached,
-                                        starred: track.starred,
-                                        rating: track.rating,
-                                    }
-                                };
+                                let row_state = TrackRowState::of(track, offline_only);
                                 rsx! {
-                                    div {
+                                    TrackRow {
                                         key: "rec-{track.id}",
-                                        class: "flex items-center gap-1",
-                                        div { class: "flex-1 min-w-0",
-                                            TrackRow {
-                                                title: track.title.clone(),
-                                                artist: track.artist.clone(),
-                                                album: track.album.clone(),
-                                                cover_art_url: track.cover_art_url.clone(),
-                                                duration_secs: track.duration_secs,
-                                                codec_badge: track.codec_badge.clone(),
-                                                is_playing: row_playing,
-                                                state: row_state,
-                                                on_play: move |_| studio.play_collection(player, all.clone(), idx, t.home_desktop_recently_played_added()),
-                                                on_keep: move |_| studio.keep_track(player, t_keep.clone()),
-                                                on_drop: move |_| studio.drop_track(player, t_drop.clone()),
-                                                on_star: move |next| studio.star_track(player, t_star.clone(), next),
-                                                on_rate: move |r| studio.rate_track(player, t_rate.clone(), r),
-                                                on_share: move |_| studio.open_share_track(&t_share),
-                                                on_inspect: move |_| studio.inspect_track(t_inspect.clone()),
-                                            }
-                                        }
-                                        if can_add_playlist {
-                                            button {
-                                                r#type: "button",
-                                                title: "{t.home_desktop_add_to_playlist()}",
-                                                aria_label: "{t.home_desktop_add_to_playlist_aria(&track.title)}",
-                                                class: "w-7 h-7 rounded-md inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-leaf-text hover:bg-beet-surface-high shrink-0 cursor-pointer transition-colors",
-                                                onclick: move |_| studio.open_add_to_playlist(t_pl.clone()),
-                                                IconListPlus { size: 14 }
-                                            }
-                                        }
+                                        title: track.title.clone(),
+                                        artist: track.artist.clone(),
+                                        album: track.album.clone(),
+                                        cover_art_url: track.cover_art_url.clone(),
+                                        duration_secs: track.duration_secs,
+                                        codec_badge: track.codec_badge.clone(),
+                                        is_playing: row_playing,
+                                        state: row_state,
+                                        on_play: move |_| studio.play_collection(player, all.clone(), idx, t.home_desktop_recently_played_added()),
+                                        song: DecisionSong::from(track),
+                                        on_decide: move |decision| studio.decide(player, t_decide.clone(), decision),
+                                        on_drop: move |_| studio.decide(player, t_drop.clone(), SongDecision::Remove),
+                                        on_star: move |next| studio.decide(player, t_star.clone(), SongDecision::Favorite(next)),
+                                        on_rate: move |r| studio.rate_track(player, t_rate.clone(), r),
+                                        on_share: move |_| studio.open_share_track(&t_share),
+                                        on_inspect: move |_| studio.inspect_track(t_inspect.clone()),
+                                        on_add_to_playlist: can_add_playlist.then(|| {
+                                            EventHandler::new(move |()| studio.open_add_to_playlist(t_pl.clone()))
+                                        }),
                                     }
                                 }
                             }
@@ -504,5 +463,116 @@ pub fn HomeView() -> Element {
                 }
             }
         }
+    }
+}
+
+/// The words of the sync button. Home with music draws the bare word from its first moment on, and
+/// only the guide keeps room for both, because its button changes while the listener looks at it.
+#[component]
+fn SyncWords(songs: Songs, syncing: bool) -> Element {
+    let t = use_i18n();
+    let word = if syncing { t.discover_syncing() } else { t.home_desktop_sync_now() };
+    rsx! {
+        if matches!(songs, Songs::Some | Songs::Unasked) {
+            span { "{word}" }
+        } else {
+            ChangingWords {
+                words: vec![t.home_desktop_sync_now().into(), t.discover_syncing().into()],
+                showing: word,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop_state::tests::test_client_config;
+    use std::{cell::RefCell, time::Duration};
+    use ui::{PlayerCommand, PlayerState};
+
+    thread_local! {
+        static HOME: RefCell<Option<(PlayerContext, Callback<HomeStart>)>> = const { RefCell::new(None) };
+        static STARTED: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn page(core: Arc<SoulbeetCore>) -> Element {
+        let mut state = use_signal(|| {
+            let mut state = PlayerState::default();
+            let songs = ["a", "b"].map(|id| PlayerTrack { id: id.into(), ..Default::default() });
+            state.hydrate_restored_session(songs.into(), 0, ui::PlaybackStatus::Playing);
+            state
+        });
+        let (position, duration) = (use_signal(|| 0.0), use_signal(|| 0.0));
+        let offline = ui::use_offline_only_memo(state);
+        let dispatch = use_callback(move |command: PlayerCommand| {
+            state.write().apply_local_command(&command, &mut 0.0, &mut 0.0);
+        });
+        let player = PlayerContext::new(state, position, duration, offline, dispatch);
+        let core = use_signal(|| Some(core));
+        let start = use_home_starts(core, player, |what, _| {
+            STARTED.with_borrow_mut(|started| {
+                started.push(match what {
+                    HomeStart::Card(_) => "card",
+                    HomeStart::Starred(..) => "starred",
+                });
+            });
+        });
+        HOME.set(Some((player, start)));
+        rsx! {}
+    }
+
+    #[tokio::test]
+    async fn songs_that_come_late_never_replace_what_was_chosen_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = SoulbeetCore::init(test_client_config(dir.path())).await.unwrap();
+        let mut dom = VirtualDom::new_with_props(page, Arc::new(core));
+        dom.rebuild_in_place();
+        let (player, start) = HOME.take().unwrap();
+        let card = |playlist| {
+            HomeStart::Card(Box::new(Card {
+                point: shared::resume::ResumePoint { playlist, ..Default::default() },
+                title: "Evening".into(),
+                subtitle: String::new(),
+                cover: None,
+                slug: None,
+            }))
+        };
+        for (what, name) in [
+            (card as fn(bool) -> HomeStart, "card"),
+            (|_| HomeStart::Starred(StarredPlay::All, 0), "starred"),
+        ] {
+            for playlist in [false, true] {
+                for paused in [false, true] {
+                    dom.in_scope(ScopeId::APP, || {
+                        start.call(what(playlist));
+                        if paused {
+                            player.toggle_play_pause();
+                        }
+                    });
+                    let patience = Duration::from_millis(if paused { 300 } else { 10_000 });
+                    let _ = tokio::time::timeout(patience, async {
+                        while STARTED.with_borrow(Vec::is_empty) {
+                            dom.wait_for_work().await;
+                            dom.render_immediate(&mut dioxus::core::NoOpMutations);
+                        }
+                    })
+                    .await;
+                    assert_eq!(STARTED.take(), if paused { vec![] } else { vec![name] });
+                }
+            }
+        }
+    }
+
+    fn words(songs: Songs) -> String {
+        let mut dom = VirtualDom::new_with_props(SyncWords, SyncWordsProps { songs, syncing: false });
+        dom.rebuild_in_place();
+        dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn the_sync_button_has_its_width_before_the_songs_are_known() {
+        assert_eq!(words(Songs::Unasked), words(Songs::Some));
+        assert!(words(Songs::None).contains("Syncing"), "{}", words(Songs::None));
     }
 }

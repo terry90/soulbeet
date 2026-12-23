@@ -23,12 +23,18 @@ use crate::{
     oauth::codes::SessionCheck,
     oauth::limits::{retry_after_seconds, try_again_in},
     server_fns::{
+        check_account,
         client::build_client_bootstrap_for_user,
         forbidden_error,
-        guard::{extract_session_token, load_session_claims, AuthSession},
-        rate_limited_error, refusal_error, server_error, unauthorized_error,
+        guard::{
+            extract_session_token, load_session_claims, AuthSession, PasswordChangeSession,
+            PASSWORD_CHANGE_REQUIRED,
+        },
+        rate_limited_error, refusal_error, server_error, sign_in_wait_error, unauthorized_error,
     },
 };
+#[cfg(feature = "server")]
+use shared::handoff::PairingRefusal;
 
 #[cfg(feature = "server")]
 fn is_cross_site_fetch(headers: &HeaderMap) -> bool {
@@ -54,6 +60,31 @@ fn map_handoff_error(err: HandoffError) -> ServerFnError {
             server_error(err.user_message())
         }
     }
+}
+
+/// The refusal with what a client needs to say it in its own words.
+#[cfg(feature = "server")]
+fn because(refusal: PairingRefusal, error: ServerFnError) -> ServerFnError {
+    match error {
+        ServerFnError::ServerError { message, code, .. } => ServerFnError::ServerError {
+            message,
+            code,
+            details: Some(serde_json::json!(refusal)),
+        },
+        other => other,
+    }
+}
+
+#[cfg(feature = "server")]
+fn too_many_codes_error(wait: std::time::Duration) -> ServerFnError {
+    let seconds = retry_after_seconds(wait);
+    because(
+        PairingRefusal::Wait { seconds },
+        rate_limited_error(format!(
+            "Too many pairing codes created. {}",
+            try_again_in(seconds)
+        )),
+    )
 }
 
 #[cfg(feature = "server")]
@@ -87,18 +118,25 @@ async fn finish_native_exchange(
 }
 
 /// Mints a short-lived (90s), single-use QR device pairing code and 8-character
-/// Crockford Base32 manual fallback code for the currently signed-in user.
-#[post("/api/auth/pairing/create", auth: AuthSession, cookies: Cookies, headers: HeaderMap, uri: Uri)]
-pub async fn create_pairing_code() -> Result<CreatePairingResponse, ServerFnError> {
+/// Crockford Base32 manual fallback code for the currently signed-in user, who
+/// must be `expected_user_id` where a client names one and must have a password
+/// of their own.
+#[post("/api/auth/pairing/create", auth: PasswordChangeSession, cookies: Cookies, headers: HeaderMap, uri: Uri)]
+pub async fn create_pairing_code(
+    expected_user_id: Option<String>,
+) -> Result<CreatePairingResponse, ServerFnError> {
     if is_cross_site_fetch(&headers) {
         return Err(forbidden_error("Cross-site requests are not allowed."));
     }
+    check_account(&auth.0.user_id, expected_user_id.as_deref())
+        .map_err(|error| because(PairingRefusal::OtherAccount, error))?;
+    if crate::security::password_change_required(&auth.0.user_id) {
+        let error = forbidden_error(PASSWORD_CHANGE_REQUIRED);
+        return Err(because(PairingRefusal::ChoosePassword, error));
+    }
 
     if let Err(wait) = PAIRING_CREATE_LIMITER.admit(&auth.0.user_id, std::time::Instant::now()) {
-        return Err(rate_limited_error(format!(
-            "Too many pairing codes created. {}",
-            try_again_in(retry_after_seconds(wait))
-        )));
+        return Err(too_many_codes_error(wait));
     }
 
     let token = extract_session_token(Some(&cookies), &headers);
@@ -179,7 +217,7 @@ pub async fn redeem_pairing_code(
 ) -> Result<NativeAuthExchangeResponse, ServerFnError> {
     let instant = std::time::Instant::now();
     if let Err(wait) = HANDOFF_LIMITER.admit(instant) {
-        return Err(rate_limited_error(HandoffLimiter::rate_limit_message(wait)));
+        return Err(sign_in_wait_error(HandoffLimiter::rate_limit_message(wait), wait));
     }
 
     let now = chrono::Utc::now().timestamp();
@@ -218,7 +256,7 @@ pub async fn exchange_native_handoff(
 ) -> Result<NativeAuthExchangeResponse, ServerFnError> {
     let instant = std::time::Instant::now();
     if let Err(wait) = HANDOFF_LIMITER.admit(instant) {
-        return Err(rate_limited_error(HandoffLimiter::rate_limit_message(wait)));
+        return Err(sign_in_wait_error(HandoffLimiter::rate_limit_message(wait), wait));
     }
 
     let now = chrono::Utc::now().timestamp();
@@ -244,4 +282,31 @@ pub async fn exchange_native_handoff(
     };
 
     finish_native_exchange(redeemed).await
+}
+
+#[cfg(all(test, feature = "server"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn too_many_codes_name_the_wait_beside_the_text() {
+        let error = too_many_codes_error(std::time::Duration::from_millis(41_200));
+        let ServerFnError::ServerError {
+            message,
+            code,
+            details,
+        } = error
+        else {
+            panic!("not a server error");
+        };
+        assert_eq!(code, 429);
+        assert_eq!(
+            message,
+            "Too many pairing codes created. Try again in 42 seconds."
+        );
+        assert_eq!(
+            details,
+            Some(serde_json::json!({"reason": "wait", "seconds": 42}))
+        );
+    }
 }

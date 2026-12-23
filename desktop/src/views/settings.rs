@@ -1,974 +1,25 @@
-//! Desktop Studio Activity (Server Transfers, Match Picker, Offline Sync Queue, Shared Music)
-//! and personal settings.
+//! Personal settings of the desktop app.
 
 mod discovery;
+mod link_device;
+mod one_star;
 
-use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use client_core::{
-    EndlessSettings, EndlessSync, ShareDirection, ShareHistoryEntry, TransferGroup,
-    TransferSnapshot, TransferState,
-};
+use client_core::{EndlessSettings, EndlessSync};
 use dioxus::prelude::*;
-use shared::download::{ImportChoice, MatchCandidate, MatchChoices};
 use shared::endless::EndlessFeel;
 use ui::{
-    use_player, IconActivity, IconCheck, IconChevronDown, IconChevronUp, IconDownload, IconLoader,
-    IconLogOut, IconPictureInPicture2, IconRefreshCw, IconShare2, IconShieldAlert, IconTrash2,
-    IconX,
+    use_player, IconActivity, IconChevronDown, IconChevronUp, IconLogOut, IconPictureInPicture2,
 };
 
+use self::link_device::LinkDeviceRow;
+use self::one_star::{focus_one_star, OneStarSetting};
+use ui::settings::{InPlaceOf, SettingStatus};
+use super::activity::ActivityTab;
 use crate::audio_mpv::ReplayGainMode;
 use crate::desktop_state::{use_desktop_studio, StorageSave};
-
-pub(crate) fn transfer_state_pill(state: TransferState) -> &'static str {
-    match state {
-        TransferState::InLibrary => {
-            "bg-beet-leaf-surface border-beet-leaf-solid/35 text-beet-leaf-text"
-        }
-        TransferState::NeedsMatch => "bg-beet-gold-surface border-beet-gold/35 text-beet-gold",
-        TransferState::Failed => {
-            "bg-beet-crimson-surface border-beet-crimson-text/30 text-beet-crimson-text"
-        }
-        TransferState::Downloading | TransferState::Organizing => {
-            "bg-beet-accent-surface border-beet-accent/35 text-beet-accent-text"
-        }
-        TransferState::Queued | TransferState::Cancelled => {
-            "bg-beet-surface-high border-beet-border-default text-beet-text-secondary"
-        }
-    }
-}
-
-pub(crate) fn transfer_state_label(state: TransferState, t: ui::Translator) -> &'static str {
-    match state {
-        TransferState::Queued => t.downloads_state_queued(),
-        TransferState::Downloading => t.downloads_state_downloading(),
-        TransferState::Organizing => t.downloads_state_organizing(),
-        TransferState::InLibrary => t.downloads_state_in_library(),
-        TransferState::NeedsMatch => t.downloads_state_needs_match(),
-        TransferState::Failed => t.downloads_state_failed(),
-        TransferState::Cancelled => t.downloads_state_cancelled(),
-    }
-}
-
-pub(crate) fn transfer_group_status_label(
-    group: &TransferGroup,
-    t: ui::Translator,
-) -> &'static str {
-    if group.needs_attention_count > 0 {
-        t.downloads_state_needs_match()
-    } else if group.active_count > 0 {
-        t.downloads_state_in_progress()
-    } else if group.completed_count == group.total_count && group.total_count > 0 {
-        t.downloads_state_in_library()
-    } else if group.items.iter().any(|i| i.state == TransferState::Failed) {
-        t.downloads_state_failed()
-    } else if !group.items.is_empty()
-        && group
-            .items
-            .iter()
-            .all(|i| i.state == TransferState::Cancelled)
-    {
-        t.downloads_state_cancelled()
-    } else {
-        t.downloads_state_queued()
-    }
-}
-
-pub(crate) fn format_transfer_speed(bps: f64, locale: soulbeet_i18n::Locale) -> Option<String> {
-    if bps <= 0.0 {
-        return None;
-    }
-    let formatted = soulbeet_i18n::format::format_bytes(locale, bps.round().max(1.0) as u64);
-    let per_sec = match locale {
-        soulbeet_i18n::Locale::Ru => "с",
-        _ => "s",
-    };
-    Some(format!("{formatted}/{per_sec}"))
-}
-
-fn format_match_percent(per_mille: u16) -> String {
-    format!("{}.{}%", per_mille / 10, per_mille % 10)
-}
-
-fn candidate_summary_line(c: &MatchCandidate, t: ui::Translator) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    if let Some(ref album) = c.album {
-        if !album.trim().is_empty() {
-            parts.push(album.clone());
-        }
-    }
-    if let Some(year) = c.year {
-        parts.push(year.to_string());
-    }
-    if let Some(ref country) = c.country {
-        if !country.trim().is_empty() {
-            parts.push(country.clone());
-        }
-    }
-    if let Some(fit) = c.tracks {
-        parts.push(t.downloads_picker_matched_of(fit.total as u64, fit.matched));
-    }
-    parts.join(" · ")
-}
-
-pub(crate) fn link_mode_badge(mode: &str, t: ui::Translator) -> (&'static str, String) {
-    match mode.trim().to_ascii_lowercase().as_str() {
-        "hardlink" => (
-            "bg-beet-leaf-surface border-beet-leaf-solid/35 text-beet-leaf-text",
-            t.activity_link_linked().to_string(),
-        ),
-        "reflink" => (
-            "bg-beet-accent-surface border-beet-accent/35 text-beet-accent-text",
-            t.activity_link_instant().to_string(),
-        ),
-        "copy" => (
-            "bg-beet-surface-high border-beet-border-default text-beet-text-secondary",
-            t.settings_common_copied().to_string(),
-        ),
-        other if !other.is_empty() => (
-            "bg-beet-surface-high border-beet-border-default text-beet-text-secondary",
-            other.to_string(),
-        ),
-        _ => (
-            "bg-beet-surface-high border-beet-border-default text-beet-text-secondary",
-            t.activity_link_linked().to_string(),
-        ),
-    }
-}
-
-pub(crate) fn format_share_timestamp(raw: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(raw)
-        .map(|dt| {
-            dt.with_timezone(&chrono::Utc)
-                .format("%Y-%m-%d %H:%M UTC")
-                .to_string()
-        })
-        .unwrap_or_else(|_| raw.to_string())
-}
-
-pub(crate) fn is_outgoing_share(
-    entry: &ShareHistoryEntry,
-    filter: ShareDirection,
-    current_user_id: Option<&str>,
-    current_username: Option<&str>,
-) -> bool {
-    match filter {
-        ShareDirection::Outgoing => true,
-        ShareDirection::Incoming => false,
-        ShareDirection::All => {
-            if let Some(uid) = current_user_id.filter(|s| !s.trim().is_empty()) {
-                return entry.sender_user_id == uid;
-            }
-            current_username
-                .filter(|s| !s.trim().is_empty())
-                .is_some_and(|u| u.eq_ignore_ascii_case(&entry.sender_username))
-        }
-    }
-}
-
-#[component]
-pub fn ActivityView() -> Element {
-    let t = ui::use_i18n();
-    let mut studio = use_desktop_studio();
-    let player = use_player();
-    let offline_only = player.offline_only();
-    let has_server = studio.has_soulbeet_server();
-    let sync_st = studio.sync_status.read().clone();
-
-    let pending_rows = use_resource(move || {
-        let core = studio.core.read().clone();
-        let _rev = (studio.library_revision)();
-        // Reload the list after each drain: a drain changes the count, not the library.
-        let _pending = studio.sync_status.read().pending_outbox_count;
-        async move {
-            match core {
-                Some(c) => c.outbox().pending().await.unwrap_or_default(),
-                None => Vec::new(),
-            }
-        }
-    });
-
-    // Shared Music History state
-    let mut share_direction = use_signal(|| ShareDirection::All);
-    let mut share_loaded_direction = use_signal(|| None::<ShareDirection>);
-    let mut share_entries = use_signal(Vec::<ShareHistoryEntry>::new);
-    let mut share_loading = use_signal(|| false);
-    let mut share_error = use_signal(|| None::<String>);
-    let mut share_reload_nonce = use_signal(|| 0u64);
-    let share_gen = use_hook(|| Arc::new(AtomicU64::new(0)));
-
-    use_effect(move || {
-        let core_opt = studio.core.read().clone();
-        let has_srv = studio.has_soulbeet_server();
-        let offline = player.offline_only();
-        let dir = share_direction();
-        let _nonce = share_reload_nonce();
-
-        let gen = share_gen.fetch_add(1, Ordering::SeqCst) + 1;
-        let gen_ref = share_gen.clone();
-
-        if !has_srv || core_opt.is_none() {
-            share_entries.set(Vec::new());
-            share_loaded_direction.set(None);
-            share_loading.set(false);
-            share_error.set(None);
-            return;
-        }
-        if offline {
-            share_loading.set(false);
-            share_error.set(None);
-            return;
-        }
-
-        if *share_loaded_direction.peek() != Some(dir) {
-            share_entries.set(Vec::new());
-            share_loaded_direction.set(None);
-        }
-        share_loading.set(true);
-        share_error.set(None);
-        spawn(async move {
-            let res = studio.get_share_history(dir, Some(50), None).await;
-            if gen_ref.load(Ordering::SeqCst) != gen {
-                return;
-            }
-            match res {
-                Ok(page) => {
-                    share_entries.set(page.entries);
-                    share_loaded_direction.set(Some(dir));
-                    share_error.set(None);
-                }
-                Err(err) => {
-                    share_error.set(Some(err));
-                }
-            }
-            share_loading.set(false);
-        });
-    });
-
-    let rows = pending_rows.read().clone().unwrap_or_default();
-    let transfers_snap: TransferSnapshot = studio.transfers_snapshot.read().clone();
-    let current_user_id = studio.current_user_id();
-    let current_username = studio.current_username();
-
-    // Collapsible album transfer cards & inline Match Picker state
-    let mut expanded_groups = use_signal(HashSet::<String>::new);
-    let mut picker_group_id = use_signal(|| None::<String>);
-    let mut picker_item_key = use_signal(|| None::<String>);
-    let mut picker_loading = use_signal(|| false);
-    let mut picker_error = use_signal(|| None::<String>);
-    let mut picker_choices = use_signal(|| None::<MatchChoices>);
-    let mut picker_mb_input = use_signal(String::new);
-
-    rsx! {
-        div { class: "p-6 space-y-6 max-w-4xl mx-auto",
-            div { class: "flex flex-wrap items-center justify-between gap-3",
-                div { class: "min-w-0 flex-1",
-                    h2 { class: "text-[22px] font-bold tracking-[-0.02em] text-beet-text-primary",
-                        "{t.settings_desktop_activity_title()}"
-                    }
-                    p { class: "text-[13px] text-beet-text-secondary mt-0.5",
-                        "{t.settings_desktop_activity_subtitle()}"
-                    }
-                }
-                button {
-                    r#type: "button",
-                    disabled: offline_only,
-                    class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer",
-                    onclick: move |_| studio.drain_outbox_bg(),
-                    IconRefreshCw { size: 14 }
-                    span { "{t.settings_desktop_activity_sync_changes()}" }
-                }
-            }
-
-            // Status Summary Cards
-            div { class: "grid grid-cols-2 sm:grid-cols-4 gap-3",
-                div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4",
-                    p { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary", "{t.downloads_active_transfers()}" }
-                    p { class: "text-[24px] font-bold text-beet-text-primary mt-1 tabular-nums-mono", "{transfers_snap.active_count}" }
-                }
-                div {
-                    class: if transfers_snap.needs_attention_count > 0 {
-                        "rounded-[12px] bg-beet-gold-surface border border-beet-gold/35 p-4"
-                    } else {
-                        "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4"
-                    },
-                    p {
-                        class: if transfers_snap.needs_attention_count > 0 {
-                            "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-gold"
-                        } else {
-                            "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary"
-                        },
-                        "{t.activity_badge_attention()}"
-                    }
-                    p {
-                        class: if transfers_snap.needs_attention_count > 0 {
-                            "text-[24px] font-bold text-beet-gold mt-1 tabular-nums-mono"
-                        } else {
-                            "text-[24px] font-bold text-beet-text-primary mt-1 tabular-nums-mono"
-                        },
-                        "{transfers_snap.needs_attention_count}"
-                    }
-                }
-                div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4",
-                    p { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary", "{t.settings_desktop_activity_pending_sync()}" }
-                    p { class: "text-[24px] font-bold text-beet-text-primary mt-1 tabular-nums-mono", "{sync_st.pending_outbox_count}" }
-                    if sync_st.dead_letter_count > 0 {
-                        p { class: "text-[11px] text-beet-crimson-text mt-0.5 tabular-nums-mono",
-                            "{t.downloads_batch_failed(sync_st.dead_letter_count)}"
-                        }
-                    }
-                }
-                div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4",
-                    p { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary", "{t.settings_desktop_activity_server_connection()}" }
-                    p {
-                        class: if sync_st.connect_online || transfers_snap.connected {
-                            "text-[18px] font-bold text-beet-leaf-text mt-1.5"
-                        } else {
-                            "text-[18px] font-bold text-beet-text-tertiary mt-1.5"
-                        },
-                        if sync_st.connect_online || transfers_snap.connected { "{t.settings_status_connected()}" } else { "{t.settings_desktop_activity_offline_local()}" }
-                    }
-                }
-            }
-
-            if let Some(ref err) = sync_st.last_error {
-                div { class: "p-3 rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 text-[13px] text-beet-crimson-text",
-                    "{err}"
-                }
-            }
-
-            // Server Transfers Section (Live `/api/downloads/updates` + Match Picker)
-            section { class: "space-y-3",
-                div { class: "flex flex-wrap items-center justify-between gap-2",
-                    div { class: "flex flex-wrap items-center gap-2",
-                        IconDownload { size: 16, class: "text-beet-leaf-text".to_string() }
-                        h3 { class: "text-[18px] font-semibold text-beet-text-primary",
-                            "{t.settings_desktop_activity_server_transfers()}"
-                        }
-                        if transfers_snap.connected {
-                            span { class: "px-2 py-0.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/35 text-beet-leaf-text tabular-nums-mono text-[10px] font-semibold uppercase whitespace-nowrap shrink-0",
-                                "{t.settings_desktop_activity_live_badge()}"
-                            }
-                        }
-                        if transfers_snap.needs_attention_count > 0 {
-                            span { class: "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-beet-gold-surface border border-beet-gold/35 text-beet-gold tabular-nums-mono text-[10px] font-semibold uppercase whitespace-nowrap shrink-0",
-                                IconShieldAlert { size: 12 }
-                                span { "{t.downloads_needs_attention_n(transfers_snap.needs_attention_count)}" }
-                            }
-                        }
-                    }
-                    if !transfers_snap.items.is_empty() {
-                        {
-                            let finished_items: Vec<String> = transfers_snap
-                                .items
-                                .iter()
-                                .filter(|i| i.can_discard)
-                                .map(|i| i.item.clone())
-                                .collect();
-                            if !finished_items.is_empty() {
-                                rsx! {
-                                    button {
-                                        r#type: "button",
-                                        disabled: offline_only,
-                                        class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-[12px] text-beet-text-secondary hover:text-beet-text-primary whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45",
-                                        onclick: move |_| studio.discard_server_transfers(finished_items.clone()),
-                                        IconTrash2 { size: 13 }
-                                        span { "{t.activity_clear_finished()}" }
-                                    }
-                                }
-                            } else {
-                                rsx! {}
-                            }
-                        }
-                    }
-                }
-
-                if !has_server {
-                    div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 text-[13px] text-beet-text-secondary",
-                        "{t.settings_desktop_activity_connect_transfers_hint()}"
-                    }
-                } else if offline_only {
-                    div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 text-[13px] text-beet-text-secondary",
-                        "{t.settings_desktop_activity_offline_transfers_hint()}"
-                    }
-                } else if transfers_snap.groups.is_empty() {
-                    div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-6 text-center text-[13px] text-beet-text-tertiary",
-                        "{t.settings_desktop_activity_no_transfers()}"
-                    }
-                } else {
-                    div { class: "space-y-3",
-                        for group in transfers_snap.groups.iter() {
-                            {
-                                let group: &TransferGroup = group;
-                                let gid = group.group_id.clone();
-                                let gid_toggle = gid.clone();
-                                let is_expanded = expanded_groups.read().contains(&gid)
-                                    || group.items.len() <= 2
-                                    || group.needs_attention_count > 0;
-                                let is_picker_open = picker_group_id().as_deref() == Some(gid.as_str());
-                                let pct_int = group.progress.round().clamp(0.0, 100.0) as u32;
-                                let pill_cls = if group.needs_attention_count > 0 {
-                                    "bg-beet-gold-surface border-beet-gold/35 text-beet-gold"
-                                } else if group.active_count > 0 {
-                                    "bg-beet-accent-surface border-beet-accent/35 text-beet-accent-text"
-                                } else if group.completed_count == group.total_count && group.total_count > 0 {
-                                    "bg-beet-leaf-surface border-beet-leaf-solid/35 text-beet-leaf-text"
-                                } else {
-                                    "bg-beet-surface-high border-beet-border-default text-beet-text-secondary"
-                                };
-                                let group_status_label = transfer_group_status_label(group, t);
-                                let match_item_for_btn = group.match_item_key.clone();
-                                let gid_for_picker = gid.clone();
-                                let group_discard_items: Vec<String> = group
-                                    .items
-                                    .iter()
-                                    .filter(|i| i.can_discard)
-                                    .map(|i| i.item.clone())
-                                    .collect();
-                                rsx! {
-                                    div {
-                                        key: "tr-grp-{gid}",
-                                        class: if group.needs_attention_count > 0 {
-                                            "rounded-[12px] bg-beet-surface border border-beet-gold/35 overflow-hidden"
-                                        } else {
-                                            "rounded-[12px] bg-beet-surface border border-beet-border-subtle overflow-hidden"
-                                        },
-                                        // Group Card Header
-                                        div { class: "p-4 space-y-2.5",
-                                            div { class: "flex flex-wrap items-start justify-between gap-3",
-                                                div { class: "min-w-0 flex-1 space-y-1",
-                                                    div { class: "flex flex-wrap items-center gap-2",
-                                                        p { class: "text-[14px] font-semibold text-beet-text-primary truncate",
-                                                            "{group.label}"
-                                                        }
-                                                        span { class: "px-2.5 py-0.5 rounded-full border text-[11px] font-medium whitespace-nowrap shrink-0 {pill_cls}",
-                                                            "{group_status_label}"
-                                                        }
-                                                    }
-                                                    p { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
-                                                        "{t.settings_desktop_activity_group_progress(group.total_count as u64, group.completed_count, pct_int)}"
-                                                    }
-                                                }
-                                                div { class: "flex flex-wrap items-center gap-1.5 shrink-0",
-                                                    if let Some(match_key) = match_item_for_btn {
-                                                        button {
-                                                            r#type: "button",
-                                                            class: "inline-flex items-center gap-1 h-8 px-3 rounded-full bg-beet-gold-surface border border-beet-gold/35 text-beet-gold hover:bg-beet-gold/15 text-[12px] font-semibold whitespace-nowrap shrink-0 cursor-pointer",
-                                                            onclick: move |_| {
-                                                                if picker_group_id.peek().as_deref() == Some(gid_for_picker.as_str()) {
-                                                                    picker_group_id.set(None);
-                                                                    picker_item_key.set(None);
-                                                                    picker_choices.set(None);
-                                                                    picker_error.set(None);
-                                                                    picker_loading.set(false);
-                                                                    return;
-                                                                }
-                                                                let key = match_key.clone();
-                                                                let expected_key = key.clone();
-                                                                picker_group_id.set(Some(gid_for_picker.clone()));
-                                                                picker_item_key.set(Some(key.clone()));
-                                                                picker_choices.set(None);
-                                                                picker_error.set(None);
-                                                                picker_mb_input.set(String::new());
-                                                                picker_loading.set(true);
-                                                                spawn(async move {
-                                                                    let result = studio.fetch_transfer_match_choices(key).await;
-                                                                    if picker_item_key.peek().as_deref()
-                                                                        != Some(expected_key.as_str())
-                                                                    {
-                                                                        return;
-                                                                    }
-                                                                    match result {
-                                                                        Ok(choices) => {
-                                                                            picker_choices.set(Some(choices));
-                                                                            picker_error.set(None);
-                                                                        }
-                                                                        Err(err) => {
-                                                                            picker_error.set(Some(err));
-                                                                        }
-                                                                    }
-                                                                    picker_loading.set(false);
-                                                                });
-                                                            },
-                                                            IconShieldAlert { size: 13 }
-                                                            span {
-                                                                if is_picker_open { "{t.settings_desktop_activity_hide_match_picker()}" } else { "{t.settings_desktop_activity_choose_match()}" }
-                                                            }
-                                                        }
-                                                    }
-                                                    if !group_discard_items.is_empty() && group.active_count == 0 {
-                                                        button {
-                                                            r#type: "button",
-                                                            class: "inline-flex items-center gap-1 h-8 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer",
-                                                            onclick: move |_| studio.discard_server_transfers(group_discard_items.clone()),
-                                                            IconTrash2 { size: 12 }
-                                                            span { "{t.downloads_discard()}" }
-                                                        }
-                                                    }
-                                                    if group.items.len() > 2 && group.needs_attention_count == 0 {
-                                                        button {
-                                                            r#type: "button",
-                                                            class: "w-8 h-8 rounded-full inline-flex items-center justify-center bg-beet-surface-high border border-beet-border-subtle text-beet-text-secondary hover:text-beet-text-primary cursor-pointer",
-                                                            onclick: move |_| {
-                                                                let mut set = expanded_groups.write();
-                                                                if !set.remove(&gid_toggle) {
-                                                                    set.insert(gid_toggle.clone());
-                                                                }
-                                                            },
-                                                            if is_expanded {
-                                                                IconChevronUp { size: 14 }
-                                                            } else {
-                                                                IconChevronDown { size: 14 }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-
-                                            // Progress bar
-                                            div { class: "h-1.5 rounded-full bg-beet-surface-high overflow-hidden",
-                                                div {
-                                                    class: if group.needs_attention_count > 0 {
-                                                        "h-full bg-beet-gold transition-all"
-                                                    } else if group.completed_count == group.total_count && group.total_count > 0 {
-                                                        "h-full bg-beet-leaf-solid transition-all"
-                                                    } else {
-                                                        "h-full bg-beet-accent transition-all"
-                                                    },
-                                                    style: "width: {pct_int}%",
-                                                }
-                                            }
-                                        }
-
-                                        // Inline Match Picker Panel
-                                        if is_picker_open {
-                                            if let Some(active_item) = picker_item_key() {
-                                                {
-                                                    let item_for_asis = active_item.clone();
-                                                    let item_for_mb = active_item.clone();
-                                                    rsx! {
-                                                        div { class: "px-4 py-3.5 bg-beet-surface-low border-t border-beet-gold/30 space-y-3",
-                                                            div { class: "flex flex-wrap items-center justify-between gap-2",
-                                                                div { class: "min-w-0 flex-1",
-                                                                    p { class: "text-[13px] font-semibold text-beet-text-primary",
-                                                                        "{t.settings_desktop_activity_match_picker_title()}"
-                                                                    }
-                                                                    p { class: "text-[11px] text-beet-text-secondary",
-                                                                        "{t.settings_desktop_activity_match_picker_desc()}"
-                                                                    }
-                                                                }
-                                                                button {
-                                                                    r#type: "button",
-                                                                    class: "h-7 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer",
-                                                                    onclick: move |_| {
-                                                                        studio.resolve_transfer_match(item_for_asis.clone(), ImportChoice::AsIs);
-                                                                        picker_group_id.set(None);
-                                                                        picker_item_key.set(None);
-                                                                    },
-                                                                    "{t.downloads_import_as_is()}"
-                                                                }
-                                                            }
-
-                                                            if picker_loading() {
-                                                                div { class: "flex items-center gap-2 text-[12px] text-beet-text-tertiary py-2",
-                                                                    IconLoader { size: 14 }
-                                                                    span { "{t.settings_desktop_activity_loading_matches()}" }
-                                                                }
-                                                            } else if let Some(ref err) = picker_error() {
-                                                                p { class: "text-[12px] text-beet-crimson-text",
-                                                                    "{t.settings_desktop_activity_load_matches_error(err)}"
-                                                                }
-                                                            } else if let Some(ref choices) = picker_choices() {
-                                                                if choices.candidates.is_empty() {
-                                                                    p { class: "text-[12px] text-beet-text-secondary",
-                                                                        "{t.settings_desktop_activity_no_candidates()}"
-                                                                    }
-                                                                } else {
-                                                                    div { class: "space-y-2",
-                                                                        for cand in choices.candidates.iter().take(6) {
-                                                                            {
-                                                                                let ds = cand.data_source.clone();
-                                                                                let cid = cand.id.clone();
-                                                                                let item_for_cand = active_item.clone();
-                                                                                let summary = candidate_summary_line(cand, t);
-                                                                                let pct = format_match_percent(cand.per_mille);
-                                                                                rsx! {
-                                                                                    div {
-                                                                                        key: "cand-{ds}-{cid}",
-                                                                                        class: "p-2.5 rounded-[10px] bg-beet-surface border border-beet-border-subtle flex items-center justify-between gap-3",
-                                                                                        div { class: "min-w-0 flex-1",
-                                                                                            p { class: "text-[13px] font-medium text-beet-text-primary truncate",
-                                                                                                "{cand.artist} - {cand.title}"
-                                                                                            }
-                                                                                            if !summary.is_empty() {
-                                                                                                p { class: "text-[11px] text-beet-text-secondary truncate",
-                                                                                                    "{summary}"
-                                                                                                }
-                                                                                            }
-                                                                                            if !cand.differs.is_empty() {
-                                                                                                p { class: "text-[11px] text-beet-text-tertiary truncate",
-                                                                                                    "{t.downloads_picker_differs(cand.differs.join(\", \"))}"
-                                                                                                }
-                                                                                            }
-                                                                                        }
-                                                                                        div { class: "flex items-center gap-2 shrink-0",
-                                                                                            span { class: "tabular-nums-mono text-[11px] font-semibold text-beet-leaf-text",
-                                                                                                "{pct}"
-                                                                                            }
-                                                                                            button {
-                                                                                                r#type: "button",
-                                                                                                class: "inline-flex items-center gap-1 h-7 px-3 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer",
-                                                                                                onclick: move |_| {
-                                                                                                    studio.resolve_transfer_match(
-                                                                                                        item_for_cand.clone(),
-                                                                                                        ImportChoice::Candidate {
-                                                                                                            data_source: ds.clone(),
-                                                                                                            id: cid.clone(),
-                                                                                                        },
-                                                                                                    );
-                                                                                                    picker_group_id.set(None);
-                                                                                                    picker_item_key.set(None);
-                                                                                                },
-                                                                                                IconCheck { size: 12 }
-                                                                                                span { "{t.settings_desktop_activity_use_match()}" }
-                                                                                            }
-                                                                                        }
-                                                                                    }
-                                                                                }
-                                                                            }
-                                                                        }
-                                                                    }
-                                                                }
-                                                            }
-
-                                                            // MusicBrainz direct ID / URL input
-                                                            div { class: "flex items-center gap-2 pt-1",
-                                                                input {
-                                                                    r#type: "text",
-                                                                    value: "{picker_mb_input}",
-                                                                    placeholder: "{t.settings_desktop_activity_mb_placeholder()}",
-                                                                    class: "flex-1 h-8 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-[12px] text-beet-text-primary placeholder:text-beet-text-tertiary outline-none focus:border-beet-leaf-solid",
-                                                                    oninput: move |evt| picker_mb_input.set(evt.value()),
-                                                                }
-                                                                button {
-                                                                    r#type: "button",
-                                                                    disabled: picker_mb_input().trim().is_empty(),
-                                                                    class: "h-8 px-3 rounded-[8px] bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text text-[12px] font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed",
-                                                                    onclick: move |_| {
-                                                                        let query = picker_mb_input.peek().trim().to_string();
-                                                                        if !query.is_empty() {
-                                                                            studio.resolve_transfer_match(
-                                                                                item_for_mb.clone(),
-                                                                                ImportChoice::MusicBrainz(query),
-                                                                            );
-                                                                            picker_mb_input.set(String::new());
-                                                                            picker_group_id.set(None);
-                                                                            picker_item_key.set(None);
-                                                                        }
-                                                                    },
-                                                                    "{t.settings_desktop_activity_apply_link()}"
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-
-                                        // Track rows inside group
-                                        if is_expanded {
-                                            div { class: "divide-y divide-beet-border-subtle border-t border-beet-border-subtle",
-                                                for item in group.items.iter() {
-                                                    {
-                                                        let item_pill = transfer_state_pill(item.state);
-                                                        let item_status_label = transfer_state_label(item.state, t);
-                                                        let item_id = item.id.clone();
-                                                        let item_src = item.source.clone();
-                                                        let item_backend = item.backend.clone();
-                                                        let item_key_discard = item.item.clone();
-                                                        let speed_str = format_transfer_speed(item.speed_bps, t.locale());
-                                                        let pct_item = item.progress.round().clamp(0.0, 100.0) as u32;
-                                                        rsx! {
-                                                            div {
-                                                                key: "tr-item-{item.item}",
-                                                                class: "px-4 py-2.5 flex items-center justify-between gap-3 text-[12px]",
-                                                                div { class: "min-w-0 flex-1",
-                                                                    p { class: "text-[13px] font-medium text-beet-text-primary truncate",
-                                                                        "{item.title}"
-                                                                    }
-                                                                    div { class: "flex flex-wrap items-center gap-2 text-[11px] text-beet-text-tertiary mt-0.5",
-                                                                        if !item.artist.is_empty() {
-                                                                            span { "{item.artist}" }
-                                                                        }
-                                                                        if item.is_active {
-                                                                            span { class: "tabular-nums-mono", "{pct_item}%" }
-                                                                        }
-                                                                        if let Some(spd) = speed_str {
-                                                                            span { class: "tabular-nums-mono", "{spd}" }
-                                                                        }
-                                                                    }
-                                                                    if let Some(ref err) = item.error {
-                                                                        p { class: "text-[11px] text-beet-crimson-text mt-0.5",
-                                                                            "{err}"
-                                                                        }
-                                                                    }
-                                                                }
-                                                                div { class: "flex items-center gap-2 shrink-0",
-                                                                    span { class: "px-2 py-0.5 rounded-full border text-[10px] font-semibold whitespace-nowrap shrink-0 {item_pill}",
-                                                                        "{item_status_label}"
-                                                                    }
-                                                                    if item.can_cancel {
-                                                                        button {
-                                                                            r#type: "button",
-                                                                            title: "{t.settings_desktop_activity_cancel_transfer()}",
-                                                                            class: "inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-crimson-text text-[11px] whitespace-nowrap shrink-0 cursor-pointer",
-                                                                            onclick: move |_| studio.cancel_server_transfer(item_id.clone(), item_src.clone(), item_backend.clone()),
-                                                                            IconX { size: 12 }
-                                                                            span { "{t.settings_cancel()}" }
-                                                                        }
-                                                                    } else if item.can_discard && group.items.len() == 1 {
-                                                                        button {
-                                                                            r#type: "button",
-                                                                            title: "{t.settings_desktop_activity_discard_transfer()}",
-                                                                            aria_label: "{t.settings_desktop_activity_discard_transfer()}",
-                                                                            class: "w-7 h-7 rounded-full inline-flex items-center justify-center bg-beet-surface-high border border-beet-border-subtle text-beet-text-secondary hover:text-beet-text-primary cursor-pointer",
-                                                                            onclick: move |_| studio.discard_server_transfers(vec![item_key_discard.clone()]),
-                                                                            IconTrash2 { size: 12 }
-                                                                        }
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Pending Offline Sync Queue List
-            div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle overflow-hidden",
-                div { class: "px-4 py-3 border-b border-beet-border-subtle flex items-center gap-2",
-                    IconActivity { size: 15, class: "text-beet-leaf-text".to_string() }
-                    span { class: "text-[13px] font-semibold text-beet-text-primary", "{t.settings_desktop_activity_pending_offline_title()}" }
-                }
-                if rows.is_empty() {
-                    div { class: "p-6 text-center text-[13px] text-beet-text-tertiary",
-                        "{t.settings_desktop_activity_pending_offline_empty()}"
-                    }
-                } else {
-                    div { class: "divide-y divide-beet-border-subtle",
-                        for row in rows.iter() {
-                            div {
-                                key: "ob-{row.seq}",
-                                class: "px-4 py-2.5 flex items-center justify-between gap-3 text-[12px]",
-                                div { class: "min-w-0",
-                                    span { class: "px-1.5 py-0.5 rounded bg-beet-accent-surface text-beet-accent-text tabular-nums-mono text-[10px] font-semibold uppercase mr-2",
-                                        "{row.kind}"
-                                    }
-                                    span { class: "tabular-nums-mono text-beet-text-primary", "{row.song_id}" }
-                                    if let Some(ref err) = row.last_error {
-                                        p { class: "text-[11px] text-beet-crimson-text truncate mt-0.5", "{err}" }
-                                    }
-                                }
-                                span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary whitespace-nowrap shrink-0",
-                                    "{t.settings_desktop_activity_retries_count(row.attempts.max(0) as u64)}"
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Shared Music History
-            section { class: "space-y-3",
-                div { class: "flex flex-wrap items-center justify-between gap-2",
-                    div { class: "flex items-center gap-2",
-                        IconShare2 { size: 16, class: "text-beet-leaf-text".to_string() }
-                        h2 { class: "text-[18px] font-semibold text-beet-text-primary",
-                            "{t.share_shared_music()}"
-                        }
-                        if has_server && !offline_only && !share_entries.read().is_empty() {
-                            span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
-                                "{share_entries.read().len()}"
-                            }
-                        }
-                    }
-                    div { class: "flex flex-wrap items-center gap-2",
-                        div { class: "inline-flex items-center gap-1 p-0.5 rounded-full bg-beet-surface-low border border-beet-border-subtle",
-                            for (dir, dir_key, label) in [
-                                (ShareDirection::All, "all", t.search_filter_all()),
-                                (ShareDirection::Incoming, "in", t.activity_share_received()),
-                                (ShareDirection::Outgoing, "out", t.activity_share_sent()),
-                            ] {
-                                {
-                                    let active = share_direction() == dir;
-                                    let cls = if active {
-                                        "bg-beet-accent-surface border-beet-accent/40 text-beet-accent-text"
-                                    } else {
-                                        "border-transparent text-beet-text-secondary hover:text-beet-text-primary"
-                                    };
-                                    rsx! {
-                                        button {
-                                            key: "share-dir-{dir_key}",
-                                            r#type: "button",
-                                            class: "h-7 px-3 rounded-full border text-[12px] font-medium whitespace-nowrap transition-colors cursor-pointer {cls}",
-                                            onclick: move |_| {
-                                                if *share_direction.peek() != dir {
-                                                    share_entries.set(Vec::new());
-                                                    share_loaded_direction.set(None);
-                                                    share_error.set(None);
-                                                    if has_server && !offline_only {
-                                                        share_loading.set(true);
-                                                    }
-                                                    share_direction.set(dir);
-                                                }
-                                            },
-                                            "{label}"
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        button {
-                            r#type: "button",
-                            disabled: share_loading() || offline_only || !has_server,
-                            class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-[12px] text-beet-text-secondary hover:text-beet-text-primary whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
-                            onclick: move |_| {
-                                let next = share_reload_nonce.peek().wrapping_add(1);
-                                share_reload_nonce.set(next);
-                            },
-                            IconRefreshCw { size: 13 }
-                            span { "{t.settings_common_refresh()}" }
-                        }
-                    }
-                }
-
-                if !has_server {
-                    div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 text-[13px] text-beet-text-secondary",
-                        "{t.settings_desktop_activity_connect_shares_hint()}"
-                    }
-                } else if offline_only {
-                    div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 text-[13px] text-beet-text-secondary",
-                        "{t.settings_desktop_activity_offline_shares_hint()}"
-                    }
-                } else if let Some(err) = share_error() {
-                    div { class: "rounded-[12px] bg-beet-crimson-surface border border-beet-crimson-text/30 p-4 text-[13px] text-beet-crimson-text",
-                        "{t.activity_err_load_shares(&err)}"
-                    }
-                } else if share_loading() && share_entries.read().is_empty() {
-                    div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 flex items-center gap-2 text-[13px] text-beet-text-tertiary",
-                        IconLoader { size: 14 }
-                        span { "{t.activity_loading_shares()}" }
-                    }
-                } else if share_entries.read().is_empty() {
-                    div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 text-[13px] text-beet-text-secondary",
-                        match share_direction() {
-                            ShareDirection::All => t.activity_no_shares_all(),
-                            ShareDirection::Incoming => t.activity_no_shares_received(),
-                            ShareDirection::Outgoing => t.activity_no_shares_sent(),
-                        }
-                    }
-                } else {
-                    {
-                        let entries = share_entries.read().clone();
-                        let active_dir = share_direction();
-                        rsx! {
-                            div { class: "space-y-2",
-                                for entry in entries.iter() {
-                                    {
-                                        let is_migration = entry.origin.eq_ignore_ascii_case("migration");
-                                        let is_outgoing = is_outgoing_share(
-                                            entry,
-                                            active_dir,
-                                            current_user_id.as_deref(),
-                                            current_username.as_deref(),
-                                        );
-                                        let (direction_label, dir_cls, detail_text) = if is_migration {
-                                            (
-                                                t.activity_migrated().to_string(),
-                                                "bg-beet-surface-high border-beet-border-default text-beet-text-primary",
-                                                Some(t.activity_migrated_from_legacy()),
-                                            )
-                                        } else if is_outgoing {
-                                            (
-                                                t.activity_sent_to(&entry.recipient_username),
-                                                "bg-beet-accent-surface border-beet-accent/35 text-beet-accent-text",
-                                                None,
-                                            )
-                                        } else {
-                                            (
-                                                t.activity_received_from(&entry.sender_username),
-                                                "bg-beet-leaf-surface border-beet-leaf-solid/35 text-beet-leaf-text",
-                                                None,
-                                            )
-                                        };
-                                        let (mode_cls, mode_label) = link_mode_badge(&entry.link_mode, t);
-                                        let timestamp = format_share_timestamp(&entry.created_at);
-                                        let subtitle = match (entry.artist.trim(), entry.album.trim()) {
-                                            ("", "") => None,
-                                            (artist, "") => Some(artist.to_string()),
-                                            ("", album) => Some(album.to_string()),
-                                            (artist, album) => Some(format!("{artist} · {album}")),
-                                        };
-                                        let show_origin = !is_migration
-                                            && !entry.origin.trim().is_empty()
-                                            && !entry.origin.eq_ignore_ascii_case("ui");
-                                        rsx! {
-                                            div {
-                                                key: "share-{entry.id}",
-                                                class: "rounded-[10px] bg-beet-surface border border-beet-border-subtle p-3.5 flex flex-wrap items-center justify-between gap-3",
-                                                div { class: "min-w-0 flex-1 space-y-0.5",
-                                                    p { class: "text-[14px] font-semibold text-beet-text-primary truncate",
-                                                        "{entry.title}"
-                                                    }
-                                                    if let Some(sub) = subtitle {
-                                                        p { class: "text-[12px] text-beet-text-secondary truncate",
-                                                            "{sub}"
-                                                        }
-                                                    }
-                                                    if let Some(detail) = detail_text {
-                                                        p { class: "text-[11px] text-beet-text-secondary",
-                                                            "{detail}"
-                                                        }
-                                                    }
-                                                    p { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
-                                                        "{timestamp}"
-                                                    }
-                                                }
-                                                div { class: "flex flex-wrap items-center gap-1.5 shrink-0",
-                                                    span { class: "px-2.5 py-0.5 rounded-full border text-[11px] font-medium whitespace-nowrap shrink-0 {dir_cls}",
-                                                        "{direction_label}"
-                                                    }
-                                                    span { class: "px-2 py-0.5 rounded-full border tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider whitespace-nowrap shrink-0 {mode_cls}",
-                                                        "{mode_label}"
-                                                    }
-                                                    if show_origin {
-                                                        span { class: "px-2 py-0.5 rounded-full border bg-beet-surface-high border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[10px] uppercase whitespace-nowrap shrink-0",
-                                                            "{entry.origin}"
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
 
 fn desktop_replaygain_label(mode: ReplayGainMode, t: ui::Translator) -> &'static str {
     match mode {
@@ -997,6 +48,8 @@ pub enum SettingsTarget {
     Volume,
     Queue,
     Device,
+    /// One switch on the page of the library.
+    OneStar,
 }
 
 impl SettingsTarget {
@@ -1026,6 +79,7 @@ impl SettingsTarget {
             Self::Volume => "volume",
             Self::Queue => "queue",
             Self::Device => "device",
+            Self::OneStar => "one-star",
         }
     }
 
@@ -1040,6 +94,8 @@ impl SettingsTarget {
     fn page(self) -> Self {
         if Self::GROUPS.contains(&self) {
             Self::Advanced
+        } else if self == Self::OneStar {
+            Self::Library
         } else {
             self
         }
@@ -1056,6 +112,7 @@ impl SettingsTarget {
             Self::Volume => t.settings_advanced_volume(),
             Self::Queue => t.settings_advanced_queue(),
             Self::Device => t.settings_desktop_device(),
+            Self::OneStar => t.settings_sharing_auto_delete_title(),
         }
     }
 }
@@ -1094,9 +151,11 @@ pub(crate) fn settings_commands(
         };
         if server && page == SettingsTarget::Library {
             keywords.push(t.settings_desktop_accept_shares_label());
+            keywords.push(t.settings_sharing_auto_delete_title());
         }
         if server && page == SettingsTarget::Account {
             keywords.push(t.settings_desktop_password_title());
+            keywords.push(t.settings_link_device_title());
         }
         commands.push(PaletteCommand::setting(
             &format!("settings.{}", page.key()),
@@ -1160,6 +219,44 @@ fn focus_setting(id: &str) {
     ));
 }
 
+/// The rows of the desktop app follow the width of its page.
+const INSET: &str = "px-4 @3xl:px-5";
+
+/// How far the choices of the queue are the same everywhere, in the place of `sentence`. A window
+/// that goes offline moves nothing: the room is that of the longer sentence.
+#[component]
+fn QueueSentence(sentence: &'static str) -> Element {
+    let t = ui::use_i18n();
+    let mut studio = use_desktop_studio();
+    let player = use_player();
+    let offline = t.settings_endless_offline();
+    let said = |words: &'static str| rsx! { p { role: "status", class: DETAIL, "{words}" } };
+    let retry = move |()| studio.retry_endless_settings(player);
+    let status = match (studio.endless_sync)() {
+        EndlessSync::Current => rsx! { p { class: DETAIL, "{sentence}" } },
+        EndlessSync::Offline => said(offline),
+        EndlessSync::Loading => said(t.settings_loading()),
+        EndlessSync::Conflict => rsx! { SettingStatus { reason: t.settings_endless_conflict() } },
+        EndlessSync::Failed => rsx! { SettingStatus { reason: t.settings_endless_failed(), on_retry: retry } },
+        EndlessSync::Unavailable => rsx! { SettingStatus { reason: t.settings_endless_unavailable(), on_retry: retry } },
+    };
+    let longer = if offline.chars().count() > sentence.chars().count() { offline } else { sentence };
+    rsx! { InPlaceOf { sentence: longer, status } }
+}
+
+/// What to keep when two devices chose differently.
+#[component]
+fn QueueConflict(press: EventHandler<bool>) -> Element {
+    let t = ui::use_i18n();
+    rsx! {
+        div { class: "flex items-center justify-end gap-[8px] h-full",
+            for (mine, words) in [(true, t.settings_endless_keep_local()), (false, t.settings_endless_use_server())] {
+                button { key: "{mine}", r#type: "button", class: "{SECONDARY} min-w-0 leading-tight", onclick: move |_| press.call(mine), "{words}" }
+            }
+        }
+    }
+}
+
 #[component]
 fn QueueStatus() -> Element {
     let t = ui::use_i18n();
@@ -1192,7 +289,7 @@ fn queue_known(status: EndlessSync) -> bool {
 }
 
 #[component]
-fn GeneralSettings(open: EventHandler<SettingsTarget>) -> Element {
+pub(crate) fn GeneralSettings(open: EventHandler<SettingsTarget>) -> Element {
     let t = ui::use_i18n();
     let mut studio = use_desktop_studio();
     let player = use_player();
@@ -1202,10 +299,72 @@ fn GeneralSettings(open: EventHandler<SettingsTarget>) -> Element {
     let queue = cfg.endless_settings();
     drop(cfg);
     let status = (studio.endless_sync)();
-    let choice = match queue.feel {
-        EndlessFeel::Tight => t.settings_endless_feel_desc_tight(),
-        EndlessFeel::Balanced => t.settings_endless_feel_desc_balanced(),
-        EndlessFeel::Adventurous => t.settings_endless_feel_desc_adventurous(),
+    // Without a Soulbeet server the choices of the queue stay on this computer.
+    let connected = studio.has_soulbeet_server();
+    let known = queue_known(status);
+    let conflict = status == EndlessSync::Conflict;
+    let continues = known && queue.enabled;
+    let other_mode = if mode == ReplayGainMode::Off {
+        studio.config.peek().enabled_replaygain()
+    } else {
+        ReplayGainMode::Off
+    };
+    // The choices and the answer to a conflict take turns in one place.
+    let mut place = ui::use_press_place();
+    let continuation = rsx! {
+        ui::SettingSwitchRow {
+            title: t.settings_endless_continuation_label(),
+            inset: INSET,
+            detail: rsx! { QueueSentence { sentence: t.settings_endless_continuation_description() } },
+            link: rsx! {
+                ui::SettingLink {
+                    id: "settings-link-queue",
+                    aria_label: t.settings_advanced_queue(),
+                    showing: t.settings_advanced_queue(),
+                    onclick: move |()| open.call(SettingsTarget::Queue),
+                }
+            },
+            ui::Toggle {
+                aria_label: t.settings_endless_continuation_label(),
+                on: continues,
+                unknown: !known,
+                held: !known || conflict,
+                on_class: "bg-beet-leaf-solid",
+                onclick: move |_| {
+                    let mut next = studio.config.peek().endless_settings();
+                    next.enabled = !next.enabled;
+                    studio.update_endless_settings(player, next);
+                },
+            }
+        }
+    };
+    let variety = rsx! {
+        ui::SettingChoiceRow {
+            title: t.settings_endless_feel_label(),
+            inset: INSET,
+            held: !continues && !conflict,
+            div { class: "grid",
+                div { class: "col-start-1 row-start-1 flex justify-end", class: if conflict { "invisible" },
+                    ui::SegmentedControl {
+                        aria_label: t.settings_endless_feel_label(),
+                        value: if known { queue.feel.as_str().to_string() } else { String::new() },
+                        options: EndlessFeel::ALL.into_iter().map(|feel| ui::SegmentOption::new(feel.as_str(), desktop_endless_feel_label(feel, t))).collect(),
+                        held: !continues || conflict,
+                        on_change: move |choice: String| {
+                            place.press();
+                            let mut next = studio.config.peek().endless_settings();
+                            next.feel = EndlessFeel::from_str_lossy(&choice);
+                            studio.update_endless_settings(player, next);
+                        },
+                    }
+                }
+                if conflict {
+                    div { class: "col-start-1 row-start-1 min-w-0",
+                        QueueConflict { press: move |mine| if place.press() { studio.resolve_endless_settings(player, mine) } }
+                    }
+                }
+            }
+        }
     };
     rsx! {
         ui::SettingList {
@@ -1248,77 +407,36 @@ fn GeneralSettings(open: EventHandler<SettingsTarget>) -> Element {
                 p { role: "alert", class: ALERT, "{error}" }
             }
             ui::SettingList {
-                div { class: ROW,
-                    p { class: "min-w-0 flex-1 {LABEL}", "{t.settings_volume_consistent()}" }
-                    button {
-                        id: "settings-link-volume",
-                        class: "inline-flex gap-1.5 items-center min-h-11 px-2 rounded-lg text-[13px] text-beet-text-secondary hover:bg-beet-surface-high hover:text-beet-text-primary cursor-pointer",
-                        aria_label: "{t.settings_advanced_volume()} · {desktop_replaygain_label(mode, t)}",
-                        onclick: move |_| open.call(SettingsTarget::Volume),
-                        "{desktop_replaygain_label(mode, t)}" ui::IconChevronRight { size: 16 }
-                    }
-                    ui::Toggle {
-                        aria_label: t.settings_volume_consistent(),
-                        on: mode != ReplayGainMode::Off,
-                        on_class: "bg-beet-leaf-solid",
-                        onclick: move |_| {
-                            let next = if mode == ReplayGainMode::Off {
-                                studio.config.peek().enabled_replaygain()
-                            } else { ReplayGainMode::Off };
-                            studio.set_replaygain(next);
+                ui::SettingScope { label: t.settings_scope_device(), inset: INSET,
+                    ui::SettingSwitchRow {
+                        title: t.settings_volume_consistent(),
+                        inset: INSET,
+                        link: rsx! {
+                            ui::SettingLink {
+                                id: "settings-link-volume",
+                                aria_label: "{t.settings_advanced_volume()} · {desktop_replaygain_label(mode, t)}",
+                                showing: desktop_replaygain_label(mode, t),
+                                or: desktop_replaygain_label(other_mode, t),
+                                onclick: move |()| open.call(SettingsTarget::Volume),
+                            }
                         },
-                    }
-                }
-                div { class: ROW,
-                    div { class: "min-w-0 flex-1 basis-44",
-                        p { class: LABEL, "{t.settings_endless_continuation_label()}" }
-                        p { class: DETAIL, "{t.settings_endless_continuation_description()}" }
-                    }
-                    if queue_known(status) {
                         ui::Toggle {
-                            aria_label: t.settings_endless_continuation_label(),
-                            on: queue.enabled,
+                            aria_label: t.settings_volume_consistent(),
+                            on: mode != ReplayGainMode::Off,
                             on_class: "bg-beet-leaf-solid",
-                            disabled: status == EndlessSync::Conflict,
                             onclick: move |_| {
-                                let mut next = studio.config.peek().endless_settings();
-                                next.enabled = !next.enabled;
-                                studio.update_endless_settings(player, next);
+                                let next = if mode == ReplayGainMode::Off {
+                                    studio.config.peek().enabled_replaygain()
+                                } else { ReplayGainMode::Off };
+                                studio.set_replaygain(next);
                             },
                         }
                     }
+                    if !connected { {continuation.clone()} }
+                    if !connected { {variety.clone()} }
                 }
-                QueueStatus {}
-                if queue_known(status) && queue.enabled {
-                    div { class: ROW,
-                        div { class: "min-w-0 flex-1 basis-44",
-                            p { class: LABEL, "{t.settings_endless_feel_label()}" }
-                            p { class: DETAIL, "{choice}" }
-                        }
-                        ui::SegmentedControl {
-                            aria_label: t.settings_endless_feel_label(),
-                            value: queue.feel.as_str().to_string(),
-                            options: EndlessFeel::ALL.into_iter().map(|feel| ui::SegmentOption::new(feel.as_str(), desktop_endless_feel_label(feel, t))).collect(),
-                            disabled: status == EndlessSync::Conflict,
-                            on_change: move |choice: String| {
-                                let mut next = studio.config.peek().endless_settings();
-                                next.feel = EndlessFeel::from_str_lossy(&choice);
-                                studio.update_endless_settings(player, next);
-                            },
-                        }
-                    }
-                }
-                button {
-                    id: "settings-link-queue",
-                    class: DISCLOSURE,
-                    onclick: move |_| open.call(SettingsTarget::Queue),
-                    span { class: "min-w-0 flex-1 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1",
-                        span { class: LABEL, "{t.settings_advanced_queue()}" }
-                        if queue_known(status) {
-                            span { class: "min-w-0 @3xl:ml-auto @3xl:text-right {DETAIL}", "{queue_summary(t, &queue)}" }
-                        }
-                    }
-                    ui::IconChevronRight { size: 16, class: "text-beet-text-secondary".to_string() }
+                if connected {
+                    ui::SettingScope { label: t.settings_scope_account(), inset: INSET, {continuation} {variety} }
                 }
             }
         }
@@ -1378,6 +496,7 @@ fn VolumeMethod() -> Element {
         ReplayGainMode::Off => t.settings_audio_rg_desc_off(),
     };
     rsx! {
+        div { class: "px-4 @3xl:px-5 pt-[14px]", ui::ScopeLabel { label: t.settings_scope_device() } }
         div { class: ROW,
             div { class: "min-w-0 flex-1 basis-44",
                 p { class: LABEL, "{t.settings_audio_replaygain_label()}" }
@@ -1466,8 +585,12 @@ fn QueueDetails() -> Element {
     let defaults = default_queue_timing(queue.clone());
     let timing = (queue.batch_size, queue.trigger_remaining);
     rsx! {
-        QueueStatus {}
-        if queue_known(status) && status != EndlessSync::Conflict {
+        div { class: "px-4 @3xl:px-5 pt-[14px]",
+            ui::ScopeLabel { label: if connected { t.settings_scope_account() } else { t.settings_scope_device() } }
+        }
+        if !queue_known(status) || status == EndlessSync::Conflict {
+            QueueStatus {}
+        } else {
             for (batch, label, value, max) in [
                 (true, t.settings_endless_batch_size(), queue.batch_size, 20),
                 (false, t.settings_endless_refill_trigger(), queue.trigger_remaining, 10),
@@ -1475,7 +598,9 @@ fn QueueDetails() -> Element {
                 div { key: "{batch}", class: ROW,
                     div { class: "min-w-0 flex-1 basis-44",
                         p { class: LABEL, "{label}" }
-                        if !batch {
+                        if batch {
+                            QueueSentence { sentence: t.settings_endless_batch_size_hint() }
+                        } else {
                             p { class: DETAIL, "{t.settings_endless_refill_trigger_hint()}" }
                         }
                     }
@@ -1532,7 +657,16 @@ fn QueueDetails() -> Element {
 fn DeviceDetails() -> Element {
     let t = ui::use_i18n();
     let studio = use_desktop_studio();
-    let (db, audio, _) = studio.config.read().resolved_paths();
+    let (db, audio) = match studio.core.read().as_ref() {
+        Some(core) => {
+            let (db, audio) = core.local_paths();
+            (db.to_path_buf(), audio.to_path_buf())
+        }
+        None => {
+            let (db, audio, _) = studio.config.read().resolved_paths();
+            (db, audio)
+        }
+    };
     let media_keys = studio
         .media_controls
         .read()
@@ -1602,7 +736,7 @@ fn AdvancedHeader(
                 match group {
                     SettingsTarget::History => rsx! { ui::IconClock { size: 18 } },
                     SettingsTarget::Volume => rsx! { ui::IconVolume2 { size: 18 } },
-                    SettingsTarget::Queue => rsx! { ui::IconRadio { size: 18 } },
+                    SettingsTarget::Queue => rsx! { ui::IconListMusic { size: 18 } },
                     _ => rsx! { ui::IconLaptop { size: 18 } },
                 }
             }
@@ -1720,7 +854,8 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
     let mut accept_shares = use_signal(|| None::<bool>);
     let mut accept_loading = use_signal(|| false);
     let mut accept_saving = use_signal(|| false);
-    let mut accept_error = use_signal(|| None::<String>);
+    let mut accept_failed = use_signal(|| false);
+    let mut accept_refused = use_signal(|| None::<bool>);
     let mut accept_reload_nonce = use_signal(|| 0u64);
     let accept_gen = use_hook(|| Arc::new(AtomicU64::new(0)));
     let accept_gen_effect = accept_gen.clone();
@@ -1738,19 +873,20 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
             accept_shares.set(None);
             accept_saving.set(false);
             accept_loading.set(false);
-            accept_error.set(None);
+            accept_failed.set(false);
             return;
         }
         if offline {
             accept_saving.set(false);
             accept_loading.set(false);
-            accept_error.set(None);
+            accept_failed.set(false);
             return;
         }
 
         accept_saving.set(false);
+        accept_refused.set(None);
         accept_loading.set(true);
-        accept_error.set(None);
+        accept_failed.set(false);
         spawn(async move {
             let res = studio.refresh_listener_settings().await;
             if gen_ref.load(Ordering::SeqCst) != gen {
@@ -1759,10 +895,10 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
             match res {
                 Ok(val) => {
                     accept_shares.set(Some(val));
-                    accept_error.set(None);
+                    accept_failed.set(false);
                 }
                 Err(_) => {
-                    accept_error.set(Some(t.settings_load_failed().into()));
+                    accept_failed.set(true);
                 }
             }
             accept_loading.set(false);
@@ -1770,11 +906,56 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
     });
 
     let accept_gen_toggle = accept_gen.clone();
-    let toggle_disabled = !has_server
-        || offline_only
-        || accept_loading()
-        || accept_saving()
-        || accept_shares().is_none();
+    let save_accept = use_callback(move |wanted: bool| {
+        if *accept_saving.peek() || *accept_loading.peek() || player.offline_only() {
+            return;
+        }
+        let my_gen = accept_gen_toggle.fetch_add(1, Ordering::SeqCst) + 1;
+        let gen_ref = accept_gen_toggle.clone();
+        accept_saving.set(true);
+        accept_refused.set(None);
+        spawn(async move {
+            let result = studio.set_accept_shares(wanted).await;
+            if gen_ref.load(Ordering::SeqCst) != my_gen {
+                return;
+            }
+            match result {
+                Ok(persisted) => {
+                    accept_shares.set(Some(persisted));
+                    studio.show_notice(if persisted {
+                        t.settings_desktop_shares_enabled_notice()
+                    } else {
+                        t.settings_desktop_shares_disabled_notice()
+                    });
+                }
+                Err(_) => accept_refused.set(Some(wanted)),
+            }
+            accept_saving.set(false);
+        });
+    });
+    let accept_status = if offline_only {
+        Some(rsx! { p { class: DETAIL, "{t.settings_desktop_shares_offline_hint()}" } })
+    } else if accept_saving() {
+        Some(rsx! { SettingStatus { saving: true } })
+    } else if let Some(wanted) = accept_refused() {
+        Some(rsx! {
+            SettingStatus {
+                problem: t.settings_common_not_saved(),
+                on_retry: move |()| save_accept(wanted),
+            }
+        })
+    } else if accept_failed() {
+        Some(rsx! {
+            SettingStatus {
+                problem: t.settings_load_failed(),
+                on_retry: move |()| accept_reload_nonce += 1,
+            }
+        })
+    } else if accept_shares().is_none() {
+        Some(rsx! { p { role: "status", class: DETAIL, "{t.settings_desktop_shares_loading()}" } })
+    } else {
+        None
+    };
 
     // Connect device display name form state
     let mut device_name_draft = use_signal(|| cfg.device_name.clone());
@@ -1809,6 +990,8 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
     let page = selection.unwrap_or(SettingsTarget::General).page();
     let show_back = shortcut().is_some() && page == SettingsTarget::Advanced;
     let sync = studio.sync_status.read().clone();
+    let has_failed = sync.problem.is_some() || sync.dead_letter_count > 0;
+    let changes_wait = has_failed || sync.pending_outbox_count > 0;
     let server = cfg
         .soulbeet_base_url
         .as_deref()
@@ -1823,7 +1006,9 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
 
     use_effect(move || {
         if let Some(selected) = target() {
-            if selected.page() != selected {
+            if selected == SettingsTarget::OneStar {
+                focus_one_star();
+            } else if selected.page() != selected {
                 focus_setting(&format!("settings-{}", selected.key()));
             } else if selected != SettingsTarget::Advanced {
                 let from = shortcut.peek().as_ref().copied();
@@ -1873,11 +1058,11 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
                                 }
                             },
                             match destination {
-                                SettingsTarget::General => rsx! { ui::IconSettings { size: 18 } },
+                                SettingsTarget::General => rsx! { ui::IconSlidersHorizontal { size: 18 } },
                                 SettingsTarget::Library => rsx! { ui::IconLibrary { size: 18 } },
                                 SettingsTarget::Discovery => rsx! { ui::IconDiscover { size: 18 } },
                                 SettingsTarget::Account => rsx! { ui::IconUser { size: 18 } },
-                                _ => rsx! { ui::IconSlidersHorizontal { size: 18 } },
+                                _ => rsx! { ui::IconSettings { size: 18 } },
                             }
                             span { class: "min-w-0 flex-1", "{destination.label(t)}" }
                             ui::IconChevronRight { size: 14, class: "@3xl:hidden".to_string() }
@@ -1933,58 +1118,33 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
                         }
                     } else if page == SettingsTarget::Library {
                         if has_server {
-                            section { class: CARD,
-                                div { class: "flex gap-4 items-center",
-                                    div { class: "min-w-0 flex-1",
-                                        p { class: LABEL, "{t.settings_desktop_accept_shares_label()}" }
-                                        p { class: DETAIL, "{t.settings_desktop_accept_shares_desc()}" }
-                                    }
-                                    if let Some(on) = accept_shares() {
+                            ui::SettingList { allow_popover: true,
+                                ui::SettingRow { stack: true,
+                                    div { class: "flex gap-4 items-center",
+                                        div { class: "min-w-0 flex-1 space-y-[4px]",
+                                            p { class: LABEL, "{t.settings_desktop_accept_shares_label()}" }
+                                            InPlaceOf {
+                                                sentence: t.settings_desktop_accept_shares_desc(),
+                                                status: accept_status,
+                                            }
+                                        }
                                         ui::Toggle {
-                                            on,
+                                            on: accept_shares() == Some(true),
+                                            unknown: accept_shares().is_none(),
                                             on_class: "bg-beet-leaf-solid",
                                             aria_label: t.settings_desktop_accept_shares_label(),
-                                            disabled: toggle_disabled,
+                                            disabled: offline_only || accept_shares().is_none(),
                                             onclick: move |_| {
-                                                if *accept_saving.peek() || !has_server || offline_only {
-                                                    return;
+                                                if let Some(on) = *accept_shares.peek() {
+                                                    save_accept(!on);
                                                 }
-                                                let my_gen = accept_gen_toggle.fetch_add(1, Ordering::SeqCst) + 1;
-                                                let gen_ref = accept_gen_toggle.clone();
-                                                accept_saving.set(true);
-                                                accept_error.set(None);
-                                                spawn(async move {
-                                                    let result = studio.set_accept_shares(!on).await;
-                                                    if gen_ref.load(Ordering::SeqCst) != my_gen { return; }
-                                                    match result {
-                                                        Ok(persisted) => {
-                                                            accept_shares.set(Some(persisted));
-                                                            studio.show_notice(if persisted {
-                                                                t.settings_desktop_shares_enabled_notice()
-                                                            } else {
-                                                                t.settings_desktop_shares_disabled_notice()
-                                                            });
-                                                        }
-                                                        Err(_) => accept_error.set(Some(t.settings_history_save_failed().into())),
-                                                    }
-                                                    accept_saving.set(false);
-                                                });
                                             },
                                         }
                                     }
                                 }
-                                if offline_only {
-                                    p { class: DETAIL, "{t.settings_desktop_shares_offline_hint()}" }
-                                } else if accept_loading() || accept_saving() {
-                                    p { role: "status", class: DETAIL,
-                                        if accept_saving() { "{t.settings_endless_saving()}" }
-                                        else { "{t.settings_desktop_shares_loading()}" }
-                                    }
-                                } else if let Some(err) = accept_error() {
-                                    div { role: "alert", class: "flex flex-wrap items-center justify-between gap-2",
-                                        p { class: ALERT, "{err}" }
-                                        button { class: ACTION, onclick: move |_| accept_reload_nonce += 1, "{t.errors_retry()}" }
-                                    }
+                                OneStarSetting {
+                                    offline: offline_only,
+                                    highlight: selection == Some(SettingsTarget::OneStar),
                                 }
                             }
                         }
@@ -2053,14 +1213,19 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
                             }
                             button {
                                 class: DISCLOSURE,
-                                onclick: move |_| studio.active_section.set(ui::StudioNavSection::Activity),
+                                onclick: move |_| {
+                                    studio.open_activity(match changes_wait {
+                                        true => ActivityTab::Offline,
+                                        false => ActivityTab::Transfers,
+                                    });
+                                },
                                 IconActivity { size: 18, class: "text-beet-text-secondary".to_string() }
                                 span { class: "min-w-0 flex-1 space-y-1",
-                                    span { class: "block {LABEL}", "{t.settings_desktop_activity_title()}" }
+                                    span { class: "block {LABEL}", "{t.activity_title()}" }
                                     if sync.pending_outbox_count > 0 {
                                         span { class: "block {DETAIL}", "{t.settings_desktop_activity_pending_offline_title()} · {sync.pending_outbox_count}" }
                                     }
-                                    if sync.last_error.is_some() || sync.dead_letter_count > 0 {
+                                    if has_failed {
                                         span { role: "alert", class: "block {ALERT}", "{t.settings_desktop_sync_failed()}" }
                                     }
                                 }
@@ -2087,11 +1252,11 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
                             div { class: ROW,
                                 label { class: LABEL, r#for: "settings-device-name", "{t.settings_desktop_device_name_label()}" }
                                 div { class: "flex flex-wrap gap-2 items-center justify-end w-full @3xl:w-auto",
-                                    input {
+                                    ui::KeptInput {
                                         id: "settings-device-name",
                                         r#type: "text", value: "{device_name_draft}",
                                         class: "{INPUT} @3xl:w-64",
-                                        oninput: move |evt| device_name_draft.set(evt.value()),
+                                        oninput: move |evt: FormEvent| device_name_draft.set(evt.value()),
                                     }
                                     if device_name_draft.read().trim() != cfg.device_name.trim() {
                                         button {
@@ -2208,6 +1373,7 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
                                         }
                                     }
                                 }
+                                LinkDeviceRow { offline: offline_only }
                             }
                         }
                         section { class: "flex items-center justify-between flex-wrap gap-4 py-1",
@@ -2288,13 +1454,22 @@ mod tests {
                 commands.iter().any(|c| c.id == "settings.history"),
                 supported
             );
-            assert_eq!(
-                commands.iter().any(|c| c
-                    .keywords
-                    .iter()
-                    .any(|k| k == t.settings_desktop_password_title())),
-                server
-            );
+            for label in [
+                t.settings_desktop_password_title(),
+                t.settings_link_device_title(),
+            ] {
+                assert_eq!(
+                    commands
+                        .iter()
+                        .any(|c| c.keywords.iter().any(|k| k == label)),
+                    server
+                );
+            }
+            let finds_one_star = commands.iter().any(|c| {
+                let name = t.settings_sharing_auto_delete_title();
+                c.id == "settings.library" && c.keywords.iter().any(|k| k == name)
+            });
+            assert_eq!(finds_one_star, server);
             assert_eq!(
                 commands.iter().any(|c| c.id == "settings.discovery"),
                 server
@@ -2302,6 +1477,7 @@ mod tests {
             assert!(!commands.iter().any(|c| c.id == "play.replaygain"));
         }
         assert_eq!(SettingsTarget::Volume.page(), SettingsTarget::Advanced);
+        assert_eq!(SettingsTarget::OneStar.page(), SettingsTarget::Library);
         assert!(SettingsTarget::command("settings.unknown").is_none());
     }
 
@@ -2319,83 +1495,5 @@ mod tests {
         assert_eq!(reset.feel, EndlessFeel::Adventurous);
         assert!(reset.include_discovery);
         assert_eq!((reset.batch_size, reset.trigger_remaining), (5, 2));
-    }
-
-    fn sample_history_entry(sender_id: &str, sender_name: &str) -> ShareHistoryEntry {
-        ShareHistoryEntry {
-            id: "sh-1".into(),
-            batch_id: "b-1".into(),
-            sender_user_id: sender_id.into(),
-            sender_username: sender_name.into(),
-            recipient_user_id: "u-bob".into(),
-            recipient_username: "bob".into(),
-            source_song_id: "song-1".into(),
-            target_song_id: Some("song-2".into()),
-            source_path: "/music/a.flac".into(),
-            target_path: "/music/b.flac".into(),
-            artist: "Artist".into(),
-            album: "Album".into(),
-            title: "Title".into(),
-            link_mode: "hardlink".into(),
-            origin: "ui".into(),
-            created_at: "2026-11-28T20:15:00Z".into(),
-        }
-    }
-
-    #[test]
-    fn formats_rfc3339_share_timestamps_and_preserves_invalid_raw() {
-        assert_eq!(
-            format_share_timestamp("2026-11-28T20:15:30+02:00"),
-            "2026-11-28 18:15 UTC"
-        );
-        assert_eq!(format_share_timestamp("not-a-timestamp"), "not-a-timestamp");
-    }
-
-    #[test]
-    fn maps_link_mode_badges_cleanly() {
-        let en = ui::Translator(ui::Locale::En);
-        assert_eq!(link_mode_badge("hardlink", en).1, "Linked");
-        assert_eq!(link_mode_badge("REFLINK", en).1, "Instant copy");
-        assert_eq!(link_mode_badge("copy", en).1, "Copied");
-        assert_eq!(link_mode_badge("", en).1, "Linked");
-
-        let fr = ui::Translator(ui::Locale::Fr);
-        assert_eq!(link_mode_badge("hardlink", fr).1, fr.activity_link_linked());
-        assert_eq!(link_mode_badge("copy", fr).1, fr.settings_common_copied());
-    }
-
-    #[test]
-    fn classifies_outgoing_vs_incoming_share_entries() {
-        let entry = sample_history_entry("u-alice", "Alice");
-        assert!(is_outgoing_share(
-            &entry,
-            ShareDirection::Outgoing,
-            None,
-            None
-        ));
-        assert!(!is_outgoing_share(
-            &entry,
-            ShareDirection::Incoming,
-            Some("u-alice"),
-            Some("Alice")
-        ));
-        assert!(is_outgoing_share(
-            &entry,
-            ShareDirection::All,
-            Some("u-alice"),
-            Some("other")
-        ));
-        assert!(!is_outgoing_share(
-            &entry,
-            ShareDirection::All,
-            Some("u-bob"),
-            Some("bob")
-        ));
-        assert!(is_outgoing_share(
-            &entry,
-            ShareDirection::All,
-            None,
-            Some("alice")
-        ));
     }
 }

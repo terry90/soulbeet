@@ -1,8 +1,10 @@
 use dioxus::prelude::*;
 use shared::library_care::{
     BackfillJobStatus, BackfillPreviewReport, BackfillRequest, BatchDeleteConfirmation,
-    BatchDeletePreview, BatchDeleteResult, DuplicateSelection, DuplicatesReport, LibraryAuditReport,
-    LowBitrateQuery, LowBitrateReport, TrackInspectView, TrackRetagRequest, TrackRetagResponse,
+    BatchDeletePreview, BatchDeleteResult, DuplicateSelection, DuplicatesReport,
+    LibraryAuditReport, LowBitrateQuery, LowBitrateReport, ReplacementConfirmation,
+    ReplacementReview, ReplacementReviewRequest, TrackInspectView, TrackRetagRequest,
+    TrackRetagResponse,
 };
 
 #[cfg(feature = "server")]
@@ -19,6 +21,8 @@ use crate::core::library_care;
 use crate::core::tracks::backfill_job;
 #[cfg(feature = "server")]
 use crate::core::tracks::extras::LiveExtrasFetcher;
+#[cfg(feature = "server")]
+use crate::core::tracks::replacement;
 #[cfg(feature = "server")]
 use crate::import_queue::IMPORT_QUEUE;
 #[cfg(feature = "server")]
@@ -81,6 +85,27 @@ pub async fn library_care_backfill_start(
         .map_err(failure_error)
 }
 
+/// Lists the exact existing covers and lyrics the caller could replace. Changes nothing.
+#[post("/api/library-care/replace/review", auth: AuthSession)]
+pub async fn library_care_replace_review(
+    req: ReplacementReviewRequest,
+) -> Result<ReplacementReview, ServerFnError> {
+    replacement::review_library_in(&Guard::live(), &ServerNavidrome, &auth.0, &req)
+        .await
+        .map_err(failure_error)
+}
+
+/// Replaces the files picked from the caller's own review, once and before it expires. Each file
+/// is checked again right before it is replaced. Progress and Stop are those of a backfill.
+#[post("/api/library-care/replace/start", auth: AuthSession)]
+pub async fn library_care_replace_start(
+    confirmation: ReplacementConfirmation,
+) -> Result<BackfillJobStatus, ServerFnError> {
+    backfill_job::start_replacement_job(auth.0, confirmation)
+        .await
+        .map_err(failure_error)
+}
+
 /// Returns the caller's current or most recent background backfill job status.
 #[get("/api/library-care/backfill/status", auth: AuthSession)]
 pub async fn library_care_backfill_status() -> Result<Option<BackfillJobStatus>, ServerFnError> {
@@ -90,7 +115,7 @@ pub async fn library_care_backfill_status() -> Result<Option<BackfillJobStatus>,
 /// Requests cooperative cancellation of the caller's active background backfill job.
 #[post("/api/library-care/backfill/cancel", auth: AuthSession)]
 pub async fn library_care_backfill_cancel() -> Result<Option<BackfillJobStatus>, ServerFnError> {
-    Ok(backfill_job::cancel_for_user(&auth.0.user_id).await)
+    Ok(backfill_job::cancel_for_user(&auth.0.id()).await)
 }
 
 /// Lists duplicate track groups touching the caller's owned folders (or one requested folder).

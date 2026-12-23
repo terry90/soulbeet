@@ -6,6 +6,7 @@ use crate::config::CONFIG;
 use crate::core::metadata::hydrate_album_tracks;
 use crate::core::settings;
 use crate::core::sources::{self, Usable, FLAGGED_FAILURES, RECENT_FAILURES_SECS};
+use crate::core::waiting::{refuse_second, ONE_AT_A_TIME};
 use crate::core::{backend_unavailable, database_failure};
 use crate::globals::{get_or_create_user_channel, send_user_event, UserTaskGuard};
 use crate::ledger::store;
@@ -138,6 +139,8 @@ pub async fn auto_download(
     // Its own task, so a client that disconnects cannot leave a job whose
     // pipeline never started.
     let start = tokio::spawn(async move {
+        let one_request = ONE_AT_A_TIME.lock().await;
+        refuse_second(&crate::db::DB, &LEDGER, &ctx, &query).await?;
         LEDGER
             .create(
                 NewJob {
@@ -162,6 +165,7 @@ pub async fn auto_download(
             )
             .await
             .map_err(|e| database_failure(Stage::SourceSearch, e))?;
+        drop(one_request);
         // Spawn the entire search-score-pick-download pipeline onto a background task.
         // This avoids blocking the HTTP response during the search-poll loop (Research Pitfall 4).
         tokio::spawn(run_search(
@@ -531,6 +535,8 @@ pub(crate) async fn run_search(
     let fresh = NewBatch {
         batch_id: run.batch_id.clone(),
         label: auto_batch_label(&picked),
+        // The whole album was asked for, whatever its source has of it.
+        album: query.whole_album(usize::MAX),
         backend: routed,
         target,
         import_mode: run.import_mode,

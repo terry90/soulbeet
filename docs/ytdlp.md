@@ -22,10 +22,10 @@ A YouTube file always scores 0.5 for its quality, just under an MP3 of 128 kbps.
 
 ## When it is searched and picked
 
-- Auto-download searches YouTube Music last: only when no other source found something it would pick on its own. Its results come after every other source's, under "Lossy, from YouTube Music", each with a "LOSSY · YOUTUBE MUSIC" label. The label stays on the download row through the import.
+- Auto-download searches YouTube Music last: only when no other source found something it would pick on its own. Its results come after every other source's, under "Lossy, from YouTube Music", each with a "LOSSY · YOUTUBE MUSIC" label. The label stays on the download in Transfers through the import, beside its artist, in the browser, the desktop app and the Android app.
 - Choose how to handle standard-quality sources in **Settings > My Library > Download quality**. The default asks before using them for automatic downloads. Quick play can still choose a standard copy immediately. Select **Never** to exclude standard-only sources or **Automatically** to accept eligible matches.
 - A file from YouTube Music never replaces a copy already in the library: its imports skip what the library has, whatever started them.
-- The manual "Search sources" view searches all enabled backends (including YouTube Music when enabled). The MCP tools and the archival FLAC upgrade worker search Soulseek only.
+- The **Download options** page searches all enabled backends (including YouTube Music when enabled). The MCP tools and the archival FLAC upgrade worker search Soulseek only.
 
 ## How a download runs
 
@@ -45,7 +45,7 @@ YouTube limits what one address may fetch without an account, and it asks some s
 
 ## Status line
 
-The status line reads what YouTube answered Soulbeet's last search or download in the last 30 minutes. Only when there was none does Soulbeet check on its own: it fetches the first 10 KB of a Creative Commons track (Kevin MacLeod, "Monkeys Spinning Monkeys", CC BY 4.0), about 6 requests. It can say:
+The status line in **Settings > Account > Service status** reads what YouTube answered Soulbeet's last search or download in the last 30 minutes. Only when there was none does Soulbeet check on its own: it fetches the first 10 KB of a Creative Commons track (Kevin MacLeod, "Monkeys Spinning Monkeys", CC BY 4.0), about 6 requests. It can say:
 
 - "Not in this image: use the :full image (… missing)": yt-dlp, yt-dlp-ejs, ytmusicapi, deno or ffmpeg is not there or does not run. Nothing is asked of YouTube.
 - "YouTube rate-limited this server until …", shown as RATE-LIMITED.

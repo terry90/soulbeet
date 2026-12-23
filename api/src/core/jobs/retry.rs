@@ -219,6 +219,31 @@ async fn apply(
     }
 }
 
+/// Queues the listener's own pick for their job `job`, which its runner then sends for. False when
+/// the job waits no more, as after a pick on another device.
+pub(crate) async fn queue_pick(
+    acquire: &Arc<Acquire>,
+    ctx: &UserCtx,
+    job: &str,
+    search_id: &str,
+    item: DownloadableItem,
+) -> Result<bool, Failure> {
+    let states = &[JobState::NeedsSourceChoice];
+    let view = named_job(acquire, ctx, job).await?;
+    if !states.contains(&view.job.state) {
+        return Ok(false);
+    }
+    let change = Transition::Queue {
+        items: numbered(vec![item]),
+        search_id: Some(search_id.to_string()),
+    };
+    match apply(acquire, ctx, &view, change, "download_source", states).await? {
+        RetryAnswer::Applied(_) | RetryAnswer::AppliedUnread { .. } => Ok(true),
+        RetryAnswer::Refused(..) | RetryAnswer::InvalidInput { .. } => Ok(false),
+        RetryAnswer::Unavailable(failure, _) => Err(failure),
+    }
+}
+
 /// One mode of retry_job (design 11.5), on `ctx`'s job `job`, refused as `refusal` says when
 /// `allowed` says no. `new_search` holds what new_search searches with.
 pub(crate) async fn retry(

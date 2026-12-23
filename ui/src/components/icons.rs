@@ -715,6 +715,48 @@ pub fn IconCloudCheck(
     }
 }
 
+/// Downloads and plays. An arrow alone downloads without playing.
+#[component]
+pub fn IconCloudPlay(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            path { d: "M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" }
+            path { fill: "currentColor", stroke: "none", d: "M9.75 10.6v5.8a.5.5 0 0 0 .77.42l4.4-2.9a.5.5 0 0 0 0-.84l-4.4-2.9a.5.5 0 0 0-.77.42Z" }
+        }
+    }
+}
+
+#[component]
+pub fn IconCloudOff(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            path { d: "m2 2 20 20" }
+            path { d: "M5.782 5.782A7 7 0 0 0 9 19h8.5a4.5 4.5 0 0 0 1.307-.193" }
+            path { d: "M21.532 16.5A4.5 4.5 0 0 0 17.5 10h-1.79A7.008 7.008 0 0 0 10 5.07" }
+        }
+    }
+}
+
 #[component]
 pub fn IconShieldAlert(
     #[props(default = 18)] size: u32,
@@ -791,6 +833,31 @@ pub fn IconChevronRight(
     }
 }
 
+/// Says that a row or button leaves the app for the browser.
+#[component]
+pub fn IconExternalLink(
+    #[props(default = 18)] size: u32,
+    #[props(default)] class: String,
+) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            path { d: "M15 3h6v6" }
+            path { d: "M10 14 21 3" }
+            path { d: "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" }
+        }
+    }
+}
+
 #[component]
 pub fn IconChevronLeft(
     #[props(default = 18)] size: u32,
@@ -856,7 +923,7 @@ pub fn IconRefreshCw(#[props(default = 18)] size: u32, #[props(default)] class: 
 }
 
 #[component]
-pub fn IconLoader(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
+pub fn IconUndo(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
     rsx! {
         svg {
             width: "{size}",
@@ -868,7 +935,34 @@ pub fn IconLoader(#[props(default = 18)] size: u32, #[props(default)] class: Str
             stroke_linecap: "round",
             stroke_linejoin: "round",
             "aria-hidden": "true",
-            class: "shrink-0 animate-spin motion-reduce:animate-none {class}",
+            class: "shrink-0 {class}",
+            path { d: "M9 14 4 9l5-5" }
+            path { d: "M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11" }
+        }
+    }
+}
+
+#[component]
+pub fn IconLoader(
+    #[props(default = 18)] size: u32,
+    /// Nobody knows whether it goes on.
+    #[props(default)]
+    still: bool,
+    #[props(default)] class: String,
+) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            class: if !still { "animate-spin motion-reduce:animate-none" },
             path { d: "M21 12a9 9 0 1 1-6.219-8.56" }
         }
     }
@@ -1044,6 +1138,88 @@ pub fn IconClock(#[props(default = 18)] size: u32, #[props(default)] class: Stri
 }
 
 #[component]
+pub fn IconGrip(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            circle { cx: "9", cy: "6", r: "1.5", fill: "currentColor", stroke: "none" }
+            circle { cx: "9", cy: "12", r: "1.5", fill: "currentColor", stroke: "none" }
+            circle { cx: "9", cy: "18", r: "1.5", fill: "currentColor", stroke: "none" }
+            circle { cx: "15", cy: "6", r: "1.5", fill: "currentColor", stroke: "none" }
+            circle { cx: "15", cy: "12", r: "1.5", fill: "currentColor", stroke: "none" }
+            circle { cx: "15", cy: "18", r: "1.5", fill: "currentColor", stroke: "none" }
+        }
+    }
+}
+
+#[component]
+pub fn IconMinus(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            // Two whole pixels at the size of 16, as bright there as on a sharper screen.
+            stroke_width: "3",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            path { d: "M4.5 12h15" }
+        }
+    }
+}
+
+#[component]
+pub fn IconArrowUp(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            path { d: "M12 19V5" }
+            path { d: "m5 12 7-7 7 7" }
+        }
+    }
+}
+
+#[component]
+pub fn IconArrowDown(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            path { d: "M12 5v14" }
+            path { d: "m19 12-7 7-7-7" }
+        }
+    }
+}
+
+#[component]
 pub fn IconListPlus(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
     rsx! {
         svg {
@@ -1062,6 +1238,28 @@ pub fn IconListPlus(#[props(default = 18)] size: u32, #[props(default)] class: S
             path { d: "M16 18H3" }
             path { d: "M18 9v6" }
             path { d: "M21 12h-6" }
+        }
+    }
+}
+
+/// Three bars of different height, as of a sound.
+#[component]
+pub fn IconAudioBars(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            path { d: "M5 9.5v5" }
+            path { d: "M12 5v14" }
+            path { d: "M19 8v8" }
         }
     }
 }
@@ -1196,6 +1394,26 @@ pub fn IconChevronDown(
             "aria-hidden": "true",
             class: "shrink-0 {class}",
             path { d: "m6 9 6 6 6-6" }
+        }
+    }
+}
+
+#[component]
+pub fn IconLink(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            path { d: "M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" }
+            path { d: "M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" }
         }
     }
 }
@@ -1359,6 +1577,28 @@ pub fn IconQrCode(#[props(default = 18)] size: u32, #[props(default)] class: Str
 }
 
 #[component]
+pub fn IconLinkOff(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            path { d: "M9 17H7A5 5 0 0 1 7 7" }
+            path { d: "M15 7h2a5 5 0 0 1 4 8" }
+            path { d: "M8 12h4" }
+            path { d: "m2 2 20 20" }
+        }
+    }
+}
+
+#[component]
 pub fn IconGlobe(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
     rsx! {
         svg {
@@ -1397,6 +1637,30 @@ pub fn IconKeyRound(#[props(default = 18)] size: u32, #[props(default)] class: S
             circle { cx: "7.5", cy: "15.5", r: "4.5" }
             path { d: "m21 2-9.6 9.6" }
             path { d: "m15.5 7.5 3 3L22 7l-3-3" }
+        }
+    }
+}
+
+#[component]
+pub fn IconAlertCircle(
+    #[props(default = 18)] size: u32,
+    #[props(default)] class: String,
+) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            circle { cx: "12", cy: "12", r: "10" }
+            path { d: "M12 8v4" }
+            path { d: "M12 16h.01" }
         }
     }
 }
@@ -1618,6 +1882,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_crossed_out_cloud_and_undo_look_like_the_other_icons() {
+        let draw = dioxus_ssr::render_element;
+        let frame = |html: String| html.split_once("<path").unwrap().0.to_owned();
+        let known = draw(rsx! { IconCloudCheck { size: 28, class: "gold" } });
+        for (html, path) in [
+            (
+                draw(rsx! { IconCloudOff { size: 28, class: "gold" } }),
+                "m2 2 20 20",
+            ),
+            (
+                draw(rsx! { IconUndo { size: 28, class: "gold" } }),
+                "M9 14 4 9l5-5",
+            ),
+        ] {
+            assert!(html.contains(path), "{html}");
+            assert_eq!(frame(html), frame(known.clone()));
+        }
+    }
+
+    #[test]
     fn both_navigation_bars_keep_the_same_outline_when_selected() {
         use crate::{StudioMobileNav, StudioNavSection, StudioSidebar};
 
@@ -1633,8 +1917,6 @@ mod tests {
                     StudioSidebar {
                         active,
                         on_navigate: |_| {},
-                        offline_only: false,
-                        on_toggle_offline: |_| {},
                         on_logout: |_| {},
                     }
                     StudioMobileNav { active, on_navigate: |_| {} }

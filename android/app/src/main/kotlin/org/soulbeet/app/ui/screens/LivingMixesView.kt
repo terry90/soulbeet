@@ -52,20 +52,24 @@ import androidx.compose.ui.unit.dp
 import org.soulbeet.app.R
 import org.soulbeet.app.data.ContextualMixDefinitionUi
 import org.soulbeet.app.data.LivingMixFilterTab
+import org.soulbeet.app.data.OfflineShown
 import org.soulbeet.app.data.VibeStudioUiState
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.OfflineStrip
 import org.soulbeet.app.ui.localizedLabel
 import org.soulbeet.app.ui.components.MixSleeveBackdrop
 import org.soulbeet.app.ui.components.MixSleeveLayout
 import org.soulbeet.app.ui.components.mixSleeveSpecFor
+import org.soulbeet.app.ui.components.rememberThroughTurn
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LivingMixesView(
     vibeState: VibeStudioUiState,
-    isOfflineOnly: Boolean,
+    offline: OfflineShown,
+    onGoOnline: () -> Unit,
     isAdmin: Boolean = false,
     onSelectFilterTab: (LivingMixFilterTab) -> Unit,
     onNewMix: () -> Unit,
@@ -78,9 +82,10 @@ fun LivingMixesView(
     onRetryLoad: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val isOfflineOnly = offline != OfflineShown.ONLINE
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
-    var pendingDeleteMix by remember { mutableStateOf<ContextualMixDefinitionUi?>(null) }
+    var pendingDelete by rememberThroughTurn<String?>("living mixes", null)
 
     val customMixes = remember(vibeState.mixDefinitions) {
         vibeState.mixDefinitions.filter { it.isPersonalCustom }
@@ -176,21 +181,7 @@ fun LivingMixesView(
             )
         }
 
-        if (isOfflineOnly) {
-            Surface(
-                color = colors.surface,
-                shape = SoulbeetShapes.sm,
-                border = BorderStroke(1.dp, colors.borderSubtle),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = stringResource(R.string.android_living_offline),
-                    style = type.bodySm,
-                    color = colors.textSecondary,
-                    modifier = Modifier.padding(12.dp),
-                )
-            }
-        }
+        if (isOfflineOnly) OfflineStrip(stringResource(R.string.android_living_offline), offline, onGoOnline)
 
         if (vibeState.mixDefinitionsLoading && vibeState.mixDefinitions.isEmpty()) {
             Surface(
@@ -305,7 +296,7 @@ fun LivingMixesView(
                                 onDuplicate = { onDuplicateMix(mix) },
                                 onEdit = { onEditMix(mix) },
                                 onTune = { onTuneMix(mix) },
-                                onRequestDelete = { pendingDeleteMix = mix },
+                                onRequestDelete = { pendingDelete = mix.slug },
                             )
                         }
                     }
@@ -337,7 +328,7 @@ fun LivingMixesView(
                             onDuplicate = { onDuplicateMix(mix) },
                             onEdit = { onEditMix(mix) },
                             onTune = { onTuneMix(mix) },
-                            onRequestDelete = { pendingDeleteMix = mix },
+                            onRequestDelete = { pendingDelete = mix.slug },
                         )
                     }
                 }
@@ -345,9 +336,9 @@ fun LivingMixesView(
         }
     }
 
-    pendingDeleteMix?.let { mix ->
+    vibeState.mixDefinitions.firstOrNull { it.slug == pendingDelete }?.let { mix ->
         AlertDialog(
-            onDismissRequest = { pendingDeleteMix = null },
+            onDismissRequest = { pendingDelete = null },
             containerColor = colors.surfaceHigh,
             titleContentColor = colors.textPrimary,
             textContentColor = colors.textSecondary,
@@ -367,7 +358,7 @@ fun LivingMixesView(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        pendingDeleteMix = null
+                        pendingDelete = null
                         onDeleteMix(mix)
                     },
                 ) {
@@ -379,7 +370,7 @@ fun LivingMixesView(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteMix = null }) {
+                TextButton(onClick = { pendingDelete = null }) {
                     Text(
                         text = stringResource(R.string.android_common_cancel),
                         style = type.bodySm,

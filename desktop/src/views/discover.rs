@@ -1,11 +1,11 @@
-//! Desktop Studio Discover & Triage View: Pending Discovery queue with 1-click Keep / Drop
-//! (5-second Undo via `DesktopStudio`), Seasonal Hero card with real server steering, and
+//! Desktop Studio Discover view: the card with the new picks, Seasonal Hero card with real server steering, and
 //! Taste DNA populated from `ClientBootstrap` + local SQLite top genres fallback.
 
 use std::collections::HashSet;
 
-use client_core::models::PinTarget;
+use client_core::models::{PinTarget, SoulbeetAuth};
 use dioxus::prelude::*;
+use shared::playlist_mix::listed_mix;
 use shared::recommendation::{
     ContextualMixDefinition, ContextualMixKind, ContextualMixTrack, CultureSteering,
     SetMixEnabledRequest, UpsertContextualMixRequest, UserCultureProfile,
@@ -14,14 +14,15 @@ use shared::vibe::{SaveVibeMixRequest, VibeFilter, VibePreviewRequest, VibePrevi
 use ui::i18n::{
     format_mix_prep_status_localized, format_mix_subtitle_localized,
     format_mix_title_by_key_localized, format_mix_title_localized,
-    format_mix_window_badge_localized, waiting_for_picks,
+    format_mix_window_badge_localized, rolling_mix_label, waiting_for_picks,
 };
 use ui::soulbeet_i18n::use_locale_signal;
 use ui::{
-    normalize_mix_slug, use_i18n, use_player, CoverArtMode, DiscoverSubPanel, IconDiscover,
-    IconListMusic, IconLoader, IconPlay, IconRefreshCw, IconSettings, LivingMixesStudio, Locale,
-    MixSleeveCard, MixSleeveLayout, PlayAMoodPanel, PlayerTrack, SeasonalHeroCard,
-    StudioNavSection, TasteDnaBar, TrackRow, TrackRowState, Translator, YourSoundPortraitPanel,
+    normalize_mix_slug, use_i18n, use_mood_mixer, use_player, CoverArtMode,
+    DiscoverSubPanel, IconListMusic, IconLoader, IconRefreshCw, IconSettings, LivingMixesStudio,
+    Locale, MixSleeveCard, MixSleeveLayout, MoodSource, MoodStart, MoodStartEnd, NewPick, NewPicks,
+    NoAnswer, NoNewPicks, PlayAMoodPanel, PlayerTrack, SeasonalHeroCard,
+    StudioNavSection, TasteDnaBar, Translator, YourSoundPortraitPanel,
 };
 
 fn peek_translator(locale: Option<Signal<Locale>>) -> Translator {
@@ -30,7 +31,7 @@ fn peek_translator(locale: Option<Signal<Locale>>) -> Translator {
 
 use crate::desktop_state::{
     load_local_top_genres, load_pending_discovery_tracks, load_tracks_for_playlist,
-    use_desktop_studio,
+    use_desktop_studio, DesktopStudio,
 };
 
 #[component]
@@ -65,6 +66,8 @@ fn DiscoveryHeader(
                     disabled: is_generating || syncing || offline_only || discovery_off,
                     aria_describedby: if discovery_off { Some("discovery-disabled") } else { None },
                     class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter]",
+                    // The room stays, so that nothing beside it moves.
+                    class: if offline_only { "invisible" },
                     onclick: move |_| on_refresh.call(()),
                     IconRefreshCw {
                         size: 14,
@@ -130,27 +133,17 @@ pub fn DiscoverView() -> Element {
 
     let (raw_tracks, local_genres) = pending_res.read().clone().unwrap_or_default();
 
-    let drops_queue = studio.pending_drops.read();
-    let kept_set = studio.optimistic_kept.read();
-    let visible_tracks: Vec<_> = raw_tracks
-        .into_iter()
-        .filter(|t| {
-            !drops_queue.is_hidden(&t.id)
-                && !kept_set.contains(&t.id)
-                && !t
-                    .discovery_track_id
-                    .as_deref()
-                    .is_some_and(|did| drops_queue.is_hidden(did) || kept_set.contains(did))
-        })
-        .collect();
-    drop(kept_set);
-    drop(drops_queue);
+    let picks = studio.undecided(raw_tracks);
+    let visible_tracks: Vec<PlayerTrack> =
+        picks.iter().map(|(track, _)| track.clone()).collect();
 
     let playlists = studio.playlists.read().clone();
     let overlaid_mixes = studio.overlaid_contextual_mixes();
+    // An admin gets the mixes of the other listeners as well, so the own ones come first.
     let seasonal_pl = playlists
         .iter()
-        .find(|p| p.playlist.kind == "seasonal" && p.playlist.song_count > 0)
+        .filter(|p| p.playlist.kind == "seasonal" && p.playlist.song_count > 0)
+        .min_by_key(|p| p.of_another)
         .cloned();
     let preparing_seasonal_mix = if seasonal_pl.is_none() {
         overlaid_mixes
@@ -189,19 +182,17 @@ pub fn DiscoverView() -> Element {
         .collect();
     let waiting =
         !discovery_off && !offline_only && !is_generating && waiting_for_picks(&overlaid_mixes);
-    let mut discovery_playlists = playlists
+    let discovery_playlists = playlists
         .iter()
         .filter(|p| p.playlist.kind == "discovery" && p.playlist.song_count > 0);
-    let weekly_radar_pl = discovery_playlists.next();
+    let weekly_radar_pl = discovery_playlists.clone().min_by_key(|p| p.of_another);
     let mut ready_mixes = overlaid_mixes
         .iter()
         .filter(|m| m.kind == ContextualMixKind::Rolling && m.track_count > 0);
     let first_ready = ready_mixes.next();
     let combined = !visible_tracks.is_empty()
-        && (discovery_playlists.next().is_some() || ready_mixes.next().is_some());
+        && (discovery_playlists.count() > 1 || ready_mixes.next().is_some());
 
-    let current_id = player.current_track().map(|t| t.id);
-    let is_playing = player.is_playing();
 
     let boot_culture = studio
         .bootstrap
@@ -320,6 +311,36 @@ pub fn DiscoverView() -> Element {
                 DesktopYourSoundView {}
             } else {
                 div { class: "space-y-8",
+            NewPicks {
+                picks: picks
+                    .into_iter()
+                    .map(|(track, profile)| NewPick {
+                        track,
+                        mix: profile.map(|slug| rolling_mix_label(&slug, &overlaid_mixes, t).to_string()),
+                    })
+                    .collect::<Vec<_>>(),
+                loading: pending_res.read().is_none(),
+                on_play: {
+                    let picks = visible_tracks.clone();
+                    move |(track, pauses): (PlayerTrack, bool)| {
+                        let plays = player.current_track().is_some_and(|now| now.id == track.id);
+                        if pauses && plays && !track.id.is_empty() {
+                            if !(player.is_playing() && player.leave_preview()) {
+                                player.toggle_play_pause();
+                            }
+                        } else {
+                            let at = picks.iter().position(|pick| pick == &track);
+                            studio.play_picks(player, picks.clone(), at);
+                        }
+                    }
+                },
+                on_decide: move |(track, decision)| studio.decide(player, track, decision),
+                NoNewPicks {
+                    title: if waiting { t.mix_prep_awaiting_first_fill() } else { t.discover_all_caught_up() },
+                    line: if waiting { t.mix_prep_awaiting_first_fill_desc() } else { t.discover_all_reviewed() },
+                }
+            }
+
             // Seasonal / Discovery Hero Card (never rendered when empty!)
             if let Some(seasonal) = seasonal_pl {
                 {
@@ -343,7 +364,8 @@ pub fn DiscoverView() -> Element {
                     };
                     let title_play = title.clone();
                     let title_pin = title.clone();
-                    let is_pinned = seasonal.is_pinned;
+                    let pins = seasonal.pins.clone();
+                    let is_pinned = studio.collections.is_kept(&pins);
                     let count = u32::try_from(seasonal.playlist.song_count.max(0)).unwrap_or(0);
                     let subtitle = seasonal
                         .playlist
@@ -363,10 +385,7 @@ pub fn DiscoverView() -> Element {
                             .active_mix_slug()
                             .as_deref()
                             .is_some_and(|a| normalize_mix_slug(a) == normalize_mix_slug(&slug_art));
-                    let matched_seasonal = overlaid_mixes.iter().find(|m| {
-                        m.navidrome_playlist_id.as_deref() == Some(seasonal.playlist.id.as_str())
-                            || m.slug.eq_ignore_ascii_case(&slug_art)
-                    });
+                    let matched_seasonal = listed_mix(&seasonal.playlist.id, &overlaid_mixes);
                     let seasonal_prep_label =
                         matched_seasonal.and_then(|m| format_mix_prep_status_localized(m, t));
                     let seasonal_prep_active =
@@ -409,15 +428,11 @@ pub fn DiscoverView() -> Element {
                                 },
                                 on_pin_offline: move |_| {
                                     if is_pinned {
-                                        studio.unpin_target_offline(
-                                            PinTarget::SeasonalPack(slug.clone()),
-                                            title_pin.clone(),
-                                        );
+                                        studio.unpin_target_offline(pins.clone(), title_pin.clone());
                                     } else {
-                                        studio.pin_target_offline(
-                                            PinTarget::SeasonalPack(slug.clone()),
-                                            title_pin.clone(),
-                                        );
+                                        let pack = PinTarget::SeasonalPack(slug.clone());
+                                        let pin = pins.first().cloned().unwrap_or(pack);
+                                        studio.pin_target_offline(pin, title_pin.clone());
                                     }
                                 },
                                 on_steer: move |next| {
@@ -474,11 +489,7 @@ pub fn DiscoverView() -> Element {
                 {
                     let playlist = weekly_radar_pl.map(|p| &p.playlist);
                     let matched_mix = match playlist {
-                        Some(pl) => overlaid_mixes.iter().find(|mix| {
-                            mix.kind == ContextualMixKind::Rolling
-                                && (mix.navidrome_playlist_id.as_deref() == Some(pl.id.as_str())
-                                    || pl.slug.as_deref() == Some(mix.slug.as_str()))
-                        }),
+                        Some(pl) => listed_mix(&pl.id, &overlaid_mixes),
                         None => first_ready,
                     };
                     let playlist_title = matched_mix
@@ -499,7 +510,8 @@ pub fn DiscoverView() -> Element {
                         .or_else(|| playlist.and_then(|pl| pl.slug.clone()))
                         .filter(|_| !combined);
                     let play_slug = slug.clone();
-                    let is_pinned = weekly_radar_pl.is_some_and(|p| p.is_pinned);
+                    let pins = weekly_radar_pl.map(|p| p.pins.clone()).unwrap_or_default();
+                    let is_pinned = studio.collections.is_kept(&pins);
                     let tracks_play = visible_tracks.clone();
                     let radar_count = if !visible_tracks.is_empty() {
                         visible_tracks.len() as u32
@@ -558,9 +570,10 @@ pub fn DiscoverView() -> Element {
                                 on_pin_offline: move |_| {
                                     let label = title_pin.clone();
                                     if is_pinned {
-                                        studio.unpin_target_offline(PinTarget::WeeklyRadar, label);
+                                        studio.unpin_target_offline(pins.clone(), label);
                                     } else {
-                                        studio.pin_target_offline(PinTarget::WeeklyRadar, label);
+                                        let pin = pins.first().cloned().unwrap_or(PinTarget::WeeklyRadar);
+                                        studio.pin_target_offline(pin, label);
                                     }
                                 },
                             }
@@ -652,88 +665,6 @@ pub fn DiscoverView() -> Element {
                 }
             }
 
-            // Pending Discovery Triage Queue
-            section { class: "space-y-3",
-                div { class: "flex items-center justify-between gap-3",
-                    div {
-                        h3 { class: "text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary flex items-center gap-2",
-                            IconDiscover { size: 16, class: "text-beet-accent-text".to_string() }
-                            span { "{t.discover_new_picks_heading()}" }
-                        }
-                        p { class: "text-[12px] text-beet-text-secondary mt-0.5",
-                            "{t.discover_triage_shortcuts_hint()}"
-                        }
-                    }
-                    if !visible_tracks.is_empty() {
-                        {
-                            let play_all = visible_tracks.clone();
-                            rsx! {
-                                button {
-                                    r#type: "button",
-                                    class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 cursor-pointer",
-                                    onclick: move |_| studio.play_collection(player, play_all.clone(), 0, t.discover_new_picks_heading()),
-                                    IconPlay { size: 13, filled: true }
-                                    span { "{t.discover_triage_all_count(visible_tracks.len())}" }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if visible_tracks.is_empty() {
-                    div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-6 text-center space-y-2",
-                        p { class: "text-[14px] font-medium text-beet-text-secondary",
-                            if waiting { "{t.mix_prep_awaiting_first_fill()}" } else { "{t.discover_desktop_all_caught_up()}" }
-                        }
-                        if waiting {
-                            p { class: "text-[12px] text-beet-text-tertiary",
-                                "{t.mix_prep_awaiting_first_fill_desc()}"
-                            }
-                        }
-                    }
-                } else {
-                    div { class: "space-y-1", role: "list", aria_label: "{t.discover_triage_queue_aria()}",
-                        for (idx, track) in visible_tracks.iter().enumerate() {
-                            {
-                                let queue_all = visible_tracks.clone();
-                                let t_keep = track.clone();
-                                let t_drop = track.clone();
-                                let t_rate = track.clone();
-                                let t_inspect = track.clone();
-                                let row_playing = current_id.as_deref() == Some(track.id.as_str()) && is_playing;
-                                let row_state = if offline_only && !track.is_offline_cached {
-                                    TrackRowState::OfflineUnavailable
-                                } else {
-                                    TrackRowState::PendingDiscovery {
-                                        days_remaining: track.days_remaining,
-                                        reason_label: track.reason_label.clone(),
-                                        rating: track.rating,
-                                    }
-                                };
-                                rsx! {
-                                    TrackRow {
-                                        key: "disc-{track.id}",
-                                        title: track.title.clone(),
-                                        artist: track.artist.clone(),
-                                        album: track.album.clone(),
-                                        cover_art_url: track.cover_art_url.clone(),
-                                        duration_secs: track.duration_secs,
-                                        codec_badge: track.codec_badge.clone(),
-                                        is_playing: row_playing,
-                                        state: row_state,
-                                        on_play: move |_| player.play_queue(queue_all.clone(), idx),
-                                        on_keep: move |_| studio.keep_track(player, t_keep.clone()),
-                                        on_drop: move |_| studio.drop_track(player, t_drop.clone()),
-                                        on_rate: move |r| studio.rate_track(player, t_rate.clone(), r),
-                                        on_inspect: move |_| studio.inspect_track(t_inspect.clone()),
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
             // Taste DNA Bar (populated from ClientBootstrap + local SQLite top genres)
             TasteDnaBar {
                 profile: taste_profile,
@@ -745,44 +676,63 @@ pub fn DiscoverView() -> Element {
     }
 }
 
+type MoodConnection = Memo<Option<(String, Option<SoulbeetAuth>)>>;
+
+fn mood_source(offline_only: bool, server: Option<String>) -> MoodSource {
+    match server {
+        _ if offline_only => MoodSource::OfflineOnly,
+        Some(base) => MoodSource::Library(base),
+        None => MoodSource::NoServer,
+    }
+}
+
+async fn fetch_mood_preview(
+    studio: DesktopStudio,
+    connection: MoodConnection,
+    request: VibePreviewRequest,
+) -> Result<VibePreviewResponse, NoAnswer> {
+    let (client, connection) = (studio.http_client(), connection.peek().clone());
+    let (base, auth) = connection.ok_or(NoAnswer::NoServer)?;
+    crate::vibe_api::fetch_vibe_preview(&client, &base, auth.as_ref(), &request).await
+}
+
+async fn offline_track_ids(studio: DesktopStudio) -> HashSet<String> {
+    let core = studio.core.peek().clone();
+    let Some(core) = core else { return HashSet::new() };
+    core.list_offline_tracks()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|entry| entry.track_id)
+        .collect()
+}
+
 #[component]
 fn DesktopPlayAMoodView() -> Element {
     let locale = use_locale_signal();
     let mut studio = use_desktop_studio();
     let player = use_player();
     let server = studio.server;
-    let offline_only = player.offline_only() || server.read().offline_only;
-
-    let mut caps_tick = use_signal(|| 0u64);
-    let caps_res = use_resource(move || {
-        let _ = caps_tick();
-        let t = Translator(locale.map(|s| s()).unwrap_or(Locale::En));
+    let connection = use_memo(move || {
         let server = server();
-        let offline = player.offline_only() || server.offline_only;
-        let client = studio.http_client();
-        async move {
-            if offline {
-                return Err(t.discover_offline_only_active().to_string());
-            }
-            let Some(base) = server.base_url else {
-                return Err(t.discover_connect_server_mood().to_string());
-            };
-            crate::vibe_api::fetch_vibe_capabilities(&client, &base, server.auth.as_ref()).await
-        }
+        server.base_url.map(|base| (base, server.auth))
     });
 
-    let mut filter = use_signal(|| {
-        studio
-            .vibe_initial_filter
-            .peek()
-            .clone()
-            .unwrap_or_default()
-    });
-    let mut preview = use_signal(|| None::<VibePreviewResponse>);
-    let mut preview_loading = use_signal(|| false);
-    let mut preview_error = use_signal(|| None::<String>);
-    let mut preview_req_id = use_signal(|| 0u64);
-    let mut playing_now = use_signal(|| false);
+    let mut mixer = use_mood_mixer(
+        || studio.vibe_initial_filter.peek().clone().unwrap_or_default(),
+        move || {
+            let offline = player.offline_only() || server.read().offline_only;
+            mood_source(offline, connection().map(|(base, _)| base))
+        },
+        move || {
+            let (client, connection) = (studio.http_client(), connection.peek().clone());
+            async move {
+                let (base, auth) = connection.ok_or(NoAnswer::NoServer)?;
+                crate::vibe_api::fetch_vibe_capabilities(&client, &base, auth.as_ref()).await
+            }
+        },
+        move |request| fetch_mood_preview(studio, connection, request),
+    );
     let mut saving_mix = use_signal(|| false);
     let mut save_error = use_signal(|| None::<String>);
     let mut save_success_tick = use_signal(|| 0u64);
@@ -790,157 +740,41 @@ fn DesktopPlayAMoodView() -> Element {
     use_effect(move || {
         if let Some(incoming) = (studio.vibe_initial_filter)() {
             studio.vibe_initial_filter.set(None);
-            filter.set(incoming);
+            mixer.filter.set(incoming);
         }
     });
 
-    use_effect(move || {
-        let current_filter = filter();
-        let server = server();
-        let offline = player.offline_only() || server.offline_only;
-        if offline {
-            preview_loading.set(false);
-            return;
-        }
-        let Some(base) = server.base_url else {
-            preview_loading.set(false);
-            return;
-        };
-        let auth = server.auth;
-        let client = studio.http_client();
-        let next_req = preview_req_id.peek().wrapping_add(1);
-        preview_req_id.set(next_req);
-        preview_loading.set(true);
-        preview_error.set(None);
-
+    let play = move |start: Option<MoodStart>| {
+        let Some(start) = start else { return };
+        let seed = chrono::Utc::now().timestamp_millis().unsigned_abs();
+        let reply = fetch_mood_preview(studio, connection, start.request(seed));
         spawn(async move {
-            ui::sleep_ms(140).await;
-            if *preview_req_id.peek() != next_req {
-                return;
-            }
-            let req = VibePreviewRequest {
-                filter: current_filter,
-                limit: Some(6),
-                shuffle_seed: None,
-            };
-            let res = crate::vibe_api::fetch_vibe_preview(&client, &base, auth.as_ref(), &req).await;
-            if *preview_req_id.peek() != next_req {
-                return;
-            }
-            match res {
-                Ok(resp) => {
-                    preview.set(Some(resp));
-                    preview_error.set(None);
-                }
-                Err(err) => {
-                    preview_error.set(Some(err));
-                }
-            }
-            preview_loading.set(false);
-        });
-    });
-
-    let caps_guard = caps_res.read();
-    let (capabilities, capabilities_loading, capabilities_error) = match &*caps_guard {
-        None => (None, true, None),
-        Some(Ok(c)) => (Some(c.clone()), false, None),
-        Some(Err(e)) => (None, false, Some(e.clone())),
-    };
-    drop(caps_guard);
-
-    let editing_mix = (studio.vibe_editing_mix)();
-
-    let on_play_now = move |active_filter: VibeFilter| {
-        if *playing_now.peek() {
-            return;
-        }
-        let cfg = studio.config.peek().clone();
-        if cfg.offline_only || player.offline_only() {
-            studio.notices.show(
-                peek_translator(locale)
-                    .discover_offline_mood_toast()
-                    .into(),
-            );
-            return;
-        }
-        let Some(base) = cfg
-            .soulbeet_base_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-        else {
-            return;
-        };
-        let auth = cfg.soulbeet_auth();
-        let client = studio.http_client();
-        let core_opt = studio.core.peek().clone();
-        playing_now.set(true);
-        spawn(async move {
-            let seed = chrono::Utc::now().timestamp_millis().unsigned_abs();
-            let req = VibePreviewRequest {
-                filter: active_filter,
-                limit: Some(50),
-                shuffle_seed: Some(seed),
-            };
-            match crate::vibe_api::fetch_vibe_preview(&client, &base, auth.as_ref(), &req).await {
-                Ok(resp) => {
-                    let cached_ids: HashSet<String> = if let Some(ref core) = core_opt {
-                        core.list_offline_tracks()
-                            .await
-                            .unwrap_or_default()
-                            .into_iter()
-                            .map(|e| e.track_id)
-                            .collect()
-                    } else {
-                        HashSet::new()
-                    };
-                    let tracks: Vec<PlayerTrack> = resp
-                        .tracks
+            let cached_ids = offline_track_ids(studio).await;
+            let t = peek_translator(locale);
+            match mixer.finish_start(player, start, reply).await {
+                MoodStartEnd::Play(songs) => {
+                    let songs = songs
                         .iter()
-                        .map(|t| {
-                            crate::vibe_api::contextual_track_to_desktop_player_track(t, &cached_ids)
+                        .map(|song| {
+                            crate::vibe_api::contextual_track_to_desktop_player_track(song, &cached_ids)
                         })
                         .collect();
-                    let t = peek_translator(locale);
-                    if tracks.is_empty() {
-                        studio.notices.show(t.discover_no_mood_matches_toast().into());
-                    } else {
-                        let count = tracks.len();
-                        let label = if resp.generated_title.trim().is_empty() {
-                            t.discover_mood_mix_fallback().to_string()
-                        } else {
-                            resp.generated_title
-                        };
-                        player.play_queue(tracks, 0);
-                        studio.notices.show(t.discover_playing_mood_toast(count as u64, &label));
-                    }
+                    player.play_queue(songs, 0);
                 }
-                Err(err) => {
-                    studio.notices.show(
-                        peek_translator(locale).discover_start_mix_failed(&err),
-                    );
-                }
+                MoodStartEnd::Empty => studio.notices.show(t.discover_no_mood_matches_toast().into()),
+                MoodStartEnd::Failed => studio.notices.show(t.vibe_mood_start_failed().into()),
+                MoodStartEnd::Superseded => {}
             }
-            playing_now.set(false);
         });
     };
 
-    let on_play_preview_track = move |track: ContextualMixTrack| {
-        let core_opt = studio.core.peek().clone();
+    let on_play_sample = move |track: ContextualMixTrack| {
         spawn(async move {
-            let cached_ids: HashSet<String> = if let Some(ref core) = core_opt {
-                core.list_offline_tracks()
-                    .await
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|e| e.track_id)
-                    .collect()
-            } else {
-                HashSet::new()
-            };
-            let pt = crate::vibe_api::contextual_track_to_desktop_player_track(&track, &cached_ids);
-            player.play_track(pt);
+            let cached_ids = offline_track_ids(studio).await;
+            player.play_track(crate::vibe_api::contextual_track_to_desktop_player_track(
+                &track,
+                &cached_ids,
+            ));
         });
     };
 
@@ -979,8 +813,8 @@ fn DesktopPlayAMoodView() -> Element {
                         peek_translator(locale).discover_saved_living_mix_toast(&name),
                     );
                 }
-                Err(err) => {
-                    save_error.set(Some(err));
+                Err(error) => {
+                    save_error.set(Some(error.words(peek_translator(locale)).to_string()));
                 }
             }
             saving_mix.set(false);
@@ -988,29 +822,28 @@ fn DesktopPlayAMoodView() -> Element {
     };
 
     rsx! {
-        PlayAMoodPanel {
-            capabilities,
-            capabilities_loading,
-            capabilities_error,
-            filter: filter(),
-            editing_mix,
-            preview: preview(),
-            preview_loading: preview_loading(),
-            preview_error: preview_error(),
-            playing_now: playing_now(),
-            saving_mix: saving_mix(),
-            save_error: save_error(),
-            save_success_tick: save_success_tick(),
-            offline_mode: offline_only,
-            cover_mode: CoverArtMode::Desktop,
-            on_filter_change: move |next| filter.set(next),
-            on_play_now,
-            on_play_preview_track,
-            on_save_living_mix,
-            on_retry_capabilities: move |_| caps_tick += 1,
-            on_clear_editing_mix: Some(EventHandler::new(move |_| {
-                studio.vibe_editing_mix.set(None);
-            })),
+        div { class: "[--mood-side:1.5rem] [--mood-above:calc(8px-2rem)] [--mood-below:1.5rem]",
+            PlayAMoodPanel {
+                capabilities: mixer.capabilities(),
+                filter: (mixer.filter)(),
+                stage: mixer.stage(),
+                library_songs: mixer.library_songs(),
+                starting: mixer.starting(),
+                samples: mixer.samples(),
+                editing_mix: (studio.vibe_editing_mix)(),
+                saving_mix: saving_mix(),
+                save_error: save_error(),
+                save_success_tick: save_success_tick(),
+                cover_mode: CoverArtMode::Desktop,
+                on_filter_change: move |next| mixer.filter.set(next),
+                on_play: move |()| play(mixer.start_current(player)),
+                on_play_mood: move |mood| play(mixer.start_mood(player, mood)),
+                on_play_sample,
+                on_save_living_mix,
+                on_retry: move |()| mixer.retry(),
+                on_go_online: move |()| player.set_offline_only(false),
+                on_clear_editing_mix: move |()| studio.vibe_editing_mix.set(None),
+            }
         }
     }
 }
@@ -1210,6 +1043,7 @@ fn DesktopLivingMixesView() -> Element {
             is_admin,
             current_user_id,
             offline_mode: offline_only,
+            on_go_online: move |()| player.set_offline_only(false),
             toggling_slug: toggling_slug(),
             mutating: mutating(),
             mutation_error: mutation_error(),
@@ -1273,6 +1107,7 @@ fn DesktopYourSoundView() -> Element {
             loading,
             error,
             offline_mode: offline_only,
+            on_go_online: move |()| player.set_offline_only(false),
             cover_mode: CoverArtMode::Desktop,
             on_retry: move |_| refresh_tick += 1,
             on_open_play_a_mood: move |filter| {
@@ -1290,6 +1125,15 @@ fn DesktopYourSoundView() -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_only_and_a_missing_server_are_told_apart() {
+        let server = || Some("https://music.example".to_string());
+        assert_eq!(mood_source(true, server()), MoodSource::OfflineOnly);
+        assert_eq!(mood_source(true, None), MoodSource::OfflineOnly);
+        assert_eq!(mood_source(false, None), MoodSource::NoServer);
+        assert_eq!(mood_source(false, server()), MoodSource::Library(server().unwrap()));
+    }
 
     #[test]
     fn discovery_header_explains_why_refresh_is_disabled() {

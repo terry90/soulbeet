@@ -59,6 +59,8 @@ import org.soulbeet.app.ui.components.MixSleeveLayout
 import org.soulbeet.app.ui.components.SoulbeetPixelLogo
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.media.CoverArtContentProvider
+import org.soulbeet.media.PlaybackNotice
+import org.soulbeet.media.SoulbeetMediaRepository
 
 private val LocalTvTint = staticCompositionLocalOf<((Color) -> Unit)?> { null }
 
@@ -157,6 +159,7 @@ private fun TvSession(viewModel: MainViewModel, state: AppUiState, remote: TvHan
     val saved = rememberSaveableStateHolder()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val pb = state.playback
+    val context = LocalContext.current
     val failed = stringResource(R.string.android_tv_play_failed)
     var feedback by remember { mutableStateOf<String?>(null) }
     var transferring by remember { mutableStateOf(false) }
@@ -193,10 +196,19 @@ private fun TvSession(viewModel: MainViewModel, state: AppUiState, remote: TvHan
             feedback = null
         }
     }
-    LaunchedEffect(pb.lastError) {
-        if (pb.lastError != null) {
-            feedback = failed
-            if (pb.currentTrackId == null) viewModel.setShowNowPlayingSheet(false)
+    val notice = pb.notice as? PlaybackNotice.Failed
+    val failure = notice?.let { stringResource(it.label) }
+    LaunchedEffect(notice) {
+        when {
+            notice == null -> Unit
+            pb.currentTrackId == null -> playbackFailed()
+            // The player shows it with the song.
+            !state.showNowPlayingSheet -> feedback = failure
+        }
+    }
+    LaunchedEffect(context) {
+        SoulbeetMediaRepository.shared.skippedToSaved.collect { song ->
+            feedback = context.getString(song.message, song.title)
         }
     }
     val loading = state.showNowPlayingSheet && (player.loading || pb.currentTrackId == null)
@@ -220,11 +232,14 @@ private fun TvSession(viewModel: MainViewModel, state: AppUiState, remote: TvHan
                 state,
                 onPrevious = viewModel::skipPrevious,
                 onToggle = viewModel::togglePlayPause,
+                onRecover = viewModel::recoverPlayback,
                 onNext = viewModel::skipNext,
             )
             else -> saved.SaveableStateProvider("browse") {
-                val library = remember(state.playlists, state.contextualMixes) {
-                    tvLibrary(state.playlists, state.contextualMixes)
+                val favorites = stringResource(R.string.android_library_cat_starred)
+                    .takeIf { state.starredTracks.isNotEmpty() }
+                val library = remember(state.playlists, state.contextualMixes, favorites) {
+                    tvLibrary(state.playlists, state.contextualMixes, favorites)
                 }
                 TvHome(
                     state = state,

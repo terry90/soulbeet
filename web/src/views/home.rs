@@ -5,17 +5,19 @@ use std::collections::{HashMap, HashSet};
 
 use dioxus::prelude::*;
 use shared::download::DownloadProgress;
-use shared::library_import::{LibraryImportBatchStatus, LibraryImportMode};
+use shared::freshness::Freshness;
+use shared::library_import::LibraryImportMode;
 use shared::system::{HealthLevel, NavidromeStatus, SystemHealth};
+use shared::transfers::is_active;
 use ui::soulbeet_i18n::{use_locale_signal, RichSegment};
 use ui::resume::{Card, ResumeCard};
 use ui::{
-    normalize_mix_slug, partition_discover_mixes, resolve_playlist_mix_sleeve_slug, use_i18n,
-    use_player, use_system_health, DiskImportRequest,
-    DismissedOnboardingStrip, EmptyLibraryWorkbench, IconArrowRight, IconCheck, IconDiscover,
-    IconLibrary, IconShieldAlert, IconX, LibraryImportModal, Locale,
-    NavidromeOnboardingState, OnboardingTab, OnboardingWarmingRibbon,
-    PlaylistImportModal, TrackRow, TrackRowState, Translator,
+    normalize_mix_slug, partition_discover_mixes, use_favorite_rows, use_i18n, use_player,
+    use_system_health, Arriving, DecisionSong, DiskImportRequest, FirstSongs, GuideFolder, GuideHold,
+    GuideSettings, GuideSettling, IconArrowRight, IconCheck, IconDiscover, IconLibrary,
+    IconShieldAlert, IconX, LibraryImportModal, Locale, NavidromeOnboardingState,
+    PlaylistImportModal, SongRowsLoading, StartingWay, TrackRow, TrackRowState,
+    Translator, GUIDE_PLACE, SONG_ROWS,
 };
 
 use super::discover_cards::{DailyMixCard, MomentSleeveCard, SeasonalSpotlightStrip};
@@ -24,6 +26,7 @@ use crate::navidrome_web::{
     fetch_album_list, fetch_album_tracks, fetch_playlist_tracks, AlbumListSort,
     SubsonicAlbumSummary, SubsonicPlaylistSummary,
 };
+use crate::playlist_imports::use_import_service;
 use crate::views::SettingsTab;
 use crate::web_player::use_studio;
 use crate::Route;
@@ -192,13 +195,6 @@ pub(crate) fn has_playable_playlists(playlists: &[SubsonicPlaylistSummary]) -> b
     playlists.iter().any(|p| p.song_count > 0)
 }
 
-pub(crate) fn is_actively_importing_library(status: LibraryImportBatchStatus) -> bool {
-    matches!(
-        status,
-        LibraryImportBatchStatus::Queued | LibraryImportBatchStatus::Running
-    )
-}
-
 pub(crate) fn home_shelves_empty(
     readiness: HomeReadiness,
     recent_albums_empty: bool,
@@ -265,7 +261,7 @@ fn count_active_downloads(
     // belong to one ledger job. Untracked rows each represent a transfer.
     let mut jobs: HashSet<_> = playlist_job_ids.iter().map(String::as_str).collect();
     let mut untracked = 0;
-    for row in downloads.values().filter(|row| row.in_flight()) {
+    for row in downloads.values().filter(|row| is_active(row)) {
         if let Some(id) = row.job_id.as_deref() {
             jobs.insert(id);
         } else {
@@ -275,35 +271,12 @@ fn count_active_downloads(
     jobs.len() + untracked
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HomeOnboardingDisplay {
-    Hidden,
-    Dismissed,
-    Warming {
-        active_downloads: usize,
-        active_library_import: bool,
-    },
-    Full,
-}
-
-pub(crate) fn compute_home_onboarding_display(
-    show_onboarding: bool,
-    onboarding_dismissed: bool,
-    active_downloads: usize,
-    active_library_import: bool,
-) -> HomeOnboardingDisplay {
-    if !show_onboarding {
-        HomeOnboardingDisplay::Hidden
-    } else if active_downloads > 0 || active_library_import {
-        HomeOnboardingDisplay::Warming {
-            active_downloads,
-            active_library_import,
-        }
-    } else if onboarding_dismissed {
-        HomeOnboardingDisplay::Dismissed
-    } else {
-        HomeOnboardingDisplay::Full
-    }
+/// What is on its way into the library, for the title of the guide.
+fn arriving(active_downloads: usize, active_library_import: bool) -> Option<Arriving> {
+    (active_downloads > 0 || active_library_import).then_some(Arriving {
+        songs: active_downloads,
+        folder: active_library_import,
+    })
 }
 
 fn is_navidrome_unconfigured(health: &SystemHealth) -> bool {
@@ -725,7 +698,7 @@ pub(crate) fn AdminSetupChecklistCard(
                         class: "inline-flex items-center gap-1.5 px-3 h-9 rounded-[8px] bg-beet-surface border border-beet-border-default text-[12px] font-medium text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer shrink-0",
                         onclick: move |_| on_import_library.call(()),
                         IconLibrary { size: 14 }
-                        span { "{t.home_import_existing_library()}" }
+                        span { "{t.activity_new_import()}" }
                     }
                 }
             }
@@ -797,78 +770,49 @@ fn HomeLoadingSkeleton() -> Element {
             // 3. Track Strip Skeleton
             section { class: "space-y-3",
                 div { class: "h-5 w-36 rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none" }
-                div { class: "space-y-1.5",
-                    for (idx, (title_w, sub_w)) in [
-                        ("w-2/5", "w-1/4"),
-                        ("w-1/2", "w-1/3"),
-                        ("w-1/3", "w-1/4"),
-                        ("w-2/5", "w-1/3"),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        div {
-                            key: "home-skel-track-{idx}",
-                            class: "flex items-center gap-3 px-2.5 py-2 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle",
-                            div { class: "w-10 h-10 rounded-[6px] bg-white/[0.06] animate-pulse motion-reduce:animate-none shrink-0" }
-                            div { class: "min-w-0 flex-1 space-y-1.5",
-                                div { class: "h-3.5 {title_w} rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none" }
-                                div { class: "h-3 {sub_w} rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none" }
-                            }
-                            div { class: "h-3 w-10 rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none shrink-0" }
-                        }
-                    }
-                }
+                SongRowsLoading { count: 4 }
             }
         }
     }
 }
 
+/// The guide while the library has no songs. With `has_music` it only stays because the listener is
+/// busy in it.
 #[component]
 fn HomeOnboarding(
-    user_id: String,
     navidrome_state: NavidromeOnboardingState,
     has_music: bool,
-    visible: bool,
-    editing: Signal<bool>,
+    hold: GuideHold,
     playlist_started: Signal<Option<String>>,
-    on_open_playlist_import: EventHandler<Option<String>>,
+    on_preview: EventHandler<String>,
     on_open_disk_import: EventHandler<DiskImportRequest>,
 ) -> Element {
     let t = use_i18n();
     let auth = use_auth();
     let studio = use_studio();
     let nav = use_navigator();
-    let mut dismissed = use_signal(|| load_onboarding_dismissed(&user_id));
-    let mut expanded = use_signal(|| false);
-    let mut editing = editing;
-    let initial_tab =
-        (navidrome_state == NavidromeOnboardingState::Unconfigured).then_some(OnboardingTab::Disk);
 
-    let mut folder = use_resource(use_reactive(&visible, move |visible| async move {
-        if !visible {
-            return Ok(None);
-        }
+    // A read that fails later says nothing new, so the last answer stays and with it the guide.
+    let mut known_folder = use_signal(|| None::<Option<String>>);
+    let mut known_imports = use_signal(|| None::<api::ActiveImports>);
+    let mut folder = use_resource(move || async move {
         let _ = (studio.settings_rev)();
-        auth.call(api::get_user_folder())
-            .await
-            .map(|folder| folder.map(|f| f.path))
-            .map_err(|error| ui::friendly_error(&error))
-    }));
-    let batch_change = use_memo(move || {
-        studio.library_import_event.read().as_ref().map(|event| {
-            (
-                event.batch.id.clone(),
-                is_actively_importing_library(event.batch.status),
-            )
-        })
+        match auth.call(api::get_user_folder()).await {
+            Ok(folder) => {
+                let path = folder.map(|f| f.path);
+                known_folder.set(Some(path.clone()));
+                Ok(path)
+            }
+            Err(error) => known_folder
+                .peek()
+                .clone()
+                .ok_or_else(|| ui::friendly_error(&error)),
+        }
     });
+    let batch_change = use_memo(move || studio.library_imports.running());
     // Events invalidate the snapshot, never override it. use_resource cancels
     // an older fetch if the batch changes or the socket reconnects mid-read.
-    let mut imports = use_resource(use_reactive(&visible, move |visible| async move {
-        if !visible {
-            return Ok(api::ActiveImports::default());
-        }
+    let mut imports = use_resource(move || async move {
         let _ = (
             batch_change(),
             playlist_started(),
@@ -876,10 +820,17 @@ fn HomeOnboarding(
             (studio.library_rev)(),
             (studio.playlists_rev)(),
         );
-        auth.call(api::get_active_imports())
-            .await
-            .map_err(|error| ui::friendly_error(&error))
-    }));
+        match auth.call(api::get_active_imports()).await {
+            Ok(active) => {
+                known_imports.set(Some(active.clone()));
+                Ok(active)
+            }
+            Err(error) => known_imports
+                .peek()
+                .clone()
+                .ok_or_else(|| ui::friendly_error(&error)),
+        }
+    });
     #[cfg(feature = "web")]
     let _poll_active = use_resource(move || async move {
         // A search can finish without ever producing a download event. Each
@@ -901,16 +852,12 @@ fn HomeOnboarding(
             }
         }
     });
-    use_effect(move || {
-        if playlist_started().is_some() {
-            expanded.set(false);
-        }
-    });
 
     let folder_result = folder();
     let import_result = imports();
-    let loading =
-        folder_result.is_none() || import_result.is_none() || !(studio.downloads_loaded)();
+    // A list that does not come only leaves out how many downloads there are.
+    let is_list_asked = studio.list_freshness.get() == Freshness::Asking;
+    let loading = folder_result.is_none() || import_result.is_none() || is_list_asked;
     let error = import_result
         .as_ref()
         .and_then(|res| res.as_ref().err())
@@ -919,107 +866,81 @@ fn HomeOnboarding(
     let ids = active.map_or(&[][..], |a| a.playlist_job_ids.as_slice());
     let library_running = active.is_some_and(|a| a.library_batch_id.is_some());
     let active_downloads = count_active_downloads(&studio.downloads.read(), ids);
-    let display = compute_home_onboarding_display(
-        !loading && error.is_none(),
-        dismissed() && !has_music,
-        active_downloads,
-        library_running,
-    );
-    let warming = matches!(display, HomeOnboardingDisplay::Warming { .. });
-    let show_workbench = display == HomeOnboardingDisplay::Full || (warming && expanded());
+    let arriving = arriving(active_downloads, library_running);
+    let waiting = loading || hold.settles(arriving.is_some());
     let show_imports = active.is_some_and(|a| a.has_direct_playlist_jobs)
         || (library_running && active_downloads == 0);
-    let change_dismissal = use_callback(move |value: bool| {
-        dismissed.set(value);
-        if let Some(uid) = auth.peek_user_id() {
-            save_onboarding_dismissed(&uid, value);
-        }
-    });
-
-    let open_settings_account = use_callback(move |()| {
-        nav.push(Route::settings(SettingsTab::Account.id(), None));
-    });
-    let open_settings_library = use_callback(move |()| {
-        nav.push(Route::settings(SettingsTab::Library.id(), None));
-    });
-    let open_settings_system = use_callback(move |()| {
-        nav.push(Route::settings(SettingsTab::System.id(), None));
-    });
-    let open_search = use_callback(move |()| {
-        nav.push(Route::SearchPage {
-            query: crate::views::SearchRouteQuery::default(),
-        });
-    });
-    let open_taste = use_callback(move |()| {
-        nav.push(Route::DiscoverPage {
-            panel: Some("taste".to_string()),
-        });
-    });
+    let search = || Route::SearchPage {
+        query: crate::views::SearchRouteQuery::default(),
+    };
+    let taste = || Route::DiscoverPage {
+        panel: Some("taste".to_string()),
+    };
 
     rsx! {
-        div { class: "space-y-5", hidden: !visible,
-            if let Some(error) = error {
-                div { role: "alert", class: "space-y-2 text-sm text-beet-text-secondary",
-                    p { "{error}" }
-                    button {
-                        r#type: "button",
-                        class: "font-medium text-beet-accent-text",
-                        onclick: move |_| {
-                            imports.restart();
-                            folder.restart();
-                        },
-                        "{t.errors_retry()}"
-                    }
-                }
-            } else if loading {
-                HomeLoadingSkeleton {}
-            } else if display == HomeOnboardingDisplay::Dismissed {
-                DismissedOnboardingStrip {
-                    navidrome_state,
-                    on_restore: move |_| change_dismissal.call(false),
-                    on_search: open_search,
-                }
-            } else if warming {
-                OnboardingWarmingRibbon {
-                    active_download_count: active_downloads,
-                    has_active_library_import: library_running,
-                    workbench_expanded: expanded(),
-                    on_toggle_workbench: move |_| expanded.toggle(),
-                    on_view_activity: move |_| {
-                        nav.push(Route::ActivityPage { tab: show_imports.then(|| "imports".to_string()) });
+        if let Some(error) = error {
+            div { role: "alert", class: "space-y-2 text-sm text-beet-text-secondary",
+                p { "{error}" }
+                button {
+                    r#type: "button",
+                    class: "font-medium text-beet-accent-text",
+                    onclick: move |_| {
+                        imports.restart();
+                        folder.restart();
                     },
+                    "{t.errors_retry()}"
                 }
             }
-            // Keep a single instance mounted while activity starts and stops,
-            // so changing the ribbon never clears an in-progress draft.
-            div {
-                hidden: !show_workbench,
-                oninput: move |_| {
-                    editing.set(true);
-                    expanded.set(true);
+        } else if waiting {
+            GuideSettling { hold, HomeLoadingSkeleton {} }
+        } else {
+            FirstSongs {
+                link: studio.first_songs_link,
+                hold,
+                navidrome_state,
+                is_admin: auth.is_admin(),
+                folder: match folder_result {
+                    Some(Ok(Some(path))) => GuideFolder::Set(path),
+                    Some(Ok(None)) => GuideFolder::Missing,
+                    _ => GuideFolder::Unknown,
                 },
-                EmptyLibraryWorkbench {
-                    user_folder: folder_result.as_ref().and_then(|result| result.as_ref().ok()).cloned().flatten(),
-                    navidrome_state,
-                    has_music,
-                    compact_header: warming,
-                    is_admin: auth.is_admin(),
-                    show_dismiss: !warming,
-                    initial_tab,
-                    on_open_playlist_import,
-                    on_open_disk_import,
-                    on_open_settings_account: open_settings_account,
-                    on_open_settings_library: open_settings_library,
-                    on_open_settings_system: open_settings_system,
-                    on_search: open_search,
-                    on_taste: open_taste,
-                    on_dismiss: Some(EventHandler::new(move |_| {
-                        editing.set(false);
-                        if !has_music {
-                            change_dismissal.call(true);
-                        }
-                    })),
-                }
+                first_way: if navidrome_state == NavidromeOnboardingState::Unconfigured {
+                    StartingWay::Disk
+                } else {
+                    StartingWay::Playlist
+                },
+                arriving,
+                on_preview,
+                on_disk: on_open_disk_import,
+                on_find: move |()| {
+                    nav.push(search());
+                },
+                find_href: search().to_string(),
+                on_taste: EventHandler::new(move |()| {
+                    nav.push(taste());
+                }),
+                taste_href: taste().to_string(),
+                on_activity: move |()| {
+                    nav.push(Route::ActivityPage { tab: show_imports.then(|| "imports".to_string()) });
+                },
+                on_settings: move |page: GuideSettings| {
+                    let tab = match page {
+                        GuideSettings::Account => SettingsTab::Account,
+                        GuideSettings::Library => SettingsTab::Library,
+                        GuideSettings::System => SettingsTab::System,
+                    };
+                    nav.push(Route::settings(tab.id(), None));
+                },
+                on_fold: EventHandler::new(move |fold: bool| {
+                    if has_music && fold {
+                        hold.leave();
+                        return;
+                    }
+                    hold.fold(fold);
+                    if let Some(uid) = auth.peek_user_id() {
+                        save_onboarding_dismissed(&uid, fold);
+                    }
+                }),
             }
         }
     }
@@ -1051,8 +972,15 @@ fn SessionHome(user_id: String) -> Element {
     let mut playlist_import_open = use_signal(|| false);
     let mut playlist_import_initial_url = use_signal(|| None::<String>);
     let mut checklist_dismissed = use_signal(load_checklist_dismissed);
-    let mut editing_guide = use_signal(|| false);
-    let mut playlist_started = use_signal(|| None::<String>);
+    let guide_hold = GuideHold::use_new(studio.first_songs_link, || load_onboarding_dismissed(&user_id));
+    let playlist_started = use_signal(|| None::<String>);
+    let import_service = use_import_service(move |link, imported| {
+        let mut started = playlist_started;
+        if let Ok(mut started) = started.try_write() {
+            *started = imported.batch_id.clone();
+        };
+        guide_hold.imported(link);
+    });
 
     let navidrome_status = auth.navidrome_status();
     let is_admin = auth.is_admin();
@@ -1089,12 +1017,12 @@ fn SessionHome(user_id: String) -> Element {
     let recent_albums = studio.recent_albums.read().clone();
     let playlists = studio.playlists.read().clone();
     let starred = studio.use_starred_tracks();
+    let favorite_rows = use_favorite_rows("home-favorites", &starred[..starred.len().min(10)]);
 
     let points = crate::web_player::resume::use_home_history(auth, player);
-    let mut resume_request = use_signal(|| 0u64);
+    let late = ui::resume::use_late_starts(player);
     let play_card = use_callback(move |card: Card| {
-        let request = resume_request.peek().wrapping_add(1);
-        resume_request.set(request);
+        let wanted = late.press();
         if card.toggle_current(player) {
             return;
         }
@@ -1111,8 +1039,6 @@ fn SessionHome(user_id: String) -> Element {
         let Some(info) = studio.navidrome_info() else {
             return;
         };
-        let generation = player.state_signal().peek().queue_generation;
-        let device = player.remote_device_id();
         spawn(async move {
             let id = point.collection_id.clone();
             let synthetic = point.playlist && id.starts_with("mix:");
@@ -1136,11 +1062,7 @@ fn SessionHome(user_id: String) -> Element {
             } else {
                 fetch_album_tracks(&info, &id).await.unwrap_or_default()
             };
-            if request != *resume_request.peek()
-                || player.offline_only()
-                || generation != player.state_signal().peek().queue_generation
-                || device != player.remote_device_id()
-            {
+            if !wanted() || player.offline_only() {
                 return;
             }
             if point.playlist && !synthetic && !tracks.is_empty() {
@@ -1247,17 +1169,23 @@ fn SessionHome(user_id: String) -> Element {
     if waiting_health && library == HomeLibrary::Checking && health_stalled() == Some(true) {
         library = HomeLibrary::Unavailable;
     }
-    let show_onboarding = library == HomeLibrary::Onboarding;
     let albums = match newest_page {
         Some(Ok(albums)) if library == HomeLibrary::RecentlyAdded => albums,
         _ => recent_albums,
     };
     let has_music =
         home_ready && matches!(library, HomeLibrary::Shelves | HomeLibrary::RecentlyAdded);
-    let show_guide = show_onboarding || (editing_guide() && has_music && !offline_only);
+    let guide_stands = guide_hold.stands(match library {
+        HomeLibrary::Onboarding => Some(false),
+        // Offline Only shows a part of the library.
+        _ if has_music && !offline_only => Some(true),
+        _ => None,
+    });
+    // Nothing in the guide works in Offline Only. It comes back with what was typed in it.
+    let show_guide = guide_stands && !offline_only;
 
-    let open_playlist_import = use_callback(move |url: Option<String>| {
-        playlist_import_initial_url.set(url);
+    let open_playlist_import = use_callback(move |link: String| {
+        playlist_import_initial_url.set(Some(link));
         playlist_import_open.set(true);
     });
     let open_disk_import = use_callback(move |req: DiskImportRequest| {
@@ -1278,19 +1206,12 @@ fn SessionHome(user_id: String) -> Element {
             continue;
         }
         let (title, cover, slug) = if point.playlist {
-            let mix = mixes.iter().find(|m| {
-                m.navidrome_playlist_id.as_ref() == Some(id)
-                    || id.strip_prefix("mix:") == Some(m.slug.as_str())
-            });
+            let mix = shared::playlist_mix::listed_mix(id, &mixes);
             if let Some(pl) = playlists
                 .iter()
                 .find(|pl| &pl.id == id && pl.song_count > 0)
             {
-                let slug = resolve_playlist_mix_sleeve_slug(
-                    mix.map(|m| m.slug.as_str()),
-                    &pl.name,
-                    Some(&pl.comment),
-                );
+                let slug = pl.mix_sleeve(&mixes);
                 (pl.name.clone(), pl.cover_art_url(300), slug)
             } else if let Some(m) = mix.filter(|m| m.track_count > 0 && id.starts_with("mix:")) {
                 (ui::format_mix_title(m), None, Some(m.slug.clone()))
@@ -1322,6 +1243,7 @@ fn SessionHome(user_id: String) -> Element {
             break;
         }
     }
+    cards.retain(|card| !card.removed(player));
     let recently_added = library == HomeLibrary::RecentlyAdded && cards.is_empty();
     // Navidrome's recent albums are a listening history without precise bookmarks.
     if recently_added || library == HomeLibrary::Shelves {
@@ -1369,7 +1291,23 @@ fn SessionHome(user_id: String) -> Element {
                 }
             }
 
-            if !home_ready || library == HomeLibrary::Checking {
+            // Above the shelves, so that a guide in use stays where it is when they appear.
+            div { id: GUIDE_PLACE, hidden: !show_guide,
+                if show_guide {
+                    HomeOnboarding {
+                        navidrome_state,
+                        has_music,
+                        hold: guide_hold,
+                        playlist_started,
+                        on_preview: open_playlist_import,
+                        on_open_disk_import: open_disk_import,
+                    }
+                }
+            }
+
+            if show_guide && !has_music {
+                // The guide in use says all there is to say.
+            } else if !home_ready || library == HomeLibrary::Checking {
                 HomeLoadingSkeleton {}
             } else {
             if !cards.is_empty() {
@@ -1564,7 +1502,7 @@ fn SessionHome(user_id: String) -> Element {
                     h2 { class: "text-[18px] font-semibold tracking-[-0.015em] text-beet-text-primary",
                         "{t.home_starred_favorites()}"
                     }
-                    div { class: "space-y-1", role: "list", aria_label: "{t.home_starred_tracks_aria()}",
+                    div { id: "home-favorites", class: SONG_ROWS, role: "list", aria_label: "{t.home_starred_tracks_aria()}",
                         for (idx, track) in starred.iter().take(10).enumerate() {
                             {
                                 let all_tracks = starred.clone();
@@ -1573,20 +1511,15 @@ fn SessionHome(user_id: String) -> Element {
                                 let t_queue = track.clone();
                                 let t_pl = track.clone();
                                 let t_star = track.clone();
+                                let t_decide = track.clone();
                                 let t_rate = track.clone();
                                 let t_inspect = track.clone();
-                                let row_state = if offline_only && !track.is_offline_cached {
-                                    TrackRowState::OfflineUnavailable
-                                } else {
-                                    TrackRowState::Owned {
-                                        is_offline_cached: track.is_offline_cached,
-                                        starred: track.starred,
-                                        rating: track.rating,
-                                    }
-                                };
+                                let rows = favorite_rows.clone();
+                                let row_state = TrackRowState::of(track, offline_only);
                                 rsx! {
                                     TrackRow {
                                         key: "home-star-{track.id}",
+                                        class: rows.class(&track.id),
                                         title: track.title.clone(),
                                         artist: track.artist.clone(),
                                         album: track.album.clone(),
@@ -1607,7 +1540,12 @@ fn SessionHome(user_id: String) -> Element {
                                         },
                                         on_artist_click: move |artist| studio.navigate_to_artist(nav, artist),
                                         on_album_click: move |album| studio.navigate_to_album(nav, album),
-                                        on_star: move |next| studio.star_track(auth, player, t_star.clone(), next),
+                                        on_star: move |next| {
+                                            rows.press(&t_star.id);
+                                            studio.star_among_favorites(auth, player, t_star.clone(), next);
+                                        },
+                                        song: DecisionSong::from(track),
+                                        on_decide: move |decision| studio.decide(auth, player, t_decide.clone(), decision),
                                         on_rate: move |r| studio.rate_track(auth, player, t_rate.clone(), r),
                                         on_inspect: move |_| studio.inspect_track(auth, t_inspect.clone()),
                                     }
@@ -1646,19 +1584,6 @@ fn SessionHome(user_id: String) -> Element {
                 }
             }
 
-            if show_onboarding || editing_guide() {
-                HomeOnboarding {
-                    user_id,
-                    navidrome_state,
-                    has_music,
-                    visible: show_guide,
-                    editing: editing_guide,
-                    playlist_started,
-                    on_open_playlist_import: open_playlist_import,
-                    on_open_disk_import: open_disk_import,
-                }
-            }
-
             LibraryImportModal {
                 open: import_modal_open,
                 initial_mode: import_modal_mode(),
@@ -1672,23 +1597,19 @@ fn SessionHome(user_id: String) -> Element {
 
             if playlist_import_open() {
                 PlaylistImportModal {
+                    service: import_service.clone(),
                     initial_url: playlist_import_initial_url(),
                     on_close: move |_| {
                         playlist_import_open.set(false);
                         playlist_import_initial_url.set(None);
                     },
-                    on_imported: move |result: shared::playlist_import::CommitPlaylistImportResponse| {
-                        playlist_started.set(result.batch_id);
-                        editing_guide.set(false);
-                        studio.refresh_playlists();
-                    },
-                    on_view_activity: Some(EventHandler::new(move |_| {
+                    on_view_activity: move |_| {
                         playlist_import_open.set(false);
                         playlist_import_initial_url.set(None);
                         nav.push(Route::ActivityPage {
                             tab: Some("imports".to_string()),
                         });
-                    })),
+                    },
                 }
             }
         }
@@ -2056,6 +1977,10 @@ mod tests {
             job_id: None,
             request: None,
             index: None,
+            library_check: None,
+            import_sent: false,
+            check_sent: false,
+            asked_album: None,
         }
     }
 
@@ -2116,6 +2041,17 @@ mod tests {
         assert_eq!(count_active_downloads(&downloads, &jobs), 3);
         assert_eq!(count_active_downloads(&downloads, &[]), 2);
         downloads.remove("untracked");
+        // A song that is looked for again waits for its listener, not for its download.
+        for row in downloads.values_mut() {
+            row.index = Some(IndexState::Failed(shared::failure::Failure::new(
+                shared::failure::FailureCode::IndexNotFoundAfterScan,
+                shared::failure::Stage::Index,
+                shared::failure::RetryAdvice::NotRetryable,
+                "not listed",
+            )));
+            row.library_check = Some(shared::download::LibraryCheck::Again { last: None });
+        }
+        assert_eq!(count_active_downloads(&downloads, &[]), 0);
         for row in downloads.values_mut() {
             row.index = Some(IndexState::Listed);
         }
@@ -2124,63 +2060,12 @@ mod tests {
     }
 
     #[test]
-    fn compute_home_onboarding_display_covers_all_states_and_precedence() {
-        assert_eq!(
-            compute_home_onboarding_display(false, false, 0, false),
-            HomeOnboardingDisplay::Hidden
-        );
-        assert_eq!(
-            compute_home_onboarding_display(false, true, 3, true),
-            HomeOnboardingDisplay::Hidden
-        );
-
-        assert_eq!(
-            compute_home_onboarding_display(true, false, 0, false),
-            HomeOnboardingDisplay::Full
-        );
-
-        assert_eq!(
-            compute_home_onboarding_display(true, true, 0, false),
-            HomeOnboardingDisplay::Dismissed
-        );
-
-        assert_eq!(
-            compute_home_onboarding_display(true, false, 3, false),
-            HomeOnboardingDisplay::Warming {
-                active_downloads: 3,
-                active_library_import: false,
-            }
-        );
-        assert_eq!(
-            compute_home_onboarding_display(true, false, 0, true),
-            HomeOnboardingDisplay::Warming {
-                active_downloads: 0,
-                active_library_import: true,
-            }
-        );
-        assert_eq!(
-            compute_home_onboarding_display(true, false, 2, true),
-            HomeOnboardingDisplay::Warming {
-                active_downloads: 2,
-                active_library_import: true,
-            }
-        );
-
-        // Warming beats Dismissed whenever active downloads or library imports start.
-        assert_eq!(
-            compute_home_onboarding_display(true, true, 1, false),
-            HomeOnboardingDisplay::Warming {
-                active_downloads: 1,
-                active_library_import: false,
-            }
-        );
-        assert_eq!(
-            compute_home_onboarding_display(true, true, 0, true),
-            HomeOnboardingDisplay::Warming {
-                active_downloads: 0,
-                active_library_import: true,
-            }
-        );
+    fn the_guide_says_what_arrives() {
+        let coming = |songs, folder| Some(Arriving { songs, folder });
+        assert_eq!(arriving(0, false), None);
+        assert_eq!(arriving(3, false), coming(3, false));
+        assert_eq!(arriving(0, true), coming(0, true));
+        assert_eq!(arriving(2, true), coming(2, true));
     }
 
     #[cfg(feature = "server")]
@@ -2218,7 +2103,7 @@ mod tests {
         );
         dom_shown.rebuild_in_place();
         let html_shown = dioxus::ssr::render(&dom_shown);
-        assert!(html_shown.contains("Import Existing Library"), "{html_shown}");
+        assert!(html_shown.contains("New import"), "{html_shown}");
 
         let mut dom_hidden = VirtualDom::new_with_props(
             |checklist: SetupChecklist| {
@@ -2236,10 +2121,7 @@ mod tests {
         );
         dom_hidden.rebuild_in_place();
         let html_hidden = dioxus::ssr::render(&dom_hidden);
-        assert!(
-            !html_hidden.contains("Import Existing Library"),
-            "{html_hidden}"
-        );
+        assert!(!html_hidden.contains("New import"), "{html_hidden}");
     }
 
     #[test]
@@ -2303,28 +2185,6 @@ mod tests {
             make_pl("p1", 0),
             make_pl("p2", 1),
         ]));
-    }
-
-    #[test]
-    fn is_actively_importing_library_only_matches_queued_and_running() {
-        assert!(is_actively_importing_library(
-            LibraryImportBatchStatus::Queued
-        ));
-        assert!(is_actively_importing_library(
-            LibraryImportBatchStatus::Running
-        ));
-        assert!(!is_actively_importing_library(
-            LibraryImportBatchStatus::Paused
-        ));
-        assert!(!is_actively_importing_library(
-            LibraryImportBatchStatus::Completed
-        ));
-        assert!(!is_actively_importing_library(
-            LibraryImportBatchStatus::Failed
-        ));
-        assert!(!is_actively_importing_library(
-            LibraryImportBatchStatus::Cancelled
-        ));
     }
 
     #[test]

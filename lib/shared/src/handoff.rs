@@ -3,6 +3,7 @@
 
 use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
+use url::{Host, Url};
 
 use crate::client::ClientBootstrap;
 
@@ -35,12 +36,29 @@ pub struct CreatePairingResponse {
     pub is_cleartext_public_http: bool,
 }
 
+/// Why no pairing code was made, sent as the `details` of the refusal so a
+/// client can say it in its own words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub enum PairingRefusal {
+    /// Too many codes: the next one is possible after this many seconds.
+    Wait { seconds: u32 },
+    /// Another account is signed in than the one the client named.
+    OtherAccount,
+    /// The account still has the password it was given.
+    ChoosePassword,
+}
+
 /// Response returned by `GET /api/auth/pairing/status?id=<pairing_id>`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairingStatusResponse {
     pub state: PairingState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redeemed_device_name: Option<String>,
+    /// How much longer a pending code works by the server's clock, which a
+    /// client counts by after its own was set or slept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_in_secs: Option<u64>,
 }
 
 /// Request payload for `POST /api/auth/pairing/redeem`.
@@ -126,6 +144,59 @@ pub fn format_manual_code(normalized: &str) -> String {
     }
 }
 
+/// Whether `address` leads to the computer it is opened on, wherever that is.
+pub fn is_loopback_address(address: &str) -> bool {
+    let parsed = Url::parse(address.trim()).ok();
+    match parsed.as_ref().and_then(Url::host) {
+        Some(Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        // The parser has made it lower case.
+        Some(Host::Domain(name)) => name == "localhost" || name.ends_with(".localhost"),
+        None => false,
+    }
+}
+
+/// Whether others can read what is sent to `address`: plain `http://` to a host
+/// that is neither this computer, on a private network nor on Tailscale.
+pub fn is_public_http_address(address: &str) -> bool {
+    let Ok(parsed) = Url::parse(address.trim()) else {
+        return true;
+    };
+    if parsed.scheme() == "https" || is_loopback_address(address) {
+        return false;
+    }
+    let Some(host) = parsed.host() else {
+        return true;
+    };
+    match host {
+        Host::Ipv4(ip) => {
+            let [a, b, _, _] = ip.octets();
+            let is_private = ip.is_private()
+                || ip.is_link_local()
+                // Tailscale / CGNAT 100.64.0.0/10
+                || (a == 100 && (64..=127).contains(&b));
+            !is_private
+        }
+        Host::Ipv6(ip) => {
+            let seg0 = ip.segments()[0];
+            let is_unique_local = (seg0 & 0xfe00) == 0xfc00;
+            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+            !(is_unique_local || is_link_local)
+        }
+        Host::Domain(domain) => {
+            let lower = domain.to_ascii_lowercase();
+            let is_local_name = !lower.contains('.')
+                || lower.ends_with(".local")
+                || lower.ends_with(".lan")
+                || lower.ends_with(".home")
+                || lower.ends_with(".home.arpa")
+                || lower.ends_with(".internal")
+                || lower.ends_with(".ts.net");
+            !is_local_name
+        }
+    }
+}
+
 /// Parses a `soulbeet://pair?v=1&s=<encoded_server_url>&t=<token>` URI.
 pub fn parse_pairing_uri(raw: &str) -> Option<ParsedPairingUri> {
     let trimmed = raw.trim();
@@ -206,5 +277,64 @@ mod tests {
         ] {
             assert_eq!(parse_pairing_uri(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_status_without_the_time_left_still_reads() {
+        let old: PairingStatusResponse = serde_json::from_str(r#"{"state":"pending"}"#).unwrap();
+        assert_eq!(old.expires_in_secs, None);
+
+        let pending = PairingStatusResponse {
+            state: PairingState::Pending,
+            redeemed_device_name: None,
+            expires_in_secs: Some(41),
+        };
+        assert_eq!(
+            serde_json::to_value(&pending).unwrap(),
+            serde_json::json!({"state": "pending", "expires_in_secs": 41})
+        );
+    }
+
+    #[test]
+    fn a_refused_code_keeps_its_wire_form() {
+        for (refusal, wire) in [
+            (
+                PairingRefusal::Wait { seconds: 42 },
+                serde_json::json!({"reason": "wait", "seconds": 42}),
+            ),
+            (
+                PairingRefusal::OtherAccount,
+                serde_json::json!({"reason": "other_account"}),
+            ),
+            (
+                PairingRefusal::ChoosePassword,
+                serde_json::json!({"reason": "choose_password"}),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(refusal).unwrap(), wire);
+            assert_eq!(
+                serde_json::from_value::<PairingRefusal>(wire).unwrap(),
+                refusal
+            );
+        }
+    }
+
+    /// The apps check the same list.
+    #[test]
+    fn only_a_public_address_without_https_is_open_to_others() {
+        let list = include_str!("../tests/server_addresses.json");
+        let addresses: std::collections::BTreeMap<String, Vec<String>> =
+            serde_json::from_str(list).unwrap();
+        for (group, addresses) in &addresses {
+            for address in addresses {
+                assert_eq!(
+                    (is_public_http_address(address), is_loopback_address(address)),
+                    (group == "open", group == "this_computer"),
+                    "{address}"
+                );
+            }
+        }
+        assert!(is_public_http_address("not an address"));
+        assert!(!is_loopback_address("not an address"));
     }
 }

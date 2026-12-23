@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::device_move::{is_heard, MoveReceipt};
 use crate::navidrome::DeletionReason;
 
 /// Initial session payload returned by `GET /api/client/bootstrap` for Web, Desktop, and Android
@@ -25,6 +26,9 @@ pub struct ClientBootstrap {
     pub active_seasonal_packs: Vec<SeasonalPackSummary>,
     #[serde(default)]
     pub locale: Option<String>,
+    /// Names this user of this server, the same at every address. It can only be compared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_key: Option<String>,
 }
 
 /// One qualifying preview listen. Keep the payload unchanged through handoffs and retries.
@@ -76,6 +80,9 @@ pub struct ServerCapabilities {
     pub multi_listener_guard: bool,
     #[serde(default)]
     pub sonic_analysis: bool,
+    /// The server has no Navidrome at all. Older servers do not say.
+    #[serde(default)]
+    pub navidrome_missing: bool,
 }
 
 /// Lightweight summary of a user's inferred/configured cultural listening profile.
@@ -147,6 +154,10 @@ pub struct RateTrackRequest {
     pub rating: u8,
     #[serde(default)]
     pub discovery_track_id: Option<String>,
+    /// For a rating that waited: what the listener saw. Any other rating the song has is newer and
+    /// stays. `None` replaces whatever is there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,6 +184,9 @@ pub enum CurationAction {
     Unstarred,
     /// Track rating updated (and promoted if >= threshold on pending discovery).
     Rated,
+    /// Nothing changed: the song has a newer rating than the one that waited. Only for a request
+    /// with `replaces`.
+    NewerRatingKept,
     /// Pending discovery track removed from staging and recorded as rejected.
     DroppedDiscovery,
     /// Permanent library track deleted from disk (sole owner confirmed).
@@ -398,7 +412,7 @@ impl ActiveDiscoveryPlay {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PlaybackSnapshot {
     #[serde(default)]
     pub song_id: Option<String>,
@@ -427,6 +441,11 @@ pub struct PlaybackSnapshot {
     pub volume: f32,
     #[serde(default)]
     pub is_pending_discovery: bool,
+    /// The favorite and the rating of the current song. Older senders leave them out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starred: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rating: Option<u8>,
     #[serde(
         default,
         deserialize_with = "ActiveDiscoveryPlay::deserialize_optional",
@@ -453,9 +472,31 @@ pub struct PlaybackSnapshot {
     pub suffix: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_type: Option<String>,
+    /// The answer of this device to the music that was last sent to it. The server writes one that
+    /// is not settled while it only believes that the music is there. Older versions leave it out.
+    #[serde(
+        default,
+        deserialize_with = "MoveReceipt::deserialize_optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub receipt: Option<MoveReceipt>,
+    /// The music that is left on this device plays or waits on another one now. Only the server
+    /// writes it. Older versions leave it out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub moved_away: bool,
 }
 
 impl PlaybackSnapshot {
+    /// It plays, and not only because somebody sent music there.
+    pub fn is_heard(&self) -> bool {
+        is_heard(self.is_playing, self.receipt.as_ref())
+    }
+
+    /// Music was sent there and the device has not said yet that it has it.
+    pub fn is_unanswered(&self) -> bool {
+        self.receipt.as_ref().is_some_and(|receipt| !receipt.settled)
+    }
+
     /// Returns the sender's true 0-based active index in its full queue.
     pub fn true_queue_index(&self) -> usize {
         self.queue_window_start.saturating_add(self.queue_index)
@@ -484,6 +525,18 @@ impl PlaybackSnapshot {
         }
     }
 
+    /// Where music that arrives with this state starts. Whoever moves it with an id has paused
+    /// first, so the place is exact. An older source plays on until the message is through.
+    pub fn starts_at_ms(&self, move_id: Option<&str>, now_ms: i64) -> u64 {
+        let is_exact = move_id.is_some() || self.effective_updated_at_ms() <= 0;
+        let place = if is_exact { self.position_ms } else { self.interpolated_position_ms(now_ms) };
+        if self.duration_ms > 0 {
+            place.min(self.duration_ms)
+        } else {
+            place
+        }
+    }
+
     /// Interpolates the current playback position at `now_ms` (Unix epoch milliseconds).
     /// Returns `position_ms` unchanged when paused; when playing, advances by non-negative elapsed
     /// time since [`Self::effective_updated_at_ms`] and clamps to `duration_ms` when `duration_ms > 0`.
@@ -500,6 +553,109 @@ impl PlaybackSnapshot {
         } else {
             interpolated
         }
+    }
+
+    /// Whether somebody chose other music or other songs on this device since `before`. A song that
+    /// was over and the songs of Endless change the report as well, but nobody chose them.
+    pub fn chosen_since(&self, before: &Self) -> bool {
+        self.queue_changed_since(before)
+            || (self.song_id != before.song_id && !self.song_was_over(before))
+    }
+
+    fn song_was_over(&self, before: &Self) -> bool {
+        /// Lengths are rounded, and a report takes its time.
+        const EARLY_MS: u64 = 5_000;
+        let heard = before.interpolated_position_ms(self.effective_updated_at_ms());
+        before.song_id.is_some()
+            && (before.duration_ms == 0
+                || (before.is_playing && heard.saturating_add(EARLY_MS) >= before.duration_ms))
+    }
+
+    fn queue_changed_since(&self, before: &Self) -> bool {
+        if self.shuffle || before.shuffle {
+            // Shuffle may order the songs anew, so only the songs themselves are compared.
+            let songs = |report: &Self| {
+                let mut songs: Vec<String> = (0..report.queue_song_ids.len())
+                    .filter(|row| !report.is_endless(*row))
+                    .map(|row| report.queue_song_ids[row].clone())
+                    .collect();
+                songs.sort_unstable();
+                songs
+            };
+            return self.has_whole_queue() && before.has_whole_queue() && songs(self) != songs(before);
+        }
+        let end = |report: &Self| report.queue_window_start + report.queue_song_ids.len();
+        let first = self.queue_window_start.max(before.queue_window_start);
+        (first..end(self).max(end(before))).any(|place| {
+            match (self.queue_place(place), before.queue_place(place)) {
+                (Some((now, _)), Some((then, _))) if now == then => false,
+                (Some((_, endless_now)), Some((_, endless_then))) => !(endless_now && endless_then),
+                (Some((_, endless)), None) => !endless && before.has_whole_queue(),
+                (None, Some((_, endless))) => !endless && self.has_whole_queue(),
+                (None, None) => false,
+            }
+        })
+    }
+
+    /// The song at a place of the full queue, and whether Endless put it there.
+    fn queue_place(&self, place: usize) -> Option<(&str, bool)> {
+        let row = place.checked_sub(self.queue_window_start)?;
+        let song = self.queue_song_ids.get(row)?;
+        Some((song, self.is_endless(row)))
+    }
+
+    /// An older app does not tell which songs are from Endless, so with Endless on any may be.
+    fn is_endless(&self, row: usize) -> bool {
+        self.queue_endless.get(row).copied().unwrap_or(self.endless)
+    }
+
+    /// A report holds no more than 500 songs around the current one.
+    fn has_whole_queue(&self) -> bool {
+        self.queue_song_ids.len() < 500
+    }
+}
+
+/// Notices music that somebody starts on the device under control itself.
+#[derive(Debug, Clone, Default)]
+pub struct DeviceMusic {
+    last: Option<(String, Option<PlaybackSnapshot>)>,
+    answer_due_ms: i64,
+}
+
+impl DeviceMusic {
+    /// The listener chose something from here. The next change the device reports is its answer.
+    pub fn chosen_from_here(&mut self, now_ms: i64) {
+        self.answer_due_ms = now_ms.saturating_add(15_000);
+    }
+
+    /// Takes a report and says whether somebody else chose what the device plays now.
+    pub fn report(
+        &mut self,
+        device_id: &str,
+        report: Option<&PlaybackSnapshot>,
+        now_ms: i64,
+    ) -> bool {
+        let last = self.last.replace((device_id.to_string(), report.cloned()));
+        let (Some((last_id, before)), Some(now)) = (last, report) else {
+            return false;
+        };
+        if last_id != device_id {
+            return false;
+        }
+        let (chosen, changed) = match before {
+            Some(before) => {
+                let chosen = now.chosen_since(&before);
+                let changed = now.song_id != before.song_id || now.is_playing != before.is_playing;
+                (chosen, chosen || changed)
+            }
+            None => (now.song_id.is_some(), now.song_id.is_some()),
+        };
+        let answers = now_ms < self.answer_due_ms;
+        if answers && changed {
+            // The song and the queue may come in two reports.
+            self.answer_due_ms = self.answer_due_ms.min(now_ms.saturating_add(1_000));
+        }
+        chosen && !answers
     }
 }
 
@@ -527,6 +683,9 @@ pub enum ConnectCommand {
     TransferPlayback {
         from_device_id: String,
         snapshot: PlaybackSnapshot,
+        /// The device answers with it in its next `PlaybackSnapshot::receipt`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        move_id: Option<String>,
     },
     SetMute {
         muted: bool,
@@ -542,12 +701,19 @@ pub enum ConnectCommand {
     },
     EnqueueNext {
         song_ids: Vec<String>,
+        /// How many copies of each song this device was just told to remove. They return to their
+        /// places. An older sender leaves it out, an older receiver plays the songs next.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        taken_out: Option<usize>,
     },
     EnqueueLast {
         song_ids: Vec<String>,
     },
     RemoveFromQueue {
         index: usize,
+        /// The song in that row. An older sender leaves it out, an older receiver ignores it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        song_id: Option<String>,
     },
     SetEndless {
         enabled: bool,
@@ -555,6 +721,21 @@ pub enum ConnectCommand {
     ReplaceUpcoming {
         song_ids: Vec<String>,
     },
+}
+
+/// The row a `RemoveFromQueue` means in the queue as it is now: `index` if the named song stands
+/// there, else the nearest copy of it, else none. Without a name only `index` counts.
+pub fn queue_row_to_remove(
+    queue: &[impl AsRef<str>],
+    index: usize,
+    song_id: Option<&str>,
+) -> Option<usize> {
+    match song_id.map(str::trim).filter(|id| !id.is_empty()) {
+        Some(id) => (0..queue.len())
+            .filter(|&row| queue[row].as_ref() == id)
+            .min_by_key(|row| row.abs_diff(index)),
+        None => (index < queue.len()).then_some(index),
+    }
 }
 
 /// Messages sent from a client device over `WS /api/ws/connect`.
@@ -582,6 +763,9 @@ pub enum ConnectClientMessage {
     TransferTo {
         target_device_id: String,
         snapshot: PlaybackSnapshot,
+        /// Names this move, so that the answer to it can be told from an older one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        move_id: Option<String>,
     },
 }
 
@@ -618,6 +802,7 @@ mod tests {
         let session: ClientBootstrap = serde_json::from_value(old).unwrap();
         assert_eq!(session.scrobble_discovery_previews, None);
         assert_eq!(session.scrobble_discovery_generation, None);
+        assert_eq!(session.account_key, None);
     }
 
     fn base_snapshot(is_playing: bool) -> PlaybackSnapshot {
@@ -636,6 +821,8 @@ mod tests {
             queue_window_start: 0,
             volume: 0.8,
             is_pending_discovery: false,
+            starred: None,
+            rating: None,
             active_play: None,
             updated_at_unix: 1_700_000_000,
             updated_at_ms: 1_700_000_000_500,
@@ -647,7 +834,158 @@ mod tests {
             endless: false,
             suffix: None,
             content_type: None,
+            receipt: None,
+            moved_away: false,
         }
+    }
+
+    /// Four songs, the last one from Endless, in the middle of the first, ten seconds later.
+    fn before_and_after() -> (PlaybackSnapshot, PlaybackSnapshot) {
+        let mut before = base_snapshot(true);
+        before.duration_ms = 180_000;
+        before.endless = true;
+        before.queue_song_ids = ["song-1", "song-2", "song-3", "more-1"].map(String::from).into();
+        before.queue_endless = vec![false, false, false, true];
+        let mut after = before.clone();
+        after.position_ms += 10_000;
+        after.updated_at_ms += 10_000;
+        (before, after)
+    }
+
+    #[test]
+    fn music_that_goes_on_by_itself_was_not_chosen_on_the_device() {
+        let (before, after) = before_and_after();
+        assert!(!after.chosen_since(&before));
+
+        let mut paused = after.clone();
+        paused.is_playing = false;
+        assert!(!paused.chosen_since(&before));
+
+        // The first song had 170 seconds to go.
+        let mut next = after.clone();
+        next.song_id = Some("song-2".into());
+        next.queue_index = 1;
+        next.position_ms = 0;
+        next.is_playing = false;
+        next.updated_at_ms = before.updated_at_ms + 170_000;
+        assert!(!next.chosen_since(&before));
+        // Endless takes its songs back and adds others.
+        next.queue_song_ids = ["song-1", "song-2", "song-3", "more-2", "more-3"].map(String::from).into();
+        next.queue_endless = vec![false, false, false, true, true];
+        assert!(!next.chosen_since(&before));
+        // An older app does not tell which songs are from Endless.
+        next.queue_endless.clear();
+        assert!(!next.chosen_since(&before));
+
+        let mut shuffled = after.clone();
+        shuffled.shuffle = true;
+        shuffled.queue_song_ids = ["song-1", "song-3", "song-2", "more-1"].map(String::from).into();
+        assert!(!shuffled.chosen_since(&before));
+    }
+
+    #[test]
+    fn a_long_queue_is_reported_in_parts_that_move_with_the_song() {
+        let part = |start: usize, song: usize| {
+            let (mut report, _) = before_and_after();
+            report.queue_song_ids = (start..start + 500).map(|n| format!("song-{n}")).collect();
+            report.queue_endless = vec![false; 500];
+            report.queue_window_start = start;
+            report.queue_index = song - start;
+            report.song_id = Some(format!("song-{song}"));
+            report
+        };
+        let before = part(50, 300);
+        let mut after = part(51, 301);
+        after.updated_at_ms = before.updated_at_ms + 170_000;
+        assert!(!after.chosen_since(&before));
+        after.queue_song_ids.insert(251, "added".into());
+        after.queue_song_ids.truncate(500);
+        assert!(after.chosen_since(&before));
+    }
+
+    #[test]
+    fn music_somebody_starts_on_the_device_was_chosen() {
+        let (before, after) = before_and_after();
+        let chosen = |change: fn(&mut PlaybackSnapshot)| {
+            let mut after = after.clone();
+            change(&mut after);
+            after.chosen_since(&before)
+        };
+        assert!(chosen(|now| now.song_id = Some("song-2".into())), "Next in the middle of a song");
+        assert!(chosen(|now| {
+            now.song_id = Some("other-1".into());
+            now.queue_song_ids = vec!["other-1".into(), "other-2".into()];
+            now.queue_endless = vec![false; 2];
+        }));
+        assert!(chosen(|now| {
+            now.queue_song_ids.insert(1, "added".into());
+            now.queue_endless.insert(1, false);
+        }));
+        assert!(chosen(|now| {
+            now.queue_song_ids.insert(3, "added".into());
+            now.queue_endless.insert(3, false);
+        }));
+        assert!(chosen(|now| now.queue_song_ids.swap(1, 2)));
+        assert!(chosen(|now| {
+            now.queue_song_ids.remove(2);
+            now.queue_endless.remove(2);
+        }));
+        assert!(chosen(|now| {
+            now.song_id = None;
+            now.queue_song_ids.clear();
+            now.queue_endless.clear();
+        }));
+
+        let mut idle = before.clone();
+        idle.is_playing = false;
+        idle.song_id = None;
+        idle.queue_song_ids.clear();
+        idle.queue_endless.clear();
+        assert!(after.chosen_since(&idle));
+    }
+
+    #[test]
+    fn the_answer_to_a_press_from_here_is_not_somebody_else() {
+        let (first, _) = before_and_after();
+        let playing = |song: &str| {
+            let mut report = first.clone();
+            report.song_id = Some(song.into());
+            report
+        };
+        let mut music = DeviceMusic::default();
+        assert!(!music.report("kitchen", Some(&first), 0));
+        assert!(music.report("kitchen", Some(&playing("song-3")), 1_000));
+
+        // Next, pressed here, and what the kitchen makes of it.
+        music.chosen_from_here(2_000);
+        assert!(!music.report("kitchen", Some(&playing("song-3")), 2_100));
+        assert!(!music.report("kitchen", Some(&playing("more-1")), 6_000));
+        assert!(!music.report("kitchen", Some(&playing("song-1")), 6_500));
+        assert!(music.report("kitchen", Some(&playing("song-2")), 7_500));
+
+        // An answer that never came does not hide others for long.
+        music.chosen_from_here(8_000);
+        assert!(music.report("kitchen", Some(&playing("song-1")), 23_000));
+
+        // Another device plays something else, which nobody chose just now.
+        assert!(!music.report("study", Some(&playing("song-3")), 24_000));
+        assert!(!music.report("study", None, 25_000));
+        assert!(music.report("study", Some(&playing("song-3")), 26_000));
+    }
+
+    #[test]
+    fn a_snapshot_with_and_without_the_favorite_of_its_song_can_be_read() {
+        let old = serde_json::to_value(base_snapshot(true)).unwrap();
+        assert!(old.get("starred").is_none() && old.get("rating").is_none(), "nothing new is sent");
+        let read: PlaybackSnapshot = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!((read.starred, read.rating), (None, None));
+
+        let mut told = old;
+        told["starred"] = false.into();
+        told["rating"] = 4.into();
+        let read: PlaybackSnapshot = serde_json::from_value(told.clone()).unwrap();
+        assert_eq!((read.starred, read.rating), (Some(false), Some(4)));
+        assert_eq!(serde_json::to_value(read).unwrap(), told);
     }
 
     #[test]
@@ -748,6 +1086,68 @@ mod tests {
     }
 
     #[test]
+    fn a_remove_command_hits_the_song_it_names() {
+        for (queue, index, song, row) in [
+            ("a b c", 1, Some("b"), Some(1)),
+            ("b c", 1, Some("b"), Some(0)),
+            ("x a b c", 1, Some("b"), Some(2)),
+            ("a c", 1, Some("b"), None),
+            ("b a b c b", 1, Some("b"), Some(0)),
+            ("b a a b b", 5, Some("b"), Some(4)),
+            ("a b", 5, Some("a"), Some(0)),
+            ("a b", 1, None, Some(1)),
+            ("a b", 1, Some(" "), Some(1)),
+            ("a b", 2, None, None),
+            ("", 0, Some("a"), None),
+        ] {
+            let ids: Vec<&str> = queue.split_whitespace().collect();
+            assert_eq!(queue_row_to_remove(&ids, index, song), row, "{song:?} at {index} of {queue}");
+        }
+    }
+
+    #[test]
+    fn a_remove_command_from_an_old_and_to_an_old_version_still_works() {
+        let named = r#"{"type":"remove_from_queue","index":3,"song_id":"a"}"#;
+        let plain = r#"{"type":"remove_from_queue","index":3}"#;
+        for json in [named, plain] {
+            let command: ConnectCommand = serde_json::from_str(json).unwrap();
+            assert_eq!(serde_json::to_string(&command).unwrap(), json);
+        }
+
+        /// The command as clients before the name read it.
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "type", rename_all = "snake_case")]
+        enum Old {
+            RemoveFromQueue { index: usize },
+        }
+        for json in [named, plain] {
+            assert_eq!(serde_json::from_str::<Old>(json).unwrap(), Old::RemoveFromQueue { index: 3 });
+        }
+    }
+
+    #[test]
+    fn a_song_that_returns_is_played_next_by_an_older_device() {
+        let returns = r#"{"type":"enqueue_next","song_ids":["a"],"taken_out":2}"#;
+        let plain = r#"{"type":"enqueue_next","song_ids":["a"]}"#;
+        for (json, copies) in [(returns, Some(2)), (plain, None)] {
+            let command: ConnectCommand = serde_json::from_str(json).unwrap();
+            assert_eq!(serde_json::to_string(&command).unwrap(), json);
+            assert_eq!(command, ConnectCommand::EnqueueNext { song_ids: vec!["a".into()], taken_out: copies });
+        }
+
+        /// The command as clients before the places read it.
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "type", rename_all = "snake_case")]
+        enum Old {
+            EnqueueNext { song_ids: Vec<String> },
+        }
+        for json in [returns, plain] {
+            let old = Old::EnqueueNext { song_ids: vec!["a".into()] };
+            assert_eq!(serde_json::from_str::<Old>(json).unwrap(), old);
+        }
+    }
+
+    #[test]
     fn connect_2_commands_and_messages_roundtrip_serde() {
         let cmds = vec![
             ConnectCommand::SetMute { muted: true },
@@ -758,11 +1158,12 @@ mod tests {
             ConnectCommand::JumpToQueueIndex { index: 3 },
             ConnectCommand::EnqueueNext {
                 song_ids: vec!["a".into(), "b".into()],
+                taken_out: None,
             },
             ConnectCommand::EnqueueLast {
                 song_ids: vec!["c".into()],
             },
-            ConnectCommand::RemoveFromQueue { index: 1 },
+            ConnectCommand::RemoveFromQueue { index: 1, song_id: None },
             ConnectCommand::SetEndless { enabled: true },
             ConnectCommand::ReplaceUpcoming {
                 song_ids: vec!["d".into(), "e".into()],
@@ -781,6 +1182,7 @@ mod tests {
             ConnectClientMessage::TransferTo {
                 target_device_id: "phone-1".into(),
                 snapshot: base_snapshot(false),
+                move_id: None,
             },
         ];
         for msg in msgs {

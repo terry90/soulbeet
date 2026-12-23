@@ -7,11 +7,10 @@ use super::panel::{
     utc_time, BadgeTone, LoadError, Loading, Messages, SettingBadge, SettingList, SettingRow,
     SettingsSection, FORM_SECONDARY_BUTTON_CLASS, REMOVE_BUTTON_CLASS,
 };
-use super::toggle::Toggle;
 use crate::auth::use_auth;
 use crate::components::error_display::current_translator;
 use crate::components::mcp_access::{copy_text_to_clipboard, load_access, Access};
-use crate::{friendly_error, use_i18n, ConfirmModal};
+use crate::{friendly_error, use_i18n, ConfirmModal, Toggle};
 
 /// The page's origin, `https://music.example.com`. Empty until the first
 /// effect runs, which happens only in the browser, so the server render and
@@ -424,7 +423,7 @@ mod tests {
     fn turning_deletion_on_asks_with_the_apps_name() {
         assert_eq!(
             enable_deletion_message("claude.ai"),
-            "Let claude.ai manage library files (delete, move between folders, and re-tag)? Before deleting, moving or re-tagging tracks it has to ask you first. While this is on it can also run your rating sync, which deletes the songs you rated 1 star when auto-delete is on, and keep a discovery track, which replaces an earlier copy of the song. Deletions are limited to at most 100 tracks in any 24 hours, for all your connected apps together. Deleted files cannot be restored."
+            "Let claude.ai manage library files (delete, move between folders, and re-tag)? Before deleting, moving or re-tagging tracks it has to ask you first. While this is on it can also run your rating sync, which deletes the songs you rated one star when one-star deletion is on, and keep a discovery track, which replaces an earlier copy of the song. Deletions are limited to at most 100 tracks in any 24 hours, for all your connected apps together. Deleted files cannot be restored."
         );
     }
 

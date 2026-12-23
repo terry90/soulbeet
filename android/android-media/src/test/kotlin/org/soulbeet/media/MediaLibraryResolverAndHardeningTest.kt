@@ -143,6 +143,25 @@ class MediaLibraryResolverAndHardeningTest {
         assertEquals(0, fallback.startIndex)
     }
 
+    /** A queue can come from another device. Only a song with a row here can show a heart or a rating. */
+    @Test
+    fun aMovedSongWithoutARowHereNeverStandsInThePlayer() = runTest {
+        val core = FakeCoreClient()
+        core.tracksById["own"] = FakeCoreClient.sampleTrack("own", starred = true, userRating = 4L)
+        val moved = listOf("unknown", "own").map { FakeCoreClient.sampleTrack(it) }
+            .map { AutoBrowseTree.mapTrack(it, authority) }
+        suspend fun play(startIndex: Int) =
+            MediaLibraryResolver.resolveSetMediaItems(core, moved, startIndex, startPositionMs = 5_000, authority)
+
+        val own = play(1)
+        assertEquals(listOf("own") to 0, own.items.map { it.mediaId } to own.startIndex)
+        val extras = checkNotNull(own.items.single().mediaMetadata.extras)
+        assertTrue(extras.getBoolean(AutoBrowseTree.EXTRA_IS_STARRED))
+        assertEquals(4, extras.getInt(AutoBrowseTree.EXTRA_RATING))
+
+        assertEquals(emptyList<MediaItem>(), play(0).items)
+    }
+
     @Test
     fun tappingContextualTrackExpandsSiblingQueueAtTappedIndexAndResolvesSourceLabel() = runTest {
         val core = FakeCoreClient()
@@ -469,7 +488,7 @@ class MediaLibraryResolverAndHardeningTest {
             if (action == StarredAction.PLAY) assertEquals(0, queue.startIndex)
         }
 
-        core.voiceSearchHandler = { FfiVoiceMatchResult(FfiVoiceMatchKind.PLAYLIST, parent, "Starred", ids, 1uL) }
+        core.voiceSearchHandler = { FfiVoiceMatchResult(FfiVoiceMatchKind.PLAYLIST, parent, "Favorites", ids, 1uL) }
         val voice = play(MediaItem.Builder().setRequestMetadata(
             MediaItem.RequestMetadata.Builder().setSearchQuery("play my liked songs").build(),
         ).build())
@@ -530,14 +549,18 @@ class MediaLibraryResolverAndHardeningTest {
         core.childrenByParent[AutoBrowseTree.FOR_YOU_DRIVE_MIX] = nodes
         core.childrenByParent[AutoBrowseTree.PLAYLIST_STARRED] = nodes
         core.childrenByParent[AutoBrowseTree.RADIO_SHUFFLE] = nodes
-        core.childrenByParent["radio:mood:upbeat"] = nodes
+        core.childrenByParent["radio:mood:late_night_calm"] = nodes
+        core.childrenByParent[AutoBrowseTree.TAB_RADIO] = listOf(
+            FakeCoreClient.browseNode("radio:mood:upbeat_sunny", "Animado y soleado", FfiAutoNodeKind.RADIO_SEED),
+            FakeCoreClient.browseNode("radio:mood:late_night_calm", "Calma nocturna", FfiAutoNodeKind.RADIO_SEED),
+        )
         core.childrenByParent["radio:genre:Synthwave"] = nodes
 
         for ((containerId, expectedLabel) in listOf(
             AutoBrowseTree.FOR_YOU_DRIVE_MIX to "Drive Mix",
-            AutoBrowseTree.PLAYLIST_STARRED to "Starred",
+            AutoBrowseTree.PLAYLIST_STARRED to "Favorites",
             AutoBrowseTree.RADIO_SHUFFLE to "Library Shuffle",
-            "radio:mood:upbeat" to "Upbeat Radio",
+            "radio:mood:late_night_calm" to "Calma nocturna",
             "radio:genre:Synthwave" to "Synthwave Radio",
         )) {
             val res = MediaLibraryResolver.resolveSetMediaItems(
@@ -869,7 +892,7 @@ class MediaLibraryResolverAndHardeningTest {
                 FakeCoreClient.browseNode("playlist:dm1", "Daily Mix 1", FfiAutoNodeKind.PLAYLIST),
             )
             childrenByParent[AutoBrowseTree.TAB_PLAYLISTS] = listOf(
-                FakeCoreClient.browseNode("playlist:starred", "Starred", FfiAutoNodeKind.PLAYLIST),
+                FakeCoreClient.browseNode("playlist:starred", "Favorites", FfiAutoNodeKind.PLAYLIST),
             )
         }
         var nowMs = 10_000L

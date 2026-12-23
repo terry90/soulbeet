@@ -309,6 +309,11 @@ impl SubsonicClient {
         Ok(payload.search_result3.map(|r| r.song).unwrap_or_default())
     }
 
+    pub(crate) async fn ping(&self) -> CoreResult<()> {
+        let _: EmptyPayload = self.get_json("ping", &[]).await?;
+        Ok(())
+    }
+
     pub async fn scrobble(
         &self,
         song_id: &str,

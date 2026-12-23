@@ -25,7 +25,7 @@ pub const AUTOPLAY_BLOCKED_RESUME_TOOLTIP: &str =
 
 /// Safely resolves the active Dioxus [`Translator`] if called inside a Dioxus runtime,
 /// falling back to English (`Locale::En`) in unit tests or non-UI contexts.
-pub(crate) fn active_translator() -> Translator {
+pub fn active_translator() -> Translator {
     dioxus::core::Runtime::try_current()
         .and_then(|_| dioxus::prelude::try_consume_context::<dioxus::prelude::Signal<Locale>>())
         .map(|sig| Translator(sig()))
@@ -556,20 +556,6 @@ pub fn format_profile_phase_short_localized(phase: ProfilePhase, t: Translator) 
         ProfilePhase::Downloading => t.nav_prep_downloading(),
         ProfilePhase::Importing => t.nav_prep_importing(),
         ProfilePhase::Done | ProfilePhase::Skipped => t.nav_prep_ready(),
-    }
-}
-
-/// Formats a `ProfilePhase` into its localized full status phrase.
-pub fn format_profile_phase_full_localized(phase: ProfilePhase, t: Translator) -> &'static str {
-    match phase {
-        ProfilePhase::Waiting => t.discover_phase_waiting(),
-        ProfilePhase::PullingCandidates => t.discover_phase_pulling_candidates(),
-        ProfilePhase::GeneratingRecommendations => t.discover_phase_generating_recommendations(),
-        ProfilePhase::SearchingSoulseek => t.discover_phase_searching_soulseek(),
-        ProfilePhase::Downloading => t.discover_phase_downloading(),
-        ProfilePhase::Importing => t.discover_phase_importing(),
-        ProfilePhase::Done => t.discover_phase_done(),
-        ProfilePhase::Skipped => t.discover_phase_skipped(),
     }
 }
 

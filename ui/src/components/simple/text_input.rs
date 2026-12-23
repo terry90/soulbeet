@@ -1,5 +1,7 @@
 use dioxus::prelude::*;
 
+use super::{use_own_text, OwnText};
+
 /// The look of the app's form fields, text inputs and selects alike.
 pub const FIELD_CLASS: &str = "w-full min-h-[40px] h-[40px] px-3 rounded-[8px] bg-beet-surface border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-sm text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors";
 
@@ -9,10 +11,14 @@ pub enum FieldLook {
     /// A form field, as [`FIELD_CLASS`].
     #[default]
     Form,
+    /// A form field as high as a finger, in windows and cards.
+    Tall,
     /// A smaller field in a list item being edited.
     Compact,
     /// The login form's field.
     Login,
+    /// A field on a card, as high as the buttons beside it.
+    Card,
     /// A borderless field that fills a row of the search bar. Its text
     /// colour comes from the added classes.
     Bar,
@@ -22,8 +28,10 @@ impl FieldLook {
     fn class(self) -> &'static str {
         match self {
             FieldLook::Form => FIELD_CLASS,
+            FieldLook::Tall => "w-full h-[44px] px-[14px] rounded-[8px] bg-beet-sunken border border-beet-border-default focus:border-beet-leaf-solid/60 aria-invalid:border-beet-crimson-text disabled:text-beet-text-secondary focus:outline-none text-[15px] text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors",
             FieldLook::Compact => "w-full min-h-[36px] h-[36px] px-3 rounded-[8px] bg-beet-surface border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-sm text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors",
-            FieldLook::Login => "w-full min-h-[40px] h-[40px] px-3 rounded-[8px] bg-beet-surface border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-[14px] text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors",
+            FieldLook::Login => "w-full min-h-[44px] h-[44px] px-[13px] rounded-[8px] bg-beet-surface border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-[14px] text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors",
+            FieldLook::Card => "w-full min-h-[44px] h-[44px] px-[12px] rounded-[8px] bg-beet-canvas border border-beet-border-default focus:border-beet-leaf-solid focus:outline-hidden focus-visible:shadow-none text-[14px] text-beet-text-primary read-only:cursor-wait transition-colors",
             FieldLook::Bar => "flex-1 min-w-0 h-[44px] p-0 bg-transparent border-0 rounded-none outline-none appearance-none text-sm text-beet-text-primary placeholder:text-beet-text-tertiary [&::-webkit-search-cancel-button]:hidden",
         }
     }
@@ -38,6 +46,8 @@ pub enum FieldKind {
     Password,
     /// Words to search for.
     Search,
+    /// A web address.
+    Link,
 }
 
 impl FieldKind {
@@ -46,6 +56,7 @@ impl FieldKind {
             FieldKind::Text => "text",
             FieldKind::Password => "password",
             FieldKind::Search => "search",
+            FieldKind::Link => "url",
         }
     }
 }
@@ -86,13 +97,17 @@ pub fn submitted_text(form: &FormData, name: &str) -> String {
 
 #[derive(Props, Clone, PartialEq)]
 pub struct TextInputProps {
-    /// The field's text, which `oninput` keeps up to date. Leave both out
-    /// for a field its form reads when submitted: the field then keeps
-    /// whatever is typed or filled in, and no render writes over it.
+    /// The field's text, which `oninput` keeps up to date. It is written into the field only when
+    /// somebody else changed it. Leave both out for a field its form reads when submitted: the
+    /// field then keeps whatever is typed or filled in, and no render writes over it.
     #[props(default, into)]
     pub value: Option<String>,
     #[props(default)]
     pub oninput: Option<EventHandler<String>>,
+    /// The first text of a field that keeps its own, without a `value`. The desktop window gets a
+    /// `value` back later than the next keys, which that would undo.
+    #[props(default, into)]
+    pub starts_with: Option<String>,
     #[props(into)]
     pub placeholder: String,
     /// The id a `label` names in its `for`.
@@ -112,6 +127,9 @@ pub struct TextInputProps {
     /// Automatically enabled for password fields and fields with `autofill`.
     #[props(default)]
     pub no_autocorrect: bool,
+    /// Keeps the text and the focus while nothing may be typed.
+    #[props(default)]
+    pub readonly: bool,
     /// What the Enter key on a phone keyboard says, such as "search".
     #[props(default)]
     pub enterkeyhint: Option<&'static str>,
@@ -120,6 +138,13 @@ pub struct TextInputProps {
     pub on_enter: Option<EventHandler>,
     #[props(default)]
     pub onmounted: Option<EventHandler<MountedEvent>>,
+    #[props(default)]
+    pub disabled: bool,
+    /// What is typed cannot be used, as the element `described_by` says.
+    #[props(default)]
+    pub invalid: bool,
+    #[props(default, into)]
+    pub described_by: Option<String>,
     #[props(default)]
     pub look: FieldLook,
     /// Classes added to the look's own.
@@ -137,6 +162,7 @@ pub fn TextInput(props: TextInputProps) -> Element {
         true => props.look.class().to_string(),
         false => format!("{} {}", props.look.class(), props.class),
     };
+    let OwnText { value, typed } = use_own_text(props.value);
     let disable_autocorrect =
         props.no_autocorrect || props.kind == FieldKind::Password || props.autofill.is_some();
     rsx! {
@@ -150,10 +176,15 @@ pub fn TextInput(props: TextInputProps) -> Element {
             autocapitalize: disable_autocorrect.then_some("none"),
             "autocorrect": disable_autocorrect.then_some("off"),
             spellcheck: disable_autocorrect.then_some("false"),
+            readonly: props.readonly,
             placeholder: props.placeholder,
             aria_label: props.aria_label,
-            value: props.value,
+            disabled: props.disabled,
+            aria_invalid: props.invalid.then_some("true"),
+            aria_describedby: props.described_by,
+            initial_value: props.starts_with,
             oninput: move |evt: Event<FormData>| {
+                typed.call(evt.value());
                 if let Some(oninput) = oninput {
                     oninput.call(evt.value());
                 }
@@ -168,6 +199,7 @@ pub fn TextInput(props: TextInputProps) -> Element {
                     onmounted.call(evt);
                 }
             },
+            ..value,
         }
     }
 }
@@ -313,7 +345,7 @@ mod tests {
             ),
             (
                 FieldLook::Login,
-                "w-full min-h-[40px] h-[40px] px-3 rounded-[8px] bg-beet-surface border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-[14px] text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors",
+                "w-full min-h-[44px] h-[44px] px-[13px] rounded-[8px] bg-beet-surface border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-[14px] text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors",
             ),
         ] {
             let html = render_look(look);

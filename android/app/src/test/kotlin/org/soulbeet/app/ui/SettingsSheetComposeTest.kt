@@ -1,19 +1,36 @@
 package org.soulbeet.app.ui
 
+import android.Manifest
+import android.app.Application
+import android.app.NotificationManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.inspector.WindowInspector
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.isToggleable
+import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -21,7 +38,14 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.test.core.app.ApplicationProvider
+import org.robolectric.Shadows.shadowOf
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -29,12 +53,21 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowSystemClock
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.DiscoveryHistoryState
+import org.soulbeet.app.data.LinkDeviceState
+import org.soulbeet.app.data.LinkDeviceView
+import org.soulbeet.app.data.LinkPhase
 import org.soulbeet.app.data.PersistedAppConfig
+import org.soulbeet.app.theme.LocalSoulbeetColors
+import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetTheme
+import org.soulbeet.app.ui.screens.LinkDeviceSheet
 import org.soulbeet.app.ui.screens.ListeningHistory
 import org.soulbeet.app.ui.screens.QueueSettings
+import org.soulbeet.app.ui.screens.SettingsDetail
+import org.soulbeet.app.ui.screens.SettingsLinkRow
 import org.soulbeet.app.ui.screens.SettingsSheet
 import org.soulbeet.app.ui.screens.SettingsToggle
 import org.soulbeet.app.ui.screens.StorageLimit
@@ -42,6 +75,7 @@ import org.soulbeet.app.ui.screens.VolumeSettings
 import org.soulbeet.app.ui.screens.VolumeSwitch
 import org.soulbeet.core.FfiCacheStats
 import org.soulbeet.core.FfiDiscoveryHistory
+import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -54,16 +88,28 @@ class SettingsSheetComposeTest {
         loading = false,
     )
 
+    /** The label of a page is its first line. */
+    private fun assertScope(label: String) {
+        composeRule.onNodeWithText(label).assertExists()
+        composeRule.onNodeWithText(if (label == "This device") "Your account" else "This device").assertDoesNotExist()
+    }
+
     private fun assertNoScopeHeadings() {
         composeRule.onNodeWithText("Your account").assertDoesNotExist()
         composeRule.onNodeWithText("This device").assertDoesNotExist()
     }
 
-    private fun showSettings(writes: MutableList<String>) {
+    private fun showSettings(
+        writes: MutableList<String>,
+        config: PersistedAppConfig = PersistedAppConfig(),
+        over: @Composable () -> Unit = {},
+        linkDeviceOpen: () -> Boolean = { false },
+        state: AppUiState = AppUiState(config = config),
+    ) {
         composeRule.setContent {
             SoulbeetTheme {
                 SettingsSheet(
-                    state = AppUiState(),
+                    state = state,
                     onDismiss = { writes += "dismiss" },
                     onToggleOled = { writes += "oled" },
                     onSelectAutoSecondaryAction = { writes += "car" },
@@ -87,13 +133,119 @@ class SettingsSheetComposeTest {
                     onRetryAcceptShares = {},
                     onOpenShareHistory = {},
                     onOpenChangePassword = {},
+                    linkDeviceOpen = linkDeviceOpen(),
+                    onOpenLinkDevice = { writes += "link" },
                     onDismissChangePassword = {},
                     onSubmitChangePassword = { _, _ -> },
                     onTriggerSync = { writes += "sync" },
                     onDrainOutbox = { writes += "send" },
                     onSignOut = { writes += "disconnect" },
                 )
+                over()
             }
+        }
+    }
+
+    private fun openAccount() {
+        composeRule.onNode(hasSetTextAction()).performTextInput("link a dev")
+        composeRule.onNodeWithText("Account").performScrollTo().performClick()
+    }
+
+    /** Disconnect lies where Cancel and Done of the sheet were. */
+    @Test
+    fun aSecondTapOnTheButtonThatClosedTheSheetDoesNotAskToDisconnect() {
+        val linked = LinkDeviceView(LinkPhase.Linked("Living room TV"), lastsSecs = 90)
+        val waiting = LinkDeviceView(LinkPhase.Creating)
+        var link by mutableStateOf<LinkDeviceState?>(null)
+        showSettings(
+            mutableListOf(),
+            over = {
+                link?.let { LinkDeviceSheet(it, onClose = { link = null }, onAgain = {}, onCheck = {}) }
+            },
+            linkDeviceOpen = { link != null },
+        )
+        openAccount()
+        val asks = composeRule.onNodeWithText("Disconnect from server?")
+        for ((view, leave) in listOf(waiting to "Cancel", linked to "Done")) {
+            composeRule.runOnIdle { link = LinkDeviceState("alice", "https://music.example.com", false, view) }
+            composeRule.focusSheet()
+            composeRule.mainClock.autoAdvance = false
+            composeRule.onNode(hasText(leave) and hasClickAction()).performClick()
+            composeRule.mainClock.advanceTimeByFrame()
+            composeRule.runOnIdle { assertNotNull("$leave closes with a movement", link) }
+            composeRule.mainClock.autoAdvance = true
+            composeRule.waitUntil { link == null }
+            val disconnect = composeRule.onNodeWithText("Disconnect from server").performScrollTo()
+            disconnect.performClick()
+            asks.assertDoesNotExist()
+            ShadowSystemClock.advanceBy(Duration.ofMillis(501))
+            disconnect.performClick()
+            asks.assertExists()
+            composeRule.onNodeWithText("Cancel").performClick()
+        }
+    }
+
+    @Test
+    fun alertsAllowedInAndroidShowOnceTheListenerIsBack() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val android = shadowOf(app.getSystemService(NotificationManager::class.java))
+        android.setNotificationsEnabled(false)
+        lateinit var lifecycle: LifecycleRegistry
+        showSettings(
+            mutableListOf(),
+            over = { lifecycle = LocalLifecycleOwner.current.lifecycle as LifecycleRegistry },
+            state = AppUiState(shareNotificationPreferenceLoaded = true),
+        )
+        composeRule.onNodeWithText("General").performScrollTo().performClick()
+        val alerts = composeRule.onNode(isToggleable() and hasText("Shared music alerts"))
+        alerts.performScrollTo().assertIsOff()
+        composeRule.onNodeWithText("Open Android settings").assertExists()
+
+        composeRule.runOnIdle { lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE) }
+        android.setNotificationsEnabled(true)
+        composeRule.runOnIdle { lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_RESUME) }
+
+        alerts.assertIsOn()
+        composeRule.onNodeWithText("Open Android settings").assertDoesNotExist()
+    }
+
+    @Test
+    fun linkingStaysInItsPlaceWhileOffline() {
+        val writes = mutableListOf<String>()
+        showSettings(writes, PersistedAppConfig(username = "alice", offlineOnly = true))
+        openAccount()
+        composeRule.onNodeWithText("Link a Device").performScrollTo().assertIsNotEnabled()
+        composeRule.onNodeWithText("Go online to make changes to your account.").assertExists()
+        composeRule.runOnIdle { assertTrue(writes.isEmpty()) }
+    }
+
+    @Test
+    fun theLettersOfALinkRowAreWhole() {
+        val lines = listOf("Link a Device", "phone, computer or TV on its own line")
+        composeRule.setContent {
+            SoulbeetTheme {
+                Column(Modifier.background(Color.Black)) {
+                    SettingsLinkRow(lines[0], lines[1], onClick = {})
+                    Text(lines[0], style = LocalSoulbeetTypography.current.body, color = LocalSoulbeetColors.current.textPrimary)
+                    SettingsDetail(lines[1])
+                }
+            }
+        }
+        for (line in lines) {
+            val (inRow, alone) = composeRule.onAllNodesWithText(line, useUnmergedTree = true).fetchSemanticsNodes()
+                .map { composeRule.pixels(it.boundsInWindow) }
+            assertArrayEquals(line, alone, inRow)
+        }
+    }
+
+    private fun ComposeTestRule.pixels(area: Rect): IntArray = runOnIdle {
+        val window = WindowInspector.getGlobalWindowViews().last()
+        val picture = Bitmap.createBitmap(window.width, window.height, Bitmap.Config.ARGB_8888)
+        window.draw(Canvas(picture))
+        val (width, height) = area.width.toInt() to area.height.toInt()
+        IntArray(width * height).also {
+            picture.getPixels(it, 0, width, area.left.toInt(), area.top.toInt(), width, height)
         }
     }
 
@@ -132,14 +284,18 @@ class SettingsSheetComposeTest {
     }
 
     @Test
-    fun generalKeepsVolumeLanguageAndAndroidAutoWithoutScopeHeadings() {
+    fun generalKeepsVolumeLanguageAndAndroidAutoUnderTheirScopes() {
         val writes = mutableListOf<String>()
         showSettings(writes)
         composeRule.onNodeWithText("General").performScrollTo().performClick()
-        assertNoScopeHeadings()
-        composeRule.onNodeWithText("Volume method").performScrollTo().performClick()
-        assertNoScopeHeadings()
+        composeRule.onNodeWithText("This device").assertExists()
+        composeRule.onNodeWithText("Your account").assertExists()
+        composeRule.onNodeWithContentDescription("Volume method", substring = true).performScrollTo().performClick()
+        assertScope("This device")
         composeRule.onNodeWithText("Song").assertIsSelected()
+        composeRule.onNodeWithContentDescription("Back to General").performClick()
+        composeRule.onNodeWithText("Queue and radio").performScrollTo().performClick()
+        assertScope("Your account")
         composeRule.onNodeWithContentDescription("Back to General").performClick()
         composeRule.onNodeWithText("Display language").performScrollTo().assertExists()
         composeRule.onNodeWithText("Android Auto shortcut").performScrollTo().assertExists()
@@ -274,5 +430,16 @@ class SettingsSheetComposeTest {
         composeRule.onNodeWithText("Restore defaults").performClick()
         composeRule.onNodeWithText("Save").performClick()
         composeRule.runOnIdle { assertEquals(listOf("batch 12", "remaining 4", "timing"), edits) }
+    }
+
+    @Test
+    fun searchFindsLinkADeviceAndTheRowNamesTheTv() {
+        val writes = mutableListOf<String>()
+        showSettings(writes)
+        composeRule.onNode(hasSetTextAction()).performTextInput("link a dev")
+        composeRule.onNodeWithText("Account").performScrollTo().performClick()
+        composeRule.onNodeWithText("on a phone, computer or TV.", substring = true).performScrollTo().assertExists()
+        composeRule.onNodeWithText("Link a Device").assertHeightIsAtLeast(48.dp).performClick()
+        composeRule.runOnIdle { assertEquals(listOf("link"), writes) }
     }
 }

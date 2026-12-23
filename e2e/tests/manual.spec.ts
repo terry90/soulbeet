@@ -1,9 +1,16 @@
-// Manual source selection: "Search sources" opens the download options view
-// where the user inspects candidate groups and picks tracks to download into
-// their personal library folder.
+// Manual source selection: "Download options" lists the sources, where the user picks tracks to
+// download into their personal library folder.
 
 import { expect, test } from '@playwright/test';
-import { freshSession, performSearch, searchTrackSources } from '../helpers/app.js';
+import {
+  catalogRow,
+  downloadOptions,
+  downloadSource,
+  freshSession,
+  performSearch,
+  searchTrackSources,
+  sourceCards,
+} from '../helpers/app.js';
 import { expectFileAppears, importedTrackPath } from '../helpers/files.js';
 import { glassAtlas, maritime } from '../fixtures/dataset.js';
 
@@ -14,17 +21,14 @@ test('lists scored sources and downloads a hand-picked track', async ({ context,
 
   await performSearch(page, maritime.tracks[0]!.title, 'TRACK');
 
-  const row = page.locator('li').filter({ hasText: maritime.tracks[0]!.title }).first();
+  const row = catalogRow(page, maritime.tracks[0]!.title);
   await searchTrackSources(row);
 
-  // The options view shows the scored groups; the top one carries the badge
-  // and the lossless quality details (bit depth / sample rate).
-  await expect(page.getByText('Download Options')).toBeVisible();
-  await expect(page.getByText('Best match')).toBeVisible({ timeout: 60_000 });
-  await expect(page.getByText('FLAC 16/44.1').first()).toBeVisible();
-
-  await page.getByRole('button', { name: 'Select All' }).first().click();
-  await page.getByRole('button', { name: 'Start download' }).click();
+  // The best source is the first one and says its bit depth and sample rate.
+  await expect(downloadOptions(page)).toBeVisible();
+  const source = sourceCards(page, 'Soulseek').first();
+  await expect(source.getByText('FLAC 16/44.1')).toBeVisible({ timeout: 60_000 });
+  await downloadSource(page, source);
 
   const imported = importedTrackPath(
     folder.name,
@@ -41,9 +45,9 @@ test('returns to search results from the options view', async ({ context, page }
 
   await performSearch(page, glassAtlas.title, 'ALBUM');
 
-  const card = page.locator('li').filter({ hasText: glassAtlas.title }).first();
-  await card.getByRole('button', { name: 'Search sources' }).click();
-  await expect(page.getByText('Download Options')).toBeVisible();
+  const card = catalogRow(page, glassAtlas.title);
+  await searchTrackSources(card);
+  await expect(downloadOptions(page)).toBeVisible();
 
   await page.getByRole('button', { name: 'Back' }).click();
   await expect(page.getByRole('heading', { name: 'Catalog', exact: true })).toBeVisible();

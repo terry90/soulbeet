@@ -1772,12 +1772,12 @@ async fn create_share_notifications_in(
             (title, body)
         } else if n == 1 {
             (
-                format!("{sender_name} shared a track"),
+                format!("{sender_name} shared a song"),
                 format!("{lead_title} · {lead_artist}"),
             )
         } else {
             (
-                format!("{sender_name} shared {n} tracks"),
+                format!("{sender_name} shared {n} songs"),
                 format!("{lead_title} and {} more", n - 1),
             )
         };
@@ -3595,7 +3595,7 @@ mod tests {
         .await;
         assert_eq!(created.len(), 1);
         assert_eq!(created[0].0, "bob");
-        assert_eq!(created[0].1.title, "alice shared a track");
+        assert_eq!(created[0].1.title, "alice shared a song");
         assert_eq!(created[0].1.body, "Teardrop · Massive Attack");
         let p1 = created[0].1.share_payload().unwrap();
         assert!(!p1.is_album);
@@ -3649,7 +3649,7 @@ mod tests {
         )
         .await;
         assert_eq!(created3.len(), 1);
-        assert_eq!(created3[0].1.title, "Someone shared 2 tracks");
+        assert_eq!(created3[0].1.title, "Someone shared 2 songs");
         assert_eq!(created3[0].1.body, "Song One and 1 more");
         assert!(!created3[0].1.share_payload().unwrap().is_album);
 
@@ -3876,7 +3876,7 @@ mod tests {
         assert_eq!(report.created_notifications.len(), 1);
 
         // Delete the sender account through the real user deletion pipeline.
-        crate::server_fns::user::delete_user_in(&lib.db, &acq.queue, "alice")
+        crate::server_fns::user::delete_user_in(&lib.db, &acq.queue, "bob", "alice")
             .await
             .unwrap();
         assert!(User::find_by_id_in(&lib.db, "alice").await.unwrap().is_none());

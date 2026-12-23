@@ -1,6 +1,7 @@
 package org.soulbeet.app.data
 
 import java.util.Locale
+import org.json.JSONArray
 
 enum class AudioAnalysisTierUi(val wireValue: String) {
     FULL_AUDIO("full_audio"),
@@ -246,45 +247,13 @@ data class VibeCapabilitiesUi(
     val presets: List<VibePresetUi> = defaultVibePresets(),
 )
 
-fun defaultVibePresets(): List<VibePresetUi> = listOf(
-    VibePresetUi(
-        id = "late_night_calm",
-        title = "Late Night Calm",
-        subtitle = "Soft, unhurried tracks for quiet hours",
-        filter = VibeFilterUi(
-            energyMax = 45,
-            bpmMax = 105,
-            feels = listOf(VibeFeelUi.CHILL, VibeFeelUi.LATE_NIGHT),
-        ),
-    ),
-    VibePresetUi(
-        id = "upbeat_sunny",
-        title = "Upbeat & Sunny",
-        subtitle = "Bright grooves and feel-good momentum",
-        filter = VibeFilterUi(
-            energyMin = 55,
-            bpmMin = 105,
-            feels = listOf(VibeFeelUi.UPBEAT),
-        ),
-    ),
-    VibePresetUi(
-        id = "focus_instrumental",
-        title = "Focus Instrumental",
-        subtitle = "Steady instrumentals that stay out of your way",
-        filter = VibeFilterUi(
-            energyMax = 60,
-            feels = listOf(VibeFeelUi.INSTRUMENTAL),
-        ),
-    ),
-    VibePresetUi(
-        id = "deep_cuts",
-        title = "Deep Cuts",
-        subtitle = "Beloved tracks you have not played in a while",
-        filter = VibeFilterUi(
-            rotation = VibeRotationUi.REDISCOVER,
-        ),
-    ),
-)
+/** The moods for a server that names none. */
+fun defaultVibePresets(): List<VibePresetUi> = quickMoods
+
+private val quickMoods: List<VibePresetUi> by lazy {
+    val listed = checkNotNull(VibePresetUi::class.java.getResource("/quick_moods.json")).readText()
+    SoulbeetApiClient.parseVibePresets(JSONArray(listed))
+}
 
 data class VibePreviewResponseUi(
     val matchingCount: Int,

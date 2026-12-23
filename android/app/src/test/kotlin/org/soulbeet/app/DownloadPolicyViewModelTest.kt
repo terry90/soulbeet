@@ -2,16 +2,14 @@ package org.soulbeet.app
 
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -27,14 +25,17 @@ import org.soulbeet.corebindings.SoulbeetCoreProvider
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class DownloadPolicyViewModelTest {
+    private val dispatcher = StandardTestDispatcher()
+
+    @get:Rule
+    val models = MainViewModelRule(dispatcher)
+
     @Test
-    fun cleanupReselectionAndRefusedReductionsKeepThePreviousLimit() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        Dispatchers.setMain(dispatcher)
+    fun cleanupReselectionAndRefusedReductionsKeepThePreviousLimit() = runTest(dispatcher) {
         SoulbeetCoreProvider.clear()
         try {
             val app = ApplicationProvider.getApplicationContext<Application>()
-            val model = MainViewModel(app)
+            val model = models.own(MainViewModel(app))
             model.ioDispatcher = dispatcher
             model.uiState.first { !it.isBooting }
             val saved = AppPreferencesStore(app).getSnapshot().cacheMaxAudioBytes
@@ -69,7 +70,6 @@ class DownloadPolicyViewModelTest {
             assertEquals(saved, AppPreferencesStore(app).getSnapshot().cacheMaxAudioBytes)
         } finally {
             SoulbeetCoreProvider.clear()
-            Dispatchers.resetMain()
         }
     }
 }

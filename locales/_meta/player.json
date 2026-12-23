@@ -22,17 +22,41 @@
   "player.radio": {
     "slot": "now_playing_utility",
     "max_chars": 14,
-    "context": "Button label to start track radio"
+    "context": "Button label to start track radio",
+    "android": "app"
+  },
+  "player.keep_failed": {
+    "context": "A Discovery song could not be kept. Its three buttons are back. {error} is a short sentence",
+    "android": "app"
+  },
+  "player.rating_failed": {
+    "context": "The stars of a song could not be saved, they show again what they were before. {error} is a short sentence",
+    "android": "app"
+  },
+  "player.decisions_failed": {
+    "context": "The server refused several Keeps or hearts at once, often from a time without a connection. The songs wait for a decision again or have their old heart",
+    "android": "app"
+  },
+  "player.rating_newer_kept": {
+    "context": "A rating given without a connection was not sent, because the song got another one on another device or in Navidrome since",
+    "android": "app"
+  },
+  "player.rating_old_star_not_sent": {
+    "context": "After an update. One star from the version before was not sent, because songs with one star may be deleted and nobody knows whether the song was rated again since",
+    "android": "app"
+  },
+  "player.ratings_not_sent": {
+    "context": "Like player.rating_newer_kept or player.rating_old_star_not_sent, for several songs at once",
+    "android": "app"
+  },
+  "player.change_not_saved": {
+    "context": "A button on the lock screen or in the car did nothing, because the change could not be written down on the phone",
+    "android": "media"
   },
   "player.share": {
     "slot": "now_playing_utility",
     "max_chars": 14,
     "context": "Button label to share the current track or album"
-  },
-  "player.inspect": {
-    "slot": "now_playing_utility",
-    "max_chars": 14,
-    "context": "Button label to inspect audio stream and metadata details"
   },
   "player.inspector_tab": {
     "slot": "now_playing_utility",
@@ -42,18 +66,17 @@
   "player.play_here": {
     "slot": "device_action",
     "max_chars": 24,
-    "context": "Action to transfer remote playback back to this device"
-  },
-  "player.local": {
-    "slot": "compact_pill",
-    "max_chars": 18,
-    "context": "Badge indicating audio is playing locally on this device"
+    "context": "Action to transfer remote playback back to this device",
+    "android": "app"
   },
   "player.lossless": {
     "slot": "compact_pill",
     "max_chars": 18,
     "context": "Audio quality badge for lossless playback",
-    "protected_terms": ["Lossless"]
+    "protected_terms": [
+      "Lossless"
+    ],
+    "android": "app"
   },
   "player.play": {
     "slot": "player_control",
@@ -78,22 +101,36 @@
   "player.now_playing": {
     "slot": "panel_title",
     "max_chars": 24,
-    "context": "Heading for the active playback view"
+    "context": "Heading for the active playback view",
+    "android": "app"
   },
   "player.now_playing_upper": {
     "slot": "compact_pill",
     "max_chars": 18,
     "context": "Uppercase header label inside mobile Now Playing sheet"
   },
+  "player.playing_from": {
+    "slot": "android_eyebrow",
+    "max_chars": 24,
+    "context": "Small uppercase line above the name of the list that plays, in the full player",
+    "android": "app"
+  },
   "player.playing_on": {
     "slot": "status_banner",
     "max_chars": 40,
-    "context": "Banner showing which remote Connect device is currently playing"
+    "context": "Banner showing which remote Connect device is currently playing",
+    "android": "app"
   },
   "player.track_count": {
     "slot": "metadata_count",
     "max_chars": 24,
     "context": "Pluralized track count label"
+  },
+  "player.song_count": {
+    "slot": "metadata_count",
+    "max_chars": 24,
+    "context": "Over the queue",
+    "android": "app"
   },
   "player.queue_summary": {
     "slot": "status_subtitle",
@@ -104,78 +141,373 @@
     "slot": "inspector_note",
     "max_chars": 80,
     "context": "Rich-text audio pipeline notice showing quality and backend",
-    "tags": ["strong", "code"]
+    "tags": [
+      "strong",
+      "code"
+    ]
   },
-  "player.connect_brand": {
-    "slot": "panel_title",
-    "max_chars": 24,
-    "context": "Brand heading for multi-device Connect popover",
-    "protected_terms": ["Soulbeet"]
+  "player.connect_reconnecting": {
+    "slot": "status",
+    "context": "In place of the name of the controlled device while the connection to it is gone for a moment",
+    "android": "app"
   },
-  "player.connect_offline_badge": {
-    "slot": "compact_pill",
-    "max_chars": 18,
-    "context": "Uppercase badge when Connect hub is offline"
+  "player.connect_not_reached": {
+    "slot": "android_toast",
+    "context": "A press while another device is controlled, and that device cannot be reached",
+    "android": "app"
   },
-  "player.connect_online_count": {
-    "slot": "compact_pill",
-    "max_chars": 18,
-    "context": "Uppercase badge showing count of online Connect devices"
+  "player.connect_lost": {
+    "slot": "android_toast",
+    "context": "The controlled device stayed away, and control ends",
+    "android": "app"
   },
-  "player.connect_this_device": {
-    "slot": "compact_pill",
-    "max_chars": 18,
-    "context": "Parenthetical badge indicating the current device in Connect list"
+  "player.connect_back_here": {
+    "slot": "android_toast",
+    "context": "The listener ends control while the other device is away, and nothing of its music is known here",
+    "android": "app"
   },
-  "player.connect_active_badge": {
-    "slot": "compact_pill",
-    "max_chars": 18,
-    "context": "Uppercase badge for active Connect playback device"
+  "player.devices_title": {
+    "context": "Title of the sheet with the devices of this account",
+    "android": "app"
   },
-  "player.connect_controlling_badge": {
-    "slot": "compact_pill",
-    "max_chars": 18,
-    "context": "Uppercase badge for remotely controlled Connect device"
+  "player.devices_move_to": {
+    "context": "Above a list of devices. A tap on one moves the music there",
+    "android": "app"
   },
-  "player.connect_transfer": {
-    "slot": "compact_pill",
-    "max_chars": 18,
-    "context": "Compact button to transfer playback to another Connect device"
+  "player.devices_control_another": {
+    "context": "Above a list of devices when nothing plays here. A tap on one controls it",
+    "android": "app"
+  },
+  "player.devices_paused_on": {
+    "context": "The music is paused on another device",
+    "android": "app"
+  },
+  "player.devices_moving_to": {
+    "context": "The music is on its way to another device",
+    "android": "app"
+  },
+  "player.devices_moving_here": {
+    "context": "The music is on its way from another device to this one",
+    "android": "app"
+  },
+  "player.devices_paused_moment": {
+    "context": "Under \"Moving to Kitchen…\"",
+    "android": "app"
+  },
+  "player.devices_paused_moment_on": {
+    "context": "Under \"Moving to Kitchen…\", {device} is where the music was",
+    "android": "app"
+  },
+  "player.devices_stays_paused": {
+    "context": "Under \"Moving to Kitchen…\" when the song was paused before",
+    "android": "app"
+  },
+  "player.devices_control_from_here": {
+    "context": "Under \"Playing on Kitchen\"",
+    "android": "app"
+  },
+  "player.devices_no_answer": {
+    "context": "The music did not arrive on another device",
+    "android": "app"
+  },
+  "player.devices_no_answer_here": {
+    "context": "One line above the player",
+    "android": "app"
+  },
+  "player.devices_paused_on_at": {
+    "context": "{time} is the place in the song, such as 01:44",
+    "android": "app"
+  },
+  "player.devices_try_again": {
+    "context": "Button beside \"Play here\"",
+    "android": "app"
+  },
+  "player.devices_play_on": {
+    "context": "Button: the music goes on where it was",
+    "android": "app"
+  },
+  "player.devices_playing_this_browser": {
+    "context": "The music plays on the device of the listener"
+  },
+  "player.devices_paused_this_browser": {
+    "context": "The music is paused on the device of the listener"
+  },
+  "player.devices_paused_at_this_browser": {
+    "context": "Under \"Kitchen did not answer\". {time} is the place in the song, such as 01:44"
+  },
+  "player.devices_this_browser": {
+    "context": "The device of the listener in the list of devices"
+  },
+  "player.devices_rename_this_browser": {
+    "context": "Menu entry of that device"
+  },
+  "player.devices_leaves_this_browser": {
+    "context": "First sentence about a song in \"What should play there?\""
+  },
+  "player.devices_pauses_this_browser": {
+    "context": "Second sentence about the song that is there already in \"What should play there?\""
+  },
+  "player.devices_comes_this_browser": {
+    "context": "Command palette, while another device is controlled"
+  },
+  "player.devices_playing_this_computer": {
+    "context": "The music plays on the device of the listener"
+  },
+  "player.devices_paused_this_computer": {
+    "context": "The music is paused on the device of the listener"
+  },
+  "player.devices_paused_at_this_computer": {
+    "context": "Under \"Kitchen did not answer\". {time} is the place in the song, such as 01:44"
+  },
+  "player.devices_this_computer": {
+    "context": "The device of the listener in the list of devices"
+  },
+  "player.devices_rename_this_computer": {
+    "context": "Menu entry of that device"
+  },
+  "player.devices_leaves_this_computer": {
+    "context": "First sentence about a song in \"What should play there?\""
+  },
+  "player.devices_pauses_this_computer": {
+    "context": "Second sentence about the song that is there already in \"What should play there?\""
+  },
+  "player.devices_comes_this_computer": {
+    "context": "Command palette, while another device is controlled"
+  },
+  "player.devices_playing_this_phone": {
+    "context": "The music plays on the device of the listener",
+    "android": "app"
+  },
+  "player.devices_paused_this_phone": {
+    "context": "The music is paused on the device of the listener",
+    "android": "app"
+  },
+  "player.devices_paused_at_this_phone": {
+    "context": "Under \"Kitchen did not answer\". {time} is the place in the song, such as 01:44",
+    "android": "app"
+  },
+  "player.devices_this_phone": {
+    "context": "The device of the listener in the list of devices",
+    "android": "app"
+  },
+  "player.devices_rename_this_phone": {
+    "context": "Menu entry of that device",
+    "android": "app"
+  },
+  "player.devices_leaves_this_phone": {
+    "context": "First sentence about a song in \"What should play there?\"",
+    "android": "app"
+  },
+  "player.devices_pauses_this_phone": {
+    "context": "Second sentence about the song that is there already in \"What should play there?\"",
+    "android": "app"
+  },
+  "player.devices_nothing_here": {
+    "context": "The device of the listener has no music",
+    "android": "app"
+  },
+  "player.devices_nothing": {
+    "context": "A device in the list has no music",
+    "android": "app"
+  },
+  "player.devices_nothing_on": {
+    "context": "The device that is controlled has no music",
+    "android": "app"
+  },
+  "player.devices_leaves": {
+    "context": "First sentence about a song in \"What should play there?\"",
+    "android": "app"
+  },
+  "player.devices_comes_from": {
+    "context": "First sentence about a song in \"What should play here?\"",
+    "android": "app"
+  },
+  "player.devices_replaces": {
+    "context": "Second sentence about a song that moves",
+    "android": "app"
+  },
+  "player.devices_replaces_queue": {
+    "context": "Second sentence about a song that moves, when no song is known there",
+    "android": "app"
+  },
+  "player.devices_already_there": {
+    "context": "First sentence about the song another device holds",
+    "android": "app"
+  },
+  "player.devices_already_here": {
+    "context": "First sentence about the song this device holds",
+    "android": "app"
+  },
+  "player.devices_you_control": {
+    "context": "Second sentence about the song that is there already",
+    "android": "app"
+  },
+  "player.devices_keeps_playing": {
+    "context": "Second sentence about the song that is here already",
+    "android": "app"
+  },
+  "player.devices_own_queue": {
+    "context": "In place of a song that is not known",
+    "android": "app"
+  },
+  "player.devices_what_there": {
+    "context": "Under the name of a device that has music of its own",
+    "android": "app"
+  },
+  "player.devices_what_here": {
+    "context": "Under the name of this device when it has music of its own",
+    "android": "app"
+  },
+  "player.devices_another_browser": {
+    "context": "Before what a device does, when it is a browser like this one"
+  },
+  "player.devices_gone": {
+    "context": "A device left while the list is open",
+    "android": "app"
+  },
+  "player.devices_looking": {
+    "context": "In the place of the list",
+    "android": "app"
+  },
+  "player.devices_unreachable": {
+    "context": "In the place of the list",
+    "android": "app"
+  },
+  "player.devices_music_stays": {
+    "context": "Under \"Devices can’t be reached\"",
+    "android": "app"
+  },
+  "player.devices_tries_again": {
+    "context": "Under \"Devices can’t be reached\" when nothing plays here",
+    "android": "app"
+  },
+  "player.devices_none": {
+    "context": "In the place of the list",
+    "android": "app"
+  },
+  "player.devices_none_hint": {
+    "context": "Under \"No other device is online\"",
+    "android": "app"
+  },
+  "player.devices_control_only": {
+    "context": "Menu entry of a device",
+    "android": "app"
+  },
+  "player.devices_stop_controlling": {
+    "context": "Menu entry of this device and command",
+    "android": "app"
+  },
+  "player.devices_more": {
+    "context": "Label of the menu button of a device",
+    "android": "app"
+  },
+  "player.devices_renamed": {
+    "context": "After renaming",
+    "android": "app"
+  },
+  "player.devices_name_empty": {
+    "context": "After an empty name",
+    "android": "app"
+  },
+  "player.devices_move_to_device": {
+    "context": "Command palette"
+  },
+  "player.devices_control_device": {
+    "context": "Command palette"
+  },
+  "player.devices_offline": {
+    "context": "In the place of the list of devices",
+    "android": "app"
+  },
+  "player.devices_offline_hint": {
+    "context": "Under \"Offline mode is on\"",
+    "android": "app"
+  },
+  "player.devices_radio_queued": {
+    "context": "After \"Start Radio\" while another device is controlled"
   },
   "player.keep": {
     "slot": "compact_pill",
     "max_chars": 18,
-    "context": "Discovery curation button to keep track in library"
+    "context": "Discovery curation button to keep track in library",
+    "android": "app"
   },
   "player.drop": {
     "slot": "compact_pill",
     "max_chars": 18,
-    "context": "Discovery curation button to drop/dismiss track"
+    "context": "Discovery curation button to drop/dismiss track",
+    "android": "app"
+  },
+  "player.favorite_and_keep": {
+    "slot": "decision_button",
+    "max_chars": 30,
+    "context": "Button between Drop and Keep on a Discovery song: keeps it and adds it to the favorites. A line may break only before the middle word, so the other spaces are no-break spaces",
+    "android": "app"
+  },
+  "player.kept": {
+    "slot": "decision_button",
+    "max_chars": 14,
+    "context": "Shown for two seconds in the place of Keep after a Discovery song was kept",
+    "android": "app"
+  },
+  "player.favorited": {
+    "slot": "decision_button",
+    "max_chars": 16,
+    "context": "Button with a filled heart: this song is a favorite, a press takes it off",
+    "android": "app"
+  },
+  "player.favorite_track": {
+    "context": "Menu entry and tooltip: adds this song to the favorites",
+    "android": "app"
+  },
+  "player.unfavorite_track": {
+    "context": "Menu entry and tooltip: takes this song off the favorites",
+    "android": "app"
+  },
+  "player.remove": {
+    "slot": "decision_button",
+    "max_chars": 14,
+    "context": "Button in the place of Drop for a song of the library: asks before it is removed",
+    "android": "app"
+  },
+  "player.favorite_short": {
+    "slot": "decision_button",
+    "max_chars": 14,
+    "context": "Button with an empty heart: adds a song of the library to the favorites",
+    "android": "app"
+  },
+  "player.shuffle": {
+    "context": "Spoken name of the shuffle mark beside Up next",
+    "android": "app"
   },
   "player.preview_badge": {
     "slot": "compact_pill",
     "max_chars": 18,
     "context": "Compact badge for Discovery preview playback"
   },
-  "player.in_queue_count": {
-    "slot": "compact_pill",
-    "max_chars": 18,
-    "context": "Uppercase queue header showing total queued track count"
+  "player.queue_empty_title": {
+    "context": "In place of the queue when there is none",
+    "android": "app"
   },
-  "player.shuffled_badge": {
-    "slot": "compact_pill",
-    "max_chars": 18,
-    "context": "Uppercase badge shown in queue header when shuffle is active"
+  "player.queue_empty_remote_title": {
+    "context": "In place of the queue of another device when it has none",
+    "android": "app"
   },
-  "player.endless_on": {
-    "slot": "compact_pill",
-    "max_chars": 18,
-    "context": "Compact switch state label when Endless mode is active"
+  "player.queue_empty_remote_hint": {
+    "context": "Under Queue on another device is empty",
+    "android": "app"
   },
-  "player.endless_off": {
-    "slot": "compact_pill",
-    "max_chars": 18,
-    "context": "Compact switch state label when Endless mode is inactive"
+  "player.on_device_badge": {
+    "context": "Under the number of songs while another device plays",
+    "android": "app"
+  },
+  "player.up_next": {
+    "context": "Heading over the songs that play after this one",
+    "android": "app"
+  },
+  "player.endless_toggle_aria": {
+    "context": "Spoken name of the Endless switch",
+    "android": "app"
   },
   "player.endless_feel_tight": {
     "slot": "compact_pill",
@@ -192,10 +524,55 @@
     "max_chars": 18,
     "context": "Endless feel selector option: broader discovery"
   },
+  "player.endless_paused_repeat": {
+    "context": "The full sentence behind the short one in the queue",
+    "android": "app"
+  },
+  "player.earlier": {
+    "context": "Heading over the songs of the queue before this one",
+    "android": "app"
+  },
+  "player.available_offline": {
+    "context": "Spoken name of the dot beside the artist of a song on this device",
+    "android": "app"
+  },
+  "player.on_this_device": {
+    "slot": "status_subtitle",
+    "max_chars": 28,
+    "context": "Under the title at the top of the menu of the playing song, after its artist: the song is saved here and plays without a connection",
+    "android": "app"
+  },
+  "player.not_on_this_device": {
+    "slot": "status_subtitle",
+    "max_chars": 28,
+    "context": "In the same place: the song is not saved here",
+    "android": "app"
+  },
   "player.disc_badge": {
     "slot": "compact_pill",
     "max_chars": 18,
-    "context": "Compact uppercase pill indicating a Discovery track in queue row"
+    "context": "Compact uppercase pill indicating a Discovery track in queue row",
+    "android": "app"
+  },
+  "player.add_to_up_next": {
+    "context": "Makes a song that Endless added a queued one",
+    "android": "app"
+  },
+  "player.move_up": {
+    "context": "In the dialog that moves a song in the queue",
+    "android": "app"
+  },
+  "player.move_down": {
+    "context": "In the dialog that moves a song in the queue",
+    "android": "app"
+  },
+  "player.remove_from_queue": {
+    "context": "In the dialog that moves a song in the queue",
+    "android": "app"
+  },
+  "player.remove_track_from_queue_aria": {
+    "context": "Spoken name of the minus on a song of the queue",
+    "android": "app"
   },
   "player.preview_can_count": {
     "slot": "tooltip",
@@ -206,5 +583,273 @@
     "slot": "tooltip",
     "max_chars": 64,
     "context": "Playback history notice for a Discovery pick"
+  },
+  "player.failed_load": {
+    "slot": "player_message",
+    "max_chars": 24,
+    "context": "Replaces the artist in the player bar, 136 px wide at 12 px, when the server answers but the song does not arrive or play",
+    "android": "media"
+  },
+  "player.failed_load_detail": {
+    "slot": "player_message_detail",
+    "max_chars": 96,
+    "context": "Full sentence, tooltip and spoken text when the server answers but the song does not arrive or play",
+    "android": "media"
+  },
+  "player.failed_offline": {
+    "slot": "player_message",
+    "max_chars": 24,
+    "context": "Replaces the artist in the player bar, 136 px wide at 12 px, when this device has no connection",
+    "android": "media"
+  },
+  "player.failed_offline_detail": {
+    "slot": "player_message_detail",
+    "max_chars": 96,
+    "context": "Full sentence, tooltip and spoken text when this device has no connection",
+    "android": "media"
+  },
+  "player.failed_server": {
+    "slot": "player_message",
+    "max_chars": 24,
+    "context": "Replaces the artist in the player bar, 136 px wide at 12 px, when the music server does not answer",
+    "android": "media"
+  },
+  "player.failed_server_detail": {
+    "slot": "player_message_detail",
+    "max_chars": 96,
+    "context": "Full sentence, tooltip and spoken text when the music server does not answer",
+    "android": "media"
+  },
+  "player.failed_offline_only": {
+    "slot": "player_message",
+    "max_chars": 24,
+    "context": "Replaces the artist in the player bar, 136 px wide at 12 px, when Offline Only is on and the song is not saved on this device",
+    "android": "media"
+  },
+  "player.failed_offline_only_detail": {
+    "slot": "player_message_detail",
+    "max_chars": 96,
+    "context": "Full sentence, tooltip and spoken text when Offline Only is on and the song is not saved on this device",
+    "android": "media"
+  },
+  "player.failed_no_server": {
+    "slot": "player_message",
+    "max_chars": 24,
+    "context": "Replaces the artist in the player bar, 136 px wide at 12 px, when no music server is connected or its sign-in ran out",
+    "android": "media"
+  },
+  "player.failed_no_server_detail": {
+    "slot": "player_message_detail",
+    "max_chars": 96,
+    "context": "Full sentence, tooltip and spoken text when no music server is connected or its sign-in ran out"
+  },
+  "player.failed_no_server_tv": {
+    "slot": "player_message_detail",
+    "max_chars": 60,
+    "context": "Shown in two lines in Now Playing on Android and on TV, and spoken everywhere there. Only the website can connect a music server for them",
+    "android": "media"
+  },
+  "player.failed_missing": {
+    "slot": "player_message",
+    "max_chars": 24,
+    "context": "Replaces the artist in the player bar, 136 px wide at 12 px, when the song was removed from the library",
+    "android": "media"
+  },
+  "player.failed_missing_detail": {
+    "slot": "player_message_detail",
+    "max_chars": 96,
+    "context": "Full sentence, tooltip and spoken text when the song was removed from the library",
+    "android": "media"
+  },
+  "player.failed_not_ready": {
+    "slot": "player_message",
+    "max_chars": 24,
+    "context": "Replaces the artist in the player bar, 136 px wide at 12 px, when the song is not imported yet"
+  },
+  "player.failed_not_ready_detail": {
+    "slot": "player_message_detail",
+    "max_chars": 96,
+    "context": "Full sentence, tooltip and spoken text when the song is not imported yet"
+  },
+  "player.trying_again": {
+    "slot": "player_message",
+    "max_chars": 24,
+    "context": "Replaces the artist while the player starts a failed song again by itself",
+    "android": "media"
+  },
+  "player.retrying": {
+    "slot": "player_message",
+    "max_chars": 24,
+    "context": "Replaces the artist after the listener pressed Retry",
+    "android": "media"
+  },
+  "player.retry_song": {
+    "slot": "aria_label",
+    "max_chars": 32,
+    "context": "Spoken name of the Retry button in the player, with the song title",
+    "android": "media"
+  },
+  "player.play_track_aria": {
+    "context": "Spoken name of a play button beside a song or an album",
+    "android": "app"
+  },
+  "player.go_online": {
+    "slot": "button",
+    "max_chars": 20,
+    "context": "Turns Offline Only off",
+    "android": "media"
+  },
+  "player.skipped_to_saved": {
+    "slot": "error_toast",
+    "max_chars": 96,
+    "context": "The player went on to a downloaded song because this one is not on the device",
+    "android": "media"
+  },
+  "player.heart_add_failed": {
+    "context": "The song is shown as before. The reason is a sentence",
+    "android": "app"
+  },
+  "player.heart_remove_failed": {
+    "context": "The song is shown as before. The reason is a sentence",
+    "android": "app"
+  },
+  "player.heart_reason_gone": {
+    "context": "The reason after Could not add or remove a favorite",
+    "android": "app"
+  },
+  "player.heart_reason_refused": {
+    "context": "The reason after Could not add or remove a favorite",
+    "android": "app"
+  },
+  "player.heart_reason_unsent": {
+    "context": "The reason after Could not add or remove a favorite",
+    "android": "app"
+  },
+  "player.heart_reason_unsaved": {
+    "context": "The reason after Could not add or remove a favorite",
+    "android": "app"
+  },
+  "player.hearts_reason_gone": {
+    "context": "The reason after Could not change several favorites",
+    "android": "app"
+  },
+  "player.hearts_failed": {
+    "context": "Several songs are shown as before. The reason is a sentence",
+    "android": "app"
+  },
+  "player.heart_upgrade": {
+    "protected_terms": [
+      "FLAC"
+    ]
+  },
+  "player.skipped_broken": {
+    "slot": "error_toast",
+    "max_chars": 96,
+    "context": "The player went on to a downloaded song because the file of this one could not be played",
+    "android": "media"
+  },
+  "player.clear_up_next": {
+    "slot": "button",
+    "max_chars": 20,
+    "context": "Removes every song after the playing one, which goes on",
+    "android": "app"
+  },
+  "player.removed_song": {
+    "slot": "android_toast",
+    "max_chars": 48,
+    "context": "Notice with Undo after a song left the queue",
+    "android": "app"
+  },
+  "player.cleared_songs": {
+    "slot": "android_toast",
+    "max_chars": 48,
+    "context": "Notice with Undo after everything after the playing song left the queue",
+    "android": "app"
+  },
+  "player.move_song": {
+    "slot": "accessibility",
+    "max_chars": 80,
+    "context": "Handle of a song in the queue: drag it, or press it for Move up, Move down and Remove",
+    "android": "app"
+  },
+  "player.song_place": {
+    "slot": "accessibility",
+    "max_chars": 80,
+    "context": "Spoken when a song in the queue got a new place",
+    "android": "app"
+  },
+  "player.queue_place": {
+    "slot": "status_subtitle",
+    "max_chars": 24,
+    "context": "Under the artist in the dialog that moves a song: its place among the songs of the queue",
+    "android": "app"
+  },
+  "player.endless_label": {
+    "context": "Name of the row that keeps the queue going",
+    "android": "app"
+  },
+  "player.refresh_songs": {
+    "slot": "button",
+    "max_chars": 24,
+    "context": "Replaces the songs Endless has lined up",
+    "android": "app"
+  },
+  "player.endless_paused_short": {
+    "slot": "status_subtitle",
+    "max_chars": 26,
+    "context": "Second line of Endless, 177 px on the smallest phone",
+    "android": "app"
+  },
+  "player.endless_finding": {
+    "context": "The full sentence behind the short one in the queue",
+    "android": "app"
+  },
+  "player.endless_finding_short": {
+    "slot": "status_subtitle",
+    "max_chars": 24,
+    "context": "Second line of Endless, 177 px on the smallest phone",
+    "android": "app"
+  },
+  "player.queue_empty_hint": {
+    "slot": "status_subtitle",
+    "max_chars": 64,
+    "context": "Under Queue is empty",
+    "android": "app"
+  },
+  "player.discovery_badge": {
+    "context": "Small uppercase label: this song comes from Discovery and waits for a decision",
+    "android": "app"
+  },
+  "player.discovery_badge_urgent": {
+    "context": "The same label with the time that is left, for example Discovery · 9d left",
+    "android": "app"
+  },
+  "player.days_left_short": {
+    "context": "Days until a Discovery song leaves on its own, as short as possible",
+    "android": "app"
+  },
+  "player.expires_today": {
+    "context": "The song leaves Discovery today if nobody keeps it",
+    "android": "app"
+  },
+  "player.connect_playing": {
+    "context": "State of another device in Devices, followed by the title of its song",
+    "android": "app"
+  },
+  "player.connect_paused": {
+    "context": "State of another device in Devices, followed by the title of its song",
+    "android": "app"
+  },
+  "player.connect_rename_aria": {
+    "context": "Screen reader label of the pencil and the field that give this device another name",
+    "android": "app"
+  },
+  "player.connect_save_name_aria": {
+    "context": "Screen reader label of the check that saves the new name of this device",
+    "android": "app"
+  },
+  "player.connect_cancel_rename_aria": {
+    "context": "Screen reader label of the cross that keeps the old name of this device",
+    "android": "app"
   }
 }

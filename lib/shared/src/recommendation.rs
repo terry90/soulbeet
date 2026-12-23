@@ -570,7 +570,7 @@ pub enum EngineState {
     NoListeningData,
 }
 
-pub const NO_LISTENING_DATA: &str = "No listening data yet. Play or star music in Navidrome.";
+pub const NO_LISTENING_DATA: &str = "No listening data yet. Play music or add favorites in Navidrome.";
 
 /// Lowercase and unify quotes, dashes and spacing but keep other punctuation,
 /// so "Fishmans+" stays a different name from "Fishmans".

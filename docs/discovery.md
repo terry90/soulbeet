@@ -1,6 +1,6 @@
 # Discovery & Listening Studio
 
-This guide covers Soulbeet's Discovery & Listening Studio: **Play a Mood**, **Living Mixes**, **Daily Mixes**, **Weather-Reactive Moment Mixes**, **Track Sound Profile**, **Your Sound**, **Seasonal Packs**, rolling discovery profiles, fast **Triage Mode**, **Unified Start Radio**, and **Auto-delete**.
+This guide covers Soulbeet's Discovery & Listening Studio: **Play a Mood**, **Living Mixes**, **Daily Mixes**, **Weather-Reactive Moment Mixes**, **Track Sound Profile**, **Your Sound**, **Seasonal Packs**, rolling discovery profiles, fast **Triage Mode**, **Unified Start Radio**, and **one-star deletion**.
 
 ## Navidrome configuration
 
@@ -30,9 +30,9 @@ When a linked library cannot be read, the server reports a failed refresh. Deskt
 
 **Play a Mood** lets you shape an instant listening session from your own library without waiting on a download or manually building a playlist:
 
-- **1-tap Quick Moods:** Start immediately with built-in presets (`Late Night Calm`, `Upbeat & Sunny`, `Focus Instrumental`, `Deep Cuts`) without touching a slider.
+- **Quick moods:** Four built-in presets (`Late Night Calm`, `Upbeat & Sunny`, `Focus Instrumental`, `Deep Cuts`). The card fills in its filters, and the round play button on the card starts it right away. Android Auto offers the same four under **Radio**.
 - **Interactive mixer controls:** Dial in energy (`0` to `100`), pace in BPM (`30` to `260`), tactile feel chips (`Acoustic`, `Instrumental`, `Vocals`, `Chill`, `Warm`, `Upbeat`, `Danceable`, `Moody`, `Late Night`, `Intimate`, plus `Melancholic`, `Party`, and `High Energy`), styles/genres, release era/decades, and library rotation (`All Library`, `Favorites`, `Unheard`, `Rediscover`).
-- **Live match count and preview:** Filters evaluate in memory via `POST /api/vibe/preview` (capabilities and facets via `GET /api/vibe/capabilities`), returning exact track counts and a playable preview immediately.
+- **Match count and preview:** Filters evaluate in memory via `POST /api/vibe/preview` (capabilities and facets via `GET /api/vibe/capabilities`), returning exact track counts and a playable preview. The count always belongs to the filters on screen: while a new one is on its way, or when it could not load, **Play mix** waits and the last count is named as such. **Play mix** starts up to 50 songs.
 - **Save as a Living Mix:** Save any session directly into your personal Living Mixes via `POST /api/vibe/save-mix`.
 - **Graceful 3-tier adaptation (`AudioAnalysisTier`):**
   - **`FullAudio`** (`:full` image with at least 40 analyzed library tracks): enables full sound character, style, mood, energy, and pace filtering.
@@ -82,7 +82,7 @@ Open **Sound Profile & Similar** from any track menu or the Now Playing sheet (`
 
 - Discovery creates a `Discovery/` directory inside your personal library folder, with subdirectories per profile (for example `Discovery/Balanced/`, `Discovery/Adventurous/`).
 - Tracks are downloaded, imported via beets into the profile subdirectory, and tagged.
-- Each run starts from your top artists and favourites, plus a few artists you play a little less. Which of those it picks changes every ISO week, so the starting points rotate, while the runs and previews of one week start from the same artists and reuse their cached lookups.
+- Each run starts from your top artists and favorites, plus a few artists you play a little less. Which of those it picks changes every ISO week, so the starting points rotate, while the runs and previews of one week start from the same artists and reuse their cached lookups.
 - A smart playlist is created in Navidrome (via the native API) for each profile. It holds the songs of your own `Discovery/<profile>/` folder only, by its path in Navidrome's library, so users who share one library each get their own tracks. To know that path Soulbeet needs the library's root: it learns it from an import, from one of your discovery tracks once Navidrome lists it, or from `NAVIDROME_MUSIC_PATH`. Until then no playlist is made. The playlist auto-updates as Navidrome scans new files. Later runs update that same playlist in place so players keep its ID; a new one is made only when Navidrome no longer has it.
 
 ### Seasonal Packs
@@ -97,10 +97,26 @@ Seasonal Packs are calendar-windowed contextual collections (such as `winter_hol
 Pending discovery tracks can be triaged directly inside the Web Studio Player, Desktop app, and Android app without switching to Navidrome:
 
 - **Keep (Promote):** Moves the staged track out of `Discovery/` into your permanent library folder via beets.
-- **Drop:** Hides the track from your triage list immediately and opens a 5-second Undo bar. If you do not click Undo before the timer expires (or once another drop displaces it), Soulbeet commits the removal and records the track in `discovery_rejections` so it is not recommended again.
+- **Drop:** Hides the track from your triage list immediately and opens a 5-second Undo bar. If you do not click Undo before the timer expires (or once another drop displaces it), Soulbeet commits the removal and records the track in `discovery_rejections` so it is not recommended again. Undo puts the song back at its place in the queue without touching what plays. If another queue took over meanwhile, the song is back in Discover only, and the message says so. That is also the case after the last New pick, because the queue from before comes back at once.
+- **Favorite & keep** promotes the track and marks it as a favorite.
+- **Listening to New picks** puts your queue aside until you are done with them. [The queue that waits behind New picks](#the-queue-that-waits-behind-new-picks) says when it comes back.
 - **Repeated drops** count distinct songs by the same artist across your rolling profiles over the past 180 days. One drop affects only that song. Two halve the artist’s score for new suggestions, three reduce it to a quarter, and four or more stop new suggestions from that artist. Seasonal Pack drops do not count. An artist with a song you kept is exempt.
 
+The buttons always stand in this order: **Drop**, **Favorite & keep**, **Keep**. After a decision, **Remove**, **Favorite** and **Radio** take the same three places. Where there is little room, the player bar and track rows show only Drop and Keep. A new track that slides under your finger after a decision takes no press for 0.6 seconds. If the server refuses a decision, the three choices come back with the days left and one message. In the desktop app and on Android that also happens for a decision made offline or before the app was restarted. A server that cannot be reached refuses nothing, and neither does one whose Navidrome account has to be linked again: the track keeps your decision, which waits among the failed changes until you send it again: **Try again** in Activity of the desktop app, **Retry Failed** in the settings on Android.
+
 These preferences also apply when Soulbeet reuses earlier suggestions to refill a playlist. They can change the order of tracks waiting for review. Music already downloaded for review stays available until you act on it or it expires.
+
+### The queue that waits behind New picks
+
+The same on the website, in the desktop app, on an Android phone and in the car:
+
+- **It waits whole.** Nothing is taken out of it while it waits. When it comes back, the songs that are gone by then are left out: dropped with the time for Undo over, removed, or deleted, also with their album. A song you only hid stays. If the song it stood on is gone, it starts at the next one.
+- **It comes back paused, at its song and position, when no pick is left to play:** the last one ends, you press Next on the last one, from any place, or you drop the last one in the order of play, with shuffle too. A press on the pick that plays, **Stop preview**, brings it back as well. Songs you added to the picks play first, so with them the button says Pause and only pauses. With repeat all the picks start again.
+- **Anything newer wins,** and [Endless](endless.md) then goes on as usual: something else you play, Clear, after which nothing waits behind the next picks either, Track Radio or anything else that replaces what comes next, a queue sent from another device, also while its songs are still being looked up, and signing out. Undo of a Clear brings the wait back too.
+- **It belongs to the device it was put aside on.** While you control another device it is not sent there and does not come back here. It waits until you stop controlling.
+- **A second pick has the same queue behind it.** Starting New picks again, on the phone or in the car, never throws away a queue that already waits. Songs you added to the first picks join its end. If nothing was there before them, those songs wait with the picks they were added to.
+
+A reload or restart forgets the queue that waits. So does swiping the Android app away.
 
 ### Automatic quality upgrades
 
@@ -127,6 +143,16 @@ Start an on-demand radio queue from any track or artist across Web (track menus,
 
 On the web, change the minimum under **Advanced > Ratings from other apps**. At a minimum of one star, even a one-star rating keeps a pick. The separate library deletion rule can still remove it later.
 
-## Auto-delete
+## One-star deletion
 
-**Delete library songs I rate one star** in **Settings > My Library** starts off. It works independently of Discovery and ratings from other apps. Enabling it can permanently delete files during rating sync, including songs already rated one star. Check **Deletion Checks** in **My Library** for protected songs and permission problems. See [what every deletion checks](mcp.md#what-every-deletion-checks).
+**Delete library songs I rate one star** in **Settings > My Library** starts off. The web, desktop and Android apps have the same switch. It works independently of Discovery and ratings from other apps.
+
+While it is on, a rating sync can permanently delete files, including songs you rated one star before you turned it on. A song stays while another listener has it in their favorites or a regular playlist, or rated it above one star. Your own favorites are not protected. Turning it off does not bring files back. A rating sync that is already running deletes nothing more once it is off, and nothing while Soulbeet cannot read the setting. Check **Deletion Checks** in **My Library** on the web for protected songs and permission problems. See [what every deletion checks](mcp.md#what-every-deletion-checks).
+
+One star that you give a Discovery pick in Soulbeet deletes nothing while the pick waits. **Keep**, the heart and connected apps take that star away before the song comes into the library. While Navidrome does not answer, the pick stays where it is.
+
+**Stats** shows whether the rule is on. **Manage** opens the switch and changes nothing.
+
+When you rate a library song one star in an app, a notice with **Undo** stays for five seconds if the rule is on, or if the app cannot tell. The rating is saved after that. Undo sends nothing. This also applies offline, because an app without a connection does not know the setting. Settings shows the last answer of the server even while the app would not hear of a change. The notice does not rely on that answer. Other ratings are saved at once. Two things have no Undo: **1★ & Skip** in Android Auto and in the notification, and ratings made in other apps.
+
+A rating that you give now always counts. If it had to wait for a connection for more than 15 seconds, or until the app was started again, it never replaces a newer one: the app asks for the song first. One star is always checked like this, also when you are online. If the song got another rating in the meantime, on another device or in Navidrome, that one stays and the app tells you once which song it was. If the app cannot find out, one star keeps waiting. After an update, one star that an earlier version of the app left waiting is only sent if the rule is off, and the app tells you if it was not sent.

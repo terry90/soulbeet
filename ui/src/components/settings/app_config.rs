@@ -126,11 +126,11 @@ fn AppConfigForm(initial_slskd_url: String, initial_slskd_api_key_configured: bo
                         div { class: "grid grid-cols-1 sm:grid-cols-2 gap-3.5",
                             div {
                                 label { r#for: "slskd-url", class: LABEL_CLASS, "{t.settings_slskd_url_label()}" }
-                                input {
+                                crate::KeptInput {
                                     id: "slskd-url",
                                     r#type: "text",
                                     value: "{slskd_url}",
-                                    oninput: move |e| slskd_url.set(e.value()),
+                                    oninput: move |e: FormEvent| slskd_url.set(e.value()),
                                     placeholder: "http://localhost:5030",
                                     autocapitalize: "none",
                                     "autocorrect": "off",

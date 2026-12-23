@@ -89,6 +89,7 @@ pub(crate) enum SettingsFocus {
     Queue,
     Mixes(Option<DiscoveryProfile>),
     Ratings,
+    OneStar,
 }
 
 impl SettingsFocus {
@@ -102,6 +103,7 @@ impl SettingsFocus {
             (Advanced, "queue") => Some(Self::Queue),
             (Discovery | Advanced, "mixes") => Some(Self::Mixes(None)),
             (Advanced, "ratings") => Some(Self::Ratings),
+            (Library, "one-star") => Some(Self::OneStar),
             (Discovery | Advanced, name) => {
                 let profile = name.strip_prefix("mix-")?.parse().ok()?;
                 Some(Self::Mixes(Some(profile)))
@@ -119,6 +121,7 @@ impl SettingsFocus {
             Self::Queue => "queue",
             Self::Mixes(_) => "mixes",
             Self::Ratings => "ratings",
+            Self::OneStar => "one-star",
         }
     }
 }
@@ -172,6 +175,46 @@ pub(super) fn focus_element(id: String, align: bool) {
     });
     #[cfg(not(feature = "web"))]
     let _ = (id, align);
+}
+
+/// Focuses an element in the middle of the page. What loads above it moves it away again, so the
+/// middle is found anew until the page is quiet or the listener goes somewhere else.
+pub(super) fn focus_in_the_middle(id: &'static str) {
+    #[cfg(feature = "web")]
+    spawn(async move {
+        use wasm_bindgen::JsCast;
+        const PASSES: [u32; 6] = [0, 50, 150, 300, 600, 900];
+        let mut height = None;
+        for pause in PASSES {
+            gloo_timers::future::TimeoutFuture::new(pause).await;
+            let Some(document) = web_sys::window().and_then(|w| w.document()) else {
+                return;
+            };
+            let (Some(element), Some(pane)) = (
+                document
+                    .get_element_by_id(id)
+                    .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok()),
+                document.query_selector("main").ok().flatten(),
+            ) else {
+                continue;
+            };
+            if height.is_none() {
+                let _ = element.focus();
+            } else if document.active_element().is_none_or(|el| el.id() != id) {
+                return;
+            }
+            if height.replace(pane.scroll_height()) != Some(pane.scroll_height()) {
+                let (row, page) = (
+                    element.get_bounding_client_rect(),
+                    pane.get_bounding_client_rect(),
+                );
+                let off = row.top() + row.height() / 2.0 - page.top() - page.height() / 2.0;
+                pane.set_scroll_top(pane.scroll_top() + off as i32);
+            }
+        }
+    });
+    #[cfg(not(feature = "web"))]
+    let _ = id;
 }
 
 #[component]
@@ -294,6 +337,11 @@ mod tests {
             resolve("advanced", "history", false),
             (Advanced, Some(SettingsFocus::History))
         );
+        assert_eq!(
+            resolve("library", "one-star", false),
+            (Library, Some(SettingsFocus::OneStar))
+        );
+        assert_eq!(resolve("general", "one-star", false), (General, None));
     }
 
     #[test]

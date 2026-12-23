@@ -5,7 +5,6 @@ import android.content.Context
 import android.net.Uri
 import android.os.Bundle
 import androidx.annotation.OptIn
-import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -106,6 +105,9 @@ object AutoBrowseTree {
     const val EXTRA_COVER_ART_ID: String = "org.soulbeet.media.extra.COVER_ART_ID"
     const val EXTRA_NODE_KIND: String = "org.soulbeet.media.extra.NODE_KIND"
     const val EXTRA_SOURCE_LABEL: String = "org.soulbeet.media.extra.SOURCE_LABEL"
+
+    /** The source of a queue of New picks. */
+    const val NEW_PICKS_LABEL: String = "Discovery Triage"
     const val EXTRA_PARENT_BROWSE_ID: String = "org.soulbeet.media.extra.PARENT_BROWSE_ID"
     const val EXTRA_SLEEVE_SLUG: String = "org.soulbeet.media.extra.SLEEVE_SLUG"
     const val EXTRA_RAW_ALBUM_NAME: String = "org.soulbeet.media.extra.RAW_ALBUM_NAME"
@@ -116,6 +118,7 @@ object AutoBrowseTree {
     const val EXTRA_IS_ALBUM_CONTEXT: String = "org.soulbeet.media.extra.IS_ALBUM_CONTEXT"
     const val EXTRA_IS_ENDLESS: String = "org.soulbeet.extra.IS_ENDLESS"
     const val EXTRA_REASON_LABEL: String = "org.soulbeet.extra.REASON_LABEL"
+    const val EXTRA_IS_NEW_PICK: String = "org.soulbeet.extra.IS_NEW_PICK"
 
     const val EXTRAS_KEY_CONTENT_STYLE_SUPPORTED: String =
         "android.media.browse.CONTENT_STYLE_SUPPORTED"
@@ -400,6 +403,10 @@ object AutoBrowseTree {
     fun isEndlessFromExtras(extras: Bundle?): Boolean =
         extras?.getBoolean(EXTRA_IS_ENDLESS, false) ?: false
 
+    /** Whether [item] was started from New picks. The queue from before waits behind it. */
+    fun isNewPick(item: MediaItem): Boolean =
+        item.mediaMetadata.extras?.getBoolean(EXTRA_IS_NEW_PICK, false) ?: false
+
     fun reasonLabelFromExtras(extras: Bundle?): String? =
         extras?.getString(EXTRA_REASON_LABEL)?.trim()?.takeIf { it.isNotEmpty() }
 
@@ -489,6 +496,7 @@ object AutoBrowseTree {
         isEndless: Boolean = false,
         reasonLabel: String? = null,
         offlineOnly: Boolean = false,
+        isNewPick: Boolean = false,
     ): MediaItem {
         val extras = Bundle().apply {
             putBoolean(EXTRA_IS_DISCOVERY, track.isDiscovery)
@@ -516,6 +524,7 @@ object AutoBrowseTree {
             if (!reasonLabel.isNullOrBlank()) {
                 putString(EXTRA_REASON_LABEL, reasonLabel.trim())
             }
+            if (isNewPick) putBoolean(EXTRA_IS_NEW_PICK, true)
             putReplayGainExtras(this, track, isAlbumContext = isAlbumContext)
         }
 
@@ -761,45 +770,6 @@ object AutoBrowseTree {
             ?: extractTrackId(item.mediaId)
 
     /**
-     * Removes every occurrence of [trackId] from [player]'s queue.
-     */
-    fun removeTrackFromQueue(player: Player, trackId: String): Boolean {
-        if (trackId.isBlank()) return false
-
-        val initialCurrent = player.currentMediaItemIndex
-        for (i in player.mediaItemCount - 1 downTo 0) {
-            if (i != initialCurrent && resolveTrackId(player.getMediaItemAt(i)) == trackId) {
-                player.removeMediaItem(i)
-            }
-        }
-
-        val curIdx = player.currentMediaItemIndex
-        if (curIdx !in 0 until player.mediaItemCount ||
-            resolveTrackId(player.getMediaItemAt(curIdx)) != trackId
-        ) {
-            return false
-        }
-
-        val nextIdx = player.nextMediaItemIndex
-        return if (player.mediaItemCount > 1 && nextIdx != C.INDEX_UNSET && nextIdx != curIdx) {
-            val wasPlaying = player.playWhenReady || player.isPlaying
-            player.seekTo(nextIdx, C.TIME_UNSET)
-            player.removeMediaItem(curIdx)
-            if (wasPlaying) {
-                if (player.playbackState == Player.STATE_IDLE) {
-                    player.prepare()
-                }
-                player.play()
-            }
-            true
-        } else {
-            player.pause()
-            player.removeMediaItem(curIdx)
-            false
-        }
-    }
-
-    /**
      * Removes every non-current occurrence of [trackId] from [player]'s queue without
      * interrupting or advancing the currently active media item (used for cross-device drops).
      * Returns the number of removed queue entries.
@@ -815,6 +785,13 @@ object AutoBrowseTree {
             }
         }
         return removed
+    }
+
+    /** [trackId] is the current song of [player], and nothing is heard. */
+    fun waitsWith(player: Player, trackId: String): Boolean {
+        val current = player.currentMediaItemIndex
+        return !player.playWhenReady && !player.isPlaying && current in 0 until player.mediaItemCount &&
+            resolveTrackId(player.getMediaItemAt(current)) == trackId
     }
 
     internal fun isArtLocallyCached(core: CoreClient?, coverArtId: String?): Boolean {

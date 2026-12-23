@@ -39,7 +39,12 @@ def gallery(directory: Path) -> str:
     for path in sorted(directory.glob("*.png"), key=sort_key):
         group, label = "player", path.stem
         if label.startswith("mini-"):
-            _, group, label = label.split("-", 2)
+            label = label.removeprefix("mini-")
+            section, _, detail = label.partition("-")
+            if section in groups and detail:
+                group, label = section, detail
+            else:
+                group = "layout"
         elif "landscape" in label:
             group = "landscape"
         elif label.startswith(("square-", "small-square-", "foldable-", "titan2-")):

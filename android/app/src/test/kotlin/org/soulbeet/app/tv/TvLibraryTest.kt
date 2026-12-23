@@ -71,6 +71,15 @@ class TvLibraryTest {
     }
 
     @Test
+    fun favoritesStandFirstAndOnlyWhileThereAreSome() {
+        val mine = listOf(playlist("mine"))
+        assertEquals(listOf("mine"), tvLibrary(mine, emptyList()).playlists.map { it.id })
+        val cards = tvLibrary(mine, emptyList(), favorites = "Favorites").playlists
+        assertEquals(listOf(FAVORITES_CARD, "mine"), cards.map { it.id })
+        assertEquals("Favorites", cards.first().title)
+    }
+
+    @Test
     fun exactPlaylistWinsOverSyntheticAndAliasMatches() {
         val library = tvLibrary(
             listOf(
@@ -103,17 +112,17 @@ class TvLibraryTest {
     }
 
     @Test
-    fun normalizedOrAliasedCuratedMixCanBackAContextualCard() {
+    fun aPlaylistWithTheSlugOfAMixDoesNotPlayInItsPlace() {
         val library = tvLibrary(
             listOf(
                 playlist("mine", "user", "balanced"),
-                playlist("other", "discovery", "weekly_radar"),
                 playlist("late", "moment", "late_night"),
             ),
-            listOf(mix("mix.rolling.BALANCED", "missing"), mix("Late-Night")),
+            listOf(mix("balanced", "missing"), mix("late_night")),
         )
         assertEquals(listOf("mine"), library.playlists.map { it.id })
-        assertEquals(listOf("other", "late"), library.mixes.map { it.mix?.navidromePlaylistId })
+        assertEquals(listOf("mix:balanced", "mix:late_night"), library.mixes.map { it.id })
+        assertTrue(library.mixes.all { it.mix?.navidromePlaylistId == null })
     }
 
     @Test
@@ -149,7 +158,7 @@ class TvLibraryTest {
     fun aliasesCollapseButIndependentTasteIslandsAndCustomSlugsSurvive() {
         val slugs = listOf("taste_island_core_1", "taste_island_core_2", "custom_one", "custom_two")
         val library = tvLibrary(
-            listOf(playlist("old", "seasonal", "noel"), playlist("legacy", "moment").copy(name = "Daily Mix 2")),
+            listOf(playlist("old", "seasonal", "noel"), playlist("legacy", "moment", "taste_island_core_2")),
             listOf(mix("christmas"), mix("mix.seasonal.winter-holiday")) +
                 slugs.map { mix(it).copy(title = "Same title") },
         )

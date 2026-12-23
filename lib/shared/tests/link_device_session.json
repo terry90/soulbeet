@@ -1,0 +1,236 @@
+[
+  {
+    "name": "a code ends before it does on the server",
+    "steps": [
+      { "see": { "phase": "live", "left": 89, "said": "ready" } },
+      { "pass_to": 88750 },
+      { "see": { "phase": "live", "left": 1 } },
+      { "at": 89000, "tick": "asks" },
+      { "see": { "phase": "expired", "said": "over", "runs": true } }
+    ]
+  },
+  {
+    "name": "a device linked in the last second still counts",
+    "steps": [
+      { "pass_to": 89000 },
+      { "at": 89200, "answer": "redeemed" },
+      { "see": { "phase": "linked", "device": "Pixel 8", "said": "over", "runs": false } }
+    ]
+  },
+  {
+    "name": "a code nobody sees any longer is revoked",
+    "steps": [
+      { "pass_to": 89000 },
+      { "at": 89200, "answer": "pending", "expires_in": 1, "then": "revoke" },
+      { "at": 91250, "tick": "asks" },
+      { "at": 91300, "answer": "revoked" },
+      { "see": { "phase": "expired", "runs": false } }
+    ]
+  },
+  {
+    "name": "after sleep a code is hidden until the server was asked",
+    "steps": [
+      { "at": 1000, "tick": "" },
+      { "at": 1250, "wall": 600000, "tick": "asks" },
+      { "see": { "phase": "checking", "said": "ready" } },
+      { "at": 1400, "answer": "expired" },
+      { "see": { "phase": "expired", "runs": false } }
+    ]
+  },
+  {
+    "name": "a code that cannot be checked after sleep does not come back",
+    "steps": [
+      { "at": 1000, "tick": "" },
+      { "at": 1250, "wall": 600000, "tick": "asks" },
+      { "at": 1300, "answer": "unreachable" },
+      { "see": { "phase": "checking", "unchecked": true, "said": "unchecked" } },
+      { "at": 1500, "tick": "" },
+      { "see": { "phase": "expired" } }
+    ]
+  },
+  {
+    "name": "a clock set forward neither ends a code nor makes it last longer",
+    "steps": [
+      { "at": 30000, "tick": "asks" },
+      { "at": 30250, "wall": 3600000, "tick": "asks" },
+      { "see": { "phase": "checking" } },
+      { "at": 30400, "answer": "pending", "expires_in": 60 },
+      { "see": { "phase": "live", "left": 59 } },
+      { "at": 30500, "tick": "" },
+      { "pass_to": 89000 },
+      { "at": 89300, "tick": "asks" },
+      { "see": { "phase": "expired" } }
+    ]
+  },
+  {
+    "name": "a clock set back neither ends a code nor makes it last longer",
+    "steps": [
+      { "at": 30000, "tick": "asks" },
+      { "at": 30250, "wall": -3600000, "tick": "asks" },
+      { "see": { "phase": "checking" } },
+      { "at": 30400, "answer": "pending", "expires_in": 60 },
+      { "see": { "phase": "live", "left": 59 } },
+      { "pass_to": 89000 },
+      { "at": 89300, "tick": "asks" },
+      { "see": { "phase": "expired" } }
+    ]
+  },
+  {
+    "name": "a clock set back does not help with a server that names no time",
+    "steps": [
+      { "at": 60000, "tick": "asks" },
+      { "at": 60250, "wall": -3600000, "tick": "asks" },
+      { "at": 60300, "answer": "pending" },
+      { "see": { "phase": "live", "left": 29 } }
+    ]
+  },
+  {
+    "name": "an answer from before a jump does not show the code again",
+    "steps": [
+      { "at": 2100, "tick": "asks" },
+      { "at": 2350, "wall": 45000, "tick": "asks" },
+      { "answer": "pending", "expires_in": 88, "to": 1 },
+      { "see": { "phase": "checking" } },
+      { "answer": "redeemed", "to": 1 },
+      { "see": { "phase": "linked", "device": "Pixel 8" } }
+    ]
+  },
+  {
+    "name": "a server that cannot be reached is named at the third time and the code stays",
+    "steps": [
+      { "at": 2250, "tick": "asks" },
+      { "answer": "unreachable" },
+      { "at": 4500, "tick": "asks" },
+      { "answer": "unreachable" },
+      { "see": { "phase": "live", "unchecked": false, "said": "ready" } },
+      { "at": 6750, "tick": "asks" },
+      { "answer": "unreachable" },
+      { "see": { "phase": "live", "unchecked": true, "said": "unchecked", "runs": true } },
+      { "at": 8000, "check_again": "asks" },
+      { "see": { "phase": "live", "unchecked": true, "asking": true } },
+      { "at": 8100, "answer": "pending", "expires_in": 82 },
+      { "see": { "phase": "live", "left": 81, "unchecked": false, "said": "nothing" } }
+    ]
+  },
+  {
+    "name": "a question without an answer is asked again",
+    "steps": [
+      { "at": 2100, "tick": "asks" },
+      { "at": 4300, "tick": "" },
+      { "at": 7100, "tick": "" },
+      { "at": 9100, "tick": "asks" },
+      { "at": 14100, "tick": "" },
+      { "at": 16100, "tick": "asks" },
+      { "at": 21100, "tick": "" },
+      { "see": { "phase": "live", "unchecked": true } }
+    ]
+  },
+  {
+    "name": "a code the server does not know is cancelled",
+    "steps": [
+      { "at": 2100, "tick": "asks" },
+      { "at": 2200, "answer": "gone" },
+      { "see": { "phase": "cancelled", "said": "over", "runs": false } }
+    ]
+  },
+  {
+    "name": "a code the server does not know after three hours is expired",
+    "steps": [
+      { "at": 1000, "tick": "" },
+      { "at": 1250, "wall": 10800000, "tick": "asks" },
+      { "answer": "gone" },
+      { "see": { "phase": "expired" } }
+    ]
+  },
+  {
+    "name": "the end of the session takes the code away",
+    "steps": [
+      { "at": 2100, "tick": "asks" },
+      { "at": 2200, "answer": "signed_out" },
+      { "see": { "phase": "signed_out", "said": "over", "runs": false } }
+    ]
+  },
+  {
+    "name": "a code that arrives after its time has ended",
+    "arrives_at": 95000,
+    "steps": [
+      { "at": 95000, "tick": "asks" },
+      { "see": { "phase": "expired", "runs": true } }
+    ]
+  },
+  {
+    "name": "a code that arrives after sleep is checked first",
+    "arrives_at": 300,
+    "steps": [
+      { "at": 300, "wall": 600000, "tick": "asks" },
+      { "see": { "phase": "checking" } }
+    ]
+  },
+  {
+    "name": "thirty seconds are said when they are left",
+    "steps": [
+      { "pass_to": 58750, "answers": "pending" },
+      { "see": { "phase": "live", "left": 31, "said": "ready" } },
+      { "pass_to": 59000, "answers": "pending" },
+      { "see": { "phase": "live", "left": 30, "said": "soon" } },
+      { "pass_to": 80000, "answers": "pending" },
+      { "see": { "phase": "live", "left": 9, "said": "soon" } }
+    ]
+  },
+  {
+    "name": "a check that works again in the last seconds repeats nothing",
+    "steps": [
+      { "pass_to": 60000, "answers": "pending" },
+      { "see": { "phase": "live", "left": 29, "said": "soon" } },
+      { "pass_to": 82000 },
+      { "see": { "phase": "live", "left": 7, "unchecked": true, "said": "unchecked" } },
+      { "check_again": "asks" },
+      { "at": 82100, "answer": "pending" },
+      { "see": { "phase": "live", "left": 7, "unchecked": false, "said": "nothing" } },
+      { "at": 82250, "tick": "" },
+      { "see": { "phase": "live", "left": 7, "said": "nothing" } }
+    ]
+  },
+  {
+    "name": "a code that comes back after sleep with twelve seconds does not speak of thirty",
+    "steps": [
+      { "at": 1000, "tick": "" },
+      { "at": 1250, "wall": 70000, "tick": "asks" },
+      { "at": 1300, "answer": "pending", "expires_in": 13 },
+      { "see": { "phase": "live", "left": 12 } },
+      { "at": 1500, "tick": "" },
+      { "see": { "phase": "live", "left": 12, "said": "ready" } }
+    ]
+  },
+  {
+    "name": "thirty seconds are said once for a code",
+    "steps": [
+      { "pass_to": 59000, "answers": "pending" },
+      { "see": { "phase": "live", "left": 30, "said": "soon" } },
+      { "pass_to": 82000 },
+      { "see": { "phase": "live", "said": "unchecked" } },
+      { "at": 82250, "wall": -3600000, "tick": "asks" },
+      { "see": { "phase": "checking", "said": "nothing" } },
+      { "at": 82300, "answer": "pending", "expires_in": 60 },
+      { "see": { "phase": "live", "left": 59 } },
+      { "pass_to": 111500, "answers": "pending" },
+      { "see": { "phase": "live", "left": 30, "said": "nothing" } }
+    ]
+  },
+  {
+    "name": "too many codes count down to the next try",
+    "refused_for": 42,
+    "steps": [
+      { "see": { "phase": "too_many", "left": 42, "said": "over", "runs": true } },
+      { "at": 41500, "tick": "" },
+      { "see": { "phase": "too_many", "left": 1, "runs": true } },
+      { "at": 42000, "tick": "" },
+      { "see": { "phase": "too_many", "left": 0, "runs": false } }
+    ]
+  },
+  {
+    "name": "a refusal without a time can be tried again at once",
+    "refused_for": 0,
+    "steps": [{ "see": { "phase": "too_many", "left": 0, "runs": false } }]
+  }
+]

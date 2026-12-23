@@ -1,4 +1,14 @@
-use serde::{Deserialize, Serialize};
+use serde::de::IgnoredAny;
+use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::catalog_search::CatalogSection;
+
+/// Formats that keep the whole sound. Their bitrate follows the music and says nothing about them.
+pub fn is_lossless_format(name: &str) -> bool {
+    ["FLAC", "ALAC", "WAV", "AIFF", "AIF", "WV", "APE"]
+        .iter()
+        .any(|known| name.eq_ignore_ascii_case(known))
+}
 
 /// Represents a search result which can be either a track or an album.
 #[derive(Debug, Serialize, Deserialize)]
@@ -335,6 +345,30 @@ pub struct UnifiedCatalogSearch {
     pub albums: Vec<CatalogAlbum>,
     #[serde(default)]
     pub artists: Vec<CatalogArtist>,
+    /// The kinds of rows `provider` could not be asked about. An empty list above says "none"
+    /// only for the others.
+    #[serde(
+        default,
+        deserialize_with = "known_sections",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub unanswered: Vec<CatalogSection>,
+}
+
+/// A later server can name a kind this app has no rows for, and the rest of its answer still counts.
+fn known_sections<'de, D: Deserializer<'de>>(named: D) -> Result<Vec<CatalogSection>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Named {
+        Known(CatalogSection),
+        Later(IgnoredAny),
+    }
+    let named = Vec::<Named>::deserialize(named)?;
+    let known = named.into_iter().filter_map(|kind| match kind {
+        Named::Known(kind) => Some(kind),
+        Named::Later(_) => None,
+    });
+    Ok(known.collect())
 }
 
 /// Full remote album detail (album metadata + ordered tracklist).
@@ -393,6 +427,16 @@ mod tests {
         assert_eq!(with(Some("71582789:00")).duration_secs(), None);
         assert_eq!(with(Some("")).duration_secs(), None);
         assert_eq!(with(None).duration_secs(), None);
+    }
+
+    #[test]
+    fn a_lossless_format_is_known_in_any_spelling() {
+        for name in ["flac", "ALAC", "wav", "aiff", "AIF", "wv", "Ape"] {
+            assert!(is_lossless_format(name), "{name}");
+        }
+        for name in ["mp3", "opus", "", "flac 24/96"] {
+            assert!(!is_lossless_format(name), "{name}");
+        }
     }
 
     #[test]

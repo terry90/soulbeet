@@ -27,15 +27,21 @@ internal data class TvLibrary(val playlists: List<TvCard>, val mixes: List<TvCar
 private val mixKinds = setOf("discovery", "rolling", "moment", "seasonal")
 
 private fun FfiPlaylist.mixSlug(): String? =
-    slug?.takeIf(String::isNotBlank)?.let(::normalizeMixSlug)
-        ?: id.takeIf { it.startsWith("mix:") }?.removePrefix("mix:")?.let(::normalizeMixSlug)
-        ?: resolvePlaylistSleeveSlug(name, kind = kind)
+    (slug?.takeIf(String::isNotBlank) ?: id.takeIf { it.startsWith("mix:") }?.removePrefix("mix:"))
+        ?.let(::normalizeMixSlug)
 
-internal fun tvLibrary(playlists: List<FfiPlaylist>, contextual: List<ContextualMixUi>): TvLibrary {
+/** The favorites stand first among the playlists. */
+internal const val FAVORITES_CARD = AutoBrowseTree.PLAYLIST_STARRED
+
+/** @param favorites the name of the card with the favorites. Null while there are none. */
+internal fun tvLibrary(
+    playlists: List<FfiPlaylist>,
+    contextual: List<ContextualMixUi>,
+    favorites: String? = null,
+): TvLibrary {
     // Match the core's personal (user and smart) and curated shelves, without the car's row caps.
     val available = playlists.filter { it.songCount > 0 && it.id.isNotBlank() }.distinctBy { it.id }
     val byId = available.associateBy { it.id }
-    val curated = available.filter { it.kind in mixKinds }
     val mixes = mutableListOf<TvCard>()
     val ids = mutableSetOf<String>()
     val slugs = mutableSetOf<String>()
@@ -48,10 +54,7 @@ internal fun tvLibrary(playlists: List<FfiPlaylist>, contextual: List<Contextual
         // Sync can materialize a synthetic playlist when the server's ID isn't in this library.
         // Leave the ID null when neither exists so the player fetches tracks by slug.
         val synthetic = "mix:${mix.slug}"
-        val local = serverId?.let(byId::get)
-            ?: byId[synthetic]
-            ?: curated.firstOrNull { it.mixSlug() == slug }
-            ?: curated.firstOrNull { isActiveMixSlug(it.mixSlug(), slug) }
+        val local = serverId?.let(byId::get) ?: byId[synthetic]
         val id = local?.id ?: synthetic
         if (!ids.add(id)) continue
         if (serverId != null) ids.add(serverId)
@@ -63,6 +66,7 @@ internal fun tvLibrary(playlists: List<FfiPlaylist>, contextual: List<Contextual
     contextual.mapNotNullTo(ids) { it.navidromePlaylistId }
     contextual.mapTo(slugs) { normalizeMixSlug(it.slug) }
     val personal = mutableListOf<TvCard>()
+    favorites?.let { personal += TvCard(FAVORITES_CARD, it, null, null) }
     for (playlist in available) {
         if (playlist.id in ids) continue
         if (playlist.kind !in mixKinds) {
@@ -74,7 +78,7 @@ internal fun tvLibrary(playlists: List<FfiPlaylist>, contextual: List<Contextual
             if (slugs.any { isActiveMixSlug(it, slug) }) continue
             slugs.add(slug)
         }
-        val sleeve = resolvePlaylistSleeveSlug(playlist.name, slug, playlist.kind)
+        val sleeve = resolvePlaylistSleeveSlug(slug, playlist.kind)
         mixes += TvCard(playlist.id, playlist.name, playlist.coverArtId, sleeve)
     }
     return TvLibrary(personal, mixes)
@@ -108,6 +112,8 @@ internal class TvCardPlayer(private val scope: CoroutineScope) {
 internal fun MainViewModel.playLocalTvCard(card: TvCard) {
     if (card.mix != null) {
         playContextualMix(card.mix)
+    } else if (card.id == FAVORITES_CARD) {
+        playAllStarredTracks(card.title)
     } else {
         playContainer(AutoBrowseTree.PREFIX_PLAYLIST + card.id, card.title)
     }

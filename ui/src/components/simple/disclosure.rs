@@ -37,8 +37,7 @@ pub struct DisclosureProps {
     pub look: DisclosureLook,
     #[props(default, into)]
     pub class: String,
-    /// Optional item summary and secondary actions share the toggle's row.
-    pub summary: Option<Element>,
+    /// Optional secondary actions share the toggle's row.
     pub more: Option<Element>,
     #[props(default)]
     pub busy: bool,
@@ -86,7 +85,7 @@ pub fn Disclosure(props: DisclosureProps) -> Element {
             "inline-flex items-center gap-1.5 min-h-[32px] px-2.5 py-1 rounded-[8px] text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high/70 border border-transparent hover:border-beet-border-subtle cursor-pointer transition-colors disabled:cursor-wait"
         }
         DisclosureLook::Prominent => {
-            "inline-flex items-center justify-center gap-1.5 min-h-10 min-w-0 px-3 py-1.5 rounded-[8px] text-[13px] font-semibold text-beet-accent-text bg-beet-accent-surface hover:brightness-125 cursor-pointer transition-[filter,background-color] disabled:cursor-wait"
+            "inline-flex items-center justify-center gap-1.5 min-h-11 min-w-0 px-3 py-1.5 rounded-[8px] text-[13px] font-semibold text-beet-accent-text bg-beet-accent-surface hover:brightness-125 cursor-pointer transition-[filter,background-color] disabled:cursor-wait"
         }
     };
     rsx! {
@@ -101,9 +100,6 @@ pub fn Disclosure(props: DisclosureProps) -> Element {
                 }
             },
             div { class: "flex flex-wrap items-center gap-x-3 gap-y-2",
-                if let Some(summary) = props.summary {
-                    div { class: "flex-1 basis-64 min-w-0", {summary} }
-                }
                 div { class: "flex items-center gap-1 min-w-0 max-w-full",
                     button {
                         r#type: "button",
@@ -126,7 +122,7 @@ pub fn Disclosure(props: DisclosureProps) -> Element {
                     if props.more.is_some() {
                         button {
                             r#type: "button",
-                            class: "inline-flex shrink-0 size-10 items-center justify-center rounded-[8px] text-beet-text-secondary hover:bg-beet-surface-high hover:text-beet-text-primary aria-expanded:bg-beet-surface-high cursor-pointer transition-colors disabled:cursor-wait",
+                            class: "inline-flex shrink-0 size-11 items-center justify-center rounded-[8px] text-beet-text-secondary hover:bg-beet-surface-high hover:text-beet-text-primary aria-expanded:bg-beet-surface-high cursor-pointer transition-colors disabled:cursor-wait",
                             title: t.track_row_more_actions(),
                             aria_label: t.track_row_more_actions(),
                             aria_expanded: more_open(),

@@ -3,10 +3,11 @@
 use dioxus::prelude::*;
 use soulbeet_i18n::{use_i18n, Translator};
 
+use super::palette_key::{use_palette_key, PaletteKey};
 use crate::{IconCommand, Modal};
 
 struct ShortcutRow {
-    keys: &'static [&'static str],
+    keys: Vec<&'static str>,
     description: &'static str,
 }
 
@@ -15,33 +16,33 @@ struct ShortcutGroup {
     rows: Vec<ShortcutRow>,
 }
 
-fn shortcut_groups(t: Translator) -> [ShortcutGroup; 4] {
+fn shortcut_groups(t: Translator, palette_key: PaletteKey) -> [ShortcutGroup; 4] {
     [
         ShortcutGroup {
             title: t.shortcuts_group_playback(),
             rows: vec![
                 ShortcutRow {
-                    keys: &["Space"],
+                    keys: vec!["Space"],
                     description: t.shortcuts_play_pause(),
                 },
                 ShortcutRow {
-                    keys: &["Left", "Right"],
+                    keys: vec!["Left", "Right"],
                     description: t.shortcuts_seek_5s(),
                 },
                 ShortcutRow {
-                    keys: &["Shift", "Left"],
+                    keys: vec!["Shift", "Left"],
                     description: t.shortcuts_prev_track(),
                 },
                 ShortcutRow {
-                    keys: &["Shift", "Right"],
+                    keys: vec!["Shift", "Right"],
                     description: t.shortcuts_next_track(),
                 },
                 ShortcutRow {
-                    keys: &["Up", "Down"],
+                    keys: vec!["Up", "Down"],
                     description: t.shortcuts_adjust_volume(),
                 },
                 ShortcutRow {
-                    keys: &["M"],
+                    keys: vec!["M"],
                     description: t.shortcuts_mute_unmute(),
                 },
             ],
@@ -50,19 +51,19 @@ fn shortcut_groups(t: Translator) -> [ShortcutGroup; 4] {
             title: t.shortcuts_group_navigation(),
             rows: vec![
                 ShortcutRow {
-                    keys: &["Ctrl", "K"],
+                    keys: palette_key.keys(t),
                     description: t.shortcuts_open_palette(),
                 },
                 ShortcutRow {
-                    keys: &["/"],
+                    keys: vec!["/"],
                     description: t.shortcuts_focus_search(),
                 },
                 ShortcutRow {
-                    keys: &["?"],
+                    keys: vec!["?"],
                     description: t.shortcuts_show_shortcuts(),
                 },
                 ShortcutRow {
-                    keys: &["Esc"],
+                    keys: vec!["Esc"],
                     description: t.shortcuts_close_modal(),
                 },
             ],
@@ -71,23 +72,27 @@ fn shortcut_groups(t: Translator) -> [ShortcutGroup; 4] {
             title: t.shortcuts_group_curation(),
             rows: vec![
                 ShortcutRow {
-                    keys: &["S"],
+                    keys: vec!["S"],
                     description: t.shortcuts_favorite(),
                 },
                 ShortcutRow {
-                    keys: &["1", "5"],
+                    keys: vec!["1", "5"],
                     description: t.shortcuts_rate(),
                 },
                 ShortcutRow {
-                    keys: &["P"],
+                    keys: vec!["P"],
                     description: t.shortcuts_keep(),
                 },
                 ShortcutRow {
-                    keys: &["X"],
+                    keys: vec!["X"],
                     description: t.shortcuts_drop_remove(),
                 },
                 ShortcutRow {
-                    keys: &["R"],
+                    keys: vec!["Ctrl", "Z"],
+                    description: t.shortcuts_undo(),
+                },
+                ShortcutRow {
+                    keys: vec!["R"],
                     description: t.shortcuts_track_radio(),
                 },
             ],
@@ -96,15 +101,15 @@ fn shortcut_groups(t: Translator) -> [ShortcutGroup; 4] {
             title: t.shortcuts_group_panels(),
             rows: vec![
                 ShortcutRow {
-                    keys: &["Q"],
+                    keys: vec!["Q"],
                     description: t.shortcuts_toggle_queue(),
                 },
                 ShortcutRow {
-                    keys: &["L"],
+                    keys: vec!["L"],
                     description: t.shortcuts_toggle_lyrics(),
                 },
                 ShortcutRow {
-                    keys: &["I"],
+                    keys: vec!["I"],
                     description: t.shortcuts_toggle_inspector(),
                 },
             ],
@@ -116,11 +121,12 @@ fn shortcut_groups(t: Translator) -> [ShortcutGroup; 4] {
 #[component]
 pub fn ShortcutsModal(is_open: bool, on_close: EventHandler<()>) -> Element {
     let t = use_i18n();
+    let palette_key = use_palette_key().unwrap_or(PaletteKey::Unknown);
     if !is_open {
         return rsx! {};
     }
 
-    let groups = shortcut_groups(t);
+    let groups = shortcut_groups(t, palette_key);
 
     rsx! {
         Modal {
@@ -201,6 +207,15 @@ pub fn ShortcutsModal(is_open: bool, on_close: EventHandler<()>) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_palette_row_shows_the_keys_of_this_system() {
+        let t = Translator(crate::Locale::De);
+        let keys = |key| shortcut_groups(t, key)[1].rows[0].keys.clone();
+        assert_eq!(keys(PaletteKey::Control), ["Strg", "K"]);
+        assert_eq!(keys(PaletteKey::Command), ["⌘", "K"]);
+        assert!(keys(PaletteKey::Unknown).is_empty());
+    }
 
     #[test]
     fn shortcuts_modal_renders_all_four_groups() {

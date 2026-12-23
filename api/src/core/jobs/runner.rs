@@ -879,6 +879,8 @@ impl Runner<'_> {
         let fresh = NewBatch {
             batch_id: uuid::Uuid::new_v4().to_string(),
             label: manual_batch_label(&picked),
+            album: (query_for_durations.whole_album(picked.len()))
+                .filter(|_| picked.len() >= expected_tracks),
             backend: routed,
             target,
             import_mode,

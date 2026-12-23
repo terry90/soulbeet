@@ -574,7 +574,7 @@ test('the Christmas playlist is filled through every injected failure by followi
     await expect(pageA.getByRole('button', { name: 'Allow managing files', exact: true })).toBeVisible();
     await confirmIn(
       pageA,
-      'Let 127.0.0.1 manage library files (delete, move between folders, and re-tag)? Before deleting, moving or re-tagging tracks it has to ask you first. While this is on it can also run your rating sync, which deletes the songs you rated 1 star when auto-delete is on, and keep a discovery track, which replaces an earlier copy of the song. Deletions are limited to at most 100 tracks in any 24 hours, for all your connected apps together. Deleted files cannot be restored.',
+      'Let 127.0.0.1 manage library files (delete, move between folders, and re-tag)? Before deleting, moving or re-tagging tracks it has to ask you first. While this is on it can also run your rating sync, which deletes the songs you rated one star when one-star deletion is on, and keep a discovery track, which replaces an earlier copy of the song. Deletions are limited to at most 100 tracks in any 24 hours, for all your connected apps together. Deleted files cannot be restored.',
     );
     // The box is disabled while it saves and then shows the stored value.
     await expect(allow).toBeChecked();
@@ -616,7 +616,7 @@ test('the Christmas playlist is filled through every injected failure by followi
         code: 'delete_blocked_by_other_user',
         stage: 'delete',
         retry: 'not_retryable',
-        message: 'Another listener rated, starred or kept this track in a playlist',
+        message: 'Another listener rated this track or has it in their favorites or a playlist',
         facts: { song_id: holyId, verdict: 'blocked', song: { title: 'O Holy Night' } },
         // Asking again cannot help: only the other listener can change it.
         next: [],
@@ -751,7 +751,7 @@ test('the Christmas playlist is filled through every injected failure by followi
     const keptError = nth(kept.results, 0).error;
     expect([keptError?.code, keptError?.message, kept.confirmation_token, kept.will_delete]).toEqual([
       'delete_blocked_by_other_user',
-      'Another listener rated, starred or kept this track in a playlist',
+      'Another listener rated this track or has it in their favorites or a playlist',
       null,
       [],
     ]);

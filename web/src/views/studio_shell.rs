@@ -5,105 +5,132 @@ use dioxus::router::Navigator;
 use shared::changelog::{changelog, running_version};
 use shared::download::DownloadableItem;
 use shared::recommendation::ContextualMixKind;
+use shared::source_pick::{song_quality, source_about};
 use shared::system::NavidromeStatus;
+use shared::transfers::{ListedSongs, TransferProblem};
 use soulbeet_i18n::{use_i18n, Locale, Translator};
+use ui::i18n::format_mix_title_localized;
 use ui::{
-    format_mix_title, friendly_error, use_is_overlay_viewport, use_player, AcquireStageBadge,
-    AcquireTransferRow, AddToPlaylistModal, AlbumDeleteGuardModal, CommandPalette,
-    CreateEditPlaylistModal, Downloads, DrawerTab, IconDownload, IconLoader, Modal,
-    MultiListenerGuardModal, PaletteCategory, PaletteCommand, SearchPrefill, SearchReset,
-    ShareModal, ShortcutsModal, SidebarPlaylistItem, StatusAction, StatusBanner, StudioMobileNav,
-    StudioNavSection, StudioPlayerBar, StudioRightDrawer, StudioSidebar, StudioTopBar,
-    TrackRetagModal, UndoSnackbar, WhatsNew,
+    failure_code_message, format_mix_title, friendly_error, one_song_message, problem_text,
+    use_is_overlay_viewport, use_player, use_search_commands_provider, AcquireStage,
+    AcquireStageBadge, AcquireTransferRow, AddToPlaylistModal,
+    AlbumDeleteGuardModal, CommandPalette, CreateEditPlaylistModal, Downloads, DrawerTab,
+    IconDownload, IconLoader, LiveShareCard, LyricsPanel, Modal, MultiListenerGuardModal,
+    NotificationsDrawer, OneSongRefusal, PaletteCategory, PaletteCommand, PlayerState,
+    SearchPrefill, SearchReset, ShareModal, SharedSongs, ShortcutsModal, SidebarPlaylistItem,
+    SongDecision, StatusAction, StatusBanner, StudioMobileNav, StudioNavSection, StudioPlayerBar,
+    StudioRightDrawer, StudioSidebar, StudioTopBar, TrackRetagModal, WhatsNew,
 };
 
 use crate::auth::use_auth;
 use crate::shortcuts::use_studio_shortcuts;
+use crate::source_picks::{request_refusal, use_source_picks};
 use crate::views::settings::{focus_settings_group, SettingsFocus};
-use crate::views::{
-    LiveNotificationToast, NotificationsDrawer, SearchRouteQuery, SettingsTab, SharedBatchModal,
-    SsoLinkNotice,
-};
+use crate::views::{SearchRouteQuery, SettingsTab, SsoLinkNotice, StatsPlace};
 use crate::web_player::{
-    clear_persisted_web_session, is_remote_connect_device_active, use_studio, AcquireTrackState,
-    ManualChoiceModalState, PlaylistModalState, WebStudioProvider,
+    play_inspected, use_shared_songs_requests, use_studio, AcquireTrackState, ManualChoiceModalState,
+    PlaylistModalState, WebStudioContext, WebStudioProvider,
 };
 use crate::Route;
 
-fn active_translator() -> Translator {
+/// The list the music comes from and its page, as far as this browser started it.
+fn plays_from(state: &PlayerState, studio: WebStudioContext, t: Translator) -> Option<(String, Route)> {
+    if state.remote_device_id.is_some() {
+        return None;
+    }
+    if let Some(slug) = state.source_mix_slug.clone() {
+        let mixes = studio.contextual_mixes.read();
+        let mix = mixes.iter().find(|mix| mix.slug == slug)?;
+        return Some((format_mix_title_localized(mix, t), Route::MixDetailPage { slug }));
+    }
+    if let Some(id) = state.source_playlist_id.clone() {
+        let playlists = studio.playlists.read();
+        let name = playlists.iter().find(|playlist| playlist.id == id)?.name.clone();
+        return Some((name, Route::PlaylistDetailPage { id }));
+    }
+    let id = state.source_album_id.clone()?;
+    let track = state.current_track.as_ref()?;
+    let name = track.album.clone().filter(|_| track.album_id.as_ref() == Some(&id))?;
+    Some((name, Route::AlbumDetailPage { id }))
+}
+
+/// The lyrics of the full player on a phone.
+#[component]
+fn SheetLyrics() -> Element {
+    let auth = use_auth();
+    let mut studio = use_studio();
+    let player = use_player();
+    rsx! {
+        LyricsPanel {
+            lyrics: studio.lyrics,
+            loading: (studio.lyrics_loading)(),
+            fetched: (studio.lyrics_fetched)(),
+            error: (studio.lyrics_error)(),
+            has_track: player.current_track().is_some(),
+            in_player: true,
+            on_fetch: move |()| {
+                if let Some(track) = player.current_track() {
+                    studio.fetch_lyrics_for(auth, track);
+                }
+            },
+        }
+    }
+}
+
+pub(crate) fn active_translator() -> Translator {
     dioxus::core::Runtime::try_current()
         .and_then(|_| try_consume_context::<Signal<Locale>>())
         .map(|sig| Translator(sig()))
         .unwrap_or(Translator(Locale::En))
 }
 
-/// Converts tracked `AcquireTrackState` entries into localized unified `AcquireTransferRow` cards
-/// shared between the Top-Bar Transfers Drawer and `Activity > Transfers`.
-pub(crate) fn build_acquire_transfer_rows_localized(
+/// The Instant Play requests as rows of the Transfers list, for the drawer and Activity alike.
+pub(crate) fn acquire_transfer_rows(
     states: &std::collections::HashMap<String, AcquireTrackState>,
     t: Translator,
 ) -> Vec<AcquireTransferRow> {
-    states
-        .iter()
-        .map(|(key, item)| {
-            let (stage_label, needs_attention, is_failed, status_detail) = match &item.badge {
-                AcquireStageBadge::Acquiring { label } => (
-                    t.downloads_state_downloading().to_string(),
-                    false,
-                    false,
-                    label
-                        .clone()
-                        .filter(|l| !l.trim().is_empty())
-                        .or_else(|| Some(t.library_acquire_downloading_body().to_string())),
-                ),
-                AcquireStageBadge::Importing => (
-                    t.downloads_state_organizing().to_string(),
-                    false,
-                    false,
-                    Some(t.library_acquire_organizing_body().to_string()),
-                ),
-                AcquireStageBadge::Indexing => (
-                    t.downloads_adding_to_library().to_string(),
-                    false,
-                    false,
-                    Some(t.library_acquire_indexing_body().to_string()),
-                ),
-                AcquireStageBadge::NeedsManualChoice { .. } => (
-                    t.share_capture_choose_version().to_string(),
-                    true,
-                    false,
-                    Some(t.library_acquire_choose_body().to_string()),
-                ),
-                AcquireStageBadge::Failed { message } => (
-                    t.downloads_state_failed().to_string(),
-                    false,
-                    true,
-                    message
-                        .clone()
-                        .filter(|m| !m.trim().is_empty())
-                        .or_else(|| Some(t.library_acquire_failed_body().to_string())),
-                ),
+    let spoken = |text: &Option<String>| text.clone().filter(|text| !text.trim().is_empty());
+    let mut rows: Vec<AcquireTransferRow> = (states.iter())
+        .filter_map(|(key, item)| {
+            let stage = match &item.badge {
+                AcquireStageBadge::Acquiring { .. } => AcquireStage::Downloading,
+                AcquireStageBadge::Importing | AcquireStageBadge::Indexing => AcquireStage::Adding,
+                AcquireStageBadge::NeedsManualChoice { .. } => AcquireStage::NeedsSource,
+                AcquireStageBadge::Failed { message } => AcquireStage::Failed {
+                    reason: (item.failure.as_ref())
+                        .map(|failure| match item.request_id {
+                            Some(_) => problem_text(t, TransferProblem::of(failure)),
+                            // The server did not even start it.
+                            None => failure_code_message(failure.code, t),
+                        })
+                        .map(ToString::to_string)
+                        .or_else(|| spoken(message))
+                        .unwrap_or_else(|| t.library_acquire_failed_body().to_string()),
+                    told: (item.failure.as_ref()).map(|failure| failure.message.clone()),
+                    can_pick_source: item.manual_choice.is_some(),
+                },
+                // Its download is on the list.
+                AcquireStageBadge::NeedsAttention
+                | AcquireStageBadge::Imported
+                | AcquireStageBadge::InLibrary => return None,
             };
-            AcquireTransferRow {
+            Some(AcquireTransferRow {
                 key: key.clone(),
                 title: item.request.title.clone(),
                 artist: item.request.artist.clone(),
-                stage_label,
-                needs_attention,
-                is_failed,
-                can_pick_source: item.manual_choice.is_some(),
-                status_detail,
-            }
+                stage,
+                service: match &item.badge {
+                    AcquireStageBadge::Acquiring { label } => spoken(label),
+                    _ => None,
+                },
+                job_id: item.job_id.clone(),
+                is_album: false,
+            })
         })
-        .collect()
-}
-
-/// Converts tracked `AcquireTrackState` entries into unified `AcquireTransferRow` cards
-/// shared between the Top-Bar Transfers Drawer and `Activity > Transfers`.
-pub(crate) fn build_acquire_transfer_rows(
-    states: &std::collections::HashMap<String, AcquireTrackState>,
-) -> Vec<AcquireTransferRow> {
-    build_acquire_transfer_rows_localized(states, active_translator())
+        .collect();
+    // The map has no order, and rows must not trade places while they are read.
+    rows.sort_by(|a, b| (&a.title, &a.key).cmp(&(&b.title, &b.key)));
+    rows
 }
 
 /// In-app navigation stack provided by `StudioShellContent` so detail views can use
@@ -111,9 +138,7 @@ pub(crate) fn build_acquire_transfer_rows(
 #[derive(Clone, Copy)]
 pub(crate) struct StudioBackHistory(pub Signal<Vec<Route>>);
 
-/// Counts items requiring user attention across downloads (non-AlreadyInLibrary `ImportSkipped`
-/// and `Failed`, deduplicated by non-empty `batch_id` so multi-track albums count once) and
-/// acquisitions awaiting manual source choice (`NeedsManualChoice`) or failed (`Failed`).
+/// How many downloads and Instant Play requests wait for their listener.
 #[cfg(test)]
 fn count_needs_attention(
     downloads: &std::collections::HashMap<String, shared::download::DownloadProgress>,
@@ -216,7 +241,7 @@ pub fn StudioShell() -> Element {
 #[component]
 fn StudioShellContent() -> Element {
     let t = use_i18n();
-    let mut auth = use_auth();
+    let auth = use_auth();
     let settings = ui::use_settings();
     let player = use_player();
     let mut studio = use_studio();
@@ -231,6 +256,7 @@ fn StudioShellContent() -> Element {
     let is_overlay_viewport = use_is_overlay_viewport();
     let mut back_history = use_signal(|| vec![route.clone()]);
     use_context_provider(|| StudioBackHistory(back_history));
+    let stats_place = use_context::<StatsPlace>();
 
     let mut prev_route = use_signal(|| route.clone());
     use_effect(use_reactive(&route, move |current_route| {
@@ -239,8 +265,10 @@ fn StudioShellContent() -> Element {
         if *prev_route.peek() == current_route {
             return;
         }
+        stats_place.pass(&current_route);
         let old_route = prev_route.peek().clone();
         prev_route.set(current_route.clone());
+        studio.leave_removal_dialogs();
         let same_page_query_change =
             std::mem::discriminant(&old_route) == std::mem::discriminant(&current_route)
                 && matches!(
@@ -272,6 +300,23 @@ fn StudioShellContent() -> Element {
             studio.drawer_tab.set(None);
         }
     }));
+
+    let open_one_star = use_callback(move |()| {
+        // Away and back again, so that what lies over the page closes and the switch gets the
+        // focus also when the setting was open already.
+        let setting = Route::settings("library", Some("one-star"));
+        if *prev_route.peek() == setting {
+            nav.replace(Route::settings("library", None));
+        }
+        if *is_overlay_viewport.peek() {
+            studio.drawer_tab.set(None);
+        }
+        spawn(async move {
+            ui::sleep_ms(0).await;
+            nav.push(setting);
+        });
+    });
+    use_context_provider(|| ui::OpenOneStarDeletion(open_one_star));
 
     // Shell-scoped playlist refresh so child route unmounts (e.g. deleting a playlist then
     // navigating to Library) never cancel the spawned fetch.
@@ -328,6 +373,8 @@ fn StudioShellContent() -> Element {
     use_context_provider(|| SearchPrefill(search_prefill));
     use_context_provider(|| SsoLinkNotice(sso_link_notice));
     use_context_provider(|| OledMode(oled_mode));
+    use_search_commands_provider();
+    let picks = use_source_picks();
 
     use_effect(move || {
         apply_oled_attr(oled_mode());
@@ -346,19 +393,11 @@ fn StudioShellContent() -> Element {
         _ => Vec::new(),
     };
 
+    let crate::AfterSignOut(after_sign_out) = use_context();
     let mut logout_error = use_signal(|| None::<String>);
     let do_logout = move || {
         spawn(async move {
-            // Flush any staged pending-discovery drop and unregister Web Push on the server
-            // (short timeout so offline sign-out never blocks) before ending the session.
-            // Only remove the local browser subscription once `auth.logout()` succeeds.
-            studio.flush_pending_drops_now(auth).await;
-            crate::push_bridge::best_effort_unregister_push_on_server(1500).await;
-            let failed = auth.logout().await.err();
-            if failed.is_none() {
-                crate::push_bridge::unsubscribe_local_best_effort();
-                clear_persisted_web_session();
-            }
+            let failed = studio.sign_out(auth, after_sign_out).await.err();
             logout_error.set(failed.map(|e| t.library_sign_out_failed(friendly_error(&e))));
         });
     };
@@ -367,8 +406,7 @@ fn StudioShellContent() -> Element {
     let offline_only = player.offline_only();
     let active_transfers = studio.active_transfers_count();
     let needs_attention = studio.needs_attention_count();
-    let acquire_transfer_rows =
-        build_acquire_transfer_rows_localized(&studio.acquire_states.read(), t);
+    let acquire_items = acquire_transfer_rows(&studio.acquire_states.read(), t);
     let acquiring_in_flight = studio.has_active_acquisitions();
 
     let overlaid_mixes = {
@@ -446,14 +484,6 @@ fn StudioShellContent() -> Element {
         });
     }
 
-    let culture_badge = {
-        let prof = studio.culture_profile.read();
-        prof.effective_country().map(|cc| {
-            let pct = (prof.local_culture_ratio.clamp(0.0, 1.0) * 100.0).round() as u8;
-            t.library_culture_local_pct(cc.to_ascii_uppercase(), pct)
-        })
-    };
-
     let palette_open = (studio.cmdk_open)();
     let palette_commands = if palette_open {
         let account_edits = settings
@@ -464,16 +494,15 @@ fn StudioShellContent() -> Element {
         Vec::new()
     };
 
-    let active_drop = studio.pending_drops.read().active().cloned();
     let current_guard_modal = studio.guard_modal.read().clone();
-    let current_guard_loading = studio.guard_modal_loading.read().clone();
-    let current_album_guard_modal = studio.album_guard_modal.read().clone();
-    let current_album_guard_loading = studio.album_guard_modal_loading.read().clone();
+    let current_album_deletion = studio.album_deletions.read().open().cloned();
     let current_playlist_modal = studio.playlist_modal.read().clone();
     let current_share_modal = studio.share_modal.read().clone();
-    let current_shared_batch_modal = studio.shared_batch_modal.read().clone();
+    let shared_songs = studio.inbox.songs.read().clone();
+    let shared_songs_requests = use_shared_songs_requests();
     let current_manual_modal = studio.manual_choice_modal.read().clone();
     let current_retag_song_id = (studio.retag_modal_song_id)();
+    let plays_from = plays_from(&player.state_signal().read(), studio, t);
     let hide_topbar_search = matches!(route, Route::SearchPage { .. });
     let page_title = route_page_title_localized(&route, t);
 
@@ -491,9 +520,6 @@ fn StudioShellContent() -> Element {
                 StudioSidebar {
                     active: active_section,
                     on_navigate: move |section| navigate_to_section(nav, section),
-                    offline_only,
-                    on_toggle_offline: move |next| player.set_offline_only(next),
-                    show_offline_toggle: false,
                     active_transfers_count: active_transfers,
                     needs_attention_count: needs_attention,
                     pinned_seasonal,
@@ -534,21 +560,18 @@ fn StudioShellContent() -> Element {
                 div { class: "flex-1 min-w-0 flex flex-col overflow-hidden bg-beet-canvas",
                     StudioTopBar {
                         active: active_section,
-                        offline_only,
-                        on_toggle_offline: move |next| player.set_offline_only(next),
-                        show_offline_toggle: false,
                         on_open_palette: move |_| studio.cmdk_open.set(true),
                         on_open_downloads: move |_| studio.toggle_downloads_drawer(),
                         on_downloads_toggle_mounted: move |data| {
                             studio.downloads_toggle_ref.set(Some(data));
                         },
-                        unread_notifications: (studio.unread_notifications)(),
-                        notifications_open: (studio.notifications_drawer_open)(),
+                        unread_notifications: studio.inbox.unread(),
+                        notifications_open: (studio.inbox.is_open)(),
                         on_toggle_notifications: Some(EventHandler::new(move |_| {
                             studio.toggle_notifications_drawer();
                         })),
                         on_notifications_toggle_mounted: Some(EventHandler::new(move |data| {
-                            studio.notifications_toggle_ref.set(Some(data));
+                            studio.inbox.bell.set(Some(data));
                         })),
                         on_open_settings: Some(EventHandler::new(move |_| {
                             navigate_to_section(nav, StudioNavSection::Settings);
@@ -556,13 +579,6 @@ fn StudioShellContent() -> Element {
                         on_logout: move |_| do_logout(),
                         active_transfers_count: active_transfers,
                         needs_attention_count: needs_attention,
-                        culture_badge,
-                        culture_tooltip: Some(t.nav_open_taste_weather().to_string()),
-                        on_open_culture: Some(EventHandler::new(move |_| {
-                            nav.push(Route::DiscoverPage {
-                                panel: Some("taste".to_string()),
-                            });
-                        })),
                         hide_search_bar: hide_topbar_search,
                     }
 
@@ -600,8 +616,8 @@ fn StudioShellContent() -> Element {
                     }
 
                     // Scrollable Main View Content
-                    main { class: "flex-1 min-h-0 overflow-y-auto studio-scrollbar px-4 sm:px-6 lg:px-8 py-6",
-                        div { class: "max-w-6xl mx-auto w-full pb-10 safe-x",
+                    main { class: "flex-1 min-h-0 overflow-y-auto studio-scrollbar px-4 sm:px-6 lg:px-8 py-6 flex flex-col",
+                        div { class: "grow shrink-0 max-w-6xl mx-auto w-full pb-10 safe-x",
                             Outlet::<Route> {}
                         }
                     }
@@ -625,11 +641,12 @@ fn StudioShellContent() -> Element {
                     guard_preview: (studio.inspector_guard_preview)(),
                     guard_loading: (studio.inspector_guard_loading)(),
                     on_refresh_guard: move |song_id| studio.fetch_guard_preview(auth, song_id),
-                    on_open_guard_modal: move |track| studio.drop_track(auth, player, track),
-                    on_keep: move |track| studio.keep_track(auth, player, track),
-                    on_drop: move |track| studio.drop_track(auth, player, track),
+                    on_open_guard_modal: move |track| {
+                        studio.decide(auth, player, track, SongDecision::Remove);
+                    },
+                    on_decide: move |(track, decision)| studio.decide(auth, player, track, decision),
                     on_rate: move |(track, rating)| studio.rate_track(auth, player, track, rating),
-                    on_start_radio: move |track| studio.start_radio(auth, player, track),
+                    on_start_radio: move |track| studio.decide(auth, player, track, SongDecision::Radio),
                     on_artist_click: move |artist| studio.navigate_to_artist(nav, artist),
                     on_album_click: move |album| studio.navigate_to_album(nav, album),
                     on_save_queue_as_playlist: move |_| {
@@ -643,19 +660,23 @@ fn StudioShellContent() -> Element {
                         if ids.is_empty() {
                             studio.show_toast(t.playlists_no_playable_queue());
                         } else {
-                            studio.open_create_playlist(t.playlists_queue_playlist_default(), ids);
+                            studio.playlist_modal.set(Some(PlaylistModalState::SaveQueue { song_ids: ids }));
                         }
                     },
                     on_share: move |track| studio.open_share_track(&track),
-                    on_play_inspected: Some(EventHandler::new(move |track: ui::PlayerTrack| {
-                        player.play_track(track);
+                    on_play_inspected: Some(EventHandler::new(move |track| {
+                        play_inspected(studio.notices, player, track);
                     })),
                     on_play_next_inspected: Some(EventHandler::new(move |track: ui::PlayerTrack| {
-                        player.enqueue_next(track);
+                        if studio.has_song_to_play(&track) {
+                            player.enqueue_next(track);
+                        }
                     })),
                     on_add_to_queue_inspected: Some(EventHandler::new(
                         move |track: ui::PlayerTrack| {
-                            player.enqueue_last(track);
+                            if studio.has_song_to_play(&track) {
+                                player.enqueue_last(track);
+                            }
                         },
                     )),
                     on_fix_metadata: Some(EventHandler::new(move |track: ui::PlayerTrack| {
@@ -698,6 +719,13 @@ fn StudioShellContent() -> Element {
                 }
             }
 
+            ui::PageNotices {
+                ui::PickNoticeCard {
+                    notice: picks.notice,
+                    on_view_transfers: move |_| studio.open_downloads_drawer(),
+                }
+            }
+
             // Persistent 84px Bottom Player Bar
             StudioPlayerBar {
                 preview_can_count: studio.preview_can_count().filter(|_| {
@@ -713,7 +741,7 @@ fn StudioShellContent() -> Element {
                         studio.drawer_tab.set(None);
                     } else {
                         studio.inspected_track.set(None);
-                        studio.notifications_drawer_open.set(false);
+                        studio.inbox.close();
                         studio.downloads_drawer_open.set(false);
                         studio.drawer_tab.set(Some(DrawerTab::Inspector));
                         if let Some(cur) = player.current_track() {
@@ -725,26 +753,43 @@ fn StudioShellContent() -> Element {
                 },
                 on_artist_click: move |artist| studio.navigate_to_artist(nav, artist),
                 on_album_click: move |album| studio.navigate_to_album(nav, album),
+                on_open_settings: move |_| navigate_to_section(nav, StudioNavSection::Settings),
                 route_key: Some(route.to_string()),
                 connect_devices: (studio.connect_devices)(),
                 connect_status: (studio.connect_status)(),
                 local_device_id: (studio.local_device_id)(),
                 controlled_device_id: (studio.controlled_device_id)(),
                 acquiring_in_flight,
-                on_keep: move |track| studio.keep_track(auth, player, track),
-                on_drop: move |track| studio.drop_track(auth, player, track),
-                on_star: move |(track, starred)| studio.star_track(auth, player, track, starred),
+                on_decide: move |(track, decision)| studio.decide(auth, player, track, decision),
                 on_rate: move |(track, rating)| studio.rate_track(auth, player, track, rating),
-                on_start_radio: move |track| studio.start_radio(auth, player, track),
                 on_share: move |track| studio.open_share_track(&track),
-                on_claim_active_device: move |_| {
-                    studio.claim_active_device();
+                on_add_to_playlist: move |track: ui::PlayerTrack| {
+                    studio.open_add_to_playlist(track.title, vec![track.id]);
                 },
-                on_control_device: move |target_id| {
-                    studio.control_device(target_id);
+                source: plays_from.as_ref().map(|(name, _)| name.clone()),
+                on_open_source: {
+                    let page = plays_from.map(|(_, page)| page);
+                    move |()| {
+                        if let Some(page) = page.clone() {
+                            nav.push(page);
+                        }
+                    }
                 },
-                on_transfer_to_device: move |target_id| {
-                    studio.transfer_to_device(target_id);
+                lyrics: rsx! { SheetLyrics {} },
+                lyrics_open: studio.sheet_lyrics,
+                own_device_name: (studio.local_device_name)(),
+                moves: studio.device_moves,
+                on_device: move |act| studio.act_on_device(act),
+                on_open_status: {
+                    let status = Route::settings("account", Some("status"));
+                    let there = route == status;
+                    move |()| {
+                        if there {
+                            focus_settings_group(SettingsFocus::Status);
+                        } else {
+                            nav.push(status.clone());
+                        }
+                    }
                 },
                 on_rename_device: move |name| {
                     studio.rename_local_device(name);
@@ -759,108 +804,27 @@ fn StudioShellContent() -> Element {
                 needs_attention_count: needs_attention,
             }
 
-            if let Some(drop_item) = active_drop {
-                {
-                    let drop_key = drop_item.key.clone();
-                    rsx! {
-                        div { class: "pointer-events-none fixed bottom-[calc(var(--beet-bottom-chrome-h)+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-50 px-4 w-full max-w-md",
-                            div { class: "pointer-events-auto",
-                                UndoSnackbar {
-                                    message: drop_item.snackbar_message(),
-                                    action_label: t.modal_undo().to_string(),
-                                    duration_ms: 5000,
-                                    key_id: Some(drop_key.clone()),
-                                    on_undo: move |_| studio.undo_pending_drop(player),
-                                    on_dismiss: move |_| studio.dismiss_and_commit_active_drop(auth, drop_key.clone()),
-                                }
-                            }
-                        }
-                    }
-                }
-            }
             ui::FloatingNotice { notices: studio.notices }
+            crate::playlist_imports::ImportNotice {}
 
-            // Track Delete Loading Modal (opens immediately while preview resolves)
-            if let Some(loading_track) = current_guard_loading {
-                Modal {
-                    on_close: move |_| studio.guard_modal_loading.set(None),
-                    header: rsx! {
-                        div { class: "min-w-0",
-                            h2 { class: "text-[16px] font-semibold text-beet-text-primary leading-tight",
-                                "{t.guard_checking_file()}"
-                            }
-                            p { class: "text-[12px] text-beet-text-secondary truncate mt-0.5",
-                                "{loading_track.title} · {loading_track.artist}"
-                            }
-                        }
-                    },
-                    footer: rsx! {
-                        div { class: "flex justify-end",
-                            button {
-                                r#type: "button",
-                                class: "h-9 px-4 rounded-[8px] text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
-                                onclick: move |_| studio.guard_modal_loading.set(None),
-                                "{t.modal_cancel()}"
-                            }
-                        }
-                    },
-                    div { class: "py-6 flex items-center justify-center gap-2.5 text-[13px] text-beet-text-secondary",
-                        IconLoader { size: 16, class: "text-beet-leaf-text".to_string() }
-                        span { "{t.guard_checking_file_body()}" }
-                    }
-                }
-            }
-
-            // Track Delete Confirmation Modal
+            // Opens at once and keeps its buttons in place when the check answers
             if let Some(modal_state) = current_guard_modal {
                 MultiListenerGuardModal {
                     preview: modal_state.preview,
+                    one_star: settings.one_star_deletion(),
                     track_title: modal_state.track.title,
                     track_artist: Some(modal_state.track.artist),
-                    busy: modal_state.busy,
                     on_confirm: move |_| studio.confirm_guard_modal(auth, player),
                     on_cancel: move |_| studio.guard_modal.set(None),
                 }
             }
 
-            // Album Delete Loading Modal
-            if let Some(loading_album) = current_album_guard_loading {
-                Modal {
-                    on_close: move |_| studio.album_guard_modal_loading.set(None),
-                    header: rsx! {
-                        div { class: "min-w-0",
-                            h2 { class: "text-[16px] font-semibold text-beet-text-primary leading-tight",
-                                "{t.guard_checking_album()}"
-                            }
-                            p { class: "text-[12px] text-beet-text-secondary truncate mt-0.5",
-                                "{loading_album.album_name} · {loading_album.artist}"
-                            }
-                        }
-                    },
-                    footer: rsx! {
-                        div { class: "flex justify-end",
-                            button {
-                                r#type: "button",
-                                class: "h-9 px-4 rounded-[8px] text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
-                                onclick: move |_| studio.album_guard_modal_loading.set(None),
-                                "{t.modal_cancel()}"
-                            }
-                        }
-                    },
-                    div { class: "py-6 flex items-center justify-center gap-2.5 text-[13px] text-beet-text-secondary",
-                        IconLoader { size: 16, class: "text-beet-leaf-text".to_string() }
-                        span { "{t.guard_checking_album_body()}" }
-                    }
-                }
-            }
-
-            // Album Multi-Listener Delete Guard Modal
-            if let Some(album_modal_state) = current_album_guard_modal {
+            if let Some(deletion) = current_album_deletion {
                 AlbumDeleteGuardModal {
-                    preview: album_modal_state.preview,
-                    busy: album_modal_state.busy,
+                    deletion,
+                    one_star: settings.one_star_deletion(),
                     on_confirm: move |_| studio.confirm_album_guard_modal(auth, player),
-                    on_cancel: move |_| studio.album_guard_modal.set(None),
+                    on_cancel: move |_| studio.album_deletions.write().leave(),
                 }
             }
 
@@ -902,6 +866,9 @@ fn StudioShellContent() -> Element {
                             on_close: move |_| studio.playlist_modal.set(None),
                         }
                     },
+                    PlaylistModalState::SaveQueue { song_ids } => rsx! {
+                        SaveQueue { song_ids }
+                    },
                     PlaylistModalState::AddTracks {
                         item_label,
                         song_ids,
@@ -938,22 +905,15 @@ fn StudioShellContent() -> Element {
                 }
             }
 
-            // Non-Hijacking Shared Batch Preview Modal
-            if let Some(shared_req) = current_shared_batch_modal {
-                {
-                    let batch_key = format!(
-                        "{}-{}-{}",
-                        shared_req.batch_id,
-                        shared_req.notification_id.as_deref().unwrap_or(""),
-                        shared_req.recipient_user_id.as_deref().unwrap_or("")
-                    );
-                    rsx! {
-                        SharedBatchModal {
-                            key: "{batch_key}",
-                            request: shared_req,
-                            on_close: move |_| studio.shared_batch_modal.set(None),
-                        }
-                    }
+            if let Some(request) = shared_songs {
+                SharedSongs {
+                    key: "{request:?}",
+                    inbox: studio.inbox,
+                    request,
+                    requests: shared_songs_requests,
+                    on_open_album: move |id| {
+                        nav.push(Route::AlbumDetailPage { id });
+                    },
                 }
             }
 
@@ -1004,20 +964,17 @@ fn StudioShellContent() -> Element {
                 }
             }
 
-            // Top-Right Actionable Live Notification Toast (never collides with bottom UndoSnackbar)
-            LiveNotificationToast {}
-
-            // Notifications Inbox Slide-Over Drawer (mounted at shell root, mutually exclusive with Transfers)
-            NotificationsDrawer {}
+            LiveShareCard { inbox: studio.inbox }
+            NotificationsDrawer { inbox: studio.inbox }
 
             // Unified Active Transfers & Instant Play Drawer
             Downloads {
                 is_open: studio.downloads_drawer_open,
                 downloads: studio.downloads,
                 return_focus_to: studio.downloads_toggle_ref,
-                acquire_items: acquire_transfer_rows,
+                acquire_items,
                 on_pick_acquire_source: Some(EventHandler::new(move |key: String| {
-                    studio.open_acquire_picker(&key);
+                    studio.open_acquire_picker(auth, player, &key);
                 })),
                 on_retry_acquire: Some(EventHandler::new(move |key: String| {
                     studio.retry_acquire(auth, player, &key);
@@ -1030,7 +987,6 @@ fn StudioShellContent() -> Element {
                         tab: Some("transfers".to_string()),
                     });
                 })),
-                loaded: (studio.downloads_loaded)(),
             }
 
             // Release Notes Modal (manual "What's new" or when a new version ships)
@@ -1196,7 +1152,7 @@ fn settings_palette_commands(
                 t.settings_sharing_accept_title(),
                 t.settings_sharing_ext_ratings_title(),
                 t.settings_sharing_auto_delete_title(),
-                "import flac upgrades auto-delete",
+                "import flac upgrades one star deletion",
             ],
             SettingsTab::Discovery => &[
                 t.settings_discovery_seasonal_title(),
@@ -1468,146 +1424,20 @@ fn build_palette_commands(
 
     cmds.extend(settings_palette_commands(t, is_admin, account_edits));
 
-    // Dynamic Soulbeet Connect multi-device commands
-    {
-        let devices = studio.connect_devices.read();
-        let local_id = studio.local_device_id.read();
-        let controlled_id = studio.controlled_device_id.read();
-        let remote_active =
-            is_remote_connect_device_active(&devices, &local_id) || controlled_id.is_some();
-
-        if remote_active {
-            cmds.push(PaletteCommand {
-                id: "connect.claim".into(),
-                label: t.palette_connect_play_here().into(),
-                subtitle: Some(t.palette_connect_play_here_web_sub().into()),
-                category: PaletteCategory::Playback,
-                shortcut: None,
-                keywords: vec![
-                    "connect".into(),
-                    "claim".into(),
-                    "here".into(),
-                    "local".into(),
-                    "device".into(),
-                ],
-            });
-        }
-        if controlled_id.is_some() {
-            cmds.push(PaletteCommand {
-                id: "connect.local".into(),
-                label: t.palette_connect_return_local().into(),
-                subtitle: Some(t.palette_connect_return_local_web_sub().into()),
-                category: PaletteCategory::Playback,
-                shortcut: None,
-                keywords: vec![
-                    "connect".into(),
-                    "local".into(),
-                    "disconnect".into(),
-                    "remote".into(),
-                ],
-            });
-        }
-        for dev in devices.iter().filter(|d| d.device_id != *local_id) {
-            let track_sub = dev
-                .snapshot
-                .as_ref()
-                .and_then(|s| s.title.as_deref().map(str::trim).filter(|t| !t.is_empty()))
-                .map(|title| {
-                    let artist = dev
-                        .snapshot
-                        .as_ref()
-                        .and_then(|s| s.artist.as_deref().map(str::trim).filter(|a| !a.is_empty()));
-                    match artist {
-                        Some(a) => format!("{title} · {a}"),
-                        None => title.to_string(),
-                    }
-                });
-            let name_kw = dev.name.to_ascii_lowercase();
-            cmds.push(PaletteCommand {
-                id: format!("connect.control.{}", dev.device_id),
-                label: t.palette_connect_control_device(&dev.name),
-                subtitle: track_sub.or_else(|| Some(t.palette_connect_control_sub().into())),
-                category: PaletteCategory::Playback,
-                shortcut: None,
-                keywords: vec![
-                    "connect".into(),
-                    "control".into(),
-                    "remote".into(),
-                    "device".into(),
-                    name_kw.clone(),
-                ],
-            });
-            cmds.push(PaletteCommand {
-                id: format!("connect.transfer.{}", dev.device_id),
-                label: t.palette_connect_transfer_device(&dev.name),
-                subtitle: Some(t.palette_connect_transfer_sub().into()),
-                category: PaletteCategory::Playback,
-                shortcut: None,
-                keywords: vec![
-                    "connect".into(),
-                    "transfer".into(),
-                    "send".into(),
-                    "handoff".into(),
-                    "device".into(),
-                    name_kw,
-                ],
-            });
-        }
-    }
+    let controlled = studio.controlled_device_id.read();
+    let controlled_name = player.remote_device_name().unwrap_or_default();
+    cmds.extend(ui::device_commands(
+        t,
+        ui::ThisDevice::Browser,
+        &studio.device_moves.known(),
+        &studio.connect_devices.read(),
+        &studio.local_device_id.read(),
+        controlled.as_deref().map(|id| (id, controlled_name.as_str())),
+        player.snapshot().song_to_move().is_some(),
+    ));
 
     if let Some(cur) = player.current_track() {
-        if cur.is_discovery {
-            cmds.push(PaletteCommand {
-                id: "curate.keep".into(),
-                label: t.palette_keep_track(&cur.title),
-                subtitle: Some(cur.artist.clone()),
-                category: PaletteCategory::Curation,
-                shortcut: Some("P".into()),
-                keywords: vec![
-                    "keep".into(),
-                    "promote".into(),
-                    "save".into(),
-                    "discovery".into(),
-                ],
-            });
-        }
-        cmds.push(PaletteCommand {
-            id: "curate.star".into(),
-            label: if cur.starred {
-                t.palette_unstar_track(&cur.title)
-            } else {
-                t.palette_star_track(&cur.title)
-            },
-            subtitle: Some(cur.artist.clone()),
-            category: PaletteCategory::Curation,
-            shortcut: Some("S".into()),
-            keywords: vec!["star".into(), "favorite".into(), "love".into()],
-        });
-        cmds.push(PaletteCommand {
-            id: "curate.drop".into(),
-            label: if cur.is_discovery {
-                t.palette_drop_track(&cur.title)
-            } else {
-                t.palette_remove_track_guard(&cur.title)
-            },
-            subtitle: Some(cur.artist.clone()),
-            category: PaletteCategory::Curation,
-            shortcut: Some("X".into()),
-            keywords: vec![
-                "drop".into(),
-                "delete".into(),
-                "remove".into(),
-                "skip".into(),
-            ],
-        });
-        cmds.push(PaletteCommand {
-            id: "curate.radio".into(),
-            label: t.palette_start_radio_track(&cur.title),
-            subtitle: Some(cur.artist),
-            category: PaletteCategory::Mixes,
-            shortcut: Some("R".into()),
-            keywords: vec!["radio".into(), "seed".into(), "similar".into()],
-        });
+        cmds.extend(PaletteCommand::decisions(t, &cur));
     }
 
     cmds.push(PaletteCommand {
@@ -1698,31 +1528,14 @@ fn execute_palette_command(
         "drawer.lyrics" => studio.toggle_drawer(DrawerTab::Lyrics),
         "drawer.queue" => studio.toggle_drawer(DrawerTab::Queue),
         "drawer.inspector" => studio.toggle_drawer(DrawerTab::Inspector),
-        "curate.keep" => {
-            if let Some(track) = player.current_track() {
-                studio.keep_track(auth, player, track);
-            }
-        }
-        "curate.star" => {
-            if let Some(track) = player.current_track() {
-                let next = !track.starred;
-                studio.star_track(auth, player, track, next);
-            }
-        }
-        "curate.drop" => {
-            if let Some(track) = player.current_track() {
-                studio.drop_track(auth, player, track);
-            }
-        }
-        "curate.radio" => {
-            if let Some(track) = player.current_track() {
-                studio.start_radio(auth, player, track);
-            }
-        }
-        "connect.claim" => studio.claim_active_device(),
-        "connect.local" => studio.control_device(None),
         other => {
-            if let Some(target) = other.strip_prefix("settings.") {
+            if other.starts_with("curate.") {
+                if let Some(track) = player.current_track() {
+                    if let Some(decision) = PaletteCommand::decision(other, &track) {
+                        studio.decide(auth, player, track, decision);
+                    }
+                }
+            } else if let Some(target) = other.strip_prefix("settings.") {
                 if let Some((route, focus)) = settings_palette_route(target, auth.is_admin()) {
                     if &route != current {
                         nav.push(route);
@@ -1730,10 +1543,8 @@ fn execute_palette_command(
                         focus_settings_group(key);
                     }
                 }
-            } else if let Some(dev_id) = other.strip_prefix("connect.control.") {
-                studio.control_device(Some(dev_id.to_string()));
-            } else if let Some(dev_id) = other.strip_prefix("connect.transfer.") {
-                studio.transfer_to_device(dev_id.to_string());
+            } else if let Some(act) = ui::device_command(other) {
+                studio.act_on_device(act);
             } else if let Some(slug) = other.strip_prefix("mix.") {
                 nav.push(Route::MixDetailPage {
                     slug: slug.to_string(),
@@ -1765,7 +1576,23 @@ fn ManualSourceChoiceModal(
         &state.artist,
         &state.title,
     );
+    let titles = state.groups.iter().flat_map(|group| &group.items);
+    let longest_title = titles
+        .map(|item| item.title.clone())
+        .max_by_key(String::len);
+    let player = use_player();
+    let (artist, title) = (state.artist.clone(), state.title.clone());
     let queue_item = use_callback(move |(item, search_id): (DownloadableItem, String)| {
+        // The answer to an earlier press may have got lost.
+        let listed = ListedSongs::of(studio.downloads.peek().values()).status(&artist, &title, None);
+        if listed.and_then(AcquireStageBadge::of_listed).is_some() {
+            studio.manual_choice_modal.set(None);
+            studio.open_downloads_drawer();
+            return;
+        }
+        if studio.holds_request(player) {
+            return;
+        }
         queueing.set(true);
         err_msg.set(None);
         let acq_key = acquire_state_key.clone();
@@ -1774,15 +1601,23 @@ fn ManualSourceChoiceModal(
                 items: vec![item.clone()],
                 search_id,
             };
-            match auth.call(api::download(req)).await {
-                Ok(_) => {
+            let answer = auth
+                .call(api::download(req))
+                .await
+                .map_err(|e| request_refusal(&e));
+            let answer = match &answer {
+                Ok(lines) => Ok(lines.as_slice()),
+                Err(refusal) => Err(refusal.as_ref()),
+            };
+            match one_song_message(t, &item, answer) {
+                Ok(queued) => {
                     studio.acquire_states.write().remove(&acq_key);
-                    studio.show_toast(t.search_queued_item_download(&item.title));
+                    studio.show_toast(queued);
                     studio.manual_choice_modal.set(None);
                     studio.open_downloads_drawer();
                 }
-                Err(e) => {
-                    err_msg.set(Some(friendly_error(&e)));
+                Err(why) => {
+                    err_msg.set(Some(why));
                     queueing.set(false);
                 }
             }
@@ -1803,11 +1638,6 @@ fn ManualSourceChoiceModal(
                 }
             },
             div { class: "space-y-3",
-                if let Some(err) = err_msg() {
-                    p { class: "text-[13px] text-beet-crimson-text bg-beet-crimson-surface border border-beet-crimson-text/30 rounded-[8px] px-3 py-2",
-                        "{err}"
-                    }
-                }
                 if state.groups.is_empty() {
                     p { class: "text-[13px] text-beet-text-secondary py-4 text-center",
                         "{t.library_acquire_no_copies()}"
@@ -1823,7 +1653,7 @@ fn ManualSourceChoiceModal(
                                         "{group.title}"
                                     }
                                     p { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
-                                        "{group.source} · {group.format_label()}"
+                                        "{source_about(group)}"
                                     }
                                 }
                             }
@@ -1849,9 +1679,9 @@ fn ManualSourceChoiceModal(
                                                     }
                                                     p { class: "tabular-nums-mono text-[10px] text-beet-text-tertiary",
                                                         if let Some(lbl) = match_label {
-                                                            "{item.quality} · {lbl}"
+                                                            "{song_quality(item)} · {lbl}"
                                                         } else {
-                                                            "{item.quality}"
+                                                            "{song_quality(item)}"
                                                         }
                                                     }
                                                 }
@@ -1861,7 +1691,7 @@ fn ManualSourceChoiceModal(
                                                     class: "inline-flex items-center justify-center gap-1 min-h-[36px] h-9 px-3 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold hover:brightness-105 disabled:opacity-50 cursor-pointer shrink-0",
                                                     onclick: move |_| queue_item.call((item_c.clone(), sid.clone())),
                                                     if queueing() {
-                                                        IconLoader { size: 12 }
+                                                        IconLoader { size: 13 }
                                                     } else {
                                                         IconDownload { size: 13 }
                                                     }
@@ -1873,6 +1703,14 @@ fn ManualSourceChoiceModal(
                                 }
                             }
                         }
+                    }
+                }
+                if let Some(title) = longest_title {
+                    // In its place at the end of the window, and in sight there over a longer list.
+                    div {
+                        class: "sticky -bottom-10 -mb-10 pb-10 pt-1",
+                        class: if err_msg().is_some() { "bg-beet-surface-low" } else { "pointer-events-none" },
+                        OneSongRefusal { title, why: err_msg() }
                     }
                 }
             }
@@ -1995,6 +1833,43 @@ fn NavidromeBanner() -> Element {
     }
 }
 
+#[component]
+fn SaveQueue(song_ids: Vec<String>) -> Element {
+    let mut studio = use_studio();
+    let auth = use_auth();
+    let t = use_i18n();
+    let mut saving = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+
+    rsx! {
+        ui::SaveQueueDialog {
+            song_count: song_ids.len(),
+            saving: saving(),
+            error: error(),
+            on_save: move |name: String| {
+                let song_ids = song_ids.clone();
+                saving.set(true);
+                error.set(None);
+                spawn(async move {
+                    let saved = auth
+                        .call(api::create_playlist(name, None, Some(false), Some(song_ids)))
+                        .await;
+                    saving.set(false);
+                    match saved {
+                        Ok(saved) => {
+                            studio.playlist_modal.set(None);
+                            studio.refresh_playlists();
+                            studio.notices.confirm(t.library_created_playlist_toast(&saved.name));
+                        }
+                        Err(err) => error.set(Some(ui::failure_reason(&err, t))),
+                    }
+                });
+            },
+            on_close: move |_| studio.playlist_modal.set(None),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2075,6 +1950,10 @@ mod tests {
             job_id: None,
             request: None,
             index: None,
+            library_check: None,
+            import_sent: false,
+            check_sent: false,
+            asked_album: None,
         }
     }
 
@@ -2122,6 +2001,7 @@ mod tests {
                 release_mbid: None,
                 duration_s: None,
                 prefer_fast: true,
+                play_now: Some(true),
             };
             let mut state = AcquireTrackState::pending(request, None, true, None);
             state.badge = badge;
@@ -2129,8 +2009,10 @@ mod tests {
         })
         .collect();
 
-        let dl_count = ui::downloads_needs_attention_count(&downloads);
-        let extra_count = crate::web_player::count_acquire_needs_attention(acquires.values());
+        let cards = shared::transfers::transfer_cards(downloads.values());
+        let dl_count = shared::transfers::attention_count(&cards);
+        let extra_count =
+            crate::web_player::count_acquire_needs_attention(acquires.values(), &downloads);
         let shell_count = count_needs_attention(&downloads, &acquires);
 
         assert_eq!(dl_count, 2);

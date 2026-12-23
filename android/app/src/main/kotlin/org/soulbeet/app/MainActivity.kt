@@ -18,12 +18,21 @@ import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
 import androidx.browser.customtabs.CustomTabColorSchemeParams
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import org.soulbeet.app.data.AppPreferencesStore
 import org.soulbeet.app.data.IncomingIntentRouter
 import org.soulbeet.app.data.IncomingRoute
 import org.soulbeet.app.data.ShareNotificationManager
 import org.soulbeet.app.tv.SoulbeetTv
 import org.soulbeet.app.ui.SoulbeetApp
+import org.soulbeet.app.ui.components.LocalAppStart
+import org.soulbeet.app.ui.components.LocalUndoWindows
+import org.soulbeet.app.ui.components.UndoWindows
 
 internal val Context.isTelevision: Boolean
     get() = resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK == Configuration.UI_MODE_TYPE_TELEVISION ||
@@ -54,11 +63,20 @@ class MainActivity : AppCompatActivity() {
             if (television) {
                 SoulbeetTv(viewModel)
             } else {
-                SoulbeetApp(
-                    viewModel = viewModel,
-                    onLaunchCustomTab = ::launchAuthCustomTab,
-                    onPromptNotificationPermissionOnce = ::promptNotificationPermissionOnce,
-                )
+                val off by remember { viewModel.uiState.map { it.decisionsOff }.distinctUntilChanged() }
+                    .collectAsState(DecisionsOff())
+                CompositionLocalProvider(
+                    LocalSongDecisions provides viewModel.decisions,
+                    LocalDecisionsOff provides off,
+                    LocalAppStart provides viewModel.startId,
+                    LocalUndoWindows provides remember { UndoWindows() },
+                ) {
+                    SoulbeetApp(
+                        viewModel = viewModel,
+                        onLaunchCustomTab = ::launchAuthCustomTab,
+                        onPromptNotificationPermissionOnce = ::promptNotificationPermissionOnce,
+                    )
+                }
             }
         }
     }
@@ -99,7 +117,8 @@ class MainActivity : AppCompatActivity() {
         return super.dispatchKeyEvent(event)
     }
 
-    private fun launchAuthCustomTab(url: String) {
+    /** Whether a browser took [url]. */
+    private fun launchAuthCustomTab(url: String): Boolean {
         val uri = Uri.parse(url)
         val toolbarColors = CustomTabColorSchemeParams.Builder()
             .setToolbarColor(0xFF0F0518.toInt())
@@ -108,14 +127,11 @@ class MainActivity : AppCompatActivity() {
             .setDefaultColorSchemeParams(toolbarColors)
             .setShowTitle(true)
             .build()
-        try {
-            customTabsIntent.launchUrl(this, uri)
-        } catch (_: Exception) {
-            val fallback = Intent(Intent.ACTION_VIEW, uri).apply {
-                addCategory(Intent.CATEGORY_BROWSABLE)
+        return runCatching { customTabsIntent.launchUrl(this, uri) }
+            .recoverCatching {
+                startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
             }
-            runCatching { startActivity(fallback) }
-        }
+            .isSuccess
     }
 
     private fun promptNotificationPermissionOnce() {

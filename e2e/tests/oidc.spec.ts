@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { BrowserContext, Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
-import { loginViaApi, openSettings, registerUser, uniqueUser } from '../helpers/app.js';
+import { gapBetween, loginViaApi, openSettings, registerUser, uniqueUser } from '../helpers/app.js';
 import { baseUrl, navidromeEnabled, user90BaseUrl } from '../helpers/env.js';
 import { createNavidromeUser } from '../helpers/navidrome.js';
 
@@ -136,8 +136,11 @@ test('refuses another identity under the name of a linked account', async ({ pag
 
   await page.context().clearCookies();
   await signInWithSso(page, { username, subject: randomUUID() });
-  await expect(page).toHaveURL(/\/login\/error\/conflict$/);
-  await expect(page.getByText('linked to another single sign-on identity')).toBeVisible();
+  // Neither the address nor the words tell that the name is taken.
+  await expect(page).toHaveURL(/\/login\/error\/not_registered$/);
+  await expect(page.getByRole('alert')).toHaveText(
+    'Sign-in not linked yet. Use your password, then link it in Settings > Account.',
+  );
 });
 
 test('links single sign-on from Settings, then signs in with it', async ({ page }) => {
@@ -213,8 +216,21 @@ test('a sign-in started in another tab does not break this one', async ({ contex
 test('shows the provider refusal on the login page', async ({ page }) => {
   await signInWithSso(page, { username: 'nobody', subject: randomUUID() }, 'Deny');
   await expect(page).toHaveURL(/\/login\/error\/denied$/);
-  await expect(page.getByText('cancelled or refused by the provider')).toBeVisible();
+  await expect(page.getByRole('alert')).toContainText('cancelled or refused by the provider');
   expect(await flowCookies(page.context())).toEqual([]);
+
+  // Told at the provider's button, which offers another try.
+  const again = page.getByRole('button', { name: 'Try again', exact: true });
+  await expect(again).toHaveCount(1);
+  expect(await gapBetween(page.getByRole('alert'), again)).toBe(8);
+  const place = await again.boundingBox();
+
+  // An attempt with the password has its own answer, and no button moves.
+  await passwordSignInHere(page, uniqueUser('nobody'));
+  await expect(page.getByRole('alert')).toHaveText('Invalid username or password');
+  const provider = page.getByRole('button', { name: 'Sign in with Stub ID' });
+  await expect(provider).toBeEnabled();
+  expect(await provider.boundingBox()).toEqual(place);
 });
 
 test('refuses a token issued to another client', async ({ page }) => {
@@ -281,7 +297,7 @@ test('a single sign-on tried again from the error page goes back to the app requ
   await approveAtProvider(page, { username: 'nobody', subject: randomUUID() }, 'Deny');
   await expect(page).toHaveURL(/\/login\/error\/denied\/return\?return_to=/);
 
-  await page.getByRole('button', { name: 'Sign in with Stub ID' }).click();
+  await page.getByRole('button', { name: 'Try again', exact: true }).click();
   await approveAtProvider(page, { username: uniqueUser('sso-again').username, subject: randomUUID() });
   await expect(page).toHaveURL(backAtAppRequest);
 });
@@ -303,6 +319,7 @@ test('an instance without single sign-on offers only the password form', async (
   await page.goto(new URL('/login', user90BaseUrl).href);
   await expect(page.getByPlaceholder('Enter password')).toBeVisible();
   await expect(page.getByRole('button', { name: /^Sign in with/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Retry options' })).toHaveCount(0);
 
   // Its sign-in route says single sign-on is off.
   await page.goto(new URL('/api/auth/oidc/login', user90BaseUrl).href);

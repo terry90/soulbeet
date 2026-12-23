@@ -71,9 +71,9 @@ pub fn DesktopWindowFrame(
                 "--beet-window-top: 35px; --beet-window-edge: 1px;"
             },
             class: if maximized {
-                "relative h-screen w-screen bg-beet-canvas text-beet-text-primary flex flex-col overflow-hidden"
+                "relative h-screen w-screen bg-beet-canvas text-beet-text-primary flex flex-col overflow-clip"
             } else {
-                "relative h-screen w-screen bg-beet-canvas text-beet-text-primary flex flex-col overflow-hidden border border-beet-border-strong/60"
+                "relative h-screen w-screen bg-beet-canvas text-beet-text-primary flex flex-col overflow-clip border border-beet-border-strong/60"
             },
 
             // Sleek 34px Midnight Studio titlebar

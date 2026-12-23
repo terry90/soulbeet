@@ -18,9 +18,9 @@ use shared::client::{
 use shared::endless::{EndlessFeel, EndlessRequest};
 #[cfg(feature = "web")]
 use shared::replaygain::ReplayGainMode;
-use ui::{Auth, PlaybackStatus, PlayerCommand, PlayerTrack, RepeatMode};
+use ui::{Auth, PlaybackStatus, PlayerCommand, PlayerState, PlayerTrack, RepeatMode};
 #[cfg(feature = "web")]
-use ui::PlayerState;
+use ui::PlaybackFailure;
 
 use super::session::now_epoch_ms;
 #[cfg(feature = "web")]
@@ -29,8 +29,12 @@ use super::session::{
     sanitize_volume, save_web_prefs, save_web_session, take_pending_restore, PendingRestore,
     SESSION_TIMEUPDATE_SAVE_INTERVAL_MS,
 };
+#[cfg(feature = "web")]
+use super::music_server::{ask_where_the_music_is, wait_for_play};
+#[cfg(feature = "web")]
+use super::stream_end::{end_stream, StreamEnd};
 use super::studio_context::WebStudioContext;
-use super::types::discovery_track_days_remaining;
+use super::types::{discovery_track_days_remaining, pick_ids};
 use super::{ConnectSignals, PlaybackSignals};
 
 /// Persistent plain-JS Media Engine handle (browser-only).
@@ -53,6 +57,7 @@ pub(super) struct WebAudioEngine {
     last_session_save_ms: Rc<Cell<f64>>,
     js_preloaded_advance: Rc<RefCell<Option<(u64, String)>>>,
     js_already_seeked: Rc<Cell<bool>>,
+    locale: Option<Signal<ui::Locale>>,
 }
 
 #[cfg(feature = "web")]
@@ -154,20 +159,16 @@ fn sync_engine_media_session(
     remote_controlled: bool,
     force_position: bool,
 ) {
-    let track_meta = (!remote_controlled).then_some(()).and_then(|_| {
-        state.current_track.as_ref().map(|t| {
-            crate::audio_bridge::build_media_track_meta(t, nav, engine.bridge.origin())
-        })
-    });
-    let actions = crate::audio_bridge::build_media_actions(state, remote_controlled);
-    engine
-        .bridge
-        .sync_media_session(&crate::audio_bridge::BridgeMediaSessionSyncSpec {
-            remote_controlled,
-            track: track_meta,
-            actions,
-            force_position,
-        });
+    let t = ui::Translator::new(engine.locale.map(|locale| locale()).unwrap_or_default());
+    let mut spec = crate::audio_bridge::build_media_session(
+        state,
+        t,
+        nav,
+        engine.bridge.origin(),
+        remote_controlled,
+    );
+    spec.force_position = force_position;
+    engine.bridge.sync_media_session(&spec);
 }
 
 /// Fetches OpenSubsonic `replayGain` metadata in the background when the active local track
@@ -378,8 +379,10 @@ pub(super) fn use_web_audio_engine(
 
     // Plain-JS Media Engine (`web/assets/audio_engine.js`) bridged via `JsAudioBridge`.
     #[cfg(feature = "web")]
+    let locale = ui::try_use_locale_context().map(|ctx| ctx.locale);
+    #[cfg(feature = "web")]
     let audio_handle: Rc<Option<WebAudioEngine>> = use_hook(|| {
-        use crate::audio_bridge::{media_error_message, AudioEngineEvent, JsAudioBridge};
+        use crate::audio_bridge::{AudioEngineEvent, JsAudioBridge};
 
         let runtime = dioxus::core::Runtime::current();
         let scope_id = dioxus::core::current_scope_id();
@@ -496,9 +499,7 @@ pub(super) fn use_web_audio_engine(
                             &studio_ev.local_device_id.peek(),
                         );
                         if remote_active {
-                            if state_sig.peek().status == PlaybackStatus::Loading {
-                                state_sig.write().status = PlaybackStatus::Paused;
-                            }
+                            wait_for_play(state_sig);
                             checkpoint(applied_seek);
                         } else if let Some(b) = bridge_weak_ev.borrow().upgrade() {
                             // Reload auto-resume is not a user gesture; avoid wedging desktop AudioContext.
@@ -544,7 +545,18 @@ pub(super) fn use_web_audio_engine(
                         return;
                     }
                     if state_sig.peek().status.is_active() {
-                        state_sig.write().status = PlaybackStatus::Buffering;
+                        state_sig.write().mark_buffering();
+                    }
+                }
+                AudioEngineEvent::Recovering { gen, track_id } => {
+                    if studio_ev.controlled_device_id.peek().is_some()
+                        || gen != load_gen_ev.get()
+                        || loaded_ev.borrow().as_deref() != Some(track_id.as_str())
+                    {
+                        return;
+                    }
+                    if state_sig.peek().status.is_active() {
+                        state_sig.write().begin_automatic_attempt();
                     }
                 }
                 AudioEngineEvent::Pause {
@@ -617,53 +629,56 @@ pub(super) fn use_web_audio_engine(
                         disp.call(PlayerCommand::TrackEnded);
                     }
                 }
-                AudioEngineEvent::Error {
-                    gen,
-                    track_id,
-                    code,
-                } => {
-                    if studio_ev.controlled_device_id.peek().is_some()
-                        || gen != load_gen_ev.get()
-                        || loaded_ev.borrow().as_deref() != Some(track_id.as_str())
-                    {
+                ref event @ (AudioEngineEvent::Error { gen, ref track_id }
+                | AudioEngineEvent::PlayRejected { gen, ref track_id, .. }) => {
+                    if let AudioEngineEvent::PlayRejected { name, message, .. } = event {
+                        warn!("Audio play() rejected for {track_id} ({name}): {message}");
+                    }
+                    if studio_ev.controlled_device_id.peek().is_some() || gen != load_gen_ev.get() {
                         return;
+                    }
+                    let end = {
+                        let mut state = state_sig.write();
+                        end_stream(&mut state, &mut loaded_ev.borrow_mut(), event)
+                    };
+                    match end {
+                        StreamEnd::Stale => return,
+                        StreamEnd::NeedsTap => {
+                            studio_ev
+                                .show_toast(crate::views::active_translator().player_tap_play());
+                            checkpoint(None);
+                            return;
+                        }
+                        StreamEnd::Unheard | StreamEnd::Failed => {}
                     }
                     pending_autoplay_ev.set(None);
                     pending_seek_ev.set(None);
-                    {
-                        let mut w = state_sig.write();
-                        w.status = PlaybackStatus::Error(media_error_message(code));
-                        w.autoplay_blocked = false;
-                    }
                     checkpoint(None);
-                }
-                AudioEngineEvent::PlayRejected {
-                    gen,
-                    track_id,
-                    not_allowed,
-                    name,
-                    message,
-                } => {
-                    warn!("Audio play() rejected for {track_id} ({name}): {message}");
-                    if studio_ev.controlled_device_id.peek().is_some()
-                        || gen != load_gen_ev.get()
-                        || loaded_ev.borrow().as_deref() != Some(track_id.as_str())
-                    {
+                    if end == StreamEnd::Unheard {
                         return;
                     }
-                    if state_sig.peek().status.is_active() {
-                        {
-                            let mut w = state_sig.write();
-                            w.status = PlaybackStatus::Paused;
-                            if not_allowed {
-                                w.autoplay_blocked = true;
+                    let track_id = track_id.clone();
+                    let nav = boot_sig.peek().as_ref().and_then(|b| b.navidrome.clone());
+                    let session = *studio_ev.session_gen.peek();
+                    let load_gen = Rc::clone(&load_gen_ev);
+                    let checkpoint = checkpoint.clone();
+                    spawn(async move {
+                        let failure = match nav {
+                            Some(nav) => {
+                                crate::navidrome_web::find_stream_failure(&nav, &track_id).await
                             }
+                            None => PlaybackFailure::NoServer,
+                        };
+                        if session != *studio_ev.session_gen.peek()
+                            || gen != load_gen.get()
+                            || studio_ev.controlled_device_id.peek().is_some()
+                            || !state_sig.peek().status.is_active()
+                        {
+                            return;
                         }
-                        if not_allowed {
-                            studio_ev.show_toast("Tap Play to allow audio in this browser tab");
-                        }
+                        state_sig.write().fail_playback(failure);
                         checkpoint(None);
-                    }
+                    });
                 }
                 AudioEngineEvent::ScrobbleNowPlaying { track_id, user_id }
                 | AudioEngineEvent::ScrobbleSubmit { track_id, user_id } => {
@@ -793,12 +808,7 @@ pub(super) fn use_web_audio_engine(
                             }
                         }
                         "nexttrack" => {
-                            if st.has_next_track()
-                                || (st.endless
-                                    && st.repeat == RepeatMode::Off
-                                    && !st.offline_only
-                                    && st.current_track.is_some())
-                            {
+                            if crate::audio_bridge::next_leads_on(&st) {
                                 disp.call(PlayerCommand::Next);
                             }
                         }
@@ -899,6 +909,7 @@ pub(super) fn use_web_audio_engine(
             last_session_save_ms,
             js_preloaded_advance,
             js_already_seeked,
+            locale,
         }))
     });
 
@@ -936,7 +947,7 @@ pub(super) fn use_replay_gain_source_effect(
 }
 
 
-/// Keep O(1) pending discovery lookup map synchronized with `triage_tracks`, `optimistic_kept`,
+/// Keep O(1) pending discovery lookup map synchronized with `triage_tracks`, `decisions`,
 /// and `discovery_lifetimes`, and normalize any matching tracks already in `player_state` or
 /// loaded in `WebAudioEngine` (covers Navidrome setups where `ReportRealPath` is disabled).
 pub(super) fn use_pending_discovery_sync_effect(
@@ -953,7 +964,7 @@ pub(super) fn use_pending_discovery_sync_effect(
     #[cfg(feature = "web")]
     let bootstrap = studio.bootstrap;
     let triage_tracks = studio.triage_tracks;
-    let optimistic_kept = studio.optimistic_kept;
+    let decisions = studio.decisions;
     let discovery_lifetimes = studio.discovery_lifetimes;
     let mut pending_discovery_songs = studio.pending_discovery_songs;
     let curation_overrides = studio.curation_overrides;
@@ -991,23 +1002,22 @@ pub(super) fn use_pending_discovery_sync_effect(
     let audio_for_triage_sync = Rc::clone(audio_handle);
     use_effect(move || {
         let triage = triage_tracks.read();
-        let kept = optimistic_kept.read();
+        let kept = |dt: &shared::navidrome::DiscoveryTrack| decisions.leaves_picks(&pick_ids(dt));
         let lifetimes = discovery_lifetimes.read();
         #[cfg(feature = "web")]
         let complete_ids = triage.iter().all(|t| {
-            t.song_id.as_deref().is_some_and(|id| !id.is_empty()) || kept.contains(&t.id)
+            t.song_id.as_deref().is_some_and(|id| !id.is_empty()) || kept(t)
         });
         let mut next_map: HashMap<String, (String, Option<u32>)> = HashMap::new();
         for dt in triage.iter() {
             if let Some(sid) = dt.song_id.as_deref().filter(|s| !s.is_empty()) {
-                if !kept.contains(&dt.id) && !kept.contains(sid) {
+                if !kept(dt) {
                     let days = discovery_track_days_remaining(dt, &lifetimes);
                     next_map.insert(sid.to_string(), (dt.id.clone(), days));
                 }
             }
         }
         drop(triage);
-        drop(kept);
         drop(lifetimes);
 
         if *pending_discovery_songs.peek() != next_map {
@@ -1116,6 +1126,18 @@ pub(super) fn use_pending_discovery_sync_effect(
     });
 }
 
+/// If the song ended while the queue was cleared, the restored songs go on from there. A song from
+/// Earlier has nothing behind it, and then Endless is still awaited.
+pub(super) fn go_on_after_restore(
+    mut state: Signal<PlayerState>,
+    mut awaited: Signal<Option<u64>>,
+    pos: &mut f64,
+    dur: &mut f64,
+) {
+    if awaited.peek().is_some() && state.write().advance_after_endless_append(pos, dur) {
+        awaited.set(None);
+    }
+}
 
 /// Local HTML5 `<audio>` + `PlayerState` command dispatcher (invoked when not in Connect Remote Control Mode).
 #[allow(clippy::too_many_arguments)]
@@ -1226,6 +1248,9 @@ pub(super) fn dispatch_local_player_command(
                         .advance_after_endless_append(&mut pos, &mut dur);
                 }
             }
+        }
+        PlayerCommand::RestoreToQueue(_) => {
+            go_on_after_restore(player_state, resume_on_endless_append, &mut pos, &mut dur);
         }
         PlayerCommand::ReplaceUpcoming { .. } => {
             if resume_on_endless_append.peek().is_some() {
@@ -1338,8 +1363,11 @@ pub(super) fn dispatch_local_player_command(
             if !wants_play {
                 engine.pending_restore_autoplay_gen.set(None);
                 engine.bridge.pause();
-            } else if player_state.peek().status == PlaybackStatus::Playing {
-                player_state.write().status = PlaybackStatus::Loading;
+            } else {
+                if player_state.peek().status == PlaybackStatus::Playing {
+                    player_state.write().status = PlaybackStatus::Loading;
+                }
+                spawn(ask_where_the_music_is(auth, studio, player_state));
             }
             persist_from_engine(
                 auth,
@@ -1438,6 +1466,8 @@ pub(super) fn dispatch_local_player_command(
             | PlayerCommand::SetEndlessFeel(_)
             | PlayerCommand::RefreshEndless
             | PlayerCommand::PromoteToManual(_)
+            | PlayerCommand::ClearUpNext
+            | PlayerCommand::ReleaseEndless(_)
             | PlayerCommand::SetEndlessLoading(_) => {
                 sync_engine_up_next(engine, &next_state, nav_snap.as_ref(), &studio);
             }
@@ -1447,6 +1477,7 @@ pub(super) fn dispatch_local_player_command(
                         let is_disc = track.is_discovery
                             || studio.is_pending_discovery_song(&track.id);
                         start_web_audio_track(
+                            auth,
                             engine,
                             track,
                             is_disc,
@@ -1470,6 +1501,7 @@ pub(super) fn dispatch_local_player_command(
                     let is_disc = track.is_discovery
                         || studio.is_pending_discovery_song(&track.id);
                     start_web_audio_track(
+                        auth,
                         engine,
                         track,
                         is_disc,
@@ -1501,20 +1533,15 @@ pub(super) fn dispatch_local_player_command(
                         .as_deref()
                         .is_some_and(|id| Some(id) == next_track_id.as_deref());
                     if !loaded_matches {
-                        if let Some(track) = next_state.current_track.as_ref() {
-                            let is_disc = track.is_discovery
-                                || studio.is_pending_discovery_song(&track.id);
-                            start_web_audio_track(
-                                engine,
-                                track,
-                                is_disc,
-                                nav_snap.as_ref(),
-                                &mut player_state,
-                                studio,
-                                true,
-                                (resume_pos > 0.0).then_some(resume_pos),
-                            );
-                        }
+                        reload_web_audio_track(
+                            auth,
+                            engine,
+                            &next_state,
+                            nav_snap.as_ref(),
+                            &mut player_state,
+                            studio,
+                            resume_pos,
+                        );
                     } else {
                         if at_eof {
                             engine.pending_seek_secs.set(None);
@@ -1528,7 +1555,7 @@ pub(super) fn dispatch_local_player_command(
                             engine.bridge.play(true);
                         }
                     }
-                } else if next_state.status == PlaybackStatus::Loading {
+                } else if next_state.status.is_starting() {
                     let cur_dur = *duration_secs.peek();
                     let at_eof = cur_dur.is_finite() && cur_dur > 0.0 && pos >= cur_dur - 0.5;
                     let resume_pos = if at_eof {
@@ -1537,24 +1564,15 @@ pub(super) fn dispatch_local_player_command(
                     } else {
                         pos
                     };
-                    if let Some(track) = next_state.current_track.as_ref() {
-                        let is_disc = track.is_discovery
-                            || studio.is_pending_discovery_song(&track.id);
-                        let saved = engine.bridge.snapshot().active_play;
-                        if let Some(play) = saved.filter(|p| p.matches_song(Some(&track.id))) {
-                            *engine.pending_resume_play.borrow_mut() = Some((is_disc, Some(play)));
-                        }
-                        start_web_audio_track(
-                            engine,
-                            track,
-                            is_disc,
-                            nav_snap.as_ref(),
-                            &mut player_state,
-                            studio,
-                            true,
-                            (resume_pos > 0.0).then_some(resume_pos),
-                        );
-                    }
+                    reload_web_audio_track(
+                        auth,
+                        engine,
+                        &next_state,
+                        nav_snap.as_ref(),
+                        &mut player_state,
+                        studio,
+                        resume_pos,
+                    );
                 }
             }
             _ => {
@@ -1595,6 +1613,7 @@ pub(super) fn dispatch_local_player_command(
                         let is_disc = track.is_discovery
                             || studio.is_pending_discovery_song(&track.id);
                         start_web_audio_track(
+                            auth,
                             engine,
                             track,
                             is_disc,
@@ -1646,6 +1665,8 @@ pub(super) fn dispatch_local_player_command(
                 | PlayerCommand::AppendEndless { .. }
                 | PlayerCommand::RefreshEndless
                 | PlayerCommand::PromoteToManual(_)
+                | PlayerCommand::ClearUpNext
+                | PlayerCommand::RestoreToQueue(_)
         ) {
             persist_from_engine(
                 auth,
@@ -1722,6 +1743,7 @@ pub(super) fn use_endless_effects(
         let (
             endless,
             endless_feel,
+            held,
             repeat,
             is_remote,
             offline_only,
@@ -1737,6 +1759,7 @@ pub(super) fn use_endless_effects(
             (
                 st.endless,
                 st.endless_feel,
+                st.endless_waits(),
                 st.repeat,
                 st.remote_device_id.is_some(),
                 st.offline_only,
@@ -1772,6 +1795,7 @@ pub(super) fn use_endless_effects(
         // is loading. Refilling now would invalidate the pending replacement.
         let hydrating = (studio.connect_hydration_gen)() == Some((studio.transfer_gen)());
         if !endless
+            || held
             || hydrating
             || repeat != RepeatMode::Off
             || is_remote
@@ -1932,7 +1956,7 @@ pub(super) fn use_media_session_and_restore_effect(
             if !remote_controlled {
                 if let Some(ref nav) = nav_snap {
                     if let Some(mut restore) = take_pending_restore(&engine.pending_restore) {
-                        if state_snap.status != PlaybackStatus::Loading {
+                        if !state_snap.status.is_starting() {
                             restore.autoplay = false;
                         }
                         let mut st_sig = player_state;
@@ -1999,9 +2023,7 @@ pub(super) fn start_web_audio_restore(
     };
     if state_snap.offline_only && !track.is_offline_cached {
         engine.pending_seek_secs.set(None);
-        if state_snap.status == PlaybackStatus::Loading {
-            player_state.write().status = PlaybackStatus::Paused;
-        }
+        wait_for_play(*player_state);
         return;
     }
 
@@ -2076,9 +2098,7 @@ pub(super) fn start_web_audio_restore(
 
     if !should_autoplay {
         engine.bridge.pause();
-        if player_state.peek().status == PlaybackStatus::Loading {
-            player_state.write().status = PlaybackStatus::Paused;
-        }
+        wait_for_play(*player_state);
         persist_from_engine(
             auth,
             engine,
@@ -2092,9 +2112,43 @@ pub(super) fn start_web_audio_restore(
 }
 
 
+/// Loads the current song again where it stopped, as the same listen.
+#[cfg(feature = "web")]
+#[allow(clippy::too_many_arguments)]
+fn reload_web_audio_track(
+    auth: Auth,
+    engine: &WebAudioEngine,
+    state: &PlayerState,
+    nav: Option<&NavidromeSessionInfo>,
+    player_state: &mut Signal<PlayerState>,
+    studio: WebStudioContext,
+    position_secs: f64,
+) {
+    let Some(track) = state.current_track.as_ref() else {
+        return;
+    };
+    let is_disc = track.is_discovery || studio.is_pending_discovery_song(&track.id);
+    let saved = engine.bridge.snapshot().active_play;
+    if let Some(play) = saved.filter(|p| p.matches_song(Some(&track.id))) {
+        *engine.pending_resume_play.borrow_mut() = Some((is_disc, Some(play)));
+    }
+    start_web_audio_track(
+        auth,
+        engine,
+        track,
+        is_disc,
+        nav,
+        player_state,
+        studio,
+        true,
+        (position_secs > 0.0).then_some(position_secs),
+    );
+}
+
 #[cfg(feature = "web")]
 #[allow(clippy::too_many_arguments)]
 fn start_web_audio_track(
+    auth: Auth,
     engine: &WebAudioEngine,
     track: &PlayerTrack,
     is_discovery: bool,
@@ -2110,21 +2164,31 @@ fn start_web_audio_track(
     let state_snap = player_state.peek().clone();
     if state_snap.offline_only && !track.is_offline_cached {
         clear_web_audio(engine);
-        player_state.write().status = PlaybackStatus::Error(
-            "Offline Only mode is active: this track is not cached offline.".to_string(),
-        );
+        player_state.write().status = PlaybackStatus::Error(PlaybackFailure::OfflineOnly);
         return;
     }
     let Some(info) = nav else {
         clear_web_audio(engine);
-        player_state.write().status =
-            PlaybackStatus::Error("Connect Navidrome in Settings to stream audio.".to_string());
+        if studio.bootstrap.peek().is_some() {
+            player_state.write().fail_playback(PlaybackFailure::NoServer);
+            return;
+        }
+        // Soulbeet has not said yet where the music is. Its answer starts the song.
+        if autoplay && !state_snap.status.is_starting() {
+            player_state.write().status = PlaybackStatus::Loading;
+        }
+        *engine.pending_restore.borrow_mut() = Some(PendingRestore {
+            active_play,
+            track_id: track.id.clone(),
+            position_secs: initial_seek_secs.unwrap_or(0.0),
+            autoplay,
+        });
+        spawn(ask_where_the_music_is(auth, studio, *player_state));
         return;
     };
     if track.id.is_empty() {
         clear_web_audio(engine);
-        player_state.write().status =
-            PlaybackStatus::Error("Track is not indexed in Navidrome yet.".to_string());
+        player_state.write().status = PlaybackStatus::Error(PlaybackFailure::NotReady);
         return;
     }
 

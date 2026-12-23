@@ -22,11 +22,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,14 +34,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.AlertDialog
@@ -65,9 +61,12 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,10 +76,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -91,8 +87,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.InlineMixPreviewUi
+import org.soulbeet.app.DecisionSong
 import org.soulbeet.app.R
 import org.soulbeet.app.TriageCardItem
 import org.soulbeet.app.data.CoarseLocationProvider
@@ -104,6 +102,8 @@ import org.soulbeet.app.data.FavoriteEraPortraitUi
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.data.HourWindowUi
 import org.soulbeet.app.data.LivingMixFilterTab
+import org.soulbeet.app.data.NotSaved
+import org.soulbeet.app.data.OfflineShown
 import org.soulbeet.app.data.RisingArtistPortraitUi
 import org.soulbeet.app.data.SaveVibeMixRequestUi
 import org.soulbeet.app.data.UserCultureProfileUi
@@ -112,33 +112,33 @@ import org.soulbeet.app.data.VibePresetUi
 import org.soulbeet.app.data.VibeStudioUiState
 import org.soulbeet.app.data.WeatherConditionUi
 import org.soulbeet.app.data.decadeDisplayLabel
+import org.soulbeet.app.data.moodTrouble
 import org.soulbeet.app.data.partitionDiscoverMixes
-import org.soulbeet.app.data.rollingMixFor
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.DailyMixSleeveCard
+import org.soulbeet.app.ui.components.GoOnlineWords
 import org.soulbeet.app.ui.components.MixSleeveBackdrop
 import org.soulbeet.app.ui.components.MixSleeveCard
 import org.soulbeet.app.ui.components.MixSleeveLayout
-import org.soulbeet.app.ui.components.PreparingStatusChip
 import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.SheetContent
 import org.soulbeet.app.ui.components.SlimSeasonalHeroStrip
-import org.soulbeet.app.ui.components.TrackArtwork
+import org.soulbeet.app.ui.components.TextFieldDialogProperties
 import org.soulbeet.app.ui.components.TrackRow
 import org.soulbeet.app.ui.components.isActiveMixSlug
 import org.soulbeet.app.ui.components.mixSleeveSpecFor
 import org.soulbeet.app.ui.components.normalizeMixSlug
+import org.soulbeet.app.ui.components.songRow
 import org.soulbeet.app.ui.components.tabListPadding
+import org.soulbeet.app.ui.components.textFieldDialogWidth
 import org.soulbeet.app.ui.localizedDiscoverUpdatedLabel
-import org.soulbeet.app.ui.localizedDiscoveryProfileLabel
 import org.soulbeet.app.ui.localizedLabel
 import org.soulbeet.app.ui.localizedMixSleeveTag
 import org.soulbeet.app.ui.localizedMixTitle
 import org.soulbeet.app.ui.localizedPreparationStatusLabel
 import org.soulbeet.core.FfiTrack
-import java.time.Instant
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -157,8 +157,6 @@ fun DiscoverScreen(
     onPlayMix: (ContextualMixUi) -> Unit,
     onRefreshDiscover: () -> Unit,
     onPreviewTriageCard: (TriageCardItem) -> Unit,
-    onKeepTriageCard: (TriageCardItem) -> Unit,
-    onDropTriageCard: (TriageCardItem) -> Unit,
     onOpenCultureEditor: () -> Unit,
     onDismissCultureEditor: () -> Unit,
     onSaveCultureProfile: (homeCountry: String?, ratio: Float, weatherCity: String?) -> Unit,
@@ -169,23 +167,21 @@ fun DiscoverScreen(
     onDismissTimeCapsules: () -> Unit,
     onLoadInlineMixPreview: (ContextualMixUi) -> Unit,
     onPlayMixTrackAt: (ContextualMixUi, List<FfiTrack>, Int) -> Unit,
-    onStarTrack: (FfiTrack) -> Unit,
     onAddToPlaylist: (FfiTrack) -> Unit,
     onShareTrack: (FfiTrack) -> Unit,
     onDismissNotice: () -> Unit,
     liveWeatherLocationEnabled: Boolean,
     onToggleLiveWeatherLocation: (Boolean) -> Unit,
     onShowMessage: (String) -> Unit,
+    onGoOnline: () -> Unit = {},
     vibeState: VibeStudioUiState = VibeStudioUiState(),
     onSelectDiscoverMode: (DiscoverStudioMode) -> Unit = {},
     onApplyMoodPreset: (VibePresetUi) -> Unit = {},
     onQuickPlayMoodPreset: (VibePresetUi) -> Unit = {},
     onUpdateMoodFilter: (VibeFilterUi) -> Unit = {},
     onResetMoodFilter: () -> Unit = {},
-    onPlayCurrentMoodNow: () -> Unit = {},
     onPlayMoodPreviewTrack: (ContextualMixTrackUi) -> Unit = {},
-    onOpenSaveLivingMix: () -> Unit = {},
-    onClearTuningLivingMix: () -> Unit = {},
+    onSaveAsNewLivingMix: () -> Unit = {},
     onDismissLivingMixEditor: () -> Unit = {},
     onSaveVibeAsLivingMix: (SaveVibeMixRequestUi) -> Unit = {},
     onUpdateExistingLivingMix: (
@@ -207,13 +203,13 @@ fun DiscoverScreen(
     onJumpYourSoundEra: (FavoriteEraPortraitUi) -> Unit = {},
     onJumpYourSoundStyle: (String) -> Unit = {},
     onClickRisingArtist: (RisingArtistPortraitUi) -> Unit = {},
-    onRetryVibeCapabilities: () -> Unit = {},
     onRetryLivingMixDefinitions: () -> Unit = {},
     onRetryYourSoundPortrait: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
+    val isOffline = state.offlineShown != OfflineShown.ONLINE
     val context = LocalContext.current
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
@@ -244,17 +240,6 @@ fun DiscoverScreen(
         sections.coreDailyMixes
     }
 
-    var skippedTriageIds by remember { mutableStateOf(emptySet<String>()) }
-    val unskippedDeck = remember(state.triageDeck, skippedTriageIds) {
-        state.triageDeck.filterNot { it.discovery.id in skippedTriageIds }
-            .ifEmpty { state.triageDeck }
-    }
-    val topTriageCard = remember(unskippedDeck, state.playback.currentTrackId) {
-        state.playback.currentTrackId?.let { curId ->
-            unskippedDeck.firstOrNull { it.discovery.songId == curId }
-        } ?: unskippedDeck.firstOrNull()
-    }
-
     val updatedLabel = localizedDiscoverUpdatedLabel(
         updatedAtMs = state.lastDiscoveryUpdatedMs,
         isRefreshing = state.isRefreshingDiscovery,
@@ -275,7 +260,10 @@ fun DiscoverScreen(
         }
     }
 
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     LazyColumn(
+        state = listState,
         modifier = modifier.fillMaxSize(),
         contentPadding = bottomContentPadding.tabListPadding(),
         verticalArrangement = Arrangement.spacedBy(24.dp),
@@ -347,11 +335,14 @@ fun DiscoverScreen(
 
                     Surface(
                         onClick = onRefreshDiscover,
-                        enabled = !state.isRefreshingDiscovery,
+                        enabled = !state.isRefreshingDiscovery && !isOffline,
                         color = colors.surface,
                         shape = CircleShape,
                         border = BorderStroke(1.dp, colors.borderDefault),
-                        modifier = Modifier.size(48.dp),
+                        // The room stays, so that nothing beside it moves.
+                        modifier = Modifier
+                            .size(48.dp)
+                            .then(if (isOffline) Modifier.alpha(0f).clearAndSetSemantics {} else Modifier),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             if (state.isRefreshingDiscovery) {
@@ -417,17 +408,15 @@ fun DiscoverScreen(
             item(key = "discover_play_a_mood") {
                 PlayAMoodView(
                     vibeState = vibeState,
-                    isOfflineOnly = state.config.offlineOnly,
+                    stage = vibeState.moodStage(state.config.moodTrouble()),
                     artAuthority = artAuthority,
                     onApplyPreset = onApplyMoodPreset,
-                    onQuickPlayPreset = onQuickPlayMoodPreset,
+                    onPlayPreset = onQuickPlayMoodPreset,
                     onUpdateFilter = onUpdateMoodFilter,
                     onResetFilter = onResetMoodFilter,
-                    onPlayNow = onPlayCurrentMoodNow,
-                    onPlayPreviewTrack = onPlayMoodPreviewTrack,
-                    onOpenSaveMix = onOpenSaveLivingMix,
-                    onClearTuningMix = onClearTuningLivingMix,
-                    onRetryLoad = onRetryVibeCapabilities,
+                    onPlaySample = onPlayMoodPreviewTrack,
+                    onSaveAsNew = onSaveAsNewLivingMix,
+                    onRowAboveClosed = { height -> listState.dispatchRawDelta(-height.toFloat()) },
                     modifier = Modifier.animateItem(),
                 )
             }
@@ -435,7 +424,8 @@ fun DiscoverScreen(
             item(key = "discover_living_mixes") {
                 LivingMixesView(
                     vibeState = vibeState,
-                    isOfflineOnly = state.config.offlineOnly,
+                    offline = state.offlineShown,
+                    onGoOnline = onGoOnline,
                     isAdmin = state.isAdmin,
                     onSelectFilterTab = onSelectLivingMixFilterTab,
                     onNewMix = { onSelectDiscoverMode(DiscoverStudioMode.PLAY_A_MOOD) },
@@ -443,7 +433,11 @@ fun DiscoverScreen(
                     onToggleEnabled = onToggleLivingMixEnabled,
                     onDuplicateMix = onDuplicateLivingMix,
                     onEditMix = onEditLivingMix,
-                    onTuneMix = onTuneLivingMix,
+                    onTuneMix = { mix ->
+                        onTuneLivingMix(mix)
+                        // The line that says which mix is changed stands at the top.
+                        scope.launch { listState.scrollToItem(0) }
+                    },
                     onDeleteMix = onDeleteLivingMix,
                     onRetryLoad = onRetryLivingMixDefinitions,
                     modifier = Modifier.animateItem(),
@@ -453,7 +447,8 @@ fun DiscoverScreen(
             item(key = "discover_your_sound") {
                 YourSoundView(
                     vibeState = vibeState,
-                    isOfflineOnly = state.config.offlineOnly,
+                    offline = state.offlineShown,
+                    onGoOnline = onGoOnline,
                     artAuthority = artAuthority,
                     onOpenPlayAMood = { onSelectDiscoverMode(DiscoverStudioMode.PLAY_A_MOOD) },
                     onJumpToEra = onJumpYourSoundEra,
@@ -464,6 +459,16 @@ fun DiscoverScreen(
                 )
             }
         } else {
+        item(key = "section_new_picks") {
+            NewPicks(
+                state = state,
+                mixes = sections.rollingMixes,
+                artAuthority = artAuthority,
+                onPreview = onPreviewTriageCard,
+                modifier = Modifier.animateItem(),
+            )
+        }
+
         // Section 1: Right Now
         if (sections.seasonalHero != null || sections.topRightNowMoments.isNotEmpty()) {
             item(key = "section_right_now") {
@@ -547,9 +552,7 @@ fun DiscoverScreen(
         }
 
         // Section 2: Your Sound (Daily Mixes + Fresh Discovery)
-        item(key = "section_your_sound") {
-            val isLibraryReady = state.hasLoadedLibrarySnapshot && !state.isCompletingInitialSync
-            val showPendingCount = isLibraryReady || state.triageDeck.isNotEmpty()
+        if (sections.hasDailyMixes || sections.rollingMixes.isNotEmpty()) item(key = "section_your_sound") {
             Column(
                 modifier = Modifier
                     .animateItem()
@@ -600,144 +603,15 @@ fun DiscoverScreen(
                     }
                 }
 
-                // 2b. Fresh Discovery (Compact Triage Strip + 3 Rolling Mini-Sleeves)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                // 2b. Fresh Discovery: 3 Compact Rolling Mini-Sleeves (Fresh Picks, Comfort Zone, Deep Cuts)
+                if (sections.rollingMixes.isNotEmpty()) {
                     Text(
                         text = stringResource(R.string.android_discover_fresh_discovery),
                         style = type.body.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
                     )
-                    Surface(
-                        color = colors.surfaceLow,
-                        shape = SoulbeetShapes.full,
-                        border = BorderStroke(1.dp, colors.borderSubtle),
-                    ) {
-                        Text(
-                            text = when {
-                                showPendingCount -> stringResource(
-                                    R.string.android_discover_pending_upper,
-                                    state.triageDeck.size,
-                                )
-                                state.isCompletingInitialSync -> stringResource(R.string.android_discover_syncing_upper)
-                                else -> stringResource(R.string.android_discover_loading_upper)
-                            },
-                            style = type.monoXs,
-                            color = colors.textMuted,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        )
-                    }
-                }
-
-                if (!isLibraryReady && topTriageCard == null) {
-                    Surface(
-                        color = colors.surface,
-                        shape = SoulbeetShapes.md,
-                        border = BorderStroke(1.dp, colors.borderSubtle),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            CircularProgressIndicator(
-                                color = colors.accentText,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Text(
-                                text = if (state.isCompletingInitialSync) {
-                                    stringResource(R.string.android_discover_syncing_tracks)
-                                } else {
-                                    stringResource(R.string.android_discover_loading_tracks)
-                                },
-                                style = type.bodySm,
-                                color = colors.textSecondary,
-                            )
-                        }
-                    }
-                } else if (topTriageCard == null) {
-                    val waiting = !state.config.offlineOnly && !state.isRefreshingDiscovery &&
-                        sections.rollingMixes.isNotEmpty() && sections.rollingMixes.all {
-                            it.trackCount == 0 && it.preparationState == "pending" && it.preparationPhase == null
-                        }
-                    Surface(
-                        color = colors.surface,
-                        shape = SoulbeetShapes.md,
-                        border = BorderStroke(1.dp, colors.borderSubtle),
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                text = stringResource(
-                                    if (waiting) R.string.android_mix_awaiting_title else R.string.android_common_all_caught_up,
-                                ),
-                                style = type.body.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.textPrimary,
-                            )
-                            Text(
-                                text = stringResource(
-                                    if (waiting) R.string.android_mix_awaiting_body else R.string.android_discover_all_reviewed,
-                                ),
-                                style = type.bodySm,
-                                color = colors.textSecondary,
-                            )
-                        }
-                    }
-                } else {
-                    val isCardBusy = topTriageCard.discovery.id in state.inFlightTriageIds ||
-                        (topTriageCard.discovery.songId != null && topTriageCard.discovery.songId in state.inFlightTriageIds)
-                    val isPlayingCard = topTriageCard.discovery.songId != null &&
-                        state.playback.currentTrackId == topTriageCard.discovery.songId &&
-                        state.playback.isPlaying
-                    CompactTriageStrip(
-                        item = topTriageCard,
-                        mix = sections.rollingMixes.rollingMixFor(
-                            topTriageCard.discovery.profileSlug,
-                            topTriageCard.discovery.mixSlug,
-                        ),
-                        artAuthority = artAuthority,
-                        isPlaying = isPlayingCard,
-                        isActionInFlight = isCardBusy,
-                        canSkip = state.triageDeck.size > 1,
-                        onPreview = { onPreviewTriageCard(topTriageCard) },
-                        onDrop = { onDropTriageCard(topTriageCard) },
-                        onKeep = { onKeepTriageCard(topTriageCard) },
-                        onSkip = {
-                            if (state.triageDeck.size <= 1) return@CompactTriageStrip
-                            val nextSkipped = if (unskippedDeck.size <= 1) {
-                                emptySet()
-                            } else {
-                                skippedTriageIds + topTriageCard.discovery.id
-                            }
-                            skippedTriageIds = nextSkipped
-                            val nextPool = state.triageDeck.filterNot { it.discovery.id in nextSkipped }
-                                .ifEmpty { state.triageDeck }
-                            val nextCard = nextPool.firstOrNull { it.discovery.id != topTriageCard.discovery.id }
-                                ?: nextPool.firstOrNull()
-                            if (isPlayingCard && nextCard != null) {
-                                onPreviewTriageCard(nextCard)
-                            }
-                        },
-                    )
-                }
-
-                // 3 Compact Rolling Mini-Sleeves (Fresh Picks, Comfort Zone, Deep Cuts)
-                if (sections.rollingMixes.isNotEmpty()) {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -807,7 +681,8 @@ fun DiscoverScreen(
         TasteAndWeatherDialog(
             profile = state.cultureProfile,
             hasLoadedCultureProfile = state.hasLoadedCultureProfile,
-            isOfflineOnly = state.config.offlineOnly,
+            offline = state.offlineShown,
+            onGoOnline = onGoOnline,
             liveWeatherLocationEnabled = liveWeatherLocationEnabled,
             onToggleLiveWeatherLocation = { enabled ->
                 if (!enabled) {
@@ -837,7 +712,6 @@ fun DiscoverScreen(
             onSelectMoment = onLoadInlineMixPreview,
             onPlayMix = onPlayMix,
             onPlayTrackAt = onPlayMixTrackAt,
-            onStarTrack = onStarTrack,
             onAddToPlaylist = onAddToPlaylist,
             onShareTrack = onShareTrack,
             onDismiss = onDismissAllMoments,
@@ -855,7 +729,6 @@ fun DiscoverScreen(
             onSelectDecade = onLoadInlineMixPreview,
             onPlayMix = onPlayMix,
             onPlayTrackAt = onPlayMixTrackAt,
-            onStarTrack = onStarTrack,
             onAddToPlaylist = onAddToPlaylist,
             onShareTrack = onShareTrack,
             onDismiss = onDismissTimeCapsules,
@@ -864,17 +737,24 @@ fun DiscoverScreen(
     }
 
     if (vibeState.showSaveMixSheet || vibeState.editingMix != null) {
-        SaveLivingMixSheet(
-            editingMix = vibeState.editingMix,
-            defaultTitle = vibeState.preview?.generatedTitle?.takeIf { it.isNotBlank() }
-                ?: vibeState.filter.suggestedTitle(),
-            activeFilter = vibeState.filter,
-            isSaving = vibeState.saveMixInFlight,
-            errorMessage = vibeState.saveMixError,
-            onDismiss = onDismissLivingMixEditor,
-            onSaveNew = onSaveVibeAsLivingMix,
-            onUpdateExisting = onUpdateExistingLivingMix,
-        )
+        // What was typed for one mix never shows up in the sheet of another.
+        key(vibeState.editingMix?.slug) {
+            SaveLivingMixSheet(
+                editingMix = vibeState.editingMix,
+                defaultTitle = vibeState.moodPreview.response?.generatedTitle?.takeIf { it.isNotBlank() }
+                    ?: vibeState.filter.suggestedTitle(),
+                activeFilter = vibeState.filter,
+                isSaving = vibeState.saveMixInFlight,
+                errorMessage = when (vibeState.saveMixFailed) {
+                    NotSaved.REFUSED -> stringResource(R.string.vibe_mood_save_refused)
+                    NotSaved.FAILED -> stringResource(R.string.vibe_mood_save_failed)
+                    null -> null
+                },
+                onDismiss = onDismissLivingMixEditor,
+                onSaveNew = onSaveVibeAsLivingMix,
+                onUpdateExisting = onUpdateExistingLivingMix,
+            )
+        }
     }
 }
 
@@ -975,254 +855,6 @@ internal fun DailyMixSegmentedSwitch(
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
                     )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun CompactTriageStrip(
-    item: TriageCardItem,
-    artAuthority: String,
-    isPlaying: Boolean,
-    isActionInFlight: Boolean,
-    canSkip: Boolean,
-    onPreview: () -> Unit,
-    onDrop: () -> Unit,
-    onKeep: () -> Unit,
-    onSkip: () -> Unit,
-    mix: ContextualMixUi? = null,
-) {
-    val colors = LocalSoulbeetColors.current
-    val type = LocalSoulbeetTypography.current
-    val haptics = LocalHapticFeedback.current
-    val fontScale = LocalDensity.current.fontScale
-    val isLargeFont = fontScale >= 1.12f
-    val actionLabelStyle = if (isLargeFont) {
-        type.bodySm.copy(fontSize = 11.sp, lineHeight = 14.sp)
-    } else {
-        type.bodySm
-    }
-    val actionHorizontalPadding = if (isLargeFont) 6.dp else 10.dp
-    val actionIconGap = if (isLargeFont) 3.dp else 5.dp
-    val disabledAlpha = if (isActionInFlight) 0.55f else 1f
-
-    val isExpiringSoon = remember(item.discovery.expiresAt) {
-        val raw = item.discovery.expiresAt?.trim()?.takeIf { it.isNotEmpty() } ?: return@remember false
-        val instant = runCatching { Instant.parse(raw) }.getOrNull() ?: return@remember false
-        val diffMs = instant.toEpochMilli() - System.currentTimeMillis()
-        diffMs <= 24L * 60L * 60L * 1_000L
-    }
-    val profileLabel = mix?.localizedMixTitle()
-        ?: localizedDiscoveryProfileLabel(item.discovery.profileSlug, item.discovery.mixSlug)
-    val subtitleLine = remember(item.discovery.artist, item.discovery.album, item.discovery.title) {
-        val album = item.discovery.album?.trim()
-            ?.takeIf { it.isNotEmpty() && !it.equals(item.discovery.title.trim(), ignoreCase = true) }
-        if (album != null) "${item.discovery.artist} · $album" else item.discovery.artist
-    }
-
-    Surface(
-        color = colors.surface,
-        shape = SoulbeetShapes.lg,
-        border = BorderStroke(1.dp, colors.borderDefault),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    TrackArtwork(
-                        coverArtId = item.track?.coverArtId,
-                        artAuthority = artAuthority,
-                        fallbackTitle = item.discovery.title,
-                        size = 56.dp,
-                        shape = SoulbeetShapes.sm,
-                    )
-                    Surface(
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onPreview()
-                        },
-                        color = colors.scrim,
-                        shape = CircleShape,
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                contentDescription = stringResource(
-                                    if (isPlaying) R.string.android_discover_pause_preview_cd else R.string.android_discover_play_preview_cd,
-                                ),
-                                tint = if (isPlaying) colors.leafGlow else colors.textPrimary,
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
-                    }
-                }
-
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Surface(
-                            color = if (isExpiringSoon) colors.crimsonSurface else colors.leafSurface,
-                            shape = SoulbeetShapes.full,
-                        ) {
-                            Text(
-                                text = stringResource(
-                                    if (isExpiringSoon) R.string.android_discover_expiring_24h else R.string.android_discover_picked_for_you,
-                                ),
-                                style = type.monoXs.copy(fontSize = 9.5.sp, lineHeight = 11.sp),
-                                color = if (isExpiringSoon) colors.crimsonText else colors.leafText,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                            )
-                        }
-                        Surface(
-                            color = colors.surfaceLow,
-                            shape = SoulbeetShapes.full,
-                            border = BorderStroke(1.dp, colors.borderSubtle),
-                            modifier = Modifier.weight(1f, fill = false),
-                        ) {
-                            Text(
-                                text = profileLabel.uppercase(),
-                                style = type.monoXs.copy(fontSize = 9.5.sp, lineHeight = 11.sp),
-                                color = colors.textMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                            )
-                        }
-                    }
-
-                    Text(
-                        text = item.discovery.title,
-                        style = type.body.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = subtitleLine,
-                        style = type.bodySm,
-                        color = colors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            // Drop / Keep pills + compact 48dp icon-only Skip circle (>= 48dp touch targets)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Surface(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onDrop()
-                    },
-                    enabled = !isActionInFlight,
-                    color = colors.crimsonSurface,
-                    shape = SoulbeetShapes.full,
-                    border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.35f)),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .alpha(disabledAlpha),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = actionHorizontalPadding, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = null,
-                            tint = colors.crimsonText,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(Modifier.width(actionIconGap))
-                        Text(
-                            text = stringResource(R.string.android_curation_drop),
-                            style = actionLabelStyle.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.crimsonText,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-
-                Button(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onKeep()
-                    },
-                    enabled = !isActionInFlight,
-                    contentPadding = PaddingValues(horizontal = actionHorizontalPadding, vertical = 10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.leafSolid,
-                        contentColor = colors.leafInk,
-                        disabledContainerColor = colors.leafSolid.copy(alpha = 0.5f),
-                        disabledContentColor = colors.leafInk.copy(alpha = 0.5f),
-                    ),
-                    shape = SoulbeetShapes.full,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Check,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(actionIconGap))
-                    Text(
-                        text = stringResource(R.string.android_curation_keep),
-                        style = actionLabelStyle.copy(fontWeight = FontWeight.Bold),
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                Surface(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onSkip()
-                    },
-                    enabled = !isActionInFlight && canSkip,
-                    color = colors.surfaceLow,
-                    shape = CircleShape,
-                    border = BorderStroke(1.dp, colors.borderDefault),
-                    modifier = Modifier
-                        .size(48.dp)
-                        .alpha(if (!isActionInFlight && canSkip) 1f else 0.45f),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Filled.SkipNext,
-                            contentDescription = stringResource(R.string.android_common_skip),
-                            tint = colors.textSecondary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
                 }
             }
         }
@@ -1679,7 +1311,6 @@ private fun AllMomentsSheet(
     onSelectMoment: (ContextualMixUi) -> Unit,
     onPlayMix: (ContextualMixUi) -> Unit,
     onPlayTrackAt: (ContextualMixUi, List<FfiTrack>, Int) -> Unit,
-    onStarTrack: (FfiTrack) -> Unit,
     onAddToPlaylist: (FfiTrack) -> Unit,
     onShareTrack: (FfiTrack) -> Unit,
     onDismiss: () -> Unit,
@@ -1916,13 +1547,12 @@ private fun AllMomentsSheet(
                                 isPlaying = state.playback.currentTrackId == track.id,
                                 isOfflineCached = isCached,
                                 isUnavailableOffline = state.config.offlineOnly && !isCached,
-                                isPendingDiscovery = track.isDiscovery,
-                                isStarred = track.starred,
+                                song = DecisionSong.of(track),
                                 userRating = track.userRating.toInt(),
                                 onClick = { onPlayTrackAt(selectedMix, activePreview.tracks, idx) },
-                                onStarClick = { onStarTrack(track) },
                                 onAddToPlaylistClick = { onAddToPlaylist(track) },
                                 onShareClick = if (!track.isDiscovery) ({ onShareTrack(track) }) else null,
+                                modifier = Modifier.songRow(gap = 12.dp, last = idx == activePreview.tracks.lastIndex),
                             )
                         }
                     }
@@ -1942,7 +1572,6 @@ private fun TimeCapsulesSheet(
     onSelectDecade: (ContextualMixUi) -> Unit,
     onPlayMix: (ContextualMixUi) -> Unit,
     onPlayTrackAt: (ContextualMixUi, List<FfiTrack>, Int) -> Unit,
-    onStarTrack: (FfiTrack) -> Unit,
     onAddToPlaylist: (FfiTrack) -> Unit,
     onShareTrack: (FfiTrack) -> Unit,
     onDismiss: () -> Unit,
@@ -2167,13 +1796,12 @@ private fun TimeCapsulesSheet(
                                 isPlaying = state.playback.currentTrackId == track.id,
                                 isOfflineCached = isCached,
                                 isUnavailableOffline = state.config.offlineOnly && !isCached,
-                                isPendingDiscovery = track.isDiscovery,
-                                isStarred = track.starred,
+                                song = DecisionSong.of(track),
                                 userRating = track.userRating.toInt(),
                                 onClick = { onPlayTrackAt(selectedDecade, activePreview.tracks, idx) },
-                                onStarClick = { onStarTrack(track) },
                                 onAddToPlaylistClick = { onAddToPlaylist(track) },
                                 onShareClick = if (!track.isDiscovery) ({ onShareTrack(track) }) else null,
+                                modifier = Modifier.songRow(gap = 12.dp, last = idx == activePreview.tracks.lastIndex),
                             )
                         }
                     }
@@ -2314,7 +1942,8 @@ private fun PreviewTracksErrorCard(
 private fun TasteAndWeatherDialog(
     profile: UserCultureProfileUi?,
     hasLoadedCultureProfile: Boolean,
-    isOfflineOnly: Boolean,
+    offline: OfflineShown,
+    onGoOnline: () -> Unit,
     liveWeatherLocationEnabled: Boolean,
     onToggleLiveWeatherLocation: (Boolean) -> Unit,
     onRetry: () -> Unit,
@@ -2337,6 +1966,14 @@ private fun TasteAndWeatherDialog(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     when {
+                        offline != OfflineShown.ONLINE -> {
+                            Text(
+                                text = stringResource(R.string.android_discover_taste_offline),
+                                style = type.bodySm,
+                                color = colors.textSecondary,
+                            )
+                            GoOnlineWords(offline, onGoOnline)
+                        }
                         !hasLoadedCultureProfile -> {
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -2353,13 +1990,6 @@ private fun TasteAndWeatherDialog(
                                     color = colors.textSecondary,
                                 )
                             }
-                        }
-                        isOfflineOnly -> {
-                            Text(
-                                text = stringResource(R.string.android_discover_taste_offline),
-                                style = type.bodySm,
-                                color = colors.textSecondary,
-                            )
                         }
                         else -> {
                             Text(
@@ -2388,9 +2018,9 @@ private fun TasteAndWeatherDialog(
         return
     }
 
-    var country by remember(profile.homeCountry) { mutableStateOf(profile.homeCountry ?: "") }
-    var weatherCity by remember(profile.weatherCity) { mutableStateOf(profile.weatherCity ?: "") }
-    var ratio by remember(profile.localCultureRatio) {
+    var country by rememberSaveable(profile.homeCountry) { mutableStateOf(profile.homeCountry ?: "") }
+    var weatherCity by rememberSaveable(profile.weatherCity) { mutableStateOf(profile.weatherCity ?: "") }
+    var ratio by rememberSaveable(profile.localCultureRatio) {
         mutableFloatStateOf(profile.localCultureRatio)
     }
     val weights = profile.inferredAreaWeights
@@ -2406,6 +2036,8 @@ private fun TasteAndWeatherDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = TextFieldDialogProperties,
+        modifier = Modifier.textFieldDialogWidth(),
         containerColor = colors.surfaceHigh,
         title = {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {

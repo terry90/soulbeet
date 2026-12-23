@@ -9,7 +9,9 @@ use shared::endless::QueueItemOrigin;
 use shared::replaygain::{
     compute_replay_gain_linear, sanitize_preamp_db, ReplayGainInfo, ReplayGainMode,
 };
-use ui::{web_cover_art_url, PlaybackStatus, PlayerContext, PlayerState, PlayerTrack, RepeatMode};
+use ui::{
+    web_cover_art_url, PlaybackStatus, PlayerContext, PlayerState, PlayerTrack, RepeatMode, Untold,
+};
 
 #[cfg_attr(not(any(feature = "web", test)), allow(dead_code))]
 pub const WEB_PLAYER_PREFS_STORAGE_KEY: &str = "soulbeet.web_player.prefs.v1";
@@ -214,6 +216,8 @@ pub struct PersistedPlayerTrack {
     pub replay_gain: Option<ReplayGainInfo>,
     #[serde(default)]
     pub origin: QueueItemOrigin,
+    #[serde(default)]
+    pub untold: Untold,
 }
 
 impl From<&PlayerTrack> for PersistedPlayerTrack {
@@ -238,6 +242,7 @@ impl From<&PlayerTrack> for PersistedPlayerTrack {
             reason_label: t.reason_label.clone(),
             replay_gain: t.replay_gain,
             origin: t.origin,
+            untold: t.untold,
         }
     }
 }
@@ -272,6 +277,7 @@ impl PersistedPlayerTrack {
             reason_label: self.reason_label,
             replay_gain: self.replay_gain.and_then(ReplayGainInfo::sanitized),
             origin: self.origin,
+            untold: self.untold,
         }
     }
 }
@@ -486,7 +492,6 @@ fn save_persisted_web_prefs(prefs: &PersistedWebPrefs) {
 
 /// Persists only ReplayGain preferences without clobbering local volume/mute/shuffle/repeat
 /// when the tab is currently mirroring a remote Soulbeet Connect device.
-#[cfg(feature = "web")]
 #[cfg(feature = "web")]
 pub(super) fn save_web_replay_gain_prefs(
     mode: ReplayGainMode,

@@ -1,13 +1,24 @@
+pub mod activity;
 pub mod discover;
+mod first_songs;
 pub mod home;
 pub mod library;
+mod library_care;
+mod library_favorites;
+mod library_more;
+mod library_lists;
+mod library_songs;
+mod offline_row;
 pub mod search;
+mod server_probe;
 pub mod settings;
 pub mod setup;
 
+pub use activity::{ActivityTab, ActivityView, DesktopTransfersDrawer};
 pub use discover::DiscoverView;
 pub use home::HomeView;
 pub use library::LibraryView;
-pub use search::SearchView;
-pub use settings::{ActivityView, SettingsView};
+pub use library_care::care_command;
+pub use search::{CatalogEditions, SearchView};
+pub use settings::SettingsView;
 pub use setup::SetupView;

@@ -5,6 +5,7 @@
 import { expect, test } from '@playwright/test';
 import {
   admin,
+  catalogRow,
   changePassword,
   downloadTrackRow,
   loginViaApi,
@@ -29,17 +30,20 @@ test('links the admin, streams the first import and signs back in through Navidr
   test.setTimeout(300_000);
   // Linking changes which account handles the next sign-in, including a retry of this test.
   await signInAdmin(context);
-  const connected = await context.request.post('/api/auth/navidrome/connect', {
-    data: { password: navidromeAdminPassword },
-  });
-  expect(connected.ok()).toBeTruthy();
+  // Navidrome refuses even the right password for 20 s after the wrong ones that admin-password tried.
+  await expect.poll(async () => {
+    const connected = await context.request.post('/api/auth/navidrome/connect', {
+      data: { password: navidromeAdminPassword },
+    });
+    return connected.ok();
+  }, { timeout: 60_000, intervals: [5_000] }).toBeTruthy();
 
   try {
     await test.step('play the first import without a restart or another sign-in', async () => {
       const title = 'Undertow';
       await page.goto('/');
       await performSearch(page, title, 'TRACK');
-      await downloadTrackRow(page.locator('li').filter({ hasText: title }).first());
+      await downloadTrackRow(catalogRow(page, title));
       await expectFileAppears(
         importedTrackPath(admin.username, glassAtlas.artist, glassAtlas.title, title, 'flac'),
         120_000,

@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::{
     extract::{Path, Query},
@@ -25,6 +25,8 @@ use serde::Deserialize;
 use crate::server_fns::AuthSession;
 
 const ROUTE_PATH: &str = "/api/cover-art/{id}";
+/// The covers of the caller's open Library Care review, as they are on disk.
+const REVIEWED_ROUTE_PATH: &str = "/api/library-care/replace/file/{review_id}/{file_id}";
 const MAX_COVER_ART_ID_LEN: usize = 256;
 const MAX_COVER_ART_BYTES: usize = 10 * 1024 * 1024;
 const MAX_DECODE_DIMENSION: u32 = 2048;
@@ -99,7 +101,31 @@ pub struct CoverArtQuery {
 
 /// Builds the cover-art proxy router to merge into the Axum app router.
 pub fn router() -> Router {
-    Router::new().route(ROUTE_PATH, get(get_cover_art))
+    Router::new()
+        .route(ROUTE_PATH, get(get_cover_art))
+        .route(REVIEWED_ROUTE_PATH, get(get_reviewed_cover))
+}
+
+async fn get_reviewed_cover(auth: AuthSession, Path(ids): Path<(String, String)>) -> Response {
+    reviewed_cover(auth.0.id(), ids).await
+}
+
+pub(crate) async fn reviewed_cover(
+    user: crate::auth::UserId,
+    (review, file): (String, String),
+) -> Response {
+    let picture =
+        crate::core::tracks::replacement::reviewed_picture(user, review, file, Instant::now());
+    let Some((kind, bytes)) = picture.await else {
+        return unconfigured_not_found();
+    };
+    let headers = [
+        (CONTENT_TYPE, HeaderValue::from_static(kind)),
+        (CACHE_CONTROL, HeaderValue::from_static("no-store")),
+        (VARY, VARY_AUTH),
+        (X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")),
+    ];
+    (headers, bytes).into_response()
 }
 
 /// Validates a cover-art identifier against empty values, excessive length,

@@ -14,25 +14,28 @@
     "max_chars": 24,
     "context": "Discovery lane for adaptive evolving mixes"
   },
-  "discover.keep": {
-    "slot": "triage_action",
-    "max_chars": 14,
-    "context": "Action to keep a discovered track in the library"
-  },
   "discover.skip": {
     "slot": "triage_action",
     "max_chars": 14,
     "context": "Action to dismiss or skip a discovered track"
   },
-  "discover.drop": {
-    "slot": "triage_action",
-    "max_chars": 14,
-    "context": "Action to drop a discovered track"
+  "discover.new_picks_heading": {
+    "slot": "section_heading",
+    "max_chars": 24,
+    "context": "Heading over the card with one new song from Discovery at a time",
+    "android": "app"
+  },
+  "discover.pick_of": {
+    "slot": "counter",
+    "max_chars": 18,
+    "context": "Which of the new songs the card shows, for example 1 of 6. The spaces do not break",
+    "android": "app"
   },
   "discover.triage_skip": {
     "slot": "triage_action",
     "max_chars": 16,
-    "context": "Action to skip to the next triage track without keeping or dropping"
+    "context": "Action to skip to the next triage track without keeping or dropping",
+    "android": "app"
   },
   "discover.continue_listening": {
     "slot": "section_title",
@@ -147,13 +150,6 @@
       "BPM"
     ]
   },
-  "discover.nav_unlinked_username": {
-    "slot": "banner",
-    "context": "Banner explaining Navidrome linking requirement",
-    "protected_terms": [
-      "Navidrome"
-    ]
-  },
   "discover.no_listening_data": {
     "slot": "status",
     "context": "Empty listening data state in Discovery",
@@ -166,13 +162,6 @@
     "context": "Prompt to connect Navidrome in Discover header",
     "protected_terms": [
       "Navidrome"
-    ]
-  },
-  "discover.connect_server_mood": {
-    "slot": "status",
-    "context": "Prompt to connect Soulbeet server for Play a Mood",
-    "protected_terms": [
-      "Soulbeet"
     ]
   },
   "discover.connect_server_mixes": {
@@ -189,19 +178,20 @@
       "Soulbeet"
     ]
   },
-  "home.onboarding_title": {
-    "slot": "heading",
-    "context": "First-run onboarding heading on Home",
-    "protected_terms": [
-      "Soulbeet"
-    ]
+  "mix.detail.refreshed_toast": {
+    "android": "app"
   },
-  "home.onboarding_body": {
-    "slot": "body",
-    "context": "First-run onboarding description on Home",
-    "protected_terms": [
-      "Navidrome"
-    ]
+  "mix.detail.refresh_failed_toast": {
+    "android": "app"
+  },
+  "mix.detail.refresh_mix": {
+    "android": "app"
+  },
+  "mix.detail.save_as_playlist": {
+    "android": "app"
+  },
+  "mix.detail.actions_menu_aria": {
+    "android": "app"
   },
   "home.checklist.import_hint": {
     "slot": "body",
@@ -222,14 +212,6 @@
     "context": "Admin checklist downloader setup hint",
     "protected_terms": [
       "slskd"
-    ]
-  },
-  "home.desktop.empty_body": {
-    "slot": "body",
-    "context": "Empty local library hint on Desktop Home",
-    "protected_terms": [
-      "Navidrome",
-      "Soulbeet"
     ]
   },
   "endless.reason.sonic_match": {
@@ -272,54 +254,6 @@
     "max_chars": 24,
     "context": "Offline Endless track provenance label for artist radio seed track"
   },
-  "home.onboarding.subtitle": {
-    "slot": "body",
-    "context": "Empty-library onboarding subtitle on Home",
-    "protected_terms": [
-      "Soulbeet"
-    ]
-  },
-  "home.onboarding.tab_playlist_desc": {
-    "slot": "body",
-    "context": "Description for Import a playlist onboarding tab",
-    "protected_terms": [
-      "Spotify",
-      "YouTube Music",
-      "Deezer",
-      "ListenBrainz"
-    ]
-  },
-  "home.onboarding.tab_disk_desc": {
-    "slot": "body",
-    "context": "Description for Import from disk onboarding tab",
-    "protected_terms": [
-      "FLAC",
-      "MP3"
-    ]
-  },
-  "home.onboarding.tab_mcp_badge": {
-    "slot": "badge",
-    "context": "Badge for Ask an AI assistant onboarding tab",
-    "protected_terms": [
-      "MCP"
-    ]
-  },
-  "home.onboarding.tab_mcp_desc": {
-    "slot": "body",
-    "context": "Description for Ask an AI assistant onboarding tab",
-    "protected_terms": [
-      "Claude",
-      "ChatGPT",
-      "Cursor"
-    ]
-  },
-  "home.onboarding.playlist_lead": {
-    "slot": "body",
-    "context": "Lead copy in playlist import onboarding panel",
-    "protected_terms": [
-      "Soulbeet"
-    ]
-  },
   "home.onboarding.playlist_empty_url_hint": {
     "slot": "status",
     "context": "Validation hint when playlist URL input is empty",
@@ -328,45 +262,75 @@
       "YouTube Music",
       "Deezer",
       "ListenBrainz"
-    ]
+    ],
+    "android": "app"
   },
-  "home.onboarding.playlist_step2_desc": {
-    "slot": "body",
-    "context": "Second step description in playlist import onboarding panel",
-    "protected_terms": [
-      "FLAC"
-    ]
+  "home.onboarding.tab_playlist_title": {
+    "slot": "heading",
+    "context": "First way to get songs, also its button in an empty library",
+    "android": "app"
   },
-  "home.onboarding.playlist_reassure": {
-    "slot": "body",
-    "context": "Reassurance line noting no external login is required",
+  "home.onboarding.playlist_preview_btn": {
+    "slot": "button",
+    "context": "Shows the songs of the pasted playlist before anything is added",
+    "android": "app"
+  },
+  "home.onboarding.playlist_url_placeholder": {
+    "slot": "placeholder",
+    "context": "Example of a playlist link",
+    "android": "app"
+  },
+  "home.onboarding.open_settings": {
+    "slot": "button",
+    "context": "Leads to the page of Settings that mends what stands in the way",
+    "android": "app"
+  },
+  "home.onboarding.warming_view_activity": {
+    "slot": "button",
+    "context": "Opens the downloads and imports",
+    "android": "app"
+  },
+  "home.open_library": {
+    "slot": "button",
+    "context": "Opens the library from Home",
+    "android": "app"
+  },
+  "home.onboarding.playlist_services": {
+    "slot": "hint",
+    "context": "Under the link field: where the link may come from",
     "protected_terms": [
       "Spotify",
       "YouTube Music",
       "Deezer",
       "ListenBrainz"
-    ]
+    ],
+    "android": "app"
+  },
+  "home.onboarding.playlist_limits": {
+    "slot": "hint",
+    "context": "Under the link field: the limits of an import",
+    "protected_terms": [
+      "500",
+      "100",
+      "Spotify"
+    ],
+    "android": "app"
   },
   "home.onboarding.playlist_navidrome_notice": {
     "slot": "banner",
     "context": "Notice prompting user to link Navidrome before saving imported playlists",
     "protected_terms": [
       "Navidrome"
-    ]
+    ],
+    "android": "app"
   },
   "home.onboarding.playlist_unconfigured_notice": {
     "slot": "banner",
     "context": "Listener guidance for a server without Navidrome",
     "protected_terms": [
       "Navidrome"
-    ]
-  },
-  "home.onboarding.disk_heading": {
-    "slot": "heading",
-    "context": "Heading for disk import onboarding panel",
-    "protected_terms": [
-      "Soulbeet"
-    ]
+    ],
+    "android": "app"
   },
   "home.onboarding.disk_mode_inplace_desc": {
     "slot": "body",
@@ -393,7 +357,7 @@
   },
   "home.onboarding.disk_empty_external_hint": {
     "slot": "status",
-    "context": "Inline validation hint when scanning with an empty external folder path"
+    "context": "Inline hint when scanning with an empty folder path, one line on the smallest phone"
   },
   "home.onboarding.mcp_lead": {
     "slot": "body",
@@ -448,7 +412,7 @@
   },
   "home.onboarding.mcp_copy_failed": {
     "slot": "status",
-    "context": "Inline fallback message when clipboard copy fails"
+    "context": "After the browser refused to copy, one short line in a narrow card"
   },
   "home.onboarding.mcp_prompt_midnight": {
     "slot": "body",
@@ -481,47 +445,37 @@
       "MusicBrainz"
     ]
   },
-  "home.onboarding.escape_text": {
-    "slot": "body",
-    "context": "Escape-hatch prompt linking to direct MusicBrainz search and acquire",
-    "protected_terms": [
-      "MusicBrainz"
-    ]
-  },
-  "home.onboarding.warming_tracks_in_progress": {
-    "slot": "status",
-    "context": "Pluralized count of tracks acquiring and tagging in background during onboarding"
-  },
   "home.onboarding.playlist_admin_notice": {
     "slot": "body",
     "context": "Administrator setup for a server without Navidrome",
     "protected_terms": [
       "Navidrome",
       "Soulbeet"
-    ]
-  },
-  "home.onboarding.playlist_unavailable_notice": {
-    "slot": "body",
-    "context": "Playlist preview could not check the library",
-    "protected_terms": [
-      "Navidrome"
-    ]
+    ],
+    "android": "app"
   },
   "home.onboarding.playlist_offline_notice": {
     "slot": "body",
     "context": "Navidrome temporarily unavailable",
     "protected_terms": [
       "Navidrome"
-    ]
+    ],
+    "android": "app"
   },
-  "home.onboarding.playlist_limit": {
-    "slot": "body",
-    "context": "Spotify has a shorter public preview than other providers",
-    "protected_terms": [
-      "Spotify",
-      "100",
-      "500"
-    ]
+  "home.onboarding.no_folder_notice": {
+    "slot": "hint",
+    "context": "A listener can preview a playlist, but has nowhere to put songs yet",
+    "android": "app"
+  },
+  "home.onboarding.no_folder_admin_notice": {
+    "slot": "hint",
+    "context": "The same for the person who runs the server",
+    "android": "app"
+  },
+  "home.onboarding.playlist_link": {
+    "slot": "label",
+    "context": "Label of the link field in the guide on Home",
+    "android": "app"
   },
   "home.onboarding.mcp_list_lead": {
     "slot": "body",
@@ -549,6 +503,673 @@
     "slot": "setting_label",
     "max_chars": 32,
     "context": "Listener settings",
+    "android": "app"
+  },
+  "discover.offline_only_active": {
+    "context": "Also under a menu entry that needs the server, as the reason why it is off",
+    "android": "app"
+  },
+  "discover.preview_pending": {
+    "slot": "android_toast",
+    "max_chars": 80,
+    "context": "Notice on Discover",
+    "android": "app"
+  },
+  "discover.preview_stop": {
+    "slot": "android_a11y",
+    "max_chars": 32,
+    "context": "Name of the button on the New pick that plays while the queue from before waits. A press brings that queue back",
+    "android": "app"
+  },
+  "vibe.energy.quiet": {
+    "slot": "android_chip",
+    "max_chars": 13,
+    "context": "How energetic the songs are",
+    "android": "app"
+  },
+  "vibe.energy.mellow": {
+    "slot": "android_chip",
+    "max_chars": 10,
+    "context": "How energetic the songs are",
+    "android": "app"
+  },
+  "vibe.energy.warm": {
+    "slot": "android_chip",
+    "max_chars": 14,
+    "context": "How energetic the songs are",
+    "android": "app"
+  },
+  "vibe.energy.lively": {
+    "slot": "android_chip",
+    "max_chars": 14,
+    "context": "How energetic the songs are",
+    "android": "app"
+  },
+  "vibe.energy.electric": {
+    "slot": "android_chip",
+    "max_chars": 14,
+    "context": "How energetic the songs are",
+    "android": "app"
+  },
+  "vibe.energy.any": {
+    "slot": "android_chip",
+    "max_chars": 21,
+    "context": "How energetic the songs are",
+    "android": "app"
+  },
+  "vibe.energy.range": {
+    "slot": "android_chip",
+    "max_chars": 19,
+    "context": "How energetic the songs are",
+    "android": "app"
+  },
+  "vibe.energy.and_up": {
+    "slot": "android_chip",
+    "max_chars": 18,
+    "context": "How energetic the songs are",
+    "android": "app"
+  },
+  "vibe.energy.up_to": {
+    "slot": "android_chip",
+    "max_chars": 18,
+    "context": "How energetic the songs are",
+    "android": "app"
+  },
+  "vibe.pace.any": {
+    "slot": "android_chip",
+    "max_chars": 19,
+    "context": "How fast the songs are",
+    "android": "app"
+  },
+  "vibe.pace.range": {
+    "slot": "android_chip",
+    "max_chars": 21,
+    "context": "How fast the songs are",
+    "android": "app"
+  },
+  "vibe.pace.min_plus": {
+    "slot": "android_chip",
+    "max_chars": 13,
+    "context": "How fast the songs are",
+    "android": "app"
+  },
+  "vibe.pace.up_to": {
+    "slot": "android_chip",
+    "max_chars": 20,
+    "context": "How fast the songs are",
+    "android": "app"
+  },
+  "vibe.pace.slow": {
+    "slot": "android_chip",
+    "max_chars": 12,
+    "context": "How fast the songs are",
+    "android": "app"
+  },
+  "vibe.pace.fast": {
+    "slot": "android_chip",
+    "max_chars": 11,
+    "context": "How fast the songs are",
+    "android": "app"
+  },
+  "vibe.feel.acoustic": {
+    "slot": "android_chip",
+    "max_chars": 14,
+    "context": "Feel of a song",
+    "android": "app"
+  },
+  "vibe.feel.instrumental": {
+    "slot": "android_chip",
+    "max_chars": 16,
+    "context": "Feel of a song",
+    "android": "app"
+  },
+  "vibe.feel.vocals": {
+    "slot": "android_chip",
+    "max_chars": 10,
+    "context": "Feel of a song",
+    "android": "app"
+  },
+  "vibe.feel.danceable": {
+    "slot": "android_chip",
+    "max_chars": 15,
+    "context": "Feel of a song",
+    "android": "app"
+  },
+  "vibe.feel.chill": {
+    "slot": "android_chip",
+    "max_chars": 13,
+    "context": "Feel of a song",
+    "android": "app"
+  },
+  "vibe.feel.warm": {
+    "slot": "android_chip",
+    "max_chars": 14,
+    "context": "Feel of a song",
+    "android": "app"
+  },
+  "vibe.feel.upbeat": {
+    "slot": "android_chip",
+    "max_chars": 14,
+    "context": "Feel of a song",
+    "android": "app"
+  },
+  "vibe.feel.melancholic": {
+    "slot": "android_chip",
+    "max_chars": 17,
+    "context": "Feel of a song",
+    "android": "app"
+  },
+  "vibe.feel.moody": {
+    "slot": "android_chip",
+    "max_chars": 17,
+    "context": "Feel of a song",
+    "android": "app"
+  },
+  "vibe.feel.late_night": {
+    "slot": "android_chip",
+    "max_chars": 14,
+    "context": "Feel of a song",
+    "android": "app"
+  },
+  "vibe.feel.party": {
+    "slot": "android_chip",
+    "max_chars": 13,
+    "context": "Feel of a song",
+    "android": "app"
+  },
+  "vibe.feel.intimate": {
+    "slot": "android_chip",
+    "max_chars": 13,
+    "context": "Feel of a song",
+    "android": "app"
+  },
+  "vibe.feel.high_energy": {
+    "slot": "android_chip",
+    "max_chars": 19,
+    "context": "Feel of a song",
+    "android": "app"
+  },
+  "vibe.rotation.everything": {
+    "slot": "android_chip",
+    "max_chars": 14,
+    "context": "How often a song was played",
+    "android": "app"
+  },
+  "vibe.rotation.favorites": {
+    "slot": "android_chip",
+    "max_chars": 13,
+    "context": "How often a song was played",
+    "android": "app"
+  },
+  "vibe.rotation.unheard": {
+    "slot": "android_chip",
+    "max_chars": 18,
+    "context": "How often a song was played",
+    "android": "app"
+  },
+  "vibe.rotation.rediscover": {
+    "slot": "android_chip",
+    "max_chars": 19,
+    "context": "How often a song was played",
+    "android": "app"
+  },
+  "vibe.preset.late_night_calm.title": {
+    "slot": "android_status",
+    "max_chars": 22,
+    "context": "Name or line of a quick mood",
+    "android": "app"
+  },
+  "vibe.preset.late_night_calm.subtitle": {
+    "slot": "android_subtitle",
+    "max_chars": 49,
+    "context": "Name or line of a quick mood",
+    "android": "app"
+  },
+  "vibe.preset.upbeat_sunny.title": {
+    "slot": "android_status",
+    "max_chars": 23,
+    "context": "Name or line of a quick mood",
+    "android": "app"
+  },
+  "vibe.preset.upbeat_sunny.subtitle": {
+    "slot": "android_subtitle",
+    "max_chars": 50,
+    "context": "Name or line of a quick mood",
+    "android": "app"
+  },
+  "vibe.preset.focus_instrumental.title": {
+    "slot": "android_status",
+    "max_chars": 27,
+    "context": "Name or line of a quick mood",
+    "android": "app"
+  },
+  "vibe.preset.focus_instrumental.subtitle": {
+    "slot": "android_subtitle",
+    "max_chars": 49,
+    "context": "Name or line of a quick mood",
+    "android": "app"
+  },
+  "vibe.preset.deep_cuts.title": {
+    "slot": "android_status",
+    "max_chars": 18,
+    "context": "Name or line of a quick mood",
+    "android": "app"
+  },
+  "vibe.preset.deep_cuts.subtitle": {
+    "slot": "android_subtitle",
+    "max_chars": 63,
+    "context": "Name or line of a quick mood",
+    "android": "app"
+  },
+  "vibe.mood.quick_moods": {
+    "slot": "android_section_title",
+    "max_chars": 23,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.reset": {
+    "slot": "android_button",
+    "max_chars": 17,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.select_preset": {
+    "slot": "android_a11y",
+    "max_chars": 21,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.play_title": {
+    "slot": "android_a11y",
+    "max_chars": 22,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.basic_audio_fallback": {
+    "slot": "android_status",
+    "max_chars": 39,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.basic_audio_detail": {
+    "slot": "android_subtitle",
+    "max_chars": 109,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.library_only_title": {
+    "slot": "android_status",
+    "max_chars": 44,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.library_only_fallback": {
+    "slot": "android_subtitle",
+    "max_chars": 88,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.energy": {
+    "slot": "android_label",
+    "max_chars": 11,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.pace": {
+    "slot": "android_label",
+    "max_chars": 9,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.feel": {
+    "slot": "android_label",
+    "max_chars": 14,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.any_feel": {
+    "slot": "android_status",
+    "max_chars": 23,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.chosen_of": {
+    "slot": "android_status",
+    "max_chars": 21,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.style": {
+    "slot": "android_label",
+    "max_chars": 10,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.all_library_styles": {
+    "slot": "android_status",
+    "max_chars": 21,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.era": {
+    "slot": "android_label",
+    "max_chars": 10,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.any_era": {
+    "slot": "android_status",
+    "max_chars": 19,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.rotation": {
+    "slot": "android_label",
+    "max_chars": 12,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.rotation_everything_hint": {
+    "slot": "android_subtitle",
+    "max_chars": 28,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.rotation_favorites_hint": {
+    "slot": "android_subtitle",
+    "max_chars": 33,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.rotation_unheard_hint": {
+    "slot": "android_subtitle",
+    "max_chars": 22,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.rotation_rediscover_hint": {
+    "slot": "android_subtitle",
+    "max_chars": 29,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.songs_match": {
+    "slot": "android_status",
+    "max_chars": 27,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.plays_up_to": {
+    "slot": "android_status",
+    "max_chars": 27,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.plays_all": {
+    "slot": "android_status",
+    "max_chars": 21,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.last_preview": {
+    "slot": "status",
+    "max_chars": 42,
+    "context": "Play a mood"
+  },
+  "vibe.mood.last_count": {
+    "slot": "android_status",
+    "max_chars": 24,
+    "context": "Play a mood: the count of the filters before this change, in the place of the count",
+    "android": "app"
+  },
+  "vibe.mood.checking_library": {
+    "slot": "android_status",
+    "max_chars": 34,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.load_failed": {
+    "slot": "android_toast",
+    "max_chars": 40,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.check_connection": {
+    "slot": "android_status",
+    "max_chars": 28,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.offline_line": {
+    "slot": "android_status",
+    "max_chars": 28,
+    "context": "Play a mood in Offline Only, below that name",
+    "android": "app"
+  },
+  "vibe.mood.connect_in_settings": {
+    "slot": "android_status",
+    "max_chars": 38,
+    "context": "Play a mood in an app without a server, below \"No server connected\"",
+    "android": "app"
+  },
+  "vibe.mood.min_energy_aria": {
+    "slot": "android_content_description",
+    "max_chars": 28,
+    "context": "Spoken name of a handle in Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.max_energy_aria": {
+    "slot": "android_content_description",
+    "max_chars": 28,
+    "context": "Spoken name of a handle in Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.min_pace_aria": {
+    "slot": "android_content_description",
+    "max_chars": 28,
+    "context": "Spoken name of a handle in Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.max_pace_aria": {
+    "slot": "android_content_description",
+    "max_chars": 28,
+    "context": "Spoken name of a handle in Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.empty_library": {
+    "slot": "android_status",
+    "max_chars": 36,
+    "context": "Play a mood for a library without songs",
+    "android": "app"
+  },
+  "vibe.mood.fill_library": {
+    "slot": "status",
+    "max_chars": 72,
+    "context": "Play a mood for a library without songs"
+  },
+  "vibe.mood.fill_library_short": {
+    "slot": "android_status",
+    "max_chars": 28,
+    "context": "Play a mood for a library without songs",
+    "android": "app"
+  },
+  "vibe.mood.retry": {
+    "slot": "android_button",
+    "max_chars": 20,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.updating_short": {
+    "slot": "android_status",
+    "max_chars": 18,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.changes_kept": {
+    "slot": "android_status",
+    "max_chars": 33,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.preview_failed_short": {
+    "slot": "android_status",
+    "max_chars": 27,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.no_match": {
+    "slot": "android_status",
+    "max_chars": 29,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.widen_short": {
+    "slot": "android_status",
+    "max_chars": 30,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.loosen": {
+    "slot": "status",
+    "max_chars": 72,
+    "context": "Play a mood when nothing matches and there is no Energy, Pace or Feel"
+  },
+  "vibe.mood.loosen_short": {
+    "slot": "android_status",
+    "max_chars": 28,
+    "context": "Play a mood when nothing matches and there is no Energy, Pace or Feel",
+    "android": "app"
+  },
+  "vibe.mood.reset_filters": {
+    "slot": "android_button",
+    "max_chars": 29,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.starting": {
+    "slot": "android_button",
+    "max_chars": 14,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.play_mix": {
+    "slot": "android_button",
+    "max_chars": 18,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.start_failed": {
+    "slot": "android_toast",
+    "max_chars": 84,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.samples": {
+    "slot": "android_section_title",
+    "max_chars": 20,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.in_this_mix": {
+    "slot": "android_section_title",
+    "max_chars": 20,
+    "context": "Play a mood, above the songs when all of them are listed",
+    "android": "app"
+  },
+  "vibe.mood.editing": {
+    "slot": "android_status",
+    "max_chars": 27,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.editing_note": {
+    "slot": "android_status",
+    "max_chars": 33,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.save_as_new": {
+    "slot": "android_button",
+    "max_chars": 29,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.save_failed": {
+    "slot": "android_toast",
+    "max_chars": 96,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.save_refused": {
+    "slot": "android_toast",
+    "max_chars": 96,
+    "context": "Play a mood, the server does not take the name or note of a Living Mix",
+    "android": "app"
+  },
+  "vibe.mood.update_living_mix": {
+    "slot": "android_button",
+    "max_chars": 24,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.save_living_mix": {
+    "slot": "android_button",
+    "max_chars": 33,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "discover.saved_living_mix_toast": {
+    "slot": "android_toast",
+    "max_chars": 40,
+    "context": "Notice on Discover",
+    "android": "app"
+  },
+  "home.onboarding.first_songs": {
+    "slot": "heading",
+    "context": "Title of the guide on Home while the library has no songs",
+    "android": "app"
+  },
+  "home.onboarding.songs_arriving": {
+    "slot": "status",
+    "context": "Stands in place of the title of the guide while the first songs are on their way",
+    "android": "app"
+  },
+  "home.onboarding.folder_arriving": {
+    "slot": "status",
+    "context": "Stands in place of the title of the guide while a folder import runs",
+    "android": "app"
+  },
+  "home.onboarding.playlist_sentence": {
+    "slot": "hint",
+    "context": "Sentence under Import a playlist in the guide on Home",
+    "android": "app"
+  },
+  "home.onboarding.more_ways": {
+    "slot": "heading",
+    "context": "Above the other ways to get first songs"
+  },
+  "home.onboarding.find_song": {
+    "slot": "button",
+    "context": "Opens Search",
+    "android": "app"
+  },
+  "home.onboarding.opens_website": {
+    "slot": "tooltip",
+    "context": "Tooltip and name of a row in the desktop app that opens the browser"
+  },
+  "home.onboarding.website_unopened": {
+    "slot": "toast",
+    "context": "The desktop app could not open the browser itself",
+    "android": "app"
+  },
+  "home.onboarding.unread": {
+    "slot": "status",
+    "context": "The library could not be read, so nobody knows whether it has songs",
+    "android": "app"
+  },
+  "home.onboarding.unread_offline": {
+    "slot": "status",
+    "context": "The app may not ask the server, so nobody knows whether the library has songs",
     "android": "app"
   }
 }

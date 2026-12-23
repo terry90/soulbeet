@@ -38,6 +38,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
@@ -89,11 +90,16 @@ internal fun PlaybackSeekBar(
     // Include the gap below the card in the hit area, but center the line inside the visible 30 dp.
     val rail = if (compact) Modifier.offset(y = -MiniPlayerGap / 2) else Modifier
     var focused by remember { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    // The line begins and ends on the margin, and only the thumb reaches over it.
+    val margins = remember(compact) {
+        if (compact) Modifier.padding(horizontal = 12.dp) else Modifier.reachingOut(ThumbSize / 2)
+    }
+    // The lower half of the seek target lies under the times, which stand 24 dp below the line.
+    Column(verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else (-18).dp)) {
         Box(
             Modifier
+                .then(margins)
                 .fillMaxWidth()
-                .padding(horizontal = if (compact) 12.dp else 0.dp)
                 .height(if (compact) 44.dp else 48.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -123,7 +129,7 @@ internal fun PlaybackSeekBar(
                         inactiveColor = colors.textMuted.copy(alpha = 0.65f),
                         bufferedFraction = bufferedPositionMs / range,
                         bufferedColor = railColor.copy(alpha = 0.38f),
-                        modifier = if (compact) rail.testTag("MiniPlayerRail") else Modifier,
+                        modifier = if (compact) rail.testTag("MiniPlayerRail") else Modifier.testTag("SeekRail"),
                         thickness = if (compact) 3.dp else 4.dp,
                     )
                 },
@@ -167,6 +173,14 @@ internal fun PlaybackSeekBar(
         }
         details(positionMs)
     }
+}
+
+/** As wide as there is room and [out] more on both sides. */
+internal fun Modifier.reachingOut(out: Dp): Modifier = layout { measurable, constraints ->
+    val extra = out.roundToPx()
+    val width = constraints.maxWidth + 2 * extra
+    val placeable = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
+    layout(constraints.maxWidth, placeable.height) { placeable.place(-extra, 0) }
 }
 
 private suspend fun PointerInputScope.detectSeekGestures(

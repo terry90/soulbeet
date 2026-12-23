@@ -53,6 +53,11 @@ class FormattingAndThemeTest {
         assertEquals("0 B", FormattingUtils.formatBytes(0L))
         assertEquals("512 KB", FormattingUtils.formatBytes(512L * 1024L))
         assertEquals("320 MB", FormattingUtils.formatBytes(320L * 1024L * 1024L))
+        // As the web writes it.
+        assertEquals("512 B", FormattingUtils.formatSize(512L, Locale.ENGLISH))
+        assertEquals("2.9 MB", FormattingUtils.formatSize(3_040_870L, Locale.ENGLISH))
+        assertEquals("2,9 Mo", FormattingUtils.formatSize(3_040_870L, Locale.FRENCH))
+        assertEquals("104,0 МБ", FormattingUtils.formatSize(109_051_904L, Locale.forLanguageTag("ru")))
         assertEquals(
             "1.5 GB / 4.0 GB",
             FormattingUtils.formatCacheBudget(
@@ -104,7 +109,10 @@ class FormattingAndThemeTest {
 
         val now = 1_700_000_000_000L
         val nineDaysLaterIso = java.time.Instant.ofEpochMilli(now + 9L * 86_400_000L + 3_600_000L).toString()
-        assertEquals("9D LEFT", FormattingUtils.formatExpiryCountdown(nineDaysLaterIso, nowEpochMs = now))
+        assertEquals(9L, FormattingUtils.discoveryDaysLeft(nineDaysLaterIso, nowEpochMs = now))
+        assertEquals("today", 0L, FormattingUtils.discoveryDaysLeft(nineDaysLaterIso, now + 9L * 86_400_000L))
+        assertEquals("overdue", 0L, FormattingUtils.discoveryDaysLeft(nineDaysLaterIso, now + 12L * 86_400_000L))
+        assertNull(FormattingUtils.discoveryDaysLeft(null, now))
     }
 
     @Test
@@ -142,59 +150,6 @@ class FormattingAndThemeTest {
 
         assertEquals("https://music.example.com", SoulbeetApiClient.normalizeBaseUrl("music.example.com/"))
         assertEquals("http://192.168.1.5:9765", SoulbeetApiClient.normalizeBaseUrl("http://192.168.1.5:9765/"))
-    }
-
-    @Test
-    fun downloadSearchPollResponseParserExtractsGroupsAndRawItems() {
-        val raw = """
-            {
-                "search_id": "srch-42",
-                "state": "Completed",
-                "has_more": false,
-                "groups": [
-                    {
-                        "source": "peer_flac",
-                        "group_id": "grp-1",
-                        "title": "Discovery",
-                        "artist": "Daft Punk",
-                        "item_count": 14,
-                        "expected_count": 14,
-                        "total_size": 419430400,
-                        "quality": "FLAC",
-                        "score": 0.94,
-                        "items": [
-                            {"id": "01.flac", "backend": "slskd", "source": "peer_flac", "title": "One More Time"}
-                        ]
-                    }
-                ]
-            }
-        """.trimIndent()
-
-        val parsed = SoulbeetApiClient.parseDownloadSearchPollResponse(raw, fallbackSearchId = "fallback")
-        assertEquals("srch-42", parsed.searchId)
-        assertTrue(parsed.isComplete)
-        assertEquals(1, parsed.groups.size)
-        val group = parsed.groups[0]
-        assertEquals("peer_flac", group.source)
-        assertEquals("slskd", group.backend)
-        assertEquals(14, group.itemCount)
-        assertEquals(14, group.expectedCount)
-        assertEquals("FLAC", group.quality)
-        assertEquals(1, group.rawItemsJson.size)
-        assertEquals("srch-99", SoulbeetApiClient.parseJsonStringResponse("\"srch-99\""))
-    }
-
-    @Test
-    fun parseDownloadSearchPollResponseNamesEachFormatOfAMixedGroup() {
-        fun quality(vararg extensions: String): String {
-            val items = extensions.joinToString(",") {
-                """{"id":"1.$it","backend":"slskd","quality":"$it","facts":{"extension":"$it"}}"""
-            }
-            val raw = """{"search_id":"s","state":"Completed","groups":[{"source":"p","quality":"flac","items":[$items]}]}"""
-            return SoulbeetApiClient.parseDownloadSearchPollResponse(raw, fallbackSearchId = "s").groups.single().quality
-        }
-        assertEquals("flac + mp3", quality("mp3", "flac", "flac"))
-        assertEquals("flac", quality("flac", "flac"))
     }
 
     @Test
@@ -243,13 +198,11 @@ class FormattingAndThemeTest {
     }
 
     @Test
-    fun libraryCategoryIncludesTracksAfterPlaylistsAndSortDefaultsAreSensible() {
-        val entries = LibraryCategory.entries
-        assertEquals(LibraryCategory.PLAYLISTS, entries[0])
-        assertEquals(LibraryCategory.TRACKS, entries[1])
-        assertEquals("Tracks", LibraryCategory.TRACKS.label)
-        assertTrue(entries.indexOf(LibraryCategory.TRACKS) < entries.indexOf(LibraryCategory.ARTISTS))
-        assertTrue(entries.indexOf(LibraryCategory.TRACKS) < entries.indexOf(LibraryCategory.ALBUMS))
+    fun sectionsOfTheLibraryHaveOneOrderAndSortDefaultsAreSensible() {
+        assertEquals(
+            listOf("Playlists", "Tracks", "Albums", "Artists", "Favorites", "Discovery", "Stats", "Cached"),
+            LibraryCategory.entries.map { it.label },
+        )
 
         assertTrue(defaultAscendingForTrackSort(FfiTrackSort.TITLE))
         assertTrue(defaultAscendingForTrackSort(FfiTrackSort.ARTIST))
@@ -912,6 +865,7 @@ class FormattingAndThemeTest {
             tracks = listOf(remoteTrack),
             albums = emptyList(),
             artists = emptyList(),
+            tabs = catalogTabs(),
         )
 
         // Local arrives first, then remote merges in while keeping local tracks.
@@ -932,54 +886,6 @@ class FormattingAndThemeTest {
         val afterNewQuery = mergeLocalSearchResults(mergedAfterRemote, newQueryLocal, isOfflineOnly = false)
         assertTrue(afterNewQuery.onlineTracks.isEmpty())
         assertNull(afterNewQuery.remoteProvider)
-    }
-
-    @Test
-    fun remoteCatalogFormattingHelpersHandleFansYearsAndAlbumMeta() {
-        assertNull(formatFanCount(null))
-        assertNull(formatFanCount(0uL))
-        assertEquals("1 fan", formatFanCount(1uL))
-        assertEquals("842 fans", formatFanCount(842uL))
-        assertEquals("12K fans", formatFanCount(12_000uL))
-        assertEquals("48.5K fans", formatFanCount(48_500uL))
-        assertEquals("2M fans", formatFanCount(2_000_000uL))
-        assertEquals("4.3M fans", formatFanCount(4_300_000uL))
-
-        assertEquals("2013", formatReleaseYear("2013-05-17"))
-        assertEquals("1997", formatReleaseYear("1997"))
-        assertNull(formatReleaseYear("  "))
-        assertNull(formatReleaseYear("abcd-01-01"))
-
-        val album = org.soulbeet.core.FfiOnlineAlbumMatch(
-            id = "al-1",
-            title = "Random Access Memories",
-            artist = "Daft Punk",
-            artistId = "27",
-            releaseDate = "2013-05-17",
-            coverUrl = null,
-            mbid = null,
-            releaseTypes = listOf("Album"),
-            trackCount = 13u,
-            provider = "deezer",
-        )
-        assertEquals("2013 · Album · 13 tracks", formatRemoteAlbumMeta(album))
-        assertEquals("2013 · 1 track", formatRemoteAlbumMeta(album.copy(releaseTypes = emptyList(), trackCount = 1u)))
-    }
-
-    @Test
-    fun downloadAlbumQueuedMessageUsesHumanReadableTitleWithoutRawBatchId() {
-        assertEquals(
-            "Queued \"Random Access Memories\" for download",
-            formatDownloadAlbumQueuedMessage("Random Access Memories"),
-        )
-        assertEquals(
-            "Queued \"Agents of Fortune\" for download",
-            formatDownloadAlbumQueuedMessage("  Agents of Fortune  "),
-        )
-        assertEquals(
-            "Queued album for download",
-            formatDownloadAlbumQueuedMessage("   "),
-        )
     }
 
     @Test
@@ -1109,54 +1015,20 @@ class FormattingAndThemeTest {
 
     @Test
     fun playlistSleeveResolutionAndCleanFallbackInitialsHandleSmartPlaylists() {
-        // Explicit i18nKey resolves canonical sleeves even when playlist titles are localized.
-        assertEquals(
-            "drive",
-            resolvePlaylistSleeveSlug("Mix de conduite", slug = null, kind = "moment", i18nKey = "mix.moment.drive"),
-        )
-        assertEquals(
-            "winter_holiday",
-            resolvePlaylistSleeveSlug("Weihnachtsmix", slug = null, kind = "seasonal", i18nKey = "mix.seasonal.winter_holiday"),
-        )
-        assertEquals(
-            "taste_island_core_2",
-            resolvePlaylistSleeveSlug("Täglicher Mix 2", slug = null, kind = "discovery", i18nKey = "mix.taste_island.core.2"),
-        )
-        assertEquals(
-            "taste_island_specialty_holiday",
-            resolvePlaylistSleeveSlug("Fêtes et Noël", slug = null, kind = "discovery", i18nKey = "mix.taste_island.specialty.holiday"),
-        )
-        assertEquals(
-            "taste_island_core_3",
-            resolvePlaylistSleeveSlug("Mix du jour 3", slug = "taste_island_core_3", kind = "discovery", i18nKey = "mix.taste_island.core"),
-        )
-        assertNull(resolvePlaylistSleeveSlug("Road Trip", slug = null, kind = "user", i18nKey = "mix.custom.road_trip"))
-
-        // Explicit slugs resolve to canonical sleeve slugs.
-        assertEquals("winter_holiday", resolvePlaylistSleeveSlug("Custom Name", slug = "mix.seasonal.winter_holiday"))
-        assertEquals("drive_mix", resolvePlaylistSleeveSlug("My Commute", slug = "drive_mix"))
+        for ((slug, kind) in listOf(
+            "drive" to "moment", "winter_holiday" to "seasonal", "weekly_radar" to "discovery",
+            "balanced" to "rolling", "taste_island_core_2" to "moment", "taste_island_specialty_holiday" to "moment",
+        )) {
+            assertEquals(slug, resolvePlaylistSleeveSlug(slug, kind))
+        }
+        assertEquals("winter_holiday", resolvePlaylistSleeveSlug("mix.seasonal.winter_holiday", "seasonal"))
         assertEquals(MixMotif.DRIVE, mixSleeveSpecFor("drive_mix").motif)
 
-        // Curated mix titles resolve even without explicit slug.
-        assertEquals("weekly_radar", resolvePlaylistSleeveSlug("Fresh Picks", slug = null, kind = "discovery"))
-        assertEquals("fresh_arrivals", resolvePlaylistSleeveSlug("Fresh Arrivals", slug = null, kind = "moment"))
-        assertEquals("comfort", resolvePlaylistSleeveSlug("Comfort Zone", slug = null, kind = "discovery"))
-        assertEquals("deep_cuts", resolvePlaylistSleeveSlug("Deep Cuts", slug = null, kind = "discovery"))
-        assertEquals("weekly_radar", resolvePlaylistSleeveSlug("Weekly Radar", slug = null, kind = "discovery"))
-        assertEquals("winter_holiday", resolvePlaylistSleeveSlug("Noël à la Française", slug = null, kind = "seasonal"))
-        assertEquals("winter_holiday", resolvePlaylistSleeveSlug("Christmas Mix", slug = null, kind = "seasonal"))
-        assertEquals("winter_holiday", resolvePlaylistSleeveSlug("Holiday Mix", slug = null, kind = "seasonal"))
-        assertEquals("drive", resolvePlaylistSleeveSlug("Drive Mix", slug = null, kind = "moment"))
-        assertEquals("friday_night", resolvePlaylistSleeveSlug("Weekend Warmup", slug = null, kind = "moment"))
-        assertEquals("friday_night", resolvePlaylistSleeveSlug("Friday Night Warmup", slug = null, kind = "moment"))
-
-        // Custom smart playlists and personal user playlists return null so they show real 2x2 art or emblem.
-        assertNull(resolvePlaylistSleeveSlug("[T] 3+ Stars - Random", slug = null, kind = "smart"))
-        assertNull(resolvePlaylistSleeveSlug("[T] 3+ Stars - Rotation 2 days", slug = null, kind = "smart"))
-        assertNull(resolvePlaylistSleeveSlug("Road Trip", slug = null, kind = "user"))
-        assertNull(resolvePlaylistSleeveSlug("Late Night Drive", kind = "user"))
-        assertNull(resolvePlaylistSleeveSlug("Summer Holiday Roadtrip", slug = null, kind = "user"))
-        assertNull(resolvePlaylistSleeveSlug("Noel Gallagher Essentials", slug = null, kind = "user"))
+        // Every other playlist shows its real cover art or the emblem.
+        assertNull(resolvePlaylistSleeveSlug("drive", "user"))
+        assertNull(resolvePlaylistSleeveSlug("drive", null))
+        assertNull(resolvePlaylistSleeveSlug(null, "smart"))
+        assertNull(resolvePlaylistSleeveSlug("road_trip", "moment"))
 
         // Clean fallback monogram strips leading bracket tags and punctuation (never '[').
         assertEquals("3", extractCleanFallbackInitial("[T] 3+ Stars - Random"))

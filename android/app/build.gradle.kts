@@ -104,6 +104,8 @@ android {
         compose = true
     }
 
+    sourceSets["main"].resources.srcDir("../../lib/shared/resources")
+
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -120,6 +122,14 @@ android {
         unitTests {
             isIncludeAndroidResources = true
             isReturnDefaultValues = true
+            // The whole suite runs in one process and fills 1 GB.
+            all { it.maxHeapSize = "2g" }
+            all { it.testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
+            // The cleaner of the objects from the core needs it under Robolectric.
+            all { it.jvmArgs("--add-exports=java.base/jdk.internal.ref=ALL-UNNAMED") }
+            // The rules shared with the server run in the core that the bindings were made from.
+            val target = System.getenv("CARGO_TARGET_DIR") ?: rootProject.file("../target").path
+            all { it.systemProperty("uniffi.component.client_core.libraryOverride", "$target/debug/${System.mapLibraryName("client_core")}") }
         }
     }
 

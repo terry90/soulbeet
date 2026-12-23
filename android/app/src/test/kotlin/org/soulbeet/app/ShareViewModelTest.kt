@@ -33,6 +33,9 @@ import org.soulbeet.core.FfiCacheStats
 import org.soulbeet.core.FfiClientBootstrap
 import org.soulbeet.core.FfiConnectCommand
 import org.soulbeet.core.FfiConnectState
+import org.soulbeet.core.FfiDiagnosis
+import org.soulbeet.core.FfiDirectService
+import org.soulbeet.core.FfiDiscardReply
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiDownloadOutcome
 import org.soulbeet.core.FfiDiscoveryHistory
@@ -47,23 +50,32 @@ import org.soulbeet.core.FfiEndlessState
 import org.soulbeet.core.FfiEndlessSync
 import org.soulbeet.core.FfiEndlessTrack
 import org.soulbeet.core.FfiException
+import org.soulbeet.core.FfiFreshness
 import org.soulbeet.core.FfiHttpHeader
 import org.soulbeet.core.FfiImportChoice
+import org.soulbeet.core.FfiImportControl
+import org.soulbeet.core.FfiImportRefusal
+import org.soulbeet.core.FfiImportTags
 import org.soulbeet.core.FfiLibraryStats
 import org.soulbeet.core.FfiMatchChoices
 import org.soulbeet.core.FfiMatchKind
 import org.soulbeet.core.FfiNavidromeCredentials
 import org.soulbeet.core.FfiNotificationListPage
 import org.soulbeet.core.FfiOnlineAlbumMatch
+import org.soulbeet.core.FfiOnlineTrackMatch
+import org.soulbeet.core.FfiOpenKind
 import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.core.FfiOutboxRow
 import org.soulbeet.core.FfiOutboxSummary
 import org.soulbeet.core.FfiPersistedPlaybackSession
+import org.soulbeet.core.FfiPickFound
+import org.soulbeet.core.FfiPickTarget
 import org.soulbeet.core.FfiPinState
 import org.soulbeet.core.FfiPinTarget
 import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.core.FfiPlaybackSource
 import org.soulbeet.core.FfiPlaylist
+import org.soulbeet.core.FfiRefusedDecision
 import org.soulbeet.core.FfiRemoteAlbumDetail
 import org.soulbeet.core.FfiRemoteArtistDetail
 import org.soulbeet.core.FfiRemoteCatalogResults
@@ -83,7 +95,11 @@ import org.soulbeet.core.FfiTrack
 import org.soulbeet.core.FfiTrackPage
 import org.soulbeet.core.FfiTrackSort
 import org.soulbeet.core.FfiTransferSnapshot
+import org.soulbeet.core.FfiTransferState
 import org.soulbeet.core.FfiVoiceMatchResult
+import org.soulbeet.core.LibraryImportsListener
+import org.soulbeet.core.SourcePickHandle
+import org.soulbeet.core.SourcePickListener
 import org.soulbeet.core.TransferEventListener
 import org.soulbeet.corebindings.CoreClient
 import java.time.ZoneOffset
@@ -272,6 +288,10 @@ class ShareViewModelTest {
         advanceUntilIdle()
         assertTrue(h.state.value.shareSheet!!.selectedRecipientIds.isEmpty())
         assertEquals("boom", h.state.value.shareSheet!!.recipientsError)
+
+        h.controller.retryLoadShareRecipients()
+        assertTrue(h.state.value.shareSheet!!.isLoadingRecipients)
+        assertEquals("it stays while it is tried again", "boom", h.state.value.shareSheet!!.recipientsError)
     }
 
     @Test
@@ -512,6 +532,61 @@ class ShareViewModelTest {
         advanceUntilIdle()
         assertEquals(listOf(incomingEntry), h.state.value.shareHistory.entries)
         assertFalse(h.state.value.shareHistory.isLoading)
+    }
+
+    @Test
+    fun shareHistoryKeepsItsFailureWhileTheSameListIsTriedAgain() = runTest {
+        val h = Harness(this)
+        h.core.getShareHistoryHandler = { _, _, _ -> throw FfiException.Http("Timed out") }
+        h.controller.openShareHistory()
+        advanceUntilIdle()
+        assertEquals("Timed out", h.state.value.shareHistory.error)
+
+        val again = CompletableDeferred<FfiShareHistoryPage>()
+        h.core.getShareHistoryHandler = { _, _, _ -> again.await() }
+        h.controller.refreshShareHistory()
+        assertTrue(h.state.value.shareHistory.isLoading)
+        assertEquals("Timed out", h.state.value.shareHistory.error)
+
+        h.controller.setShareHistoryDirection(FfiShareDirection.OUTGOING)
+        assertNull(h.state.value.shareHistory.error)
+
+        again.complete(FfiShareHistoryPage(entries = emptyList(), nextCursor = null))
+        advanceUntilIdle()
+        assertNull(h.state.value.shareHistory.error)
+        assertFalse(h.state.value.shareHistory.isLoading)
+    }
+
+    @Test
+    fun offlineOnlyIsNoFailureOfTheShareHistory() = runTest {
+        val h = Harness(this)
+        var asked = 0
+        h.core.getShareHistoryHandler = { _, _, _ ->
+            asked += 1
+            throw FfiException.Http("Timed out")
+        }
+        h.controller.openShareHistory()
+        advanceUntilIdle()
+        assertEquals("Timed out", h.state.value.shareHistory.error)
+
+        h.state.update { it.copy(config = it.config.copy(offlineOnly = true)) }
+        h.controller.refreshShareHistory()
+        advanceUntilIdle()
+        assertNull(h.state.value.shareHistory.error)
+        assertFalse(h.state.value.shareHistory.isLoading)
+        assertTrue(h.state.value.shareHistory.offline)
+        assertEquals(1, asked)
+
+        h.state.update { it.copy(config = it.config.copy(offlineOnly = false)) }
+        assertTrue("not an empty list before it loads", h.state.value.shareHistory.offline)
+        h.controller.onReturnOnline()
+        assertFalse(h.state.value.shareHistory.offline)
+        assertTrue(h.state.value.shareHistory.isLoading)
+        advanceUntilIdle()
+        assertEquals("the open sheet loads again", 2, asked)
+
+        h.controller.onEnterOfflineMode()
+        assertTrue("from the moment the mode is on", h.state.value.shareHistory.offline)
     }
 
     @Test
@@ -897,7 +972,14 @@ class ShareViewModelTest {
         override suspend fun cachePolicy(): FfiCachePolicy = throw UnsupportedOperationException()
         override suspend fun cacheStats(): FfiCacheStats = throw UnsupportedOperationException()
         override suspend fun clearUnpinnedCache(): ULong = 0uL
-        override suspend fun cancelDownload(id: String, source: String, backend: String?) = Unit
+        override suspend fun stopDownloads(items: List<String>) = Unit
+        override suspend fun checkLibrary(items: List<String>) = Unit
+        override suspend fun listedSongs(songs: List<FfiOnlineTrackMatch>): List<FfiTransferState?> = songs.map { null }
+        override suspend fun missesSongsOf(album: FfiOnlineAlbumMatch, songs: List<FfiOnlineTrackMatch>) = false
+        override suspend fun forgetLooks() = Unit
+        override suspend fun followRequest(requestId: String, jobId: String, artist: String, title: String) = Unit
+        override suspend fun waitingSources(jobId: String): FfiPickFound? = null
+        override suspend fun dismissWaiting(jobId: String) = Unit
         override suspend fun changePassword(currentPassword: String, newPassword: String): String? = null
         override fun clearEventListener() = Unit
         override suspend fun clearNavidromeCredentials() = Unit
@@ -906,17 +988,24 @@ class ShareViewModelTest {
         override suspend fun connectRenameDevice(name: String) = Unit
         override suspend fun connectSendCommand(targetDeviceId: String, command: FfiConnectCommand) = Unit
         override suspend fun connectState(): FfiConnectState = throw UnsupportedOperationException()
-        override suspend fun connectTransferPlaybackTo(targetDeviceId: String, snapshot: FfiPlaybackSnapshot) = Unit
+        override suspend fun connectTransferPlaybackTo(targetDeviceId: String, snapshot: FfiPlaybackSnapshot, moveId: String?) = Unit
         override suspend fun connectTransfersWs() = Unit
         override suspend fun connectUpdateState(snapshot: FfiPlaybackSnapshot) = Unit
         override suspend fun connectWs(heartbeatIntervalSecs: ULong) = Unit
         override suspend fun coverArtLocalPath(coverArtId: String): String? = null
         override fun coverArtLocalPathSync(coverArtId: String): String? = null
         override suspend fun deadLetterOutbox(): List<FfiOutboxRow> = emptyList()
+        override suspend fun takeRefusedDecisions(): List<FfiRefusedDecision> = emptyList()
+        override suspend fun drainOutboxLast() = Unit
         override suspend fun deleteAlbumLocal(albumId: String): Boolean = false
         override suspend fun deletePlaylistLocal(playlistId: String): Boolean = false
         override suspend fun deleteTracksLocal(songIds: List<String>): ULong = 0uL
-        override suspend fun discardTransfers(items: List<String>) = Unit
+        override suspend fun clearTransferHistory(items: List<String>): UInt = 0u
+        override suspend fun discardDownloads(item: String, scope: String): FfiDiscardReply =
+            throw UnsupportedOperationException()
+        override suspend fun dismissTransfers(items: List<String>): UInt = 0u
+        override suspend fun jobDiagnosis(jobId: String): FfiDiagnosis = throw UnsupportedOperationException()
+        override suspend fun previewDiscard(item: String): FfiDiscardReply = throw UnsupportedOperationException()
         override suspend fun disconnectTransfersWs() = Unit
         override suspend fun disconnectWs() = Unit
         override suspend fun downloadRemoteAlbum(album: FfiOnlineAlbumMatch): String = throw UnsupportedOperationException()
@@ -932,6 +1021,10 @@ class ShareViewModelTest {
         override suspend fun refreshDiscoveryHistory(): FfiDiscoveryHistory? = discoveryHistory()
         override suspend fun setDiscoveryHistory(expected: FfiDiscoveryHistory, enabled: Boolean) =
             expected.copy(enabled = enabled, generation = expected.generation + 1)
+        override fun oneStarDeletion(): Boolean? = null
+        override fun oneStarDeletionRead(): Boolean? = null
+        override suspend fun refreshOneStarDeletion(): Boolean? = null
+        override suspend fun setOneStarDeletion(on: Boolean) = Unit
         override suspend fun enqueueDiscoveryPlay(play: FfiDiscoveryPlay): Boolean = false
         override suspend fun drainDiscoveryPlays(): Long? = null
         override suspend fun drainOutbox(): FfiDrainReport = FfiDrainReport(0uL, 0uL, 0uL, null)
@@ -944,12 +1037,15 @@ class ShareViewModelTest {
         override fun setActiveLocale(bcp47: String) = Unit
         override suspend fun setLocalePreference(locale: String?) = Unit
         override suspend fun fetchImportChoices(item: String): FfiMatchChoices =
-            FfiMatchChoices(kind = FfiMatchKind.TRACK, candidates = emptyList(), missingTags = false)
+            FfiMatchChoices(
+                kind = FfiMatchKind.TRACK, candidates = emptyList(), missingTags = false, canSeparate = false,
+                tags = FfiImportTags(artist = "", title = "", album = null, year = null), job = null,
+            )
         override suspend fun getAlbum(albumId: String): FfiAlbum? = null
         override suspend fun getArtist(artistId: String): FfiArtist? = null
         override suspend fun getOrFetchCoverArt(coverArtId: String, size: UInt?): String = ""
-        override suspend fun getRemoteAlbum(albumId: String): FfiRemoteAlbumDetail = throw UnsupportedOperationException()
-        override suspend fun getRemoteArtist(artistId: String, name: String?): FfiRemoteArtistDetail? = null
+        override suspend fun getRemoteAlbum(albumId: String, title: String): FfiRemoteAlbumDetail = throw UnsupportedOperationException()
+        override suspend fun getRemoteArtist(artistId: String, name: String?): FfiRemoteArtistDetail = throw UnsupportedOperationException()
         override suspend fun getTrack(trackId: String): FfiTrack? = null
         override suspend fun getTracksByIds(ids: List<String>): List<FfiTrack> = emptyList()
         override suspend fun libraryStats(): FfiLibraryStats = throw UnsupportedOperationException()
@@ -963,16 +1059,43 @@ class ShareViewModelTest {
         override suspend fun resumeTiles(): List<org.soulbeet.core.FfiResumeTile> = emptyList()
         override suspend fun listPlaylists(): List<FfiPlaylist> = emptyList()
         override suspend fun listStarredTracks(): List<FfiTrack> = emptyList()
+        override suspend fun libraryInsights(): org.soulbeet.core.FfiLibraryInsights = throw UnsupportedOperationException()
+        override suspend fun hasSynced(): Boolean = true
+        override suspend fun hasMusicServer(): Boolean = true
+        override suspend fun takeRefusedHearts(): List<org.soulbeet.core.RefusedHeart> = emptyList()
+        override suspend fun takeRefusedDeletions(): List<org.soulbeet.core.RefusedDeletion> = emptyList()
+        override suspend fun takeRefusedRatings(): List<org.soulbeet.core.RefusedRating> = emptyList()
+        override suspend fun takeHeartOffWithUndo(songId: String) = Unit
+        override suspend fun sendHeart(songId: String) = Unit
+        override suspend fun isHeartAhead(songId: String): Boolean = false
         override suspend fun listTracks(query: String?, sort: FfiTrackSort, ascending: Boolean, offlineOnly: Boolean, starredOnly: Boolean, limit: UInt, offset: UInt): FfiTrackPage = FfiTrackPage(emptyList(), 0uL)
         override suspend fun listTracksByAlbum(albumId: String): List<FfiTrack> = emptyList()
         override suspend fun listTracksByPlaylist(playlistId: String): List<FfiTrack> = emptyList()
         override suspend fun loadPlaybackSession(): FfiPersistedPlaybackSession? = null
+        override fun openSourcePick(
+            target: FfiPickTarget,
+            found: FfiPickFound?,
+            listener: SourcePickListener,
+        ): SourcePickHandle = throw UnsupportedOperationException()
+        override suspend fun directSearchServices(): List<FfiDirectService> = emptyList()
+
         override suspend fun outboxSummary(): FfiOutboxSummary = FfiOutboxSummary(0uL, 0uL, null, null)
         override suspend fun pendingOutbox(): List<FfiOutboxRow> = emptyList()
         override suspend fun pin(target: FfiPinTarget): List<String> = emptyList()
-        override suspend fun pendingManualPinTracks(target: FfiPinTarget): List<String> = emptyList()
+        override suspend fun pendingManualPinTracks(target: FfiPinTarget): org.soulbeet.core.FfiPendingPin = org.soulbeet.core.FfiPendingPin(emptyList(), emptyList(), false)
+        override suspend fun stopPinDownload(target: FfiPinTarget): Boolean = false
+        override suspend fun nextPinRetryAt(): Long? = null
         override suspend fun prefetchQueue(queueTrackIds: List<String>, currentIndex: UInt, profile: FfiAudioQualityProfile, isWifi: Boolean): List<String> = emptyList()
-        override suspend fun resolveImportChoice(item: String, choice: FfiImportChoice) = Unit
+        override suspend fun resolveImportChoice(item: String, choice: FfiImportChoice, job: String?) = Unit
+        override fun setLibraryImportsListener(listener: LibraryImportsListener?) = Unit
+        override fun showLibraryImports(isShown: Boolean) = Unit
+        override fun refreshLibraryImports() = Unit
+        override fun showImportKind(importId: String, kind: FfiOpenKind) = Unit
+        override fun turnImportSong(importId: String, forward: Boolean) = Unit
+        override fun readImportSongsAgain(importId: String) = Unit
+        override suspend fun controlLibraryImport(importId: String, control: FfiImportControl, heldMs: ULong): FfiImportRefusal? = null
+        override suspend fun importLibrarySong(importId: String, songId: String, choice: FfiImportChoice, heldMs: ULong): FfiImportRefusal? = null
+        override suspend fun removeLibrarySong(importId: String, songId: String, heldMs: ULong): FfiImportRefusal? = null
         override suspend fun playbackSessionHeaders(url: String): List<FfiHttpHeader> = throw UnsupportedOperationException()
         override suspend fun resolvePlaybackSource(trackId: String, profile: FfiAudioQualityProfile): FfiPlaybackSource = throw UnsupportedOperationException()
         override suspend fun resolvePlaybackSourceWithOffline(
@@ -1000,8 +1123,10 @@ class ShareViewModelTest {
         override suspend fun syncSongById(songId: String): FfiTrack? = null
         override suspend fun transferSnapshot(): FfiTransferSnapshot = FfiTransferSnapshot(
             connected = false,
+            freshness = FfiFreshness.OFF,
             items = emptyList(),
             groups = emptyList(),
+            history = emptyList(),
             activeCount = 0u,
             needsAttentionCount = 0u,
         )
@@ -1022,9 +1147,10 @@ class ShareViewModelTest {
         ): FfiEndlessState = FfiEndlessState(edit ?: previous, FfiEndlessSync.CURRENT)
         override suspend fun isSonicAvailable(): Boolean = false
         override suspend fun listNotifications(limit: UInt?, offset: UInt?, unreadOnly: Boolean?): FfiNotificationListPage =
-            FfiNotificationListPage(items = emptyList(), unreadCount = 0uL, nextCursor = null)
+            FfiNotificationListPage(items = emptyList(), unreadCount = 0uL, nextCursor = null, newestId = null)
         override suspend fun getUnreadNotificationCount(): ULong = 0uL
         override suspend fun markNotificationsRead(ids: List<String>, all: Boolean): ULong = 0uL
+        override suspend fun markAllNotificationsRead(upTo: String?): ULong = 0uL
         override suspend fun dismissNotifications(ids: List<String>, all: Boolean): ULong = 0uL
         override suspend fun getShareBatch(batchId: String, recipientUserId: String?): FfiShareBatchDetail =
             throw UnsupportedOperationException()

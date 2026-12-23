@@ -1564,6 +1564,9 @@ dependencies = [
  "dioxus-html",
  "dioxus-ssr",
  "directories",
+ "futures",
+ "futures-util",
+ "gtk",
  "libc",
  "libmpv2",
  "libmpv2-sys",
@@ -1579,6 +1582,7 @@ dependencies = [
  "sqlx",
  "tempfile",
  "tokio",
+ "tokio-tungstenite 0.28.0",
  "tracing",
  "tracing-subscriber",
  "ui",
@@ -6610,6 +6614,8 @@ dependencies = [
  "serde",
  "serde_json",
  "unicode-normalization",
+ "unicode-segmentation",
+ "url",
 ]
 
 [[package]]
@@ -8091,6 +8097,7 @@ dependencies = [
  "futures",
  "gloo-timers",
  "js-sys",
+ "serde",
  "serde_json",
  "shared",
  "soulbeet-i18n",

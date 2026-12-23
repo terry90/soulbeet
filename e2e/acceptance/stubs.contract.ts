@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { get } from 'node:http';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { expect, test } from '@playwright/test';
-import { removeStubDownloads, resetStubs, setNavidromeDown, setPeerBehavior } from '../helpers/control.js';
+import { removeStubDownloads, resetStubs, setNavidromeDown, setNavidromeSilent, setPeerBehavior } from '../helpers/control.js';
 import { downloadsDirOnHost, navidromeProxyUrl, slskdApiKey, slskdControlUrl } from '../helpers/env.js';
 
 const DESTINATION = 'stub-contract';
@@ -15,6 +16,12 @@ const status = async (username: string) => {
   const r = await api(`/users/${username}/status`);
   return { status: r.status, body: await r.json() };
 };
+/** False when nothing comes for a second. Over a connection of its own: fetch may take a kept one that the proxy has just closed. */
+const proxyAnswers = () => new Promise<boolean>((resolve, reject) => {
+  const asked = get(navidromeProxyUrl, { agent: false, timeout: 1_000 }, (response) => { response.resume(); resolve(true); });
+  asked.on('timeout', () => { resolve(false); asked.destroy(); });
+  asked.on('error', reject);
+});
 interface Row { id: string; filename: string; state: string; exception?: string; attempts: number; removed: boolean; batchId: string }
 /** Every row of the user's transfers for the file, removed ones too. */
 async function rows(username: string, filename: string): Promise<Row[]> {
@@ -101,6 +108,16 @@ test('the Navidrome proxy refuses connections while down', async () => {
     await setNavidromeDown(false);
   }
   await expect(fetch(navidromeProxyUrl)).resolves.toBeInstanceOf(Response);
+});
+
+test('the Navidrome proxy takes connections and never answers while silent', async () => {
+  await setNavidromeSilent(true);
+  try {
+    expect(await proxyAnswers()).toBe(false);
+  } finally {
+    await setNavidromeSilent(false);
+  }
+  expect(await proxyAnswers()).toBe(true);
 });
 
 test('the stub refuses to remove anything but one directory name', async () => {

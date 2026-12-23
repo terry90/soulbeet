@@ -1,8 +1,8 @@
 // Desktop showcase screenshots at 2x covering every flagship v1.0
 // Studio view: Home + Endless Queue, Discover For You, Play a Mood Vibe Mixer,
 // Library Insights (dashboard), Library Care Studio, Unified Search, Album
-// Detail, Settings Service status, Active Transfers drawer, and Empty-Library
-// Onboarding Workbench.
+// Detail, Settings Service status, Transfers drawer, and the guide for a library
+// without songs.
 
 import { expect, test } from '@playwright/test';
 import {
@@ -57,9 +57,14 @@ test('desktop v1.0 Studio showcase screenshots', async ({ page }) => {
   }
   const endlessList = page.getByRole('list', { name: 'Endless queue' });
   if (!(await endlessList.isVisible())) {
-    await page.getByRole('button', { name: 'Refresh Endless queue' }).click();
+    const endlessRow = page.getByRole('button', { name: /^Endless/ });
+    await endlessRow.click();
+    await page.getByRole('button', { name: 'Refresh songs' }).click();
+    await endlessRow.click();
   }
   await expect(endlessList.getByText('Paper Lanterns')).toBeVisible({ timeout: 15_000 });
+  // The notice of the last removal does not belong in the picture.
+  await expect(page.getByRole('button', { name: 'Undo', exact: true })).toHaveCount(0, { timeout: 10_000 });
   // Give the album titles room alongside the open queue.
   const viewport = page.viewportSize()!;
   await page.setViewportSize({ width: 1440, height: 810 });
@@ -83,11 +88,11 @@ test('desktop v1.0 Studio showcase screenshots', async ({ page }) => {
     });
   await save(page, 'discover');
 
-  // 4. vibe.png: Discover -> Play a Mood Vibe Mixer (Quick Moods + sliders + live preview).
+  // 4. vibe.png: Discover -> Play a Mood (quick moods, filters and matching songs).
   await page.getByRole('button', { name: 'Play a Mood', exact: true }).click();
   await expect(page.getByText('Late Night Calm').first()).toBeVisible({ timeout: 15_000 });
   await page.getByRole('button', { name: /Late Night Calm/ }).first().click();
-  await expect(page.getByText(/142/).first()).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId('mood-panel')).toContainText('142', { timeout: 15_000 });
   await expect(page.getByText('Solstice Echoes').first()).toBeVisible({ timeout: 15_000 });
   await page
     .getByRole('navigation', { name: 'Discover sections' })
@@ -105,18 +110,16 @@ test('desktop v1.0 Studio showcase screenshots', async ({ page }) => {
   await expect(page.getByText('Your Taste DNA')).toBeVisible();
   await save(page, 'dashboard');
 
-  // 6. library-care.png: Library -> Care Studio (6 health cards + Backfill preview).
+  // 6. library-care.png: Library -> Care (what is missing, and the other issues).
   await page.getByRole('tab', { name: 'Care', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Library Care', exact: true })).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByText('Missing Cover Art')).toBeVisible();
-  await expect(page.getByText('Duplicate Groups')).toBeVisible();
-  await page.getByRole('button', { name: 'Preview Changes' }).click();
-  await expect(page.getByText('Snowline Telemetry')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole('heading', { name: 'Missing artwork & lyrics' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Duplicate songs/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Find & add', exact: true })).toBeEnabled();
   await save(page, 'library-care');
 
   // 7. search.png: Unified Search showing Catalog cover art & Acquire & Play.
   await openSoulseekSearch(page);
-  await expect(page.getByText('All services online')).toBeVisible({ timeout: 60_000 });
   await performSearch(page, 'Driftwood Codes', 'ALL');
   await expect(page.getByRole('heading', { name: 'Catalog', exact: true })).toBeVisible({ timeout: 20_000 });
   await expect(page.getByText('Static Harbor').first()).toBeVisible({ timeout: 15_000 });
@@ -137,7 +140,7 @@ test('desktop v1.0 Studio showcase screenshots', async ({ page }) => {
   await expect(status.getByRole('button', { name: 'Hide details' })).toBeVisible();
   await save(page, 'settings');
 
-  // 9. downloads.png: Active Transfers drawer over Album Detail (captured last so
+  // 9. downloads.png: Transfers drawer over Album Detail (captured last so
   // the 4 Active badge never lingers in earlier screenshots).
   await page.getByRole('link', { name: 'Home', exact: true }).click();
   await page.getByText('Night Garden').first().click();
@@ -156,7 +159,7 @@ test('desktop v1.0 Studio showcase screenshots', async ({ page }) => {
   });
   await openDownloadsPanel(page);
   await expandCollapsedAlbumCards(page);
-  await expect(page.getByTestId('downloads-drawer-panel').getByText(/In Library/).first()).toBeVisible();
+  await expect(page.getByTestId('downloads-drawer-panel').getByText('In library').first()).toBeVisible();
   await save(page, 'downloads');
   await page.getByRole('button', { name: 'Close downloads' }).click();
   transfers.clear();
@@ -246,9 +249,9 @@ test('desktop empty-library onboarding showcase screenshot', async ({ page }) =>
   );
 
   await page.goto('/');
-  await expect(
-    page.getByRole('heading', { name: 'Your studio is ready for its first record.' }),
-  ).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole('heading', { name: 'Your first songs' })).toBeVisible({
+    timeout: 30_000,
+  });
   await expect(page.getByText(/Link your Navidrome account/)).toBeHidden();
   await expect(page.getByText('Connect Navidrome to browse playlists.')).toBeHidden();
   await save(page, 'onboarding');

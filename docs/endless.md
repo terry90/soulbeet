@@ -2,7 +2,7 @@
 
 Endless keeps music playing seamlessly after your queued tracks finish by picking matching songs from your own Navidrome library. It is **ON by default** across Web, Desktop, Android, and Android Auto, and works on every Soulbeet image tier.
 
-- On `:light` (`:latest`) and `:medium` (`:latest-medium`), Endless blends music knowledge graphs (ListenBrainz Labs similar recordings and similar artists, plus optional Deezer related artists) with Navidrome metadata (genres, moods, languages, groupings, BPM, musical key, ReplayGain loudness, release era, play history, ratings, and stars).
+- On `:light` (`:latest`) and `:medium` (`:latest-medium`), Endless blends music knowledge graphs (ListenBrainz Labs similar recordings and similar artists, plus optional Deezer related artists) with Navidrome metadata (genres, moods, languages, groupings, BPM, musical key, ReplayGain loudness, release era, play history, ratings, and favorites).
 - On `:full` (`:latest-full`), Soulbeet adds a **100% local audio analysis engine** (`/opt/sonic`) that extracts audio embeddings, Discogs-400 style activations, 11 Essentia semantic and mood/theme heads, BPM, Camelot key, and energy directly on your server so Endless transitions, Daily Mixes, Play a Mood, Living Mixes, Track Sound Profiles, and Your Sound reflect how tracks actually sound, even for obscure releases with sparse tags.
 
 ## How capabilities scale across tiers
@@ -20,22 +20,31 @@ Endless keeps music playing seamlessly after your queued tracks finish by pickin
 
 When `:full` is running and tracks are still being indexed in the background, Endless uses audio similarity for every analyzed track and blends seamlessly with graph and metadata signals for tracks that have not been analyzed yet. Play a Mood automatically adapts through three tiers (`LibraryOnly` -> `BasicAudio` -> `FullAudio` once 40+ tracks have full profiles).
 
-## Queue Drawer / Queue Sheet UX
+## The queue
 
-In the Web Studio Player, Desktop app, and Android Now Playing sheet, the playback queue is split into two clear sections:
+The web player, the desktop app and the Android queue sheet show the queue in the same order: the song that plays, **Up next**, **Endless** and **Earlier**.
 
-- **`Up Next` (Manual queue):** Tracks you explicitly queued from an album, playlist, search result, or track menu (`QueueItemOrigin::Manual`). Endless never overwrites or reorders your manual queue.
-- **`Endless` (Continuation queue):** Tracks appended automatically behind `Up Next` (`QueueItemOrigin::Endless`). Each Endless track displays a short reason chip (such as `Similar vibe`, `Related artist`, `Same mood`, `Harmonic flow`, `Smooth tempo flow`, `Forgotten gem`, or `From your favorites`).
+- **Up next** holds the songs you queued from an album, playlist, search result or song menu (`QueueItemOrigin::Manual`). Endless never overwrites or reorders them.
+- **Endless** holds the songs Soulbeet adds behind them (`QueueItemOrigin::Endless`). Each one says briefly why it was picked, such as `Similar vibe`, `Related artist`, `Same mood`, `Harmonic flow`, `Smooth tempo flow`, `Forgotten gem` or `From your favorites`.
+- **Earlier** holds what already played.
 
-Inside the `Endless` header you can:
+The switch in the Endless row turns it on or off. Turning it off takes the Endless songs that have not played yet out of the queue and leaves the current song and **Up next** alone. Open the row for the rest:
 
-- **Toggle Endless ON or OFF:** Turning Endless off immediately clears upcoming unplayed Endless tracks while leaving your current track and `Up Next` untouched.
 - **Music variety** is also available in **Settings > General**.
   - **Familiar** stays close to the sound and mood of the current song.
-  - **Balanced** (default): Smoothly blends audio similarity, related artists, mood, harmonic/tempo flow, and favorites or forgotten gems.
-  - **Adventurous:** Widens exploration and reaches further across related genres, deeper library cuts, and broader musical neighbors.
-- **Refresh:** Discards the queued Endless suggestions and immediately requests a fresh batch.
-- **Promote into `Up Next`:** Dragging or moving an Endless track upward into the `Up Next` section converts its origin to `Manual` so it stays locked in your queue even if you refresh or toggle Endless off.
+  - **Balanced** (default) blends audio similarity, related artists, mood, harmonic and tempo flow, and favorites or forgotten gems.
+  - **Adventurous** reaches further across related genres, deeper library cuts and broader musical neighbors.
+- **Refresh songs** replaces the Endless songs with a new batch.
+
+### Edit the queue
+
+Choose **Edit** to move or remove songs. With a mouse, the same tools appear when you point at a song, so you can skip **Edit**.
+
+- **Move:** Drag a song by its handle. To move it without dragging, choose the handle and then **Move up** or **Move down**. An Endless song that you move up among your own becomes one of them, so it stays when you refresh Endless or turn it off. **Add to up next** in the same dialog does that directly.
+- **Remove:** Choose the minus. **Undo** puts the song back between the songs it stood between, also in a shuffled queue.
+- **Clear up next** removes everything that follows. The current song plays on and **Earlier** stays. **Undo** brings the songs back. Endless waits during those five seconds and then finds new songs if it is on.
+
+**Save playlist** saves the whole queue in the order it plays. While you control another device, you can remove songs from its queue and switch Endless. Moving, clearing and saving stay on the device that plays.
 
 ### Repeat behavior
 
@@ -103,7 +112,7 @@ Native clients built on `lib/client-core` provide seamless Endless playback and 
 1. **Delta neighbor graph sync:** During sync, `client-core` calls `GET /api/client/sonic-neighbors?since_version=<rev>`. The server exports the top-15 nearest neighbors per track plus BPM, Camelot key, and energy, skipping the payload whenever the revision has not changed. Edges are persisted locally in the client's `track_sonic_neighbors` SQLite table.
 2. **Online-first with 1.5s fallback:** When online, `client-core` calls `POST /api/endless/next` with a **1.5-second timeout** so you get the full server-side ranking. If the server is unreachable, offline, or slower than 1.5 seconds, `client-core` seamlessly computes the next Endless batch locally from `track_sonic_neighbors` (walking neighbor edges from recent seeds with early-skip repulsion, feel calibration, and artist/album cooldowns).
 3. **Offline Track Sound Profile fallback:** Desktop and Android use the same synced `track_sonic_neighbors` and local SQLite metadata to power `Sounds Like This` and `Drift From Here` while offline.
-4. **Non-sonic tier fallback:** When connected to a `:light` or `:medium` server (no neighbor graph), offline Endless falls back to local SQLite artist, genre, mood, rating, and star similarity.
+4. **Non-sonic tier fallback:** When connected to a `:light` or `:medium` server (no neighbor graph), offline Endless falls back to local SQLite artist, genre, mood, rating, and favorite similarity.
 5. **Headless Android Auto:** `SoulbeetMediaLibraryService` triggers Endless refills directly inside the media service (without needing the phone UI open) so car playback continues smoothly through dead zones and underground garages, and exposes Endless state in Android Auto.
 
 ## Unified Start Radio

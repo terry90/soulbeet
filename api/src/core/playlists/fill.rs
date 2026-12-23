@@ -12,15 +12,16 @@ use sqlx::SqlitePool;
 use tokio::sync::OwnedMutexGuard;
 use tracing::warn;
 
+use super::import_outcomes::is_open;
 use super::{
     create_held, editable, facts, failed, ids_of, lock, name_free, names_key, new_songs,
     owned_read, playlist_key, present_songs, write_tracks, NewPlaylist, PlaylistRefusal,
     TrackWrite, Written,
 };
 use crate::auth::{UserCtx, UserId};
-use crate::core::index::{library_songs, NavidromeOf, ServerNavidrome};
+use crate::core::index::{is_same_path, library_songs, NavidromeOf, ServerNavidrome};
 use crate::core::jobs::EnsureItem;
-use crate::core::library::navidrome_for;
+use crate::core::library::{navidrome_for, SongFacts};
 use crate::core::{database_failure, logged};
 use crate::ledger::store::{self, BatchPlaylist, BatchToFill};
 use crate::ledger::{JobState, Ledger, OrderEntry, SlotResult, JOB_KEPT_SECS};
@@ -193,7 +194,7 @@ pub(crate) enum JobSongs {
     Waiting,
     /// Dismissed, or no longer kept: nothing to place.
     Dismissed,
-    /// The songs Navidrome listed for its imports, each once, in slot order.
+    /// The songs Navidrome listed for its imports, each once, in the order of their files.
     Listed(Vec<String>),
     /// Files in the library folder `library` to look up in Navidrome: an import whose songs
     /// were not listed (its user had no Navidrome then), or the library's own copies of a
@@ -242,26 +243,8 @@ pub(crate) async fn songs_of_job(
         return Ok(JobSongs::Waiting);
     }
     // An album's import is on each of its slots: its songs and files are taken once.
-    let mut ids: Vec<String> = Vec::new();
-    let all_listed = results.iter().all(|result| match result {
-        SlotResult::Imported {
-            listed: Some(songs),
-            ..
-        } => {
-            for song in songs {
-                if !ids.contains(&song.song_id) {
-                    ids.push(song.song_id.clone());
-                }
-            }
-            true
-        }
-        _ => false,
-    });
-    if all_listed {
-        return Ok(JobSongs::Listed(ids));
-    }
     let mut items: Vec<ImportedItem> = Vec::new();
-    for result in results {
+    for result in &results {
         let files = match result {
             SlotResult::Imported { applied, .. } => applied,
             SlotResult::AlreadyInLibrary { existing } => existing,
@@ -271,6 +254,31 @@ pub(crate) async fn songs_of_job(
                 items.push(item.clone());
             }
         }
+    }
+    let mut songs: Vec<&SongFacts> = Vec::new();
+    let all_listed = results.iter().all(|result| match result {
+        SlotResult::Imported {
+            listed: Some(listed),
+            ..
+        } => {
+            for song in listed {
+                if !songs.iter().any(|kept| kept.song_id == song.song_id) {
+                    songs.push(song);
+                }
+            }
+            true
+        }
+        _ => false,
+    });
+    if all_listed {
+        // Navidrome can have listed them one after the other.
+        let place = |song: &SongFacts| {
+            let path = Path::new(song.path.as_deref()?);
+            items.iter().position(|item| is_same_path(path, &item.path))
+        };
+        songs.sort_by_cached_key(|song| place(song).unwrap_or(items.len()));
+        let ids = songs.iter().map(|song| song.song_id.clone()).collect();
+        return Ok(JobSongs::Listed(ids));
     }
     Ok(JobSongs::Lookup {
         library: PathBuf::from(&record.folder.path),
@@ -295,6 +303,25 @@ async fn library_ids(
     Ok(ids)
 }
 
+/// The lock of the playlist `ctx`'s batch `batch` fills, its id, and the order as it stands
+/// under that lock.
+async fn held_order(
+    db: &SqlitePool,
+    ctx: &UserCtx,
+    batch: &str,
+) -> Result<Option<(OwnedMutexGuard<()>, String, Vec<OrderEntry>)>, PlaylistRefusal> {
+    let user = ctx.id();
+    let stored = || async {
+        (store::playlist_of(db, batch, &user).await)
+            .map_err(|e| PlaylistRefusal::Failed(database_failure(Stage::Playlist, e)))
+    };
+    let Some(BatchPlaylist { playlist_id, .. }) = stored().await? else {
+        return Ok(None);
+    };
+    let held = lock(&playlist_key(&playlist_id)).await;
+    Ok((stored().await?).map(|now| (held, now.playlist_id, now.order)))
+}
+
 /// Under the playlist's lock: every item of `ctx`'s batch `batch` not settled whose job ended
 /// is ready, with the songs it ended with (none for a dismissed job) that Navidrome still lists
 /// with their files present: a song gone since never holds the others back. With none ready,
@@ -312,17 +339,9 @@ pub(crate) async fn fill_in(
     batch: &str,
 ) -> Result<u32, PlaylistRefusal> {
     let unstored = |e: String| PlaylistRefusal::Failed(database_failure(Stage::Playlist, e));
-    let stored =
-        (store::playlist_of(db, batch, &ctx.id()).await).map_err(|e| unstored(e.to_string()))?;
-    let Some(BatchPlaylist {
-        playlist_id,
-        mut order,
-        ..
-    }) = stored
-    else {
+    let Some((_playlist, playlist_id, mut order)) = held_order(db, ctx, batch).await? else {
         return Ok(0);
     };
-    let _playlist = lock(&playlist_key(&playlist_id)).await;
     let mut ready: Vec<(usize, Vec<String>)> = Vec::new();
     for (at, entry) in order.iter().enumerate() {
         let (false, Some(job)) = (entry.settled, &entry.job_id) else {
@@ -340,6 +359,68 @@ pub(crate) async fn fill_in(
     if ready.is_empty() {
         return Ok(0);
     }
+    let settled = ready.len() as u32;
+    let hidden_dropped = settle(navi, ctx, &playlist_id, &mut order, ready).await?;
+    (ledger
+        .set_playlist_order(batch, order, hidden_dropped)
+        .await)
+        .map_err(|e| unstored(e.to_string()))?;
+    if settled > 0 {
+        crate::events::notify_user(
+            &ctx.id(),
+            &[shared::events::StateDomain::Playlists],
+            None,
+            Some(playlist_id.to_string()),
+        );
+    }
+    Ok(settled)
+}
+
+/// Under the playlist's lock: the items at `places` that a call refused take the answers of a
+/// new one, a song in the library at its place in the playlist, a job to wait for. A refused
+/// answer leaves its place open, as does one another call took meanwhile.
+pub(crate) async fn put_back(
+    db: &SqlitePool,
+    ledger: &Ledger,
+    navi: &NavidromeClient,
+    ctx: &UserCtx,
+    batch: &str,
+    places: &[usize],
+    items: &[EnsureItem],
+) -> Result<(), PlaylistRefusal> {
+    let unstored = |e: String| PlaylistRefusal::Failed(database_failure(Stage::Playlist, e));
+    let Some((_playlist, playlist_id, mut order)) = held_order(db, ctx, batch).await? else {
+        return Err(unstored("the import is no longer kept".to_string()));
+    };
+    let mut ready: Vec<(usize, Vec<String>)> = Vec::new();
+    for (&at, answer) in places.iter().zip(order_of(items)) {
+        match order.get_mut(at) {
+            Some(entry) if is_open(entry) && !answer.song_ids.is_empty() => {
+                ready.push((at, answer.song_ids));
+            }
+            Some(entry) if is_open(entry) => *entry = answer,
+            _ => {}
+        }
+    }
+    let hidden_dropped = settle(navi, ctx, &playlist_id, &mut order, ready).await?;
+    (ledger
+        .set_playlist_order(batch, order, hidden_dropped)
+        .await)
+        .map_err(|e| unstored(e.to_string()))
+}
+
+/// Puts the songs of `ready` that Navidrome still lists and the playlist does not at their
+/// places in it, and settles their items in `order`. The hidden entries a whole rewrite dropped.
+async fn settle(
+    navi: &NavidromeClient,
+    ctx: &UserCtx,
+    playlist_id: &str,
+    order: &mut [OrderEntry],
+    mut ready: Vec<(usize, Vec<String>)>,
+) -> Result<u32, PlaylistRefusal> {
+    if ready.is_empty() {
+        return Ok(0);
+    }
     let all: Vec<String> = ready.iter().flat_map(|(_, songs)| songs.clone()).collect();
     let present = present_songs(navi, &all).await?;
     for (_, songs) in &mut ready {
@@ -347,9 +428,9 @@ pub(crate) async fn fill_in(
     }
     let mut hidden_dropped = 0;
     if ready.iter().any(|(_, songs)| !songs.is_empty()) {
-        let written = write_tracks(navi, ctx, &playlist_id, |_, tracks| {
+        let written = write_tracks(navi, ctx, playlist_id, |_, tracks| {
             let current = ids_of(tracks);
-            let mut placed = order.clone();
+            let mut placed = order.to_vec();
             let mut listed = current.clone();
             let mut fresh = Vec::new();
             for (at, songs) in &ready {
@@ -368,24 +449,11 @@ pub(crate) async fn fill_in(
         .await?;
         hidden_dropped = written.hidden_dropped;
     }
-    let settled = ready.len() as u32;
     for (at, songs) in ready {
         order[at].settled = true;
         order[at].song_ids = songs;
     }
-    (ledger
-        .set_playlist_order(batch, order, hidden_dropped)
-        .await)
-        .map_err(|e| unstored(e.to_string()))?;
-    if settled > 0 {
-        crate::events::notify_user(
-            &ctx.id(),
-            &[shared::events::StateDomain::Playlists],
-            None,
-            Some(playlist_id.to_string()),
-        );
-    }
-    Ok(settled)
+    Ok(hidden_dropped)
 }
 
 /// One fill of every batch `batches_to_fill` lists, through its user's Navidrome, storing each
@@ -470,6 +538,7 @@ mod tests {
     };
     use serde_json::Map;
     use shared::failure::{Failure, FailureCode, RetryAdvice};
+    use soulbeet::navidrome::models::NativeSong;
 
     fn ids(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
@@ -731,6 +800,64 @@ mod tests {
         };
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].title, "Track 1");
+    }
+
+    #[tokio::test]
+    async fn an_album_keeps_the_order_of_its_songs_however_late_each_was_listed() {
+        use crate::core::jobs::test_support::duplicate_album_job;
+
+        let (acq, _effects) = Acquire::for_alice().await;
+        let job = duplicate_album_job(&acq, 3).await;
+        let song = |n: u32| {
+            let title = format!("Track {n}");
+            let song = native_song(&format!("s{n}"), "Marrow Choir", &title, 200.0, None);
+            SongFacts::from(&serde_json::from_str::<NativeSong>(&song).unwrap())
+        };
+        let applied: Vec<ImportedItem> = (1..=3)
+            .map(|n| ImportedItem {
+                path: format!("Marrow Choir/Winter Songs/03 - Track {n}.flac").into(),
+                recording_mbid: None,
+                artist: "Marrow Choir".into(),
+                title: format!("Track {n}"),
+                beets_id: Some(n),
+                release_mbid: None,
+                album: "Winter Songs".into(),
+                match_per_mille: None,
+            })
+            .collect();
+        // The second song was listed after the others.
+        for (slot, listed) in [
+            (0, vec![song(1), song(3)]),
+            (1, vec![song(2)]),
+            (2, vec![song(1), song(3)]),
+        ] {
+            let result = SlotResult::Imported {
+                applied: applied.clone(),
+                untagged: false,
+                listed: Some(listed),
+                replaced: vec![],
+                not_replaced: vec![],
+                slots: None,
+            };
+            sqlx::query(
+                "UPDATE job_tracks SET state = 'done', result = ? WHERE job_id = ? AND slot = ?",
+            )
+            .bind(serde_json::to_string(&result).unwrap())
+            .bind(&job)
+            .bind(slot)
+            .execute(&acq.db)
+            .await
+            .unwrap();
+        }
+        sqlx::query("UPDATE jobs SET state = 'done' WHERE id = ?")
+            .bind(&job)
+            .execute(&acq.db)
+            .await
+            .unwrap();
+        assert_eq!(
+            songs_of_job(&acq.db, &alice(), &job).await.unwrap(),
+            JobSongs::Listed(ids(&["s1", "s2", "s3"]))
+        );
     }
 
     #[tokio::test]

@@ -4,9 +4,12 @@ use api::UserSettings;
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum EditArea {
     Language,
-    Playback,
+    Continuation,
+    Variety,
     History,
-    Queue,
+    BatchSize,
+    Refill,
+    Previews,
 }
 
 impl EditArea {
@@ -15,10 +18,16 @@ impl EditArea {
             Self::Language
         } else if edit.scrobble_discovery_previews.is_some() {
             Self::History
-        } else if edit.endless_enabled.is_some() || edit.endless_feel.is_some() {
-            Self::Playback
+        } else if edit.endless_enabled.is_some() {
+            Self::Continuation
+        } else if edit.endless_feel.is_some() {
+            Self::Variety
+        } else if edit.endless_batch_size.is_some() {
+            Self::BatchSize
+        } else if edit.endless_trigger_remaining.is_some() {
+            Self::Refill
         } else {
-            Self::Queue
+            Self::Previews
         }
     }
 }
@@ -27,6 +36,7 @@ impl EditArea {
 pub(super) struct PlaybackEdits {
     pub saving: Signal<Option<EditArea>>,
     pub save: Callback<UpdateUserSettings>,
+    settings: ui::Settings,
     errors: Signal<Vec<(UpdateUserSettings, String)>>,
 }
 
@@ -60,8 +70,32 @@ pub(super) fn use_playback_edits() {
     use_context_provider(|| PlaybackEdits {
         saving,
         save,
+        settings,
         errors,
     });
+}
+
+impl PlaybackEdits {
+    /// What became of the last change of a row, for the place of its sentence. A failed one says
+    /// so until the next, or until the server turns out to have it.
+    fn status(self, area: EditArea, t: ui::Translator) -> Option<Element> {
+        if (self.saving)() == Some(area) {
+            return Some(rsx! { SettingStatus { saving: true } });
+        }
+        let (edit, reason) =
+            (self.errors.read().iter()).find(|(edit, _)| EditArea::for_update(edit) == area).cloned()?;
+        if !self.settings.get().is_some_and(|now| edit.clone().retain_changes(&now)) {
+            return None;
+        }
+        Some(rsx! {
+            SettingStatus {
+                problem: t.settings_common_not_saved(),
+                // There is no sentence whose room the reason could take.
+                reason: if area == EditArea::Variety { String::new() } else { reason },
+                on_retry: move |()| self.save.call(edit.clone()),
+            }
+        })
+    }
 }
 
 #[component]
@@ -106,46 +140,54 @@ pub(super) fn SettingsFeedback(area: EditArea) -> Element {
     }
 }
 
-#[component]
-fn AdvancedLink(group: SettingsFocus, label: &'static str, detail: &'static str) -> Element {
-    let nav = use_navigator();
-    rsx! {
-        button {
-            r#type: "button",
-            aria_label: label,
-            class: "inline-flex min-w-0 items-center gap-1 min-h-[44px] text-[13px] text-beet-text-secondary hover:text-beet-text-primary cursor-pointer",
-            onclick: move |_| { nav.push(crate::Route::settings("advanced", Some(group.id()))); },
-            span { "{detail}" }
-            ui::IconChevronRight { size: 15, class: "shrink-0".to_string() }
-        }
+/// Why the choices of the account cannot be changed now, in the place of the first one's sentence.
+fn account_note(settings: ui::Settings, t: ui::Translator) -> Option<&'static str> {
+    match settings.get() {
+        Some(current) if current.supports_settings_preconditions => None,
+        Some(_) => Some(t.settings_history_unsupported()),
+        None if settings.is_loading() => Some(t.settings_loading()),
+        None => Some(t.settings_load_failed()),
     }
 }
 
 #[component]
 pub(super) fn GeneralPlayback() -> Element {
     let t = ui::use_i18n();
+    let nav = use_navigator();
     let settings = use_settings();
     let player = use_player();
     let mode = player.replay_gain_mode();
     let enabled = mode != ReplayGainMode::Off;
+    let method = if enabled { mode } else { audio::previous_mode() };
     let edits = use_context::<PlaybackEdits>();
     let saving = (edits.saving)().is_some();
+    let note = account_note(settings, t);
+    let known = settings.get().filter(|_| note.is_none());
+    let continues = known.as_ref().is_some_and(|s| s.endless_enabled);
+    let status = match note {
+        Some(note) => Some(rsx! { p { role: "status", class: "text-[13px] leading-normal text-beet-text-secondary", "{note}" } }),
+        None => edits.status(EditArea::Continuation, t),
+    };
+    let open = move |group: SettingsFocus| {
+        nav.push(crate::Route::settings("advanced", Some(group.id())));
+    };
 
     rsx! {
         div { id: "settings-focus-playback", tabindex: "-1", class: "scroll-mt-5",
             SettingsSection {
                 title: t.palette_cat_playback(),
                 SettingList {
-                    SettingRow { stack: true,
-                        div { class: "flex items-center gap-4",
-                            div { class: "flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-4",
-                                p { class: "text-[14px] font-medium", "{t.settings_volume_consistent()}" }
-                                AdvancedLink {
-                                    group: SettingsFocus::Volume,
-                                    label: t.settings_advanced_volume(),
-                                    detail: audio::replaygain_mode_label(mode, t),
+                    SettingScope { label: t.settings_this_browser(),
+                        SettingSwitchRow {
+                            title: t.settings_volume_consistent(),
+                            link: rsx! {
+                                SettingLink {
+                                    aria_label: t.settings_advanced_volume(),
+                                    showing: audio::replaygain_mode_label(mode, t),
+                                    or: audio::replaygain_mode_label(if enabled { ReplayGainMode::Off } else { method }, t),
+                                    onclick: move |()| open(SettingsFocus::Volume),
                                 }
-                            }
+                            },
                             Toggle {
                                 on: enabled,
                                 on_class: "bg-beet-leaf-solid",
@@ -154,52 +196,55 @@ pub(super) fn GeneralPlayback() -> Element {
                             }
                         }
                     }
-                    if let Some(current) = settings.get().filter(|s| s.supports_settings_preconditions) {
-                        SettingRow { stack: true,
-                            div { class: "flex items-center gap-4",
-                                div { class: "flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-4",
-                                    div { class: "min-w-0 space-y-1",
-                                        p { class: "text-[14px] font-medium", "{t.settings_endless_continuation_label()}" }
-                                        p { class: "text-[13px] text-beet-text-secondary", "{t.settings_endless_continuation_description()}" }
-                                    }
-                                    AdvancedLink {
-                                        group: SettingsFocus::Queue,
-                                        label: t.settings_advanced_queue(),
-                                        detail: t.settings_advanced_queue(),
-                                    }
+                    SettingScope { label: t.settings_scope_account(),
+                        SettingSwitchRow {
+                            title: t.settings_endless_continuation_label(),
+                            detail: rsx! {
+                                InPlaceOf {
+                                    sentence: t.settings_endless_continuation_description(),
+                                    status,
+                                    late: saving || settings.is_loading(),
                                 }
-                                Toggle {
-                                    on: current.endless_enabled,
-                                    disabled: saving,
-                                    on_class: "bg-beet-leaf-solid",
-                                    aria_label: t.settings_endless_continuation_label(),
-                                    onclick: move |_| edits.save.call(UpdateUserSettings {
-                                        endless_enabled: Some(!current.endless_enabled),
-                                        ..Default::default()
-                                    }),
+                            },
+                            link: rsx! {
+                                SettingLink {
+                                    aria_label: t.settings_advanced_queue(),
+                                    showing: t.settings_advanced_queue(),
+                                    onclick: move |()| open(SettingsFocus::Queue),
                                 }
+                            },
+                            Toggle {
+                                on: continues,
+                                unknown: known.is_none(),
+                                held: saving || known.is_none(),
+                                on_class: "bg-beet-leaf-solid",
+                                aria_label: t.settings_endless_continuation_label(),
+                                onclick: move |_| edits.save.call(UpdateUserSettings {
+                                    endless_enabled: Some(!continues),
+                                    ..Default::default()
+                                }),
                             }
                         }
-                        if current.endless_enabled {
-                            SettingRow {
-                                p { class: "text-[14px] font-medium", "{t.settings_endless_feel_label()}" }
-                                SegmentedControl {
-                                    aria_label: t.settings_endless_feel_label(),
-                                    disabled: saving,
-                                    value: current.endless_feel,
-                                    full_width_mobile: true,
-                                    options: EndlessFeel::ALL.into_iter()
-                                        .map(|feel| SegmentOption::new(feel.as_str(), audio::endless_feel_label(feel, t))).collect(),
-                                    on_change: move |val| edits.save.call(UpdateUserSettings {
-                                        endless_feel: Some(val),
-                                        ..Default::default()
-                                    }),
-                                }
+                        SettingChoiceRow {
+                            title: t.settings_endless_feel_label(),
+                            held: !continues,
+                            status: edits.status(EditArea::Variety, t),
+                            late: saving,
+                            SegmentedControl {
+                                aria_label: t.settings_endless_feel_label(),
+                                held: saving || !continues,
+                                value: known.map(|s| s.endless_feel).unwrap_or_default(),
+                                full_width_mobile: true,
+                                options: EndlessFeel::ALL.into_iter()
+                                    .map(|feel| SegmentOption::new(feel.as_str(), audio::endless_feel_label(feel, t))).collect(),
+                                on_change: move |val| edits.save.call(UpdateUserSettings {
+                                    endless_feel: Some(val),
+                                    ..Default::default()
+                                }),
                             }
                         }
                     }
                 }
-                SettingsFeedback { area: EditArea::Playback }
             }
         }
     }
@@ -290,11 +335,12 @@ fn QueueEditor() -> Element {
     .flatten()
     .collect();
     rsx! {
+        ScopeLabel { label: t.settings_scope_account() }
         div { class: "-mx-4 sm:-mx-5 divide-y divide-beet-border-subtle border-t border-beet-border-subtle",
             SettingRow {
                 div {
                     p { class: "text-[14px] font-medium", "{t.settings_endless_batch_size()}" }
-                    p { class: "text-[13px] text-beet-text-secondary", "{t.settings_endless_batch_size_hint()}" }
+                    InPlaceOf { sentence: t.settings_endless_batch_size_hint(), status: edits.status(EditArea::BatchSize, t), late: saving }
                 }
                 NumberStepper {
                     aria_label: t.settings_endless_batch_size_aria(),
@@ -311,7 +357,7 @@ fn QueueEditor() -> Element {
             SettingRow {
                 div {
                     p { class: "text-[14px] font-medium", "{t.settings_endless_refill_trigger()}" }
-                    p { class: "text-[13px] text-beet-text-secondary", "{t.settings_endless_refill_trigger_hint()}" }
+                    InPlaceOf { sentence: t.settings_endless_refill_trigger_hint(), status: edits.status(EditArea::Refill, t), late: saving }
                 }
                 NumberStepper {
                     aria_label: t.settings_endless_refill_trigger_aria(),
@@ -329,7 +375,7 @@ fn QueueEditor() -> Element {
                 div { class: "flex items-center justify-between gap-3",
                     div {
                         p { class: "text-[14px] font-medium", "{t.settings_endless_include_discovery_label()}" }
-                        p { class: "text-[13px] text-beet-text-secondary", "{t.settings_endless_include_discovery_description()}" }
+                        InPlaceOf { sentence: t.settings_endless_include_discovery_description(), status: edits.status(EditArea::Previews, t), late: saving }
                     }
                     Toggle {
                         on: current.endless_include_discovery,
@@ -344,7 +390,6 @@ fn QueueEditor() -> Element {
                 }
             }
         }
-        SettingsFeedback { area: EditArea::Queue }
         if !values.is_empty() {
             Restore {
                 key: "{current.endless_batch_size}-{current.endless_trigger_remaining}-{current.endless_include_discovery}",
@@ -561,7 +606,7 @@ pub(super) fn AdvancedPanel(#[props(default)] focus: Option<SettingsFocus>) -> E
                                                 Volume => rsx! { audio::PlaybackAudioPanel {} },
                                                 Queue => rsx! { QueueEditor {} },
                                                 Ratings => rsx! { ui::settings::RatingsEditor {} },
-                                                Playback | Status | Mixes(_) => rsx! {},
+                                                Playback | Status | Mixes(_) | OneStar => rsx! {},
                                             }
                                         }
                                     }

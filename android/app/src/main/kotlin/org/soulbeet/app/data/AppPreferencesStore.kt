@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Build
 import androidx.datastore.core.DataMigration
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -56,6 +57,15 @@ enum class StoredAuthKind {
     BEARER,
 }
 
+private const val CORE_STORE = "client_core.db"
+
+/** Deletes the songs and the waiting changes of an account. False if any of it is still there. */
+internal fun deleteCoreStore(context: Context): Boolean =
+    listOf("", "-wal", "-shm")
+        .map { File(File(context.filesDir, "soulbeet_core"), CORE_STORE + it) }
+        .onEach { runCatching { it.delete() } }
+        .none { it.exists() }
+
 data class PersistedAppConfig(
     val serverUrl: String = "",
     val authKind: StoredAuthKind = StoredAuthKind.NONE,
@@ -91,8 +101,28 @@ data class PersistedAppConfig(
     val isConfigured: Boolean
         get() = serverUrl.isNotBlank() && authKind != StoredAuthKind.NONE && authToken.isNotBlank()
 
+    /** Whose app this is. */
+    val account: String
+        get() = "$username@${normalizedServerUrl()}"
+
     val isAdmin: Boolean
         get() = role.equals("admin", ignoreCase = true)
+
+    /** What is left of it when nobody is signed in. */
+    fun signedOut(): PersistedAppConfig = copy(
+        authKind = StoredAuthKind.NONE,
+        authToken = "",
+        username = "",
+        role = "",
+        navidrome = null,
+        localePreference = null,
+        downloadTreeUri = null,
+        endlessEnabled = true,
+        endlessFeel = ENDLESS_FEEL_BALANCED,
+        endlessBatchSize = DEFAULT_ENDLESS_BATCH_SIZE,
+        endlessTriggerRemaining = DEFAULT_ENDLESS_TRIGGER_REMAINING,
+        endlessIncludeDiscovery = false,
+    )
 
     fun normalizedServerUrl(): String = serverUrl.trim().trimEnd('/')
 
@@ -119,7 +149,7 @@ data class PersistedAppConfig(
             autoPinDriveMix = autoPinDriveMix,
         )
         return FfiClientConfig(
-            dbPath = File(dbDir, "client_core.db").absolutePath,
+            dbPath = File(dbDir, CORE_STORE).absolutePath,
             cacheDir = audioCacheDir.absolutePath,
             coverArtDir = coverArtDir.absolutePath,
             soulbeetBaseUrl = normalizedServerUrl().takeIf { it.isNotBlank() },
@@ -162,6 +192,10 @@ class AppPreferencesStore internal constructor(
     }
 
     val configFlow: Flow<PersistedAppConfig> = dataStore.data.map { prefs ->
+        stored(prefs).let { if (prefs[KEY_SIGNING_OUT] == true) it.signedOut() else it }
+    }
+
+    private fun stored(prefs: Preferences): PersistedAppConfig {
         val serverUrl = prefs[KEY_SERVER_URL].orEmpty()
         val authKind = when (prefs[KEY_AUTH_KIND]) {
             "bearer" -> StoredAuthKind.BEARER
@@ -208,7 +242,7 @@ class AppPreferencesStore internal constructor(
             ReplayGainMode.fromStorageKey(prefs[KEY_LAST_ENABLED_REPLAY_GAIN_MODE])
                 .takeUnless { it == ReplayGainMode.OFF } ?: ReplayGainMode.TRACK
         } else mode
-        PersistedAppConfig(
+        return PersistedAppConfig(
             serverUrl = serverUrl,
             authKind = authKind,
             authToken = authToken,
@@ -273,6 +307,7 @@ class AppPreferencesStore internal constructor(
     ) {
         val existing = getSnapshot()
         dataStore.edit { prefs ->
+            if (prefs[KEY_SIGNING_OUT] == true) forgetSession(prefs)
             prefs[KEY_SERVER_URL] = serverUrl.trim().trimEnd('/')
             prefs[KEY_AUTH_KIND] = when (authKind) {
                 StoredAuthKind.BEARER -> "bearer"
@@ -320,28 +355,40 @@ class AppPreferencesStore internal constructor(
         }
     }
 
+    /** From here on nobody is signed in. The account stays stored until [clearSession], to end it properly. */
+    suspend fun beginSignOut() {
+        dataStore.edit { it[KEY_SIGNING_OUT] = true }
+    }
+
+    /** The account whose sign-out has begun and is not over. */
+    suspend fun leavingAccount(): PersistedAppConfig? =
+        dataStore.data.first().takeIf { it[KEY_SIGNING_OUT] == true }?.let(::stored)
+
     suspend fun clearSession() {
-        dataStore.edit { prefs ->
-            prefs.remove(KEY_DOWNLOAD_TREE)
-            prefs.remove(KEY_AUTH_KIND)
-            prefs.remove(KEY_AUTH_TOKEN)
-            prefs.remove(KEY_USERNAME)
-            prefs.remove(KEY_USER_ROLE)
-            prefs.remove(KEY_NAVI_URL)
-            prefs.remove(KEY_NAVI_USER)
-            prefs.remove(KEY_NAVI_SALT)
-            prefs.remove(KEY_NAVI_TOKEN)
-            prefs.remove(KEY_NAVI_API_VERSION)
-            prefs.remove(KEY_NAVI_CLIENT_NAME)
-            prefs.remove(KEY_UI_LOCALE)
-            prefs.remove(KEY_ENDLESS_ENABLED)
-            prefs.remove(KEY_ENDLESS_FEEL)
-            prefs.remove(KEY_ENDLESS_BATCH_SIZE)
-            prefs.remove(KEY_ENDLESS_TRIGGER_REMAINING)
-            prefs.remove(KEY_ENDLESS_INCLUDE_DISCOVERY)
-        }
+        dataStore.edit(::forgetSession)
         syncLocaleMirror()
         audioStorage.forgetFolders()
+    }
+
+    private fun forgetSession(prefs: MutablePreferences) {
+        prefs.remove(KEY_SIGNING_OUT)
+        prefs.remove(KEY_DOWNLOAD_TREE)
+        prefs.remove(KEY_AUTH_KIND)
+        prefs.remove(KEY_AUTH_TOKEN)
+        prefs.remove(KEY_USERNAME)
+        prefs.remove(KEY_USER_ROLE)
+        prefs.remove(KEY_NAVI_URL)
+        prefs.remove(KEY_NAVI_USER)
+        prefs.remove(KEY_NAVI_SALT)
+        prefs.remove(KEY_NAVI_TOKEN)
+        prefs.remove(KEY_NAVI_API_VERSION)
+        prefs.remove(KEY_NAVI_CLIENT_NAME)
+        prefs.remove(KEY_UI_LOCALE)
+        prefs.remove(KEY_ENDLESS_ENABLED)
+        prefs.remove(KEY_ENDLESS_FEEL)
+        prefs.remove(KEY_ENDLESS_BATCH_SIZE)
+        prefs.remove(KEY_ENDLESS_TRIGGER_REMAINING)
+        prefs.remove(KEY_ENDLESS_INCLUDE_DISCOVERY)
     }
 
     suspend fun setDeviceName(name: String): String {
@@ -481,8 +528,8 @@ class AppPreferencesStore internal constructor(
     ) {
         dataStore.edit { prefs ->
             prefs[KEY_PENDING_OIDC_SERVER_URL] = serverUrl.trim().trimEnd('/')
-            prefs[KEY_PENDING_OIDC_VERIFIER] = SecretCipher.encrypt(codeVerifier)
-            prefs[KEY_PENDING_OIDC_STATE] = SecretCipher.encrypt(clientState)
+            prefs[KEY_PENDING_OIDC_VERIFIER] = encryptSecret(codeVerifier)
+            prefs[KEY_PENDING_OIDC_STATE] = encryptSecret(clientState)
             prefs[KEY_PENDING_OIDC_CREATED_AT] = createdAtMs
         }
     }
@@ -490,8 +537,8 @@ class AppPreferencesStore internal constructor(
     suspend fun readPendingOidcFlow(): PendingOidcFlow? {
         val prefs = dataStore.data.first()
         val serverUrl = prefs[KEY_PENDING_OIDC_SERVER_URL].orEmpty()
-        val verifier = SecretCipher.decrypt(prefs[KEY_PENDING_OIDC_VERIFIER].orEmpty())
-        val state = SecretCipher.decrypt(prefs[KEY_PENDING_OIDC_STATE].orEmpty())
+        val verifier = decryptSecret(prefs[KEY_PENDING_OIDC_VERIFIER].orEmpty())
+        val state = decryptSecret(prefs[KEY_PENDING_OIDC_STATE].orEmpty())
         val createdAt = prefs[KEY_PENDING_OIDC_CREATED_AT] ?: 0L
         if (serverUrl.isBlank() || verifier.isBlank() || state.isBlank() || createdAt <= 0L) {
             return null
@@ -545,6 +592,7 @@ class AppPreferencesStore internal constructor(
             }.getOrDefault(false)
 
         private val KEY_SERVER_URL = stringPreferencesKey("server_url")
+        private val KEY_SIGNING_OUT = booleanPreferencesKey("signing_out")
         private val KEY_AUTH_KIND = stringPreferencesKey("auth_kind")
         private val KEY_AUTH_TOKEN = stringPreferencesKey("auth_token")
         private val KEY_USERNAME = stringPreferencesKey("username")

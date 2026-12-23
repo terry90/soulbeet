@@ -7,6 +7,7 @@ use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use soulbeet::{DriverChoice, ImportMode};
 
 const NOTHING_TO_RETRY: &str = "Nothing to retry";
+const ANOTHER_IMPORT: &str = "Another import is kept for this download by now";
 const FILES_GONE: &str = "The kept files are gone";
 const NO_CHOICES: &str = "This import has no matches to pick from";
 const UNKNOWN_CANDIDATE: &str = "That match is not one beets found for this import";
@@ -62,6 +63,18 @@ pub(crate) fn nothing_to_retry() -> ImportRefusal {
         RetryAdvice::NotRetryable,
         NOTHING_TO_RETRY,
         KeptImport::Gone,
+    )
+}
+
+/// The choice is for an import that is over. The one kept for the row by now stays kept. No other
+/// refusal has this code beside a kept import, and an older client knows both.
+pub(super) fn another_import() -> ImportRefusal {
+    refusal(
+        FailureCode::UnknownHandle,
+        Stage::Input,
+        RetryAdvice::NeedsDecision,
+        ANOTHER_IMPORT,
+        KeptImport::Kept,
     )
 }
 
@@ -331,6 +344,8 @@ mod tests {
                 kind,
                 candidates,
                 missing_tags: false,
+                job: None,
+                files: None,
             })),
             ..job(PathBuf::from("/dl/a.flac"), Path::new("/music"))
         }
@@ -546,6 +561,14 @@ mod tests {
                 NotRetryable,
                 "Nothing to retry",
                 KeptImport::Gone,
+            ),
+            (
+                another_import(),
+                UnknownHandle,
+                Stage::Input,
+                NeedsDecision,
+                "Another import is kept for this download by now",
+                KeptImport::Kept,
             ),
             (
                 files_gone(),

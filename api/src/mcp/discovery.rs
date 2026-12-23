@@ -14,10 +14,11 @@ use super::contract::{answer, failed, success, upstream_error, NextCall, ToolErr
 use super::keys::{keyed, request_key, Keyed};
 use super::paging::{leave_out, length, Keep, RESULT_MAX_CHARS};
 use super::refs::request_key_schema;
-use super::server::{common_codes, ToolSpec};
+use super::server::{common_codes, ToolSpec, NAVIDROME_CODES};
 use super::McpCaller;
 use crate::connection::ConnectionState;
-use crate::core::delete_guard::Origin;
+use crate::core::curation::{keep_pick_in, KeepPick, LiveCurationNavidrome};
+use crate::core::delete_guard::{Guard, Origin};
 use crate::core::discovery::{
     self, expires_at, lifetime_of, parse_profiles, NotDone, Overview, Replace,
 };
@@ -36,7 +37,7 @@ pub(crate) const GET_DISCOVERY: ToolSpec = ToolSpec {
     title: "Discovery status",
     description: |calls_a_minute| {
         let common = common_codes(calls_a_minute);
-        format!("Shows this user's discovery: whether it is on, whether seasonal mixes are on (seasonal_enabled), its folder, each profile's track count, lifetime and Navidrome playlist, the promote threshold, the current run or one that ended in the last 5 minutes, the last recommendation run, and the pending tracks (at most 150, soonest to expire first) with when each expires; the automation removes an expired track at its next round. A run that ended in error has its failure in run.failure. last_run is the newest recommendation run, also the automatic one every 6 hours: its state (no_listening_data means nothing played or starred in Navidrome yet and every listening history answered: tell the user to play or star music in Navidrome), the sources it used and those that failed. Track ids stay valid; only pending tracks can be kept or removed. Takes no arguments. Failure codes: {common}.")
+        format!("Shows this user's discovery: whether it is on, whether seasonal mixes are on (seasonal_enabled), its folder, each profile's track count, lifetime and Navidrome playlist, the promote threshold, the current run or one that ended in the last 5 minutes, the last recommendation run, and the pending tracks (at most 150, soonest to expire first) with when each expires; the automation removes an expired track at its next round. A run that ended in error has its failure in run.failure. last_run is the newest recommendation run, also the automatic one every 6 hours: its state (no_listening_data means nothing played or added to favorites yet and every listening history answered: tell the user to play music or add songs to favorites), the sources it used and those that failed. Track ids stay valid; only pending tracks can be kept or removed. Takes no arguments. Failure codes: {common}.")
     },
     input_schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
     read_only: true,
@@ -51,7 +52,7 @@ pub(crate) const RUN_DISCOVERY: ToolSpec = ToolSpec {
     title: "Run discovery now",
     description: |calls_a_minute| {
         let common = common_codes(calls_a_minute);
-        format!("Starts a discovery run for this user: recommendations from the user's Navidrome plays and stars, ListenBrainz when a username is saved, data about music from ListenBrainz and MusicBrainz, and Deezer when the user turned it on; then Soulseek searches, downloads into the discovery folder, imports, and the profile playlists. Returns at once with the run's progress. Failure codes: {common} (invalid_input also when discovery is off for this user), folder_required (no discovery folder), already_running (a run for this user is going, or a call with this request_key still runs). A run takes minutes: call get_discovery until run.status is complete or error. A run that cannot build recommendations ends with run.status error, and get_discovery shows why in run.failure until 5 minutes after it ends: no_listening_data (nothing played or starred in Navidrome yet and every listening history answered; user action listen_in_navidrome), metadata_unavailable (no listening data to start from while a listening history such as ListenBrainz failed, the message names it; retry later), navidrome_not_linked or navidrome_unreachable (the Navidrome library could not be read).")
+        format!("Starts a discovery run for this user: recommendations from the user's Navidrome plays and favorites, ListenBrainz when a username is saved, data about music from ListenBrainz and MusicBrainz, and Deezer when the user turned it on; then Soulseek searches, downloads into the discovery folder, imports, and the profile playlists. Returns at once with the run's progress. Failure codes: {common} (invalid_input also when discovery is off for this user), folder_required (no discovery folder), already_running (a run for this user is going, or a call with this request_key still runs). A run takes minutes: call get_discovery until run.status is complete or error. A run that cannot build recommendations ends with run.status error, and get_discovery shows why in run.failure until 5 minutes after it ends: no_listening_data (nothing played or added to favorites yet and every listening history answered; user action listen_in_navidrome), metadata_unavailable (no listening data to start from while a listening history such as ListenBrainz failed, the message names it; retry later), navidrome_not_linked or navidrome_unreachable (the Navidrome library could not be read).")
     },
     input_schema: concat!(
         r#"{"type": "object", "additionalProperties": false, "properties": {"#,
@@ -70,7 +71,7 @@ pub(crate) const PROMOTE_DISCOVERY_TRACK: ToolSpec = ToolSpec {
     title: "Keep a discovery track",
     description: |calls_a_minute| {
         let common = common_codes(calls_a_minute);
-        format!("Moves a pending discovery track into this user's library folder through beets, as rating it at the promote threshold would at the next rating sync, except that without file management switched on for this app an earlier library copy of the song is never replaced: the promote then ends import_already_in_library, the track stays pending, and next offers removing the staged copy. With the switch on, an earlier copy is replaced without a preview, as this app's deletion: counted in the {DAILY_APP_DELETIONS} tracks a day connected apps may delete and named in the deletion history. track_id comes from get_discovery. Takes seconds to a minute. Failure codes: {common}, unknown_handle (no pending track of this user has this id), expired_handle (no longer pending: promoted, removed or being promoted), import_files_gone (the staged file is gone; next offers its removal), the import_* codes, already_running.")
+        format!("Moves a pending discovery track into this user's library folder through beets, as rating it at the promote threshold would at the next rating sync, except that without file management switched on for this app an earlier library copy of the song is never replaced: the promote then ends import_already_in_library, the track stays pending, and next offers removing the staged copy. With the switch on, an earlier copy is replaced without a preview, as this app's deletion: counted in the {DAILY_APP_DELETIONS} tracks a day connected apps may delete and named in the deletion history. A one-star rating of the track is cleared first, since the rating sync could delete the kept song for it: while Navidrome does not answer, nothing is moved. track_id comes from get_discovery. Takes seconds to a minute. Failure codes: {common}, {NAVIDROME_CODES}, unknown_handle (no pending track of this user has this id), expired_handle (no longer pending: promoted, removed or being promoted), import_files_gone (the staged file is gone; next offers its removal), the import_* codes, already_running.")
     },
     input_schema: concat!(
         r#"{"type": "object", "additionalProperties": false, "required": ["track_id"], "properties": {"track_id": {"type": "string", "minLength": 1, "maxLength": 500}, "#,
@@ -317,13 +318,19 @@ async fn promote_discovery_track(
         false => Replace::Never,
     };
     let call = args.as_value();
-    let (db, effects, user) = (state.db.clone(), state.discovery.clone(), caller.ctx.id());
-    let queue = state.acquire.queue.clone();
+    let (db, effects, ctx) = (state.db.clone(), state.discovery.clone(), caller.ctx.clone());
+    let (listeners, music_path) = (state.listeners.clone(), state.navidrome_music_path.clone());
+    let (navidrome, queue) = (state.navidrome.clone(), state.acquire.queue.clone());
     let work = async move {
-        let promoted =
-            discovery::promote_to(&db, &effects, &queue, &user, &track_id, None, replace).await;
-        match promoted {
-            Ok((track, folder)) => {
+        let guard = Guard::new(&db, listeners.as_ref(), music_path.as_deref());
+        let navi = LiveCurationNavidrome(navidrome.as_ref());
+        let keep = KeepPick {
+            track_id: &track_id,
+            target_folder_id: None,
+            replace,
+        };
+        match keep_pick_in(&guard, &navi, &effects, &queue, &ctx, keep).await {
+            Ok((track, folder, _)) => {
                 let cut = |text: String| cut_json(text, TEXT_MAX_CHARS);
                 let Value::Object(fields) = json!({
                     "track_id": track.id,
@@ -467,6 +474,9 @@ mod tests {
     use crate::import_queue::test_support::no_match;
     use crate::mcp::paging::RESULT_MAX_CHARS;
     use crate::models::user_settings::{UpdateUserSettings, UserSettings};
+    use crate::test_navidrome::{
+        native_song, song_body, NavidromeFor, NavidromeStub, BAD_GATEWAY, HOLY, OK,
+    };
 
     async fn discovery_app(lib: &Library, effects: Arc<TestDiscovery>) -> (Router, String) {
         let token = access_token(&lib.db, "alice", RESOURCE).await;
@@ -684,6 +694,92 @@ mod tests {
         let again = call_tool(app, &token, "promote_discovery_track", call).await;
         assert_eq!(again["content"], first["content"]);
         assert_eq!(effects.imports().len(), 1);
+    }
+
+    /// Alice's staged pick, which Navidrome lists with one star, and the app on both.
+    async fn one_star_pick(
+        song_id: Option<&str>,
+    ) -> (Library, NavidromeStub, Arc<TestDiscovery>, Router, String) {
+        let lib = Library::new().await;
+        let staged = lib.root.join("music/alice/Discovery/Explore/03.flac");
+        std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+        std::fs::write(&staged, b"audio").unwrap();
+        lib.pending_track("t1", "alice-music", "Explore", &staged, song_id)
+            .await;
+        let navi = NavidromeStub::start();
+        navi.answer("/rest/getSong", &[&song_body(HOLY.0, "t1", Some(1), false)]);
+        navi.answer("/rest/setRating", &[OK]);
+        let effects = Arc::new(TestDiscovery::default());
+        let token = access_token(&lib.db, "alice", RESOURCE).await;
+        let app = router(ConnectionState {
+            discovery: effects.clone(),
+            navidrome: Arc::new(NavidromeFor(Ok(navi.client()))),
+            navidrome_music_path: Some(lib.root.join("music")),
+            ..ConnectionState::for_test(lib.db.clone())
+        });
+        (lib, navi, effects, app, token)
+    }
+
+    fn cleared(navi: &NavidromeStub) -> usize {
+        let cleared = format!("id={}&rating=0", HOLY.0);
+        (navi.posted("/rest/setRating").iter())
+            .filter(|form| **form == cleared)
+            .count()
+    }
+
+    #[tokio::test]
+    async fn a_pick_kept_through_an_app_comes_into_the_library_without_its_one_star() {
+        let (lib, navi, effects, app, token) = one_star_pick(Some(HOLY.0)).await;
+        effects.fail_imports(import_failure(&no_match(0)).unwrap());
+        let call = json!({"track_id": "t1"});
+        let refused = call_tool(app.clone(), &token, "promote_discovery_track", call.clone()).await;
+        assert!(document(&refused)["error"].is_object());
+        assert_eq!((cleared(&navi), effects.imports().len()), (1, 1));
+        assert_eq!(lib.track_status("t1").await, "Pending");
+
+        let (lib, navi, effects, app, token) = one_star_pick(Some(HOLY.0)).await;
+        let doc = document(&call_tool(app, &token, "promote_discovery_track", call).await);
+        assert_eq!(doc["status"], "promoted", "{doc}");
+        assert_eq!((cleared(&navi), effects.imports().len()), (1, 1));
+        assert_eq!(lib.track_status("t1").await, "Promoted");
+    }
+
+    #[tokio::test]
+    async fn an_app_keeps_nothing_while_navidrome_does_not_answer() {
+        let call = json!({"track_id": "t1", "request_key": "k"});
+        for silent in ["/rest/getSong", "/rest/setRating"] {
+            let (lib, navi, effects, app, token) = one_star_pick(Some(HOLY.0)).await;
+            navi.answer_with_status(silent, &[(502, BAD_GATEWAY)]);
+            let refused =
+                call_tool(app.clone(), &token, "promote_discovery_track", call.clone()).await;
+            let error = &document(&refused)["error"];
+            assert_eq!(error["code"], "navidrome_unreachable", "{silent}: {error}");
+            assert!(effects.imports().is_empty(), "{silent}");
+            assert_eq!(lib.track_status("t1").await, "Pending");
+
+            // The key is free, so the same call works once Navidrome answers.
+            navi.answer("/rest/getSong", &[&song_body(HOLY.0, "t1", Some(1), false)]);
+            navi.answer("/rest/setRating", &[OK]);
+            let doc = document(
+                &call_tool(app, &token, "promote_discovery_track", call.clone()).await,
+            );
+            assert_eq!(doc["status"], "promoted", "{silent}: {doc}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pick_soulbeet_has_no_song_id_for_is_found_by_its_file() {
+        let (_lib, navi, effects, app, token) = one_star_pick(None).await;
+        let song = native_song(HOLY.0, "Marrow Choir", "t1", 263.0, None).replace(
+            "Marrow Choir/Winter Songs/03 - t1.flac",
+            "alice/Discovery/Explore/03.flac",
+        );
+        navi.answer("/api/song", &[&format!("[{song}]")]);
+        navi.header("/api/song", "X-Total-Count", "1");
+        let call = json!({"track_id": "t1"});
+        let doc = document(&call_tool(app, &token, "promote_discovery_track", call).await);
+        assert_eq!(doc["status"], "promoted", "{doc}");
+        assert_eq!((cleared(&navi), effects.imports().len()), (1, 1));
     }
 
     #[tokio::test]

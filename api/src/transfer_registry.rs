@@ -13,7 +13,7 @@
 use crate::auth::UserId;
 use crate::ledger::DuplicateRule;
 use crate::server_fns::download::failover::Sent;
-use shared::download::{batch_folder, DownloadProgress, DownloadableItem, JobSlot};
+use shared::download::{batch_folder, AskedAlbum, DownloadProgress, DownloadableItem, JobSlot};
 use soulbeet::{ImportMode, VerifyPolicy};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -39,6 +39,8 @@ pub struct TransferOwner {
 pub struct BatchRef {
     pub owner: TransferOwner,
     pub label: String,
+    /// The album it was asked for with, when it is a whole one.
+    pub album: Option<AskedAlbum>,
     /// The id of the backend every call for this batch goes to.
     pub backend: String,
     pub destination: String,
@@ -63,6 +65,7 @@ impl BatchRef {
         Self {
             owner,
             label,
+            album: None,
             backend,
             destination,
             target,
@@ -75,8 +78,16 @@ impl BatchRef {
 
     /// `row` as a row of this batch: its batch and its backend set together.
     pub fn mark(&self, row: DownloadProgress) -> DownloadProgress {
-        row.with_batch(self.owner.batch_id.clone(), self.label.clone())
-            .with_backend(&self.backend)
+        DownloadProgress {
+            asked_album: self.album.clone().or(row.asked_album),
+            ..row
+        }
+        .with_batch(self.owner.batch_id.clone(), self.label.clone())
+        .with_backend(&self.backend)
+    }
+
+    pub fn with_album(self, album: Option<AskedAlbum>) -> Self {
+        Self { album, ..self }
     }
 
     /// The batch with imports that treat what the library already has by `rule`.

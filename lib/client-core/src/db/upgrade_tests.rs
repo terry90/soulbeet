@@ -23,7 +23,8 @@ async fn seed_library(mut conn: SqliteConnection) {
             VALUES ('t', 'saved.flac', 'flac', 100, 1, 1);
          INSERT INTO offline_pins (target_kind, target_id, pinned_at) VALUES ('track', 't', 1);
          INSERT INTO mutation_outbox (idempotency_key, kind, song_id, payload_json, created_at)
-            VALUES ('pending', 'star', 't', '{}', 1);",
+            VALUES ('pending', 'star', 't', '{}', 1),
+                   ('rating', 'rate', 'r', '{\"kind\":\"rate\",\"song_id\":\"r\",\"rating\":1}', 1);",
     )
     .execute(&mut conn)
     .await
@@ -71,6 +72,20 @@ async fn verify_library(path: &Path) {
         .await
         .unwrap();
         assert_eq!(saved, ("saved.flac".into(), 1, "pending".into()));
+        let rating: crate::models::OutboxRow =
+            sqlx::query_as("SELECT * FROM mutation_outbox WHERE idempotency_key = 'rating' AND dead_letter = 0")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            serde_json::from_str::<crate::OutboxMutation>(&rating.payload_json).unwrap(),
+            crate::OutboxMutation::Rate {
+                song_id: "r".into(),
+                rating: 1,
+                discovery_track_id: None,
+            }
+        );
+        assert_eq!(crate::ratings::replaces(&pool, &rating).await.unwrap(), None);
         pool.close().await;
     }
 }
@@ -92,6 +107,8 @@ async fn playback_session_preserves_occurrence_across_upgrade_and_restart() {
     session.queue_track_ids = vec!["t".into(), "u".into(), "t".into()];
     session.shuffle_order = vec![2, 0, 1];
     session.endless_indices = vec![2];
+    session.pick_indices = vec![0, 1];
+    session.updated_at = 1_700_000_100;
     session.current_index = 2;
     session.active_play = Some(ActiveDiscoveryPlay {
         play_id: "play-2".into(),
@@ -122,6 +139,13 @@ async fn playback_session_preserves_occurrence_across_upgrade_and_restart() {
     session.current_index = 0;
     save_playback_session(&pool, &session).await.unwrap();
     assert_eq!(load_playback_session(&pool).await.unwrap().unwrap(), session);
+
+    // A version that knows nothing of the picks saves another queue, then this one comes back.
+    sqlx::query("UPDATE playback_session SET queue_json = '[\"v\"]', updated_at = 1700000200")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(load_playback_session(&pool).await.unwrap().unwrap().pick_indices.is_empty());
 }
 
 #[tokio::test]

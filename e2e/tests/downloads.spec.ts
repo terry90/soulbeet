@@ -4,11 +4,13 @@
 
 import { expect, test } from '@playwright/test';
 import {
+  catalogRow,
+  downloadAlbumRow,
   downloadTrackRow,
+  expectImported,
   freshSession,
   openDownloadsPanel,
   performSearch,
-  transferRow,
 } from '../helpers/app.js';
 import {
   expectFileAppears,
@@ -27,18 +29,16 @@ test('downloads and imports a single track', async ({ context, page }) => {
 
   await performSearch(page, 'Northern Line', 'TRACK');
 
-  const row = page.locator('li').filter({ hasText: 'Northern Line' }).first();
+  const row = catalogRow(page, 'Northern Line');
   await downloadTrackRow(row);
 
   await openDownloadsPanel(page);
-  const item = transferRow(
+  // The row goes through the pipeline and ends in the library.
+  await expectImported(
     page,
     'Music\\FLAC\\Static Harbor\\Glass Atlas\\01 - Northern Line.flac',
+    180_000,
   );
-  await expect(item).toBeVisible({ timeout: 60_000 });
-
-  // Badge walks the pipeline and ends at In Library (imported into the library).
-  await expect(item.getByText('In Library', { exact: true })).toBeVisible({ timeout: 120_000 });
 
   const imported = importedTrackPath(
     folder.name,
@@ -63,8 +63,8 @@ test('downloads and imports a full album from the album card', async ({ context,
 
   await performSearch(page, senders.title, 'ALBUM');
 
-  const card = page.locator('li').filter({ hasText: senders.title }).first();
-  await card.getByRole('button', { name: 'Download' }).click();
+  const card = catalogRow(page, senders.title);
+  await downloadAlbumRow(card);
 
   for (const track of senders.tracks) {
     const imported = importedAlbumTrackPath(

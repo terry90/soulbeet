@@ -6,7 +6,7 @@
 //
 // `stageApp` enriches local endpoints with realistic, clean showcase data
 // (Library Insights, Endless continuation, Play a Mood full audio analysis,
-// Library Care health cards, and Service status) while preserving live
+// Library Care counts, and Service status) while preserving live
 // mock-navidrome artwork, albums, playlists, and search.
 
 import { readFileSync } from 'node:fs';
@@ -524,58 +524,6 @@ const LIBRARY_CARE_AUDIT = {
   ],
 };
 
-const LIBRARY_CARE_BACKFILL_PREVIEW = {
-  total_matching: 17,
-  previewed_count: 4,
-  would_write_artwork: 3,
-  would_write_lyrics: 14,
-  already_present: 1,
-  not_found: 0,
-  errors: 0,
-  entries: [
-    {
-      song_id: 'tri-2',
-      title: 'Snowline Telemetry',
-      artist: 'Cinder Vale',
-      album: 'Northbound Ephemera',
-      artwork_status: 'would_write',
-      lyrics_status: 'would_write',
-      synced_lyrics: true,
-      note: 'Cover Art Archive 1200x1200 + synced LRC',
-    },
-    {
-      song_id: 'tri-3',
-      title: 'Rue des Etoiles',
-      artist: 'Clair Obscur',
-      album: 'Minuit Analogique',
-      artwork_status: 'would_write',
-      lyrics_status: 'would_write',
-      synced_lyrics: true,
-      note: 'Cover Art Archive 1000x1000 + synced LRC',
-    },
-    {
-      song_id: 'song-cold-frame',
-      title: 'Cold Frame',
-      artist: 'Hollow Pines',
-      album: 'Night Garden',
-      artwork_status: 'already_present',
-      lyrics_status: 'would_write',
-      synced_lyrics: true,
-      note: 'Synced LRC from LRCLIB',
-    },
-    {
-      song_id: 'song-telemetry',
-      title: 'Night Telemetry',
-      artist: 'Vela Norte',
-      album: 'Senders',
-      artwork_status: 'already_present',
-      lyrics_status: 'would_write',
-      synced_lyrics: true,
-      note: 'Synced LRC from LRCLIB',
-    },
-  ],
-};
-
 const LIBRARY_CARE_DUPLICATES = {
   total_groups: 2,
   total_extra_copies: 2,
@@ -980,9 +928,6 @@ export async function stageApp(page: Page): Promise<void> {
   // Library Care Studio endpoints
   await page.route('**/api/library-care/audit', (route) => route.fulfill({ json: LIBRARY_CARE_AUDIT }));
   await page.route('**/api/library-care/backfill/status', (route) => route.fulfill({ json: null }));
-  await page.route('**/api/library-care/backfill/preview', (route) =>
-    route.fulfill({ json: LIBRARY_CARE_BACKFILL_PREVIEW }),
-  );
   await page.route('**/api/library-care/duplicates*', (route) => route.fulfill({ json: LIBRARY_CARE_DUPLICATES }));
   await page.route('**/api/library-care/low-bitrate', (route) => route.fulfill({ json: LIBRARY_CARE_LOW_BITRATE }));
 
