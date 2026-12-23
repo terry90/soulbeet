@@ -230,7 +230,7 @@ for (const width of [1024, 1280, 1600]) {
     };
     // The tools come back, and nothing lies there for as long as a double click may take.
     const staysEmpty = async (place: Awaited<ReturnType<typeof watchPlace>>) => {
-      await expect(button(page, 'Favorite track')).toBeVisible();
+      await expect(button(page, 'Favorite')).toBeVisible();
       const [failed, trying, empty, tool] = await place();
       expect([failed, trying, empty].map((there) => there?.name)).toEqual([RETRY, 'Pause', 'nothing']);
       if (tool) expect(tool.at - empty!.at, tool.name).toBeGreaterThan(490);
@@ -303,7 +303,7 @@ test('an attempt leaves the line of a Discovery song as it was where the words d
 
   const lines = async () => {
     const seen: Record<number, string> = {};
-    for (const width of [320, 768, 820]) {
+    for (const width of [300, 768, 820]) {
       await page.setViewportSize({ width, height: 800 });
       // The narrow bar shows the artist, the wide one has only room for the badge.
       const line = width < 768 ? says(page, 'Static Harbor') : bar(page).getByRole('img').filter({ visible: true });
@@ -318,7 +318,7 @@ test('an attempt leaves the line of a Discovery song as it was where the words d
   await expect(says(page, 'Trying again…')).toBeVisible();
   const trying = await lines();
   await expect(says(page, 'Trying again…'), 'the attempt was still under way').toHaveCount(1);
-  for (const width of [320, 768, 820]) expect(trying[width] === playing[width], `${width} px`).toBe(true);
+  for (const width of [300, 768, 820]) expect(trying[width] === playing[width], `${width} px`).toBe(true);
 });
 
 test('an expired sign-in leads to Settings', async ({ context, page }) => {
