@@ -2413,6 +2413,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         }
         if (action == AutoCustomActions.ACTION_SKIP_DISCOVERY) {
             skip()
+            decisionLock.close()
             return SessionResult(SessionResult.RESULT_SUCCESS)
         }
         val core = resolveCore()
@@ -2466,9 +2467,8 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         )
 
         val result = handler.handle(action)
-        if (result.resultCode == SessionResult.RESULT_SUCCESS &&
-            (action == AutoCustomActions.ACTION_DROP_DISCOVERY || action == AutoCustomActions.ACTION_DISLIKE_SKIP)
-        ) {
+        // Another button or another song stands under the finger now.
+        if (result.resultCode == SessionResult.RESULT_SUCCESS && action in AutoCustomActions.MOVES_THE_BUTTONS) {
             decisionLock.close()
         }
         if (result.resultCode != SessionResult.RESULT_SUCCESS && isCurrent()) {

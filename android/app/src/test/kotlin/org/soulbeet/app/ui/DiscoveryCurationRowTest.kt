@@ -1,15 +1,20 @@
 package org.soulbeet.app.ui
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -20,14 +25,20 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertContentDescriptionEquals
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
@@ -36,6 +47,7 @@ import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
+import java.io.File
 import java.time.Duration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -50,9 +62,11 @@ import org.robolectric.shadows.ShadowSystemClock
 import org.soulbeet.app.DecisionSong
 import org.soulbeet.app.LocalSongDecisions
 import org.soulbeet.app.SongDecisions
+import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.components.DecisionSize
 import org.soulbeet.app.ui.components.DiscoveryCurationRow
+import org.soulbeet.app.ui.components.TrackRow
 import org.soulbeet.media.LocalizedContext
 
 @RunWith(RobolectricTestRunner::class)
@@ -150,7 +164,10 @@ class DiscoveryCurationRowTest {
         }
         passes(3_000)
         says("Remove", "Favorite", "Radio")
-        compose.runOnIdle { song = pick }
+        compose.runOnIdle {
+            decisions.cameBack()
+            song = pick
+        }
         says("Drop", "Favorite &\u00a0keep", "Keep")
         press(2)
         compose.runOnIdle { assertEquals("the choices came back under the finger", 1, asked.size) }
@@ -181,6 +198,36 @@ class DiscoveryCurationRowTest {
     }
 
     @Test
+    fun theButtonsOfTheOtherKindOfSongTakeNoPressForAMoment() {
+        song = next.copy(isDiscovery = false)
+        show(DecisionSize.WORDS)
+        press(1)
+        compose.runOnIdle { song = pick }
+        press(0)
+        press(1)
+        compose.runOnIdle { assertEquals("the heart became Favorite & keep", listOf("FAVORITE song-b"), asked) }
+        passes(600)
+        press(0)
+        compose.runOnIdle { song = next }
+        press(0)
+        compose.runOnIdle { assertEquals("the same kind", listOf("FAVORITE song-b", "DROP song-a", "DROP song-b"), asked) }
+    }
+
+    @Test
+    fun aTouchThatSlidOffDoesNotSwallowTheNextPressWithoutTouch() {
+        show(DecisionSize.WORDS)
+        val keep = place(2).fetchSemanticsNode().boundsInRoot.center
+        compose.onRoot().performTouchInput {
+            down(keep)
+            moveBy(Offset(0f, 400f))
+            up()
+        }
+        compose.runOnIdle { song = next }
+        place(2).performSemanticsAction(SemanticsActions.OnClick)
+        compose.runOnIdle { assertEquals(listOf("KEEP song-b"), asked) }
+    }
+
+    @Test
     fun theHeartTakesThePlaceOfKeepAfterTheTickAndTheRoomStays() {
         show(DecisionSize.CIRCLES, keepsRoom = true)
         saves = true
@@ -202,6 +249,45 @@ class DiscoveryCurationRowTest {
         compose.runOnIdle { song = next.copy(isDiscovery = false, isStarred = true) }
         place(2).assertContentDescriptionEquals("Favorited")
         assertEquals("an own song keeps the room too", control, compose.onNodeWithTag("Control").getUnclippedBoundsInRoot())
+    }
+
+    @Test
+    fun rowsHaveDropAndKeepWithTheHeartOfAnOwnSongUnderKeep() {
+        decisions = SongDecisions { about, decision -> asked += "$decision ${about.trackId}" }
+        compose.setContent {
+            CompositionLocalProvider(LocalSongDecisions provides decisions) {
+                SoulbeetTheme {
+                    Surface(color = LocalSoulbeetColors.current.canvas) {
+                        Column(Modifier.testTag("Rows").padding(horizontal = 16.dp, vertical = 8.dp)) {
+                            for (row in listOf(pick, next, DecisionSong("song-c", "Quiet Antenna", "Vela Norte"))) {
+                                TrackRow(
+                                    title = row.title,
+                                    artist = row.artist,
+                                    durationSecs = 214L,
+                                    coverArtId = null,
+                                    artAuthority = "test.art",
+                                    onClick = {},
+                                    song = row,
+                                    onAddToQueueClick = {},
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        val drop = compose.onAllNodesWithContentDescription("Drop").apply { assertCountEquals(2) }[0].getUnclippedBoundsInRoot()
+        val keep = compose.onAllNodesWithContentDescription("Keep").apply { assertCountEquals(2) }[0].getUnclippedBoundsInRoot()
+        val heart = compose.onNodeWithContentDescription("Favorite").getUnclippedBoundsInRoot()
+        assertEquals("circles of 40 stand 8 apart in targets of 48", 48f, (keep.left - drop.left).value, 0.1f)
+        assertEquals("the heart stands under Keep", keep.left, heart.left)
+        System.getenv("SOULBEET_SCREENSHOT_DIR")?.let { dir ->
+            File(dir, "rows.png").outputStream().use {
+                compose.onNodeWithTag("Rows").captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it)
+            }
+        }
+        compose.onAllNodesWithContentDescription("Keep")[1].performClick()
+        compose.runOnIdle { assertEquals(listOf("KEEP song-b"), asked) }
     }
 
     @Test

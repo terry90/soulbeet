@@ -61,6 +61,13 @@ impl WebStudioContext {
         track: PlayerTrack,
         decision: SongDecision,
     ) {
+        let ids = song_ids(track.discovery_track_id.as_deref(), &track.id);
+        // Keeping a song that was just dropped takes the Drop back first.
+        let undoes = matches!(decision, SongDecision::Keep | SongDecision::FavoriteAndKeep)
+            && matches!(self.drop_standing(&track), DropStanding::Undoable(_));
+        if !undoes && !self.decisions.takes(&ids, decision) {
+            return;
+        }
         match decision {
             SongDecision::Drop if track.is_discovery => self.drop_pick(auth, player, track),
             SongDecision::Drop | SongDecision::Remove => self.ask_to_remove(auth, track),
@@ -479,7 +486,9 @@ impl WebStudioContext {
             move || {
                 waiting_drops::forget(&user, &undone);
                 studio.unhide_song(&undone, removal);
-                studio.show_toast(current_translator().undo_restored(&undone.title));
+                let ids = song_ids(undone.discovery_track_id.as_deref(), &undone.song_id);
+                studio.decisions.undone(&ids);
+                studio.show_toast(t.undo_restored(&undone.title));
             },
             move |_| async move {
                 match removal {
@@ -517,6 +526,7 @@ impl WebStudioContext {
         if removal != Removal::Hide {
             self.deleted_song_ids.write().retain(|id| *id != item.song_id);
         }
+        self.decisions.came_back();
     }
 
     async fn send_drop(

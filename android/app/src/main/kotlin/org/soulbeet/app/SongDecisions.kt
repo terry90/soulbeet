@@ -93,7 +93,16 @@ class SongDecisions(
     private var running by mutableStateOf<Map<String, SongDecision>>(emptyMap())
     private var last: Pair<Set<String>, Long>? = null
 
+    /** The song whose Drop the listener has just undone. */
+    private var undone: Set<String> = emptySet()
+
     fun decide(song: DecisionSong, decision: SongDecision) = act(song, decision)
+
+    /** Whether this decision about this song counts now. Buttons, swipes and menus all ask here. */
+    fun takes(song: DecisionSong, decision: SongDecision): Boolean {
+        val keeps = decision == SongDecision.KEEP || decision == SongDecision.FAVORITE_AND_KEEP
+        return !isLocked || keeps && song.ids.any { it in undone }
+    }
 
     /**
      * Claims the song and closes the lock. False while an earlier decision about it is being saved or
@@ -101,9 +110,9 @@ class SongDecisions(
      */
     fun begin(song: DecisionSong, decision: SongDecision): Boolean {
         val ids = song.ids
-        if (ids.isEmpty() || isLocked || ids.any { it in running }) return false
+        if (ids.isEmpty() || !takes(song, decision) || ids.any { it in running }) return false
         last = ids to now()
-        lock.close()
+        closeLock()
         if (decision != SongDecision.DROP) running = running + ids.associateWith { decision }
         return true
     }
@@ -121,6 +130,20 @@ class SongDecisions(
     /** A decision about the song was the last one here. */
     fun decidedLast(song: DecisionSong): Boolean = last?.first.orEmpty().any { it in song.ids }
 
+    /** A song is in the lists again and has moved the rows below it, so no press counts for a moment. */
+    fun cameBack() = closeLock()
+
+    /** The listener took the Drop of this song back. Unlike anything else it can be kept at once. */
+    fun undone(ids: Set<String>) {
+        closeLock()
+        undone = ids
+    }
+
+    private fun closeLock() {
+        lock.close()
+        undone = emptySet()
+    }
+
     /**
      * A place that showed [before] shows [after]. Only a decision about one of them locks it: the next
      * song came, or a refused one came back.
@@ -130,7 +153,7 @@ class SongDecisions(
         val ago = now() - at
         val decided = before.ids.any { it in ids } && ago < NEXT_SONG_MS ||
             after.ids.any { it in ids } && ago < COMES_BACK_MS
-        if (decided) lock.close()
+        if (decided) closeLock()
     }
 
     /** The only question whether a press counts now, for every place in the app. */

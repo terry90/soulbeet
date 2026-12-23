@@ -9,7 +9,7 @@ use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
     monotonic_ms, sleep_ms, ChangingWords, DecisionSong, Decisions, IconCheck, IconHeart,
-    IconLoader, IconRadio, IconThumbsDown, IconTrash2, SongDecision, WordForm,
+    IconLoader, IconRadio, IconThumbsDown, IconTrash2, SongDecision, WordForm, NEXT_SONG_LOCK_MS,
 };
 
 /// How long "Kept" stands in the place of Keep.
@@ -223,7 +223,10 @@ fn place_words(t: Translator) -> [Vec<String>; 3] {
 /// What the control remembers of the song it shows.
 #[derive(Clone, Debug, Default)]
 struct Shown {
+    /// The other kind of song came, and with it other buttons. Until then none of them counts.
+    locked_until: u64,
     song: DecisionSong,
+    waiting: bool,
     /// The three choices stood here for this song.
     waited: bool,
     kept: bool,
@@ -256,17 +259,20 @@ pub fn DiscoveryDecision(
     let was_kept = decisions.is_some_and(|decisions| decisions.was_kept(&song.ids));
     let song = DecisionSong { discovery: song.discovery && !was_kept, ..song };
     let waiting = song.discovery || running.is_some();
-    let (kept, turn) = {
+    let (kept, turn, locked_until) = {
         let mut shown = shown.write();
         if !shown.song.is(&song.ids) {
             if let Some(decisions) = decisions {
                 decisions.place_changed(&shown.song, &song);
             }
+            let other_kind = !shown.song.ids.is_empty() && shown.waiting != waiting;
             *shown = Shown {
                 turn: shown.turn + 1,
+                locked_until: if other_kind { monotonic_ms() + NEXT_SONG_LOCK_MS } else { 0 },
                 ..Default::default()
             };
         }
+        shown.waiting = waiting;
         shown.song = song.clone();
         if waiting {
             // Refused after it was kept: the choices come back under the finger.
@@ -279,7 +285,7 @@ pub fn DiscoveryDecision(
             shown.kept = decisions.is_none_or(|decisions| decisions.decided_last(&song.ids));
             shown.turn += 1;
         }
-        (shown.kept, shown.turn)
+        (shown.kept, shown.turn, shown.locked_until)
     };
     use_effect(use_reactive((&kept, &turn), move |(kept, turn)| {
         if kept {
@@ -299,7 +305,16 @@ pub fn DiscoveryDecision(
     };
 
     rsx! {
-        DecisionButtons { song, stage, size, on_decide, keeps_room, shortcuts, class }
+        DecisionButtons {
+            song,
+            stage,
+            size,
+            on_decide,
+            locked_until,
+            keeps_room,
+            shortcuts,
+            class,
+        }
     }
 }
 
@@ -310,6 +325,7 @@ fn DecisionButtons(
     stage: DecisionStage,
     size: DecisionSize,
     on_decide: EventHandler<SongDecision>,
+    #[props(default)] locked_until: u64,
     #[props(default)] keeps_room: bool,
     #[props(default)] shortcuts: bool,
     #[props(default)] class: String,
@@ -351,7 +367,7 @@ fn DecisionButtons(
     }));
 
     let press = use_callback({
-        let song = song.clone();
+        let ids = song.ids.clone();
         move |(at, face, off): (usize, Face, bool)| {
             let began_on = pressed_on.take();
             let now = monotonic_ms();
@@ -359,8 +375,9 @@ fn DecisionButtons(
             let Some(decision) = face.decision().filter(|_| !off) else {
                 return;
             };
-            if began_on.is_some_and(|began| !began.is(&song.ids))
-                || decisions.is_some_and(Decisions::is_locked)
+            if began_on.is_some_and(|began| !began.is(&ids))
+                || now < locked_until
+                || decisions.is_some_and(|decisions| !decisions.takes(&ids, decision))
                 || (decision == SongDecision::Radio && now.saturating_sub(before) < SAME_PLACE_MS)
             {
                 return;
@@ -1082,6 +1099,24 @@ mod tests {
         place.wait(NEXT_SONG_LOCK_MS).await;
         place.click(2);
         assert_eq!(place.asked(), [("a".to_string(), SongDecision::Keep)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_buttons_of_the_other_kind_of_song_take_no_press_for_a_moment() {
+        let mut place = Place::new(DecisionSize::Page).await;
+        let own = |id: &str| DecisionSong { discovery: false, ..pick(id) };
+        place.shows(own("b"));
+        place.click(0);
+        place.click(1);
+        assert_eq!(place.asked(), [], "Drop stood where Remove is now");
+        place.wait(NEXT_SONG_LOCK_MS).await;
+        place.click(1);
+        assert_eq!(place.asked(), [("b".to_string(), SongDecision::Favorite(true))]);
+
+        place.shows(own("c"));
+        place.click(1);
+        assert_eq!(place.asked(), [("c".to_string(), SongDecision::Favorite(true))]);
+        assert!(!place.change(|_, decisions| decisions.is_locked()), "only this place waits");
     }
 
     #[tokio::test(start_paused = true)]

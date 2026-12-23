@@ -6316,13 +6316,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val sentKeeps = ConcurrentHashMap<Long, SentKeep>()
 
     /** Every button, swipe and menu entry that decides about a song ends here. */
-    private fun decide(song: DecisionSong, decision: SongDecision) {
+    private fun decide(song: DecisionSong, asked: SongDecision) {
         val state = _uiState.value
+        val decision =
+            if (asked == SongDecision.FAVORITE && song.isDiscovery) SongDecision.FAVORITE_AND_KEEP else asked
         val known = song.copy(
             discoveryTrackId = song.discoveryTrackId
                 ?: state.effectiveDiscoveryInfo?.takeIf { it.songId == song.trackId }?.id
                 ?: state.discoveryTracks.firstOrNull { it.songId == song.trackId }?.id,
         )
+        // Keeping a song that was just dropped takes the Drop back first.
+        if (decision == SongDecision.KEEP || decision == SongDecision.FAVORITE_AND_KEEP) {
+            state.removals.firstOrNull { it.mode == PendingDropMode.DropDiscovery && it.ids.any(known.ids::contains) }
+                ?.let { undoHost.undo(it.undoKey) }
+        }
+        if (!decisions.takes(known, decision)) return
         when (decision) {
             SongDecision.DROP -> when {
                 !song.isDiscovery -> requestLibraryTrackRemoval(song.trackId, song.title, song.artist)
@@ -6333,9 +6341,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             SongDecision.REMOVE -> requestLibraryTrackRemoval(song.trackId, song.title, song.artist)
             SongDecision.KEEP -> keepPick(known, favorite = false)
             SongDecision.FAVORITE_AND_KEEP -> keepPick(known, favorite = true)
-            SongDecision.FAVORITE ->
-                if (song.isDiscovery) keepPick(known, favorite = true) else toggleStarTrack(song.trackId, song.isStarred)
-            SongDecision.RADIO -> if (song.trackId == state.playback.currentTrackId) startTrackRadio()
+            SongDecision.FAVORITE -> toggleStarTrack(song.trackId, song.isStarred)
+            SongDecision.RADIO ->
+                if (state.isRemoteControlling || song.trackId == state.playback.currentTrackId) startTrackRadio()
         }
     }
 
@@ -6500,6 +6508,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             queueCuts.restore(action.undoKey)
         }
         hiddenTriageIds.update { it - setOfNotNull(action.trackId, action.discoveryTrackId) }
+        decisions.undone(action.ids)
         viewModelScope.launch { refreshLibrarySnapshot() }
         showNotice(LocalizedContext.wrapSaved(appContext).getString(R.string.undo_restored, action.title))
     }
@@ -6922,6 +6931,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (!enqueued && keysToRelease.isNotEmpty()) {
                 hiddenTriageIds.update { it - keysToRelease }
+                decisions.cameBack()
             }
             if (enqueued &&
                 (action.mode == PendingDropMode.DeleteFromLibrary ||

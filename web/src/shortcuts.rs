@@ -99,7 +99,9 @@ pub fn use_studio_shortcuts() {
                 }
 
                 // A key that is held down decides once.
-                if evt.repeat() && matches!(key.as_str(), "s" | "S" | "p" | "P" | "x" | "X") {
+                if evt.repeat()
+                    && matches!(key.as_str(), "s" | "S" | "p" | "P" | "x" | "X" | "r" | "R")
+                {
                     return;
                 }
 
