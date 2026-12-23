@@ -8393,8 +8393,10 @@ class MainViewModel @JvmOverloads constructor(
 
             is FfiAcquireAndPlayStage.Failed -> {
                 if (stage.missesInLibrary) {
-                    // Its file can have any name, so the phone keeps what leads to it on the list.
-                    val missed = existing?.let { mapOf(key to TrackAcquireState.NeedsAttention(it)) }.orEmpty()
+                    // Its file can have any name, so the phone keeps what leads to it on the list. The list
+                    // itself can have said it first.
+                    val download = existing ?: (currentStates[key] as? TrackAcquireState.NeedsAttention)?.download
+                    val missed = download?.let { mapOf(key to TrackAcquireState.NeedsAttention(it)) }.orEmpty()
                     _uiState.update { it.copy(trackAcquireStates = it.trackAcquireStates - key + missed) }
                     return
                 }
