@@ -1,23 +1,56 @@
-//! What a song in Search says once news of it came late, after a break in the connection.
+//! What becomes of a song asked for in Search once it ended, seen or missed after a break in the
+//! connection.
 
 use client_core::FollowedRequest;
 use dioxus::prelude::*;
 use shared::download::AcquireAndPlayStage;
-use ui::{AcquireStageBadge, Translator};
+use shared::transfers::TransferProblem;
+use ui::{problem_text, AcquireStageBadge, Translator};
 
 use super::DesktopStudio;
 
-/// Whether the end of a song was missed. The server names every song that is ready at once.
-pub(super) fn was_missed(stage: &AcquireAndPlayStage) -> bool {
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum SongEnd {
+    /// As its request asked for.
+    Play {
+        song_id: Option<String>,
+        codec: Option<String>,
+    },
+    /// It is in the library. Its end was missed, and the listener may do something else by now.
+    Show,
+    Fail {
+        reason: String,
+    },
+}
+
+/// What to do with a song that ended. None while it did not, and while its sources are there to
+/// choose from.
+pub(super) fn end_of(t: Translator, stage: &AcquireAndPlayStage) -> Option<SongEnd> {
     match stage {
+        // The server names every song whose end is seen.
+        AcquireAndPlayStage::Ready {
+            navidrome_song_id: None,
+            already_owned: true,
+            ..
+        } => Some(SongEnd::Show),
         AcquireAndPlayStage::Ready {
             navidrome_song_id,
-            already_owned,
+            codec,
             ..
-        } => navidrome_song_id.is_none() && *already_owned,
+        } => Some(SongEnd::Play {
+            song_id: navidrome_song_id.clone(),
+            codec: codec.clone(),
+        }),
         // The sources that were found are gone too, so the search starts again.
-        AcquireAndPlayStage::NeedsManualChoice { results, .. } => results.is_empty(),
-        _ => false,
+        AcquireAndPlayStage::NeedsManualChoice { results, .. } if results.is_empty() => {
+            Some(SongEnd::Fail {
+                reason: t.track_row_ambiguous_match().to_string(),
+            })
+        }
+        AcquireAndPlayStage::Failed { failure } => Some(SongEnd::Fail {
+            reason: problem_text(t, TransferProblem::of(failure)).to_string(),
+        }),
+        _ => None,
     }
 }
 
@@ -45,6 +78,8 @@ impl DesktopStudio {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use shared::download::DownloadableGroup;
+    use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 
     fn ready(song: Option<&str>, already_owned: bool) -> AcquireAndPlayStage {
         AcquireAndPlayStage::Ready {
@@ -56,13 +91,71 @@ mod tests {
         }
     }
 
+    fn found(results: Vec<DownloadableGroup>) -> AcquireAndPlayStage {
+        AcquireAndPlayStage::NeedsManualChoice {
+            search_id: String::new(),
+            results,
+            best_score: 0.0,
+            threshold: 0.0,
+        }
+    }
+
+    fn failed(code: FailureCode, stage: Stage) -> AcquireAndPlayStage {
+        let failure = Failure::new(code, stage, RetryAdvice::NotRetryable, "raw words");
+        AcquireAndPlayStage::Failed { failure }
+    }
+
+    fn end(stage: AcquireAndPlayStage) -> Option<SongEnd> {
+        end_of(Translator(ui::Locale::En), &stage)
+    }
+
     #[test]
-    fn a_song_whose_end_was_missed_does_not_start_to_play() {
-        assert!(was_missed(&ready(None, true)));
-        assert!(!was_missed(&ready(Some("song"), true)));
-        assert!(!was_missed(&ready(Some("song"), false)));
-        assert!(!was_missed(&ready(None, false)), "of an older server");
-        assert!(!was_missed(&AcquireAndPlayStage::Indexing));
+    fn a_song_plays_only_when_its_end_was_seen() {
+        let play = |song: Option<&str>| {
+            Some(SongEnd::Play {
+                song_id: song.map(str::to_string),
+                codec: None,
+            })
+        };
+        assert_eq!(end(ready(Some("song"), true)), play(Some("song")));
+        assert_eq!(end(ready(Some("song"), false)), play(Some("song")));
+        assert_eq!(end(ready(None, false)), play(None), "of an older server");
+        assert_eq!(end(ready(None, true)), Some(SongEnd::Show));
+        for (missed, why) in [
+            (found(vec![]), "pick a source"),
+            (
+                failed(FailureCode::TransferCancelled, Stage::Transfer),
+                "did not finish",
+            ),
+            (
+                failed(FailureCode::IndexNotFoundAfterScan, Stage::Index),
+                "does not show it yet",
+            ),
+        ] {
+            let Some(SongEnd::Fail { reason }) = end(missed.clone()) else {
+                panic!("{missed:?}");
+            };
+            assert!(reason.contains(why), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_song_that_did_not_end_goes_on() {
+        assert_eq!(end(AcquireAndPlayStage::Importing), None);
+        assert_eq!(end(AcquireAndPlayStage::Indexing), None);
+        let source = DownloadableGroup {
+            source: "peer".into(),
+            group_id: "folder".into(),
+            title: "Highway to Hell".into(),
+            artist: None,
+            item_count: 0,
+            expected_count: None,
+            total_size: 0,
+            items: vec![],
+            quality: "FLAC".into(),
+            score: 0.5,
+        };
+        assert_eq!(end(found(vec![source])), None, "the listener chooses");
     }
 
     #[test]

@@ -69,11 +69,14 @@ use crate::views::ActivityTab;
 mod history;
 pub(crate) mod lyrics;
 mod missed_request;
+mod session_start;
 mod silent_sync;
 
 pub use silent_sync::SyncProblem;
 
 use history::ScrobbleTracker;
+use missed_request::SongEnd;
+use session_start::start_with_transfers;
 
 /// Authentication scheme persisted for Soulbeet server calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -8251,10 +8254,6 @@ impl DesktopStudio {
                     studio.endless_sync.set(EndlessSync::Loading);
                     studio.core.set(Some(core.clone()));
                     let has_server = next_config.soulbeet_base_url.is_some();
-                    // The list of transfers waits for none of the requests below.
-                    if !core.is_offline_only() && has_server {
-                        studio.start_supervised_transfers(core.clone(), player);
-                    }
                     studio.adopt_history(&core);
                     // Align embedded SoulbeetCore locale with DesktopConfig / initial bootstrap.
                     // On explicit sign-in (`has_initial_bootstrap`), the server's bootstrap locale
@@ -8308,7 +8307,13 @@ impl DesktopStudio {
                     let previous = studio.config.peek().endless_settings();
                     let generation = studio.endless_settings_gen.peek().clone();
                     let id = generation.load(Ordering::SeqCst);
-                    let fetched = core.sync_endless_settings(previous.clone(), None, true, None).await;
+                    let follow_transfers = || {
+                        if !core.is_offline_only() && has_server {
+                            studio.start_supervised_transfers(core.clone(), player);
+                        }
+                    };
+                    let fetched =
+                        start_with_transfers(&core, follow_transfers, previous.clone()).await;
                     if id == generation.load(Ordering::SeqCst) {
                         if let Ok(state) = fetched {
                             studio.endless_sync.set(state.sync);
@@ -8957,13 +8962,16 @@ async fn handle_desktop_acquire_event(
         return;
     };
 
-    let was_missed = missed_request::was_missed(&event.stage);
-    match event.stage {
-        AcquireAndPlayStage::Ready { .. } if was_missed => {
-            studio
-                .active_acquire_requests
-                .write()
-                .remove(&event.request_id);
+    let t = studio.settings_translator();
+    let end = missed_request::end_of(t, &event.stage);
+    if end.is_some() {
+        studio
+            .active_acquire_requests
+            .write()
+            .remove(&event.request_id);
+    }
+    match end {
+        Some(SongEnd::Show) => {
             studio.acquiring_tracks.write().remove(&row_key);
             studio.sync_after_change(core).await;
             if studio.is_current_core(core) {
@@ -8972,28 +8980,13 @@ async fn handle_desktop_acquire_event(
                     .show(format!("Ready in library: \"{}\"", remote.title));
             }
         }
-        AcquireAndPlayStage::NeedsManualChoice { .. } if was_missed => {
-            studio
-                .active_acquire_requests
-                .write()
-                .remove(&event.request_id);
-            let t = studio.settings_translator();
-            studio.acquiring_tracks.write().insert(
-                row_key,
-                AcquireStageBadge::Failed {
-                    message: Some(t.track_row_ambiguous_match().into()),
-                },
-            );
+        Some(SongEnd::Fail { reason }) => {
+            let failed = AcquireStageBadge::Failed {
+                message: Some(reason),
+            };
+            studio.acquiring_tracks.write().insert(row_key, failed);
         }
-        AcquireAndPlayStage::Ready {
-            navidrome_song_id,
-            codec,
-            ..
-        } => {
-            studio
-                .active_acquire_requests
-                .write()
-                .remove(&event.request_id);
+        Some(SongEnd::Play { song_id, codec }) => {
             studio.acquiring_tracks.write().remove(&row_key);
             studio.sync_silently(core).await;
             if !studio.is_current_core(core) {
@@ -9002,7 +8995,7 @@ async fn handle_desktop_acquire_event(
             let cached = load_cached_track_ids(core).await;
             let disc = load_pending_discovery_map(core).await;
 
-            let resolved_track = if let Some(song_id) = navidrome_song_id.as_deref() {
+            let resolved_track = if let Some(song_id) = song_id.as_deref() {
                 match core.get_track(song_id).await.ok().flatten() {
                     Some(local) => Some(local_track_to_player_track(&local, &cached, &disc)),
                     None => Some(PlayerTrack {
@@ -9052,7 +9045,7 @@ async fn handle_desktop_acquire_event(
                 }
             }
         }
-        AcquireAndPlayStage::NeedsManualChoice { .. } => {
+        None if matches!(event.stage, AcquireAndPlayStage::NeedsManualChoice { .. }) => {
             studio
                 .active_acquire_requests
                 .write()
@@ -9068,15 +9061,8 @@ async fn handle_desktop_acquire_event(
                 remote.title
             ));
         }
-        ref stage => {
-            if matches!(stage, AcquireAndPlayStage::Failed { .. }) {
-                studio
-                    .active_acquire_requests
-                    .write()
-                    .remove(&event.request_id);
-            }
-            let t = studio.settings_translator();
-            if let Some(badge) = AcquireStageBadge::from_stage_localized(stage, t) {
+        None => {
+            if let Some(badge) = AcquireStageBadge::from_stage_localized(&event.stage, t) {
                 studio.acquiring_tracks.write().insert(row_key, badge);
             }
         }
