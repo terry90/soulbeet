@@ -44,6 +44,10 @@
     "one": "{count} titre n’a pas été retiré",
     "other": "{count} titres n’ont pas été retirés"
   },
+  "undo.changes_not_saved": {
+    "one": "{count} modification n’a pas été enregistrée",
+    "other": "{count} modifications n’ont pas été enregistrées"
+  },
   "modal.ok": "OK",
   "modal.select_all": "Tout sélectionner",
   "modal.deselect_all": "Tout désélectionner",

@@ -171,6 +171,12 @@
     "context": "Several songs whose Drop or deletion did not reach the server",
     "android": "app"
   },
+  "undo.changes_not_saved": {
+    "slot": "android_toast",
+    "max_chars": 64,
+    "context": "Said after signing out. Favorites, ratings, plays or removals that did not reach the server any more",
+    "android": "app"
+  },
   "modal.ok": {
     "slot": "button",
     "max_chars": 10

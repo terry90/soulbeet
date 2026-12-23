@@ -9,6 +9,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -60,6 +61,9 @@ class UndoHost(
 
     /** Oldest first. */
     private val open = mutableListOf<Open>()
+
+    /** Commits that are on their way, and some that are done. */
+    private val commits = mutableListOf<Job>()
     private val _notice = MutableStateFlow<UndoNotice?>(null)
     private var placeRestsUntilMs = 0L
 
@@ -106,12 +110,19 @@ class UndoHost(
         take { it.group == group }
     }
 
-    /** Hands over what is still open. The job ends after [LEAVE_LIMIT_MS] at the latest. */
+    fun isOpen(key: String): Boolean = open.any { it.offer.key == key }
+
+    /**
+     * Hands over what is still open. The job also waits for commits that are on their way, and ends
+     * after [LEAVE_LIMIT_MS] at the latest.
+     */
     fun leave(): Job {
         val leaving = take { true }
+        val running = commits.toList()
         return commitScope.launch {
             withTimeoutOrNull(LEAVE_LIMIT_MS) {
                 for (offer in leaving) launch { offer.onLeave() }
+                running.joinAll()
             }
         }
     }
@@ -126,7 +137,8 @@ class UndoHost(
     }
 
     private fun commit(offers: List<UndoOffer>) {
-        for (offer in offers) commitScope.launch { offer.onCommit() }
+        commits.removeAll { it.isCompleted }
+        offers.mapTo(commits) { offer -> commitScope.launch { offer.onCommit() } }
     }
 
     private fun publish() {

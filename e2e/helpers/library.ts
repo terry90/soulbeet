@@ -35,15 +35,14 @@ export interface Library {
 }
 
 /** How the server words a failure. With `code` it is a refusal with a reason the client knows. */
-export function refusal(message: string, code?: string) {
-  const status = code ? 409 : 500;
+export function refusal(message: string, code?: string, status = code ? 409 : 500) {
   const details = code ? { code, stage: 'input', message, cause: null, retry: 'not_retryable', retry_after_seconds: null, user_action: null } : null;
   const error = { message, code: status, details };
   return { status, json: { message: `error running server function: ${message}`, code: status, data: { ServerError: error } } };
 }
 
 /** Signs in to a library with one album and three finds in Discovery. */
-export async function openLibrary(context: BrowserContext, page: Page): Promise<Library> {
+export async function openLibrary(context: BrowserContext, page: Page, secondSong = 'Song 2'): Promise<Library> {
   const library: Library = { calls: [] };
   await context.route('**/api/auth/me', async (route) => {
     const response = await route.fetch();
@@ -66,7 +65,7 @@ export async function openLibrary(context: BrowserContext, page: Page): Promise<
     if (method === 'stream') return route.fulfill({ body: silence, contentType: 'audio/wav' });
     const album = { id: 'night', name: 'Night Garden', artist: 'Hollow Pines', artistId: 'h', year: 2016, songCount: songs.length };
     const answers: Record<string, Record<string, unknown>> = {
-      getAlbum: { album: { ...album, song: songs } },
+      getAlbum: { album: { ...album, song: songs.map((song) => song.id === 's2' ? { ...song, title: secondSong } : song) } },
       getAlbumList2: { albumList2: { album: [album] } },
       getStarred2: { starred2: {} },
       getPlaylists: { playlists: {} },

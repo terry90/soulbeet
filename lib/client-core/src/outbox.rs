@@ -442,22 +442,34 @@ impl MutationOutbox {
             })
     }
 
-    /// Forgets every mutation. Songs of Drops that never went out come back with the next sync.
-    pub(crate) async fn discard(&self) -> CoreResult<usize> {
+    /// Gives up every Drop and deletion. Their songs come back with the next sync. Returns the songs
+    /// the server has not judged yet.
+    pub(crate) async fn discard_removals(&self) -> CoreResult<Vec<String>> {
         let mut tx = self.pool.begin().await?;
-        let gone: Vec<(String, String, bool)> = sqlx::query_as(
-            "DELETE FROM mutation_outbox RETURNING kind, song_id, dead_letter",
+        let given_up: Vec<(String, bool)> = sqlx::query_as(
+            "DELETE FROM mutation_outbox WHERE kind = 'drop' RETURNING song_id, dead_letter",
         )
         .fetch_all(&mut *tx)
         .await?;
-        let dropped: Vec<String> = gone
+        let waited: Vec<String> = given_up
             .into_iter()
-            .filter(|(kind, _, dead_letter)| kind == "drop" && !dead_letter)
-            .map(|(_, song_id, _)| song_id)
+            .filter(|(_, dead_letter)| !dead_letter)
+            .map(|(song_id, _)| song_id)
             .collect();
-        readmit_songs_tx(&mut tx, &dropped).await?;
+        readmit_songs_tx(&mut tx, &waited).await?;
         tx.commit().await?;
-        Ok(dropped.len())
+        Ok(waited)
+    }
+
+    /// The last try before the session ends. Nothing waits for its next turn any more.
+    pub(crate) async fn drain_last(&self, cancelled: &AtomicBool) -> CoreResult<DrainReport> {
+        let mut drain = self.drain_lock.lock().await;
+        drain.credentials_retry_at = None;
+        sqlx::query("UPDATE mutation_outbox SET next_retry_at = 0 WHERE dead_letter = 0")
+            .execute(&self.pool)
+            .await?;
+        drop(drain);
+        self.drain_cancellable(cancelled).await
     }
 
     /// Whether the server refused to remove this song. It then comes back with the next sync, and

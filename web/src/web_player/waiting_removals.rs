@@ -13,22 +13,19 @@ pub(super) fn remember(user_id: &str, item: &PendingDropItem, removal: Removal) 
 }
 
 pub(super) fn forget(user_id: &str, item: &PendingDropItem) {
-    update(|waiting| waiting.forget(user_id, item));
-}
-
-pub(super) fn take(user_id: &str) -> Vec<(PendingDropItem, Removal)> {
-    update(|waiting| waiting.take(user_id))
+    update(|waiting| {
+        waiting.forget(user_id, item);
+    });
 }
 
 pub(super) fn of_listener(user_id: &str) -> (Vec<(PendingDropItem, Removal)>, u32) {
     load().of_listener(user_id, now_epoch_ms())
 }
 
-fn update<T>(change: impl FnOnce(&mut WaitingRemovals) -> T) -> T {
+fn update(change: impl FnOnce(&mut WaitingRemovals)) {
     let mut waiting = load();
-    let changed = change(&mut waiting);
+    change(&mut waiting);
     store(&waiting);
-    changed
 }
 
 #[cfg(feature = "web")]

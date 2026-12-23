@@ -1442,6 +1442,10 @@
     <string name="share_recipients_failed">No se pudieron cargar los destinatarios</string>
     <string name="share_target_label">Importar a Soulbeet</string>
     <string name="share_title_album">Compartir álbum</string>
+    <plurals name="undo_changes_not_saved">
+        <item quantity="one">No se guardó %1$d cambio</item>
+        <item quantity="other">No se guardaron %1$d cambios</item>
+    </plurals>
     <string name="undo_deleting">Eliminando «%1$s» de la biblioteca</string>
     <string name="undo_dropped">Se descartó «%1$s»</string>
     <string name="undo_hiding">Ocultando «%1$s» de tus mix</string>

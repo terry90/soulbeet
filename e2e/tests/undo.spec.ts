@@ -115,6 +115,33 @@ test('signing out sends what waits while the session lasts', async ({ context, p
   expect(asked.slice(2)).toEqual([['logout', '', undefined]]);
 });
 
+test('a deletion that meets an ended session is told after the next sign-in', async ({ context, page }) => {
+  const library = await openLibrary(context, page);
+  library.refuse = refusal('Unauthorized', undefined, 401);
+  await page.goto('/album/night');
+  await deleteSong(page, 'Song 2');
+  await expect(page).toHaveURL(/\/login/, { timeout: 9_000 });
+  library.refuse = undefined;
+  await page.goto('/album/night');
+  await expect(page.getByText('“Song 2” wasn’t deleted')).toBeVisible({ timeout: 15_000 });
+  expect(library.calls.map(({ what }) => what), 'a deletion is never sent later').toEqual(['drop']);
+});
+
+for (const [gone, what] of [[true, 'stays silent about a deletion that arrived without an answer'], [false, 'names a deletion that did not happen']] as const) {
+  test(`signing out ${what}`, async ({ context, page }) => {
+    await openLibrary(context, page);
+    await page.route('**/api/curation/drop', () => {});
+    await page.goto('/album/night');
+    await deleteSong(page, 'Song 2');
+    if (gone) {
+      await page.route('**/api/curation/guard-preview/**', (route) => route.fulfill(refusal('Song not found', 'unknown_handle')));
+    }
+    await page.getByRole('button', { name: 'Sign out' }).click();
+    await expect(page).toHaveURL(/\/login$/, { timeout: 9_000 });
+    await expect(page.getByText('“Song 2” wasn’t deleted')).toHaveCount(gone ? 0 : 1);
+  });
+}
+
 test('Ctrl+Z takes back what the notice names, but not while typing', async ({ context, page }) => {
   const { calls } = await openLibrary(context, page);
   await page.goto('/album/night');

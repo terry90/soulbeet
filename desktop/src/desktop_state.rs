@@ -15,7 +15,7 @@ use client_core::models::{
     AudioQualityProfile, CachePolicy, CacheStats, ClientConfig, ConnectCommandDto,
     ConnectDeviceDto, ConnectQueueItemDto, ConnectRepeatMode as CoreConnectRepeatMode,
     ConnectServerEventDto, DevicePlatform as CoreDevicePlatform, LocalAlbum, LocalArtist,
-    LocalDiscoveryTrack, LocalPlaylist, LocalTrack, NavidromeCredentials, OutboxMutation,
+    LocalDiscoveryTrack, LocalPlaylist, LocalTrack, NavidromeCredentials, OutboxMutation, OutboxRow,
     PersistedPlaybackSession, PinTarget, PlaybackSnapshotDto, PlaybackSource, RemoteCatalogAlbum,
     RemoteCatalogTrack, SoulbeetAuth, SyncReport, TrackListQuery,
 };
@@ -27,6 +27,7 @@ use directories::ProjectDirs;
 use dioxus::prelude::*;
 use dioxus_desktop::wry::http::{header, Response as HttpResponse, StatusCode};
 use dioxus_desktop::{use_asset_handler, DesktopContext};
+use futures::future::{FutureExt, LocalBoxFuture, Shared};
 use serde::{Deserialize, Serialize};
 use shared::client::{
     ClientBootstrap, ConnectDevice, ConnectQueueItem as SharedConnectQueueItem,
@@ -67,6 +68,7 @@ use crate::mini_player::open_mini_player_window;
 use crate::views::ActivityTab;
 use crate::waiting_removals::RemovalFile;
 
+mod account;
 mod collections;
 mod history;
 pub(crate) mod lyrics;
@@ -2141,11 +2143,15 @@ pub enum RemoteAlbumDownloadState {
     Failed(String),
 }
 
+type Ending = Shared<LocalBoxFuture<'static, ()>>;
+
 // Setup and the shell unmount each other. Account work belongs to their shared provider.
 #[derive(Default)]
 struct AccountTasks {
     generation: watch::Sender<u64>,
     cleanup: Option<watch::Receiver<bool>>,
+    /// What closing the app still waits for.
+    ending: Option<Ending>,
 }
 
 impl AccountTasks {
@@ -2172,19 +2178,49 @@ impl AccountTasks {
         });
     }
 
-    fn finish(mut owner: Signal<Self>, work: impl std::future::Future<Output = ()> + 'static) {
+    /// Ends the session. `then` only follows while the app stays open.
+    fn finish<T: 'static>(
+        mut owner: Signal<Self>,
+        work: impl std::future::Future<Output = T> + 'static,
+        then: impl FnOnce(T) + 'static,
+    ) {
         owner.peek().invalidate();
         let (done, pending) = watch::channel(false);
-        let previous = owner.write().cleanup.replace(pending);
+        let (send, result) = tokio::sync::oneshot::channel();
+        let earlier = owner.peek().ending.clone();
+        let ending = async move {
+            if let Some(earlier) = earlier {
+                earlier.await;
+            }
+            let _ = send.send(work.await);
+        };
+        let ending = ending.boxed_local().shared();
+        let previous = owner.with_mut(|tasks| {
+            tasks.ending = Some(ending.clone());
+            tasks.cleanup.replace(pending)
+        });
         dioxus::core::Runtime::current().in_scope(owner.origin_scope(), || {
             spawn(async move {
                 if let Some(mut pending) = previous {
                     let _ = pending.wait_for(|done| *done).await;
                 }
-                work.await;
+                ending.await;
+                if let Ok(result) = result.await {
+                    then(result);
+                }
                 done.send_replace(true);
             });
         });
+    }
+
+    /// The end of the session as far as it is still running, for [`LEAVE_LIMIT`] at most.
+    fn ending(&self) -> impl std::future::Future<Output = ()> {
+        let ending = self.ending.clone();
+        async move {
+            if let Some(ending) = ending {
+                let _ = tokio::time::timeout(LEAVE_LIMIT, ending).await;
+            }
+        }
     }
 }
 
@@ -2778,52 +2814,68 @@ fn send_last_removal(
     }
 }
 
-/// Gives the server what is left while the sign-in still counts. Whatever does not get through is
-/// given up, so that nothing reaches the next account. Returns what the listener has to hear.
+/// What signing out gave up.
+struct GivenUp {
+    known: Vec<(PendingDropItem, Removal)>,
+    /// Songs the outbox only knows by their id.
+    others: usize,
+}
+
+/// Gives the server what is left while the sign-in still counts, and gives up the Drops and
+/// deletions that do not get through, so that they cannot reach the next account.
 async fn end_removals(
     core: &SoulbeetCore,
     leaving: impl std::future::Future<Output = ()>,
+    server: &RemovalServer,
     left: &RemovalFile,
     account: &str,
-    t: ui::Translator,
-) -> Option<String> {
-    let limit = Duration::from_millis(ui::LEAVE_MS.into());
-    let _ = tokio::join!(leaving, tokio::time::timeout(limit, core.drain_outbox()));
+) -> GivenUp {
+    let end = tokio::time::Instant::now() + LEAVE_LIMIT;
+    let never = AtomicBool::new(false);
+    let _ = tokio::join!(leaving, tokio::time::timeout_at(end, core.drain_outbox_last(&never)));
     core.set_soulbeet_auth(None).await;
-    let queued = core.discard_outbox().await.unwrap_or_else(|err| {
-        tracing::warn!("Failed to empty the outbox on disconnect: {err}");
-        0
+    let waited = core.discard_removals().await.unwrap_or_else(|err| {
+        tracing::warn!("Failed to give up the waiting removals: {err}");
+        Vec::new()
     });
-    let unsent = left.take(account);
-    if queued == 0 {
-        return ui::not_removed_notice(t, &unsent);
-    }
-    Some(t.undo_not_removed((unsent.len() + queued) as u64))
+    // Before the server is asked: a deletion that arrived after all is no longer noted then.
+    let noted = left.of_account(account);
+    let others = waited
+        .iter()
+        .filter(|id| !noted.iter().any(|(item, _)| item.song_id == **id))
+        .count();
+    let mut known = lost_removals(core, server, left, account, end).await;
+    known.extend(noted.into_iter().filter(|(_, removal)| *removal == Removal::Drop));
+    GivenUp { known, others }
 }
 
-/// Whether the server still has a song that was to be deleted. None if it cannot tell now.
-async fn server_still_has(
-    client: &reqwest::Client,
-    base: &str,
+/// Where to ask what became of a deletion.
+struct RemovalServer {
+    client: reqwest::Client,
+    base: String,
     auth: Option<SoulbeetAuth>,
-    song_id: &str,
-) -> Option<bool> {
-    let url = format!(
-        "{}/api/curation/guard-preview/{}",
-        base.trim_end_matches('/'),
-        percent_encode_param(song_id)
-    );
-    let mut req = client.get(&url);
-    if let Some(auth) = auth {
-        let (name, value) = auth.header_name_and_value();
-        req = req.header(name, value);
+}
+
+impl RemovalServer {
+    /// None if the server cannot tell now.
+    async fn still_has(&self, song_id: &str) -> Option<bool> {
+        let url = format!(
+            "{}/api/curation/guard-preview/{}",
+            self.base.trim_end_matches('/'),
+            percent_encode_param(song_id)
+        );
+        let mut req = self.client.get(&url);
+        if let Some(auth) = &self.auth {
+            let (name, value) = auth.header_name_and_value();
+            req = req.header(name, value);
+        }
+        let resp = req.send().await.ok()?;
+        if resp.status().is_success() {
+            return ui::still_in_library(Ok(&resp.json().await.ok()?));
+        }
+        let refusal: serde_json::Value = resp.json().await.ok()?;
+        ui::still_in_library(Err(ui::refusal_details(&refusal)))
     }
-    let resp = req.send().await.ok()?;
-    if resp.status().is_success() {
-        return ui::still_in_library(Ok(&resp.json().await.ok()?));
-    }
-    let refusal: serde_json::Value = resp.json().await.ok()?;
-    ui::still_in_library(Err(ui::refusal_details(&refusal)))
 }
 
 /// Drops the last run could not send go on their way.
@@ -2833,36 +2885,86 @@ async fn take_up_drops(core: &SoulbeetCore, left: &RemovalFile, account: &str) {
             continue;
         }
         match enqueue_removal(core, &item, removal).await {
-            Ok(()) => left.forget(account, &item),
+            Ok(()) => {
+                left.forget(account, &item);
+            }
             Err(err) => tracing::warn!("Failed to take up a waiting Drop: {err}"),
         }
     }
 }
 
-/// Deletions the last run could not send are over. Returns those that did not happen.
-async fn take_lost_removals(
-    client: &reqwest::Client,
-    auth: Option<SoulbeetAuth>,
+/// Whether a Drop or deletion of the song still waits for the server.
+async fn is_on_its_way(core: &SoulbeetCore, song_id: &str) -> bool {
+    let waits = |row: &OutboxRow| row.kind == "drop" && row.song_id == song_id;
+    core.pending_outbox().await.map_or(true, |rows| rows.iter().any(waits))
+}
+
+/// Gives the removal to the outbox, which keeps it from here. The note of a deletion stays until
+/// the server has answered.
+async fn hand_over(
+    core: &SoulbeetCore,
     left: &RemovalFile,
     account: &str,
+    item: &PendingDropItem,
+    removal: Removal,
+) -> Result<(), CoreError> {
+    if removal == Removal::Delete {
+        left.remember(account, item, removal);
+    }
+    let sent = enqueue_removal(core, item, removal).await;
+    if removal != Removal::Delete || sent.is_err() {
+        left.forget(account, item);
+    }
+    sent
+}
+
+async fn forget_if_answered(
+    core: &SoulbeetCore,
+    left: &RemovalFile,
+    account: &str,
+    item: &PendingDropItem,
+) {
+    if !is_on_its_way(core, &item.song_id).await {
+        left.forget(account, item);
+    }
+}
+
+/// The removals that are over and did not happen. A deletion may have arrived without an answer, so
+/// the server is asked, and as long as it cannot tell the deletion stays written down.
+async fn lost_removals(
+    core: &SoulbeetCore,
+    server: &RemovalServer,
+    left: &RemovalFile,
+    account: &str,
+    until: tokio::time::Instant,
 ) -> Vec<(PendingDropItem, Removal)> {
-    let mut lost = Vec::new();
-    for (item, removal) in left.of_account(account) {
+    let asked = left.of_account(account).into_iter().map(|(item, removal)| async move {
         let there = match removal {
-            Removal::Drop => continue,
-            Removal::Delete => {
-                server_still_has(client, account, auth.clone(), &item.song_id).await
-            }
+            Removal::Drop => None,
             Removal::Hide => Some(true),
+            Removal::Delete if is_on_its_way(core, &item.song_id).await => None,
+            Removal::Delete => {
+                let answer = tokio::time::timeout_at(until, server.still_has(&item.song_id));
+                answer.await.ok().flatten()
+            }
         };
-        let Some(there) = there else { continue };
-        left.forget(account, &item);
-        if there {
-            lost.push((item, removal));
+        (item, removal, there)
+    });
+    let mut lost = Vec::new();
+    for (item, removal, there) in futures::future::join_all(asked).await {
+        match there {
+            Some(true) => lost.push((item, removal)),
+            Some(false) => {
+                left.forget(account, &item);
+            }
+            None => {}
         }
     }
     lost
 }
+
+/// How long signing out and closing the app wait for the server.
+const LEAVE_LIMIT: Duration = Duration::from_millis(ui::LEAVE_MS as u64);
 
 /// Blocks until `work` is done. The window is gone by then and nothing else runs on this thread.
 fn finish_before_exit(work: impl std::future::Future<Output = ()>) {
@@ -6433,17 +6535,47 @@ impl DesktopStudio {
         }
     }
 
-    /// The server that waiting removals belong to. Its account only changes by signing out, which
-    /// settles them.
+    /// Whose waiting removals the notes are.
     fn account(&self) -> String {
-        self.config.peek().soulbeet_base_url.clone().unwrap_or_default()
+        self.config.peek().account()
     }
 
-    async fn tell_lost_removals(self) {
+    fn removal_server(&self) -> RemovalServer {
+        let config = self.config.peek();
+        RemovalServer {
+            client: self.http_client(),
+            base: config.soulbeet_base_url.clone().unwrap_or_default(),
+            auth: config.soulbeet_auth(),
+        }
+    }
+
+    /// Says which deletions of the last run did not happen, as soon as the server can tell.
+    async fn tell_lost_removals(self, core: &SoulbeetCore) {
         let (left, account) = (self.removal_file.peek().clone(), self.account());
-        let auth = self.config.peek().soulbeet_auth();
-        let lost = take_lost_removals(&self.http_client(), auth, &left, &account).await;
-        if let Some(text) = ui::not_removed_notice(self.settings_translator(), &lost) {
+        let until = tokio::time::Instant::now() + Duration::from_secs(15);
+        let mut known = lost_removals(core, &self.removal_server(), &left, &account, until).await;
+        if self.account() != account {
+            return;
+        }
+        let open = self.pending_drops.peek().clone();
+        known.retain(|(item, _)| !open.waits(item));
+        for (item, _) in &known {
+            // A retry of the failed changes must not delete it after all.
+            let _ = core.take_refused_removal(&item.song_id).await;
+        }
+        self.tell_not_removed(&account, GivenUp { known, others: 0 });
+    }
+
+    fn tell_not_removed(self, account: &str, given_up: GivenUp) {
+        let GivenUp { mut known, others } = given_up;
+        let left = self.removal_file.peek().clone();
+        known.retain(|(item, _)| left.forget(account, item));
+        let t = self.settings_translator();
+        let text = match others {
+            0 => ui::not_removed_notice(t, &known),
+            _ => Some(t.undo_not_removed((known.len() + others) as u64)),
+        };
+        if let Some(text) = text {
             self.notices.show(text);
         }
     }
@@ -6471,10 +6603,8 @@ impl DesktopStudio {
         removal: Removal,
         cut: Option<QueueCut>,
     ) {
-        let account = self.account();
-        let sent = enqueue_removal(&core, &item, removal).await;
-        // From here the outbox keeps it.
-        self.removal_file.peek().forget(&account, &item);
+        let (account, left) = (self.account(), self.removal_file.peek().clone());
+        let sent = hand_over(&core, &left, &account, &item, removal).await;
         if !self.is_current_core(&core) {
             return;
         }
@@ -6491,6 +6621,7 @@ impl DesktopStudio {
                 if !self.is_current_core(&core) {
                     return;
                 }
+                forget_if_answered(&core, &left, &account, &item).await;
                 // The lists have read the library again by now, so no row comes back for a moment.
                 self.pending_drops.write().show(&item);
                 if removal != Removal::Hide
@@ -7281,7 +7412,8 @@ impl DesktopStudio {
                         "Synced {} tracks, {} albums, {} playlists",
                         report.tracks_synced, report.albums_synced, report.playlists_synced
                     ));
-                    studio.refresh_pinned_downloads(core, None);
+                    studio.refresh_pinned_downloads(core.clone(), None);
+                    studio.tell_lost_removals(&core).await;
                 }
                 Err(err) => {
                     studio.refresh_outbox_counts().await;
@@ -8466,7 +8598,7 @@ impl DesktopStudio {
                     // Initial background sync when online
                     if !core.is_offline_only() {
                         studio.sync_now(false);
-                        studio.tell_lost_removals().await;
+                        studio.tell_lost_removals(&core).await;
                     }
                 }
                 Err(err) => {
@@ -8482,6 +8614,7 @@ impl DesktopStudio {
         self.endless_sync.set(EndlessSync::Unavailable);
         self.endless_settings_gen.peek().fetch_add(1, Ordering::SeqCst);
         let (account, left) = (self.account(), self.removal_file.peek().clone());
+        let server = self.removal_server();
         let leaving = self.undo.leave();
         self.pending_drops.set(PendingDropQueue::default());
         self.in_flight_triage.write().clear();
@@ -8507,17 +8640,20 @@ impl DesktopStudio {
             .store(false, Ordering::SeqCst);
         let old_core = self.core.peek().clone();
         let studio = *self;
-        AccountTasks::finish(self.account_tasks, async move {
-            if let Some(core) = old_core {
-                let t = studio.settings_translator();
-                if let Some(text) = end_removals(&core, leaving, &left, &account, t).await {
-                    studio.notices.show(text);
-                }
-                if let Err(err) = core.clear_locale_state().await {
-                    tracing::warn!("Failed to clear locale state on disconnect: {err}");
-                }
-                core.connect_client().disconnect().await;
-                core.disconnect_transfers_ws().await;
+        let ended_account = account.clone();
+        let ending = async move {
+            let core = old_core?;
+            let given_up = end_removals(&core, leaving, &server, &left, &account).await;
+            if let Err(err) = core.clear_locale_state().await {
+                tracing::warn!("Failed to clear locale state on disconnect: {err}");
+            }
+            core.connect_client().disconnect().await;
+            core.disconnect_transfers_ws().await;
+            Some(given_up)
+        };
+        AccountTasks::finish(self.account_tasks, ending, move |given_up| {
+            if let Some(given_up) = given_up {
+                studio.tell_not_removed(&ended_account, given_up);
             }
         });
         self.controlled_device_id.set(None);
@@ -10406,7 +10542,10 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     // write here, including when Clear or a paused seek immediately preceded Close.
     use_drop(move || {
         let mut st = studio;
-        finish_before_exit(st.undo.leave());
+        let (leaving, ending) = (st.undo.leave(), st.account_tasks.peek().ending());
+        finish_before_exit(async {
+            tokio::join!(leaving, ending);
+        });
         st.close_mini_player();
         st.finish_session(player_ctx);
     });
@@ -10415,7 +10554,10 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     #[cfg(target_os = "macos")]
     dioxus_desktop::use_wry_event_handler(move |event, _| {
         if matches!(event, dioxus_desktop::tao::event::Event::LoopDestroyed) {
-            finish_before_exit(studio.undo.leave());
+            let (leaving, ending) = (studio.undo.leave(), studio.account_tasks.peek().ending());
+            finish_before_exit(async {
+                tokio::join!(leaving, ending);
+            });
             studio.finish_session(player_ctx);
         }
     });
@@ -10912,10 +11054,11 @@ mod tests {
         });
         dom.process_events();
         dom.in_scope(shell, || {
-            AccountTasks::finish(owner, async move {
+            let ending = async move {
                 wait_close.await.unwrap();
                 assert_eq!(dioxus::core::current_scope_id(), ScopeId::APP);
-            });
+            };
+            AccountTasks::finish(owner, ending, |()| ());
             visible.set(false);
         });
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
@@ -10929,6 +11072,36 @@ mod tests {
         close.send(()).unwrap();
         dom.process_events();
         assert_eq!(ready.try_recv(), Ok(()));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn closing_the_app_waits_for_a_sign_out_that_is_still_running() {
+        let mut dom = VirtualDom::new(|| rsx! {});
+        dom.rebuild_in_place();
+        let owner = dom.in_scope(ScopeId::APP, || Signal::new(AccountTasks::default()));
+        let (ended, told) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let (at_end, at_told) = (ended.clone(), told.clone());
+        let ending = dom.in_scope(ScopeId::APP, || {
+            let work = async move {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                at_end.store(true, Ordering::SeqCst);
+            };
+            AccountTasks::finish(owner, work, move |()| at_told.store(true, Ordering::SeqCst));
+            owner.peek().ending()
+        });
+        dom.process_events();
+        assert!(!ended.load(Ordering::SeqCst));
+        finish_before_exit(ending);
+        assert!(ended.load(Ordering::SeqCst));
+        assert!(!told.load(Ordering::SeqCst), "nobody reads a notice of a closed app");
+
+        let silent = dom.in_scope(ScopeId::APP, || {
+            AccountTasks::finish(owner, std::future::pending::<()>(), |()| ());
+            owner.peek().ending()
+        });
+        let started = Instant::now();
+        finish_before_exit(silent);
+        assert!(started.elapsed() < Duration::from_secs(3));
     }
 
     #[test]
@@ -13035,8 +13208,10 @@ mod tests {
 
     type Requests = Arc<std::sync::Mutex<Vec<(String, String)>>>;
 
-    /// Keeps the path and body of every request. Without a reply the caller waits forever.
-    async fn curation_server(reply: Option<(u16, serde_json::Value)>) -> (String, Requests) {
+    /// Keeps the path and body of every request. Without a reply to its path the caller waits forever.
+    async fn curation_server(
+        reply: impl Fn(&str) -> Option<(u16, serde_json::Value)> + Send + 'static,
+    ) -> (String, Requests) {
         use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -13061,8 +13236,9 @@ mod tests {
                 }
                 let mut body = vec![0; length];
                 client.read_exact(&mut body).await.unwrap();
+                let answer = reply(&path);
                 log.lock().unwrap().push((path, String::from_utf8(body).unwrap()));
-                if let Some((status, reply)) = &reply {
+                if let Some((status, reply)) = answer {
                     let reply = reply.to_string();
                     let answer = format!(
                         "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
@@ -13102,7 +13278,7 @@ mod tests {
     #[tokio::test]
     async fn closing_sends_a_confirmed_deletion_at_once() {
         let tmp = tempfile::tempdir().unwrap();
-        let (base, seen) = curation_server(Some((200, serde_json::json!({})))).await;
+        let (base, seen) = curation_server(|_| Some((200, serde_json::json!({})))).await;
         let (core, left) = signed_in(tmp.path(), &base).await;
         let last = |id, removal| {
             send_last_removal(core.clone(), left.clone(), base.clone(), leaving_song(id), removal)
@@ -13135,88 +13311,138 @@ mod tests {
         assert_eq!(queued.len(), 1);
         assert!(queued[0].payload_json.contains("dropped"));
 
-        let client = reqwest::Client::new();
-        assert!(take_lost_removals(&client, None, &left, &base).await.is_empty());
+        assert!(lost(&core, &left, &base).await.is_empty());
         assert_eq!(left.of_account(&base).len(), 1, "it is told as soon as the server answers");
     }
 
-    #[tokio::test]
-    async fn a_deletion_is_only_called_lost_while_the_song_is_there() {
-        let preview = |can_delete| {
-            let preview = DeleteGuardPreview {
-                can_delete,
-                ..fail_closed_guard_preview("a".into(), String::new())
-            };
-            Some((200, serde_json::to_value(preview).unwrap()))
+    async fn lost(core: &SoulbeetCore, left: &RemovalFile, base: &str) -> Vec<(PendingDropItem, Removal)> {
+        let until = tokio::time::Instant::now() + LEAVE_LIMIT;
+        lost_removals(core, &asking(base), left, base, until).await
+    }
+
+    fn asking(base: &str) -> RemovalServer {
+        RemovalServer { client: reqwest::Client::new(), base: base.into(), auth: None }
+    }
+
+    fn still_there(can_delete: bool) -> Option<(u16, serde_json::Value)> {
+        let preview = DeleteGuardPreview {
+            can_delete,
+            ..fail_closed_guard_preview("a".into(), String::new())
         };
+        Some((200, serde_json::to_value(preview).unwrap()))
+    }
+
+    fn unknown_song() -> Option<(u16, serde_json::Value)> {
         let failure = shared::failure::Failure::new(
             shared::failure::FailureCode::UnknownHandle,
             shared::failure::Stage::Input,
             shared::failure::RetryAdvice::NotRetryable,
             "Song not found",
         );
-        let refusal = serde_json::json!({ "message": "", "code": 409, "data": {
+        Some((409, serde_json::json!({ "message": "", "code": 409, "data": {
             "ServerError": { "message": "", "code": 409, "details": failure }
-        }});
+        }})))
+    }
+
+    #[tokio::test]
+    async fn a_deletion_is_only_called_lost_while_the_song_is_there() {
         let cases = [
-            (preview(true), 1, 0),
-            (preview(false), 0, 1),
-            (Some((409, refusal)), 0, 0),
+            (still_there(true), 1, 1),
+            (still_there(false), 0, 1),
+            (unknown_song(), 0, 0),
             (Some((503, serde_json::json!({}))), 0, 1),
         ];
-        for (reply, told, kept) in cases {
+        for (reply, told, noted) in cases {
             let tmp = tempfile::tempdir().unwrap();
-            let left = RemovalFile::beside(&tmp.path().join("config.json"));
-            let (base, _) = curation_server(reply).await;
+            let (base, _) = curation_server(move |_| reply.clone()).await;
+            let (core, left) = signed_in(tmp.path(), &base).await;
             left.remember(&base, &leaving_song("a"), Removal::Delete);
-            let client = reqwest::Client::new();
-            let lost = take_lost_removals(&client, None, &left, &base).await;
-            assert_eq!((lost.len(), left.of_account(&base).len()), (told, kept));
+            let lost = lost(&core, &left, &base).await;
+            assert_eq!((lost.len(), left.of_account(&base).len()), (told, noted));
         }
+    }
+
+    #[tokio::test]
+    async fn a_deletion_stays_written_down_until_the_server_has_answered() {
+        let tmp = tempfile::tempdir().unwrap();
+        let is_down = Arc::new(AtomicBool::new(true));
+        let down = is_down.clone();
+        let (base, _) = curation_server(move |path| match path {
+            "/api/curation/drop" if down.load(Ordering::SeqCst) => Some((503, serde_json::json!({}))),
+            "/api/curation/drop" => Some((200, serde_json::json!({}))),
+            _ => still_there(true),
+        })
+        .await;
+        let (core, left) = signed_in(tmp.path(), &base).await;
+        let (deleted, dropped) = (leaving_song("deleted"), leaving_song("dropped"));
+        hand_over(&core, &left, &base, &deleted, Removal::Delete).await.unwrap();
+        hand_over(&core, &left, &base, &dropped, Removal::Drop).await.unwrap();
+        assert_eq!(left.of_account(&base), [(deleted.clone(), Removal::Delete)]);
+
+        core.drain_outbox().await.unwrap();
+        forget_if_answered(&core, &left, &base, &deleted).await;
+        assert_eq!(left.of_account(&base).len(), 1);
+        assert!(lost(&core, &left, &base).await.is_empty(), "it is still on its way");
+
+        is_down.store(false, Ordering::SeqCst);
+        core.drain_outbox_last(&AtomicBool::new(false)).await.unwrap();
+        forget_if_answered(&core, &left, &base, &deleted).await;
+        assert!(left.of_account(&base).is_empty());
     }
 
     #[tokio::test]
     async fn signing_out_sends_what_is_open_while_the_sign_in_counts() {
         let tmp = tempfile::tempdir().unwrap();
-        let (base, seen) = curation_server(Some((200, serde_json::json!({})))).await;
+        let (base, seen) = curation_server(|_| Some((200, serde_json::json!({})))).await;
         let (core, left) = signed_in(tmp.path(), &base).await;
         let item = leaving_song("deleted");
         let leaving = send_last_removal(core.clone(), left.clone(), base.clone(), item, Removal::Delete);
-        let t = ui::Translator(ui::Locale::En);
-        assert_eq!(end_removals(&core, leaving, &left, &base, t).await, None);
+        let given_up = end_removals(&core, leaving, &asking(&base), &left, &base).await;
+        assert!(given_up.known.is_empty() && given_up.others == 0);
         assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn signing_out_takes_two_seconds_at_most_and_leaves_nothing_for_the_next_account() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (base, _) = curation_server(None).await;
-        let (core, left) = signed_in(tmp.path(), &base).await;
-        let t = ui::Translator(ui::Locale::En);
-        let started = Instant::now();
-        let work = send_last_removal(
-            core.clone(),
-            left.clone(),
-            base.clone(),
-            leaving_song("Moth Lantern"),
-            Removal::Delete,
-        );
-        let limit = Duration::from_millis(ui::LEAVE_MS.into());
-        let leaving = async move {
-            let _ = tokio::time::timeout(limit, work).await;
-        };
-        let told = end_removals(&core, leaving, &left, &base, t).await;
-        assert_eq!(told.as_deref(), Some("“Moth Lantern” wasn’t deleted"));
-        assert!(started.elapsed() < Duration::from_secs(4));
-        assert!(left.of_account(&base).is_empty());
+    #[tokio::test]
+    async fn signing_out_gives_up_removals_only_and_counts_each_of_them_once() {
+        for (answer, known) in [(still_there(true), 1), (unknown_song(), 0)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (base, _) = curation_server(move |path| match path {
+                path if path.contains("guard-preview") => answer.clone(),
+                _ => Some((503, serde_json::json!({}))),
+            })
+            .await;
+            let (core, left) = signed_in(tmp.path(), &base).await;
+            let deleted = leaving_song("deleted");
+            hand_over(&core, &left, &base, &deleted, Removal::Delete).await.unwrap();
+            for id in ["one", "two"] {
+                hand_over(&core, &left, &base, &leaving_song(id), Removal::Drop).await.unwrap();
+            }
+            hand_over(&core, &left, &base, &leaving_song("three"), Removal::Hide).await.unwrap();
 
-        for id in ["one", "two"] {
-            enqueue_removal(&core, &leaving_song(id), Removal::Drop).await.unwrap();
+            let given_up = end_removals(&core, async {}, &asking(&base), &left, &base).await;
+            assert_eq!((given_up.known.len(), given_up.others), (known, 2));
+            let kept = core.pending_outbox().await.unwrap();
+            assert_eq!(kept.iter().map(|row| row.kind.as_str()).collect::<Vec<_>>(), ["star", "rate"]);
         }
-        enqueue_removal(&core, &leaving_song("three"), Removal::Hide).await.unwrap();
-        let told = end_removals(&core, async {}, &left, &base, t).await;
-        assert_eq!(told.as_deref(), Some("2 songs weren’t removed"));
-        assert!(core.pending_outbox().await.unwrap().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn signing_out_takes_two_seconds_at_most_and_calls_nothing_lost_without_an_answer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (base, _) = curation_server(|_| None).await;
+        let (core, left) = signed_in(tmp.path(), &base).await;
+        let started = Instant::now();
+        let work = |item, removal| {
+            let work = send_last_removal(core.clone(), left.clone(), base.clone(), item, removal);
+            async move { drop(tokio::time::timeout(LEAVE_LIMIT, work).await) }
+        };
+        let (deleted, dropped) = (leaving_song("deleted"), leaving_song("dropped"));
+        let open = [work(deleted.clone(), Removal::Delete), work(dropped.clone(), Removal::Drop)];
+        let leaving = async { drop(futures::future::join_all(open).await) };
+        let given_up = end_removals(&core, leaving, &asking(&base), &left, &base).await;
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert_eq!((given_up.known.as_slice(), given_up.others), (&[(dropped, Removal::Drop)][..], 0));
+        assert!(left.of_account(&base).contains(&(deleted, Removal::Delete)));
     }
 
     #[tokio::test]

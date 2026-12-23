@@ -283,6 +283,7 @@ open class FakeCoreClient : CoreClient {
     override suspend fun connectWs(heartbeatIntervalSecs: ULong) = Unit
     override suspend fun deadLetterOutbox(): List<FfiOutboxRow> = emptyList()
     override suspend fun takeRefusedRemoval(songId: String): Boolean = false
+    override suspend fun drainOutboxLast() = Unit
     override suspend fun clearTransferHistory(items: List<String>): UInt = 0u
     override suspend fun discardDownloads(item: String, scope: String): FfiDiscardReply =
         throw UnsupportedOperationException()

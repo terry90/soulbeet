@@ -2090,6 +2090,14 @@ fn deletion_of(song_id: &str) -> OutboxMutation {
     }
 }
 
+fn favorite(song_id: &str) -> OutboxMutation {
+    OutboxMutation::Star {
+        song_id: song_id.to_string(),
+        starred: true,
+        discovery_track_id: None,
+    }
+}
+
 #[tokio::test]
 async fn a_refused_removal_brings_the_song_back_and_is_never_sent_again() {
     let state = Arc::new(StubState::default());
@@ -2115,24 +2123,35 @@ async fn a_refused_removal_brings_the_song_back_and_is_never_sent_again() {
 }
 
 #[tokio::test]
-async fn nothing_that_waits_for_the_server_reaches_the_next_account() {
+async fn signing_out_gives_up_only_drops_and_deletions() {
     let state = Arc::new(StubState::default());
     let dir = TempDir::new().unwrap();
     let core = synced_core(&dir, &state).await;
 
     core.enqueue_mutation(deletion_of("s3")).await.unwrap();
-    core.enqueue_mutation(OutboxMutation::Star {
-        song_id: "s1".to_string(),
-        starred: true,
-        discovery_track_id: None,
-    })
-    .await
-    .unwrap();
-    assert_eq!(core.discard_outbox().await.unwrap(), 1, "one song was to be removed");
+    core.enqueue_mutation(favorite("s1")).await.unwrap();
+    assert_eq!(core.discard_removals().await.unwrap(), ["s3"]);
+    let left = core.pending_outbox().await.unwrap();
+    assert_eq!(left.iter().map(|row| row.kind.as_str()).collect::<Vec<_>>(), ["star"]);
     core.drain_outbox().await.unwrap();
-    assert!(state.curation_log.lock().await.is_empty());
+    assert_eq!(*state.curation_log.lock().await, ["star:s1:true"]);
     core.sync_now(false).await.unwrap();
     assert!(get_track(core.pool(), "s3").await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn the_last_try_before_signing_out_waits_for_nothing() {
+    let state = Arc::new(StubState::default());
+    let dir = TempDir::new().unwrap();
+    let core = synced_core(&dir, &state).await;
+
+    state.fail_star_409_retryable.store(true, Ordering::SeqCst);
+    core.enqueue_mutation(favorite("s1")).await.unwrap();
+    core.drain_outbox().await.unwrap();
+    state.fail_star_409_retryable.store(false, Ordering::SeqCst);
+    assert_eq!(core.drain_outbox().await.unwrap().remaining, 1, "its next turn is later");
+    assert_eq!(core.drain_outbox_last(&AtomicBool::new(false)).await.unwrap().remaining, 0);
+    assert_eq!(*state.curation_log.lock().await, ["star:s1:true"]);
 }
 
 #[tokio::test]

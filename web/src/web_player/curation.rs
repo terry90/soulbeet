@@ -3,6 +3,7 @@
 
 use dioxus::logger::tracing::warn;
 use dioxus::prelude::*;
+use futures::future::{select, Either};
 use shared::client::{
     CurationAction, DropAlbumRequest, DropTrackRequest, KeepTrackRequest, RateTrackRequest,
     StarTrackRequest,
@@ -49,6 +50,15 @@ fn may_still_arrive(error: &ServerFnError) -> bool {
         ServerFnError::Request(_) => true,
         ServerFnError::ServerError { code, .. } => matches!(code, 401 | 429 | 502 | 503 | 504),
         _ => false,
+    }
+}
+
+/// Whether the server still has a song that was to be deleted. None if it cannot tell now.
+async fn server_still_has(auth: Auth, song_id: &str) -> Option<bool> {
+    match &auth.call(api::curation_guard_preview(song_id.to_string())).await {
+        Ok(preview) => still_in_library(Ok(preview)),
+        Err(ServerFnError::ServerError { details, .. }) => still_in_library(Err(details.as_ref())),
+        Err(_) => None,
     }
 }
 
@@ -799,6 +809,10 @@ impl WebStudioContext {
                 self.pending_drops.write().show(&item);
             }
             Err(e) => {
+                if auth.session_ended() {
+                    // The page leaves for the login, and its message with it.
+                    waiting_removals::remember(&user_id, &item, removal);
+                }
                 self.bring_back(player, &item, removal, cut);
                 let t = current_translator();
                 self.show_toast(removal.failure(t, &item.title, &failure_reason(&e, t)));
@@ -828,6 +842,9 @@ impl WebStudioContext {
                 self.notify_mix_drop_committed(&item.song_id, item.discovery_track_id.as_deref());
             }
             Err(e) => {
+                if auth.session_ended() {
+                    waiting_removals::remember(&user_id, &item, Removal::Hide);
+                }
                 self.bring_back(player, &item, Removal::Hide, cut);
                 let t = current_translator();
                 self.show_toast(Removal::Hide.failure(t, &item.title, &failure_reason(&e, t)));
@@ -864,16 +881,37 @@ impl WebStudioContext {
             waiting_removals::remember(&user_id, item, *removal);
         }
         self.undo.flush().await;
+        let mut unsent = Vec::new();
+        for (item, removal) in waiting_removals::of_listener(&user_id).0 {
+            if removal == Removal::Delete {
+                // It may have arrived without an answer. Without a word from the server it stays
+                // written down for this listener.
+                let asked = Box::pin(server_still_has(auth, &item.song_id));
+                match select(asked, Box::pin(ui::sleep_ms(1_000))).await {
+                    Either::Left((Some(true), _)) => {}
+                    Either::Left((Some(false), _)) => {
+                        waiting_removals::forget(&user_id, &item);
+                        continue;
+                    }
+                    _ => continue,
+                }
+            }
+            unsent.push((item, removal));
+        }
         // Offline sign-out never blocks, hence the short timeout.
         crate::push_bridge::best_effort_unregister_push_on_server(1500).await;
         let ended = auth.logout().await;
-        let unsent = waiting_removals::take(&user_id);
         if ended.is_err() {
             // The session goes on, and so do its Drops.
-            for (item, removal) in unsent.iter().filter(|(_, r)| *r == Removal::Drop) {
-                waiting_removals::remember(&user_id, item, *removal);
+            for (item, removal) in waiting_removals::of_listener(&user_id).0 {
+                if removal != Removal::Drop {
+                    waiting_removals::forget(&user_id, &item);
+                }
             }
             return ended;
+        }
+        for (item, _) in &unsent {
+            waiting_removals::forget(&user_id, item);
         }
         self.pending_drops.set(Default::default());
         crate::push_bridge::unsubscribe_local_best_effort();
@@ -919,17 +957,10 @@ impl WebStudioContext {
                 continue;
             }
             // The page may only have missed the answer. Then the song is gone.
-            let mut there = Some(true);
-            if removal == Removal::Delete {
-                let preview = api::curation_guard_preview(item.song_id.clone());
-                there = match &auth.call(preview).await {
-                    Ok(preview) => still_in_library(Ok(preview)),
-                    Err(ServerFnError::ServerError { details, .. }) => {
-                        still_in_library(Err(details.as_ref()))
-                    }
-                    Err(_) => None,
-                };
-            }
+            let there = match removal {
+                Removal::Delete => server_still_has(auth, &item.song_id).await,
+                _ => Some(true),
+            };
             let Some(there) = there else { continue };
             waiting_removals::forget(&user_id, &item);
             if there {

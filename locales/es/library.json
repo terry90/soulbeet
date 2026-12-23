@@ -44,6 +44,10 @@
     "one": "No se quitó {count} canción",
     "other": "No se quitaron {count} canciones"
   },
+  "undo.changes_not_saved": {
+    "one": "No se guardó {count} cambio",
+    "other": "No se guardaron {count} cambios"
+  },
   "modal.ok": "OK",
   "modal.select_all": "Seleccionar todo",
   "modal.deselect_all": "Deseleccionar todo",

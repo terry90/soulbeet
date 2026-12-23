@@ -4,10 +4,12 @@ import android.app.Application
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -38,11 +40,15 @@ import org.soulbeet.app.data.DeleteGuardPreviewUi
 import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.SoulbeetApiClient
 import org.soulbeet.app.data.StoredAuthKind
+import org.soulbeet.core.FfiDrainReport
 import org.soulbeet.core.FfiOutboxMutation
+import org.soulbeet.core.FfiOutboxRow
+import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.SoulbeetMediaRepository
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 
 /** What happens to removals that can still be undone when the app closes or the listener signs out. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -57,6 +63,17 @@ class LeavingViewModelTest {
 
     @Volatile
     private var reachable = true
+
+    /** The server no longer has the songs. */
+    @Volatile
+    private var songsAreGone = false
+
+    @Volatile
+    private var answersGetLost = false
+
+    /** Every request waits for it. */
+    @Volatile
+    private var held = CountDownLatch(0)
 
     private val signedIn = PersistedAppConfig(
         serverUrl = "https://soulbeet.example.com",
@@ -73,12 +90,15 @@ class LeavingViewModelTest {
                 throw IOException("unreachable")
             }
             asked += request.url.encodedPath
+            held.await()
+            val isDeletion = request.url.encodedPath == "/api/curation/drop"
+            if (answersGetLost && isDeletion) throw IOException("the answer got lost")
             Response.Builder()
                 .request(request)
                 .protocol(Protocol.HTTP_1_1)
-                .code(200)
+                .code(if (songsAreGone) 409 else 200)
                 .message("OK")
-                .body("""{"can_delete":true}""".toResponseBody("application/json".toMediaType()))
+                .body((if (songsAreGone) UNKNOWN_SONG else """{"can_delete":true}""").toResponseBody("application/json".toMediaType()))
                 .build()
         }.build(),
     )
@@ -98,12 +118,33 @@ class LeavingViewModelTest {
         Dispatchers.resetMain()
     }
 
+    /** Keeps what the outbox took until [answer] comes. */
+    private class SlowCore(private val core: ConnectRemoteControlTest.StubCoreClient) : CoreClient by core {
+        val answer = CompletableDeferred<Unit>()
+        override suspend fun drainOutbox(): FfiDrainReport {
+            answer.await()
+            return core.drainOutbox()
+        }
+        override suspend fun drainOutboxLast() = answer.await()
+        override suspend fun pendingOutbox() = core.enqueuedMutations.filterNot { answer.isCompleted }.mapIndexed { at, change ->
+            val (kind, songId) = when (change) {
+                is FfiOutboxMutation.Drop -> "drop" to change.songId
+                is FfiOutboxMutation.Star -> "star" to change.songId
+                is FfiOutboxMutation.Rate -> "rate" to change.songId
+                else -> error("not expected here")
+            }
+            FfiOutboxRow(at.toLong(), "$at", kind, songId, "{}", 0L, 0L, null, 0L, false)
+        }
+    }
+
     private suspend fun start(
         account: PersistedAppConfig = signedIn,
+        wrap: (ConnectRemoteControlTest.StubCoreClient) -> CoreClient = { it },
     ): Pair<MainViewModel, ConnectRemoteControlTest.StubCoreClient> {
         val vm = ViewModelProvider(store, ViewModelProvider.AndroidViewModelFactory(app))[MainViewModel::class.java]
         val core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
-        vm.coreClientProvider = { core }
+        val client = wrap(core)
+        vm.coreClientProvider = { client }
         vm.ioDispatcher = testDispatcher
         vm.queueCuts = FakeQueueCuts()
         vm.apiClient = api
@@ -120,6 +161,12 @@ class LeavingViewModelTest {
 
     private fun TestScope.dropAndDelete(vm: MainViewModel) {
         vm.dropDiscoveryTrackWithUndo("s1", "Moth Lantern", "d1")
+        delete(vm)
+        runCurrent()
+        advanceTimeBy(1_000)
+    }
+
+    private fun delete(vm: MainViewModel) {
         vm.confirmGuardedRemoval(
             DeleteGuardPreviewUi(
                 songId = "s2",
@@ -134,8 +181,6 @@ class LeavingViewModelTest {
                 blockReason = null,
             ),
         )
-        runCurrent()
-        advanceTimeBy(1_000)
     }
 
     private suspend fun waitUntil(done: () -> Boolean) = withContext(Dispatchers.IO) {
@@ -223,11 +268,108 @@ class LeavingViewModelTest {
         dropAndDelete(vm)
         vm.disconnectSession()
         vm.disconnectSessionJob?.join()
-        assertEquals("2 songs weren’t removed", vm.uiState.value.notice?.message)
+        assertEquals("2 changes weren’t saved", vm.uiState.value.notice?.message)
         reachable = true
         advanceTimeBy(20_000)
         vm.settleWaitingRemovals(signedIn)
         assertEquals(emptyList<FfiOutboxMutation>(), core.enqueuedMutations)
         assertTrue(asked.none { "curation" in it })
+    }
+
+    /** The five seconds of a deletion are over, and the server takes its time with it. */
+    private suspend fun TestScope.deleteSlowly(): Pair<MainViewModel, SlowCore> {
+        lateinit var slow: SlowCore
+        val (vm, core) = start { SlowCore(it).also { made -> slow = made } }
+        delete(vm)
+        advanceTimeBy(5_100)
+        waitUntil { core.enqueuedMutations.size == 1 }
+        return vm to slow
+    }
+
+    @Test
+    fun aDeletionOnItsWayIsNeverCalledLost() = runTest(testDispatcher) {
+        val (_, slow) = deleteSlowly()
+        store.clear()
+        val (next, _) = start { slow }
+        next.settleWaitingRemovals(signedIn)
+        runCurrent()
+        assertNull("the outbox still has it", next.uiState.value.notice)
+
+        slow.answer.complete(Unit)
+        songsAreGone = true
+        next.settleWaitingRemovals(signedIn)
+        runCurrent()
+        assertNull("the server took it", next.uiState.value.notice)
+    }
+
+    @Test
+    fun aDeletionTheOutboxGaveUpIsToldAtTheNextStart() = runTest(testDispatcher) {
+        deleteSlowly()
+        store.clear()
+        reachable = false
+        val (next, _) = start()
+        next.settleWaitingRemovals(signedIn)
+        assertNull("nobody can tell yet", next.uiState.value.notice)
+        reachable = true
+        next.settleWaitingRemovals(signedIn)
+        runCurrent()
+        assertEquals("“Slow Harbour” wasn’t deleted", next.uiState.value.notice?.message)
+    }
+
+    @Test
+    fun theNextScreenWaitsForWhatTheLastOneSends() = runTest(testDispatcher) {
+        held = CountDownLatch(1)
+        val (vm, _) = start()
+        dropAndDelete(vm)
+        store.clear()
+        waitUntil { asked.count { it == "/api/curation/drop" } == 2 }
+        val (next, core) = start()
+        val settled = launch { next.settleWaitingRemovals(signedIn) }
+        runCurrent()
+        held.countDown()
+        settled.join()
+        runCurrent()
+        assertEquals(emptyList<FfiOutboxMutation>(), core.enqueuedMutations)
+        assertNull(next.uiState.value.notice)
+        assertEquals("once", 2, asked.count { it == "/api/curation/drop" })
+    }
+
+    @Test
+    fun signingOutWaitsForADeletionOnItsWay() = runTest(testDispatcher) {
+        val (vm, slow) = deleteSlowly()
+        vm.disconnectSession()
+        runCurrent()
+        slow.answer.complete(Unit)
+        vm.disconnectSessionJob?.join()
+        assertNull(vm.uiState.value.notice)
+    }
+
+    @Test
+    fun signingOutCountsEveryChangeOnce() = runTest(testDispatcher) {
+        val (vm, slow) = deleteSlowly()
+        slow.enqueueMutation(FfiOutboxMutation.Star("s8", null))
+        slow.enqueueMutation(FfiOutboxMutation.Rate("s9", 4u, null))
+        vm.disconnectSession()
+        vm.disconnectSessionJob?.join()
+        assertEquals("3 changes weren’t saved", vm.uiState.value.notice?.message)
+    }
+
+    @Test
+    fun signingOutStaysSilentAboutADeletionThatArrived() = runTest(testDispatcher) {
+        answersGetLost = true
+        songsAreGone = true
+        val (vm, _) = start()
+        delete(vm)
+        runCurrent()
+        vm.ioDispatcher = Dispatchers.IO
+        vm.disconnectSession()
+        vm.disconnectSessionJob?.join()
+        assertTrue(asked.any { it == "/api/curation/drop" })
+        assertNull(vm.uiState.value.notice)
+    }
+
+    private companion object {
+        const val UNKNOWN_SONG =
+            """{"code":409,"data":{"ServerError":{"code":409,"details":{"code":"unknown_handle"}}}}"""
     }
 }

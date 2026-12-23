@@ -42,9 +42,12 @@ impl WaitingRemovals {
         });
     }
 
-    pub fn forget(&mut self, user_id: &str, item: &PendingDropItem) {
+    /// False if nothing was written down.
+    pub fn forget(&mut self, user_id: &str, item: &PendingDropItem) -> bool {
+        let before = self.0.len();
         self.0
             .retain(|other| other.item != *item || other.user_id != user_id);
+        self.0.len() < before
     }
 
     /// What one listener left, and how long until none of it can be undone any more.
@@ -57,13 +60,6 @@ impl WaitingRemovals {
             .clamp(0, UNDO_MS as i64 + GRACE_MS);
         let found = mine().map(|waiting| (waiting.item.clone(), waiting.removal));
         (found.collect(), wait as u32)
-    }
-
-    /// Hands over what one listener left and forgets it.
-    pub fn take(&mut self, user_id: &str) -> Vec<(PendingDropItem, Removal)> {
-        let found = self.of_listener(user_id, 0).0;
-        self.0.retain(|waiting| waiting.user_id != user_id);
-        found
     }
 }
 
@@ -120,9 +116,9 @@ mod tests {
         assert_eq!(waiting.of_listener("anna", 90_000), (of_anna.clone(), 0));
         assert_eq!(waiting.of_listener("clara", 0), (Vec::new(), 0));
 
-        assert_eq!(waiting.take("anna"), of_anna);
-        assert!(waiting.take("anna").is_empty() && !waiting.is_empty());
-        waiting.forget("ben", &item("a"));
+        assert!(waiting.forget("anna", &item("a")) && !waiting.forget("anna", &item("a")));
+        assert_eq!(waiting.of_listener("anna", 0).0, of_anna[1..]);
+        assert!(waiting.forget("anna", &item("b")) && waiting.forget("ben", &item("a")));
         assert!(waiting.is_empty());
     }
 

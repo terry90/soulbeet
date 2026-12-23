@@ -655,7 +655,7 @@ class SoulbeetApiClient(
         return postCuration(config, "drop", song)
     }
 
-    // Interruptible, because closing the app and signing out only wait for a moment.
+    // Both are interruptible, because closing the app and signing out only wait for a moment.
     private suspend fun postCuration(config: PersistedAppConfig, action: String, body: JSONObject): Boolean =
         runInterruptible(Dispatchers.IO) {
             runCatching {
@@ -669,7 +669,7 @@ class SoulbeetApiClient(
         }
 
     /** Whether the server still has a song that was to be deleted. Null if it cannot tell now. */
-    suspend fun hasSong(config: PersistedAppConfig, songId: String): Boolean? = withContext(Dispatchers.IO) {
+    suspend fun hasSong(config: PersistedAppConfig, songId: String): Boolean? = runInterruptible(Dispatchers.IO) {
         runCatching {
             val url = "${normalizeBaseUrl(config.serverUrl)}/api/curation/guard-preview".toHttpUrlOrNull()!!
                 .newBuilder().addPathSegment(songId).build()

@@ -1416,7 +1416,8 @@ class MainViewModel @JvmOverloads constructor(
     val vibeStudioState: StateFlow<VibeStudioUiState> = vibeStudioController.state
 
     private val undoHost = UndoHost(timerScope = viewModelScope, commitScope = appScope)
-    private val waitingRemovals = WaitingRemovalStore(application)
+    private val waitingRemovals = soulbeetApp?.waitingRemovals ?: WaitingRemovalStore(application)
+    private val settling = Mutex()
     private var nextQueueUndo = 0L
 
     init {
@@ -1863,7 +1864,6 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     override fun onCleared() {
-        // Flush any in-flight 5-second Undo drop on application scope using identical PendingDropMode logic.
         stopDiscoveryProgressPolling()
         notificationsFetchJob?.cancel()
         sharedBatchJob?.cancel()
@@ -1875,8 +1875,7 @@ class MainViewModel @JvmOverloads constructor(
         remotePositionTickerJob?.cancel()
         remotePositionTickerJob = null
         sourcePicks.clear()
-        noteOpenRemovals(_uiState.value.config)
-        undoHost.leave()
+        leaveRemovals(_uiState.value.config)
         linkDeviceController.close()
         SoulbeetMediaRepository.shared.setRemoteControlling(false)
         if (mediaBridge.onMusicChosen === musicChosen) mediaBridge.onMusicChosen = null
@@ -6552,41 +6551,75 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    /** Sends what can still be undone and writes it down until that got through. */
+    private fun leaveRemovals(cfg: PersistedAppConfig): Job {
+        _uiState.value.removals
+            .filter { undoHost.isOpen(it.undoKey) }
+            .forEach { waitingRemovals.remember(accountOf(cfg), it) }
+        return undoHost.leave().also { waitingRemovals.leaving = it }
+    }
+
     /**
-     * Gives the server what is left while the sign-in still counts. What does not get through is
-     * given up, so that nothing reaches the next account. Returns what the listener has to hear.
+     * Gives the server what is left while the sign-in still counts. The library of this device goes
+     * with the session, so what does not get through is given up. Returns what the listener has to
+     * hear about that.
      */
     private suspend fun endRemovals(cfg: PersistedAppConfig): String? {
-        noteOpenRemovals(cfg)
-        val leaving = undoHost.leave()
+        val account = accountOf(cfg)
+        val leaving = leaveRemovals(cfg)
         val core = coreClientProvider()
-        withTimeoutOrNull(UndoHost.LEAVE_LIMIT_MS) { runCatching { core?.drainOutbox() } }
+        withTimeoutOrNull(UndoHost.LEAVE_LIMIT_MS) { runCatching { core?.drainOutboxLast() } }
         leaving.join()
-        val queued = runCatching { core?.pendingOutbox() }.getOrNull().orEmpty().count { it.kind == "drop" }
-        val unsent = waitingRemovals.take(accountOf(cfg))
-        _uiState.update { it.copy(removals = emptyList()) }
-        return notRemovedNotice(LocalizedContext.wrapSaved(appContext), unsent, queued)
-    }
-
-    /** Before the app closes, so that the next start can say which deletions did not happen. */
-    private fun noteOpenRemovals(cfg: PersistedAppConfig) {
-        _uiState.value.removals.forEach { waitingRemovals.remember(accountOf(cfg), it) }
-    }
-
-    /** Takes up what the last run left. Drops go on their way, deletions never do. */
-    internal suspend fun settleWaitingRemovals(cfg: PersistedAppConfig) {
-        val (drops, others) = withContext(ioDispatcher) { waitingRemovals.ofAccount(accountOf(cfg)) }
-            .filterNot { waitsForUndo(it.ids) }
-            .partition { it.mode == PendingDropMode.DropDiscovery }
-        drops.forEach { commitDropMutation(it) }
-        if (cfg.offlineOnly) return
-        val lost = others.filter { action ->
-            val there = if (action.mode == PendingDropMode.UnstarAndHide) true else apiClient.hasSong(cfg, action.trackId)
-            if (there != null) waitingRemovals.forget(accountOf(cfg), action)
-            there == true
+        val noted = waitingRemovals.ofAccount(account)
+        val changes = runCatching { core?.pendingOutbox() }.getOrNull().orEmpty()
+            .count { row -> row.kind != "drop" || noted.none { it.trackId == row.songId } }
+        val arrived = ConcurrentHashMap.newKeySet<PendingDropAction>()
+        // A deletion may have arrived without an answer.
+        withContext(ioDispatcher) {
+            withTimeoutOrNull(LAST_QUESTION_MS) {
+                noted.filter { it.mode == PendingDropMode.DeleteFromLibrary && !cfg.offlineOnly }.forEach { action ->
+                    launch { if (apiClient.hasSong(cfg, action.trackId) == false) arrived += action }
+                }
+            }
         }
-        notRemovedNotice(LocalizedContext.wrapSaved(appContext), lost)?.let(::showNotice)
+        noted.forEach { waitingRemovals.forget(account, it) }
+        _uiState.update { it.copy(removals = emptyList()) }
+        val lost = changes + noted.size - arrived.size
+        if (lost == 0) return null
+        return LocalizedContext.wrapSaved(appContext).resources
+            .getQuantityString(R.plurals.undo_changes_not_saved, lost, lost)
     }
+
+    /**
+     * Takes up what the last run left. Drops go on their way, deletions never do: of those the
+     * listener hears once the server says that the song is still there.
+     */
+    internal suspend fun settleWaitingRemovals(cfg: PersistedAppConfig) {
+        settling.withLock {
+            waitingRemovals.leaving?.join()
+            val core = coreClientProvider() ?: return
+            val account = accountOf(cfg)
+            val (drops, others) = withContext(ioDispatcher) { waitingRemovals.ofAccount(account) }
+                .filterNot { waitsForUndo(it.ids) }
+                .partition { it.mode == PendingDropMode.DropDiscovery }
+            drops.forEach { commitDropMutation(it) }
+            if (cfg.offlineOnly) return
+            val lost = others.filter { action ->
+                if (isOnItsWay(core, action)) return@filter false
+                val there = action.mode == PendingDropMode.UnstarAndHide ||
+                    (apiClient.hasSong(cfg, action.trackId) ?: return@filter false)
+                waitingRemovals.forget(account, action) && there && !waitsForUndo(action.ids)
+            }
+            // A retry of the failed changes must not delete it after all.
+            lost.forEach { runCatching { core.takeRefusedRemoval(it.trackId) } }
+            notRemovedNotice(LocalizedContext.wrapSaved(appContext), lost)?.let(::showNotice)
+        }
+    }
+
+    /** Whether a Drop or deletion of the song still waits for the server. */
+    private suspend fun isOnItsWay(core: CoreClient, action: PendingDropAction): Boolean =
+        runCatching { core.pendingOutbox() }.getOrNull()
+            ?.any { it.kind == "drop" && it.songId == action.trackId } ?: true
 
     private fun undoRemoval(action: PendingDropAction) {
         waitingRemovals.forget(accountOf(_uiState.value.config), action)
@@ -7007,7 +7040,9 @@ class MainViewModel @JvmOverloads constructor(
 
     internal suspend fun commitDropMutation(action: PendingDropAction) {
         val account = accountOf(_uiState.value.config)
+        val isDeletion = action.mode == PendingDropMode.DeleteFromLibrary
         try {
+            if (isDeletion) waitingRemovals.remember(account, action)
             val core = coreClientProvider() ?: return
             val keysToRelease = listOfNotNull(action.trackId, action.discoveryTrackId)
                 .filter { it.isNotBlank() }
@@ -7023,8 +7058,9 @@ class MainViewModel @JvmOverloads constructor(
                     }
                 }.isSuccess
             }
-            // From here the outbox keeps it, or it failed for good.
-            waitingRemovals.forget(account, action)
+            // From here the outbox keeps it, or it failed for good. The note of a deletion stays
+            // until the server has answered.
+            if (!isDeletion || !enqueued) waitingRemovals.forget(account, action)
             if (!enqueued) {
                 bringBack(action)
                 hiddenTriageIds.update { it - keysToRelease }
@@ -7075,6 +7111,7 @@ class MainViewModel @JvmOverloads constructor(
                 // Its row left the library here and comes back with the next sync.
                 scheduleCoreDomainSync(delayMs = 0L)
             }
+            if (isDeletion && !isOnItsWay(core, action)) waitingRemovals.forget(account, action)
             refreshLibrarySnapshot()
             if (enqueued && keysToRelease.isNotEmpty()) {
                 hiddenTriageIds.update { it - keysToRelease }
@@ -10197,6 +10234,7 @@ class MainViewModel @JvmOverloads constructor(
             }
             if (synced) {
                 reconcileLocaleFromCore(activeCore, localeGenBefore)
+                settleWaitingRemovals(cfg)
             }
         }
     }
@@ -11423,6 +11461,9 @@ class MainViewModel @JvmOverloads constructor(
         private const val UNDO_DROPS = "drops"
         /** Nothing shortens the five seconds of a deletion, so several can wait. */
         private const val UNDO_DELETIONS = "deletions"
+
+        /** How long signing out asks what became of a deletion without an answer. */
+        private const val LAST_QUESTION_MS = 1_000L
         private const val MAX_KNOWN_QUEUE_TRACKS = 4_000
         private const val CONFIRMATION_DURATION_MS = 1_800L
         private const val INFO_NOTICE_DURATION_MS = 3_000L

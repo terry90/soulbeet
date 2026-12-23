@@ -46,6 +46,12 @@
     "many": "{count} треков не убраны",
     "other": "{count} трека не убраны"
   },
+  "undo.changes_not_saved": {
+    "one": "{count} изменение не сохранено",
+    "few": "{count} изменения не сохранены",
+    "many": "{count} изменений не сохранено",
+    "other": "{count} изменения не сохранено"
+  },
   "modal.ok": "ОК",
   "modal.select_all": "Выбрать все",
   "modal.deselect_all": "Снять выбор",

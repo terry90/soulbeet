@@ -44,6 +44,10 @@
     "one": "{count} Titel wurde nicht entfernt",
     "other": "{count} Titel wurden nicht entfernt"
   },
+  "undo.changes_not_saved": {
+    "one": "{count} Änderung wurde nicht gespeichert",
+    "other": "{count} Änderungen wurden nicht gespeichert"
+  },
   "modal.ok": "OK",
   "modal.select_all": "Alle auswählen",
   "modal.deselect_all": "Auswahl aufheben",

@@ -41,10 +41,12 @@ class WaitingRemovalTest {
         }
         val nextStart = WaitingRemovalStore(file)
         assertEquals(listOf(dropped, deleted), nextStart.ofAccount("anna"))
-        nextStart.forget("anna", dropped)
-        assertEquals(listOf(deleted), nextStart.take("anna"))
-        assertEquals(emptyList<PendingDropAction>(), nextStart.ofAccount("anna"))
-        assertEquals(listOf(dropped), nextStart.take("ben"))
+        assertTrue(nextStart.forget("anna", dropped))
+        assertFalse(nextStart.forget("anna", dropped))
+        assertEquals(listOf(deleted), nextStart.ofAccount("anna"))
+        nextStart.forget("anna", deleted)
+        assertEquals(listOf(dropped), nextStart.ofAccount("ben"))
+        nextStart.forget("ben", dropped)
         assertFalse(file.exists())
     }
 
@@ -64,7 +66,6 @@ class WaitingRemovalTest {
         assertEquals("“Slow Harbour” wasn’t deleted", notRemovedNotice(context, listOf(deleted)))
         assertEquals("“Moth Lantern” wasn’t dropped", notRemovedNotice(context, listOf(dropped)))
         assertEquals("2 songs weren’t removed", notRemovedNotice(context, listOf(dropped, deleted)))
-        assertEquals("2 songs weren’t removed", notRemovedNotice(context, listOf(dropped), queued = 1))
     }
 
     private val server = AnsweringServer()

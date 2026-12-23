@@ -891,10 +891,9 @@ impl SoulbeetCore {
         self.outbox.send_now(mutation).await
     }
 
-    /// Empties the outbox when the session ends, so that nothing reaches the next account. Returns
-    /// how many Drops and deletions that gives up.
-    pub async fn discard_outbox(&self) -> CoreResult<usize> {
-        self.outbox.discard().await
+    /// Gives up the Drops and deletions that wait when the session ends. Returns their songs.
+    pub async fn discard_removals(&self) -> CoreResult<Vec<String>> {
+        self.outbox.discard_removals().await
     }
 
     /// Whether the server refused to remove this song. It then comes back with the next sync, and
@@ -921,6 +920,11 @@ impl SoulbeetCore {
 
     pub async fn drain_outbox(&self) -> CoreResult<DrainReport> {
         self.outbox.drain().await
+    }
+
+    /// Tries everything once more before the session ends, whenever its next turn would have been.
+    pub async fn drain_outbox_last(&self, cancelled: &AtomicBool) -> CoreResult<DrainReport> {
+        self.outbox.drain_last(cancelled).await
     }
 
     pub async fn drain_outbox_cancellable(

@@ -4937,6 +4937,16 @@ impl SoulbeetCoreHandle {
         Ok(report)
     }
 
+    /// Tries everything once more before the session ends, whenever its next turn would have been.
+    pub async fn drain_outbox_last(&self) -> Result<(), FfiError> {
+        let core = self.core.clone();
+        self.run_async_cooperative(|cancel| async move {
+            core.drain_outbox_last(&cancel).await.map_err(FfiError::from)?;
+            Ok(())
+        })
+        .await
+    }
+
     // --- Unified Search & Android Auto ---
 
     pub async fn search(&self, query: String, limit: u32) -> Result<FfiSearchResults, FfiError> {

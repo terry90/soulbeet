@@ -21,12 +21,9 @@ impl RemovalFile {
         self.update(|waiting| waiting.remember(account, item, removal, now));
     }
 
-    pub fn forget(&self, account: &str, item: &PendingDropItem) {
-        self.update(|waiting| waiting.forget(account, item));
-    }
-
-    pub fn take(&self, account: &str) -> Vec<(PendingDropItem, Removal)> {
-        self.update(|waiting| waiting.take(account))
+    /// False if nothing was written down.
+    pub fn forget(&self, account: &str, item: &PendingDropItem) -> bool {
+        self.update(|waiting| waiting.forget(account, item))
     }
 
     pub fn of_account(&self, account: &str) -> Vec<(PendingDropItem, Removal)> {
@@ -92,10 +89,11 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600);
         }
 
-        next_start.forget("one", &item("a"));
-        assert_eq!(next_start.take("one"), [(item("b"), Removal::Delete)]);
+        assert!(next_start.forget("one", &item("a")));
+        assert_eq!(next_start.of_account("one"), [(item("b"), Removal::Delete)]);
+        assert!(next_start.forget("one", &item("b")));
         assert!(!file.0.exists());
-        assert!(next_start.take("one").is_empty());
+        assert!(!next_start.forget("one", &item("b")));
     }
 
     #[test]

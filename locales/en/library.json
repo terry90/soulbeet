@@ -44,6 +44,10 @@
     "one": "{count} song wasn’t removed",
     "other": "{count} songs weren’t removed"
   },
+  "undo.changes_not_saved": {
+    "one": "{count} change wasn’t saved",
+    "other": "{count} changes weren’t saved"
+  },
   "modal.ok": "OK",
   "modal.select_all": "Select all",
   "modal.deselect_all": "Deselect all",
