@@ -2468,7 +2468,7 @@ class MainViewModel @JvmOverloads constructor(
     /** From here on nothing of the account comes back. What is left to do ends without this screen as well. */
     fun disconnectSession() {
         if (!signOut.begin()) return
-        val account = _uiState.value.config
+        val account = _uiState.value.run { config.copy(offlineOnly = staysOffline) }
         noteRemovals(account)
         val savedLink = pendingDeepLinkSaveJob
         leaveAccount()
@@ -6601,12 +6601,19 @@ class MainViewModel @JvmOverloads constructor(
 
     /** The app closes or the session ends, so the outbox is too late for what is still open. */
     private suspend fun sendLastRemoval(cfg: PersistedAppConfig, action: PendingDropAction) {
-        if (cfg.offlineOnly || !apiClient.sendRemoval(cfg, action)) return
+        if (leavesOffline || !apiClient.sendRemoval(cfg, action)) return
         waitingRemovals.forget(accountOf(cfg), action)
         if (action.leavesLists && action.trackId.isNotBlank()) {
             runCatching { coreClientProvider()?.deleteTracksLocal(listOf(action.trackId)) }
         }
     }
+
+    /** Offline only is on or was just switched on. A press before that asks nothing of the server any more. */
+    private val AppUiState.staysOffline: Boolean
+        get() = if (offlineChange?.saving == true) offlineChange.on else config.offlineOnly
+
+    @Volatile
+    private var leavesOffline = false
 
     /** Sends what can still be undone and writes it down until that got through. */
     private fun leaveRemovals(cfg: PersistedAppConfig): Job {
@@ -6615,6 +6622,7 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     private fun noteRemovals(cfg: PersistedAppConfig) {
+        leavesOffline = _uiState.value.staysOffline
         _uiState.value.removals
             .filter { undoHost.isOpen(it.undoKey) }
             .forEach { waitingRemovals.remember(accountOf(cfg), it) }

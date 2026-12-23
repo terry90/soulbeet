@@ -262,6 +262,31 @@ class LeavingViewModelTest {
     }
 
     @Test
+    fun aDropWaitsWhenOfflineOnlyIsSwitchedOnBeforeTheAppCloses() = runTest(testDispatcher) {
+        for (isSaved in listOf(true, false)) {
+            asked.clear()
+            val saved = CompletableDeferred<Unit>()
+            val (vm, _) = start()
+            vm.setOfflineOnlyPrefAction = { saved.await() }
+            if (isSaved) saved.complete(Unit)
+            vm.dropDiscoveryTrackWithUndo("s1", "Moth Lantern", "d1")
+            runCurrent()
+            vm.setOfflineOnly(true)
+            runCurrent()
+            assertEquals(isSaved, vm.uiState.value.config.offlineOnly)
+            store.clear()
+            saved.complete(Unit)
+
+            val (next, core) = start()
+            next.settleWaitingRemovals(signedIn)
+            runCurrent()
+            assertEquals("saved: $isSaved", emptyList<String>(), asked.filter { "curation" in it })
+            assertEquals("s1", (core.enqueuedMutations.single() as FfiOutboxMutation.Drop).songId)
+            store.clear()
+        }
+    }
+
+    @Test
     fun signingOutSendsWhatIsOpenWhileTheSignInCounts() = runTest(testDispatcher) {
         val (vm, core) = start()
         dropAndDelete(vm)
