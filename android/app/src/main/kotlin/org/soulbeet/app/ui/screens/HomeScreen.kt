@@ -131,7 +131,9 @@ fun HomeScreen(
             onTriggerSync()
         },
         errorBottomPadding = listPadding.calculateBottomPadding(),
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .then(if (start == HomeStart.GUIDE) Modifier.leavesEmptyField(hold, state.firstSongsLink) else Modifier),
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),

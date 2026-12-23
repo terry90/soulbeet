@@ -1,6 +1,15 @@
 package org.soulbeet.app.ui
 
 import android.graphics.Color
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.click
+import androidx.compose.ui.geometry.Offset
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.ViewCompat
+import androidx.core.graphics.Insets
+import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
@@ -374,6 +383,7 @@ class FirstSongsScreenTest {
     }
 
     @Test
+    @Config(qualifiers = "+qwerty")
     fun theFocusInTheFieldKeepsTheGuideUntilTheSongsWereAskedFor() {
         compose.mainClock.autoAdvance = false
         open()
@@ -650,5 +660,56 @@ class FirstSongsScreenTest {
             previewButton.assertExists(what)
             field.assert(hasText(link))
         }
+    }
+
+    /** As the keyboard on the screen takes [height] pixels, or none. */
+    private fun softKeyboard(height: Int) = compose.runOnUiThread {
+        val insets = WindowInsetsCompat.Builder()
+            .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, height))
+            .setVisible(WindowInsetsCompat.Type.ime(), height > 0)
+            .build()
+        // Straight to the view of Compose: the window around it keeps insets for itself here.
+        val page = compose.activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ViewGroup
+        ViewCompat.dispatchApplyWindowInsets(page.getChildAt(0), insets)
+    }
+
+    @Test
+    fun theFocusInAnEmptyFieldCountsOnlyWhileTheKeyboardIsOpen() {
+        compose.mainClock.autoAdvance = false
+        open()
+        field.performClick()
+        softKeyboard(600)
+        pass(4_000)
+        state.value = home(3uL)
+        pass(4_000)
+        previewButton.assertExists()
+        softKeyboard(0)
+        pass(2_000)
+        assertEquals(false, exists("Preview tracks"))
+    }
+
+    @Test
+    @Config(qualifiers = "+qwerty")
+    fun aPressOutsideTheGuideTakesTheFocusOutOfAnEmptyFieldOnly() {
+        compose.mainClock.autoAdvance = false
+        val elsewhere = {
+            val find = compose.onNode(hasText("Find a song") and hasClickAction()).getUnclippedBoundsInRoot()
+            compose.onRoot().performTouchInput { click(Offset(centerX, find.bottom.toPx() + 40.dp.toPx())) }
+        }
+        open()
+        field.performClick()
+        field.performTextInput(link)
+        pass(100)
+        elsewhere()
+        pass(100)
+        field.assertIsFocused()
+        field.performTextClearance()
+        pass(100)
+        elsewhere()
+        pass(4_000)
+        field.assertIsNotFocused()
+        state.value = home(3uL)
+        pass(2_000)
+        assertEquals(false, exists("Preview tracks"))
     }
 }

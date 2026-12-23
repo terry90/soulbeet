@@ -1,5 +1,6 @@
 package org.soulbeet.app.ui.screens
 
+import android.content.res.Configuration
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -44,6 +45,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -72,10 +74,12 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -148,14 +152,16 @@ private const val SETTLE_MS = 3_000L
 
 /**
  * One rule for when the guide may leave, the same as in `hold.rs` of the website and the desktop
- * app. Whether it is in use is asked of what is in it now: the focus, a touch a moment ago, a link
- * in its field. Then it stays, whatever the library does.
+ * app. Whether it is in use is asked of what is in it now: the focus while something can be typed,
+ * a touch a moment ago, a link in its field. Then it stays, whatever the library does.
  */
 @Stable
 internal class GuideHold {
-    private var touches by mutableIntStateOf(0)
+    var touches by mutableIntStateOf(0)
+        private set
     private var touched by mutableStateOf(false)
-    private var focused by mutableStateOf(false)
+    var hasFocus by mutableStateOf(false)
+        private set
 
     fun touch() {
         touched = true
@@ -163,16 +169,49 @@ internal class GuideHold {
     }
 
     fun focus(inside: Boolean) {
-        focused = inside
+        hasFocus = inside
     }
 
-    fun isInUse(link: String): Boolean = touched || focused || link.isNotBlank()
+    fun isInUse(link: String, typing: Boolean): Boolean = touched || (hasFocus && typing) || link.isNotBlank()
 
     @Composable
     fun Expire() {
         LaunchedEffect(touches) {
             delay(IN_USE_MS)
             touched = false
+        }
+    }
+}
+
+/** Compose leaves the focus in a field after the keyboard is gone. */
+@Composable
+private fun canType(): Boolean {
+    val keyboard = WindowInsets.ime
+    val density = LocalDensity.current
+    val shown by remember(keyboard, density) { derivedStateOf { keyboard.getBottom(density) > 0 } }
+    val device = LocalConfiguration.current
+    return shown || (
+        device.keyboard != Configuration.KEYBOARD_NOKEYS &&
+            device.hardKeyboardHidden != Configuration.HARDKEYBOARDHIDDEN_YES
+        )
+}
+
+/** As a browser does: a press beside the guide takes the focus out of it, while its field is empty. */
+@Composable
+internal fun Modifier.leavesEmptyField(hold: GuideHold, link: String): Modifier {
+    val focus = LocalFocusManager.current
+    val empty by rememberUpdatedState(link.isBlank())
+    return pointerInput(hold) {
+        awaitPointerEventScope {
+            while (true) {
+                // The guide counts its touches between these two passes.
+                awaitPointerEvent(PointerEventPass.Initial)
+                val before = hold.touches
+                val event = awaitPointerEvent(PointerEventPass.Main)
+                if (event.type == PointerEventType.Press && hold.touches == before && hold.hasFocus && empty) {
+                    focus.clearFocus()
+                }
+            }
         }
     }
 }
@@ -227,7 +266,8 @@ internal fun homeStart(state: AppUiState, hasShelves: Boolean, hold: GuideHold, 
             hadMusic = false
         }
     }
-    val stands = (songs == LibrarySongs.NONE && !settling) || (stood && hold.isInUse(state.firstSongsLink))
+    val typing = canType()
+    val stands = (songs == LibrarySongs.NONE && !settling) || (stood && hold.isInUse(state.firstSongsLink, typing))
     val start = when {
         // Nothing in the guide works in Offline Only. It comes back with what was typed in it.
         stands && !state.config.offlineOnly -> HomeStart.GUIDE
