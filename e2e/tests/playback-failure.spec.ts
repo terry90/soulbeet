@@ -129,8 +129,8 @@ async function stageAlbum(page: Page, { discovery = false } = {}) {
     soulbeet,
     /** What the page asked for since the last look. */
     asked: () => asked.splice(0),
-    /** The answers that Soulbeet still owes. */
-    sayWhere: () => Promise.all(questions.splice(0).map(sayWhere)),
+    /** The answers that Soulbeet still owes, or only the oldest ones. */
+    sayWhere: (count = questions.length) => Promise.all(questions.splice(0, count).map(sayWhere)),
     letGo: () => Promise.all(waiting.splice(0).map((route) => route.abort().catch(() => undefined))),
     letPlay: () => Promise.all(waiting.splice(0).map((route) =>
       route.fulfill({ contentType: 'audio/wav', body: audio }).catch(() => undefined))),
@@ -452,6 +452,31 @@ test('an answer that comes late starts the song that waited for it', async ({ co
   await expect(button(page, 'Pause')).toBeVisible();
   await expect(says(page, 'Static Harbor')).toBeVisible();
   expect(stage.soulbeet.questions).toBe(0);
+});
+
+test('a late answer still counts after Retry has asked again', async ({ context, page }) => {
+  const stage = await stageAlbum(page);
+  await freshSession(context, page, 'playback-slow-soulbeet');
+  await playAlbum(page);
+  await expect(button(page, 'Pause')).toBeVisible();
+  stage.soulbeet.next = 'waits';
+  stage.soulbeet.questions = 0;
+  await page.reload();
+  await expect(says(page, 'Server not answering')).toBeVisible(AFTER_THE_WAIT);
+  await button(page, RETRY).click();
+  await expect(says(page, 'Retrying…')).toBeVisible();
+  await expect.poll(() => stage.soulbeet.questions).toBe(2);
+
+  await stage.sayWhere(1);
+  await expect.poll(() => isSilent(page)).toBe(false);
+  await expect(button(page, 'Pause')).toBeVisible();
+  await expect(says(page, 'Static Harbor')).toBeVisible();
+
+  // The answer to Retry comes after that and disturbs nothing.
+  await stage.sayWhere();
+  await expect(button(page, 'Pause')).toBeVisible();
+  expect(await isSilent(page)).toBe(false);
+  expect(stage.soulbeet.questions).toBe(2);
 });
 
 test('a paused song asks Soulbeet again when Play is pressed', async ({ context, page }) => {

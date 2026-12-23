@@ -10,36 +10,49 @@ use super::types::LocalPlaybackBackup;
 #[cfg(feature = "web")]
 const ANSWER_WITHIN_MS: u32 = 10_000;
 
-/// The question to Soulbeet where the music is. A press joins the one that is open.
+/// The questions to Soulbeet where the music is, numbered in the order they were asked.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ServerQuestion {
     last: u64,
-    open: bool,
+    /// The song waits for this one. A press joins it.
+    open: Option<u64>,
+    /// The newest one with an answer that counted.
+    answered: u64,
 }
 
 impl ServerQuestion {
     fn ask(&mut self) -> Option<u64> {
-        if self.open {
+        if self.open.is_some() {
             return None;
         }
-        self.open = true;
         self.last += 1;
-        Some(self.last)
+        self.open = Some(self.last);
+        self.open
     }
 
-    /// Whether `question` was still the open one.
+    /// Whether the song still waited for `question`.
     fn close(&mut self, question: u64) -> bool {
-        self.last == question && std::mem::take(&mut self.open)
+        let open = self.open == Some(question);
+        if open {
+            self.open = None;
+        }
+        open
     }
 
-    /// An answer after the wait only counts while no newer question is open and no server is known.
-    fn takes(&self, in_time: bool, bootstrap: &Option<ClientBootstrap>) -> bool {
-        in_time || !(self.open || connected(bootstrap))
+    /// Whether the answer to `question` counts. A newer answer replaces an older one. One without
+    /// a music server says nothing while a newer question is open.
+    fn takes(&mut self, question: u64, names_a_server: bool) -> bool {
+        let newer_is_open = self.open.is_some_and(|open| open > question);
+        let takes = question > self.answered && (names_a_server || !newer_is_open);
+        if takes {
+            self.answered = question;
+        }
+        takes
     }
 
     /// For another listener.
     pub(super) fn forget(&mut self) {
-        self.open = false;
+        self.open = None;
     }
 }
 
@@ -66,12 +79,17 @@ pub(super) async fn ask_where_the_music_is(
         return;
     }
     let in_time = studio.server_question.write().close(question);
-    let takes = studio
-        .server_question
-        .peek()
-        .takes(in_time, &studio.bootstrap.peek());
-    match answer.filter(|boot| takes && auth.peek_user_id().as_ref() == Some(&boot.user_id)) {
-        Some(boot) => take_answer(boot, studio.bootstrap, player_state),
+    match answer.filter(|boot| auth.peek_user_id().as_ref() == Some(&boot.user_id)) {
+        Some(boot) => {
+            let names_a_server = boot.navidrome.is_some();
+            if studio
+                .server_question
+                .write()
+                .takes(question, names_a_server)
+            {
+                take_answer(boot, studio.bootstrap, player_state);
+            }
+        }
         None if in_time => fail_without_server(studio.bootstrap, player_state),
         None => {}
     }
@@ -277,23 +295,48 @@ mod tests {
     }
 
     #[test]
-    fn one_question_is_open_at_a_time_and_only_the_last_one_counts() {
+    fn one_question_is_open_at_a_time() {
         let mut question = ServerQuestion::default();
         let first = question.ask().unwrap();
         assert_eq!(question.ask(), None, "a press while it is open");
         assert!(question.close(first), "the time is up");
         assert!(!question.close(first), "its answer comes after that");
-        assert!(question.takes(false, &None));
-        assert!(question.takes(false, &Some(answer(false))));
-        assert!(!question.takes(false, &Some(answer(true))));
         let second = question.ask().unwrap();
         assert!(!question.close(first), "the first answer is late");
-        assert!(!question.takes(false, &None), "the second one decides");
-        assert!(question.takes(true, &None));
         assert_eq!(question.ask(), None, "the second one is still open");
         question.forget();
         assert!(!question.close(second), "the listener signed out");
         assert!(question.ask().is_some());
+    }
+
+    #[test]
+    fn a_late_answer_counts_when_it_names_a_music_server_or_nobody_asked_again() {
+        const SERVER: bool = true;
+        const NONE: bool = false;
+        let asked_again = || {
+            let mut question = ServerQuestion::default();
+            let first = question.ask().unwrap();
+            question.close(first);
+            (question, first)
+        };
+        let (mut question, first) = asked_again();
+        assert!(question.takes(first, NONE), "nobody asked again");
+
+        let (mut question, first) = asked_again();
+        let second = question.ask().unwrap();
+        assert!(!question.takes(first, NONE), "the second one is open");
+        assert!(question.takes(first, SERVER), "the music is known");
+        question.close(second);
+        assert!(question.takes(second, SERVER), "a newer answer replaces it");
+
+        for newer in [SERVER, NONE] {
+            let (mut question, first) = asked_again();
+            let second = question.ask().unwrap();
+            question.close(second);
+            assert!(question.takes(second, newer));
+            assert!(!question.takes(first, SERVER), "an older answer");
+            assert!(!question.takes(first, NONE), "an older answer");
+        }
     }
 
     #[test]
