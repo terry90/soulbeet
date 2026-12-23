@@ -1273,6 +1273,10 @@ pub enum AcquireAndPlayStage {
         backend_name: String,
         source: Option<String>,
         quality: Option<String>,
+        /// The job it downloads as, told with its source. The one the request started with, or
+        /// another when that one came to nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        job_id: Option<String>,
     },
     /// Tagging and moving into the library via beets.
     Importing,

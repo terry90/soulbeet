@@ -55,16 +55,16 @@ impl StripTab for ActivityTab {
 
 /// The tabs, with how much waits behind each.
 fn tabs(
-    needs_attention: u32,
-    active: u32,
+    needs_attention: usize,
+    active: usize,
     sync: &SyncUiStatus,
 ) -> Vec<(ActivityTab, Option<TabBadge>)> {
     vec![
         (
             ActivityTab::Transfers,
             TabBadge::first([
-                (needs_attention as usize, TabBadgeTone::Attention),
-                (active as usize, TabBadgeTone::Active),
+                (needs_attention, TabBadgeTone::Attention),
+                (active, TabBadgeTone::Active),
             ]),
         ),
         (
@@ -139,12 +139,8 @@ pub fn ActivityView() -> Element {
     let mut studio = use_desktop_studio();
     let tab = (studio.activity_tab)();
     let tabs = {
-        let transfers = studio.transfers_snapshot.read();
-        tabs(
-            transfers.needs_attention_count + studio.refused_acquires.read().len() as u32,
-            transfers.active_count,
-            &studio.sync_status.read(),
-        )
+        let (active, needs_attention) = studio.transfer_counts();
+        tabs(needs_attention, active, &studio.sync_status.read())
     };
     rsx! {
         div { class: "p-[24px] space-y-[32px] max-w-4xl mx-auto",

@@ -3133,6 +3133,7 @@ impl From<AcquireAndPlayStage> for FfiAcquireAndPlayStage {
                 backend_name,
                 source,
                 quality,
+                ..
             } => Self::Acquiring {
                 backend_id,
                 backend_name,

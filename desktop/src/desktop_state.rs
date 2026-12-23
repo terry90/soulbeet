@@ -2489,8 +2489,8 @@ pub struct ActiveAcquireRequest {
     pub row_key: String,
     pub remote: RemoteCatalogTrack,
     pub requested_device_id: Option<String>,
-    /// A download of it began, which has a row of its own in Transfers.
-    pub has_download: bool,
+    /// What it downloads as, the last one first. The rows of a download carry its job.
+    pub jobs: Vec<String>,
 }
 
 /// A song from the catalog that the server did not start or found no source for, and why.
@@ -2500,6 +2500,13 @@ pub struct RefusedAcquire {
     pub refusal: AcquireRefusal,
     /// It is being asked for again.
     pub is_asked: bool,
+    /// What it was to download as, where the server had started it.
+    pub jobs: Vec<String>,
+}
+
+fn is_listed(jobs: &[String], list: &TransferSnapshot) -> bool {
+    let mut rows = list.cards.iter().flat_map(|card| &card.rows);
+    rows.any(|row| row.job_id.as_ref().is_some_and(|job| jobs.contains(job)))
 }
 
 /// The songs of the catalog that the server was asked for.
@@ -2550,13 +2557,19 @@ impl AskedSongs {
                     self.refused.write().remove(&key);
                     accepted(response).await;
                 }
-                Err(refusal) => self.refuse(key, remote, refusal),
+                Err(refusal) => self.refuse(key, remote, refusal, vec![]),
             }
         });
     }
 
     /// Its row in Search and in Transfers says why there is no download of it.
-    fn refuse(mut self, key: String, remote: RemoteCatalogTrack, refusal: AcquireRefusal) {
+    fn refuse(
+        mut self,
+        key: String,
+        remote: RemoteCatalogTrack,
+        refusal: AcquireRefusal,
+        jobs: Vec<String>,
+    ) {
         let message = Some(refusal.reason.clone());
         let badge = AcquireStageBadge::Failed { message };
         self.badges.write().insert(key.clone(), badge);
@@ -2564,34 +2577,49 @@ impl AskedSongs {
             remote,
             refusal,
             is_asked: false,
+            jobs,
         };
         self.refused.write().insert(key, refused);
     }
 
     /// What the server tells of a song on its way, short of being ready or needing a choice.
-    fn follow(mut self, request_id: &str, stage: &AcquireAndPlayStage, t: ui::Translator) {
+    fn follow(
+        mut self,
+        request_id: &str,
+        stage: &AcquireAndPlayStage,
+        list: &TransferSnapshot,
+        t: ui::Translator,
+    ) {
         let Some(request) = self.active.peek().get(request_id).cloned() else {
             return;
         };
         match stage {
             AcquireAndPlayStage::Failed { failure } => {
                 self.active.write().remove(request_id);
-                if !request.has_download {
-                    let reason = ui::problem_text(t, TransferProblem::of(failure)).into();
-                    let failure = Some(failure.clone());
-                    let refusal = AcquireRefusal { reason, failure };
-                    return self.refuse(request.row_key, request.remote, refusal);
-                }
+                let reason = ui::problem_text(t, TransferProblem::of(failure)).into();
+                let failure = Some(failure.clone());
+                let refusal = AcquireRefusal { reason, failure };
+                self.refuse(request.row_key, request.remote, refusal, request.jobs);
+                return self.leave_to(list);
             }
-            AcquireAndPlayStage::Acquiring { source: None, .. } => {}
-            _ => {
+            AcquireAndPlayStage::Acquiring { job_id: Some(job), .. } => {
                 if let Some(request) = self.active.write().get_mut(request_id) {
-                    request.has_download = true;
+                    request.jobs.retain(|known| known != job);
+                    request.jobs.insert(0, job.clone());
                 }
             }
+            _ => {}
         }
         if let Some(badge) = AcquireStageBadge::from_stage_localized(stage, t) {
             self.badges.write().insert(request.row_key, badge);
+        }
+    }
+
+    /// A song whose download the list has is on it as that, also once that row is taken off.
+    fn leave_to(mut self, list: &TransferSnapshot) {
+        let is_there = |song: &RefusedAcquire| is_listed(&song.jobs, list);
+        if self.refused.peek().values().any(is_there) {
+            self.refused.write().retain(|_, song| !is_there(song));
         }
     }
 
@@ -2612,8 +2640,38 @@ impl AskedSongs {
     }
 }
 
-/// The songs without a download as rows of the Transfers list.
-pub fn refused_acquire_rows(refused: &HashMap<String, RefusedAcquire>) -> Vec<AcquireTransferRow> {
+/// The songs that were asked for and have no download on the list yet.
+fn songs_on_their_way<'a>(
+    active: &'a HashMap<String, ActiveAcquireRequest>,
+    list: &TransferSnapshot,
+) -> Vec<&'a ActiveAcquireRequest> {
+    (active.values()).filter(|song| !is_listed(&song.jobs, list)).collect()
+}
+
+fn acquire_rows(
+    refused: &HashMap<String, RefusedAcquire>,
+    on_their_way: Vec<&ActiveAcquireRequest>,
+    badges: &HashMap<String, AcquireStageBadge>,
+) -> Vec<AcquireTransferRow> {
+    let on_their_way = on_their_way.into_iter().map(|song| {
+        let (stage, service) = match badges.get(&song.row_key) {
+            Some(AcquireStageBadge::Importing | AcquireStageBadge::Indexing) => {
+                (AcquireStage::Adding, None)
+            }
+            Some(AcquireStageBadge::Acquiring { label }) => {
+                (AcquireStage::Downloading, label.clone())
+            }
+            _ => (AcquireStage::Downloading, None),
+        };
+        AcquireTransferRow {
+            key: song.row_key.clone(),
+            title: song.remote.title.clone(),
+            artist: song.remote.artist.clone(),
+            stage,
+            service,
+            job_id: song.jobs.first().cloned(),
+        }
+    });
     let mut rows: Vec<AcquireTransferRow> = (refused.iter())
         .map(|(key, song)| {
             let reason = song.refusal.reason.clone();
@@ -2631,9 +2689,10 @@ pub fn refused_acquire_rows(refused: &HashMap<String, RefusedAcquire>) -> Vec<Ac
                     },
                 },
                 service: None,
-                job_id: None,
+                job_id: song.jobs.first().cloned(),
             }
         })
+        .chain(on_their_way)
         .collect();
     rows.sort_by(|a, b| (&a.title, &a.key).cmp(&(&b.title, &b.key)));
     rows
@@ -5405,6 +5464,7 @@ impl DesktopStudio {
             }
 
             let initial = snap_rx.borrow_and_update().clone();
+            studio.asked_songs().leave_to(&initial);
             studio.transfers_snapshot.set(initial);
 
             let import_sync_gen = Arc::new(AtomicU64::new(0));
@@ -5468,6 +5528,7 @@ impl DesktopStudio {
                         }
                         let snap = snap_rx.borrow_and_update().clone();
                         if *studio.transfers_snapshot.peek() != snap {
+                            studio.asked_songs().leave_to(&snap);
                             studio.transfers_snapshot.set(snap);
                         }
                     }
@@ -6722,6 +6783,26 @@ impl DesktopStudio {
         self.asked_songs().dismiss(key);
     }
 
+    /// The songs without a download as rows of the Transfers list.
+    pub fn acquire_rows(&self) -> Vec<AcquireTransferRow> {
+        let active = self.active_acquire_requests.read();
+        acquire_rows(
+            &self.refused_acquires.read(),
+            songs_on_their_way(&active, &self.transfers_snapshot.read()),
+            &self.acquiring_tracks.read(),
+        )
+    }
+
+    /// How many downloads and songs without one are under way, and how many wait for their listener.
+    pub fn transfer_counts(&self) -> (usize, usize) {
+        let list = self.transfers_snapshot.read();
+        let active = self.active_acquire_requests.read();
+        (
+            list.active_count as usize + songs_on_their_way(&active, &list).len(),
+            list.needs_attention_count as usize + self.refused_acquires.read().len(),
+        )
+    }
+
     /// Calls `POST {base}/api/acquire-and-play` (`{"req": AcquireAndPlayRequest}`) to acquire
     /// an unowned remote catalog track and immediately play it once ready.
     pub fn acquire_and_play_remote(
@@ -6835,7 +6916,7 @@ impl DesktopStudio {
                         ));
                     }
                 }
-                AcquireAndPlayInitialStatus::Started { backend_ids, .. } => {
+                AcquireAndPlayInitialStatus::Started { backend_ids, job_id, .. } => {
                     let label = backend_ids.first().cloned();
                     studio.acquiring_tracks.write().insert(
                         row_key.clone(),
@@ -6847,7 +6928,7 @@ impl DesktopStudio {
                             row_key: row_key.clone(),
                             remote: remote.clone(),
                             requested_device_id: requested_device_id.clone(),
-                            has_download: false,
+                            jobs: vec![job_id],
                         },
                     );
                     studio.notices.show(format!(
@@ -9176,7 +9257,8 @@ async fn handle_desktop_acquire_event(
         }
         ref stage => {
             let t = studio.settings_translator();
-            studio.asked_songs().follow(&event.request_id, stage, t);
+            let list = studio.transfers_snapshot.peek();
+            studio.asked_songs().follow(&event.request_id, stage, &list, t);
         }
     }
 }
@@ -10831,11 +10913,12 @@ pub(crate) mod tests {
                         remote,
                         refusal,
                         is_asked: false,
+                        jobs: vec![],
                     },
                 )
             })
             .collect();
-        let rows = refused_acquire_rows(&refused);
+        let rows = acquire_rows(&refused, vec![], &HashMap::new());
         let titles: Vec<&str> = rows.iter().map(|row| row.title.as_str()).collect();
         assert_eq!(titles, ["Amber", "Low Water"]);
         let failed = |reason: &str, told: Option<&str>| AcquireStage::Failed {
@@ -10861,7 +10944,7 @@ pub(crate) mod tests {
                 early: Signal::new(PendingAcquireEventBuffer::default()),
                 session: Signal::new(0),
             };
-            songs.refuse("low".into(), catalog_song("Low Water"), untold("No backend"));
+            songs.refuse("low".into(), catalog_song("Low Water"), untold("No backend"), vec![]);
             songs
         })
     }
@@ -10885,7 +10968,7 @@ pub(crate) mod tests {
     }
 
     fn stages(songs: AskedSongs) -> Vec<AcquireStage> {
-        let rows = refused_acquire_rows(&songs.refused.peek());
+        let rows = acquire_rows(&songs.refused.peek(), vec![], &HashMap::new());
         rows.into_iter().map(|row| row.stage).collect()
     }
 
@@ -10945,54 +11028,147 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn a_song_that_no_source_has_is_under_failed_again_and_a_download_only_once() {
-        use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
+    /// The list with a download of each of these jobs.
+    fn downloads_of(jobs: &[&str]) -> TransferSnapshot {
+        use shared::download::DownloadProgress;
 
+        let rows = jobs.iter().map(|job| DownloadProgress {
+            job_id: Some(job.to_string()),
+            ..DownloadProgress::queued(job.to_string(), "peer".into(), format!("{job}.flac"), 1)
+        });
+        TransferSnapshot {
+            cards: shared::transfers::transfer_cards(&rows.collect::<Vec<_>>()),
+            ..TransferSnapshot::default()
+        }
+    }
+
+    /// "Low Water" was asked for and started as the job j1.
+    fn started_song(dom: &VirtualDom) -> AskedSongs {
+        let mut songs = asked_songs(dom);
+        dom.in_scope(ScopeId::APP, || {
+            songs.refused.write().clear();
+            let request = ActiveAcquireRequest {
+                row_key: "low".into(),
+                remote: catalog_song("Low Water"),
+                requested_device_id: None,
+                jobs: vec!["j1".into()],
+            };
+            songs.active.write().insert("r1".into(), request);
+        });
+        songs
+    }
+
+    /// The rows of the songs in `songs` beside those of the downloads.
+    fn asked_rows(songs: AskedSongs, list: &TransferSnapshot) -> Vec<(AcquireStage, Option<String>)> {
+        let active = songs.active.peek();
+        let on_their_way = songs_on_their_way(&active, list);
+        let rows = acquire_rows(&songs.refused.peek(), on_their_way, &songs.badges.peek());
+        rows.into_iter().map(|row| (row.stage, row.job_id)).collect()
+    }
+
+    fn acquire_stage(stage: serde_json::Value) -> AcquireAndPlayStage {
+        serde_json::from_value(stage).unwrap()
+    }
+
+    /// Searching while `job` is None, else a source was found and it downloads as that.
+    fn acquiring(job: Option<&str>) -> AcquireAndPlayStage {
+        acquire_stage(serde_json::json!({
+            "stage": "acquiring", "backend_id": "slskd", "backend_name": "Soulseek",
+            "source": job.map(|_| "peer"), "quality": null, "job_id": job,
+        }))
+    }
+
+    fn acquire_failed(code: &str, stage: &str) -> AcquireAndPlayStage {
+        acquire_stage(serde_json::json!({ "stage": "failed", "failure": {
+            "code": code, "stage": stage, "message": "raw words", "retry": "other_source",
+        }}))
+    }
+
+    #[test]
+    fn a_song_that_fails_is_on_the_list_once_whether_a_download_of_it_began_or_not() {
         let t = ui::Translator(ui::Locale::En);
-        let on_its_way = |source: Option<&str>| AcquireAndPlayStage::Acquiring {
-            backend_id: "slskd".into(),
-            backend_name: "Soulseek".into(),
-            source: source.map(String::from),
-            quality: None,
-        };
-        let failure = Failure::new(
-            FailureCode::SearchNoResults,
-            Stage::SourceSearch,
-            RetryAdvice::OtherQuery,
-            "nothing answered",
-        );
-        let reason = ui::problem_text(t, TransferProblem::of(&failure));
-        for source in [None, Some("peer")] {
+        let no_source = || acquire_failed("search_no_results", "source_search");
+        let not_queued = || acquire_failed("enqueue_failed", "enqueue");
+        let not_found = t.downloads_problem_not_found();
+        let not_finished = t.downloads_problem_download_failed();
+        let of_a_later_server = || acquire_failed("from_a_later_server", "transfer");
+        // How far it got, the jobs it had with the last one first, and why it failed.
+        for (stages, jobs, failed, reason) in [
+            (vec![acquiring(None)], vec!["j1"], no_source(), not_found),
+            (vec![acquiring(Some("j1"))], vec!["j1"], not_queued(), not_finished),
+            (vec![acquiring(Some("j1"))], vec!["j1"], of_a_later_server(), not_finished),
+            (vec![acquiring(Some("j1")), acquiring(None)], vec!["j1"], no_source(), not_found),
+            (
+                vec![acquiring(Some("j1")), acquiring(None), acquiring(Some("j2"))],
+                vec!["j2", "j1"],
+                not_queued(),
+                not_finished,
+            ),
+        ] {
+            let says = format!("{stages:?}, {failed:?}");
+            let none = TransferSnapshot::default();
+            let job = Some(jobs[0].to_string());
+
+            // No download began.
             let (dom, ..) = mounted_album_detail();
-            let mut songs = asked_songs(&dom);
+            let songs = started_song(&dom);
             dom.in_scope(ScopeId::APP, || {
-                songs.refused.write().clear();
-                let request = ActiveAcquireRequest {
-                    row_key: "low".into(),
-                    remote: catalog_song("Low Water"),
-                    requested_device_id: None,
-                    has_download: false,
-                };
-                songs.active.write().insert("r1".into(), request);
-                songs.follow("r1", &on_its_way(None), t);
-                songs.follow("r1", &on_its_way(source), t);
-                assert!(stages(songs).is_empty());
-                let failure = failure.clone();
-                songs.follow("r1", &AcquireAndPlayStage::Failed { failure }, t);
+                for stage in &stages {
+                    songs.follow("r1", stage, &none, t);
+                }
+                let on_its_way = (AcquireStage::Downloading, job.clone());
+                assert_eq!(asked_rows(songs, &none), [on_its_way], "{says}");
+                songs.follow("r1", &failed, &none, t);
             });
-            let failed = AcquireStage::Failed {
+            let row = AcquireStage::Failed {
                 reason: reason.into(),
-                told: Some("nothing answered".into()),
+                told: Some("raw words".into()),
                 can_pick_source: false,
             };
-            let expected = if source.is_none() { vec![failed] } else { vec![] };
-            assert_eq!(stages(songs), expected, "{source:?}");
+            assert_eq!(asked_rows(songs, &none), [(row, job)], "{says}");
             let badge = songs.badges.peek().get("low").cloned();
-            let message = Some(reason.into());
-            assert_eq!(badge, Some(AcquireStageBadge::Failed { message }));
-            assert!(songs.active.peek().is_empty());
+            let message = Some(reason.to_string());
+            assert_eq!(badge, Some(AcquireStageBadge::Failed { message }), "{says}");
+            assert!(songs.active.peek().is_empty(), "{says}");
+
+            for job in jobs {
+                let list = downloads_of(&[job, "of another song"]);
+                // The list tells of the download before the song fails, or after it.
+                for listed_first in [true, false] {
+                    let says = format!("{says}, {job} listed first: {listed_first}");
+                    let (dom, ..) = mounted_album_detail();
+                    let songs = started_song(&dom);
+                    dom.in_scope(ScopeId::APP, || {
+                        for stage in &stages {
+                            songs.follow("r1", stage, &none, t);
+                        }
+                        if listed_first {
+                            assert_eq!(asked_rows(songs, &list), [], "{says}");
+                            songs.follow("r1", &failed, &list, t);
+                        } else {
+                            songs.follow("r1", &failed, &downloads_of(&["of another song"]), t);
+                            assert_eq!(asked_rows(songs, &none).len(), 1, "{says}");
+                            songs.leave_to(&list);
+                        }
+                    });
+                    // Also once the listener takes the download off the list.
+                    assert_eq!(asked_rows(songs, &none), [], "{says}");
+                }
+            }
         }
+    }
+
+    #[test]
+    fn a_song_on_its_way_says_that_it_is_added_to_the_library() {
+        let t = ui::Translator(ui::Locale::En);
+        let (dom, ..) = mounted_album_detail();
+        let songs = started_song(&dom);
+        let none = TransferSnapshot::default();
+        dom.in_scope(ScopeId::APP, || {
+            songs.follow("r1", &AcquireAndPlayStage::Importing, &none, t);
+        });
+        let added = (AcquireStage::Adding, Some("j1".to_string()));
+        assert_eq!(asked_rows(songs, &none), [added]);
     }
 
     #[test]

@@ -353,6 +353,31 @@ fn only_the_current_submission_on_the_original_device_may_play_an_owned_track() 
 }
 
 #[test]
+fn a_song_that_is_downloaded_from_another_source_after_all_has_the_job_of_that_download() {
+    let add = pending_acquire("id", true, None);
+    let request = add.request.clone();
+    let mut states = HashMap::from([("track".into(), add)]);
+    let started = Ok(started_acquire("first"));
+    assert!(apply_acquire_response(&mut states, "track", &request, started, None).is_none());
+    let first = states["track"].job_id.clone();
+    assert!(first.is_some());
+    for (source, job_id, known) in [
+        (None, None, first),
+        (Some("peer"), Some("next"), Some("next".to_string())),
+    ] {
+        let stage = AcquireAndPlayStage::Acquiring {
+            backend_id: "slskd".into(),
+            backend_name: "Soulseek".into(),
+            source: source.map(String::from),
+            quality: None,
+            job_id: job_id.map(String::from),
+        };
+        assert!(apply_acquire_event(&mut states, acquire_event("first", stage), None).is_none());
+        assert_eq!(states["track"].job_id, known);
+    }
+}
+
+#[test]
 fn retry_keeps_the_original_library_request_and_quality_choice_without_playback() {
     use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 

@@ -185,8 +185,13 @@ fn apply_acquire_stage(
         other => {
             let state = states.get_mut(key)?;
             state.badge = AcquireStageBadge::from_stage(&other)?;
-            if let AcquireAndPlayStage::Failed { failure } = other {
-                state.failure = Some(failure);
+            match other {
+                AcquireAndPlayStage::Failed { failure } => state.failure = Some(failure),
+                // Its rows carry this job.
+                AcquireAndPlayStage::Acquiring {
+                    job_id: Some(job), ..
+                } => state.job_id = Some(job),
+                _ => {}
             }
             None
         }

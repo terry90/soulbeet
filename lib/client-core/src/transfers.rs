@@ -2028,6 +2028,7 @@ mod tests {
                         backend_name: "Soulseek".into(),
                         source: Some("peer_a".into()),
                         quality: Some("FLAC".into()),
+                        job_id: Some("job-1".into()),
                     },
                 });
                 let _ = socket
