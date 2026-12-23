@@ -289,7 +289,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
     let mut library_import_modal_open = use_signal(|| false);
     let mut delete_playlist_target = use_signal(|| None::<(String, String)>);
     let mut deleting_playlist = use_signal(|| false);
-    let import_service = use_import_service(|_| {});
+    let import_service = use_import_service(|_, _| {});
     let on_view_activity = use_callback(move |()| {
         import_modal_open.set(false);
         navigator.push(Route::ActivityPage {

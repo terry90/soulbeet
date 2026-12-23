@@ -1,7 +1,6 @@
 //! How the playlist review of the `ui` crate reaches the server on the website.
 
 use std::future::Future;
-use std::rc::Rc;
 
 use dioxus::prelude::*;
 use shared::failure::{Failure, UserActionCode};
@@ -38,13 +37,13 @@ struct WebImports {
     health: Health,
     player: PlayerContext,
     studio: WebStudioContext,
-    imported: Rc<dyn Fn(&CommitPlaylistImportResponse)>,
+    imported: Box<dyn Fn(&str, &CommitPlaylistImportResponse)>,
 }
 
-/// The calls of an import on this page. `imported` hears of a playlist made even when the page
-/// that asked is gone, so it may only touch what can be gone with care.
+/// The calls of an import on this page. `imported` hears of the link of a playlist that was made,
+/// even when the page that asked is gone, so it may only touch what can be gone with care.
 pub fn use_import_service(
-    imported: impl Fn(&CommitPlaylistImportResponse) + 'static,
+    imported: impl Fn(&str, &CommitPlaylistImportResponse) + 'static,
 ) -> ImportService {
     let calls = WebImports {
         t: use_i18n(),
@@ -52,7 +51,7 @@ pub fn use_import_service(
         health: use_system_health(),
         player: use_player(),
         studio: use_studio(),
-        imported: Rc::new(imported),
+        imported: Box::new(imported),
     };
     use_hook(|| ImportService::new(calls))
 }
@@ -115,7 +114,7 @@ impl ImportCalls for WebImports {
         }
         if let Ok(answer) = &end.answer {
             studio.refresh_playlists();
-            (self.imported)(answer);
+            (self.imported)(&end.asked, answer);
         }
         if let Some(notice) = ui::import_end_notice(self.t, &end) {
             studio.show_toast(notice);

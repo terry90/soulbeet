@@ -65,6 +65,8 @@ impl ImportFailure {
 /// How an import ended, told to the app as well as to the review.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImportEnd {
+    /// What was looked up to get these songs, as the listener wrote it.
+    pub asked: String,
     pub playlist_name: String,
     pub answer: Result<CommitPlaylistImportResponse, ImportFailure>,
     /// The review was closed or shows something else, so only the app can still tell the listener.
