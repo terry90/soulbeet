@@ -4,11 +4,11 @@ import android.view.WindowManager.LayoutParams
 import android.view.inspector.WindowInspector
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertHeightIsAtLeast
-import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
@@ -25,14 +25,16 @@ import org.soulbeet.app.PickNotice
 import org.soulbeet.app.RemoteAlbumDetailUi
 import org.soulbeet.app.albumDownloadKey
 import org.soulbeet.app.allQueued
+import org.soulbeet.app.catalogAlbum
+import org.soulbeet.app.catalogSong
+import org.soulbeet.app.data.FolderCheck
 import org.soulbeet.app.pickReason
 import org.soulbeet.app.pickResult
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.components.PickNoticePopup
+import org.soulbeet.app.ui.screens.CatalogActions
 import org.soulbeet.app.ui.screens.RemoteAlbumDetailSheet
 import org.soulbeet.core.FfiManualReason
-import org.soulbeet.core.FfiOnlineAlbumMatch
-import org.soulbeet.core.FfiOnlineTrackMatch
 import org.soulbeet.core.FfiPickHeading
 import org.soulbeet.core.FfiPickWhy
 
@@ -44,18 +46,8 @@ class AlbumDownloadButtonsTest {
 
     private val asked = mutableListOf<String>()
     private val states = mutableStateOf<AlbumDownloadState?>(null)
-    private val album = FfiOnlineAlbumMatch(
-        id = "driftwood", title = "Driftwood Codes", artist = "Static Harbor", artistId = null,
-        releaseDate = "2019-05-10", coverUrl = null, mbid = null, releaseTypes = listOf("Album"),
-        trackCount = 3u, provider = "musicbrainz",
-    )
-    private val tracks = listOf("Tidal Memory", "Rust and Salt", "Lighthouse Arithmetic").map { title ->
-        FfiOnlineTrackMatch(
-            id = title, mbid = title, releaseMbid = null, title = title, artist = "Static Harbor", artistId = null,
-            album = "Driftwood Codes", albumId = "driftwood", durationSecs = 214u, year = 2019u, coverUrl = null,
-            variantLabel = null, provider = "musicbrainz",
-        )
-    }
+    private val album = catalogAlbum("Driftwood Codes")
+    private val tracks = listOf("Tidal Memory", "Rust and Salt", "Lighthouse Arithmetic").map { catalogSong(it) }
 
     private fun show(notice: PickNotice? = null) {
         compose.setContent {
@@ -63,14 +55,19 @@ class AlbumDownloadButtonsTest {
                 RemoteAlbumDetailSheet(
                     detail = RemoteAlbumDetailUi(album = album, tracks = tracks, isLoading = false),
                     state = AppUiState(
+                        folder = FolderCheck.READY,
                         albumDownloadStates = states.value?.let { mapOf(albumDownloadKey(album) to it) }.orEmpty(),
                     ),
+                    actions = CatalogActions(
+                        pressAlbum = { asked += "press" },
+                        getAlbum = { asked += "album" },
+                        chooseAlbum = { asked += "sources" },
+                        pressSong = { asked += "press ${it.title}" },
+                        openArtistNamed = { id, name, _ -> asked += "artist $id $name" },
+                        viewTransfers = { asked += "transfers" },
+                    ),
                     onDismiss = {},
-                    onBackToArtist = null,
-                    onOpenArtist = {},
-                    onDownloadAlbum = { asked += "album" },
-                    onDownloadOptions = { asked += "options" },
-                    onAcquireTrack = {},
+                    onRetry = {},
                     pickNotice = { PickNoticePopup(notice, onViewTransfers = {}, onDismiss = {}) },
                 )
             }
@@ -78,32 +75,55 @@ class AlbumDownloadButtonsTest {
         compose.focusSheet()
     }
 
-    private fun button(text: String) = compose.onNode(hasText(text) and hasClickAction())
+    private fun button(name: String) = compose.onNodeWithContentDescription(name)
+
+    private fun openMenu() = button("More options for Driftwood Codes").performClick()
 
     @Test
-    fun anAlbumOffersEverySourceBesideTheAutomaticDownload() {
+    fun theArrowDownloadsTheAlbumAndTheDotsOfferTheRest() {
         show()
         compose.saveScreen("album")
-        val album = button("Download Album").assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot()
-        val options = button("Download options").assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot()
-        assertEquals(album.top, options.top)
-        assertEquals(8f, (options.left - album.right).value, 0.6f)
-        button("Download Album").performClick()
-        button("Download options").performClick()
-        assertEquals(listOf("album", "options"), asked)
+        compose.onNode(hasText("Static Harbor") and hasClickAction()).performClick()
+        assertEquals(listOf("artist artist Static Harbor"), asked)
+        asked.clear()
+        val arrow = button("Download Driftwood Codes").assertHeightIsAtLeast(48.dp)
+        arrow.performClick()
+        arrow.performClick()
+        assertEquals("a double tap is one press", listOf("press"), asked)
+        asked.clear()
+        openMenu()
+        compose.onNodeWithText("Download only").performClick()
+        openMenu()
+        compose.onNodeWithText("Choose a source").performClick()
+        assertEquals(listOf("album", "sources"), asked)
     }
 
     @Test
-    fun songsThatNeedAChoiceLeaveOneButton() {
+    fun songsThatNeedAChoiceAskForItInTheSamePlace() {
         states.value = AlbumDownloadState.NeedsManualChoice(
             batchId = "b", searchId = "s", candidates = emptyList(), reason = FfiManualReason.NoConfidentMatch,
             albumTitle = album.title, artist = album.artist, albumId = album.id,
         )
         show()
         compose.saveScreen("album-choose")
-        button("Download options").assertIsDisplayed().performClick()
-        assertEquals(listOf("album"), asked)
-        compose.onNodeWithText("Download Album").assertDoesNotExist()
+        button("Choose a source: Driftwood Codes").performClick()
+        assertEquals(listOf("press"), asked)
+        compose.onNodeWithText("Choose a source").assertExists()
+    }
+
+    @Test
+    fun theSongsComeWithTheirAlbumAndAreNotAskedForAgain() {
+        states.value = AlbumDownloadState.InFlight(
+            stageLabel = "", albumTitle = album.title, artist = album.artist, albumId = album.id, progress = 42.0,
+        )
+        show()
+        compose.saveScreen("album-getting")
+        compose.onNodeWithText("42%").assertExists()
+        for (song in tracks) button("Downloading ${song.title}").assertIsNotEnabled().performClick()
+        assertEquals(emptyList<String>(), asked)
+        openMenu()
+        compose.onNodeWithText("View transfer").performClick()
+        assertEquals(listOf("transfers"), asked)
     }
 
     @Test
@@ -127,16 +147,5 @@ class AlbumDownloadButtonsTest {
         show(PickNotice.Missing(gone.result))
         compose.saveScreen("album-not-queued")
         compose.onNodeWithText("2 queued, 1 needs a source").assertExists()
-    }
-
-    @Test
-    @Config(sdk = [34], qualifiers = "de-w320dp-h640dp-xhdpi")
-    fun longWordsStandBelowEachOther() {
-        show()
-        compose.saveScreen("album-de-320")
-        val album = button("Album herunterladen").getUnclippedBoundsInRoot()
-        val options = button("Download-Optionen").getUnclippedBoundsInRoot()
-        assertEquals(album.left, options.left)
-        assertEquals(8f, (options.top - album.bottom).value, 0.6f)
     }
 }

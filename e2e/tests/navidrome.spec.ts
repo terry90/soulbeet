@@ -5,6 +5,7 @@
 import { expect, test } from '@playwright/test';
 import {
   admin,
+  catalogRow,
   changePassword,
   downloadTrackRow,
   loginViaApi,
@@ -39,7 +40,7 @@ test('links the admin, streams the first import and signs back in through Navidr
       const title = 'Undertow';
       await page.goto('/');
       await performSearch(page, title, 'TRACK');
-      await downloadTrackRow(page.locator('li').filter({ hasText: title }).first());
+      await downloadTrackRow(catalogRow(page, title));
       await expectFileAppears(
         importedTrackPath(admin.username, glassAtlas.artist, glassAtlas.title, title, 'flac'),
         120_000,

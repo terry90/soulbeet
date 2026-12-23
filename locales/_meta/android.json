@@ -866,12 +866,6 @@
     "context": "Badge or heading indicating item is in user library",
     "android": "app"
   },
-  "android_common_in_library": {
-    "slot": "android_badge",
-    "max_chars": 20,
-    "context": "Compact badge indicating track is owned in library",
-    "android": "app"
-  },
   "android_common_in_library_upper": {
     "slot": "android_badge",
     "max_chars": 20,
@@ -1944,18 +1938,6 @@
     "context": "Search filter chip: All",
     "android": "app"
   },
-  "android_search_placeholder_offline": {
-    "slot": "android_input_placeholder",
-    "max_chars": 44,
-    "context": "Search input placeholder when offline",
-    "android": "app"
-  },
-  "android_search_placeholder_online": {
-    "slot": "android_input_placeholder",
-    "max_chars": 48,
-    "context": "Search input placeholder when online",
-    "android": "app"
-  },
   "android_search_clear_cd": {
     "slot": "android_a11y",
     "max_chars": 28,
@@ -1974,118 +1956,10 @@
     "context": "Heading above the listener's mixes in Search",
     "android": "app"
   },
-  "android_search_telemetry_offline": {
-    "slot": "android_eyebrow",
-    "max_chars": 52,
-    "context": "Search telemetry strip when offline",
-    "android": "app"
-  },
-  "android_search_telemetry_searching": {
-    "slot": "android_eyebrow",
-    "max_chars": 64,
-    "context": "Search telemetry strip while remote catalog search runs",
-    "android": "app"
-  },
-  "android_search_telemetry_catalog": {
-    "slot": "android_eyebrow",
-    "max_chars": 64,
-    "context": "Search telemetry strip with local and catalog counts",
-    "android": "app"
-  },
-  "android_search_artists_upper": {
-    "slot": "android_eyebrow",
-    "max_chars": 20,
-    "context": "Search subheading: Artists",
-    "android": "app"
-  },
-  "android_search_tracks_upper": {
-    "slot": "android_eyebrow",
-    "max_chars": 16,
-    "context": "Search subheading: Tracks",
-    "android": "app"
-  },
-  "android_search_albums_upper": {
-    "slot": "android_eyebrow",
-    "max_chars": 16,
-    "context": "Search subheading: Albums",
-    "android": "app"
-  },
-  "android_search_playlists_upper": {
-    "slot": "android_eyebrow",
-    "max_chars": 18,
-    "context": "Search subheading: Playlists",
-    "android": "app"
-  },
-  "android_search_searching_library": {
-    "slot": "android_status",
-    "max_chars": 40,
-    "context": "Searching offline library status",
-    "android": "app"
-  },
-  "android_search_searching": {
-    "slot": "android_status",
-    "max_chars": 20,
-    "context": "Generic searching status",
-    "android": "app"
-  },
-  "android_search_catalog": {
-    "slot": "android_section_title",
-    "max_chars": 18,
-    "context": "Remote catalog search heading",
-    "android": "app"
-  },
-  "android_search_searching_catalog": {
-    "slot": "android_status",
-    "max_chars": 40,
-    "context": "Searching remote catalog status",
-    "android": "app"
-  },
-  "android_search_catalog_hint": {
-    "slot": "android_subtitle",
-    "max_chars": 112,
-    "context": "Catalog section helper hint",
-    "android": "app"
-  },
   "android_search_no_matches": {
     "slot": "android_empty_state",
     "max_chars": 56,
     "context": "No search results state",
-    "android": "app"
-  },
-  "android_search_deep_showing": {
-    "slot": "android_subtitle",
-    "max_chars": 64,
-    "context": "Footer when MusicBrainz deep search is active",
-    "android": "app",
-    "protected_terms": [
-      "MusicBrainz"
-    ]
-  },
-  "android_search_deep_cta": {
-    "slot": "android_button",
-    "max_chars": 84,
-    "context": "Button to trigger MusicBrainz deep catalog search",
-    "android": "app",
-    "protected_terms": [
-      "MusicBrainz"
-    ]
-  },
-  "android_search_pick_source": {
-    "slot": "android_pill_action",
-    "max_chars": 22,
-    "context": "Pill action to open manual source picker",
-    "android": "app"
-  },
-  "android_search_acquire": {
-    "slot": "android_pill_action",
-    "max_chars": 16,
-    "context": "Pill action to acquire remote track",
-    "android": "app"
-  },
-  "android_search_back_to_artist_cd": {
-    "slot": "android_a11y",
-    "max_chars": 28,
-    "context": "Accessibility label for back to artist button",
     "android": "app"
   },
   "android_search_back_to_name": {
@@ -2098,24 +1972,6 @@
     "slot": "android_a11y",
     "max_chars": 24,
     "context": "Accessibility label to open artist sheet",
-    "android": "app"
-  },
-  "android_search_open_album_cd": {
-    "slot": "android_a11y",
-    "max_chars": 24,
-    "context": "Accessibility label to open album sheet",
-    "android": "app"
-  },
-  "android_search_retry_download": {
-    "slot": "android_button",
-    "max_chars": 32,
-    "context": "Retry album download button",
-    "android": "app"
-  },
-  "android_search_download_album": {
-    "slot": "android_button",
-    "max_chars": 28,
-    "context": "Download remote album button",
     "android": "app"
   },
   "android_search_loading_tracklist": {
@@ -2136,22 +1992,10 @@
     "context": "Loading remote artist catalog",
     "android": "app"
   },
-  "android_search_other_artists_upper": {
-    "slot": "android_eyebrow",
-    "max_chars": 24,
-    "context": "Artist disambiguation row heading",
-    "android": "app"
-  },
   "android_search_top_tracks": {
     "slot": "android_section_title",
     "max_chars": 28,
     "context": "Remote artist top tracks heading",
-    "android": "app"
-  },
-  "android_search_discography": {
-    "slot": "android_section_title",
-    "max_chars": 20,
-    "context": "Remote artist discography heading",
     "android": "app"
   },
   "android_search_artist_empty": {

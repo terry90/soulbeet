@@ -173,7 +173,19 @@ On Android, reopening the app brings back the phone's queue and your place in th
 
 ### 1-Tap Acquire & Play and quality upgrades
 
-From Studio Search, clicking play on a track you do not yet own runs the 1-tap Acquire & Play flow:
+**Search** shows your own music under **In your library** and everything you can download under **Catalog**. The button at the end of a row says what a press does:
+
+| Button | What it does |
+|---|---|
+| Play triangle | Plays a song from your library. |
+| Cloud with a triangle | Downloads the song and plays it once it is there. |
+| Arrow | Downloads the album without playing it. |
+
+Nothing else in Search downloads. A cover, a title or an artist only opens a page with more about it. The three dots offer **Download & play**, **Download only**, which never starts music, and **Choose a source**. While a song is on its way, the same button shows how far it is, and pressing it again does not download the song twice. If you play something else in the meantime, your music keeps playing and the new song just waits in your library.
+
+Downloads need a music folder. If you have none yet, **Open Settings** stands above the songs, and Search looks again when you come back. With **Offline Only** on, Search shows only your library.
+
+The cloud runs the 1-tap Acquire & Play flow:
 
 1. Soulbeet checks your Navidrome library first. If the track is already owned, playback starts immediately with zero downloads.
 2. Otherwise Soulbeet searches enabled backends, prioritizing fast `Delivery::LossyOnly` sources when enabled and falling back to archival backends (such as Soulseek or Internet Archive).
@@ -222,7 +234,7 @@ The desktop client (`desktop/`) is a native offline-first studio player built wi
 
 ### Browsing albums and listening offline
 
-In Search, click a library album title to see its tracks without changing the queue. The play button on the cover starts playback. Select the artist to explore more releases. Going back restores your search and lets an album download continue.
+In Search, click an album to see its tracks without changing the queue. Select the artist to explore more releases. **Back** restores your search, and a download goes on while you look around.
 
 In **Offline Only** mode, album and artist playback skips missing or incomplete downloads. If a track is missing, reconnect and finish downloading it. The lyrics panel follows the current song when you seek or change position on a connected device.
 

@@ -6,7 +6,9 @@
 
 import { expect, test } from '@playwright/test';
 import {
+  catalogRow,
   detail,
+  downloadAlbumRow,
   downloadOptions,
   downloadSource,
   downloadTrackRow,
@@ -59,8 +61,8 @@ test('auto-download fetches an album only the archive has and imports it', async
   const { folder } = await freshSession(context, page, 'archive-album');
 
   await performSearch(page, wirelessOrchards.title, 'ALBUM');
-  const card = page.locator('li').filter({ hasText: wirelessOrchards.title }).first();
-  await card.getByRole('button', { name: 'Download', exact: true }).click();
+  const card = catalogRow(page, wirelessOrchards.title);
+  await downloadAlbumRow(card);
 
   await openDownloadsPanel(page);
   const first = wirelessOrchardsItem.files[0]!;
@@ -85,8 +87,8 @@ test('a source picked by hand names the archive and links its page', async ({
   await freshSession(context, page, 'archive-pick');
 
   await performSearch(page, driftwoodCodes.title, 'ALBUM');
-  const card = page.locator('li').filter({ hasText: driftwoodCodes.title }).first();
-  await card.getByRole('button', { name: 'Download', exact: true }).click();
+  const card = catalogRow(page, driftwoodCodes.title);
+  await downloadAlbumRow(card);
 
   // The archive's low bitrate WMA scores under the automatic pick, as the Soulseek one does.
   await expect(page.getByText(`No confident match for ${driftwoodCodes.title}.`)).toBeVisible({
@@ -121,7 +123,7 @@ test('a file archive.org refuses fails with its words', async ({ context, page }
   const track = pylonSong.tracks[0]!;
 
   await performSearch(page, track.title, 'TRACK');
-  const row = page.locator('li').filter({ hasText: track.title }).first();
+  const row = catalogRow(page, track.title);
   await downloadTrackRow(row);
 
   await openDownloadsPanel(page);

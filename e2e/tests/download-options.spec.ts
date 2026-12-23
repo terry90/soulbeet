@@ -6,12 +6,14 @@
 import type { Locator, Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 import {
+  catalogRow,
   downloadOptions,
   downloadSource,
   freshSession,
   letDoubleTapPass,
   openSoulseekSearch,
   performSearch,
+  searchTrackSources,
   sourceCards,
 } from '../helpers/app.js';
 import { glassAtlas } from '../fixtures/dataset.js';
@@ -76,8 +78,8 @@ async function answerQueue(
 /** Searches the album and opens its sources, with the one that has FLAC files first. */
 async function openSources(page: Page): Promise<Locator> {
   await performSearch(page, glassAtlas.title, 'ALBUM');
-  const row = page.locator('li').filter({ hasText: glassAtlas.title }).first();
-  await row.getByRole('button', { name: 'Download options' }).click();
+  const row = catalogRow(page, glassAtlas.title);
+  await searchTrackSources(row);
   const best = sourceCards(page, 'Soulseek').first();
   await expect(best.getByText('FLAC 16/44.1')).toBeVisible({ timeout: 60_000 });
   return best;
@@ -187,11 +189,13 @@ for (const { width, height } of [
       await expect(filtersOf(page)).toHaveCount(0);
       await expect(page.getByRole('checkbox')).toHaveCount(1);
       await expect(page.getByRole('checkbox', { name: second })).toBeChecked();
+      await letDoubleTapPass(page);
       await bar.getByRole('button', { name: 'Cancel' }).click();
       await expect(stateOf(source, second)).toBeFocused();
       await expect(bar).toContainText(`${titles.length - 1} queued, 1 needs a source`);
       expect(sent).toHaveLength(1);
 
+      await letDoubleTapPass(page);
       await other.click();
       await letDoubleTapPass(page);
       await bar.getByRole('button', { name: 'Download (1)' }).click();
@@ -282,6 +286,7 @@ test('a page left before the answer says so elsewhere and comes back as it was',
   await expect(stateOf(source, first)).toContainText('Queued');
   await expect(source.getByRole('checkbox')).toHaveCount(0);
 
+  await letDoubleTapPass(page);
   await barOf(page).getByRole('button', { name: 'Choose another source' }).click();
   await page.getByRole('link', { name: 'Library', exact: true }).click();
   await page.getByRole('link', { name: 'Search', exact: true }).click();
@@ -332,7 +337,7 @@ test('the message of a direct search stands above the player', async ({ context,
   await expect(page.getByTestId('download-notice')).toBeVisible();
   await expectMessageAbove(page, barOf(page));
   expect(await barOf(page).boundingBox()).toEqual(bar);
-  await page.getByRole('button', { name: /^Direct search/ }).click();
+  await page.getByRole('button', { name: /^Direct search/, pressed: true }).click();
   await expectMessageAbove(page, playerOf(page));
 });
 

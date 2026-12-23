@@ -214,18 +214,12 @@ export async function openLibraryTab(page: Page): Promise<void> {
 
 export type SearchFilterType = 'ALL' | 'ALBUM' | 'TRACK' | 'ARTIST';
 
-function filterPillPattern(type: SearchFilterType): RegExp {
-  switch (type) {
-    case 'ALBUM':
-      return /^Albums(?:\s+\d+)?$/;
-    case 'TRACK':
-      return /^Tracks(?:\s+\d+)?$/;
-    case 'ARTIST':
-      return /^Artists(?:\s+\d+)?$/;
-    case 'ALL':
-      return /^All(?:\s+\d+)?$/;
-  }
-}
+const FILTER_TABS: Record<SearchFilterType, string> = {
+  ALL: 'All',
+  ALBUM: 'Albums',
+  TRACK: 'Tracks',
+  ARTIST: 'Artists',
+};
 
 /**
  * Opens the unified Studio search view (/search), which hosts the single-box
@@ -243,7 +237,7 @@ export async function openSoulseekSearch(page: Page): Promise<void> {
 /**
  * Runs a unified metadata search through the single search box and waits for
  * the Catalog section to settle. When `type` is provided, activates the
- * corresponding filter pill (`All`, `Tracks`, `Albums`, or `Artists`). The app
+ * corresponding tab (`All`, `Tracks`, `Albums`, or `Artists`). The app
  * spaces MusicBrainz requests out (1 req/s by design), so fallback searches
  * under parallel test load can take a while to come back.
  */
@@ -254,7 +248,7 @@ export async function performSearch(
   artist?: string,
 ): Promise<void> {
   await openSoulseekSearch(page);
-  await page.getByRole('button', { name: filterPillPattern(type) }).click();
+  await page.getByRole('tab', { name: FILTER_TABS[type], exact: true }).click();
   const fullQuery = [artist?.trim(), query.trim()].filter(Boolean).join(' ');
   const input = page.locator('#search-query');
   const searchDone = page.waitForResponse(
@@ -266,16 +260,45 @@ export async function performSearch(
   await input.fill(fullQuery);
   await input.press('Enter');
   await searchDone;
-  await expect(page.getByText('Searching catalog...')).toBeHidden({ timeout: 45_000 });
   await expect(page.getByRole('heading', { name: 'Catalog', exact: true })).toBeVisible({
     timeout: 45_000,
   });
+  await expect(page.getByText('Searching…', { exact: true })).toBeHidden({ timeout: 45_000 });
 }
 
-/** Triggers auto-download for a catalog track row via its overflow menu. */
+/** What the catalogs have, below what stands in the library. */
+export function catalogSection(page: Page): Locator {
+  return page.locator('section', {
+    has: page.getByRole('heading', { name: 'Catalog', exact: true }),
+  });
+}
+
+/** The first song or album of the catalog whose row says `text`. */
+export function catalogRow(page: Page, text: string | RegExp): Locator {
+  return catalogSection(page).getByRole('listitem').filter({ hasText: text }).first();
+}
+
+/** Counts the requests that ask for music from now on. */
+export function countDownloads(page: Page): string[] {
+  const asked: string[] = [];
+  page.on('request', (request) => {
+    const { pathname } = new URL(request.url());
+    if (/^\/api\/(auto-download|acquire-and-play|downloads\/queue)$/.test(pathname)) {
+      asked.push(pathname);
+    }
+  });
+  return asked;
+}
+
+/** Downloads an album with the arrow of its row. */
+export async function downloadAlbumRow(row: Locator): Promise<void> {
+  await row.getByRole('button', { name: /^Download / }).click();
+}
+
+/** Downloads a song without playing it, from the menu of its row. */
 export async function downloadTrackRow(row: Locator, options?: { tap?: boolean }): Promise<void> {
   const more = row.getByRole('button', { name: /^More options for / });
-  const item = row.getByRole('menuitem', { name: 'Download to library' });
+  const item = row.getByRole('menuitem', { name: 'Download only' });
   if (options?.tap) {
     await more.tap();
     await item.tap();
@@ -285,10 +308,10 @@ export async function downloadTrackRow(row: Locator, options?: { tap?: boolean }
   }
 }
 
-/** Opens manual source picking for a catalog track row via its overflow menu. */
+/** Opens Download options for a song or an album, from the menu of its row. */
 export async function searchTrackSources(row: Locator, options?: { tap?: boolean }): Promise<void> {
   const more = row.getByRole('button', { name: /^More options for / });
-  const item = row.getByRole('menuitem', { name: 'Pick source manually' });
+  const item = row.getByRole('menuitem', { name: 'Choose a source' });
   if (options?.tap) {
     await more.tap();
     await item.tap();

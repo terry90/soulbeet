@@ -5,10 +5,12 @@ use std::collections::HashSet;
 use dioxus::prelude::*;
 use shared::download::{DownloadQuery, SentFileState};
 use shared::failure::Failure;
+use shared::metadata::CatalogAlbum;
 use shared::source_pick::{request_failure, SendRequest, Unanswered};
 use ui::{
-    use_pick_held, use_pick_notice, use_player, use_source_pick, Pending, PickHandle, PickHeld,
-    PickNotice, PickServer,
+    friendly_error, use_album_asks_provider, use_folder_answer_provider, use_pick_held,
+    use_pick_notice, use_player, use_source_pick, AlbumAsks, AutoDownloadSignal, FolderAnswer,
+    FolderCheck, Pending, PickHandle, PickHeld, PickNotice, PickServer,
 };
 
 use api::models::user_settings::LossyFallback;
@@ -52,11 +54,19 @@ impl SourcePicks {
 /// Belongs to the shell, so an answer counts after its view was left, and the page is as it was
 /// when Search is shown again.
 pub fn use_source_picks() -> SourcePicks {
+    let auth = use_auth();
     let studio = use_studio();
     let player = use_player();
     let notice = use_pick_notice();
-    let album = use_pick(false, notice);
-    let direct = use_pick(true, notice);
+    let folder = use_folder_answer_provider(use_callback(move |()| -> Pending<Option<bool>> {
+        Box::pin(async move {
+            let folder = auth.call(api::get_user_folder()).await;
+            folder.ok().map(|folder| folder.is_some())
+        })
+    }));
+    let albums = use_albums(notice);
+    let album = use_pick(false, notice, folder, albums);
+    let direct = use_pick(true, notice, folder, albums);
     use_hook(|| album.stand_beside(direct));
     let held = use_pick_held(
         move || player.offline_only(),
@@ -74,7 +84,30 @@ pub fn use_source_picks() -> SourcePicks {
     })
 }
 
-fn use_pick(stays: bool, notice: PickNotice) -> PickHandle {
+/// The albums that were asked for with one press, and what the server says about them.
+fn use_albums(notice: PickNotice) -> AlbumAsks {
+    let auth = use_auth();
+    let send = use_callback(move |album: CatalogAlbum| -> Pending<Result<String, String>> {
+        Box::pin(async move {
+            let query = DownloadQuery::new(vec![]).album(album.to_album());
+            let request = api::AutoDownloadRequest { query };
+            match auth.call(api::auto_download(request)).await {
+                Ok(api::AutoDownloadResult::Accepted { batch_id }) => Ok(batch_id),
+                Ok(api::AutoDownloadResult::Error(failure)) => Err(failure.message),
+                Err(error) => Err(friendly_error(&error)),
+            }
+        })
+    });
+    let AutoDownloadSignal(said) = use_context();
+    use_album_asks_provider(notice, send, said)
+}
+
+fn use_pick(
+    stays: bool,
+    notice: PickNotice,
+    folder: FolderAnswer,
+    albums: AlbumAsks,
+) -> PickHandle {
     let auth = use_auth();
     let studio = use_studio();
     let mut changes = use_hook(|| CopyValue::new(0));
@@ -98,10 +131,7 @@ fn use_pick(stays: bool, notice: PickNotice) -> PickHandle {
             })
         }),
         has_folder: use_callback(move |()| -> Pending<bool> {
-            Box::pin(async move {
-                let folder = auth.call(api::get_user_folder()).await;
-                !matches!(folder, Ok(None))
-            })
+            Box::pin(async move { folder.ask().await != FolderCheck::Missing })
         }),
         start: use_callback(move |query: DownloadQuery| -> Pending<Option<String>> {
             Box::pin(async move { auth.call(api::start_download_search(query)).await.ok() })
@@ -135,7 +165,14 @@ fn use_pick(stays: bool, notice: PickNotice) -> PickHandle {
         transfers: use_callback(move |()| studio.downloads.peek().values().cloned().collect()),
         transfers_change: use_callback(move |()| changes()),
     };
-    use_source_pick(server, stays, notice, use_callback(|_| {}))
+    let on_queued = use_callback(move |query: DownloadQuery| {
+        let mut studio = studio;
+        query.tracks.iter().for_each(|track| studio.song_was_sent(track));
+        if let Some(album) = query.album {
+            albums.sent(&album.id);
+        }
+    });
+    use_source_pick(server, stays, notice, on_queued)
 }
 
 /// Why the server refused a whole request. None when it may have been carried out.

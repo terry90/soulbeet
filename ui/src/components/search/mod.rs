@@ -1,11 +1,28 @@
+mod album_asks;
+pub use album_asks::{use_album_asks, use_album_asks_provider, AlbumAsks};
+
+mod catalog;
+pub use catalog::{CatalogSlot, CatalogSubheading, SearchBack, SearchHeading};
+use catalog::{CatalogDetailHead, CatalogKind, CatalogLegend, CatalogRow, SearchMusicBrainz};
+
+mod catalog_view;
+pub use catalog_view::{
+    bare_album, song_state, ArtistAvatar, CatalogActions, CatalogAlbumPage,
+    CatalogArtistPage, CatalogResults, CatalogSongPage, CatalogState, SearchFilter, SearchTabs,
+};
+
 pub mod context;
 pub use context::{AutoDownloadSignal, SearchPrefill, SearchReset};
-
-mod download_icon;
-pub use download_icon::{DownloadIcon, DownloadRowState};
 
 mod download_options;
 pub use download_options::*;
 
-mod toast;
-pub use toast::{FallbackToast, FallbackToastData};
+mod folder;
+pub use folder::{use_folder_answer, use_folder_answer_provider, FolderAnswer, FolderCheck};
+
+mod head;
+pub(crate) use head::SearchMore;
+pub use head::{
+    focus_search_field, use_search_commands, use_search_commands_provider, SearchCommandSet,
+    SearchCommands, SearchField, SearchHead,
+};

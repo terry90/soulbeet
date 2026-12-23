@@ -11,7 +11,7 @@ use shared::transfers::TransferProblem;
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 use ui::{
     format_mix_title, friendly_error, one_song_message, problem_text, use_is_overlay_viewport,
-    use_player, AcquireStage, AcquireStageBadge, AcquireTransferRow, AddToPlaylistModal,
+    use_player, use_search_commands_provider, AcquireStage, AcquireStageBadge, AcquireTransferRow, AddToPlaylistModal,
     AlbumDeleteGuardModal, CommandPalette, CreateEditPlaylistModal, Downloads, DrawerTab,
     IconDownload, IconLoader, Modal, MultiListenerGuardModal, OneSongRefusal, PaletteCategory, PaletteCommand,
     SearchPrefill, SearchReset, ShareModal, ShortcutsModal, SidebarPlaylistItem, StatusAction,
@@ -296,6 +296,7 @@ fn StudioShellContent() -> Element {
     use_context_provider(|| SearchPrefill(search_prefill));
     use_context_provider(|| SsoLinkNotice(sso_link_notice));
     use_context_provider(|| OledMode(oled_mode));
+    use_search_commands_provider();
     let picks = use_source_picks();
 
     use_effect(move || {
