@@ -358,6 +358,7 @@ private fun MainStudioShell(
     LaunchedEffect(asksServices) { if (asksServices) viewModel.direct.lookForServices() }
     // The bar of Direct search, which nothing may cover.
     var directBar by remember { mutableStateOf(0.dp) }
+    var isTyping by remember { mutableStateOf(false) }
     val viewTransfers = { viewModel.setShowTransfersSheet(true) }
     val links = LocalUriHandler.current
     val catalogActions = remember(viewModel, links, viewTransfers) {
@@ -453,6 +454,7 @@ private fun MainStudioShell(
                     busy = state.isSearching || state.catalog.isRunning,
                     onQueryChange = viewModel::onSearchQueryChanged,
                     onSubmit = viewModel::submitSearch,
+                    onTyping = { isTyping = it },
                 ) {
                     SearchMore(
                         offlineOnly = state.config.offlineOnly,
@@ -650,6 +652,7 @@ private fun MainStudioShell(
                     onOpenAlbum = viewModel::openAlbumDetail,
                     onOpenArtist = viewModel::openArtistDetail,
                     onOpenPlaylist = viewModel::openPlaylistDetail,
+                    isTyping = { isTyping },
                     catalog = catalogActions,
                     onSearchDeepCatalog = viewModel::searchDeepCatalogMusicBrainz,
                     noticeActions = CatalogNoticeActions(

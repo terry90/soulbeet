@@ -77,6 +77,8 @@ internal fun SearchTopBar(
     busy: Boolean,
     onQueryChange: (String) -> Unit,
     onSubmit: (String) -> Unit,
+    /** The field got the focus or lost it. */
+    onTyping: (Boolean) -> Unit = {},
     more: @Composable () -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
@@ -97,7 +99,7 @@ internal fun SearchTopBar(
             // One of its 16 columns is empty, so the beet itself stands on the margin.
             SoulbeetPixelLogo(size = 26.dp, modifier = Modifier.offset(x = -(26.dp / 16)))
             Spacer(Modifier.width(12.dp))
-            SearchField(query, offlineOnly, busy, onQueryChange, onSubmit, Modifier.weight(1f))
+            SearchField(query, offlineOnly, busy, onQueryChange, onSubmit, onTyping, Modifier.weight(1f))
             Spacer(Modifier.width(4.dp))
             more()
         }
@@ -111,6 +113,7 @@ private fun SearchField(
     busy: Boolean,
     onQueryChange: (String) -> Unit,
     onSubmit: (String) -> Unit,
+    onTyping: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSoulbeetColors.current
@@ -136,7 +139,10 @@ private fun SearchField(
         ),
         modifier = modifier
             .focusRequester(focus)
-            .onFocusChanged { typing = it.isFocused }
+            .onFocusChanged {
+                typing = it.isFocused
+                onTyping(typing)
+            }
             .semantics { contentDescription = name },
         decorationBox = { text ->
             // 44 is seen of a target of 48.

@@ -142,6 +142,8 @@ internal fun SearchScreen(
     noticeActions: CatalogNoticeActions,
     onOpenMix: (ContextualMixUi) -> Unit = {},
     onPlayMix: (ContextualMixUi) -> Unit = {},
+    /** Whether the field above has the focus. */
+    isTyping: () -> Boolean = { false },
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSoulbeetColors.current
@@ -176,6 +178,7 @@ internal fun SearchScreen(
         }
         if (words != query || isThere) return@LaunchedEffect
         withFrameNanos {}
+        if (isTyping()) return@LaunchedEffect
         if (card != null) {
             cardTitle.requestFocusIfPresent()
         } else if (!catalogHeading.requestFocusIfPresent()) {

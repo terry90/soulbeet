@@ -87,6 +87,7 @@ class CatalogOutageTest {
         "deezer:album:1", "Driftwood Codes", "Static Harbor", null, "2019-03-01", null, null, emptyList(), 3u, "deezer",
     )
     private val library = found(listOf(song("Tidal Memory"), song("Rust and Salt")))
+    private var isTyping = false
     private val state = mutableStateOf(AppUiState(searchQuery = "static harbor", searchResults = library, catalog = slow))
 
     private fun song(title: String) = FfiTrack(
@@ -114,6 +115,7 @@ class CatalogOutageTest {
                         offlineOnly = state.value.config.offlineOnly,
                         busy = state.value.isSearching || state.value.catalog.isRunning,
                         onQueryChange = {}, onSubmit = {},
+                        onTyping = { isTyping = it },
                     ) {
                         SearchMore(
                             offlineOnly = state.value.config.offlineOnly, unreadNotifications = 0, activeTransfers = 0,
@@ -129,6 +131,7 @@ class CatalogOutageTest {
                         onSubmitQuery = {}, onClearRecents = {}, onSelectFilter = {},
                         onPlayTrack = { pressed += "play ${it.title}" }, onAddToPlaylist = {},
                         onShareTrack = {}, onOpenAlbum = {}, onOpenArtist = {}, onOpenPlaylist = {},
+                        isTyping = { isTyping },
                         catalog = CatalogActions(),
                         onSearchDeepCatalog = { pressed += "deeper" },
                         noticeActions = CatalogNoticeActions(
@@ -318,6 +321,18 @@ class CatalogOutageTest {
         compose.onNodeWithText("Catalog").assertIsFocused()
         field.assertIsNotFocused()
         compose.saveScreen("outage-found")
+    }
+
+    @Test
+    fun theFieldKeepsTheFocusWhenItIsTappedWhileTheCatalogIsAskedAgain() {
+        show()
+        button("Try again").performClick()
+        turnTo { copy(catalog = slow.again()!!) }
+        val field = compose.onNode(hasSetTextAction())
+        field.performClick().assertIsFocused()
+        turnTo { copy(catalog = asked.answered(catalogTabs()), searchResults = found(library.localTracks, listOf(album))) }
+        compose.onNodeWithText("Catalog").assertExists()
+        field.assertIsFocused()
     }
 
     @Test

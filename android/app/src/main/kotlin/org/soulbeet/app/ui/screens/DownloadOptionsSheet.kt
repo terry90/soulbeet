@@ -267,6 +267,7 @@ internal fun PickPage(
 
     val count = remember { FocusRequester() }
     val cardTitle = remember { FocusRequester() }
+    var isFocused by remember { mutableStateOf(false) }
     var askedAgain by remember(key) { mutableStateOf<AskedAgain?>(null) }
     val tryAgain = { service: String? ->
         if (shown != null) {
@@ -281,15 +282,15 @@ internal fun PickPage(
             null -> now.noAnswer != null && asked.before.noAnswer != null || now.nothingFound && asked.before.nothingFound
             else -> hasUnavailable && now.unavailable.any { it.id == service }
         }
-        if (!isThere || asked.hasMoved) {
+        // Only a focus that went away with what had it is brought back.
+        if (!isThere) {
             withFrameNanos {}
             val place = when {
                 isOther -> title
                 now.noAnswer != null || now.nothingFound -> cardTitle
                 else -> count
             }
-            place.requestFocusIfPresent()
-            asked.hasMoved = true
+            if (!isFocused) place.requestFocusIfPresent()
         }
         if (!now.searching) askedAgain = null
     }
@@ -312,7 +313,10 @@ internal fun PickPage(
     PageLayout(
         frame,
         Modifier
-            .onFocusChanged { on -> scope.launch { hasFocus = on.hasFocus } }
+            .onFocusChanged { on ->
+                isFocused = on.hasFocus
+                scope.launch { hasFocus = on.hasFocus }
+            }
             .focusGroup(),
         scrollsHead = isPage && !isOther,
         list = list,
@@ -417,7 +421,7 @@ internal fun PickPage(
                 }
             }
             if (!isOther && !view.searching && !view.nothingFound && noAnswer == null) {
-                item(key = "again") { SearchAgain(held == null && !view.sending, onClick = pick::searchAgain) }
+                item(key = "again") { SearchAgain(held == null && !view.sending, onClick = { tryAgain(null) }) }
             }
         }
     }
@@ -429,9 +433,7 @@ private class AskedAgain(
     /** Null asks all of them. */
     val service: String?,
     val before: FfiPickView,
-) {
-    var hasMoved = false
-}
+)
 
 /** The sources and the room they leave for a head that scrolls with them. */
 private class SourceList(val state: LazyListState, val headRoom: MutableIntState) {

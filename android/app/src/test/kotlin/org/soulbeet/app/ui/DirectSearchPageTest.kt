@@ -19,6 +19,7 @@ import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
@@ -54,6 +55,7 @@ import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.DirectSearchUi
 import org.soulbeet.app.FakeSourcePick
 import org.soulbeet.app.R
+import org.soulbeet.app.archiveCard
 import org.soulbeet.app.SourcePickFor
 import org.soulbeet.app.SourcePickUi
 import org.soulbeet.app.pickCard
@@ -281,6 +283,26 @@ class DirectSearchPageTest {
         turnTo(pickView())
         field.assertIsFocused()
         assertEquals(listOf("search", "search", "again archive"), pick.asked)
+    }
+
+    @Test
+    fun theFieldKeepsTheFocusAndTheLettersWhileAServiceIsAskedAgain() {
+        show()
+        val away = pickView(unavailable = listOf(FfiPickService("archive", "Internet Archive", 0u)))
+        turnTo(away)
+        val count = compose.onNodeWithText("2 sources", substring = true)
+        count.performClick()
+        compose.onNodeWithContentDescription("Try again: Internet Archive").performClick()
+        turnTo(away.copy(searching = true))
+        field.assertIsNotFocused().performClick().assertIsFocused().performTextInput("codes")
+        val written = words.value
+        assertTrue("codes" in written)
+        turnTo(pickView(listOf(archiveCard), searching = true))
+        field.assertIsFocused()
+        turnTo(pickView())
+        field.assertIsFocused()
+        assertEquals(written, words.value)
+        count.assertIsNotFocused()
     }
 
     @Test

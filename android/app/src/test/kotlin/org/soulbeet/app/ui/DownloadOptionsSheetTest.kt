@@ -650,6 +650,21 @@ class DownloadOptionsSheetTest {
     }
 
     @Test
+    fun searchAgainGivesTheFocusToTheCountAndASongKeepsItFromThenOn() {
+        show(pickView())
+        button("Search again").performScrollTo().performClick()
+        assertEquals(listOf("search"), pick.asked)
+        turnTo(pickView(searching = true))
+        compose.onNode(hasText("Searching", substring = true) and isFocused()).assertExists()
+        val song = compose.onNodeWithText("Tidal Memory")
+        song.requestFocus().assertIsFocused().performClick()
+        for (view in listOf(chosen.copy(searching = true), chosen)) {
+            turnTo(view)
+            song.assertIsFocused()
+        }
+    }
+
+    @Test
     fun searchAgainStaysWhileSongsAreSent() {
         show(chosen)
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Search again"))
