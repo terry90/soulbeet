@@ -5,7 +5,6 @@ import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -65,7 +64,8 @@ class SignInViewModelTest {
 
     @After
     fun tearDown() {
-        runBlocking {
+        // What the ended test left behind may hold a lock of the store and needs its dispatcher to let go.
+        runTest(dispatcher) {
             store.clearSession()
             store.clearPendingOidcFlow()
         }
