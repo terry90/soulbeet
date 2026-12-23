@@ -2801,9 +2801,13 @@ fn send_last_removal(
     account: String,
     item: PendingDropItem,
     removal: Removal,
+    may_send: bool,
 ) -> impl std::future::Future<Output = ()> {
     left.remember(&account, &item, removal);
     async move {
+        if !may_send {
+            return;
+        }
         for mutation in removal_mutations(&item, removal) {
             if let Err(err) = core.send_mutation_now(&mutation).await {
                 tracing::warn!("Failed to send a removal at the end: {err}");
@@ -6522,23 +6526,25 @@ impl DesktopStudio {
         let item = PendingDropItem::from(&track);
         let (undone, sent, last) = (item.clone(), item.clone(), item.clone());
         let last_core = core.clone();
+        let account = self.account();
+        let (of_undone, of_last) = (account.clone(), account.clone());
         let offered = self.removals(player).offer(
             &item,
             removal,
             self.settings_translator(),
             move || {
-                studio.removal_file.peek().forget(&studio.account(), &undone);
+                studio.removal_file.peek().forget(&of_undone, &undone);
                 let t = studio.settings_translator();
                 studio.notices.show(t.undo_restored(&track.title));
             },
             move |cut| studio.send_removal(player, core, sent, removal, cut),
-            move || {
+            move |may_send| {
                 let left = studio.removal_file.peek().clone();
-                send_last_removal(last_core, left, studio.account(), last, removal)
+                send_last_removal(last_core, left, of_last, last, removal, may_send)
             },
         );
         if offered && removal == Removal::Drop {
-            self.removal_file.peek().remember(&self.account(), &item, removal);
+            self.removal_file.peek().remember(&account, &item, removal);
         }
     }
 
@@ -6587,11 +6593,12 @@ impl DesktopStudio {
         }
     }
 
-    fn removals(self, player: PlayerContext) -> SongRemovals {
+    fn removals(self, player: PlayerContext) -> SongRemovals<impl Fn() -> String + Copy + 'static> {
         SongRemovals {
             player,
             undo: self.undo,
             waiting: self.pending_drops,
+            listener: move || self.account(),
         }
     }
 
@@ -8474,6 +8481,10 @@ impl DesktopStudio {
         self.prefetch_cancel.peek().store(true, Ordering::SeqCst);
         self.load_gen.peek().fetch_add(1, Ordering::SeqCst);
         self.reset_discovery_history();
+        if self.account() != next_config.account() {
+            self.undo.withdraw_all();
+            self.pending_drops.set(PendingDropQueue::default());
+        }
         self.config.set(next_config.clone());
         let mut client_cfg = next_config.to_client_config();
         if let Some(nav) = initial_bootstrap
@@ -13313,21 +13324,26 @@ mod tests {
     #[tokio::test]
     async fn closing_sends_a_confirmed_deletion_at_once() {
         let tmp = tempfile::tempdir().unwrap();
-        let (base, seen) = curation_server(|_| Some((200, serde_json::json!({})))).await;
+        let (base, asked) = curation_server(|_| Some((200, serde_json::json!({})))).await;
         let (core, left) = signed_in(tmp.path(), &base).await;
-        let last = |id, removal| {
-            send_last_removal(core.clone(), left.clone(), base.clone(), leaving_song(id), removal)
+        let last = |id, removal, may_send| {
+            send_last_removal(core.clone(), left.clone(), base.clone(), leaving_song(id), removal, may_send)
         };
-        last("deleted", Removal::Delete).await;
-        last("dropped", Removal::Drop).await;
+        last("deleted", Removal::Delete, true).await;
+        last("dropped", Removal::Drop, true).await;
 
-        let seen = seen.lock().unwrap().clone();
+        let seen = asked.lock().unwrap().clone();
         assert_eq!(seen.len(), 2);
         assert!(seen.iter().all(|(path, _)| path == "/api/curation/drop"));
         assert!(seen[0].1.contains("\"deleted\"") && seen[0].1.contains("\"confirm_delete\":true"));
         assert!(seen[1].1.contains("\"dropped\"") && seen[1].1.contains("\"confirm_delete\":false"));
         assert!(left.of_account(&base).is_empty());
         assert!(core.pending_outbox().await.unwrap().is_empty());
+
+        // Someone else is signed in by now: it is only written down for the listener who pressed.
+        last("late", Removal::Delete, false).await;
+        assert_eq!(left.of_account(&base).len(), 1);
+        assert_eq!(asked.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]
@@ -13337,7 +13353,7 @@ mod tests {
         let (core, left) = signed_in(tmp.path(), &base).await;
         for (id, removal) in [("deleted", Removal::Delete), ("dropped", Removal::Drop)] {
             let item = leaving_song(id);
-            send_last_removal(core.clone(), left.clone(), base.clone(), item, removal).await;
+            send_last_removal(core.clone(), left.clone(), base.clone(), item, removal, true).await;
         }
         assert!(core.pending_outbox().await.unwrap().is_empty(), "the outbox would carry it out");
 
@@ -13431,7 +13447,7 @@ mod tests {
         let (base, seen) = curation_server(|_| Some((200, serde_json::json!({})))).await;
         let (core, left) = signed_in(tmp.path(), &base).await;
         let item = leaving_song("deleted");
-        let leaving = send_last_removal(core.clone(), left.clone(), base.clone(), item, Removal::Delete);
+        let leaving = send_last_removal(core.clone(), left.clone(), base.clone(), item, Removal::Delete, true);
         let given_up = end_removals(&core, leaving, &asking(&base), &left, &base).await;
         assert!(given_up.known.is_empty() && given_up.others == 0);
         assert_eq!(seen.lock().unwrap().len(), 1);
@@ -13468,7 +13484,7 @@ mod tests {
         let (core, left) = signed_in(tmp.path(), &base).await;
         let started = Instant::now();
         let work = |item, removal| {
-            let work = send_last_removal(core.clone(), left.clone(), base.clone(), item, removal);
+            let work = send_last_removal(core.clone(), left.clone(), base.clone(), item, removal, true);
             async move { drop(tokio::time::timeout(LEAVE_LIMIT, work).await) }
         };
         let (deleted, dropped) = (leaving_song("deleted"), leaving_song("dropped"));

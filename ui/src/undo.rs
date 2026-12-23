@@ -137,10 +137,6 @@ impl UndoStack {
         !self.drain_where(|notice, _| notice.key == key).is_empty()
     }
 
-    pub fn close_group(&mut self, group: &'static str) -> Vec<String> {
-        self.drain_where(|_, other| other == Some(group))
-    }
-
     pub fn close_all(&mut self) -> Vec<String> {
         self.drain_where(|_, _| true)
     }
@@ -394,18 +390,32 @@ impl UndoHost {
         }
     }
 
-    /// Drops actions that lost their meaning: neither taken back nor committed.
-    pub fn withdraw_group(mut self, group: &'static str) {
-        if self.stack.peek().0.iter().any(|(_, g)| *g == Some(group)) {
-            let shown = self.stack.peek().latest().cloned();
-            let keys = self.stack.write().close_group(group);
-            if let Some(notice) = shown.filter(|notice| keys.contains(&notice.key)) {
-                self.rest.call(notice);
-            }
-            let mut offers = self.offers.write();
-            for key in keys {
-                offers.remove(&key);
-            }
+    /// Drops an action that lost its meaning: neither taken back nor committed.
+    pub fn withdraw(self, key: &str) {
+        self.withdraw_where(|notice, _| notice.key == key);
+    }
+
+    pub fn withdraw_group(self, group: &'static str) {
+        self.withdraw_where(|_, other| other == Some(group));
+    }
+
+    /// For a change of account: what one listener pressed is never sent for the next one.
+    pub fn withdraw_all(self) {
+        self.withdraw_where(|_, _| true);
+    }
+
+    fn withdraw_where(mut self, matches: impl Fn(&UndoNotice, Option<&'static str>) -> bool) {
+        if !self.stack.peek().0.iter().any(|(notice, group)| matches(notice, *group)) {
+            return;
+        }
+        let shown = self.stack.peek().latest().cloned();
+        let keys = self.stack.write().drain_where(matches);
+        if let Some(notice) = shown.filter(|notice| keys.contains(&notice.key)) {
+            self.rest.call(notice);
+        }
+        let mut offers = self.offers.write();
+        for key in keys {
+            offers.remove(&key);
         }
     }
 
@@ -513,8 +523,7 @@ pub(crate) mod tests {
         open(&mut stack, "drop-1", Some("drop"), 0);
         assert_eq!(open(&mut stack, "drop-2", Some("drop"), 10), ["drop-1"]);
         assert_eq!(open(&mut stack, "queue", None, 20), ["queue"]);
-        assert_eq!(stack.close_group("drop"), ["drop-2"]);
-        assert_eq!(stack.close_all(), ["queue"]);
+        assert_eq!(stack.close_all(), ["drop-2", "queue"]);
     }
 
     #[test]
@@ -741,5 +750,27 @@ pub(crate) mod tests {
             sleep_ms(6_000).await;
         });
         assert!(log.is_empty());
+    }
+
+    #[test]
+    fn withdrawing_one_action_leaves_the_others_and_withdrawing_all_leaves_none() {
+        let log = with_host(|host, log, _| async move {
+            for key in ["a", "b", "c"] {
+                host.offer(logged(&log, key).group("ratings"));
+            }
+            host.withdraw("c");
+            host.withdraw("not there");
+            assert_eq!(host.latest().unwrap().key, "b", "the one before it is shown again");
+            assert_eq!(host.gone().unwrap().key, "c", "its place takes no press for a moment");
+            host.withdraw("a");
+            sleep_ms(6_000).await;
+            host.offer(logged(&log, "d"));
+            host.offer(logged(&log, "e").group("queue"));
+            host.withdraw_all();
+            assert!(host.latest().is_none());
+            host.leave().await;
+            sleep_ms(6_000).await;
+        });
+        assert_eq!(log, ["send b", "sent b"]);
     }
 }

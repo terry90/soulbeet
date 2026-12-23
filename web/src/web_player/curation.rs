@@ -695,6 +695,7 @@ impl WebStudioContext {
             player,
             undo: self.undo,
             waiting: self.pending_drops,
+            listener: move || auth.peek_user_id().unwrap_or_default(),
         };
         let offered = removals.offer(
             &item,
@@ -713,8 +714,9 @@ impl WebStudioContext {
                     Removal::Hide => studio.send_hide(auth, player, sent, cut).await,
                 }
             },
-            move || {
+            move |may_send| {
                 let taken = match removal {
+                    _ if !may_send => false,
                     Removal::Drop | Removal::Delete => {
                         crate::beacon::send("/api/curation/drop", &drop_request(&left, removal))
                     }
@@ -939,12 +941,12 @@ impl WebStudioContext {
             }
         }
         ui::sleep_ms(wait).await;
-        if auth.peek_user_id().as_ref() != Some(&user_id) {
-            return;
-        }
         let (due, _) = waiting_removals::of_listener(&user_id);
         let mut lost = Vec::new();
         for (item, removal) in found {
+            if auth.peek_user_id().as_ref() != Some(&user_id) {
+                return;
+            }
             if self.undo.is_open(&item.undo_key()) {
                 continue;
             }

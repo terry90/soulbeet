@@ -535,6 +535,7 @@ impl WebStudioContext {
         self.recent_albums.set(Vec::new());
         self.starred_tracks.set(Vec::new());
         self.pending_drops.set(PendingDropQueue::default());
+        self.deleted_song_ids.set(Vec::new());
         self.triage_tracks.set(Vec::new());
         self.triage_loaded_for.set(None);
         self.active_play.set(None);

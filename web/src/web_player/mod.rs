@@ -434,7 +434,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     .with_queue_notices(notices, controlled_device_id);
 
     ui::use_queue_undo_host(player_ctx, undo);
-    let listener = use_hook(|| CopyValue::new(auth.peek_user_id().unwrap_or_default()));
+    let mut listener = use_hook(|| CopyValue::new(auth.peek_user_id().unwrap_or_default()));
     #[cfg(feature = "web")]
     crate::beacon::use_page_leave(move || studio.leave_removals(&listener.peek()));
     // Also when the session ends without signing out.
@@ -715,7 +715,8 @@ pub fn WebStudioProvider(children: Element) -> Element {
                 let _ = engine.take_pending_restore();
                 player_host::clear_web_audio(engine);
             }
-            ui::withdraw_removals(undo);
+            undo.withdraw_all();
+            listener.set(current_uid.clone().unwrap_or_default());
             dispatcher.call(PlayerCommand::ClearQueue);
             let mut s = studio;
             s.reset_session_slices();

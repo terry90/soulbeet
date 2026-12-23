@@ -127,6 +127,24 @@ test('a deletion that meets an ended session is told after the next sign-in', as
   expect(library.calls.map(({ what }) => what), 'a deletion is never sent later').toEqual(['drop']);
 });
 
+test('a session that ended sends nothing more, and its Drops go out after the next sign-in', async ({ context, page }) => {
+  await holdBeacons(page);
+  const library = await openLibrary(context, page);
+  await page.goto('/discover');
+  const drop = main(page).getByRole('button', { name: 'Drop', exact: true }).first();
+  await drop.click();
+  await expect(notice(page)).toContainText('Moth Lantern');
+  library.refuse = refusal('Unauthorized', undefined, 401);
+  // The second Drop sends the first.
+  await drop.click();
+  await expect(page).toHaveURL(/\/login/, { timeout: 9_000 });
+  expect(await beacons(page), 'whoever is signed in now did not press it').toBeNull();
+  library.refuse = undefined;
+  await page.goto('/discover');
+  await expect.poll(() => library.calls.length, { timeout: 15_000 }).toBe(3);
+  expect(library.calls.map(({ id }) => id)).toEqual(['find1', 'find1', 'find2']);
+});
+
 for (const [gone, what] of [[true, 'stays silent about a deletion that arrived without an answer'], [false, 'names a deletion that did not happen']] as const) {
   test(`signing out ${what}`, async ({ context, page }) => {
     await openLibrary(context, page);

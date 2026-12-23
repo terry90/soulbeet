@@ -125,23 +125,27 @@ impl PendingDropQueue {
 
 /// Drops and deletions of songs, each with five seconds to take it back.
 #[derive(Clone, Copy)]
-pub struct SongRemovals {
+pub struct SongRemovals<L> {
     pub player: PlayerContext,
     pub undo: UndoHost,
     pub waiting: Signal<PendingDropQueue>,
+    /// Who is signed in. A removal is only sent for the listener who pressed.
+    pub listener: L,
 }
 
-impl SongRemovals {
+impl<L: Fn() -> String + Copy + 'static> SongRemovals<L> {
     /// Hides the song and takes it out of the queue. False, and nothing happens, if it already
     /// waits. One of `undone`, `commit` and `leave` runs, once. `commit` gets what left the queue.
-    pub fn offer<F: Future<Output = ()> + 'static, L: Future<Output = ()> + 'static>(
+    /// If someone else is signed in by then, the song is only shown again, and `leave` gets false:
+    /// it may send nothing.
+    pub fn offer<F: Future<Output = ()> + 'static, E: Future<Output = ()> + 'static>(
         mut self,
         item: &PendingDropItem,
         removal: Removal,
         t: Translator,
         undone: impl FnOnce() + 'static,
         commit: impl FnOnce(Option<QueueCut>) -> F + 'static,
-        leave: impl FnOnce() -> L + 'static,
+        leave: impl FnOnce(bool) -> E + 'static,
     ) -> bool {
         if self.waiting.peek().waits(item) {
             return false;
@@ -149,7 +153,10 @@ impl SongRemovals {
         let cut = self.player.remove_track_from_queue(&item.song_id);
         self.waiting.write().hide(item.clone(), removal);
 
-        let (back, left) = (item.clone(), cut.clone());
+        let pressed = (self.listener)();
+        let is_same = move || (self.listener)() == pressed;
+        let is_same_leaving = is_same.clone();
+        let (back, dropped, left) = (item.clone(), item.clone(), cut.clone());
         let offer = UndoOffer::new(item.undo_key(), removal.notice(t, &item.title))
             .naming(&item.title)
             .on_undo(move || {
@@ -159,8 +166,16 @@ impl SongRemovals {
                 }
                 undone();
             })
-            .on_commit(move || commit(left))
-            .on_leave(leave);
+            .on_commit(move || {
+                let work = is_same().then(|| commit(left));
+                async move {
+                    match work {
+                        Some(work) => work.await,
+                        None => self.waiting.write().show(&dropped),
+                    }
+                }
+            })
+            .on_leave(move || leave(is_same_leaving()));
         self.undo.offer(match removal {
             Removal::Drop => offer.group(UNDO_DROPS).alone(),
             Removal::Delete | Removal::Hide => offer.group(UNDO_DELETIONS),
@@ -169,7 +184,7 @@ impl SongRemovals {
     }
 }
 
-/// Forgets every Drop and deletion that is still open, for a change of account.
+/// Forgets every Drop and deletion that is still open, for a new connection.
 pub fn withdraw_removals(undo: UndoHost) {
     undo.withdraw_group(UNDO_DROPS);
     undo.withdraw_group(UNDO_DELETIONS);
@@ -236,7 +251,16 @@ mod tests {
         state.queue.iter().map(|t| t.id.as_str()).collect::<Vec<_>>().join(" ")
     }
 
-    fn remove(songs: SongRemovals, log: &Log, id: &str, removal: Removal) -> bool {
+    fn removals(player: PlayerContext, undo: UndoHost) -> SongRemovals<impl Fn() -> String + Copy + 'static> {
+        SongRemovals { player, undo, waiting: Signal::new(Default::default()), listener: || "anna".to_string() }
+    }
+
+    fn remove<L: Fn() -> String + Copy + 'static>(
+        songs: SongRemovals<L>,
+        log: &Log,
+        id: &str,
+        removal: Removal,
+    ) -> bool {
         let (undone, sent, left) = (log.clone(), log.clone(), log.clone());
         let (a, b, c) = (id.to_string(), id.to_string(), id.to_string());
         songs.offer(
@@ -245,7 +269,10 @@ mod tests {
             Translator::default(),
             move || undone.borrow_mut().push(format!("undo {a}")),
             move |_| async move { sent.borrow_mut().push(format!("send {b}")) },
-            move || async move { left.borrow_mut().push(format!("leave {c}")) },
+            move |may_send| async move {
+                let what = if may_send { "leave" } else { "note" };
+                left.borrow_mut().push(format!("{what} {c}"));
+            },
         )
     }
 
@@ -254,7 +281,7 @@ mod tests {
         for removal in [Removal::Delete, Removal::Drop, Removal::Hide] {
             let log = with_host(move |undo, log, _| async move {
                 let player = listening_to(&["a", "b"]);
-                let songs = SongRemovals { player, undo, waiting: Signal::new(Default::default()) };
+                let songs = removals(player, undo);
                 assert!(remove(songs, &log, "b", removal));
                 sleep_ms(2_000).await;
                 for again in [Removal::Delete, Removal::Drop, Removal::Hide] {
@@ -277,7 +304,7 @@ mod tests {
     fn a_deletion_keeps_its_five_seconds_whatever_follows() {
         let log = with_host(|undo, log, _| async move {
             let player = listening_to(&["a", "b", "c", "d"]);
-            let songs = SongRemovals { player, undo, waiting: Signal::new(Default::default()) };
+            let songs = removals(player, undo);
             remove(songs, &log, "a", Removal::Delete);
             sleep_ms(1_000).await;
             remove(songs, &log, "b", Removal::Delete);
@@ -293,10 +320,32 @@ mod tests {
     }
 
     #[test]
-    fn a_change_of_account_forgets_drops_and_deletions() {
+    fn nothing_is_sent_for_the_next_listener() {
         let log = with_host(|undo, log, _| async move {
-            let player = listening_to(&["a", "b"]);
-            let songs = SongRemovals { player, undo, waiting: Signal::new(Default::default()) };
+            let mut signed_in = Signal::new("anna".to_string());
+            let SongRemovals { player, undo, waiting, .. } = removals(listening_to(&["a", "b", "c", "d"]), undo);
+            let songs = SongRemovals { player, undo, waiting, listener: move || signed_in.peek().clone() };
+            remove(songs, &log, "a", Removal::Delete);
+            remove(songs, &log, "b", Removal::Drop);
+            sleep_ms(1_000).await;
+            signed_in.set("ben".into());
+            sleep_ms(5_000).await;
+            assert!(log.borrow().is_empty());
+            assert!(waiting.peek().waiting().is_empty(), "the songs are back");
+
+            remove(songs, &log, "c", Removal::Delete);
+            sleep_ms(6_000).await;
+            remove(songs, &log, "d", Removal::Hide);
+            signed_in.set(String::new());
+            undo.leave().await;
+        });
+        assert_eq!(log, ["send c", "note d"]);
+    }
+
+    #[test]
+    fn a_new_connection_forgets_drops_and_deletions() {
+        let log = with_host(|undo, log, _| async move {
+            let songs = removals(listening_to(&["a", "b"]), undo);
             remove(songs, &log, "a", Removal::Delete);
             remove(songs, &log, "b", Removal::Drop);
             withdraw_removals(undo);
