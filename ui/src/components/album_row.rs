@@ -9,7 +9,7 @@ use crate::{
 /// A song on the page of its album: from edge to edge of the card above it, with its number where
 /// the cover of the card starts and its dots where the inside of the card ends.
 const ROW: &str = "@container/row relative rounded-[8px] border";
-const INSIDE: &str = "flex items-center min-h-[54px] px-[14px] md:px-[24px] py-[6px]";
+const INSIDE: &str = "flex items-center min-h-[54px] px-[14px] md:px-[24px] py-[5px]";
 /// A row narrower than 480 px has a second line for what a wide one shows in columns, and two lines
 /// for its title: nothing tells a finger the rest of a cut one.
 const COLUMN: &str = "hidden @min-[480px]:flex items-center justify-end shrink-0 mr-[24px]";
