@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -234,6 +236,9 @@ internal fun ColumnScope.PlaylistImportContent(
         val wide = maxWidth - Side * 2 >= 300.dp * textScale
         // On its side, above a keyboard or in large text, head and foot would leave the list no room.
         val short = maxHeight < 280.dp + 160.dp * textScale
+        // A tap on what stands there before the songs is no tap on them.
+        val isReading = place == Place.SONGS && review == null
+        val beforeSongs = if (isReading) Modifier.onTap(taps::before) else Modifier
         val head: @Composable () -> Unit = {
             Head(
                 title = review?.result?.playlistName ?: stringResource(title),
@@ -249,10 +254,12 @@ internal fun ColumnScope.PlaylistImportContent(
                 FootRoom(Modifier.padding(horizontal = Side))
             } else {
                 HorizontalDivider(color = LocalSoulbeetColors.current.borderSubtle)
-                Column(Modifier.padding(horizontal = Side).then(FootPadding)) {
+                // The grey Import keeps its tap to itself, so the finger going down is what counts here.
+                val pressed = if (isReading) Modifier.onPress(taps::before) else Modifier
+                Column(pressed.padding(horizontal = Side).then(FootPadding)) {
                     when {
                         review == null -> ImportFoot(null, actions)
-                        place == Place.SONGS -> ImportFoot(review, actions)
+                        place == Place.SONGS -> ImportFoot(review, actions, taps::isMeant)
                         place == Place.REFUSED -> RetryFoot(review, actions)
                         else -> ResultFoot(actions, onClose)
                     }
@@ -262,7 +269,6 @@ internal fun ColumnScope.PlaylistImportContent(
         // Title, artist and, where the row is narrow, what importing does.
         val twoRows = maxOf(56.dp, 16.dp + (if (wide) 38.dp else 56.dp) * textScale) * 2
         val behind = LocalSoulbeetColors.current.surfaceHigh
-        val beforeSongs = if (place == Place.SONGS && review == null) Modifier.onTap(taps::before) else Modifier
         WithHeightOf({ if (short) foot() }) { footHeight ->
             val footScrolls = short && (state.isEditingLink || isNaming || maxHeight - footHeight < twoRows)
             Column(Modifier.fillMaxWidth()) {
@@ -321,7 +327,14 @@ private fun Modifier.fadeTop(list: LazyListState, behind: Color): Modifier = dra
 
 private fun Modifier.onTap(run: () -> Unit): Modifier = pointerInput(run) { detectTapGestures { run() } }
 
-/** The songs come where Preview or "Review songs" stood, so a second tap there ticks none. */
+private fun Modifier.onPress(run: () -> Unit): Modifier = pointerInput(run) {
+    awaitEachGesture {
+        awaitFirstDown(requireUnconsumed = false)
+        run()
+    }
+}
+
+/** The songs come where Preview or "Review songs" stood, so a second tap there does nothing. */
 private class SongTaps {
     private val place = PressPlace()
     private var ticking = false
@@ -332,7 +345,7 @@ private class SongTaps {
         ticking = false
     }
 
-    /** Whether a tap on a song is meant for it. After one that is, the next ones may be quick. */
+    /** Whether a tap on the review is meant for it. After one that is, the next ones may be quick. */
     fun isMeant(): Boolean {
         ticking = place.press() || ticking
         return ticking
@@ -986,7 +999,7 @@ private val ImportBlocker.canCheck: Boolean
 
 /** The totals and the one button. Null while the link is read. */
 @Composable
-private fun ImportFoot(review: PlaylistReviewUi?, actions: PlaylistImportActions) {
+private fun ImportFoot(review: PlaylistReviewUi?, actions: PlaylistImportActions, isMeant: () -> Boolean = { true }) {
     val colors = LocalSoulbeetColors.current
     val importing = review?.stage == ReviewStage.IMPORTING
     val checking = review == null || review.checking
@@ -1024,7 +1037,7 @@ private fun ImportFoot(review: PlaylistReviewUi?, actions: PlaylistImportActions
             picked == 0 -> stringResource(R.string.playlists_review_import_none)
             else -> pluralStringResource(R.plurals.playlists_review_import, picked, picked)
         },
-        onClick = if (isThere) actions.openPlaylist else actions.import,
+        onClick = { if (isMeant()) (if (isThere) actions.openPlaylist else actions.import)() },
         enabled = !importing && !checking && blocker == null,
         busy = importing,
     )

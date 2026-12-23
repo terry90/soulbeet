@@ -4,6 +4,8 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Insets
+import android.view.WindowInsets
 import android.view.inspector.WindowInspector
 import androidx.activity.ComponentDialog
 import androidx.compose.foundation.background
@@ -31,6 +33,7 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertTouchHeightIsEqualTo
 import androidx.compose.ui.test.assertTouchWidthIsEqualTo
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
@@ -59,6 +62,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
 import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.time.Duration
+import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -92,9 +98,6 @@ import org.soulbeet.app.ui.screens.LibraryScreen
 import org.soulbeet.app.ui.screens.PlaylistImportActions
 import org.soulbeet.app.ui.screens.PlaylistImportContent
 import org.soulbeet.app.ui.screens.ShareCaptureSheet
-import java.io.File
-import java.time.Duration
-import kotlin.math.abs
 
 /** SOULBEET_SCREENSHOT_DIR saves every step of an import and the library page it starts from. */
 @RunWith(RobolectricTestRunner::class)
@@ -702,6 +705,78 @@ class PlaylistImportSheetTest {
 
     @Test @Config(sdk = [34], qualifiers = "en-w800dp-h1280dp-xhdpi")
     fun aSecondTapOnBackOnATablet() = backTwiceKeepsTheSongs("tablet")
+
+    private fun navigationBar() {
+        compose.runOnUiThread {
+            val window = WindowInspector.getGlobalWindowViews().last()
+            val height = (24 * window.resources.displayMetrics.density).toInt()
+            window.dispatchApplyWindowInsets(
+                WindowInsets.Builder().setInsets(WindowInsets.Type.navigationBars(), Insets.of(0, 0, 0, height)).build(),
+            )
+        }
+        compose.waitForIdle()
+    }
+
+    /** Where Import stands a moment after Preview stood there, a second tap starts nothing. */
+    private fun aSecondTapOnPreviewImportsNothing(withKept: Boolean) {
+        val link = ShareCaptureUiState(
+            isOpen = true, isImport = true, isEditingLink = true, rawText = collection.sourceUrl,
+            kept = kept.takeIf { withKept }, offered = kept.takeIf { withKept },
+        )
+        val songs = PlaylistReviewUi(collection, hasFolder = true)
+        val all = songs.chosen
+        show(link)
+        navigationBar()
+        // Only the part of Preview that can be seen can be tapped.
+        val preview = button(words(R.string.playlists_preview_btn)).getBoundsInRoot()
+        assertTrue("$preview", preview.height >= 24.dp)
+        val asRead = { compose.runOnIdle { state.value = link.copy(isEditingLink = false, review = songs) } }
+        for (y in listOf(preview.top + 1.dp, (preview.top + preview.bottom) / 2, preview.bottom - 1.dp)) {
+            for (x in listOf(preview.left + 24.dp, (preview.left + preview.right) / 2, preview.right - 24.dp)) {
+                for (isTappedWhileRead in listOf(false, true)) {
+                    compose.runOnIdle { state.value = link }
+                    waitForTheNextTap()
+                    tapAt(x, y)
+                    assertTrue("Preview at $x $y", state.value.isResolving && !state.value.isEditingLink)
+                    if (isTappedWhileRead) {
+                        waitForTheNextTap()
+                        tapAt(x, y)
+                    }
+                    asRead()
+                    tapAt(x, y)
+                    assertEquals("imports after a tap at $x $y, tapped while read $isTappedWhileRead", 0, imports)
+                    assertEquals("ticks after a tap at $x $y", all, review.chosen)
+                    assertTrue("the review stays", state.value.isOpen && !state.value.isEditingLink && closed == 0)
+                    // One meant tap on Import is never lost.
+                    val import = compose.onAllNodes(hasText("Import 9 songs") and hasClickAction())
+                    if (import.fetchSemanticsNodes().isNotEmpty() && import.onFirst().isDisplayed()) {
+                        waitForTheNextTap()
+                        tapMiddle(import.onFirst().getUnclippedBoundsInRoot())
+                        assertEquals("a meant tap after one at $x $y", 1, imports)
+                        imports = 0
+                    }
+                }
+            }
+        }
+    }
+
+    @Test @Config(sdk = [34], qualifiers = "en-w640dp-h360dp-land-xhdpi")
+    fun aSecondTapOnPreviewImportsNothingInALowSheet() = aSecondTapOnPreviewImportsNothing(withKept = false)
+
+    @Test @Config(sdk = [34], qualifiers = "en-w640dp-h360dp-land-xhdpi")
+    fun aSecondTapOnPreviewImportsNothingInALowSheetWithAKeptImport() = aSecondTapOnPreviewImportsNothing(withKept = true)
+
+    @Test @Config(sdk = [34], qualifiers = "en-w844dp-h390dp-land-xhdpi")
+    fun aSecondTapOnPreviewImportsNothingOnATurnedPhone() = aSecondTapOnPreviewImportsNothing(withKept = false)
+
+    @Test @Config(sdk = [34], qualifiers = "en-w844dp-h390dp-land-xhdpi")
+    fun aSecondTapOnPreviewImportsNothingOnATurnedPhoneWithAKeptImport() = aSecondTapOnPreviewImportsNothing(withKept = true)
+
+    @Test @Config(sdk = [34], qualifiers = "en-w360dp-h640dp-xhdpi", fontScale = 2f)
+    fun aSecondTapOnPreviewImportsNothingInLargeText() = aSecondTapOnPreviewImportsNothing(withKept = false)
+
+    @Test @Config(sdk = [34], qualifiers = "en-w360dp-h640dp-xhdpi", fontScale = 2f)
+    fun aSecondTapOnPreviewImportsNothingInLargeTextWithAKeptImport() = aSecondTapOnPreviewImportsNothing(withKept = true)
 
     /** The songs come where Preview, a grey row or "Review songs" was tapped. */
     @Test
