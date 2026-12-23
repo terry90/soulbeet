@@ -660,6 +660,9 @@
   .-my-\[4px\] {
     margin-block: calc(4px * -1);
   }
+  .-my-\[5px\] {
+    margin-block: calc(5px * -1);
+  }
   .-my-\[7px\] {
     margin-block: calc(7px * -1);
   }
