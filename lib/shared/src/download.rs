@@ -408,6 +408,20 @@ pub fn is_of_a_gateway(status: u16) -> bool {
     matches!(status, 502..=504)
 }
 
+/// How long the live news of a song, which can be played with it, may take once its end is on
+/// record.
+pub const LIVE_NEWS_MS: u32 = 3_000;
+
+/// How long to wait before a question about a request that got no answer is asked again over the
+/// same connection, after `repeats` such questions.
+pub fn asks_again_after_ms(repeats: u32) -> u32 {
+    match repeats {
+        0 => 5_000,
+        1 => 30_000,
+        _ => 60_000,
+    }
+}
+
 /// Whether the end of the request `job` may have been missed: the complete list has nothing of it
 /// that still moves.
 pub fn is_out_of_sight<'a>(
@@ -1651,6 +1665,12 @@ mod tests {
         assert!(!is_out_of_sight("j", [&other, &queued]));
         let kept = moving(DownloadState::ImportSkipped);
         assert!(is_out_of_sight("j", [&kept]));
+    }
+
+    #[test]
+    fn a_question_without_an_answer_is_asked_again_less_and_less_often() {
+        let waits = [0, 1, 2, 3, 50].map(asks_again_after_ms);
+        assert_eq!(waits, [5_000, 30_000, 60_000, 60_000, 60_000]);
     }
 
     #[test]

@@ -691,6 +691,52 @@ test('a question whose line broke says nothing, and the next list asks it again'
   expect(asked, 'once for each list').toBe(2);
 });
 
+for (const hasOwnNews of [false, true]) {
+  test(`a question without an answer is asked again over the same connection, ${
+    hasOwnNews ? 'and the news of the song comes first' : 'and then says how it ended'
+  }`, async ({ context, page }) => {
+    await page.clock.install();
+    const updates = await answerUpdates(page);
+    updates.list([]);
+    await freshSession(context, page, 'connection');
+    await askForSong(page, started);
+    await toActivity(page);
+    const row = rows(main(page));
+    await expect(row.getByText('Downloading')).toBeVisible();
+    const answers = [{ status: 502, body: 'Bad Gateway' }, { json: { job_id: 'job-1', state: 'done' } }];
+    let asked = 0;
+    await page.route('**/api/downloads/diagnostics', (route) => route.fulfill(answers[asked++]!));
+    const made = updates.made();
+
+    const refused = page.waitForResponse('**/api/downloads/diagnostics');
+    updates.list([]);
+    await refused;
+    await page.waitForTimeout(200);
+    await page.clock.runFor(3_000);
+    expect(asked, 'not at once').toBe(1);
+    await page.clock.runFor(2_000);
+    await expect.poll(() => asked).toBe(2);
+    await page.waitForTimeout(200);
+    await expect(row.getByText('Downloading')).toBeVisible();
+
+    if (hasOwnNews) {
+      updates.send({ AcquireAndPlay: {
+        request_id: 'request-1', artist: glassAtlas.artist, title: song, recording_mbid: null,
+        stage: { stage: 'ready', navidrome_song_id: 'song-1', codec: null, is_lossy: false, already_owned: false, backend_id: null },
+      } });
+      await expect(page.getByText(`Playing “${song}”.`).first()).toBeVisible();
+      await page.clock.runFor(3_000);
+      await expect(row).toHaveCount(0);
+      await expect(page.getByText(`Added “${song}” to your library.`)).toHaveCount(0);
+    } else {
+      await page.clock.runFor(3_000);
+      await expect(row.getByText('In library')).toBeVisible();
+      await expect(page.getByText(`Playing “${song}”.`)).toHaveCount(0);
+    }
+    expect(updates.made()).toBe(made);
+  });
+}
+
 test('a song that still downloads is waited for', async ({ context, page }) => {
   const updates = await answerUpdates(page);
   updates.list([]);

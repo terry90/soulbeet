@@ -6,12 +6,16 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::rc::Rc;
 
+#[cfg(feature = "web")]
+use dioxus::core::Task;
 #[cfg(any(feature = "web", test))]
 use dioxus::fullstack::RequestError;
 #[cfg(any(feature = "web", test))]
 use dioxus::prelude::*;
 #[cfg(feature = "web")]
-use shared::download::DownloadEvent;
+use futures::future::join_all;
+#[cfg(feature = "web")]
+use shared::download::{asks_again_after_ms, DownloadEvent, LIVE_NEWS_MS};
 #[cfg(any(feature = "web", test))]
 use shared::download::{
     is_of_a_gateway, is_out_of_sight, AcquireAndPlayEvent, DownloadProgress, JobDiagnostics,
@@ -280,7 +284,7 @@ pub(super) fn apply_missed_end(
     None
 }
 
-/// Whether the server answered at all. The next list asks again where the line broke.
+/// Whether the server answered at all. Otherwise it is asked again.
 #[cfg(any(feature = "web", test))]
 pub(super) fn is_answered(recorded: &Result<JobDiagnostics, ServerFnError>) -> bool {
     match recorded {
@@ -292,42 +296,67 @@ pub(super) fn is_answered(recorded: &Result<JobDiagnostics, ServerFnError>) -> b
     }
 }
 
-/// Asks once for each request whose end came while the connection was gone.
+/// Asks for each request whose end came while the connection was gone. The task ends with the
+/// connection, whose next list asks anew.
 #[cfg(feature = "web")]
-fn ask_for_missed_ends(auth: Auth, mut studio: WebStudioContext, player: PlayerContext) {
+fn ask_for_missed_ends(auth: Auth, studio: WebStudioContext, player: PlayerContext) -> Task {
     let missed = missed_requests(&studio.acquire_states.peek(), &studio.downloads.peek());
+    spawn(async move {
+        let asked = missed.into_iter();
+        join_all(asked.map(|missed| ask_for_missed_end(auth, studio, player, missed))).await;
+    })
+}
+
+#[cfg(feature = "web")]
+async fn ask_for_missed_end(
+    auth: Auth,
+    mut studio: WebStudioContext,
+    player: PlayerContext,
+    missed: MissedRequest,
+) {
     let session = *studio.session_gen.peek();
-    for missed in missed {
-        spawn(async move {
-            let ask = |job_id| auth.call(api::get_job_diagnostics(job_id));
-            let mut recorded = ask(missed.job_id.clone()).await;
-            if let Ok(JobDiagnostics {
-                continued_by: Some(next),
-                ..
-            }) = &recorded
-            {
-                recorded = ask(next.clone()).await;
-            }
-            if *studio.session_gen.peek() != session || !is_answered(&recorded) {
-                return;
-            }
-            let recorded = recorded.ok();
-            let end = recorded.as_ref().and_then(JobDiagnostics::end);
-            let t = crate::views::active_translator();
-            let ready = apply_missed_end(&mut studio.acquire_states.write(), &missed, end, t);
-            let Some((request, job)) = ready.zip(recorded) else {
-                return;
-            };
-            let mut downloads = studio.downloads;
-            let is_listed = (downloads.peek().values())
-                .any(|row| row.job_id.as_deref() == Some(job.job_id.as_str()));
-            if !is_listed {
-                let row = job.finished_row(&request.artist, &request.title);
-                downloads.write().insert(row.item.clone(), row);
-            }
-            studio.apply_acquire_effect(player, Some(AcquireEffect::added(&request)));
-        });
+    let ask = |job_id| auth.call(api::get_job_diagnostics(job_id));
+    let mut repeats = 0;
+    let recorded = loop {
+        let mut recorded = ask(missed.job_id.clone()).await;
+        if let Ok(JobDiagnostics {
+            continued_by: Some(next),
+            ..
+        }) = &recorded
+        {
+            recorded = ask(next.clone()).await;
+        }
+        if is_answered(&recorded) {
+            break recorded.ok();
+        }
+        ui::sleep_ms(asks_again_after_ms(repeats)).await;
+        repeats += 1;
+        let still = missed_requests(&studio.acquire_states.peek(), &studio.downloads.peek());
+        if !still.contains(&missed) {
+            return;
+        }
+    };
+    let end = recorded.as_ref().and_then(JobDiagnostics::end);
+    if repeats > 0 && end == Some(RequestEnd::InLibrary) {
+        // Nothing was missed on this connection, so its own news may still be on the way.
+        ui::sleep_ms(LIVE_NEWS_MS).await;
     }
+    if *studio.session_gen.peek() != session {
+        return;
+    }
+    let t = crate::views::active_translator();
+    let ready = apply_missed_end(&mut studio.acquire_states.write(), &missed, end, t);
+    let Some((request, job)) = ready.zip(recorded) else {
+        return;
+    };
+    let mut downloads = studio.downloads;
+    let is_listed =
+        (downloads.peek().values()).any(|row| row.job_id.as_deref() == Some(job.job_id.as_str()));
+    if !is_listed {
+        let row = job.finished_row(&request.artist, &request.title);
+        downloads.write().insert(row.item.clone(), row);
+    }
+    studio.apply_acquire_effect(player, Some(AcquireEffect::added(&request)));
 }
 
 #[cfg(any(feature = "web", test))]
@@ -361,6 +390,12 @@ pub(super) fn use_downloads_and_state_sync_ws(
     let mut outdated_sig = outdated;
     let mut lib_import_sig = library_import_event;
     let mut ws_conn_sig = ws_connected;
+    let mut questions = use_signal(|| None::<Task>);
+    let mut stop_questions = move || {
+        if let Some(asked) = questions.write().take() {
+            asked.cancel();
+        }
+    };
     let mut completed_import_toasts = use_signal(HashSet::<String>::new);
     let settings_ctx = try_use_context::<ui::Settings>();
 
@@ -655,7 +690,8 @@ pub(super) fn use_downloads_and_state_sync_ws(
                 DownloadEvent::Snapshot(rows) => {
                     shared::download::apply_snapshot(&mut dl_sig.write(), rows);
                     list_freshness.listed();
-                    ask_for_missed_ends(auth, studio, player_ctx);
+                    stop_questions();
+                    questions.set(Some(ask_for_missed_ends(auth, studio, player_ctx)));
                 }
                 DownloadEvent::Replaced {
                     previous_item,
@@ -866,6 +902,9 @@ pub(super) fn use_downloads_and_state_sync_ws(
                 SocketState::Off => list_freshness.stop(),
             }
             let is_open = state == SocketState::Open;
+            if !is_open {
+                stop_questions();
+            }
             if *ws_conn_sig.peek() != is_open {
                 ws_conn_sig.set(is_open);
             }

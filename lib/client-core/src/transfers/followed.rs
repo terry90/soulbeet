@@ -2,16 +2,17 @@
 //! the list says nothing of a song that ended meanwhile, so the server is asked what became of it.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use reqwest::Client;
 use serde_json::json;
 use shared::download::{
-    is_of_a_gateway, is_out_of_sight, AcquireAndPlayEvent, AcquireAndPlayStage, JobDiagnostics,
-    RequestEnd,
+    asks_again_after_ms, is_of_a_gateway, is_out_of_sight, AcquireAndPlayEvent,
+    AcquireAndPlayStage, JobDiagnostics, RequestEnd, LIVE_NEWS_MS,
 };
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::freshness::Freshness;
-use tokio::sync::RwLock;
+use tokio::sync::{watch, RwLock};
 
 use super::connection::Feed;
 use super::{transfer_refused, TransferEvent, TransfersInner};
@@ -72,26 +73,59 @@ pub(super) async fn ask_after_each_list(feed: &Feed, gen: u64, records: &Records
     while lists.changed().await.is_ok() {
         let mut told = feed.snapshot_tx.subscribe();
         tokio::select! {
-            () = ask(feed, gen, records) => {}
+            () = ask(feed, gen, records, lists.clone()) => {}
             _ = told.wait_for(|told| !told.connected) => {}
         }
     }
 }
 
-async fn ask(feed: &Feed, gen: u64, records: &Records) {
-    for request in feed.out_of_sight().await {
-        let recorded = records.end_of(&request.job_id).await;
-        if let Err(error) = &recorded {
-            tracing::warn!("What became of a song is not known ({})", error.kind());
-            if !is_answer(error) {
-                continue;
+/// Asks again for the songs the server gave no answer for, until all are answered or in sight, or
+/// a newer list came.
+async fn ask(feed: &Feed, gen: u64, records: &Records, mut lists: watch::Receiver<u64>) {
+    let mut open = feed.out_of_sight().await;
+    for repeats in 0.. {
+        let mut done = Vec::new();
+        for request in std::mem::take(&mut open) {
+            let recorded = records.end_of(&request.job_id).await;
+            if let Err(error) = &recorded {
+                tracing::warn!("What became of a song is not known ({})", error.kind());
+                if !is_answer(error) {
+                    open.push(request);
+                    continue;
+                }
+            }
+            let job = recorded.ok();
+            let end = job.as_ref().and_then(JobDiagnostics::end);
+            if repeats > 0 && end == Some(RequestEnd::InLibrary) {
+                done.push((request, job));
+            } else {
+                feed.tell_end(gen, request, job).await;
             }
         }
-        feed.tell_end(gen, request, recorded.ok()).await;
+        if !done.is_empty() {
+            // Nothing was missed on this connection, so its own news may still be on the way.
+            pause(LIVE_NEWS_MS).await;
+            for (request, job) in done {
+                feed.tell_end(gen, request, job).await;
+            }
+        }
+        if open.is_empty() {
+            return;
+        }
+        tokio::select! {
+            () = pause(asks_again_after_ms(repeats)) => {}
+            _ = lists.changed() => return,
+        }
+        let out_of_sight = feed.out_of_sight().await;
+        open.retain(|request| out_of_sight.contains(request));
     }
 }
 
-/// Whether the server itself could not tell. Otherwise the next list asks again.
+async fn pause(ms: u32) {
+    tokio::time::sleep(Duration::from_millis(ms.into())).await;
+}
+
+/// Whether the server itself could not tell. Otherwise it is asked again.
 fn is_answer(error: &CoreError) -> bool {
     match error {
         CoreError::Http(_) => false,

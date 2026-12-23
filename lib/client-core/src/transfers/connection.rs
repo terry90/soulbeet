@@ -764,6 +764,13 @@ mod tests {
         tokio::time::resume();
     }
 
+    /// Moves the clock on over a connection that stays open: the server answers every ping.
+    async fn pass_connected(socket: &mut WebSocket, time: Duration) {
+        pass(time).await;
+        let answers = async { while socket.recv().await.is_some() {} };
+        let _ = tokio::time::timeout(Duration::from_millis(100), answers).await;
+    }
+
     #[tokio::test]
     async fn the_last_list_stays_and_counts_as_old_until_a_whole_one_comes() {
         let mut server = Server::new().await;
@@ -1162,6 +1169,110 @@ mod tests {
         say(&mut socket, list(&[])).await;
         let end = ("searching".to_string(), "in the library");
         assert_eq!(told(&mut news).await, end);
+    }
+
+    #[tokio::test]
+    async fn a_question_without_an_answer_is_asked_again_over_the_same_connection() {
+        let mut server = Server::new().await;
+        let client = client_of(&server);
+        client.connect().await.unwrap();
+        let mut news = client.subscribe_events();
+        let mut socket = server.socket().await;
+        // They are asked for one after the other, so the last end that is told says that the
+        // answers before it were read.
+        let songs = ["done", "seen", "needs_source_choice", "failed", "cancelled"];
+        for job in songs {
+            client.follow(request(job)).await;
+        }
+        for job in &songs[..4] {
+            server.answers(job, Answer::Refuses(502));
+        }
+        say(&mut socket, list(&[])).await;
+        assert_eq!(told(&mut news).await, ("cancelled".into(), "failed"));
+        assert_eq!(server.take_asked(), songs);
+
+        // One of them moves after all, so its own news will tell.
+        let seen = DownloadProgress {
+            job_id: Some("seen".into()),
+            ..row("s.flac", 10.0)
+        };
+        say(&mut socket, DownloadEvent::Progress(vec![seen])).await;
+        server.answers("failed", Answer::Says("failed"));
+        pass_connected(&mut socket, Duration::from_secs(4)).await;
+        assert_eq!(server.take_asked(), [""; 0], "after 4 s");
+        pass_connected(&mut socket, Duration::from_secs(1)).await;
+        assert_eq!(told(&mut news).await, ("failed".into(), "failed"));
+        let asked = ["done", "needs_source_choice", "failed"];
+        assert_eq!(server.take_asked(), asked, "after 5 s");
+
+        for job in &asked[..2] {
+            server.answers(job, Answer::Says(job));
+        }
+        pass_connected(&mut socket, Duration::from_secs(29)).await;
+        assert_eq!(server.take_asked(), [""; 0], "after 29 s more");
+        pass_connected(&mut socket, Duration::from_secs(1)).await;
+        let of_choice = ("needs_source_choice".to_string(), "needs a source");
+        assert_eq!(told(&mut news).await, of_choice);
+        assert_eq!(server.take_asked(), asked[..2], "after 30 s more");
+        assert!(news.try_recv().is_err(), "its own news may still come");
+        pass_connected(&mut socket, Duration::from_secs(3)).await;
+        assert_eq!(told(&mut news).await, ("done".into(), "in the library"));
+
+        pass_connected(&mut socket, Duration::from_secs(60)).await;
+        assert_eq!(server.take_asked(), [""; 0], "every song is answered");
+        assert_eq!(server.dials(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_song_is_played_by_its_own_news_that_comes_after_the_answer() {
+        let mut server = Server::new().await;
+        let client = client_of(&server);
+        client.connect().await.unwrap();
+        let mut news = client.subscribe_events();
+        let mut socket = server.socket().await;
+        client.follow(request("done")).await;
+        client.follow(request("failed")).await;
+        server.answers("done", Answer::Refuses(502));
+        say(&mut socket, list(&[])).await;
+        assert_eq!(told(&mut news).await, ("failed".into(), "failed"));
+        server.take_asked();
+
+        server.answers("done", Answer::Says("done"));
+        pass_connected(&mut socket, Duration::from_secs(5)).await;
+        server.is_asked_for("done").await;
+        assert!(news.try_recv().is_err());
+        let ready = AcquireAndPlayStage::Ready {
+            navidrome_song_id: Some("song".into()),
+            codec: None,
+            is_lossy: false,
+            already_owned: false,
+            backend_id: None,
+        };
+        say(&mut socket, news_of(&request("done"), ready)).await;
+        assert_eq!(told(&mut news).await, ("done".into(), "plays"));
+        pass_connected(&mut socket, Duration::from_secs(3)).await;
+        say(&mut socket, hello()).await;
+        assert_eq!(told(&mut news).await.1, "hello", "it is told once");
+    }
+
+    #[tokio::test]
+    async fn a_new_list_waits_for_no_question_that_is_asked_again() {
+        let mut server = Server::new().await;
+        let client = client_of(&server);
+        client.connect().await.unwrap();
+        let mut news = client.subscribe_events();
+        let mut socket = server.socket().await;
+        client.follow(request("searching")).await;
+        client.follow(request("cancelled")).await;
+        server.answers("searching", Answer::Refuses(502));
+        say(&mut socket, list(&[])).await;
+        assert_eq!(told(&mut news).await, ("cancelled".into(), "failed"));
+        server.take_asked();
+
+        client.follow(request("done")).await;
+        say(&mut socket, list(&[])).await;
+        assert_eq!(told(&mut news).await, ("done".into(), "in the library"));
+        assert_eq!(server.take_asked(), ["searching", "done"]);
     }
 
     #[tokio::test]
