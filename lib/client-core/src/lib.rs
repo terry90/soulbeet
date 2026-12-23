@@ -31,6 +31,7 @@ pub mod transfers;
 pub use crate::endless::{EndlessEngine, EndlessSettings, EndlessState, EndlessSync};
 pub use crate::ffi::FfiDiscoveryHistory as DiscoveryHistory;
 pub use crate::ffi::FfiDiscoveryPlay as DiscoveryPlay;
+pub use crate::accounts::OpenedLibrary;
 pub use crate::deletions::{DeletionRefusal, RefusedDeletion};
 pub use crate::hearts::{HeartRefusal, RefusedHeart};
 pub use crate::mixes::{

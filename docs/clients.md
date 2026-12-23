@@ -261,7 +261,7 @@ You can connect the desktop player in three ways.
 2. For a **pairing code**, open **Settings > Account > Link a Device** on any device that is already signed in: a browser, the desktop app or the Android app. On desktop, paste the complete pairing link or enter the server address and the eight-character code.
 3. **Password:** Sign in with your Soulbeet or Navidrome username and password (or paste a session token).
 
-Desktop saves credentials in its configuration directory with `0600` permissions on Unix. Pin music to keep it on this device. Pinned songs count toward the [audio limit](#offline-storage-limits).
+Desktop saves credentials in its configuration directory with `0600` permissions on Unix. Pin music to keep it on this device. Pinned songs count toward the [audio limit](#offline-storage-limits). If the address of your server changes, sign in with the new one and your pinned songs and waiting changes are still there, as long as Desktop and the server were both up to date when they last connected.
 
 **Shared computers.** Use a separate operating system account for each listener. Desktop keeps pending offline changes in its local database after sign-out. Reconnect and let changes finish syncing before switching accounts.
 

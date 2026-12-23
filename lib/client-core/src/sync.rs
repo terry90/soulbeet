@@ -379,6 +379,9 @@ impl SyncEngine {
                 "bootstrap returned navidrome=None; preserving existing cached Navidrome credentials"
             );
         }
+        if let Some(on_server) = &dto.account_key {
+            crate::accounts::learn(&self.pool, on_server).await?;
+        }
         drop(current);
         set_cursor(
             &self.pool,

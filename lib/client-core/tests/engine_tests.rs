@@ -79,6 +79,7 @@ struct StubState {
     ws_drop_first_connection: AtomicBool,
     ws_send_server_ping: AtomicBool,
     accepted_auth_token: Mutex<String>,
+    account_key: Mutex<Option<String>>,
     song_ratings: Mutex<HashMap<String, i64>>,
     search3_omit_song_ids: Mutex<HashSet<String>>,
     search3_entered_notify: Mutex<Option<Arc<Notify>>>,
@@ -183,18 +184,19 @@ async fn handle_bootstrap(
             "client_name": "Soulbeet"
         })
     };
-    (
-        StatusCode::OK,
-        Json(json!({
-            "user_id": "u1",
-            "username": "alice",
-            "is_admin": false,
-            "navidrome": navidrome,
-            "promote_threshold": 4,
-            "auto_delete_enabled": true,
-            "discovery_enabled": true
-        })),
-    )
+    let mut bootstrap = json!({
+        "user_id": "u1",
+        "username": "alice",
+        "is_admin": false,
+        "navidrome": navidrome,
+        "promote_threshold": 4,
+        "auto_delete_enabled": true,
+        "discovery_enabled": true
+    });
+    if let Some(key) = st.account_key.lock().await.clone() {
+        bootstrap["account_key"] = key.into();
+    }
+    (StatusCode::OK, Json(bootstrap))
 }
 
 async fn handle_triage(

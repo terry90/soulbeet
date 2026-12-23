@@ -19,7 +19,8 @@ fn server(url: &str) -> String {
 }
 
 impl DesktopConfig {
-    /// Names the account that is signed in. The same server at another address is another account.
+    /// Names the account that is signed in by the address of its server. Where the server says who
+    /// it is, that decides, see [`client_core::SoulbeetCore::init_for`].
     pub(super) fn account(&self) -> String {
         let soulbeet = (self.soulbeet_base_url.as_deref()).filter(|url| !url.trim().is_empty());
         if let (Some(url), Some(auth)) = (soulbeet, self.soulbeet_auth()) {

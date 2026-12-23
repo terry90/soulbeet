@@ -20,7 +20,7 @@ use client_core::models::{
     RemoteCatalogTrack, SoulbeetAuth, SyncReport, TrackListQuery,
 };
 use client_core::{
-    EndlessSettings, EndlessSync, ShareDirection, ShareHistoryPage, ShareRecipient, ShareTracksRequest,
+    EndlessSettings, EndlessSync, OpenedLibrary, ShareDirection, ShareHistoryPage, ShareRecipient, ShareTracksRequest,
     ShareTracksResponse, SoulbeetCore, TransferEvent, TransferSnapshot,
 };
 use directories::ProjectDirs;
@@ -316,6 +316,9 @@ pub struct DesktopConfig {
     pub endless_include_discovery: bool,
     #[serde(default)]
     pub locale: Option<String>,
+    /// What the session above opened, see [`client_core::OpenedLibrary`].
+    #[serde(default)]
+    library: Option<OpenedLibrary>,
 }
 
 fn default_device_id() -> String {
@@ -376,6 +379,7 @@ impl Default for DesktopConfig {
             endless_trigger_remaining: default_endless_trigger_remaining(),
             endless_include_discovery: false,
             locale: None,
+            library: None,
         }
     }
 }
@@ -8231,6 +8235,7 @@ impl DesktopStudio {
             client_cfg.navidrome = Some(bootstrap_credentials(nav));
         }
         let initial_boot_locale = initial_bootstrap.as_ref().and_then(|b| b.locale.clone());
+        let on_server = initial_bootstrap.as_ref().and_then(|b| b.account_key.clone());
         let has_initial_bootstrap = initial_bootstrap.is_some();
         if initial_bootstrap.is_some() {
             self.bootstrap.set(initial_bootstrap);
@@ -8244,8 +8249,16 @@ impl DesktopStudio {
         self.account_tasks.peek().invalidate();
         self.sync_status.set(SyncUiStatus::default());
         AccountTasks::run(self.account_tasks, async move {
-            match SoulbeetCore::init_for(client_cfg, &account).await {
-                Ok(core) => {
+            let opened = next_config.library.as_ref();
+            match SoulbeetCore::init_for(client_cfg, &account, on_server.as_deref(), opened).await {
+                Ok((core, library)) => {
+                    if opened != Some(&library) {
+                        let mut cfg = studio.config.write();
+                        cfg.library = Some(library);
+                        if let Err(err) = cfg.save_to_disk() {
+                            tracing::warn!("Could not note which library is open: {err}");
+                        }
+                    }
                     let core = Arc::new(core);
                     studio.pin_downloads.peek().cancel(None);
                     studio.collections.clear();
@@ -8432,6 +8445,7 @@ impl DesktopStudio {
         cfg.auth_token = None;
         cfg.navidrome = None;
         cfg.locale = None;
+        cfg.library = None;
         let _ = cfg.save_to_disk();
         self.config.set(cfg);
         if let Some(mut ctx) = self.locale_ctx {

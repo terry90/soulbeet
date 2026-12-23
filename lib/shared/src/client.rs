@@ -25,6 +25,9 @@ pub struct ClientBootstrap {
     pub active_seasonal_packs: Vec<SeasonalPackSummary>,
     #[serde(default)]
     pub locale: Option<String>,
+    /// Names this user of this server, the same at every address. It can only be compared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_key: Option<String>,
 }
 
 /// One qualifying preview listen. Keep the payload unchanged through handoffs and retries.
@@ -618,6 +621,7 @@ mod tests {
         let session: ClientBootstrap = serde_json::from_value(old).unwrap();
         assert_eq!(session.scrobble_discovery_previews, None);
         assert_eq!(session.scrobble_discovery_generation, None);
+        assert_eq!(session.account_key, None);
     }
 
     fn base_snapshot(is_playing: bool) -> PlaybackSnapshot {

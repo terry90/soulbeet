@@ -809,6 +809,8 @@ pub struct ClientBootstrapDto {
     pub scrobble_discovery_generation: Option<i64>,
     #[serde(default)]
     pub locale: Option<String>,
+    #[serde(default)]
+    pub account_key: Option<String>,
 }
 
 fn default_promote_threshold() -> u8 {

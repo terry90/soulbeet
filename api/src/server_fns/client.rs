@@ -335,6 +335,13 @@ pub(crate) async fn build_client_bootstrap_for_user(
         Vec::new()
     };
 
+    // Without it a client goes by the address, so a failure here is no reason to refuse the sign-in.
+    let account_key = crate::services::instance_id()
+        .await
+        .inspect_err(|e| tracing::warn!("Could not read the id of this install: {e}"))
+        .ok()
+        .map(|install| account_key(&install, &user.user_id));
+
     Ok(ClientBootstrap {
         user_id: user.user_id.clone(),
         username: user.username.clone(),
@@ -356,7 +363,18 @@ pub(crate) async fn build_client_bootstrap_for_user(
         active_culture_profile,
         active_seasonal_packs,
         locale: settings.locale,
+        account_key,
     })
+}
+
+/// Tells a client whether two addresses lead to the same account, without telling the id itself.
+#[cfg(feature = "server")]
+fn account_key(install: &str, user_id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(format!("soulbeet account\n{install}\n{user_id}"))
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// Returns client bootstrap coordinates: scoped OpenSubsonic credentials (salt + MD5 token,
@@ -808,6 +826,27 @@ mod tests {
         assert_eq!(bob.base_url, "https://music.example.com");
         assert_eq!(bob.username, "bob");
         assert!(!bob.subsonic_token.is_empty() && !bob.subsonic_salt.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_account_keeps_its_key_across_restarts_and_shares_it_with_nobody() {
+        let install = || async {
+            let db = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+            sqlx::query("CREATE TABLE app_config (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+                .execute(&db)
+                .await
+                .unwrap();
+            db
+        };
+        let (home, other) = (install().await, install().await);
+        let id = crate::services::instance_id_in(&home).await.unwrap();
+        let anna = account_key(&id, "1");
+        let again = crate::services::instance_id_in(&home).await.unwrap();
+        assert_eq!(account_key(&again, "1"), anna);
+        assert_ne!(account_key(&id, "2"), anna);
+        let other = crate::services::instance_id_in(&other).await.unwrap();
+        assert_ne!(account_key(&other, "1"), anna, "the first user has the same id everywhere");
+        assert!(!anna.contains(&id));
     }
 
     #[test]

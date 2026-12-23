@@ -1,4 +1,5 @@
 use super::*;
+use client_core::OpenedLibrary;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
 const ANNA: &str = "anna";
@@ -54,11 +55,21 @@ async fn library_of_beta_5(dir: &TempDir) -> std::path::PathBuf {
 }
 
 async fn sign_in(state: &StubState, dir: &TempDir, account: &str) -> SoulbeetCore {
+    open(state, dir, account, None, None).await.0
+}
+
+async fn open(
+    state: &StubState,
+    dir: &TempDir,
+    account: &str,
+    on_server: Option<&str>,
+    opened: Option<&OpenedLibrary>,
+) -> (SoulbeetCore, OpenedLibrary) {
     let mut cfg = test_config(dir, Some(state.base_url.lock().await.clone()), 10_000_000);
     // The server takes only the session of who signed in last.
     *state.accepted_auth_token.lock().await = account.into();
     cfg.soulbeet_auth = Some(SoulbeetAuth::SessionCookie(account.into()));
-    SoulbeetCore::init_for(cfg, account).await.unwrap()
+    SoulbeetCore::init_for(cfg, account, on_server, opened).await.unwrap()
 }
 
 async fn favorites(core: &SoulbeetCore) -> Vec<String> {
@@ -140,4 +151,182 @@ async fn each_account_finds_its_own_waiting_changes_again() {
         assert_eq!(std::mem::take(&mut *state.curation_log.lock().await), [format!("star:{song}:true")]);
         assert!(core.pending_outbox().await.unwrap().is_empty());
     }
+}
+
+const AT_HOME: &str = "http://192.0.2.1:9765 anna";
+const BEN_AT_HOME: &str = "http://192.0.2.1:9765 ben";
+const AT_DOMAIN: &str = "https://music.example anna";
+const BEN_AT_DOMAIN: &str = "https://music.example ben";
+/// What the server calls the two, at every address.
+const KEY_OF_ANNA: &str = "key of anna";
+const KEY_OF_BEN: &str = "key of ben";
+
+/// The library of 1.0.0-beta-5 with a song that is kept on the device.
+async fn library_with_a_pin(dir: &TempDir) -> std::path::PathBuf {
+    library_of_beta_5(dir).await;
+    let store = dir.path().join("client.db");
+    let db = SqlitePoolOptions::new()
+        .connect_with(SqliteConnectOptions::new().filename(&store).collation("auto_name", str::cmp))
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "UPDATE offline_downloads SET pinned = 1, pin_source = 'manual';
+         INSERT INTO offline_pins (target_kind, target_id, pinned_at) VALUES ('track', 's2', 1);",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    db.close().await;
+    store
+}
+
+/// The server knows the account now, and a running session hears it.
+async fn meets_the_server(state: &StubState, core: &SoulbeetCore, key: &str) {
+    *state.account_key.lock().await = Some(key.into());
+    core.fetch_bootstrap().await.unwrap();
+}
+
+async fn is_whole(core: &SoulbeetCore) -> bool {
+    let waiting = core.pending_outbox().await.unwrap().len();
+    let songs = favorites(core).await;
+    if songs.is_empty() {
+        assert_eq!((waiting, plays_from_disk(core, "s2").await), (0, false));
+        return false;
+    }
+    assert_eq!(songs, ["s1", "s2"]);
+    assert!(waiting == 1 && plays_from_disk(core, "s2").await);
+    true
+}
+
+/// As the desktop keeps it with the session.
+fn saved(opened: OpenedLibrary) -> OpenedLibrary {
+    serde_json::from_str(&serde_json::to_string(&opened).unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn a_server_under_another_address_opens_the_same_library() {
+    // The library from before accounts had their own, the same after a start that knew no more
+    // than the address, and one in a folder of its own.
+    for before in ["released", "opened by address", "in a folder"] {
+        let state = Arc::new(StubState::default());
+        start_stub_server(state.clone()).await;
+        let dir = TempDir::new().unwrap();
+        let store = library_with_a_pin(&dir).await;
+        if before == "opened by address" {
+            assert!(is_whole(&sign_in(&state, &dir, AT_HOME).await).await);
+        }
+        if before == "in a folder" {
+            let like_it = TempDir::new().unwrap();
+            sign_in(&state, &like_it, BEN_AT_HOME).await;
+            let anna = sign_in(&state, &like_it, AT_HOME).await;
+            let folder = anna.local_paths().0.strip_prefix(like_it.path()).unwrap().to_owned();
+            assert!(folder.starts_with("accounts"));
+            std::fs::create_dir_all(dir.path().join(&folder).parent().unwrap()).unwrap();
+            std::fs::rename(store, dir.path().join(folder)).unwrap();
+            sign_in(&state, &dir, BEN_AT_HOME).await;
+        }
+        let anna = sign_in(&state, &dir, AT_HOME).await;
+        assert!(is_whole(&anna).await, "{before}");
+        meets_the_server(&state, &anna, KEY_OF_ANNA).await;
+        drop(anna);
+
+        let (anna, opened) = open(&state, &dir, AT_DOMAIN, Some(KEY_OF_ANNA), None).await;
+        assert!(is_whole(&anna).await, "{before}");
+        drop(anna);
+        let opened = saved(opened);
+        // The next start does not reach the server, so nobody says whose account it is.
+        let (anna, again) = open(&state, &dir, AT_DOMAIN, None, Some(&opened)).await;
+        assert_eq!(again, opened);
+        anna.set_offline_only(true);
+        assert!(is_whole(&anna).await, "{before}");
+        anna.set_offline_only(false);
+        anna.drain_outbox().await.unwrap();
+        drop(anna);
+        let (anna, _) = open(&state, &dir, AT_HOME, Some(KEY_OF_ANNA), Some(&opened)).await;
+        anna.drain_outbox().await.unwrap();
+        assert_eq!(*state.curation_log.lock().await, ["star:s1:true"], "{before}");
+        assert_eq!(favorites(&anna).await, ["s1", "s2"], "{before}");
+    }
+}
+
+#[tokio::test]
+async fn nobody_else_opens_it_at_either_address() {
+    let state = Arc::new(StubState::default());
+    start_stub_server(state.clone()).await;
+    let dir = TempDir::new().unwrap();
+    library_with_a_pin(&dir).await;
+    let anna = sign_in(&state, &dir, AT_HOME).await;
+    meets_the_server(&state, &anna, KEY_OF_ANNA).await;
+    drop(anna);
+    for (account, key) in [
+        (BEN_AT_DOMAIN, KEY_OF_BEN),
+        ("https://other.example anna", "key of anna on another server"),
+        // Where the server of Anna was, there is another one now.
+        (AT_HOME, "key of anna on the next server"),
+    ] {
+        let (other, opened) = open(&state, &dir, account, Some(key), None).await;
+        assert!(!is_whole(&other).await, "{account}");
+        press(&other, "s2").await;
+        drop(other);
+        for (key, opened) in [(None, Some(&opened)), (Some(key), None)] {
+            let (other, _) = open(&state, &dir, account, key, opened).await;
+            assert_eq!(other.pending_outbox().await.unwrap()[0].song_id, "s2", "{account}");
+        }
+    }
+    // What another session opened says nothing.
+    let (_, of_ben) = open(&state, &dir, BEN_AT_DOMAIN, Some(KEY_OF_BEN), None).await;
+    let (anna, _) = open(&state, &dir, AT_DOMAIN, Some(KEY_OF_ANNA), Some(&of_ben)).await;
+    assert!(is_whole(&anna).await);
+    assert!(state.curation_log.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_server_that_does_not_name_the_account_goes_by_its_address() {
+    let state = Arc::new(StubState::default());
+    start_stub_server(state.clone()).await;
+    let dir = TempDir::new().unwrap();
+    library_with_a_pin(&dir).await;
+    for (account, whole) in [(AT_HOME, true), (AT_DOMAIN, false), (AT_HOME, true)] {
+        let (anna, opened) = open(&state, &dir, account, None, None).await;
+        anna.fetch_bootstrap().await.unwrap();
+        assert_eq!(is_whole(&anna).await, whole);
+        drop(anna);
+        let (anna, _) = open(&state, &dir, account, None, Some(&opened)).await;
+        assert_eq!(is_whole(&anna).await, whole);
+    }
+    // Once the server was updated and a session met it, the empty one is not opened any more.
+    let anna = sign_in(&state, &dir, AT_HOME).await;
+    meets_the_server(&state, &anna, KEY_OF_ANNA).await;
+    drop(anna);
+    let (anna, _) = open(&state, &dir, AT_DOMAIN, Some(KEY_OF_ANNA), None).await;
+    assert!(is_whole(&anna).await);
+}
+
+#[tokio::test]
+async fn of_two_libraries_of_an_account_the_one_that_would_be_missed_is_opened() {
+    let state = Arc::new(StubState::default());
+    start_stub_server(state.clone()).await;
+    let dir = TempDir::new().unwrap();
+    library_with_a_pin(&dir).await;
+    let mut stores = Vec::new();
+    for account in [AT_HOME, AT_DOMAIN] {
+        let anna = sign_in(&state, &dir, account).await;
+        meets_the_server(&state, &anna, KEY_OF_ANNA).await;
+        stores.push(anna.local_paths().0.to_owned());
+    }
+    assert_ne!(stores[0], stores[1]);
+    let (anna, _) = open(&state, &dir, AT_DOMAIN, Some(KEY_OF_ANNA), None).await;
+    assert!(is_whole(&anna).await);
+    // Nothing waits in either and nothing is kept on the device: the last one used.
+    sqlx::raw_sql(
+        "DELETE FROM mutation_outbox; DELETE FROM offline_pins; UPDATE offline_downloads SET pinned = 0;
+         UPDATE sync_cursor SET updated_at = 1;",
+    )
+    .execute(anna.pool())
+    .await
+    .unwrap();
+    drop(anna);
+    let (anna, _) = open(&state, &dir, AT_HOME, Some(KEY_OF_ANNA), None).await;
+    assert_eq!(anna.local_paths().0, stores[1]);
+    assert!(stores.iter().all(|store| store.exists()), "nothing is deleted");
 }
