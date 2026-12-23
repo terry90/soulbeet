@@ -90,7 +90,7 @@ class DevicesSheetTest {
     )
 
     private fun move(to: MoveEnd? = MoveEnd("k", "Kitchen"), from: MoveEnd? = null, moving: Boolean = true) =
-        DeviceMove("m1", from, to, "s1", "Signal Path", true, 104_000L, 0L, moving)
+        DeviceMove("m1", from, to, "s1", "Signal Path", true, 104_000uL, 0uL, moving)
 
     private val state = mutableStateOf(here)
     private val move = mutableStateOf<DeviceMove?>(null)
@@ -147,7 +147,7 @@ class DevicesSheetTest {
     @Test
     fun aDeviceWithMusicOfItsOwnAsksWhichMusicPlays() {
         open()
-        turn { question.value = MoveQuestion("l", nightBus) }
+        turn { question.value = MoveQuestion(MoveEnd("l", "Living room"), nightBus) }
         compose.saveScreen("devices-question")
         says("What should play there?")
         row("Moves there from this phone. Replaces Night Bus and its queue.").performScrollTo().performClick()

@@ -55,12 +55,14 @@ import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiCurationPatch
 import org.soulbeet.core.FfiDomainRevisions
 import org.soulbeet.core.FfiDrainReport
+import org.soulbeet.core.FfiMoveArrivals
 import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.core.FfiSyncReport
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.core.FfiTransferSnapshot
 import org.soulbeet.core.FfiUserNotification
 import org.soulbeet.core.TransferEventListener
+import org.soulbeet.core.arrivingMusicStartsAtMs
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.PlaybackContinuation
@@ -303,7 +305,10 @@ class SoulbeetConnectController internal constructor(
 
     /** The move of the music that was asked for on this device. */
     val moves = DeviceMoves(appScope)
-    private val arrivals = MoveArrivals()
+    private val savedMove = SavedMove(appContext)
+
+    // The core is loaded when music arrives, not when the app starts.
+    private val arrivals by lazy { FfiMoveArrivals() }
 
     private val _connectState = MutableStateFlow<FfiConnectState?>(null)
     val connectState: StateFlow<FfiConnectState?> = _connectState.asStateFlow()
@@ -397,7 +402,26 @@ class SoulbeetConnectController internal constructor(
         registerVolumeObserver()
         observeLocalPlaybackForConnect()
         observeControlledDevice()
+        observeOpenMove()
         if (tvConnect != null) observeTvPresence()
+    }
+
+    private fun observeOpenMove() {
+        savedMove.read()?.let(moves::goOn)
+        appScope.launch { moves.open.collect(savedMove::write) }
+        appScope.launch { moves.arrived.collect { followWithoutScreen() } }
+        appScope.launch { SoulbeetApplication.isAppInForeground.collect { if (it) moves.looksAtTheClock() } }
+    }
+
+    /** Widget and notification go on with the device that has the music, also after the app was closed. */
+    fun goOnWithoutScreen() {
+        controlled.goOnWithoutScreen()
+        followWithoutScreen()
+    }
+
+    private fun followWithoutScreen() {
+        val move = moves.arrived.value ?: return
+        if (controlled.follow(move, _connectState.value)) moves.forget()
     }
 
     private fun observeControlledDevice() {
@@ -507,7 +531,8 @@ class SoulbeetConnectController internal constructor(
         }
     }
 
-    private fun supersedeQueueCommand(): Long = synchronized(commandWorkerLock) {
+    /** Music that is still looked up for an earlier command does not start any more. */
+    internal fun supersedeQueueCommand(): Long = synchronized(commandWorkerLock) {
         val next = commandGeneration.incrementAndGet()
         activeQueueCommand?.cancel()
         next
@@ -1307,7 +1332,7 @@ class SoulbeetConnectController internal constructor(
                             (activeRemoteQueueRow(snap) ?: 0)
                         else -> listOfNotNull(snap.songId) to 0
                     }
-                    val startPositionMs = computeTransferStartPositionMs(snap)
+                    val startPositionMs = arrivingMusicStartsAtMs(snap, cmd.moveId, System.currentTimeMillis()).toLong()
                     applyIncomingConnectQueue(
                         songIds = ids,
                         startIndex = startIndex,
@@ -1814,18 +1839,6 @@ internal fun remoteQueueIndexForRow(snapshot: FfiPlaybackSnapshot, row: Int): UI
     val baseOffset = remoteQueueBaseOffset(snapshot).coerceAtLeast(0).toLong()
     return (baseOffset + safeRow).coerceAtMost(UInt.MAX_VALUE.toLong()).toUInt()
 }
-
-/**
- * Computes the interpolated start position in milliseconds for an incoming `TransferPlayback`
- * snapshot using `updatedAtMs` / `updatedAtUnix` and `isPlaying`, clamped to `durationMs`.
- */
-internal fun computeTransferStartPositionMs(
-    snapshot: FfiPlaybackSnapshot,
-    nowMs: Long = System.currentTimeMillis(),
-): Long = interpolateSnapshotPositionMs(
-    snapshot = snapshot,
-    nowMs = nowMs,
-)
 
 /**
  * Smoothly interpolates a remote device's [FfiPlaybackSnapshot] position at [nowMs].

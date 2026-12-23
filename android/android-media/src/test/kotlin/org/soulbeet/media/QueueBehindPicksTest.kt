@@ -65,6 +65,19 @@ class QueueBehindPicksTest {
         assertNull(behind.take())
     }
 
+    /** All that this phone does with its queue when the music moves to another device. */
+    @Test
+    fun aPauseLeavesTheQueueBehindThePicks() {
+        play("a b", at = 1, positionMs = 61_000L)
+        preview("x")
+        player.playWhenReady = true
+        player.playWhenReady = false
+        behind.queueChanged(player, cut = false)
+        assertTrue(behind.isWaiting(player) && behind.playsOnlyPicks(player))
+        assertFalse(behind.hasEnded(player))
+        assertEquals("a b", behind.take()!!.ids())
+    }
+
     @Test
     fun droppingTheLastPickEndsThePreviewButClearingTheQueueForgetsIt() {
         play("a b", at = 0)

@@ -328,7 +328,7 @@ class MiniPlayerStatesTest {
             val before = places()
             val waits = there.copy(controlledDeviceId = null, playback = paused)
             move.value = DeviceMove(
-                "m1", null, MoveEnd("remote", "Recording studio in the upstairs bedroom"), "song", song.title, true, 45_000L, 0L,
+                "m1", null, MoveEnd("remote", "Recording studio in the upstairs bedroom"), "song", song.title, true, 45_000uL, 0uL,
             )
             render("strip-moving-$widthDp", waits, compose.onNodeWithText("Moving to Recording studio in the…"), widthDp)
             assertEquals("moving at $widthDp", before, places())

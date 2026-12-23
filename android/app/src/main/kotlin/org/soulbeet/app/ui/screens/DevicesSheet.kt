@@ -86,15 +86,15 @@ import org.soulbeet.app.DeviceNames
 import org.soulbeet.app.Elsewhere
 import org.soulbeet.app.MoveQuestion
 import org.soulbeet.app.MusicPlace
-import org.soulbeet.app.MusicThere
 import org.soulbeet.app.PlaceMark
 import org.soulbeet.app.R
+import org.soulbeet.app.asListed
+import org.soulbeet.app.buildPlaybackSnapshotFromState
 import org.soulbeet.app.elsewhere
 import org.soulbeet.app.givesWay
 import org.soulbeet.app.inOrderOfArrival
 import org.soulbeet.app.movesTo
 import org.soulbeet.app.musicPlace
-import org.soulbeet.app.musicThere
 import org.soulbeet.app.playsHere
 import org.soulbeet.app.playsOn
 import org.soulbeet.app.playsThere
@@ -114,8 +114,11 @@ import org.soulbeet.app.ui.components.devicePlatformIcon
 import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.app.ui.leavesItsPlaceEmpty
 import org.soulbeet.core.FfiConnectDevice
+import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiDevicePlatform
+import org.soulbeet.core.FfiMusicThere as MusicThere
 import org.soulbeet.core.FfiPlaybackSnapshot
+import org.soulbeet.core.musicThere
 
 /** Title, card and close button start and end here. */
 private val Outer = 16.dp
@@ -237,6 +240,12 @@ internal fun DevicesContent(
     places.update(state.knownDevices, online, here, state.elsewhere?.id ?: config.deviceId)
     val names = DeviceNames(state.knownDevices, places.all(), config.deviceId)
     val elsewhere = state.elsewhere?.let { it.copy(name = names.of(it.id, it.name)) }
+    val music = remember(state.playback, connect, movingSong) {
+        places.all().associate { device ->
+            val held = if (device.deviceId == config.deviceId) state.ownMusic() else connect?.snapshotOf(device.deviceId)
+            device.deviceId to musicThere(held, movingSong)
+        }
+    }
     val rows = places.rows().map { device ->
         val own = device.deviceId == config.deviceId
         val held = connect?.snapshotOf(device.deviceId)
@@ -246,7 +255,7 @@ internal fun DevicesContent(
             own = own,
             platform = device.platform,
             there = own || online.any { it.deviceId == device.deviceId },
-            music = if (own) state.ownMusicThere(movingSong) else held.musicThere(movingSong),
+            music = music.getValue(device.deviceId),
             coverArtId = if (own) state.playback.coverArtId else held?.coverArtId,
         )
     }
@@ -320,7 +329,7 @@ internal fun DevicesContent(
                 WaitsForListener(from, true, actions, Modifier.leavesItsPlaceEmpty(true))
             }
             if (waits != null) {
-                val canTry = waits.to == null || online.any { it.deviceId == waits.to.deviceId }
+                val canTry = waits.to?.let { to -> online.any { it.deviceId == to.deviceId } } != false
                 WaitsForListener(waits.from?.let(names::short), canTry, actions)
             }
         }
@@ -328,11 +337,11 @@ internal fun DevicesContent(
             ListRoom(atFirst)
             Column(if (low) Modifier.fillMaxWidth() else Modifier.matchParentSize().verticalScroll(rememberScrollState())) {
                 rows.forEachIndexed { index, row ->
-                    val asked = question?.takeIf { it.deviceId == row.id && hasMusic && row.there }
+                    val asked = question?.takeIf { it.device.deviceId == row.id && hasMusic && row.there }
                     val after = rows.getOrNull(index - 1)
                     DeviceRowView(
                         row = row,
-                        line = index > 0 && asked == null && question?.deviceId != after?.id,
+                        line = index > 0 && asked == null && question?.device?.deviceId != after?.id,
                         hasMusic = hasMusic,
                         ownName = config.deviceName,
                         question = asked,
@@ -372,14 +381,10 @@ private class AtFirst(val rows: List<DeviceRow>, val none: NoDevices?, val words
     val names = (rows.filterNot { it.own }.map { it.name } + listOfNotNull(words.elsewhere?.name)).map(::shortName)
 }
 
-private fun AppUiState.ownMusicThere(movingSong: String?): MusicThere {
-    val song = playback.currentTrackId ?: playback.queueTrackIds.firstOrNull()
-    return when (song) {
-        null -> MusicThere.Nothing
-        movingSong -> MusicThere.Same(playback.isPlaying)
-        else -> MusicThere.Own(playback.title.takeIf { it.isNotBlank() }, playback.isPlaying)
-    }
-}
+/** What this phone holds itself, also while it shows another device. */
+private fun AppUiState.ownMusic(): FfiPlaybackSnapshot =
+    buildPlaybackSnapshotFromState(playback, 0L, emptyList(), 1f, false, false, FfiConnectRepeatMode.OFF)
+        .asListed(config.deviceId, connectState)
 
 @Composable
 private fun text(size: Number, line: Number, weight: FontWeight = FontWeight.Normal): TextStyle =
@@ -871,7 +876,7 @@ private fun WhichMusic(
     words: QuestionWords,
     actions: DeviceActions,
 ) {
-    val title = (held.musicThere(null) as? MusicThere.Own)?.title
+    val title = (musicThere(held, null) as? MusicThere.Own)?.title
     WhichMusic(
         row, title, held.coverArtId, words,
         onMove = { actions.moveTo(row.id, held.givesWay()) },

@@ -88,6 +88,7 @@ class PhoneQueueConnectTest {
             proceed.complete(Unit)
             store.clear()
             service.destroy()
+            ControlledPlayer.show(null)
             SoulbeetCoreProvider.clear()
             SoulbeetMediaRepository.shared.reset()
         }

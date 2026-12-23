@@ -17,6 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -46,8 +47,10 @@ import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.core.FfiDiscoveryTrack
+import org.soulbeet.core.FfiMoveReceipt
 import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.core.FfiPlaybackSnapshot
+import org.soulbeet.core.newMove
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.SoulbeetMediaRepository
@@ -166,8 +169,10 @@ class WidgetWithoutScreenTest {
         }
     }
 
+    private fun TestScope.newProcess(): ControlledDevice = newController().controlled
+
     /** A new process: only what was written down is still there. */
-    private fun TestScope.newProcess(): ControlledDevice {
+    private fun TestScope.newController(): SoulbeetConnectController {
         ControlledPlayer.show(null)
         val controller = SoulbeetConnectController(
             appContext = app,
@@ -181,9 +186,9 @@ class WidgetWithoutScreenTest {
             configProvider = { PersistedAppConfig(serverUrl = "http://home", authKind = StoredAuthKind.BEARER, authToken = "t") },
         )
         controller.attachCore(core)
-        controller.controlled.goOnWithoutScreen()
+        controller.goOnWithoutScreen()
         runCurrent()
-        return controller.controlled
+        return controller
     }
 
     /** The app controlled the TV and showed this song, then Android ended it. */
@@ -298,6 +303,26 @@ class WidgetWithoutScreenTest {
         WidgetDropAction().press(id, *pick)
         assertEquals(emptyList<Any>(), stub.enqueuedMutations)
         assertNotNull(controlled.words.value)
+    }
+
+    @Test
+    fun anOpenMoveOutlivesTheApp() = runTest(dispatcher) {
+        val sent = playing("a", "b")
+        val asked = newMove("m1", null, MoveEnd("tv", "Living room"), sent, 0uL)
+        newController().moves.ask(asked)
+        runCurrent()
+        val next = newController()
+        assertEquals(asked, next.moves.open.value)
+        assertNull(ControlledPlayer.current.value)
+
+        tv = sent.copy(receipt = FfiMoveReceipt("m1", settled = true), updatedAtMs = ++updates)
+        hears(room())
+        advanceTimeBy(MOVE_SHOWN_MS + 1)
+        assertEquals("tv" to "a", ControlledPlayer.current.value?.deviceId to shown.currentTrackId)
+        assertNull(next.moves.open.value)
+        runCurrent()
+        assertNull("it is over for good", newController().moves.open.value)
+        assertEquals("Living room", shown.sourceLabel)
     }
 
     @Test

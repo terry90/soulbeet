@@ -4,6 +4,7 @@ import android.content.res.Resources
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiDevicePlatform
+import org.soulbeet.core.numbersOfEqualNames
 
 /** The device whose music the phone shows and controls. */
 internal data class Elsewhere(
@@ -55,12 +56,11 @@ internal fun shortName(name: String): String {
  * the second one of a name gets a number, and keeps it.
  */
 internal class DeviceNames(known: List<String>, devices: List<FfiConnectDevice>, here: String) {
-    private val names: Map<String, String> = buildMap {
-        val seen = mutableMapOf<String, Int>()
-        inOrderOfArrival(known, devices).filter { it.deviceId != here }.forEach { device ->
+    private val names: Map<String, String> = run {
+        val others = inOrderOfArrival(known, devices).filter { it.deviceId != here }
+        others.zip(numbersOfEqualNames(others.map { it.name })).associate { (device, number) ->
             val name = device.name.trim()
-            val number = seen.merge(name.lowercase(), 1, Int::plus) ?: 1
-            put(device.deviceId, if (number > 1) "$name ($number)" else name)
+            device.deviceId to if (number != null) "$name ($number)" else name
         }
     }
 
@@ -104,16 +104,17 @@ internal class ShownMusic(
             null -> FfiDevicePlatform.ANDROID
             else -> devices.firstOrNull { it.deviceId == to.deviceId }?.platform ?: FfiDevicePlatform.WEB
         }
-        val detail = when {
-            !open.playing -> res.getString(R.string.player_devices_stays_paused)
-            open.from != null -> res.getString(R.string.player_devices_paused_moment_on, names.short(open.from))
-            else -> res.getString(R.string.player_devices_paused_moment)
+        val detail = if (open.playing) {
+            open.from?.let { res.getString(R.string.player_devices_paused_moment_on, names.short(it)) }
+                ?: res.getString(R.string.player_devices_paused_moment)
+        } else {
+            res.getString(R.string.player_devices_stays_paused)
         }
         return MusicPlace(PlaceMark.Device(platform, playing = false), line, detail, alone = line, moving = true)
     }
 
     private fun notAnswered(open: DeviceMove): MusicPlace {
-        val time = FormattingUtils.formatDurationMs(open.positionMs)
+        val time = FormattingUtils.formatDurationMs(open.positionMs.toLong())
         val from = open.from?.let(names::short)
         val silent = open.to?.let(names::short) ?: from.orEmpty()
         val line = res.getString(R.string.player_devices_no_answer, silent)

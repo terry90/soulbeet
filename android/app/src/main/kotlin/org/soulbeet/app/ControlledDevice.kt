@@ -80,6 +80,23 @@ internal class ControlledDevice(
         )
     }
 
+    /** The device that is controlled while no screen is there. */
+    val followed: String? get() = ControlledPlayer.current.value?.deviceId?.takeUnless { hasScreen }
+
+    /** The music has arrived on another device. False when a screen takes the controls there. */
+    fun follow(move: DeviceMove, state: FfiConnectState?): Boolean {
+        val to = move.to?.takeUnless { hasScreen } ?: return false
+        repository.setRemoteControlling(true)
+        val sent = MediaPlaybackUiState(
+            currentTrackId = move.songId, title = move.title.orEmpty(), isPlaying = move.playing,
+            sourceLabel = to.name, isRemoteControlling = true,
+        )
+        val platform = state?.devices?.firstOrNull { it.deviceId == to.deviceId }?.platform ?: FfiDevicePlatform.WEB
+        show(to.deviceId, sent, platform, live = null)
+        heard(state)
+        return true
+    }
+
     /** Music that starts on this phone ends control, as in the app. */
     fun playsHere() {
         if (!hasScreen && ControlledPlayer.current.value != null) end()

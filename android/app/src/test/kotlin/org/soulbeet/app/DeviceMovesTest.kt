@@ -1,6 +1,7 @@
 package org.soulbeet.app
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -21,9 +22,17 @@ import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiDevicePlatform
+import org.soulbeet.core.FfiMoveArrivals
 import org.soulbeet.core.FfiMoveReceipt
 import org.soulbeet.core.FfiPlaybackSnapshot
+import org.soulbeet.core.newMove
 import org.soulbeet.media.MediaPlaybackUiState
+import org.soulbeet.media.PlaybackFailure
+import org.soulbeet.media.PlaybackNotice
+
+/** As in `lib/shared/src/device_move.rs`. */
+internal const val MOVE_ANSWER_MS = 10_000L
+internal const val MOVE_SHOWN_MS = 500L
 
 /** The listener moves the music from this phone, on to another device, and back. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -65,7 +74,9 @@ class DeviceMovesTest {
         var dismissed: String? = null
         var frozen = false
         val confirmed = mutableListOf<MoveEnd>()
-        val moves = DeviceMoves(scope.backgroundScope) { scope.testScheduler.currentTime }
+        /** Time that passed while the phone slept, which no timer has counted. */
+        var slept = 0L
+        val moves = DeviceMoves(scope.backgroundScope) { scope.testScheduler.currentTime + slept }
         val mover = MusicMover(
             scope.backgroundScope, { UnconfinedTestDispatcher(scope.testScheduler) },
             { core.takeIf { coreIsThere } }, moves, this, { 1_700_000_000_000L + scope.testScheduler.currentTime },
@@ -73,9 +84,10 @@ class DeviceMovesTest {
 
         init {
             scope.backgroundScope.launch(UnconfinedTestDispatcher(scope.testScheduler)) {
-                moves.confirmed.collect {
+                moves.arrived.mapNotNull { it?.to }.collect {
                     confirmed += it
                     control(it.deviceId)
+                    moves.forget()
                 }
             }
         }
@@ -86,7 +98,10 @@ class DeviceMovesTest {
         override var connectState: FfiConnectState? = room(device("phone", active = true), device("kitchen"))
         override var isOffline = false
         override val isPlayingHere get() = here.isPlaying
-        override fun musicNow() = controlledId?.let { connectState?.snapshots?.get(it) } ?: here
+        override fun nameOf(device: FfiConnectDevice) =
+            DeviceNames(emptyList(), connectState?.devices.orEmpty(), deviceId).of(device.deviceId, device.name)
+        override fun musicNow() =
+            controlledId?.let { connectState?.snapshots?.get(it) ?: music(null, playing = false) } ?: here
         override fun ownMusic() = here
         override suspend fun pauseHere(): Boolean {
             if (pauses) here = here.copy(isPlaying = false)
@@ -153,7 +168,7 @@ class DeviceMovesTest {
         assertEquals(0, phone.played)
     }
 
-    private fun Phone.asksAbout() = moves.question.value?.let { it.deviceId to it.held.givesWay() }
+    private fun Phone.asksAbout() = moves.question.value?.let { it.device.deviceId to it.held.givesWay() }
 
     @Test
     fun musicThatIsThereAlreadyGivesWayOnlyToAListenerWhoSawIt() = onPhone { phone ->
@@ -278,7 +293,7 @@ class DeviceMovesTest {
         pass(200)
         val waits = checkNotNull(phone.moves.open.value)
         assertFalse(waits.isMoving)
-        assertEquals(104_000L, waits.positionMs)
+        assertEquals(104_000uL, waits.positionMs)
         assertEquals("s1", waits.title)
         pass(60_000)
         assertEquals(waits, phone.moves.open.value)
@@ -411,6 +426,142 @@ class DeviceMovesTest {
     }
 
     @Test
+    fun musicThatWasMovedAwayGivesWayWithoutAQuestion() = onPhone { phone ->
+        phone.here = phone.here.copy(isPlaying = false)
+        phone.controlledId = "kitchen"
+        fun room(moved: Boolean, left: FfiPlaybackSnapshot = phone.here) = room(
+            device("phone", plays = left.copy(movedAway = moved)), device("kitchen", active = true, plays = music("s5")),
+            device("living", plays = music("s7", playing = false).copy(movedAway = moved)),
+        )
+        for (target in listOf("phone", "living")) {
+            phone.connectState = room(moved = false)
+            phone.mover.moveTo(target)
+            runCurrent()
+            assertEquals(target, phone.asksAbout()?.first)
+            phone.moves.forget()
+            phone.connectState = room(moved = true)
+            phone.mover.moveTo(target)
+            runCurrent()
+            assertNull(phone.asksAbout())
+            assertTrue(checkNotNull(phone.moves.open.value).isMoving)
+            phone.moves.forget()
+        }
+        // The server has not heard of the other song yet.
+        phone.connectState = room(moved = true, left = music("s2", playing = false))
+        phone.mover.bringHere()
+        assertEquals("phone", phone.asksAbout()?.first)
+    }
+
+    @Test
+    fun aQueueThatDoesNotTravelAsAWholeIsNotLostForTheSameSong() = onPhone { phone ->
+        val queue = List(500) { "s$it" }
+        phone.here = music("s1", playing = false, queue = queue)
+        phone.connectState = room(device("phone"), device("kitchen", active = true, plays = music("s1")))
+        phone.controlledId = "kitchen"
+        phone.mover.bringHere()
+        assertEquals("phone" to "s1", phone.asksAbout())
+        phone.moves.forget()
+        phone.here = music("s1", playing = false, queue = queue.dropLast(1))
+        phone.mover.bringHere()
+        runCurrent()
+        assertNull(phone.asksAbout())
+        assertEquals(1, phone.core.claims)
+    }
+
+    @Test
+    fun aDeviceThatLeftDuringItsQuestionIsStillNamed() = onPhone { phone ->
+        val (one, two) = device("k1", plays = music("s8")) to device("k2", plays = music("s9"))
+        val here = device("phone", active = true)
+        phone.connectState = room(here, one.copy(name = "Chrome"), two.copy(name = "Chrome"))
+        phone.mover.moveTo("k2")
+        assertEquals(MoveEnd("k2", "Chrome (2)"), phone.moves.question.value?.device)
+        phone.connectState = room(here)
+        phone.mover.moveTo("k2", replaces = "s9")
+        assertEquals(listOf("Chrome (2)"), phone.notReached)
+        assertNull(phone.asksAbout())
+        assertTrue(phone.here.isPlaying)
+    }
+
+    @Test
+    fun theTenSecondsAlsoPassWhileThePhoneSleeps() = onPhone { phone ->
+        for (wakes in listOf(phone.moves::looksAtTheClock) + { phone.list(checkNotNull(phone.connectState)) }) {
+            phone.mover.moveTo("kitchen")
+            pass(1_000)
+            wakes()
+            assertTrue(checkNotNull(phone.moves.open.value).isMoving)
+            phone.slept += MOVE_ANSWER_MS
+            wakes()
+            assertFalse(checkNotNull(phone.moves.open.value).isMoving)
+            phone.moves.forget()
+        }
+    }
+
+    @Test
+    fun aMoveFromAnEarlierProcessIsOnlyWaitedForUntilItsTimeIsOver() = onPhone { phone ->
+        pass(20_000)
+        val now = testScheduler.currentTime
+        fun asked(at: Long) = newMove("m1", null, MoveEnd("kitchen", "Kitchen"), phone.here, at.toULong())
+        phone.moves.goOn(asked(at = now - 4_000))
+        pass(5_999)
+        assertTrue(checkNotNull(phone.moves.open.value).isMoving)
+        pass(1)
+        assertFalse(checkNotNull(phone.moves.open.value).isMoving)
+        // The clock of the phone counts from its start.
+        phone.moves.goOn(asked(at = now + 100_000))
+        assertFalse("restarted since", checkNotNull(phone.moves.open.value).isMoving)
+    }
+
+    @Test
+    fun aMoveOfSomebodyElseToTheSameDeviceConfirmsThisOneOrEndsItQuietly() = onPhone { phone ->
+        for ((song, same) in listOf("s1" to true, "s7" to false)) {
+            phone.controlledId = null
+            phone.confirmed.clear()
+            phone.mover.moveTo("kitchen")
+            pass(MOVE_SHOWN_MS)
+            val id = phone.core.moves.last().third
+            fun says(move: String?, settled: Boolean, plays: String) = phone.list(
+                room(device("phone"), device("kitchen", active = true, plays = music(plays).answers(move, settled))),
+            )
+            says(id, settled = false, plays = "s1")
+            says("other", settled = false, plays = song)
+            assertTrue(checkNotNull(phone.moves.open.value).isMoving)
+            phone.moves.heard("kitchen", music(song).answers("other"))
+            runCurrent()
+            assertNull("nobody reads that it did not answer", phone.moves.open.value)
+            assertEquals(if (same) listOf("kitchen") else emptyList(), phone.confirmed.map { it.deviceId })
+        }
+    }
+
+    @Test
+    fun musicThatPlayedStillPlaysWhenTheListenerAsksForItOnceMore() = onPhone { phone ->
+        phone.here = music(null, playing = false)
+        phone.controlledId = "kitchen"
+        phone.connectState = room(device("phone"), device("kitchen", active = true, plays = music("s5")))
+        phone.mover.bringHere()
+        runCurrent()
+        assertEquals(1, phone.core.claims)
+        // The server has paused it, and then the connection was cut.
+        phone.connectState = room(device("phone", active = true), device("kitchen", plays = music("s5", playing = false)))
+        phone.moves.unanswered(checkNotNull(phone.moves.open.value).id)
+        phone.mover.moveAgain()
+        assertTrue(phone.taken.single().second.isPlaying)
+    }
+
+    @Test
+    fun aSongPlaysAlsoWhileItLoadsOrIsTriedAgain() {
+        val asked = MediaPlaybackUiState(currentTrackId = "s1", playWhenReady = true)
+        for (state in listOf(
+            asked.copy(isPlaying = true), asked.copy(isBuffering = true), asked.copy(isSeekPending = true),
+            asked.copy(notice = PlaybackNotice.Trying), asked.copy(notice = PlaybackNotice.Retrying),
+        )) {
+            assertTrue("$state", state.playsSong)
+            if (!state.isPlaying) assertFalse("$state", state.copy(playWhenReady = false).playsSong)
+        }
+        assertFalse(asked.copy(notice = PlaybackNotice.Failed(PlaybackFailure.LOAD)).playsSong)
+        assertFalse("its queue is over", asked.copy(endlessEnabled = true, endlessLoading = true).playsSong)
+    }
+
+    @Test
     fun whatWasHeardGoesWithTheMusicAndIsNotCountedTwice() = onPhone { phone ->
         val play = FfiActiveDiscoveryPlay("play", "s1", "row", 100L, "https://music.test", "user", 2L, true, 20_000uL, false)
         phone.here = phone.here.copy(activePlay = play)
@@ -423,7 +574,7 @@ class DeviceMovesTest {
 
     @Test
     fun thisPhoneAnswersWhenTheSongCanBeHeardOrIsHeld() {
-        val arrivals = MoveArrivals()
+        val arrivals = FfiMoveArrivals()
         assertNull(arrivals.answer("s1", playing = true, held = false))
         assertTrue(arrivals.take("m1", music("s1")))
         assertFalse("the same move once more", arrivals.take("m1", music("s1")))

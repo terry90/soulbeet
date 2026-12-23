@@ -4,9 +4,29 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectState
+import org.soulbeet.core.FfiDeviceTap
+import org.soulbeet.core.FfiMusicThere as MusicThere
 import org.soulbeet.core.FfiPlaybackSnapshot
+import org.soulbeet.core.moveAgain
+import org.soulbeet.core.musicThere
+import org.soulbeet.core.newMove
+import org.soulbeet.core.newMoveId
+import org.soulbeet.core.onDeviceTap
+import org.soulbeet.core.songThere
 import org.soulbeet.corebindings.CoreClient
+import org.soulbeet.media.MediaPlaybackUiState
+import org.soulbeet.media.PlaybackNotice
+
+/**
+ * A song plays or will as soon as it is loaded, also while it is tried again. Waiting for songs that
+ * Endless still looks up is not playing.
+ */
+internal val MediaPlaybackUiState.playsSong: Boolean
+    get() = isPlaying || (
+        playWhenReady && (isBuffering || isSeekPending || notice == PlaybackNotice.Trying || notice == PlaybackNotice.Retrying)
+        )
 
 /** What the phone does for a move. Everything else is written in [MusicMover]. */
 internal interface MovingPhone {
@@ -16,16 +36,22 @@ internal interface MovingPhone {
     val connectState: FfiConnectState?
     val isOffline: Boolean
 
+    /** How the listener reads the name of a device, with a number if another one has the same. */
+    fun nameOf(device: FfiConnectDevice): String
+
     /** What the phone shows, its own music or that of the device it controls. */
     fun musicNow(): FfiPlaybackSnapshot
 
     /** What the phone holds itself, also while it shows another device. */
     fun ownMusic(): FfiPlaybackSnapshot
 
-    /** Its own player plays, or will as soon as the song is loaded. */
+    /** See [playsSong], for its own player. */
     val isPlayingHere: Boolean
 
-    /** Returns when the phone is silent. The song, its place and the queue stay. False if it is not. */
+    /**
+     * Returns when the phone is silent, and music that is still looked up for it does not start any
+     * more. The song, its place and the queue stay. False if it is not silent.
+     */
     suspend fun pauseHere(): Boolean
 
     /** The music of the phone, with what was heard so far. The count rests while [send] runs. */
@@ -64,12 +90,11 @@ internal class MusicMover(
 
     private fun endOf(deviceId: String): MoveEnd? =
         phone.connectState?.takeIf { it.connected }?.devices?.firstOrNull { it.deviceId == deviceId }
-            ?.let { MoveEnd(deviceId, it.name) }
+            ?.let { MoveEnd(deviceId, phone.nameOf(it)) }
 
-    private var asked = 0
+    private fun newId() = newMoveId(phone.deviceId, wallClock())
 
-    // The same form as `new_move_id`, the server takes 64 characters.
-    private fun newId() = "${wallClock().toString(16)}-${(asked++).toString(16)}-${phone.deviceId.takeLast(36)}"
+    private fun now() = moves.clock().toULong()
 
     private val isBusy get() = preparing || moves.open.value?.isMoving == true
 
@@ -82,37 +107,36 @@ internal class MusicMover(
         val controlled = phone.controlledId
         if (isBusy || targetId.isBlank() || targetId == controlled) return
         val shown = phone.musicNow()
+        val devices = phone.connectState?.takeIf { it.connected && !phone.isOffline }?.devicesWithMusic().orEmpty()
         val to = endOf(targetId)
-        if (to == null || phone.isOffline) {
-            return phone.saysNotReached(to?.name ?: phone.connectState.nameOf(targetId))
+        when (onDeviceTap(targetId, devices, songThere(shown))) {
+            FfiDeviceTap.CONTROL -> return phone.control(targetId)
+            FfiDeviceTap.ASK -> {
+                val held = devices.firstNotNullOfOrNull { it.snapshot?.takeIf { _ -> it.deviceId == targetId } }
+                if (held != null && to != null && asksFirst(to, held, replaces)) return
+            }
+            FfiDeviceTap.MOVE -> Unit
+            FfiDeviceTap.NOTHING -> {
+                val known = to ?: moves.question.value?.device?.takeIf { it.deviceId == targetId }
+                moves.askWhich(null)
+                return phone.saysNotReached(known?.name ?: phone.connectState.nameOf(targetId))
+            }
         }
-        // There is nothing to move, so only the controls go there.
-        if (shown.songThere() == null) return phone.control(targetId)
-        if (asksFirst(targetId, phone.connectState?.snapshotOf(targetId), shown, replaces)) return
+        to ?: return
         // Music that waits for a device that did not answer still plays for the listener.
         val playing = moves.open.value?.playing
             ?: (shown.isPlaying || (controlled == null && phone.isPlayingHere))
-        send(to, playing) { music ->
-            DeviceMove(
-                id = newId(),
-                from = controlled?.let { MoveEnd(it, phone.controlledName.orEmpty()) },
-                to = to,
-                songId = music.songThere(),
-                title = music.title?.takeIf { it.isNotBlank() },
-                playing = playing,
-                positionMs = music.positionMs.toLong(),
-                askedAtMs = moves.clock(),
-            )
-        }
+        val from = controlled?.let { MoveEnd(it, phone.controlledName.orEmpty()) }
+        send(to, playing) { sent -> newMove(newId(), from, to, sent, now()) }
     }
 
     /** The listener asks once more after a move that nobody answered. */
     fun moveAgain() {
         val open = moves.open.value?.takeUnless { isBusy } ?: return
-        // The listener has agreed already.
-        val to = open.to ?: return bringHere(phone.ownMusic().givesWay())
+        // The listener has agreed already, and the other device may have paused by now.
+        val to = open.to ?: return bring(phone.ownMusic().givesWay(), open.playing)
         if (phone.isOffline || endOf(to.deviceId) == null) return phone.saysNotReached(to.name)
-        send(to, open.playing) { open.again(newId(), moves.clock()) }
+        send(to, open.playing) { moveAgain(open, newId(), now()) }
     }
 
     private fun send(to: MoveEnd, playing: Boolean, move: (FfiPlaybackSnapshot) -> DeviceMove) {
@@ -123,12 +147,12 @@ internal class MusicMover(
                 // While another device is controlled, the server pauses that one.
                 if (controlled == null && !phone.pauseHere()) return@launch phone.saysNotReached(to.name)
                 val sendIt: suspend (FfiPlaybackSnapshot) -> Unit = { music ->
-                    val asked = move(music)
+                    // Paused by now, but it goes there as it was.
+                    val sent = music.copy(isPlaying = playing, receipt = null)
+                    val asked = move(sent)
                     phone.musicChosen()
                     moves.ask(asked)
                     preparing = false
-                    // Paused by now, but it goes there as it was.
-                    val sent = music.copy(isPlaying = playing, receipt = null)
                     tell(asked.id) { it.connectTransferPlaybackTo(to.deviceId, sent, asked.id) }
                 }
                 if (controlled == null) phone.handOver(sendIt) else sendIt(phone.musicNow())
@@ -151,15 +175,9 @@ internal class MusicMover(
     }
 
     /** Opens the question if the listener has not agreed to lose what is there now. */
-    private fun asksFirst(
-        deviceId: String,
-        held: FfiPlaybackSnapshot?,
-        coming: FfiPlaybackSnapshot,
-        replaces: String?,
-    ): Boolean {
-        if (held == null || held.musicThere(coming.songThere()) !is MusicThere.Own) return false
+    private fun asksFirst(device: MoveEnd, held: FfiPlaybackSnapshot, replaces: String?): Boolean {
         if (replaces == held.givesWay()) return false
-        moves.askWhich(MoveQuestion(deviceId, held))
+        moves.askWhich(MoveQuestion(device, held))
         return true
     }
 
@@ -167,36 +185,29 @@ internal class MusicMover(
      * Brings the music of the controlled device here, or of the one that plays. The phone shows that
      * device until its music arrives.
      */
-    fun bringHere(replaces: String? = null) {
+    fun bringHere(replaces: String? = null) = bring(replaces, played = null)
+
+    /** [played] is what the listener heard when this was asked for the first time. */
+    private fun bring(replaces: String?, played: Boolean?) {
         if (isBusy) return
         val state = phone.connectState
         val active = state?.activeDeviceId?.takeIf { it != phone.deviceId }
         // A controlled device can be away, its name and its music are still on the screen.
         val from = phone.controlledId?.let { MoveEnd(it, phone.controlledName.orEmpty()) }
             ?: active?.let(::endOf) ?: return
-        val music = if (phone.controlledId != null) {
-            phone.musicNow()
-        } else {
-            state?.snapshotOf(from.deviceId)
-        }
-        if (music?.songThere() == null) return phone.letGo()
-        if (asksFirst(phone.deviceId, phone.ownMusic(), music, replaces)) return
+        val shown = if (phone.controlledId != null) phone.musicNow() else state?.snapshotOf(from.deviceId)
+        val song = shown?.let(::songThere) ?: return phone.letGo()
+        val music = shown.copy(isPlaying = played ?: shown.isPlaying, receipt = null)
+        val own = phone.ownMusic().asListed(phone.deviceId, state)
+        val here = MoveEnd(phone.deviceId, "")
+        if (musicThere(own, song) is MusicThere.Own && asksFirst(here, own, replaces)) return
         if (active != from.deviceId) {
             // `ClaimActive` would bring the music of the active device, not the one that is shown.
-            phone.takeMusic(from.deviceId, music.copy(receipt = null))
+            phone.takeMusic(from.deviceId, music)
             return phone.keepOut(active)
         }
         phone.keepOut(active)
-        val move = DeviceMove(
-            id = newId(),
-            from = from,
-            to = null,
-            songId = music.songThere(),
-            title = music.title,
-            playing = music.isPlaying,
-            positionMs = music.positionMs.toLong(),
-            askedAtMs = moves.clock(),
-        )
+        val move = newMove(newId(), from, null, music, now())
         phone.musicChosen()
         moves.ask(move)
         scope.launch { tell(move.id) { it.connectClaimActive() } }

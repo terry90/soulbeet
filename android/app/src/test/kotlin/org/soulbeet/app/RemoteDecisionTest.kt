@@ -701,10 +701,19 @@ class RemoteDecisionTest {
         assertEquals("a", ControlledPlayer.current.value?.playback?.currentTrackId)
         assertTrue(SoulbeetMediaRepository.shared.playbackState.value.isRemoteControlling)
 
-        vm = MainViewModel(app)
-        runCurrent()
-        assertNull("the new screen says what it controls", ControlledPlayer.current.value)
-        assertFalse(SoulbeetMediaRepository.shared.playbackState.value.isRemoteControlling)
+        for (isThere in listOf(true, false)) {
+            vm = models.own(MainViewModel(app))
+            runCurrent()
+            assertEquals("until the devices are known", "tv", ControlledPlayer.current.value?.deviceId)
+            val pc = device("pc", "Studio", null)
+            vm.onConnectStateUpdated(if (isThere) online(device("tv", "Living room", snapshot(listOf("a", "b"))), pc) else online(pc))
+            runCurrent()
+            assertEquals(isThere, vm.uiState.value.controlledDeviceId == "tv")
+            assertEquals(isThere, ControlledPlayer.current.value != null)
+            assertEquals(isThere, SoulbeetMediaRepository.shared.playbackState.value.isRemoteControlling)
+            ViewModelStore().apply { put("screen", vm) }.clear()
+            runCurrent()
+        }
     }
 
     @Test
