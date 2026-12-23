@@ -21,6 +21,11 @@ use crate::desktop_state::{
     DesktopAuthKind,
 };
 
+/// Whether a sign-in at what was typed would really go over an open connection.
+fn is_open_http(typed: &str) -> bool {
+    normalize_server_url(typed).is_ok_and(|url| shared::handoff::is_public_http_address(&url))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SetupTab {
     BrowserSso,
@@ -152,9 +157,7 @@ pub fn SetupView() -> Element {
         probe_state(),
         ServerProbeState::Ready(ref opts) if opts.sso_provider.is_none()
     );
-    // Only once a whole address is typed.
-    let cleartext_warning = url::Url::parse(soulbeet_url().trim()).is_ok()
-        && shared::handoff::is_public_http_address(&soulbeet_url());
+    let cleartext_warning = is_open_http(&soulbeet_url());
     let core_err = studio.core_error.read().clone();
     let current_tab = active_tab();
 
@@ -797,6 +800,33 @@ pub fn SetupView() -> Element {
                     span { "{t.setup_footer_features()}" }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_open_http;
+
+    #[test]
+    fn only_an_address_that_is_used_as_open_http_is_warned_about() {
+        for typed in [
+            "",
+            "http",
+            "http://",
+            "music.example.com",
+            // Url takes what stands before the port for a scheme.
+            "nas:9765",
+            "localhost:9765",
+            "music.example.com:9765",
+            "https://music.example.com",
+            "http://nas:9765",
+            "http://192.168.1.20:9765/",
+        ] {
+            assert!(!is_open_http(typed), "{typed}");
+        }
+        for typed in ["http://music.example.com:9765", " http://music.example.com/ "] {
+            assert!(is_open_http(typed), "{typed}");
         }
     }
 }
