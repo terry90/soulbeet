@@ -303,6 +303,9 @@
   .inset-0 {
     inset: 0px;
   }
+  .-inset-x-\[20px\] {
+    inset-inline: calc(20px * -1);
+  }
   .inset-x-0 {
     inset-inline: 0px;
   }
@@ -639,6 +642,9 @@
   .-my-\[2px\] {
     margin-block: calc(2px * -1);
   }
+  .-my-\[4px\] {
+    margin-block: calc(4px * -1);
+  }
   .-my-\[7px\] {
     margin-block: calc(7px * -1);
   }
@@ -668,6 +674,9 @@
   }
   .-mt-\[8px\] {
     margin-top: calc(8px * -1);
+  }
+  .-mt-\[13px\] {
+    margin-top: calc(13px * -1);
   }
   .-mt-\[32px\] {
     margin-top: calc(32px * -1);
@@ -761,6 +770,9 @@
   }
   .-mr-\[14px\] {
     margin-right: calc(14px * -1);
+  }
+  .-mr-\[15px\] {
+    margin-right: calc(15px * -1);
   }
   .-mr-\[16px\] {
     margin-right: calc(16px * -1);
@@ -1716,14 +1728,23 @@
   .max-w-\[420px\] {
     max-width: 420px;
   }
+  .max-w-\[448px\] {
+    max-width: 448px;
+  }
   .max-w-\[512px\] {
     max-width: 512px;
+  }
+  .max-w-\[558px\] {
+    max-width: 558px;
   }
   .max-w-\[560px\] {
     max-width: 560px;
   }
   .max-w-\[576px\] {
     max-width: 576px;
+  }
+  .max-w-\[600px\] {
+    max-width: 600px;
   }
   .max-w-\[740px\] {
     max-width: 740px;
@@ -1922,9 +1943,6 @@
   }
   .basis-\[276px\] {
     flex-basis: 276px;
-  }
-  .basis-\[300px\] {
-    flex-basis: 300px;
   }
   .basis-full {
     flex-basis: 100%;
@@ -3279,6 +3297,12 @@
     --tw-gradient-to: transparent;
     --tw-gradient-stops: var(--tw-gradient-via-stops, var(--tw-gradient-position), var(--tw-gradient-from) var(--tw-gradient-from-position), var(--tw-gradient-to) var(--tw-gradient-to-position));
   }
+  .\[mask-image\:linear-gradient\(to_bottom\,transparent\,black_12px\,black_calc\(100\%-32px\)\,transparent\)\] {
+    mask-image: linear-gradient(to bottom,transparent,black 12px,black calc(100% - 32px),transparent);
+  }
+  .\[mask-image\:linear-gradient\(to_top\,transparent\,black_24px\)\] {
+    mask-image: linear-gradient(to top,transparent,black 24px);
+  }
   .stroke-beet-accent-text {
     stroke: var(--color-beet-accent-text);
   }
@@ -3640,8 +3664,14 @@
   .pr-\[8px\] {
     padding-right: 8px;
   }
+  .pr-\[9px\] {
+    padding-right: 9px;
+  }
   .pr-\[12px\] {
     padding-right: 12px;
+  }
+  .pr-\[13px\] {
+    padding-right: 13px;
   }
   .pr-\[44px\] {
     padding-right: 44px;
@@ -3666,6 +3696,9 @@
   }
   .pr-\[calc\(4\%\+4px\)\] {
     padding-right: calc(4% + 4px);
+  }
+  .pr-\[calc\(4\%\+6px\)\] {
+    padding-right: calc(4% + 6px);
   }
   .pr-\[calc\(14px\+env\(safe-area-inset-right\,0px\)\)\] {
     padding-right: calc(14px + env(safe-area-inset-right,0px));
@@ -3732,6 +3765,9 @@
   }
   .pb-\[24px\] {
     padding-bottom: 24px;
+  }
+  .pb-\[32px\] {
+    padding-bottom: 32px;
   }
   .pb-\[48px\] {
     padding-bottom: 48px;
@@ -3823,6 +3859,9 @@
   .pl-\[5px\] {
     padding-left: 5px;
   }
+  .pl-\[6px\] {
+    padding-left: 6px;
+  }
   .pl-\[12px\] {
     padding-left: 12px;
   }
@@ -3837,6 +3876,12 @@
   }
   .pl-\[24px\] {
     padding-left: 24px;
+  }
+  .pl-\[31px\] {
+    padding-left: 31px;
+  }
+  .pl-\[35px\] {
+    padding-left: 35px;
   }
   .pl-\[36px\] {
     padding-left: 36px;
@@ -4878,6 +4923,9 @@
   :is(:where(.group\/menu)[data-form="sheet"] .group-data-\[form\=sheet\]\/menu\:block) {
     display: block;
   }
+  :is(:where(.group\/menu)[data-form="sheet"] .group-data-\[form\=sheet\]\/menu\:hidden) {
+    display: none;
+  }
   :is(:where(.group\/menu)[data-form="sheet"] .group-data-\[form\=sheet\]\/menu\:inline-flex) {
     display: inline-flex;
   }
@@ -5039,9 +5087,15 @@
     border-top-style: var(--tw-border-style);
     border-top-width: 0px;
   }
+  :is(.\*\:first\:mt-auto > *):first-child {
+    margin-top: auto;
+  }
   .last\:border-b-0:last-child {
     border-bottom-style: var(--tw-border-style);
     border-bottom-width: 0px;
+  }
+  :is(.\*\:last\:mb-auto > *):last-child {
+    margin-bottom: auto;
   }
   .empty\:hidden:empty {
     display: none;
@@ -5751,6 +5805,9 @@
     .max-\[410px\]\:invisible {
       visibility: hidden;
     }
+    .max-\[410px\]\:hidden {
+      display: none;
+    }
     .max-\[410px\]\:overflow-visible {
       overflow: visible;
     }
@@ -5779,6 +5836,14 @@
     .max-\[373px\]\:after\:-inset-x-\[4px\]::after {
       content: var(--tw-content);
       inset-inline: calc(4px * -1);
+    }
+  }
+  @media (width < 360px) {
+    .max-\[360px\]\:-mr-\[96px\] {
+      margin-right: calc(96px * -1);
+    }
+    .max-\[360px\]\:hidden {
+      display: none;
     }
   }
   @media (width < 359px) {
@@ -6349,6 +6414,12 @@
     .md\:-mr-\[17px\] {
       margin-right: calc(17px * -1);
     }
+    .md\:line-clamp-1 {
+      overflow: hidden;
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 1;
+    }
     .md\:contents {
       display: contents;
     }
@@ -6385,6 +6456,12 @@
     }
     .md\:h-\[84px\] {
       height: 84px;
+    }
+    .md\:h-\[88px\] {
+      height: 88px;
+    }
+    .md\:min-h-\[18px\] {
+      min-height: 18px;
     }
     .md\:min-h-\[32px\] {
       min-height: 32px;
@@ -6855,11 +6932,29 @@
     }
   }
   @media (orientation: landscape) {
+    .landscape\:right-auto {
+      right: auto;
+    }
+    .landscape\:mx-0 {
+      margin-inline: 0px;
+    }
+    .landscape\:aspect-square {
+      aspect-ratio: 1 / 1;
+    }
+    .landscape\:h-auto {
+      height: auto;
+    }
+    .landscape\:max-h-\[260px\] {
+      max-height: 260px;
+    }
     .landscape\:min-h-0 {
       min-height: 0px;
     }
     .landscape\:w-\[62\%\] {
       width: 62%;
+    }
+    .landscape\:w-\[calc\(\(100\%-40px\)\*0\.38-20px\)\] {
+      width: calc((100% - 40px) * 0.38 - 20px);
     }
     .landscape\:max-w-none {
       max-width: none;
@@ -7018,6 +7113,9 @@
     @media (orientation: portrait) {
       .\[\@media\(max-height\:460px\)\]\:portrait\:hidden {
         display: none;
+      }
+      .\[\@media\(max-height\:460px\)\]\:portrait\:min-h-\[40px\] {
+        min-height: 40px;
       }
     }
   }
@@ -7579,6 +7677,14 @@ body {
   bottom: calc(16px + var(--beet-page-bar-h, 0px));
   max-width: 448px;
   margin-inline: auto;
+}
+.beet-undo-page > [data-high] {
+  position: fixed;
+  top: calc(var(--beet-window-top, 0px) + env(safe-area-inset-top, 0px) + 64px);
+  bottom: auto;
+  @media (width >= 64rem) {
+    top: calc(var(--beet-window-top, 0px) + env(safe-area-inset-top, 0px) + 60px);
+  }
 }
 .beet-queue-cell {
   display: grid;
