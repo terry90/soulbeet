@@ -73,7 +73,12 @@ class ManualPinDownloadsTest {
             try {
                 beforeDownload(trackId)
             } catch (e: FfiException) {
-                if (e is FfiException.AudioStorageFull) full = true else waiting += trackId
+                when {
+                    e is FfiException.AudioStorageFull -> full = true
+                    // Without an answer a song has not failed.
+                    e is FfiException.Http || (e is FfiException.ServerHttp && e.status.toInt() in 502..504) -> Unit
+                    else -> waiting += trackId
+                }
                 throw e
             }
             assertTrue(missing.remove(trackId))
@@ -206,7 +211,7 @@ class ManualPinDownloadsTest {
     @Test
     fun failedSongNeverCountsAsDownloadedOrBlocksTheRemainingCollection() = runTest {
         val core = SavedPlaylist(26)
-        core.beforeDownload = { if (it == "song-1") throw FfiException.ServerHttp(503u, "busy") }
+        core.beforeDownload = { if (it == "song-1") throw FfiException.ServerHttp(404u, "missing") }
         assertFalse(core.reconcile())
         assertEquals(25, core.downloaded.size)
         assertEquals(PinDownloadPhase.INCOMPLETE, ManualPinDownloads.progress.value[core.target]?.phase)
@@ -217,6 +222,36 @@ class ManualPinDownloadsTest {
         assertFalse(core.reconcile())
         assertEquals(26, core.downloaded.size)
         assertNull(ManualPinDownloads.progress.value[core.target])
+    }
+
+    @Test
+    fun aServerThatIsAwayEndsTheRunAndTheNextSyncBringsEverySong() = runTest {
+        for (away in listOf(FfiException.Http("no answer"), FfiException.ServerHttp(503u, "away"))) {
+            val second = FfiPinTarget.Album("lp")
+            val core = object : SavedPlaylist(26) {
+                override suspend fun listPinnedTargets() = super.listPinnedTargets() + FfiPinState(second, 1L)
+
+                override suspend fun pendingManualPinTracks(target: FfiPinTarget): FfiPendingPin {
+                    assertFalse("asked on after the run ended", target == second && missing.isNotEmpty())
+                    return super.pendingManualPinTracks(target)
+                }
+            }
+            var asked = 0
+            core.beforeDownload = {
+                asked++
+                throw away
+            }
+            repeat(3) { tries ->
+                assertFalse("no backoff may stand in the way of the next sync", core.reconcile())
+                assertEquals((tries + 1) * 3, asked)
+                val left = ManualPinDownloads.progress.value.getValue(core.target)
+                assertEquals(PinDownloadProgress(0, 26, PinDownloadPhase.QUEUED), left)
+            }
+            core.beforeDownload = {}
+            assertFalse(core.reconcile())
+            assertEquals(26, core.downloaded.distinct().size)
+            assertNull(ManualPinDownloads.progress.value[core.target])
+        }
     }
 
     @Test

@@ -118,7 +118,9 @@ object ManualPinDownloads {
     ): Boolean = serial.withLock {
         var retry = false
         var storageFull = false
+        var away = false
         for (pin in core.listPinnedTargets()) {
+            if (away) break
             currentCoroutineContext().ensureActive()
             val target = pin.target
             stopped.update { it - target }
@@ -171,6 +173,10 @@ object ManualPinDownloads {
                         break
                     }
                     if (target in stopped.value) break
+                    // A song that failed and is due all the same got no answer. The others would get none.
+                    val failed = batch - downloaded.toSet()
+                    away = failed.isNotEmpty() && pendingTracks(core, target)?.due.orEmpty().any { it in failed }
+                    if (away) break
                     publish(running)
                 }
                 // Files may have been removed, membership changed or the pin cancelled mid-transfer.
@@ -179,7 +185,8 @@ object ManualPinDownloads {
                     left.missing.isEmpty() -> forget(target)
                     storageFull -> publish(PinDownloadPhase.INCOMPLETE)
                     else -> {
-                        retry = retry || (canRetry && !core.isOfflineOnly() && left.due.isNotEmpty())
+                        // Without an answer the core says when to ask again, and the next sync does.
+                        retry = retry || (canRetry && !away && !core.isOfflineOnly() && left.due.isNotEmpty())
                         rest(target, left)
                     }
                 }

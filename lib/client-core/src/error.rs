@@ -52,7 +52,17 @@ pub enum CoreError {
 }
 
 impl CoreError {
-    /// The server, or a proxy before it, gave no clear answer: what was asked for can be done or not.
+    /// Nobody answered, or a proxy said so.
+    pub fn server_is_away(&self) -> bool {
+        match self {
+            Self::Http(err) => err.is_request() || err.is_connect() || err.is_timeout(),
+            Self::ServerHttp { status, .. } => (502..=504).contains(status),
+            _ => false,
+        }
+    }
+
+    /// The server, or a proxy before it, gave no clear answer, or knows nothing of what it was asked
+    /// about any more: what was asked for can be done or not.
     pub fn leaves_open_what_happened(&self) -> bool {
         matches!(self, Self::Http(_) | Self::ServerHttp { status: 500.., .. })
     }

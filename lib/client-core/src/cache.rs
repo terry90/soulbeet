@@ -469,18 +469,7 @@ impl CacheManager {
             return Err(CoreError::Offline(format!("track {track_id} not cached")));
         }
 
-        let creds = self
-            .navidrome
-            .read()
-            .await
-            .clone()
-            .ok_or(CoreError::NotConfigured("navidrome credentials"))?;
-        let subsonic = SubsonicClient::with_session_auth(
-            self.http.clone(),
-            creds,
-            self.soulbeet_auth.clone(),
-            self.soulbeet_base_url.as_deref(),
-        );
+        let subsonic = self.subsonic().await?;
         let url = subsonic.stream_url(track_id, profile)?;
         let headers = subsonic.playback_session_headers(&url).await;
         let (format, bit_rate) = AudioSource::load(&self.pool, track_id)
@@ -744,13 +733,31 @@ impl CacheManager {
         pin_source: Option<&str>,
         cancelled: &AtomicBool,
     ) -> CoreResult<OfflineTrackEntry> {
-        let result = self
+        let mut result = self
             .download_audio(track_id, profile, pinned, pin_source, cancelled, None)
             .await;
-        if !cancelled.load(Ordering::Relaxed) {
-            self.note_download(track_id, &result).await?;
+        if cancelled.load(Ordering::Relaxed) {
+            return result;
         }
+        // Breaking off halfway can be the fault of the song or of the connection.
+        if matches!(&result, Err(err @ CoreError::Http(_)) if !err.server_is_away()) {
+            match self.subsonic().await?.ping().await {
+                Err(err) if err.server_is_away() => result = Err(err),
+                _ => {}
+            }
+        }
+        self.note_download(track_id, &result).await?;
         result
+    }
+
+    async fn subsonic(&self) -> CoreResult<SubsonicClient> {
+        let creds = self.navidrome.read().await.clone();
+        Ok(SubsonicClient::with_session_auth(
+            self.http.clone(),
+            creds.ok_or(CoreError::NotConfigured("navidrome credentials"))?,
+            self.soulbeet_auth.clone(),
+            self.soulbeet_base_url.as_deref(),
+        ))
     }
 
     fn check_transfer(&self, cancelled: &AtomicBool) -> CoreResult<()> {
@@ -796,18 +803,7 @@ impl CacheManager {
                 }
             }
         }
-        let creds = self
-            .navidrome
-            .read()
-            .await
-            .clone()
-            .ok_or(CoreError::NotConfigured("navidrome credentials"))?;
-        let subsonic = SubsonicClient::with_session_auth(
-            self.http.clone(),
-            creds,
-            self.soulbeet_auth.clone(),
-            self.soulbeet_base_url.as_deref(),
-        );
+        let subsonic = self.subsonic().await?;
         let url = subsonic.download_url(track_id, profile)?;
         let source = AudioSource::load(&self.pool, track_id).await?;
         // A folder change applies to the next transfer. Never move an existing
@@ -1681,18 +1677,7 @@ impl CacheManager {
         cover_art_id: &str,
         size: Option<u32>,
     ) -> CoreResult<PathBuf> {
-        let creds = self
-            .navidrome
-            .read()
-            .await
-            .clone()
-            .ok_or(CoreError::NotConfigured("navidrome credentials"))?;
-        let subsonic = SubsonicClient::with_session_auth(
-            self.http.clone(),
-            creds,
-            self.soulbeet_auth.clone(),
-            self.soulbeet_base_url.as_deref(),
-        );
+        let subsonic = self.subsonic().await?;
         let url = subsonic.cover_art_url(cover_art_id, size)?;
         let (bytes, content_type) = match subsonic.fetch_bytes(&url).await {
             Ok(res) => res,
@@ -1906,12 +1891,13 @@ impl CacheManager {
         .fetch_all(&self.pool)
         .await?;
 
-        Ok(rows
+        let pins = rows
             .into_iter()
             .filter_map(|(kind, id, pinned_at)| {
                 PinTarget::from_db_pair(&kind, &id).map(|target| PinRecord { target, pinned_at })
             })
-            .collect())
+            .collect();
+        self.in_turn(pins).await
     }
 
     pub async fn list_offline_tracks(&self) -> CoreResult<Vec<OfflineTrackEntry>> {

@@ -2480,7 +2480,8 @@ impl PinDownloads {
             {
                 Ok(_) => completed += 1,
                 Err(_) if self.cancelled.load(Ordering::Relaxed) => return Ok(None),
-                Err(CoreError::AudioStorageFull) => return Err(CoreError::AudioStorageFull),
+                Err(err @ CoreError::AudioStorageFull) => return Err(err),
+                Err(err) if err.server_is_away() => return Err(err),
                 Err(err) => tracing::warn!("Failed to download pinned track {id}: {err}"),
             }
         }

@@ -17,6 +17,8 @@ struct Library {
     album: Vec<&'static str>,
     /// Songs that can not be downloaded.
     broken: HashSet<&'static str>,
+    /// What every download gets while the server is away.
+    away: Option<u16>,
     /// What a path answers instead.
     replies: HashMap<&'static str, (u16, Value)>,
     asked: Vec<String>,
@@ -182,6 +184,8 @@ async fn reply(
         if url.path() != "/rest/download" {
             let (status, answer) = library.answer(url.path(), &id, &body);
             (status, "application/json", answer.to_string())
+        } else if let Some(status) = library.away {
+            (status, "text/plain", String::new())
         } else if library.broken.contains(id.as_str()) {
             (404, "text/plain", String::new())
         } else {
