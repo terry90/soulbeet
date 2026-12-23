@@ -21,6 +21,26 @@ async function playAlbum(page: Page): Promise<void> {
   if (await endless.isChecked()) await endless.click();
 }
 
+/** Letters of another size in the notice, as with large text in the browser. */
+const letters = (page: Page, size: number) =>
+  page.addStyleTag({ content: `[role="status"] p, [role="status"] button { font-size: ${size}px !important; line-height: ${size * 1.4}px !important; }` });
+
+/** How far the words of the notice, the word Undo and its press area end from the border. */
+const margins = (page: Page) => undo(page).evaluate((button) => {
+  const box = button.parentElement!;
+  const [outer, words] = [box.getBoundingClientRect(), box.querySelector('p')!.getBoundingClientRect()];
+  const word = document.createRange();
+  word.selectNodeContents(button);
+  const press = button.getBoundingClientRect();
+  const end = Math.round(outer.right - 1 - word.getBoundingClientRect().right);
+  return {
+    words: [Math.round(words.left - outer.left - 1), Math.max(0, Math.round(14 - (outer.right - 1 - words.right)))],
+    undo: [end, Math.round(outer.right - 1 - press.right)],
+  };
+});
+/** The words start after 14 px and end at least as far from the border, and so does Undo, which can be pressed up to it. */
+const sameOnBothSides = { words: [14, 0], undo: [14, 0] };
+
 /** Where a button is, to see that it has not moved. */
 const place = async (button: Locator) => {
   const { x, y, width, height } = (await button.boundingBox())!;
@@ -136,12 +156,49 @@ test.describe('in German with large letters', () => {
       return { inside: own.bottom <= box.bottom && own.right <= box.right + 1, cut: name.scrollWidth > name.clientWidth };
     });
     expect(words).toEqual({ inside: true, cut: true });
+    expect(await margins(page)).toEqual(sameOnBothSides);
 
     // The last song can be scrolled clear of the notice.
     await page.locator('#queue-songs').evaluate((list) => { list.scrollTop = list.scrollHeight; });
     const last = (await queue(page).locator('[data-slot]').last().boundingBox())!;
     const over = (await undo(page).locator('xpath=..').boundingBox())!;
     expect(last.y + last.height).toBeLessThanOrEqual(over.y);
+  });
+});
+
+test('the words of the notice and Undo keep the same margin at every size of letters', async ({ context, page }) => {
+  await openLibrary(context, page, 'The Rain Over The Old Greenhouse At Night');
+  await page.goto('/album/night');
+  await main(page).getByRole('button', { name: 'Play', exact: true }).first().click();
+  await page.getByRole('button', { name: 'Toggle Queue' }).click();
+  await queue(page).getByRole('button', { name: 'Edit', exact: true }).click();
+  await queue(page).locator('[data-queue-remove]').nth(1).click();
+  for (const size of [14, 21, 28]) {
+    await letters(page, size);
+    expect(await margins(page), `${size} px`).toEqual(sameOnBothSides);
+  }
+});
+
+test.describe('in French with large letters', () => {
+  test.use({ locale: 'fr' });
+
+  test('a message without the name of a song is never cut', async ({ context, page }) => {
+    await openLibrary(context, page);
+    const song = Array.from({ length: 129 }, (_, i) => ({
+      id: `n${i}`, title: `Nuit ${i}`, artist: 'Hollow Pines', album: 'Night Garden', albumId: 'night', track: i + 1, duration: 60, suffix: 'wav',
+    }));
+    const album = { id: 'night', name: 'Night Garden', artist: 'Hollow Pines', artistId: 'h', year: 2016, songCount: song.length, song };
+    await context.route(/\/rest\/getAlbum(\.view)?\?/, (route) =>
+      route.fulfill({ json: { 'subsonic-response': { status: 'ok', version: '1.16.1', album } } }));
+    await page.goto('/album/night');
+    await main(page).getByRole('button', { name: 'Lire', exact: true }).first().click();
+    await page.getByRole('button', { name: "Afficher/masquer la file d'attente" }).click();
+    await letters(page, 21);
+    await queue(page).locator('#queue-done').click();
+    await queue(page).getByRole('button', { name: 'Vider la suite' }).click();
+    await expect(notice(page)).toHaveText('128 titres retirés de la suite');
+    const cut = await notice(page).evaluate((p) => [p, ...Array.from(p.querySelectorAll('*'))].some((part) => part.scrollHeight > part.clientHeight + 1 && part.clientHeight > 0));
+    expect(cut).toBe(false);
   });
 });
 

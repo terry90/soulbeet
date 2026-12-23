@@ -4,9 +4,10 @@ use soulbeet_i18n::use_i18n;
 use crate::{monotonic_ms, use_undo, NamedMessage, UndoNotice, UndoPlace, UNDO_MS};
 
 // With large letters Undo goes below the words before it leaves them no room.
-const BOX: &str = "min-h-[48px] pl-[14px] border flex flex-wrap items-center gap-x-[8px] rounded-[12px]";
+const BOX: &str = "min-h-[48px] px-[14px] border flex flex-wrap items-center gap-x-[8px] rounded-[12px]";
 const WORDS: &str = "min-w-0 flex-[1_1_7em] py-[10px] break-words text-[14px] leading-[20px] font-medium";
-const UNDO: &str = "shrink-0 ml-auto min-h-[44px] flex items-center px-[14px] text-[14px] leading-[20px] font-semibold";
+// Its press area reaches the edge, its word keeps the margin of the box.
+const UNDO: &str = "shrink-0 ml-auto -mr-[14px] min-h-[44px] flex items-center px-[14px] text-[14px] leading-[20px] font-semibold";
 
 /// Shows the newest action that can be taken back, in front of the page and without moving it.
 /// Of several places on screen only the innermost one shows it.
@@ -82,13 +83,14 @@ pub fn UndoNotices(
     }
 }
 
-/// Two lines are enough where the message ends with the name. Any other words take the lines they
-/// need, and the name shares one with what comes before it.
+/// Two lines are enough where the message ends with the name. Words without a name behind them are
+/// never cut and take the lines they need, and a name shares one with what comes before it.
 #[component]
 fn Message(notice: UndoNotice) -> Element {
     let Some(NamedMessage { before, open, name, close, after }) = notice.named() else {
+        let class = if notice.name.is_empty() { "" } else { "line-clamp-2" };
         return rsx! {
-            span { class: "line-clamp-2", "{notice.message}" }
+            span { class, "{notice.message}" }
         };
     };
     rsx! {
@@ -235,23 +237,30 @@ mod tests {
         assert!(!resting.contains("<button"), "{resting}");
     }
 
-    #[tokio::test]
-    async fn the_name_gives_way_and_never_the_words_behind_it() {
+    /// What stands before Undo.
+    fn words(message: &'static str, name: &'static str) -> String {
         #[component]
-        fn German() -> Element {
+        fn Named(message: &'static str, name: &'static str) -> Element {
             let host = use_undo_host();
-            use_hook(move || {
-                host.offer(UndoOffer::new("a", "„Cold Frame“ wird gelöscht").naming("Cold Frame"));
-            });
+            use_hook(move || host.offer(UndoOffer::new("a", message).naming(name)));
             rsx! { UndoNotices { place: UndoPlace::Page } }
         }
-        let mut dom = VirtualDom::new(German);
+        let mut dom = VirtualDom::new_with_props(Named, NamedProps { message, name });
         dom.rebuild_in_place();
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
-        let html = dioxus_ssr::render(&dom);
-        let words = html.split("</p>").next().unwrap();
-        assert!(words.contains("truncate\">Cold Frame</span>“</span></span> wird gelöscht"), "{html}");
-        assert!(!words.contains("line-clamp"), "{html}");
+        dioxus_ssr::render(&dom).split("</p>").next().unwrap().to_string()
+    }
+
+    #[tokio::test]
+    async fn only_the_name_gives_way() {
+        let german = words("„Cold Frame“ wird gelöscht", "Cold Frame");
+        assert!(german.contains("truncate\">Cold Frame</span>“</span></span> wird gelöscht"), "{german}");
+        assert!(!german.contains("line-clamp"), "{german}");
+
+        let last = words("Removed Cold Frame", "Cold Frame");
+        assert!(last.contains("line-clamp-2\">Removed Cold Frame"), "{last}");
+        let none = words("128 titres retirés de la suite", "");
+        assert!(none.contains("128 titres") && !none.contains("line-clamp"), "{none}");
     }
 
     #[tokio::test]
