@@ -131,6 +131,7 @@ import org.soulbeet.media.PinDownloadPhase
 import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.data.PendingDropMode
+import org.soulbeet.app.data.UndoNotice
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
@@ -1233,18 +1234,23 @@ internal fun SheetContent(
 internal fun SheetList(
     rowSpacing: Dp = 8.dp,
     contentKey: Any? = Unit,
+    undoNotice: UndoNotice? = null,
+    onUndo: (key: String) -> Unit = {},
     content: LazyListScope.() -> Unit,
 ) {
     SheetContent {
         // Keep the position across refreshes, but start a different album or playlist at its heading.
         val listState = key(contentKey) { rememberLazyListState() }
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(rowSpacing),
-            content = content,
-        )
+        Box {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(rowSpacing),
+                content = content,
+            )
+            UndoNoticeBar(undoNotice, onUndo, Modifier.align(Alignment.BottomCenter).padding(16.dp))
+        }
     }
 }
 

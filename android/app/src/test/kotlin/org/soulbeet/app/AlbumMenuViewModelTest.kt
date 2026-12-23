@@ -1,11 +1,14 @@
 package org.soulbeet.app
 
 import android.app.Application
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.resetMain
@@ -36,6 +39,7 @@ import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.ServerRefusedException
 import org.soulbeet.app.data.SoulbeetApiClient
 import org.soulbeet.app.data.StoredAuthKind
+import org.soulbeet.app.data.UndoMessage
 import org.soulbeet.core.FfiAlbum
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiPinState
@@ -502,9 +506,77 @@ class AlbumMenuViewModelTest {
         press(PinDownloadPhase.INCOMPLETE)
         waitFor("it did not go on") { "go on" in calls }
         assertEquals(listOf("go on"), calls.toList())
-        press(null)
-        waitFor("the copy stays") { "remove" in calls }
-        assertEquals(listOf("remove"), calls.toList())
+    }
+
+    /** The offline copies of this phone, and what was asked for them. */
+    private class Copies(val kept: MutableSet<FfiPinTarget>) :
+        CoreClient by ConnectRemoteControlTest.StubCoreClient(emptyMap()) {
+        val calls = ConcurrentLinkedQueue<String>()
+        override suspend fun listPinnedTargets() = kept.map { FfiPinState(it, 1L) }
+        override suspend fun unpin(target: FfiPinTarget): ULong = 1uL.also { calls += "remove"; kept -= target }
+        override suspend fun pin(target: FfiPinTarget): List<String> = emptyList<String>().also { calls += "keep" }
+    }
+
+    @Test
+    fun aCopyCanBeTakenBackAndIsGivenUpOnlyWhenTheTimeForItIsOver() = runTest(main) {
+        val vm = viewModel()
+        val target: FfiPinTarget = FfiPinTarget.Playlist("pl-1")
+        val copies = Copies(mutableSetOf(target))
+        vm.coreClientProvider = { copies }
+        fun kept() = vm.uiState.value.pinnedTargets.any { it.target == target }
+        fun rest() {
+            Thread.sleep(200)
+            testScheduler.runCurrent()
+        }
+        vm.updateUiStateForTest { it.copy(pinnedTargets = listOf(FfiPinState(target, 1L)), pinningTargets = emptyMap()) }
+
+        vm.togglePin(target, "Evenings")
+        testScheduler.runCurrent()
+        assertFalse(kept())
+        assertEquals(UndoMessage.Text(R.string.library_offline_removed_toast, "Evenings"), vm.uiState.value.undoNotice!!.message)
+        // The library is read again meanwhile.
+        vm.viewModelScope.launch { vm.refreshLibrarySnapshot() }
+        rest()
+        assertFalse(kept())
+        assertEquals(emptyList<String>(), copies.calls.toList())
+        vm.undo(vm.uiState.value.undoNotice!!.key)
+        rest()
+        assertTrue(kept())
+        testScheduler.advanceUntilIdle()
+        rest()
+        assertTrue("it is kept for good", kept())
+        assertEquals(emptyList<String>(), copies.calls.toList())
+
+        // The circle takes it back as well.
+        vm.togglePin(target, "Evenings")
+        testScheduler.runCurrent()
+        vm.togglePin(target, "Evenings")
+        rest()
+        assertTrue(kept())
+        assertNull(vm.uiState.value.undoNotice)
+        assertEquals(emptyList<String>(), copies.calls.toList())
+
+        vm.togglePin(target, "Evenings")
+        waitFor("the copy stays") { "remove" in copies.calls }
+        assertFalse(kept())
+        assertEquals(listOf("remove"), copies.calls.toList())
+    }
+
+    @Test
+    fun whoeverClosesTheAppInThatTimeKeepsTheCopy() = runTest(main) {
+        val vm = viewModel()
+        val store = ViewModelStore().apply { put("vm", vm) }
+        val target: FfiPinTarget = FfiPinTarget.Playlist("pl-1")
+        val copies = Copies(mutableSetOf(target))
+        vm.coreClientProvider = { copies }
+        vm.updateUiStateForTest { it.copy(pinnedTargets = listOf(FfiPinState(target, 1L)), pinningTargets = emptyMap()) }
+        vm.togglePin(target, "Evenings")
+        testScheduler.runCurrent()
+        assertEquals(1, vm.uiState.value.unpinningTargets.size)
+        store.clear()
+        testScheduler.advanceUntilIdle()
+        Thread.sleep(300)
+        assertEquals(emptyList<String>(), copies.calls.toList())
     }
 
     @Test

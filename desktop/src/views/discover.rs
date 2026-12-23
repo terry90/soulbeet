@@ -345,7 +345,10 @@ pub fn DiscoverView() -> Element {
                     };
                     let title_play = title.clone();
                     let title_pin = title.clone();
-                    let is_pinned = seasonal.is_pinned;
+                    let is_pinned = studio.collections.is_kept(
+                        &PinTarget::SeasonalPack(slug.clone()),
+                        seasonal.is_pinned,
+                    );
                     let count = u32::try_from(seasonal.playlist.song_count.max(0)).unwrap_or(0);
                     let subtitle = seasonal
                         .playlist
@@ -494,7 +497,10 @@ pub fn DiscoverView() -> Element {
                         .or_else(|| playlist.and_then(|pl| pl.slug.clone()))
                         .filter(|_| !combined);
                     let play_slug = slug.clone();
-                    let is_pinned = weekly_radar_pl.is_some_and(|p| p.is_pinned);
+                    let is_pinned = studio.collections.is_kept(
+                        &PinTarget::WeeklyRadar,
+                        weekly_radar_pl.is_some_and(|p| p.is_pinned),
+                    );
                     let tracks_play = visible_tracks.clone();
                     let radar_count = if !visible_tracks.is_empty() {
                         visible_tracks.len() as u32

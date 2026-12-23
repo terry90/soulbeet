@@ -371,6 +371,10 @@ impl App {
         self.dom.runtime().handle_event("click", event, *target);
     }
 
+    fn has_button(&self, label: &str) -> bool {
+        self.buttons.iter().any(|(_, l)| l == label)
+    }
+
     fn html(&self) -> String {
         dioxus_ssr::render(&self.dom).replace("&#34;", "\"").replace("&#39;", "'")
     }
@@ -654,6 +658,145 @@ async fn a_copy_with_a_song_that_fails_stays_incomplete_while_it_is_looked_at_ag
     app.server.library().broken.clear();
     app.on_page(|mut studio| studio.pin_target_offline(mine, "Mine".into()));
     app.until("the rest is here", |app| app.saved_songs("mine") == (2, 2)).await;
+}
+
+#[tokio::test]
+async fn a_server_that_is_away_costs_no_kept_song_its_turn() {
+    use collections::OfflineCopy;
+
+    let mut app = App::new(two_playlists()).await;
+    let mine = app.keep("mine").await;
+    let asked = |app: &App| app.server.library().asked.iter().filter(|asked| asked.starts_with("download ")).count();
+    app.server.library().songs("mine").extend(["b", "c", "d"].map(String::from));
+    app.server.library().away = Some(503);
+    let before = asked(&app);
+    for tries in 1..=3 {
+        app.on_page(|mut studio| studio.sync_now(false));
+        app.until("one song is asked for", |app| asked(app) == before + tries).await;
+        app.until("it waits", |app| app.copy(&mine, 1, 4) == OfflineCopy::Waiting).await;
+        app.rest().await;
+        assert_eq!(asked(&app), before + tries, "it goes on asking without an answer");
+    }
+    app.server.library().away = None;
+    app.on_page(|mut studio| studio.sync_now(false));
+    app.until("every song is here", |app| app.saved_songs("mine") == (4, 4)).await;
+
+    app.server.library().away = Some(504);
+    let other = PinTarget::Playlist("other".into());
+    app.on_page(|mut studio| studio.pin_target_offline(other, "Other".into()));
+    let later = app.t().library_offline_later_toast("Other");
+    app.until(&later, |app| app.html().contains(&later)).await;
+}
+
+/// The circle of the playlist, as its page shows it.
+fn offline_circle() -> Element {
+    let studio = use_desktop_studio();
+    let playlists = studio.playlists.read();
+    let mine = playlists.iter().find(|p| p.playlist.id == "mine");
+    rsx! {
+        if let Some(DesktopPlaylist { is_pinned, songs, .. }) = mine {
+            crate::offline_button::OfflineButton {
+                target: PinTarget::Playlist("mine".into()),
+                name: "Mine",
+                kept: *is_pinned,
+                saved: songs.saved,
+                total: songs.total,
+            }
+        }
+    }
+}
+
+/// Every file of the offline copy: where it is, which file it is and when it was written.
+async fn files(app: &App) -> Vec<(String, u64, std::time::SystemTime)> {
+    use std::os::unix::fs::MetadataExt;
+    let mut files: Vec<_> = app.core.cache().list_offline_tracks().await.unwrap().into_iter()
+        .map(|song| {
+            let file = std::fs::metadata(&song.local_path).unwrap();
+            (song.local_path, file.ino(), file.modified().unwrap())
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+#[tokio::test]
+async fn a_press_that_comes_just_after_the_last_song_can_be_taken_back() {
+    let mut app = App::with_page(two_playlists(), offline_circle).await;
+    let t = app.t();
+    let mine = app.keep("mine").await;
+    let key = offline_undo_key(&mine);
+    app.server.held.send_replace(Some("/rest/download"));
+    app.server.library().songs("mine").push("late".into());
+    app.on_page(|mut studio| studio.sync_now(false));
+    app.until("the ring", |app| app.has_button(&t.library_offline_loading(1, 2))).await;
+    let place = |app: &App, label: &str| app.buttons.iter().rfind(|(_, l)| l == label).map(|(id, _)| *id);
+    let ring = place(&app, &t.library_offline_loading(1, 2));
+    app.server.held.send_replace(None);
+    let remove = t.library_offline_remove();
+    app.until("the last song is here", |app| app.has_button(remove)).await;
+    assert_eq!(place(&app, remove), ring, "the same place");
+    let (before, asked) = (files(&app).await, app.server.library().asked.len());
+
+    app.click(remove);
+    app.turn().await;
+    let keep = t.library_offline_keep();
+    assert!(app.has_button(keep), "the circle changes at once: {:?}", app.buttons);
+    let notice = app.dom.in_scope(ScopeId::APP, || app.studio.undo.latest().unwrap());
+    assert_eq!((notice.key, notice.message), (key.clone(), t.library_offline_removed_toast("Mine")));
+    app.on_page(|mut studio| studio.sync_now(false));
+    app.rest().await;
+    assert!(app.has_button(keep), "a sync brings it back: {:?}", app.buttons);
+    assert_eq!(app.core.list_pinned_targets().await.unwrap().len(), 1, "given up before the time is over");
+
+    assert!(app.on_page(|studio| studio.undo.undo(&key)));
+    app.until("the copy is back", |app| app.has_button(remove)).await;
+    app.rest().await;
+    assert_eq!(files(&app).await, before);
+    assert_eq!(app.server.library().asked[asked..].iter().filter(|asked| asked.starts_with("download ")).count(), 0);
+
+    // The same place takes it back as well.
+    app.click(remove);
+    app.until("it can be taken back", |app| app.has_button(keep)).await;
+    app.click(keep);
+    app.until("the copy is back", |app| app.has_button(remove)).await;
+    assert!(app.dom.in_scope(ScopeId::APP, || app.studio.undo.latest().is_none()));
+    assert_eq!(files(&app).await, before);
+}
+
+#[tokio::test]
+async fn a_copy_is_given_up_when_the_time_is_over_but_not_when_the_window_closes() {
+    for closes in [false, true] {
+        let mut app = App::with_page(two_playlists(), offline_circle).await;
+        let t = app.t();
+        let mine = app.keep("mine").await;
+        let other = app.keep("other").await;
+        app.until("both are here", |app| app.has_button(t.library_offline_remove())).await;
+        app.on_page(|mut studio| {
+            studio.undo.offer(ui::UndoOffer::new("queue:1", "Song").group("queue"));
+            studio.unpin_target_offline(other, "Other".into());
+        });
+        app.click(t.library_offline_remove());
+        app.turn().await;
+        let keys = [offline_undo_key(&mine), offline_undo_key(&PinTarget::Playlist("other".into())), "queue:1".into()];
+        for key in &keys {
+            assert!(app.dom.in_scope(ScopeId::APP, || app.studio.undo.is_open(key)), "{key} was pushed away");
+        }
+        if closes {
+            app.on_page(|studio| studio.undo.leave());
+            app.rest().await;
+            assert_eq!(app.core.list_pinned_targets().await.unwrap().len(), 2);
+            continue;
+        }
+        app.on_page(|studio| studio.undo.commit(&keys[0]));
+        app.until("it is given up", |app| {
+            !app.studio.playlists.peek().iter().any(|p| p.playlist.id == "mine" && p.is_pinned)
+        })
+        .await;
+        let left = app.core.list_pinned_targets().await.unwrap();
+        assert_eq!(left.into_iter().map(|pin| pin.target).collect::<Vec<_>>(), [PinTarget::Playlist("other".into())]);
+        app.rest().await;
+        assert!(app.has_button(t.library_offline_keep()), "{:?}", app.buttons);
+    }
 }
 
 fn song_check(song_id: &str) -> Value {

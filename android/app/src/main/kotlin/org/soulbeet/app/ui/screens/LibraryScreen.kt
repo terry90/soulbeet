@@ -1200,6 +1200,7 @@ internal fun ContainerDetailSheet(
     /** Goes on with an offline copy that is not complete. */
     onKeepOffline: () -> Unit = {},
     onRemoveOfflineCopy: () -> Unit = {},
+    onUndo: (key: String) -> Unit = {},
     onAddAllToQueue: () -> Unit = {},
     onAddAllToPlaylist: () -> Unit = {},
     onOpenEditions: () -> Unit = {},
@@ -1245,7 +1246,9 @@ internal fun ContainerDetailSheet(
         scrimColor = colors.scrim,
     ) {
         FloatingNotice(notice, onDismissNotice)
-        SheetList(rowSpacing = 6.dp, contentKey = detail.kind to detail.id) {
+        SheetList(
+            rowSpacing = 6.dp, contentKey = detail.kind to detail.id, undoNotice = state.undoNotice, onUndo = onUndo,
+        ) {
             sheetSection(spacing = 16.dp) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

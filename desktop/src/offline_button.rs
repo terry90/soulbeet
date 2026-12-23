@@ -33,9 +33,12 @@ pub fn OfflineButton(
 ) -> Element {
     let mut studio = use_desktop_studio();
     let copy = studio.collections.offline_copy(&target, kept, saved, total);
-    use_effect(use_reactive((&target, &copy), move |(target, copy)| {
+    use_effect(use_reactive((&target, &copy, &kept), move |(target, copy, kept)| {
         if copy == OfflineCopy::Complete {
             studio.collections.forget_finished_work(&target);
+        }
+        if !kept {
+            studio.collections.set_leaving(&target, false);
         }
     }));
     let on_click = use_callback(move |()| match copy {

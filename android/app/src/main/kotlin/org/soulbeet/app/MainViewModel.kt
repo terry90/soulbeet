@@ -18,6 +18,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,6 +33,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.sync.Mutex
@@ -1346,7 +1348,7 @@ class MainViewModel @JvmOverloads constructor(
     private var lyricsJob: Job? = null
     private var lyricsFetchSeq: Long = 0L
     private val pinOperationJobs = ConcurrentHashMap<FfiPinTarget, Job>()
-    private val pinLabels = mutableMapOf<FfiPinTarget, String>()
+    private val pinLabels = ConcurrentHashMap<FfiPinTarget, String>()
 
     private val shareController = ShareController(
         scope = viewModelScope,
@@ -1595,7 +1597,7 @@ class MainViewModel @JvmOverloads constructor(
                 val paused = progress.filter { (target, status) ->
                     status.storageLimitReached && previous[target]?.storageLimitReached != true
                 }
-                if (paused.keys.any { it in pinLabels }) {
+                if (paused.keys.any(pinLabels::containsKey)) {
                     showNotice(
                         LocalizedContext.wrapSaved(appContext).getString(R.string.android_settings_storage_full),
                         isError = true,
@@ -1877,6 +1879,8 @@ class MainViewModel @JvmOverloads constructor(
         remotePositionTickerJob?.cancel()
         remotePositionTickerJob = null
         sourcePicks.clear()
+        // Whoever closes the app in that time keeps the copy.
+        undoHost.withdrawGroup(UNDO_OFFLINE)
         undoHost.flush()
         linkDeviceController.close()
         SoulbeetMediaRepository.shared.setRemoteControlling(false)
@@ -8652,8 +8656,15 @@ class MainViewModel @JvmOverloads constructor(
             priorJob?.let { withTimeoutOrNull(1_500L) { it.join() } }
             val stopped = withContext(ioDispatcher) { runCatching { ManualPinDownloads.stop(core, target) } }
             if (pinOperationJobs[target] !== stopJob) return@launch
-            pinOperationJobs.remove(target)
-            if (stopped.getOrDefault(true)) refreshLibrarySnapshot() else removeOfflineCopy(target, label)
+            if (stopped.getOrDefault(true)) {
+                pinOperationJobs.remove(target)
+                refreshLibrarySnapshot()
+            } else {
+                showOfflineCopy(target, leaving = true)
+                if (giveUpOfflineCopy(core, target, label)) {
+                    showOfflineNotice(R.string.library_offline_removed_toast, label)
+                }
+            }
         }
         pinOperationJobs[target] = stopJob
         stopJob.start()
@@ -8661,59 +8672,57 @@ class MainViewModel @JvmOverloads constructor(
 
     fun removeOfflineCopy(target: FfiPinTarget, label: String) {
         val core = coreClientProvider() ?: return
+        pinOperationJobs.remove(target)?.cancel()
+        showOfflineCopy(target, leaving = true)
+        undoHost.offer(
+            UndoOffer(
+                key = offlineUndoKey(target),
+                message = UndoMessage.Text(R.string.library_offline_removed_toast, label),
+                group = UNDO_OFFLINE,
+                onUndo = {
+                    showOfflineCopy(target, leaving = false)
+                    viewModelScope.launch { refreshLibrarySnapshot() }
+                },
+                onCommit = { giveUpOfflineCopy(core, target, label) },
+            ),
+        )
+    }
+
+    private fun offlineUndoKey(target: FfiPinTarget) = "$UNDO_OFFLINE:$target"
+
+    private fun showOfflineCopy(target: FfiPinTarget, leaving: Boolean) = _uiState.update { state ->
+        val others = state.pinnedTargets.filterNot { it.target == target }
+        val now = System.currentTimeMillis() / 1000L
+        val container = state.selectedContainer?.takeIf { it.pinTarget == target }?.copy(isPinned = !leaving)
+        val progress = ManualPinDownloads.progress.value[target].takeUnless { leaving }
+        state.copy(
+            pinnedTargets = if (leaving) others else others + FfiPinState(target, now),
+            pinningTargets = state.pinningTargets - target + listOfNotNull(progress?.let { target to it }),
+            unpinningTargets = if (leaving) state.unpinningTargets + target else state.unpinningTargets - target,
+            selectedContainer = container ?: state.selectedContainer,
+        )
+    }
+
+    private suspend fun giveUpOfflineCopy(core: CoreClient, target: FfiPinTarget, label: String): Boolean {
+        val job = currentCoroutineContext().job
+        pinOperationJobs[target] = job
         pinLabels.remove(target)
-        val priorJob = pinOperationJobs[target]
-        priorJob?.cancel()
-        _uiState.update { state ->
-            val nextPins = state.pinnedTargets.filterNot { it.target == target }
-            val nextContainer = state.selectedContainer?.let { cur ->
-                if (cur.pinTarget == target) cur.copy(isPinned = false) else cur
-            }
-            state.copy(
-                pinnedTargets = nextPins,
-                pinningTargets = state.pinningTargets - target,
-                unpinningTargets = state.unpinningTargets + target,
-                selectedContainer = nextContainer,
-            )
-        }
-        lateinit var unpinJob: Job
-        unpinJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
-            var cancelledByNewerOp = false
-            try {
-                if (priorJob != null) {
-                    withTimeoutOrNull(1_500L) {
-                        runCatching { priorJob.join() }
-                    }
-                }
-                ensureActive()
-                val unpinResult = withContext(Dispatchers.IO) {
-                    runCatching { core.unpin(target) }
-                }
-                unpinResult.exceptionOrNull()?.let { err ->
-                    if (err is CancellationException) throw err
-                }
-                unpinResult.onSuccess {
-                    ManualPinDownloads.forget(target)
-                    showOfflineNotice(R.string.library_offline_removed_toast, label)
-                    resumePausedDownloads(core)
-                }.onFailure {
-                    showOfflineNotice(R.string.library_offline_remove_failed_toast, label, isError = true)
-                }
-            } catch (ce: CancellationException) {
-                cancelledByNewerOp = true
-                throw ce
-            } finally {
-                if (pinOperationJobs[target] === unpinJob) {
-                    pinOperationJobs.remove(target)
-                    _uiState.update { it.copy(unpinningTargets = it.unpinningTargets - target) }
-                    if (!cancelledByNewerOp) {
-                        refreshLibrarySnapshot()
-                    }
-                }
+        return try {
+            withContext(ioDispatcher) { core.unpin(target) }
+            ManualPinDownloads.forget(target)
+            resumePausedDownloads(core)
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            showOfflineNotice(R.string.library_offline_remove_failed_toast, label, isError = true)
+            false
+        } finally {
+            if (pinOperationJobs.remove(target, job)) {
+                _uiState.update { it.copy(unpinningTargets = it.unpinningTargets - target) }
+                if (job.isActive) refreshLibrarySnapshot()
             }
         }
-        pinOperationJobs[target] = unpinJob
-        unpinJob.start()
     }
 
     private fun showOfflineNotice(text: Int, label: String, isError: Boolean = false) =
@@ -8722,6 +8731,8 @@ class MainViewModel @JvmOverloads constructor(
     /** Also goes on with a download that ended before it had every song. */
     fun keepOffline(target: FfiPinTarget, label: String) {
         val core = coreClientProvider() ?: return
+        if (undoHost.undo(offlineUndoKey(target))) return
+        undoHost.withdraw(offlineUndoKey(target))
         // Optimistically show downloading state immediately on tap.
         val priorJob = pinOperationJobs[target]
         priorJob?.cancel()
@@ -11423,6 +11434,7 @@ class MainViewModel @JvmOverloads constructor(
         private const val UNDO_DROPS = "drops"
         /** Nothing shortens the five seconds of a deletion, so several can wait. */
         private const val UNDO_DELETIONS = "deletions"
+        private const val UNDO_OFFLINE = "offline"
         private const val MAX_KNOWN_QUEUE_TRACKS = 4_000
         private const val CONFIRMATION_DURATION_MS = 1_800L
         private const val INFO_NOTICE_DURATION_MS = 3_000L

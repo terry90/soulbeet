@@ -903,6 +903,7 @@ private fun MainStudioShell(
             onTogglePin = viewModel::togglePin,
             onKeepOffline = viewModel::keepOffline,
             onRemoveOfflineCopy = viewModel::removeOfflineCopy,
+            onUndo = viewModel::undo,
             onRefreshMix = { viewModel.refreshMix(mixDetail.mix.slug) },
             onSaveAsPlaylist = { name, comment ->
                 viewModel.createPlaylist(name, comment, mixDetail.tracks.map { it.id })
@@ -1010,6 +1011,7 @@ private fun MainStudioShell(
             onRemoveOfflineCopy = {
                 detail.pinTarget?.let { target -> viewModel.removeOfflineCopy(target, detail.title) }
             },
+            onUndo = viewModel::undo,
             onAddAllToQueue = { viewModel.enqueueTracksLast(detail.tracks, sourceLabel = detail.title) },
             onAddAllToPlaylist = {
                 viewModel.addSongsToPlaylist(detail.title, detail.artist, detail.tracks.map { it.id })

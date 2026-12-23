@@ -109,6 +109,7 @@ internal fun MixDetailSheet(
     /** Goes on with an offline copy that is not complete. */
     onKeepOffline: (FfiPinTarget, String) -> Unit = { _, _ -> },
     onRemoveOfflineCopy: (FfiPinTarget, String) -> Unit = { _, _ -> },
+    onUndo: (key: String) -> Unit = {},
     onRefreshMix: () -> Unit = {},
     onSaveAsPlaylist: (name: String, comment: String?) -> Unit = { _, _ -> },
     onStarTrack: (FfiTrack) -> Unit,
@@ -171,7 +172,7 @@ internal fun MixDetailSheet(
         scrimColor = colors.scrim,
     ) {
         FloatingNotice(notice, onDismissNotice)
-        SheetList(rowSpacing = 4.dp, contentKey = mix.slug) {
+        SheetList(rowSpacing = 4.dp, contentKey = mix.slug, undoNotice = state.undoNotice, onUndo = onUndo) {
             sheetSection(spacing = 14.dp) {
                 // Mix Sleeve Header Card
                 Surface(

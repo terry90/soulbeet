@@ -1148,6 +1148,13 @@ pub async fn load_pinned_targets(core: &SoulbeetCore) -> HashSet<(String, String
         .collect()
 }
 
+const UNDO_OFFLINE: &str = "offline";
+
+fn offline_undo_key(target: &PinTarget) -> String {
+    let (kind, id) = target.as_db_pair();
+    format!("{UNDO_OFFLINE}:{kind}:{id}")
+}
+
 async fn kept_targets(core: &SoulbeetCore) -> Vec<PinTarget> {
     match core.list_pinned_targets().await {
         Ok(pins) => pins.into_iter().map(|pin| pin.target).collect(),
@@ -7287,8 +7294,15 @@ impl DesktopStudio {
                 return;
             }
             let work = studio.collections;
-            let mut changed = false;
+            let (mut changed, mut away) = (false, false);
             for target in targets {
+                if away {
+                    break;
+                }
+                if studio.undo.is_open(&offline_undo_key(&target)) {
+                    continue;
+                }
+                work.set_leaving(&target, false);
                 let _guard = downloads.serial.lock().await;
                 if !studio.is_current_core(&core) {
                     return;
@@ -7322,6 +7336,13 @@ impl DesktopStudio {
                         changed = true;
                         if requested.is_some() {
                             studio.show_notice(t.settings_desktop_storage_full());
+                        }
+                    }
+                    Err(err) if err.server_is_away() => {
+                        tracing::info!("Offline downloads wait for the server: {err}");
+                        (changed, away) = (true, true);
+                        if let Some((_, label)) = &requested {
+                            studio.show_notice(t.library_offline_later_toast(label));
                         }
                     }
                     Err(err) => tracing::warn!("Failed to check offline pin: {err}"),
@@ -7370,9 +7391,16 @@ impl DesktopStudio {
     }
 
     pub fn pin_target_offline(&mut self, target: PinTarget, label: String) {
+        let key = offline_undo_key(&target);
+        if self.undo.is_open(&key) {
+            self.undo.withdraw(&key);
+            self.take_back_offline_removal(&target);
+            return;
+        }
         let Some(core) = self.core.peek().clone() else {
             return;
         };
+        self.collections.set_leaving(&target, false);
         self.collections.set_offline_work(&target, Some(OfflineWork::Waiting));
         let t = self.settings_translator();
         let mut studio = *self;
@@ -7426,40 +7454,64 @@ impl DesktopStudio {
                     studio.collections.set_offline_work(&target, Some(OfflineWork::Failed));
                     studio.refresh_pin_state(&core).await;
                 }
-                Ok(false) => studio.unpin_target_offline(target, label),
+                Ok(false) => {
+                    if studio.give_up_offline_copy(&core, &target, &label).await {
+                        let t = studio.settings_translator();
+                        studio.show_notice(t.library_offline_removed_toast(&label));
+                    }
+                }
                 Err(err) => tracing::warn!("Failed to stop a download: {err}"),
             }
         });
     }
 
+    /// Can be taken back until the notice is gone. Until then nothing of the copy is given up.
     pub fn unpin_target_offline(&mut self, target: PinTarget, label: String) {
         let Some(core) = self.core.peek().clone() else {
             return;
         };
         self.pin_downloads.peek().cancel(Some(&target));
-        let t = self.settings_translator();
-        let mut studio = *self;
-        spawn_studio_task(self.pin_downloads, async move {
-            if !studio.is_current_core(&core) {
-                return;
-            }
-            let result = core.unpin(&target).await;
-            if !studio.is_current_core(&core) {
-                return;
-            }
-            match result {
-                Ok(_) => {
-                    studio.pin_downloads.peek().cancel(Some(&target));
-                    studio.show_notice(t.library_offline_removed_toast(&label));
-                    studio.refresh_pin_state(&core).await;
-                    studio.refresh_pinned_downloads(core, None);
-                }
-                Err(err) => {
-                    tracing::warn!("Failed to unpin music: {err}");
-                    studio.show_notice(t.library_offline_remove_failed_toast(&label));
-                }
-            }
-        });
+        self.collections.set_leaving(&target, true);
+        let notice = self.settings_translator().library_offline_removed_toast(&label);
+        let (mut back, mut studio, kept) = (*self, *self, target.clone());
+        self.undo.offer(
+            ui::UndoOffer::new(offline_undo_key(&target), notice)
+                .group(UNDO_OFFLINE)
+                .on_undo(move || back.take_back_offline_removal(&kept))
+                // Nothing on leave: whoever closes the window in that time keeps the copy.
+                .on_commit(move || async move {
+                    studio.give_up_offline_copy(&core, &target, &label).await;
+                }),
+        );
+    }
+
+    fn take_back_offline_removal(&mut self, target: &PinTarget) {
+        self.collections.set_leaving(target, false);
+        let core = self.core.peek().clone();
+        if let Some(core) = core {
+            self.refresh_pinned_downloads(core, None);
+        }
+    }
+
+    async fn give_up_offline_copy(&mut self, core: &Arc<SoulbeetCore>, target: &PinTarget, label: &str) -> bool {
+        if !self.is_current_core(core) {
+            return false;
+        }
+        let result = core.unpin(target).await;
+        if !self.is_current_core(core) {
+            return false;
+        }
+        if let Err(err) = &result {
+            tracing::warn!("Failed to unpin music: {err}");
+            self.collections.set_leaving(target, false);
+            let t = self.settings_translator();
+            self.show_notice(t.library_offline_remove_failed_toast(label));
+            return false;
+        }
+        self.pin_downloads.peek().cancel(Some(target));
+        self.refresh_pin_state(core).await;
+        self.refresh_pinned_downloads(core.clone(), None);
+        true
     }
 
     /// Asks the server who else listens to a song. Without an answer it can not be deleted.
@@ -8294,6 +8346,7 @@ impl DesktopStudio {
                     studio.in_flight_triage.write().clear();
                     studio.optimistic_kept.write().clear();
                     withdraw_removals(studio.undo);
+                    studio.undo.withdraw_group(UNDO_OFFLINE);
                     studio.pending_drops.set(PendingDropQueue::default());
                     studio.endless_sync.set(EndlessSync::Loading);
                     studio.core.set(Some(core.clone()));
@@ -8410,6 +8463,7 @@ impl DesktopStudio {
         self.endless_settings_gen.peek().fetch_add(1, Ordering::SeqCst);
         // What can still be undone must not enter the shared outbox during a switch of accounts.
         withdraw_removals(self.undo);
+        self.undo.withdraw_group(UNDO_OFFLINE);
         self.pending_drops.set(PendingDropQueue::default());
         self.in_flight_triage.write().clear();
         self.optimistic_kept.write().clear();

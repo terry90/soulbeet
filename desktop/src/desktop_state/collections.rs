@@ -67,6 +67,8 @@ pub struct Collections {
     /// The mix being filled again.
     pub refreshing_mix: Signal<Option<String>>,
     offline_work: Signal<Vec<(PinTarget, OfflineWork)>>,
+    /// Offline copies that were removed and are still here, since that can be taken back.
+    leaving: Signal<Vec<PinTarget>>,
 }
 
 pub(super) fn use_collections() -> Collections {
@@ -75,6 +77,7 @@ pub(super) fn use_collections() -> Collections {
         album_deletion: use_signal(|| None),
         refreshing_mix: use_signal(|| None),
         offline_work: use_signal(Vec::new),
+        leaving: use_signal(Vec::new),
     }
 }
 
@@ -85,6 +88,19 @@ impl Collections {
         self.album_deletion.set(None);
         self.refreshing_mix.set(None);
         self.offline_work.set(Vec::new());
+        self.leaving.set(Vec::new());
+    }
+
+    pub fn set_leaving(mut self, target: &PinTarget, leaving: bool) {
+        if self.leaving.peek().contains(target) != leaving {
+            self.leaving.write().retain(|other| other != target);
+            self.leaving.write().extend(leaving.then(|| target.clone()));
+        }
+    }
+
+    /// Whether a collection that is pinned is to stay here.
+    pub fn is_kept(self, target: &PinTarget, pinned: bool) -> bool {
+        pinned && !self.leaving.read().contains(target)
     }
 
     pub(super) fn set_offline_work(mut self, target: &PinTarget, work: Option<OfflineWork>) {
@@ -109,7 +125,7 @@ impl Collections {
     /// `kept` when the songs are to stay here, `saved` of `total` were here when last read.
     pub fn offline_copy(self, target: &PinTarget, kept: bool, saved: usize, total: usize) -> OfflineCopy {
         let work = self.offline_work.read().iter().find(|(other, _)| other == target).map(|w| w.1);
-        OfflineCopy::new(kept, saved, total, work)
+        OfflineCopy::new(self.is_kept(target, kept), saved, total, work)
     }
 }
 
@@ -315,6 +331,7 @@ mod tests {
                 album_deletion: Signal::new(None),
                 refreshing_mix: Signal::new(None),
                 offline_work: Signal::new(Vec::new()),
+                leaving: Signal::new(Vec::new()),
             };
             let mix = PinTarget::Playlist("mix".into());
             work.set_offline_work(&mix, Some(OfflineWork::Loading { left: 0 }));
