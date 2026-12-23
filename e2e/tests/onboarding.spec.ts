@@ -1057,15 +1057,10 @@ for (const locale of ['en', 'de', 'es', 'fr', 'ru']) {
         Math.round((await part.boundingBox())!.y - (await title.boundingBox())!.y);
       // Two lines, but one where the words fit.
       expect((await title.boundingBox())!.height).toBe(locale === 'en' ? 28 : 56);
-      if (locale === 'en') {
-        const skip = press('skip').getByText(word('skip'), { exact: true });
-        const height = async () => (await skip.boundingBox())!.height;
-        expect(await height()).toBe(36);
-        await page.setViewportSize({ width: 390, height: 844 });
-        await expect.poll(height).toBe(18);
-        await page.setViewportSize({ width: 320, height: 640 });
-        await expect.poll(height).toBe(36);
-      }
+      // Two lines hold the longest thing the button can say.
+      const skip = press('skip');
+      const height = async (part: Locator) => (await part.boundingBox())!.height;
+      expect(await height(skip)).toBe(44);
 
       /** `buttons` stand below each other over the whole width, the first one on top. */
       const column = async (buttons: Locator[]) => {
@@ -1102,6 +1097,11 @@ for (const locale of ['en', 'de', 'es', 'fr', 'ru']) {
         expect((await failed.nth(nth).boundingBox())!.height).toBe(18);
         expect([await below(step), await below(more)]).toEqual(places);
       }
+
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect.poll(async () => (await skip.boundingBox())!.width).toBe(96);
+      expect(await height(skip)).toBe(44);
+      if (locale === 'en') expect(await height(skip.getByText(word('skip'), { exact: true }))).toBe(18);
     });
   });
 }
