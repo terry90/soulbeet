@@ -11,14 +11,14 @@ use tokio::sync::{Mutex as TokioMutex, RwLock};
 use uuid::Uuid;
 
 use crate::cache::CacheManager;
-use crate::db::{delete_tracks_local_tx, now_unix, now_unix_millis};
+use crate::db::{clear_dropped_song_tombstones_tx, delete_tracks_local_tx, now_unix, now_unix_millis};
 use crate::discovery_play::classify_song;
 use crate::error::{CoreError, CoreResult};
 use crate::models::{
     DrainReport, NavidromeCredentials, OutboxMutation, OutboxRow, OutboxSummary, SoulbeetAuth,
 };
 use crate::subsonic::SubsonicClient;
-use crate::sync::SyncEngine;
+use crate::sync::{SyncEngine, CURSOR_LAST_FULL_SYNC};
 
 const MAX_OUTBOX_ATTEMPTS: i64 = 20;
 const MAX_RETRY_AFTER_SECS: i64 = 3600;
@@ -43,6 +43,28 @@ struct ReplaySession {
 struct DrainState {
     // A session refresh can supply credentials earlier without changing a song's retry deadline.
     credentials_retry_at: Option<i64>,
+}
+
+/// Lets the next sync bring back songs whose removal did not happen.
+async fn readmit_songs_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    song_ids: &[String],
+) -> CoreResult<()> {
+    if song_ids.is_empty() {
+        return Ok(());
+    }
+    clear_dropped_song_tombstones_tx(tx, song_ids).await?;
+    for song_id in song_ids {
+        sqlx::query("DELETE FROM discovery_tracks WHERE song_id = ? AND status = 'removed'")
+            .bind(song_id)
+            .execute(&mut **tx)
+            .await?;
+    }
+    sqlx::query("DELETE FROM sync_cursor WHERE key = ?")
+        .bind(CURSOR_LAST_FULL_SYNC)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 /// Atomic, chronological offline mutation outbox with immediate optimistic local SQLite updates
@@ -699,6 +721,7 @@ impl MutationOutbox {
                         kind = %row.kind,
                         "dead-lettering permanent outbox mutation failure: {err}"
                     );
+                    let mut tx = self.pool.begin().await?;
                     sqlx::query(
                         r#"
                         UPDATE mutation_outbox
@@ -709,8 +732,12 @@ impl MutationOutbox {
                     .bind(row.attempts.saturating_add(1).max(1))
                     .bind(err.to_string())
                     .bind(row.seq)
-                    .execute(&self.pool)
+                    .execute(&mut *tx)
                     .await?;
+                    if matches!(&err, CoreError::ServerHttp { body, .. } if asks_first(body)) {
+                        readmit_songs_tx(&mut tx, std::slice::from_ref(&row.song_id)).await?;
+                    }
+                    tx.commit().await?;
                     report.failed += 1;
                 }
             }
@@ -776,6 +803,7 @@ impl MutationOutbox {
                     }),
                 )
                 .await
+                .map(drop)
             }
             OutboxMutation::Star {
                 song_id,
@@ -795,6 +823,7 @@ impl MutationOutbox {
                         }),
                     )
                     .await
+                    .map(drop)
                 } else {
                     let creds = self
                         .navidrome
@@ -834,6 +863,7 @@ impl MutationOutbox {
                         }),
                     )
                     .await
+                    .map(drop)
                 } else {
                     let creds = self
                         .navidrome
@@ -860,7 +890,7 @@ impl MutationOutbox {
                 discovery_track_id,
                 confirm_delete,
             } => {
-                self.post_soulbeet(
+                let answer = self.post_soulbeet(
                     "/api/curation/drop",
                     idempotency_key,
                     &json!({
@@ -871,7 +901,14 @@ impl MutationOutbox {
                         }
                     }),
                 )
-                .await
+                .await?;
+                if asks_first(&answer) {
+                    return Err(DispatchError::Permanent(CoreError::ServerHttp {
+                        status: 200,
+                        body: answer,
+                    }));
+                }
+                Ok(())
             }
         }
     }
@@ -881,7 +918,7 @@ impl MutationOutbox {
         path: &str,
         idempotency_key: &str,
         body: &serde_json::Value,
-    ) -> Result<(), DispatchError> {
+    ) -> Result<String, DispatchError> {
         let base = self
             .soulbeet_base_url
             .as_deref()
@@ -905,13 +942,20 @@ impl MutationOutbox {
         })?;
         let status = resp.status();
         if status.is_success() {
-            return Ok(());
+            // The change is made, also if the answer breaks off.
+            return Ok(resp.text().await.unwrap_or_default());
         }
         let status_code = status.as_u16();
         let header_retry_after = parse_retry_after_header(resp.headers());
         let text = resp.text().await.unwrap_or_default();
         Err(classify_http_failure(status_code, text, header_retry_after))
     }
+}
+
+/// The server left the song in the library and asks for a confirmation, which a Drop never has.
+fn asks_first(answer: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(answer)
+        .is_ok_and(|answer| answer["action"] == "confirmation_required")
 }
 
 pub(crate) fn parse_retry_after_header(headers: &HeaderMap) -> Option<i64> {
