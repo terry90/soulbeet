@@ -423,6 +423,31 @@ test('an album is stopped with the song that moves to another source meanwhile',
   await expect(section(page, 'in-progress')).toBeHidden();
 });
 
+test.describe('a song that ends while it is being stopped', () => {
+  async function endsMeanwhile(context: BrowserContext, page: Page) {
+    const stops = await holdStops(page);
+    const send = await openTransfers(context, page);
+    send([row('Low Water.flac', 'InProgress')]);
+    await section(page, 'in-progress').getByRole('button', { name: /^Cancel download/ }).click();
+    await expect.poll(() => stops.asked.length).toBe(1);
+    send([row('Low Water.flac', 'Imported', listed)]);
+    const ended = section(page, 'completed');
+    await expect(ended.getByTitle('In library')).toBeVisible();
+    return { stops, send, ended };
+  }
+
+  test('is in the library and not cancelled', async ({ context, page }) => {
+    const { stops, ended } = await endsMeanwhile(context, page);
+    const answered = page.waitForResponse('**/api/downloads/cancel');
+    await stops.answer();
+    await answered;
+    await page.waitForTimeout(500);
+    await expect(ended.getByTitle('In library')).toBeVisible();
+    await expect(page.getByRole('main').getByText(texts('en')['downloads.state_cancelled']!)).toHaveCount(0);
+  });
+
+});
+
 test('a ring names what it stops', async ({ context, page }) => {
   const send = await openTransfers(context, page);
   send([

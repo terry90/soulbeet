@@ -182,7 +182,8 @@ fn use_page_requests(mut downloads: Panel) -> TransferRequests {
                     if let Err(error) = call_with_auth(auth, api::cancel_download(request)).await {
                         refused = Err(transfer_refusal(&error, t));
                     } else if let Ok(mut rows) = downloads.try_write() {
-                        if let Some(row) = rows.get_mut(&item) {
+                        // It can have ended before the answer was here.
+                        if let Some(row) = rows.get_mut(&item).filter(|row| can_stop(row)) {
                             row.state = DownloadState::Cancelled;
                         }
                     }
