@@ -3,7 +3,7 @@
 
 import { expect, test } from '@playwright/test';
 import {
-  boxes, cover, openDiscover, openPlayer, places, says, standing, standingBelow, words,
+  boxes, cover, openDiscover, openPlayer, places, pressUntil, says, standing, standingBelow, words,
 } from '../helpers/discover.js';
 
 for (const [width, height] of [[320, 640], [390, 844], [900, 700], [1440, 900]] as const) {
@@ -36,11 +36,12 @@ test('a double press on Drop drops one song, and Undo brings it back before anyt
   expect(server.asked).toEqual([]);
   await page.getByRole('button', { name: /^Undo/ }).click();
   await expect(main.getByText('Paper Lanterns')).toBeVisible();
-  await page.waitForTimeout(6000);
-  expect(server.asked).toEqual([]);
 
-  await places(main).first().click();
-  await expect.poll(() => server.asked, { timeout: 8000 }).toEqual(['drop s0']);
+  // The next song is dropped later, so when it is sent the first one would have been long before.
+  await main.getByRole('button', { name: /^Skip/ }).click();
+  await pressUntil(places(main).first(), main.getByText('Copper Rooms'));
+  await expect.poll(() => server.asked.length, { timeout: 8000 }).toBeGreaterThan(0);
+  expect(server.asked).toEqual(['drop s1']);
 });
 
 test('a refusal gives back the choices, the days left and the focus', async ({ context, page }) => {

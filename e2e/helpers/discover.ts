@@ -43,19 +43,21 @@ export interface Server {
   /** The answer waits for this. */
   answer?: Promise<void>;
   refuses?: boolean;
-  /** How often lyrics were asked for. */
-  lyrics: number;
+  /** The songs whose lyrics were asked for. */
+  lyrics: string[];
 }
 
 interface Choices {
   /** Says why the first song was picked. */
   reason?: string;
+  /** What the first song is called. */
+  title?: string;
   /** The new songs come after this. */
   picks?: Promise<void>;
 }
 
 export async function openDiscover(context: BrowserContext, page: Page, choices: Choices = {}): Promise<Server> {
-  const server: Server = { asked: [], lyrics: 0 };
+  const server: Server = { asked: [], lyrics: [] };
   await page.route('**/api/auth/me', async (route) => {
     const response = await route.fetch();
     if (!response.ok()) return route.fulfill({ response });
@@ -101,16 +103,18 @@ export async function openDiscover(context: BrowserContext, page: Page, choices:
     return route.fulfill(ok(answers[method] ?? {}));
   });
   await page.route('**/api/client/lyrics?*', (route) => {
-    server.lyrics += 1;
+    server.lyrics.push(new URL(route.request().url()).searchParams.get('song_id')!);
     return route.fulfill({ json: [{
       lang: 'eng', synced: true, lines: Array.from({ length: 30 }, (_, i) => ({ start_ms: i * 2000, text: `Line ${i + 1} of the song` })),
     }] });
   });
   const waiting = () => picks
     .filter((pick) => !server.asked.some((asked) => asked.endsWith(` ${pick.song_id}`)) || server.refuses)
-    .map((pick, i) => (i === 0 && choices.reason
-      ? { ...pick, reason: { kind: 'moment_match', mix_slug: 'x', mood_tag: choices.reason, genre: 'Ambient' } }
-      : pick));
+    .map((pick) => (pick.song_id !== 's0' ? pick : {
+      ...pick,
+      title: choices.title ?? pick.title,
+      ...(choices.reason ? { reason: { kind: 'moment_match', mix_slug: 'x', mood_tag: choices.reason, genre: 'Ambient' } } : {}),
+    }));
   await page.route('**/api/discovery/triage', async (route) => {
     await choices.picks;
     return route.fulfill({ json: waiting() });
@@ -147,13 +151,19 @@ export const boxes = (all: Locator) => all.evaluateAll((nodes) => nodes.map((nod
   return { x, y, width, height };
 }));
 
-export async function openPlayer(page: Page, locale = 'en'): Promise<Locator> {
+/** Presses `button` until `sign` shows. The buttons take no press for a moment after another song came. */
+export const pressUntil = (button: Locator, sign: Locator) => expect(async () => {
+  if (await sign.count() === 0) await button.click();
+  await expect(sign).toBeVisible({ timeout: 300 });
+}).toPass({ timeout: 10_000 });
+
+export async function openPlayer(page: Page, locale = 'en', title = 'Paper Lanterns'): Promise<Locator> {
   const text = words(locale);
-  const play = text['mix.card.play_aria']!.replace('{title}', 'Paper Lanterns');
+  const play = text['mix.card.play_aria']!.replace('{title}', title);
   await page.getByRole('main').getByRole('button', { name: play }).click();
   await page.getByRole('button', { name: text['player.expand_now_playing']! }).click();
   const sheet = page.getByRole('dialog');
-  await expect(sheet.getByText('Paper Lanterns')).toBeVisible();
+  await expect(sheet.getByText(title)).toBeVisible();
   return sheet;
 }
 

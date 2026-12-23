@@ -2,18 +2,24 @@ package org.soulbeet.app.ui
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.os.SystemClock
+import android.view.WindowManager
 import android.view.inspector.WindowInspector
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
@@ -27,12 +33,14 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.LocalSongDecisions
 import org.soulbeet.app.R
 import org.soulbeet.app.SongDecisions
+import org.soulbeet.app.UiNotice
 import org.soulbeet.app.data.LyricLine
 import org.soulbeet.app.data.TrackLyricsData
 import org.soulbeet.app.data.UndoMessage
@@ -149,33 +157,113 @@ class NowPlayingPlacesTest {
     @Config(sdk = [34], qualifiers = "en-w800dp-h360dp-land-xhdpi")
     fun lyricsTakeTheBoxOfTheCoverOnItsSide() = lyricsTakeTheBoxOfTheCover("landscape")
 
-    /** The cover beside the title is too small for lines, so they lie under both. */
+    /** Beside the title as well, on an open foldable and on a square phone. */
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w673dp-h841dp-xhdpi")
+    fun lyricsTakeTheBoxOfTheCoverOnAnOpenFoldable() = lyricsTakeTheBoxOfTheCover("foldable")
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w594dp-h570dp-xhdpi")
+    fun lyricsTakeTheBoxOfTheCoverOnASquarePhone() = lyricsTakeTheBoxOfTheCover("titan")
+
+    /** The cover beside the title is too small for lines, so they lie under both and what follows moves down. */
     private fun lyricsLieUnderTheSong(name: String) {
         show()
-        val still = { listOf(tagged("NowPlayingCover").box(), title(), choice(), pause()) }
-        val before = still()
+        fun above() = listOf(tagged("NowPlayingCover").box(), title(), choice(), pause())
+        fun follows() = listOf("SeekRail", "Decision0", "Decision1", "Decision2").map { tagged(it) } +
+            compose.onNodeWithContentDescription("Rate 3 stars")
+        val before = above()
+        lyrics(true)
+        lyrics(false)
+        assertEquals("closed again", before, above())
         lyrics(true)
         save("now-lyrics-$name")
-        assertEquals("cover, title, days left and Play stay", before, still())
+        assertEquals("cover, title, days left and Play stay", before, above())
         val words = tagged("NowPlayingLyrics").box()
         assertEquals(20f, words.left.value, 0.6f)
         assertTrue("under the song: $words", words.top >= title().bottom && words.top >= choice().bottom)
-        assertTrue("above the buttons that stay: $words", words.bottom <= pause().top)
-        assertTrue("room for two lines: $words", words.height >= 96.dp)
+        assertTrue("room for a line of two rows: $words", words.height >= 96.dp && words.bottom <= pause().top)
         compose.onNodeWithText("Line 2 of the song", useUnmergedTree = true).assertIsDisplayed()
-        for (at in 0..2) tagged("Decision$at").assertIsNotDisplayed()
-        lyrics(false)
-        assertEquals(before, still())
-        for (at in 0..2) tagged("Decision$at").assertIsDisplayed()
+        val order = follows().map { it.box() }
+        assertTrue("in the same order: $order", words.bottom <= order[0].top && order[0].bottom <= order[1].bottom && order[3].bottom <= order[4].bottom)
+        for (part in follows()) {
+            part.performScrollTo()
+            assertEquals("it can be reached", part.box(), part.assertIsDisplayed().getBoundsInRoot())
+            assertTrue("above Play", part.box().bottom <= pause().top)
+        }
+        save("now-lyrics-$name-end")
     }
 
     @Test
     @Config(sdk = [34], qualifiers = "en-w400dp-h400dp-xhdpi")
-    fun lyricsLieUnderTheSongOnASquarePhone() = lyricsLieUnderTheSong("square")
+    fun lyricsLieUnderTheSongOnALowSquarePhone() = lyricsLieUnderTheSong("square")
 
     @Test
     @Config(sdk = [34], qualifiers = "en-w320dp-h488dp-xhdpi")
     fun lyricsLieUnderTheSongOnALowPhone() = lyricsLieUnderTheSong("low")
+
+    /** How bright the letters are in the rows of the line that is sung. */
+    private fun rowsOfTheSungLine(text: String): List<Int> {
+        val line = tagged("NowPlayingLyrics").box().let { words ->
+            compose.onNodeWithText(text, useUnmergedTree = true).box().also {
+                assertTrue("the whole line stands inside: $it in $words", it.top >= words.top && it.bottom <= words.bottom)
+            }
+        }
+        val laid = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText(text, useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(laid) }
+        val picture = compose.drawScreen()
+        val layout = laid.single()
+        val top = px(line.top) + (px(line.height) - layout.size.height) / 2
+        return (0 until layout.lineCount).map { row ->
+            val from = top + layout.getLineTop(row).toInt()
+            val to = top + layout.getLineBottom(row).toInt()
+            (from until to).maxOf { y -> (0 until picture.width).maxOf { x -> Color.green(picture.getPixel(x, y)) } }
+        }
+    }
+
+    private fun px(length: Dp) = with(compose.density) { length.roundToPx() }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w320dp-h488dp-xhdpi")
+    fun everyRowOfTheLineThatIsSungCanBeRead() {
+        show()
+        val rows = listOf(
+            "We wrote it down in light across the water",
+            "We wrote it down in light across the water and it carried us all the way to the harbor",
+        )
+        for ((at, text) in rows.withIndex()) {
+            change {
+                val lines = List(24) { n -> LyricLine(n * 9_000L, if (n == 1) text else "Line ${n + 1} of the song") }
+                it.copy(showLyricsPanel = true, lyricsData = TrackLyricsData(synced = true, lines = lines))
+            }
+            val bright = rowsOfTheSungLine(text)
+            save("now-lyrics-rows-${bright.size}")
+            assertEquals("$text: $bright", at + 2, bright.size)
+            for (row in bright) assertEquals("no row is pale: $bright", bright.max().toFloat(), row.toFloat(), 12f)
+        }
+    }
+
+    /** The lower edge fades as long as there is more to see, on a square phone too. */
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w400dp-h400dp-xhdpi")
+    fun theEdgeFadesWhereTheStarsAreFurtherDown() {
+        show()
+        fun border(): Int {
+            val pill = tagged("Decision2").box()
+            val picture = compose.drawScreen()
+            val x = px((pill.left + pill.right) / 2)
+            // The border of the pill, 6 dp inside the target.
+            val y = px(pill.bottom - 6.dp)
+            return (y - 3..y + 1).maxOf { Color.green(picture.getPixel(x, it)) }
+        }
+        val stars = compose.onNodeWithContentDescription("Rate 3 stars")
+        assertTrue("the stars are further down", stars.box().bottom > pause().top)
+        val faded = border()
+        save("now-square-more")
+        stars.performScrollTo()
+        assertTrue("faded $faded, whole ${border()}", faded < border() - 20)
+    }
 
     private fun assertOnTheMargins(name: String, width: Dp) {
         show()
@@ -188,18 +276,27 @@ class NowPlayingPlacesTest {
     }
 
     @Test
-    fun theSeekLineRunsFromMarginToMargin() {
-        assertOnTheMargins("phone", 390.dp)
+    fun theSeekLineRunsFromMarginToMargin() = theSeekLineRunsFromMarginToMargin(390.dp, reachesOut = 6.dp)
+
+    /** A pill is 36 high in a target of 48, a button with its word below the icon fills it. */
+    private fun theSeekLineRunsFromMarginToMargin(width: Dp, reachesOut: Dp) {
+        assertOnTheMargins("phone", width)
         val rail = tagged("SeekRail").box()
         val time = compose.onNodeWithText("00:10").box()
         assertEquals("the times stand 24 under the line", 24f, (time.middle - rail.middle).value, 1f)
         val buttons = tagged("Decision0").box()
         val stars = compose.onNodeWithContentDescription("Rate 3 stars").box()
-        // A pill is 36 high in a target of 48.
-        val above = stars.middle - (buttons.bottom - 6.dp)
+        val above = stars.middle - (buttons.bottom - reachesOut)
         val under = pause().top - stars.middle
-        assertEquals("the stars stand even between the rows: $above and $under", above.value, under.value, 4f)
+        assertEquals("the stars stand even between the rows: $above and $under", above.value, under.value, 1f)
+        change { it.copy(playback = it.playback.copy(isPendingDiscovery = true)) }
+        val cover = tagged("NowPlayingCover").box()
+        assertEquals("the line under the cover", 12f, (choice().top - cover.bottom).value, 0.6f)
     }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w360dp-h640dp-xhdpi")
+    fun theRowsStandEvenOnASmallPhone() = theSeekLineRunsFromMarginToMargin(360.dp, reachesOut = 0.dp)
 
     @Test
     @Config(sdk = [34], qualifiers = "en-w400dp-h400dp-xhdpi")
@@ -220,6 +317,44 @@ class NowPlayingPlacesTest {
         val words = compose.onNodeWithText("Moth Lantern", substring = true, useUnmergedTree = true).box()
         return DpRect(words.left - 16.dp, minOf(undo.top, words.top), undo.right, maxOf(undo.bottom, words.bottom))
     }
+
+    /** Drop, and within the five seconds the next song cannot be kept. */
+    private fun aRefusalStandsBelowUndo(name: String) {
+        show()
+        drop()
+        compose.focusSheet()
+        val app = RuntimeEnvironment.getApplication()
+        val undo = compose.onNodeWithText(app.getString(R.string.modal_undo))
+        val stands = undo.fetchSemanticsNode().boundsInWindow
+        val reason = app.getString(R.string.player_keep_failed, "Paper Lanterns", "Something went wrong on the server")
+        change { it.copy(notice = UiNotice(reason, isError = true)) }
+        if (System.getenv("SOULBEET_SCREENSHOT_DIR") != null) {
+            File(System.getenv("SOULBEET_SCREENSHOT_DIR"), "now-refused-beside-undo-$name.png").outputStream()
+                .use { compose.drawScreen().compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }
+        fun refusal() = compose.runOnIdle {
+            val popup = WindowInspector.getGlobalWindowViews().last()
+            // The popup has a margin of 10 dp around the notice.
+            (popup.layoutParams as WindowManager.LayoutParams).y + 10 * popup.resources.displayMetrics.density
+        }
+        compose.onNodeWithText(reason).assertIsDisplayed()
+        assertEquals("Undo does not move", stands, undo.fetchSemanticsNode().boundsInWindow)
+        // Two rows of words are higher than the button, and 8 dp of the notice are around them.
+        val words = compose.onNodeWithText("Moth Lantern", substring = true, useUnmergedTree = true).fetchSemanticsNode().boundsInWindow
+        val dp = app.resources.displayMetrics.density
+        val ends = maxOf(stands.bottom, words.bottom + 8 * dp) + 8 * dp
+        assertEquals("8 below Undo", ends, refusal(), 2f)
+        change { it.copy(undoNotice = null) }
+        assertEquals("it stays there when Undo has gone", ends, refusal(), 2f)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "de-w390dp-h844dp-xhdpi")
+    fun aRefusalStandsBelowUndoInGerman() = aRefusalStandsBelowUndo("de")
+
+    @Test
+    @Config(sdk = [34], qualifiers = "ru-w320dp-h640dp-xhdpi")
+    fun aRefusalStandsBelowUndoInRussian() = aRefusalStandsBelowUndo("ru")
 
     @Test
     @Config(sdk = [34], qualifiers = "en-w700dp-h780dp-xhdpi")

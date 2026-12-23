@@ -1056,7 +1056,7 @@ pub fn StudioPlayerBar(
     let recover = use_callback(move |action: FailureAction| {
         player.recover_playback(action);
         if action == FailureAction::OpenSettings {
-            now_playing_open.set(false);
+            leave_now_playing();
             on_open_settings.call(());
         }
     });
@@ -1172,7 +1172,7 @@ pub fn StudioPlayerBar(
                     div {
                         class: "size-[44px] rounded-[8px] overflow-hidden bg-beet-surface border border-beet-border-subtle shrink-0 flex items-center justify-center",
                         // Without a song the words need the room of the empty cover.
-                        class: if current.is_none() { "max-[410px]:hidden" },
+                        class: if current.is_none() { "max-[416px]:hidden" },
                         if let Some(ref url) = show_art {
                             {
                                 let failed_url = url.clone();
@@ -1923,7 +1923,7 @@ pub fn StudioPlayerBar(
                     aria_label: "{t.player_connect_devices_aria()}",
                     tabindex: "-1",
                     onmounted: move |evt| {
-                        close_on_back(DEVICES_ID);
+                        close_on_back(DEVICES_ID, false);
                         spawn(async move {
                             let _ = evt.set_focus(true).await;
                         });
@@ -2151,6 +2151,45 @@ mod tests {
             dialog_start > footer_end,
             "Now Playing dialog must be rendered outside <footer> stacking context: {html}"
         );
+    }
+
+    #[test]
+    fn the_way_to_the_settings_closes_the_lyrics_with_the_player() {
+        let mut dom = VirtualDom::new(|| {
+            let state = use_signal(|| {
+                let mut state = crate::PlayerState::default();
+                state.current_track = Some(PlayerTrack { id: "t2".into(), title: "Northern Line".into(), ..Default::default() });
+                state.status = crate::PlaybackStatus::Error(crate::PlaybackFailure::NoServer);
+                state
+            });
+            let (pos, dur) = (use_signal(|| 0.0f64), use_signal(|| 0.0f64));
+            let offline = crate::use_offline_only_memo(state);
+            let dispatcher = Callback::new(|_| {});
+            crate::use_undo_host();
+            use_context_provider(|| crate::PlayerContext::new(state, pos, dur, offline, dispatcher));
+            let lyrics_open = use_signal(|| true);
+            let mut settings = use_signal(|| false);
+            rsx! {
+                StudioPlayerBar {
+                    active_drawer_tab: None,
+                    on_toggle_drawer: |_| {},
+                    on_decide: |_| {},
+                    on_rate: |_| {},
+                    initial_mobile_sheet_open: true,
+                    lyrics: rsx! { "Line 2 of the song" },
+                    lyrics_open,
+                    on_open_settings: move |()| settings.set(true),
+                }
+                if lyrics_open() { "lyrics are open" }
+                if settings() { "settings are open" }
+            }
+        });
+        let button = crate::components::simple::element_with(&mut dom, "aria-label", "Open Settings");
+        assert!(dioxus_ssr::render(&dom).contains("lyrics are open"));
+        crate::components::simple::click(&mut dom, button);
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("settings are open") && !html.contains("role=\"dialog\""), "{html}");
+        assert!(!html.contains("lyrics are open"), "nobody sees them any more");
     }
 
     fn render_connect_popup(status: ConnectHubStatus) -> String {

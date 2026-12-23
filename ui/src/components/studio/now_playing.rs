@@ -21,12 +21,21 @@ use super::{
 
 const SHEET_ID: &str = "now-playing";
 
+/// The least room for the cover. A window lower than 460 px has none.
+const COVER_ROOM: &str = "min-h-[88px] landscape:min-h-0 [@media(max-height:460px)]:portrait:min-h-[40px]";
+
+/// The least room for the lyrics: a line of two rows, the days left and the gaps. What does not fit
+/// below them any more scrolls.
+const LYRICS_ROOM: &str = "min-h-[108px] landscape:min-h-0";
+
 /// The box of the cover, and of the lyrics in its place. On its side it is no higher than the cover.
 const COVER_BOX: &str = "flex-initial min-h-0 w-full h-[260px] landscape:h-auto landscape:aspect-square landscape:max-h-[260px]";
 
-/// Lets Back of the phone close the sheet, see `back.js`.
-pub(super) fn close_on_back(sheet_id: &str) {
-    document::eval(&format!("const id = \"{sheet_id}\";\n{}", include_str!("back.js")));
+/// Lets Back of the phone close the sheet, see `back.js`. One that is `phone_only` also closes when
+/// the window gets wider than a phone.
+pub(super) fn close_on_back(sheet_id: &str, phone_only: bool) {
+    let script = include_str!("back.js");
+    document::eval(&format!("const id = \"{sheet_id}\";\nconst phone = {phone_only};\n{script}"));
 }
 
 /// "Discovery · 9d left", as far as the time is known.
@@ -108,6 +117,7 @@ pub(super) fn NowPlayingSheet(
     };
     let has_lyrics = lyrics.is_some();
     let shows_lyrics = has_lyrics && lyrics_open() && has_track;
+    let room = if shows_lyrics { LYRICS_ROOM } else { COVER_ROOM };
 
     rsx! {
         div {
@@ -118,7 +128,7 @@ pub(super) fn NowPlayingSheet(
             tabindex: "-1",
             class: "fixed inset-0 h-dvh z-50 bg-beet-canvas flex flex-col overflow-hidden sm:hidden safe-top safe-bottom safe-x",
             onmounted: move |evt| {
-                close_on_back(SHEET_ID);
+                close_on_back(SHEET_ID, true);
                 spawn(async move {
                     let _ = evt.set_focus(true).await;
                 });
@@ -169,8 +179,9 @@ pub(super) fn NowPlayingSheet(
             }
 
             // On its side the phone shows the cover beside the rest.
-            div { class: "flex-1 min-h-0 w-full max-w-[600px] landscape:max-w-none mx-auto px-[20px] pb-[8px] flex flex-col landscape:flex-row landscape:gap-[20px]",
-                div { class: "flex-1 min-h-[88px] landscape:min-h-0 [@media(max-height:460px)]:portrait:min-h-[40px] min-w-0 flex flex-col items-center justify-center gap-[12px] py-[8px]",
+            div { class: "flex-1 min-h-0 w-full px-[20px] pb-[8px] flex flex-col landscape:flex-row landscape:gap-[20px]",
+                div {
+                    class: "{room} flex-1 min-w-0 flex flex-col items-center justify-center gap-[12px] py-[8px]",
                     if shows_lyrics {
                         // As wide as the page, as the lines have a mark before their text.
                         div { class: "{COVER_BOX} relative",
@@ -210,10 +221,8 @@ pub(super) fn NowPlayingSheet(
 
                 div { class: "min-h-0 min-w-0 flex flex-col landscape:justify-center landscape:w-[62%]",
                     // It cuts what stands out at its sides, so it leaves room for the ring of the focus.
-                    // In a window with no room for a cover the lyrics take its place.
                     div {
                         class: "min-h-0 overflow-y-auto overflow-x-clip studio-scrollbar -mx-[6px] px-[6px] flex flex-col gap-[12px] [@media(max-height:360px)]:landscape:gap-[4px] pb-[4px]",
-                        class: if shows_lyrics { "[@media(max-height:460px)]:portrait:hidden" },
                         class: if more_below() { "[mask-image:linear-gradient(to_top,transparent,black_24px)]" },
                         if let Some(track) = current.clone() {
                             Song { track, notice, on_artist_click, on_album_click, on_leave }

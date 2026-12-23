@@ -74,6 +74,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -95,8 +96,10 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -174,8 +177,8 @@ internal const val NOW_PLAYING_MAX_ARTWORK_DP = 300f
 /** The cover shrinks to this before a row of buttons leaves the screen. */
 private val SmallCover = 48.dp
 
-/** Lyrics take the box of the cover. Very large text can press it lower than two lines need. */
-private val LowestLyrics = 96.dp
+/** Lyrics take the box of a cover from this size on. A smaller one stays, and they lie under the song. */
+private val CoverForLyrics = 150.dp
 
 /** Largest artwork edge (dp) in the square and side-by-side players. */
 internal const val NOW_PLAYING_TWO_PANE_MAX_ARTWORK_DP = 480f
@@ -219,16 +222,23 @@ internal fun computeNowPlayingArtworkSizeDp(
     hasLineBelow: Boolean,
     maxSizeDp: Float = NOW_PLAYING_MAX_ARTWORK_DP,
 ): Float {
-    val lineDp = if (hasLineBelow) 34f else 0f
+    val lineDp = if (hasLineBelow) 36f else 0f
     val verticalPaddingDp = 12f
     val usableHeight = (availableHeightDp - lineDp - verticalPaddingDp).coerceAtLeast(0f)
     return minOf(availableWidthDp.coerceAtLeast(0f), usableHeight, maxSizeDp)
 }
 
+/** How high the cover beside the title is in a row of this size, with the 12 dp of room around it. */
+private fun edgeBesideTitle(rowHeight: Dp, rowWidth: Dp): Dp =
+    minOf(rowHeight, rowWidth * 0.45f, if (rowWidth < 320.dp) 84.dp else NOW_PLAYING_TWO_PANE_MAX_ARTWORK_DP.dp)
+
+private fun coverBesideTitle(edge: Dp): Dp = maxOf(edge - 12.dp, minOf(edge, SmallCover))
+
 /**
  * Stacks [art], [details], [actions] and [below]. Measure the controls first and use spare height
  * for artwork. On short screens keep each group together at the initial scroll position, [actions]
- * before [below]. [instead] stands in the place of everything under the art, which stays where it is.
+ * before [below]. [lyrics] lie under the art when the cover beside the title is too small for them:
+ * the art stays where it is, and what follows moves down.
  * A `Column` cannot do this: `weight` does not work inside a vertical scroll.
  */
 @Composable
@@ -241,23 +251,17 @@ private fun ArtworkOverDetailsLayout(
     actions: @Composable () -> Unit,
     below: @Composable () -> Unit,
     modifier: Modifier = Modifier,
-    instead: (@Composable () -> Unit)? = null,
+    lyrics: (@Composable () -> Unit)? = null,
+    lowestLyrics: Dp = 0.dp,
 ) {
-    Layout(
-        content = {
-            Box(propagateMinConstraints = true) { art() }
-            Box(propagateMinConstraints = true) { details() }
-            Box(propagateMinConstraints = true) { actions() }
-            Box(propagateMinConstraints = true) { below() }
-            instead?.let { Box(propagateMinConstraints = true) { it() } }
-        },
-        modifier = modifier,
-    ) { measurables, constraints ->
+    SubcomposeLayout(modifier) { constraints ->
         val width = constraints.maxWidth
+        fun part(slot: String, limits: Constraints, content: @Composable () -> Unit) =
+            subcompose(slot) { Box(propagateMinConstraints = true) { content() } }.single().measure(limits)
         val fullWidth = Constraints(minWidth = width, maxWidth = width)
-        val detailsPlaceable = measurables[1].measure(fullWidth)
-        val actionRow = measurables[2].measure(fullWidth)
-        val belowRow = measurables[3].measure(fullWidth)
+        val detailsPlaceable = part("details", fullWidth, details)
+        val actionRow = part("actions", fullWidth, actions)
+        val belowRow = part("below", fullWidth, below)
         val controls = actionRow.height + belowRow.height
         val viewport = viewportHeight.roundToPx()
         val minimum = minArtHeight.roundToPx()
@@ -270,26 +274,23 @@ private fun ArtworkOverDetailsLayout(
             else -> maxOf(viewport, minimum)
         }
         // Short screens put text beside the cover. Let the row grow for larger fonts.
-        val artPlaceable = measurables[0].measure(
-            Constraints(minWidth = width, maxWidth = width, minHeight = artHeight),
-        )
-        if (instead != null) {
-            val room = (viewport - artPlaceable.height).coerceAtLeast(LowestLyrics.roundToPx())
-            val placeable = measurables[4].measure(Constraints.fixed(width, room))
-            return@Layout layout(width, artPlaceable.height + room) {
-                artPlaceable.place(0, 0)
-                placeable.place(0, artPlaceable.height)
-            }
+        val artPlaceable = part("art", Constraints(minWidth = width, maxWidth = width, minHeight = artHeight), art)
+        val cover = coverBesideTitle(edgeBesideTitle(artHeight.toDp(), width.toDp()))
+        val words = lyrics?.takeIf { cover < CoverForLyrics }?.let {
+            val room = (viewport - artPlaceable.height - detailsPlaceable.height - controls).coerceAtLeast(lowestLyrics.roundToPx())
+            part("lyrics", Constraints.fixed(width, room), it)
         }
-        val actionTop = artPlaceable.height + detailsPlaceable.height
+        val detailsTop = artPlaceable.height + (words?.height ?: 0)
+        val actionTop = detailsTop + detailsPlaceable.height
         // At the end of the scroll, the seek and rating controls can fill one page.
         val controlsHeight = detailsPlaceable.height + controls
-        val extra = if (keepActionsTogether && actionTop + actionRow.height > viewport) {
+        val extra = if (words == null && keepActionsTogether && actionTop + actionRow.height > viewport) {
             (viewport - controlsHeight).coerceAtLeast(0)
         } else 0
         layout(width, actionTop + controls + extra) {
             artPlaceable.place(0, 0)
-            detailsPlaceable.place(0, artPlaceable.height)
+            words?.place(0, artPlaceable.height)
+            detailsPlaceable.place(0, detailsTop)
             actionRow.place(0, actionTop + extra / 2)
             belowRow.place(0, actionTop + extra / 2 + actionRow.height)
         }
@@ -447,7 +448,9 @@ fun NowPlayingSheet(
         contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
     ) {
         PlayerSheetSystemBars()
-        FloatingNotice(state.notice, onDismissNotice)
+        // Undo keeps its place, so what is said beside it stands below it.
+        val undoEnds = remember { mutableStateOf<Int?>(null) }
+        FloatingNotice(state.notice, undoEnds, onDismissNotice)
         val glowColor = if (pb.isPendingDiscovery) {
             colors.accentGlow.copy(alpha = 0.22f)
         } else {
@@ -500,8 +503,9 @@ fun NowPlayingSheet(
             val sideButtonSize = if (bigTransport) 56.dp else 48.dp
             val sideIconSize = if (bigTransport) 30.dp else 22.dp
             val starButtonSize = if (isCompact) 38.dp else 42.dp
-            // The stars are smaller than their buttons: with that they stand even between the rows.
-            val aboveStars = if (isCompact) 4.dp else 16.dp
+            // Under the stars comes the gap above Play, so with the rest they stand even between the rows.
+            val aboveStars = if (isCompact) maxOf(sectionGap, 4.dp) else 16.dp
+            val belowStars = aboveStars - sectionGap
 
             val landscape = layoutMode == NowPlayingLayoutMode.SideBySide
             // Leave room to scroll past the seek bar, even when controlling a remote device.
@@ -709,10 +713,13 @@ fun NowPlayingSheet(
                     .padding(horizontal = 20.dp, vertical = 6.dp),
             ) {
                 val undoNotice: @Composable (Modifier) -> Unit = { modifier ->
+                    val shown = state.undoNotice.takeUnless { state.showQueueSheet }
+                    if (shown != null) DisposableEffect(Unit) { onDispose { undoEnds.value = null } }
                     UndoNoticeBar(
-                        notice = state.undoNotice.takeUnless { state.showQueueSheet },
+                        notice = shown,
                         onUndo = queueActions.onUndo,
-                        modifier = modifier.overContent(top = 4.dp),
+                        modifier = modifier.overContent(top = 4.dp)
+                            .onGloballyPositioned { undoEnds.value = it.boundsInWindow().bottom.roundToInt() },
                     )
                 }
                 if (!landscape) header()
@@ -797,7 +804,7 @@ fun NowPlayingSheet(
                         contentAlignment = Alignment.Center,
                     ) {
                         var artDragX by remember(pb.currentTrackId) { mutableFloatStateOf(0f) }
-                        val lyricsForCover = state.showLyricsPanel && !artBesideTitle
+                        val lyricsForCover = state.showLyricsPanel && (!artBesideTitle || maxWidth >= CoverForLyrics)
                         val artworkSize = computeNowPlayingArtworkSizeDp(
                             availableWidthDp = maxWidth.value,
                             availableHeightDp = maxHeight.value,
@@ -827,7 +834,7 @@ fun NowPlayingSheet(
                         ) {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 if (lyricsForCover) {
                                     lyricsPanel(Modifier.fillMaxWidth().height(artworkSize))
@@ -977,7 +984,7 @@ fun NowPlayingSheet(
                 val ratingBelow: @Composable () -> Unit = {
                     if (song != null && !inlineRating) {
                         Box(
-                            Modifier.fillMaxWidth().padding(bottom = if (isCompact) 0.dp else 3.dp),
+                            Modifier.fillMaxWidth().padding(bottom = belowStars),
                             contentAlignment = Alignment.Center,
                         ) { rating() }
                     }
@@ -1123,10 +1130,12 @@ fun NowPlayingSheet(
                                 .fillMaxHeight(),
                             verticalArrangement = Arrangement.spacedBy(sectionGap, Alignment.CenterVertically),
                         ) {
+                            val scroll = rememberScrollState()
                             Column(
                                 modifier = Modifier
                                     .weight(1f, fill = false)
-                                    .verticalScroll(rememberScrollState()),
+                                    .fadesWhereMoreFollows(scroll)
+                                    .verticalScroll(scroll),
                                 verticalArrangement = Arrangement.spacedBy(sectionGap),
                             ) {
                                 detailsSection()
@@ -1144,6 +1153,8 @@ fun NowPlayingSheet(
                 } else {
                     // Reserve the explanation's measured height instead of painting it over the song.
                     infoBanner(Modifier.heightIn(max = viewportHeight * 0.3f))
+                    val lowestLyrics = lowestLyrics()
+                    val scroll = rememberScrollState()
                     BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1155,20 +1166,20 @@ fun NowPlayingSheet(
                             minArtHeight = when {
                                 // Never less than the text beside it, which would push the buttons down.
                                 artBesideTitle -> maxOf(SmallCover, textBesideCover)
-                                state.showLyricsPanel -> LowestLyrics + if (hasDiscoveryLine) 46.dp else 12.dp
-                                hasDiscoveryLine -> 114.dp
+                                state.showLyricsPanel -> lowestLyrics + if (hasDiscoveryLine) 48.dp else 12.dp
+                                hasDiscoveryLine -> 116.dp
                                 else -> 80.dp
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .verticalScroll(rememberScrollState()),
+                                .fadesWhereMoreFollows(scroll)
+                                .verticalScroll(scroll),
                             art = {
                                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                                     if (artBesideTitle) {
-                                        val maxEdge = if (maxWidth < 320.dp) 84.dp else NOW_PLAYING_TWO_PANE_MAX_ARTWORK_DP.dp
-                                        val edge = minOf(minHeight, maxWidth * 0.45f, maxEdge)
+                                        val edge = edgeBesideTitle(minHeight, maxWidth)
                                         // As wide as the cover in it, which begins on the margin.
-                                        val cover = maxOf(edge - 12.dp, minOf(edge, SmallCover))
+                                        val cover = coverBesideTitle(edge)
                                         Row(
                                             modifier = Modifier.fillMaxWidth().heightIn(min = minHeight),
                                             horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -1194,10 +1205,10 @@ fun NowPlayingSheet(
                                     if (scrollRemoteControls) volumeControls()
                                 }
                             },
-                            // A small cover has no room for lines. Song and cover stay, the lyrics lie below.
-                            instead = if (artBesideTitle && state.showLyricsPanel) {
+                            lyrics = if (artBesideTitle && state.showLyricsPanel) {
                                 { lyricsPanel(Modifier.fillMaxSize()) }
                             } else null,
+                            lowestLyrics = lowestLyrics,
                         )
                     }
                     Column(

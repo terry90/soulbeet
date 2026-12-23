@@ -1,6 +1,7 @@
 package org.soulbeet.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,9 +36,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -52,6 +56,14 @@ import org.soulbeet.app.theme.SoulbeetShapes
 
 private val FadeAbove = 12.dp
 private val FadeBelow = 24.dp
+private val LineEdge = 4.dp
+
+/** A line of two rows between the soft edges. */
+@Composable
+internal fun lowestLyrics(): Dp {
+    val row = with(LocalDensity.current) { LocalSoulbeetTypography.current.titleMd.lineHeight.toDp() }
+    return maxOf(96.dp, row * 2 + LineEdge * 2 + FadeAbove + FadeBelow)
+}
 
 /** The words of the song in the place [modifier] gives them. They begin on the line of that place. */
 @Composable
@@ -73,13 +85,6 @@ internal fun PlayerLyrics(
             LyricsSync.findActiveLyricIndex(lyrics.lines, positionMs, lyrics.offsetMs)
         } else {
             -1
-        }
-    }
-
-    LaunchedEffect(activeIndex) {
-        if (activeIndex >= 0) {
-            // A third from the top, however low the box is.
-            listState.animateScrollToItem(activeIndex, -listState.layoutInfo.viewportSize.height / 4)
         }
     }
 
@@ -134,45 +139,74 @@ internal fun PlayerLyrics(
                 }
             }
 
-            else -> LazyColumn(
-                state = listState,
-                contentPadding = PaddingValues(top = FadeAbove, bottom = FadeBelow),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                modifier = Modifier.fillMaxSize().softEdges(FadeAbove, FadeBelow),
-            ) {
-                itemsIndexed(lyrics.lines) { idx, line ->
-                    val isActive = idx == activeIndex
-                    val isPast = activeIndex >= 0 && idx < activeIndex
-                    val textColor = when {
-                        isActive -> colors.leafText
-                        isPast -> colors.textMuted
-                        else -> colors.textSecondary
+            else -> BoxWithConstraints {
+                val density = LocalDensity.current
+                val measurer = rememberTextMeasurer()
+                val sung = lyrics.lines.getOrNull(activeIndex)?.text
+                val sungHeight = remember(sung, density, constraints.maxWidth) {
+                    val rows = sung?.let { measurer.measure(it, type.titleMd, constraints = Constraints(maxWidth = constraints.maxWidth)) }
+                    with(density) { rows?.size?.height?.toDp() ?: 0.dp } + LineEdge * 2
+                }
+                // Every row of the line that is sung stays between the soft edges, however low the box is.
+                val room = (maxHeight - FadeAbove - sungHeight).coerceAtLeast(0.dp)
+                val fadeBelow = minOf(room, FadeBelow)
+                val above = minOf(room - fadeBelow, maxHeight / 4)
+                LaunchedEffect(activeIndex, above) {
+                    if (activeIndex >= 0) {
+                        listState.animateScrollToItem(activeIndex, -with(density) { above.roundToPx() })
                     }
-                    Text(
-                        text = line.text,
-                        style = if (isActive) type.titleMd else type.body,
-                        color = textColor,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(SoulbeetShapes.sm)
-                            .clickable(enabled = line.startMs != null) {
-                                line.startMs?.let { onSeekTo(it) }
-                            }
-                            .padding(vertical = 4.dp),
-                    )
+                }
+                LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(top = FadeAbove, bottom = FadeBelow),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier.fillMaxSize().softEdges({ FadeAbove }, { fadeBelow }),
+                ) {
+                    itemsIndexed(lyrics.lines) { idx, line ->
+                        val isActive = idx == activeIndex
+                        val isPast = activeIndex >= 0 && idx < activeIndex
+                        val textColor = when {
+                            isActive -> colors.leafText
+                            isPast -> colors.textMuted
+                            else -> colors.textSecondary
+                        }
+                        Text(
+                            text = line.text,
+                            style = if (isActive) type.titleMd else type.body,
+                            color = textColor,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(SoulbeetShapes.sm)
+                                .clickable(enabled = line.startMs != null) {
+                                    line.startMs?.let { onSeekTo(it) }
+                                }
+                                .padding(vertical = LineEdge),
+                        )
+                    }
                 }
             }
         }
     }
 }
 
+/** Fades the lower edge of a part that scrolls while there is more below. */
+@Composable
+internal fun Modifier.fadesWhereMoreFollows(scroll: ScrollState): Modifier {
+    val density = LocalDensity.current
+    return softEdges({ 0.dp }, { with(density) { minOf((scroll.maxValue - scroll.value).toDp(), 16.dp) } })
+}
+
 /** What scrolls out fades away, so that no line is cut through its letters. */
-private fun Modifier.softEdges(above: Dp, below: Dp): Modifier = drawWithContent {
+private fun Modifier.softEdges(above: () -> Dp, below: () -> Dp): Modifier = drawWithContent {
+    val top = above().toPx() / size.height
+    val bottom = 1f - below().toPx() / size.height
+    if (top <= 0f && bottom >= 1f) {
+        drawContent()
+        return@drawWithContent
+    }
     drawIntoCanvas { canvas ->
         canvas.saveLayer(size.toRect(), Paint())
         drawContent()
-        val top = above.toPx() / size.height
-        val bottom = 1f - below.toPx() / size.height
         drawRect(
             brush = Brush.verticalGradient(
                 0f to Color.Transparent,

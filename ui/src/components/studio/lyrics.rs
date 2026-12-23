@@ -517,7 +517,8 @@ pub fn LyricsPanel(
         div { class: if in_player { "h-full flex flex-col" } else { "p-[16px] space-y-4" },
             div {
                 class: "flex items-center justify-between gap-2",
-                class: if in_player { "shrink-0 h-[36px] px-[20px]" } else { "pb-2 border-b border-beet-border-subtle" },
+                // The words come first where there is no room for both.
+                class: if in_player { "shrink-0 h-[36px] px-[20px] [@container(max-height:110px)]:hidden" } else { "pb-2 border-b border-beet-border-subtle" },
                 span { class: "inline-flex items-center gap-1.5 tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
                     if is_synced {
                         span { class: "w-1.5 h-1.5 rounded-full bg-beet-leaf-glow" }

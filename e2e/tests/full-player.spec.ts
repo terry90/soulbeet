@@ -2,7 +2,7 @@
 // Undo stands, and which sheet closes and who gets the focus then.
 
 import { expect, type Locator, type Page, test } from '@playwright/test';
-import { boxes, cover, openDiscover, openPlayer, places, says, standingBelow, words } from '../helpers/discover.js';
+import { boxes, cover, openDiscover, openPlayer, places, pressUntil, says, standingBelow, words } from '../helpers/discover.js';
 
 const box = async (at: Locator) => (await at.boundingBox())!;
 const lyricsButton = (sheet: Locator, locale = 'en') =>
@@ -21,6 +21,7 @@ const room = (all: Locator) => all.evaluateAll((buttons) => buttons.map((button)
 
 for (const [width, height, locale] of [
   [393, 852, 'de'], [412, 915, 'es'], [430, 932, 'ru'], [440, 956, 'de'], [600, 600, 'ru'],
+  [639, 800, 'ru'],
 ] as const) {
   test.describe(`a phone of ${width} px in ${locale}`, () => {
     test.use({ locale, viewport: { width, height } });
@@ -75,50 +76,68 @@ for (const [width, height] of [[390, 844], [320, 640], [600, 600], [568, 320]] a
   });
 }
 
-test('under a low cover a line of two rows is whole while it is sung', async ({ context, page }) => {
-  await page.setViewportSize({ width: 360, height: 560 });
-  await openDiscover(context, page);
-  await page.route('**/api/client/lyrics?*', (route) => route.fulfill({ json: [{
-    lang: 'eng', synced: true, lines: Array.from({ length: 30 }, (_, i) => ({ start_ms: i * 20_000, text: `Line ${i + 1} of the song is long enough for two rows` })),
-  }] }));
-  const sheet = await openPlayer(page);
-  await lyricsButton(sheet).click();
-  const line = sheet.getByRole('button', { name: /^Line 1 of/ });
-  await expect(line).toBeVisible();
-  const text = line.locator('..');
-  // How far both rows stand inside the part that is not faded. The letters begin 5 px inside a row.
-  await expect.poll(() => text.evaluate((node) => {
-    const range = document.createRange();
-    range.selectNodeContents(node.querySelector('button')!);
-    const [words, own] = [range.getBoundingClientRect(), node.getBoundingClientRect()];
-    const clear = getComputedStyle(node).maskImage.match(/(?<=rgb\(0, 0, 0\) )(\w+\([^)]*\)|[\d.]+px)/g)!.map((stop) => {
-      const probe = document.createElement('div');
-      probe.style.cssText = `position:fixed;height:${own.height}px`;
-      probe.innerHTML = `<div style="height:${stop}"></div>`;
-      document.body.append(probe);
-      const px = probe.firstElementChild!.getBoundingClientRect().height;
-      probe.remove();
-      return px;
-    });
-    return Math.min(words.top - own.top - clear[0]!, own.top + clear[1]! - words.bottom);
-  })).toBeGreaterThanOrEqual(-5);
-  expect((await box(line)).height).toBeGreaterThan(40);
+/** How far all rows of the first line stand inside the part that is not faded. The letters begin 5 px inside a row. */
+const clearOfTheEdges = (line: Locator) => line.locator('..').evaluate((node) => {
+  const range = document.createRange();
+  range.selectNodeContents(node.querySelector('button')!);
+  const [words, own] = [range.getBoundingClientRect(), node.getBoundingClientRect()];
+  const clear = getComputedStyle(node).maskImage.match(/(?<=rgb\(0, 0, 0\) )(\w+\([^)]*\)|[\d.]+px)/g)!.map((stop) => {
+    const probe = document.createElement('div');
+    probe.style.cssText = `position:fixed;height:${own.height}px`;
+    probe.innerHTML = `<div style="height:${stop}"></div>`;
+    document.body.append(probe);
+    const px = probe.firstElementChild!.getBoundingClientRect().height;
+    probe.remove();
+    return px;
+  });
+  return Math.min(words.top - own.top - clear[0]!, own.top + clear[1]! - words.bottom) + 5;
 });
 
-test('in a window without room for a cover the lyrics take the place of the details', async ({ context, page }) => {
-  await page.setViewportSize({ width: 360, height: 420 });
-  await openDiscover(context, page);
-  const sheet = await openPlayer(page);
-  await expect(cover(sheet)).toBeHidden();
-  await expect(sheet.getByRole('img', { name: /left/ })).toBeInViewport({ ratio: 1 });
-  const play = await box(sheet.getByRole('button', { name: /^(Play|Pause)$/ }));
-  await lyricsButton(sheet).click();
-  await expect(sheet.getByText('Line 2 of the song')).toBeInViewport({ ratio: 1 });
-  await expect(sheet.getByRole('img', { name: /left/ })).toBeInViewport({ ratio: 1 });
-  expect(await box(sheet.getByRole('button', { name: /^(Play|Pause)$/ }))).toEqual(play);
-  await lyricsButton(sheet).click();
-  await expect(places(sheet).first()).toBeVisible();
-});
+// Low upright windows: an old phone with the bars of the browser, a small one, half a screen.
+for (const [width, height, locale] of [
+  [360, 560, 'en'], [375, 553, 'en'], [375, 553, 'es'], [360, 512, 'en'], [360, 420, 'en'], [320, 400, 'ru'],
+] as const) {
+  test.describe(`a window of ${width} by ${height} in ${locale}`, () => {
+    test.use({ locale, viewport: { width, height } });
+
+    test('a sung line of two rows is whole and everything below the song can be reached', async ({ context, page }) => {
+      await openDiscover(context, page);
+      await page.route('**/api/client/lyrics?*', (route) => route.fulfill({ json: [{
+        lang: 'eng', synced: true, lines: Array.from({ length: 30 }, (_, i) => ({ start_ms: i * 20_000, text: `Line ${i + 1} of the song is long enough for two rows` })),
+      }] }));
+      const sheet = await openPlayer(page, locale);
+      const play = sheet.locator('button.bg-beet-leaf-solid');
+      const stands = await box(play);
+      await lyricsButton(sheet, locale).click();
+      const line = sheet.getByRole('button', { name: /^Line 1 of/ });
+      await expect(line).toBeVisible();
+      expect((await box(line)).height, 'two rows').toBeGreaterThan(40);
+      await expect.poll(() => clearOfTheEdges(line)).toBeGreaterThanOrEqual(0);
+      expect(await box(play), 'Play stays').toEqual(stands);
+
+      const parts = [
+        sheet.getByRole('heading', { name: 'Paper Lanterns' }), sheet.getByRole('slider').first(),
+        ...[0, 1, 2].map((at) => places(sheet).nth(at)), sheet.getByRole('radio').nth(2),
+      ];
+      let before = 0;
+      for (const part of parts) {
+        const at = await part.evaluate((node) => {
+          let up = node.parentElement!;
+          while (!/auto|scroll/.test(getComputedStyle(up).overflowY)) up = up.parentElement!;
+          return node.getBoundingClientRect().y + up.scrollTop;
+        });
+        expect(at, 'in the same order').toBeGreaterThanOrEqual(before - 1);
+        before = at;
+        await part.scrollIntoViewIfNeeded();
+        await expect(part).toBeInViewport({ ratio: 0.99 });
+        expect((await box(part)).y).toBeLessThan(stands.y);
+      }
+      await lyricsButton(sheet, locale).click();
+      await expect(line).toHaveCount(0);
+      expect(await box(play)).toEqual(stands);
+    });
+  });
+}
 
 test('lyrics are only loaded while the player shows them', async ({ context, page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -126,13 +145,18 @@ test('lyrics are only loaded while the player shows them', async ({ context, pag
   const sheet = await openPlayer(page);
   await lyricsButton(sheet).click();
   await expect(sheet.getByText('Line 2 of the song')).toBeVisible();
-  const asked = server.lyrics;
   await page.keyboard.press('Escape');
   await expect(sheet).toHaveCount(0);
-  await page.getByRole('main').getByRole('button', { name: /^Skip/ }).click();
-  await expect(page.getByRole('button', { name: 'Expand Now Playing' })).toContainText('Moth Lantern');
-  await page.waitForTimeout(500);
-  expect(server.lyrics).toBe(asked);
+  const [skip, bar] = [page.getByRole('main').getByRole('button', { name: /^Skip/ }), page.getByRole('button', { name: 'Expand Now Playing' })];
+  for (const title of ['Moth Lantern', 'Copper Rooms']) {
+    await skip.click();
+    await expect(bar).toContainText(title);
+  }
+  // When the third song is asked for, a request for the second one would have been long before.
+  await bar.click();
+  await lyricsButton(sheet).click();
+  await expect.poll(() => server.lyrics.at(-1)).toBe('s2');
+  expect(server.lyrics).toEqual(['s0', 's2']);
 });
 
 test('with a text twice as large the days left stay 12 under the cover', async ({ context, page }) => {
@@ -148,12 +172,18 @@ const undo = (page: Page) => page.locator('[data-undo]').locator('..');
 const apart = (a: { x: number; y: number; width: number; height: number }, b: typeof a) =>
   a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
 
+/** A notice comes up over 8 px. */
+async function atRest(notice: Locator) {
+  await notice.evaluate((node) => Promise.all(node.getAnimations().map((animation) => animation.finished)));
+  return box(notice);
+}
+
 test('Undo in the full player is at most 448 wide, and on its side it leaves the song readable', async ({ context, page }) => {
   await page.setViewportSize({ width: 600, height: 600 });
   await openDiscover(context, page);
   const sheet = await openPlayer(page);
   await places(sheet).first().click();
-  let notice = await box(undo(page));
+  let notice = await atRest(undo(page));
   expect(notice.width).toBeLessThanOrEqual(448);
   expect(notice.x + notice.width / 2).toBeCloseTo(300, 0);
 
@@ -176,9 +206,7 @@ for (const [width, height, high] of [[320, 640, true], [360, 560, true], [600, 6
     await expect(main.getByText('Moth Lantern')).toBeVisible();
     await expect(undo(page)).toBeVisible();
     if (high) await expect(undo(page)).toHaveAttribute('data-high', 'true');
-    // The notice comes up over 8 px.
-    await page.waitForTimeout(300);
-    const notice = await box(undo(page));
+    const notice = await atRest(undo(page));
     expect(await boxes(places(main)), 'nothing moves for it').toEqual(before);
     for (const place of before) expect(apart(notice, place)).toBe(true);
     const bar = await box(page.getByRole('contentinfo'));
@@ -186,6 +214,118 @@ for (const [width, height, high] of [[320, 640, true], [360, 560, true], [600, 6
     else expect(notice.y + notice.height).toBeCloseTo(bar.y - 16, 0);
   });
 }
+
+// Phones on their side with the bar of the browser. There is not always a place that is free.
+for (const [width, height] of [[844, 330], [915, 350], [568, 320]] as const) {
+  test(`however far Discover is scrolled, Undo hides as little of the buttons as it can at ${width} by ${height}`, async ({ context, page }) => {
+    await page.setViewportSize({ width, height });
+    await openDiscover(context, page);
+    const main = page.getByRole('main');
+    const row = main.locator('[data-decision]').first();
+    const scroll = (to: number) => row.evaluate((node, to) => {
+      let up = node.parentElement!;
+      while (up.parentElement && !(/auto|scroll/.test(getComputedStyle(up).overflowY) && up.scrollHeight > up.clientHeight)) up = up.parentElement;
+      up.scrollTop = to;
+      return up.scrollTop;
+    }, to);
+    const bar = await box(page.getByRole('contentinfo'));
+    let free = 0;
+    for (let to = 0; await scroll(to) >= to - 1 && (await box(row)).y > 60; to += 24) {
+      // Not a real press, that would scroll the page.
+      await expect(async () => {
+        await places(main).first().evaluate((button: HTMLElement) => button.click());
+        await expect(undo(page)).toBeVisible({ timeout: 300 });
+      }).toPass();
+      const [notice, buttons] = [await atRest(undo(page)), await box(row)];
+      const hidden = (y: number) => (apart(notice, { ...buttons, y: notice.y }) ? 0
+        : Math.max(0, Math.min(y + notice.height + 8, buttons.y + buttons.height) - Math.max(y - 8, buttons.y)));
+      const least = Math.min(hidden(64), hidden(bar.y - 16 - notice.height));
+      expect(hidden(notice.y), `scrolled ${to}: ${JSON.stringify({ notice, buttons })}`).toBeLessThanOrEqual(least + 1);
+      if (least === 0) free += 1;
+      await undo(page).getByRole('button').click();
+      await expect(undo(page)).toHaveCount(0);
+      await expect(main.getByText('Paper Lanterns')).toBeVisible();
+    }
+    expect(free).toBeGreaterThan(0);
+  });
+}
+
+for (const [width, height, locale, title] of [
+  [568, 320, 'en', 'Winter Nocturne'], [568, 320, 'de', 'Winter Nocturne'], [568, 320, 'fr', 'Winter Nocturne'],
+  [568, 320, 'es', 'Winter Nocturne'], [568, 320, 'ru', 'Winter Nocturne'], [480, 320, 'ru', 'Winter Nocturne'],
+  [568, 320, 'de', 'The Lights Across the Water All Night Long and Then Some More of Them'],
+] as const) {
+  test.describe(`a phone on its side with ${width} px in ${locale}`, () => {
+    test.use({ locale, viewport: { width, height } });
+
+    test(`Undo names "${title.slice(0, 15)}" in whole rows`, async ({ context, page }) => {
+      await openDiscover(context, page, { title });
+      const sheet = await openPlayer(page, locale, title);
+      await places(sheet).first().click();
+      await atRest(undo(page));
+      const says = undo(page).locator('p');
+      await expect(says).toHaveText(words(locale)['undo.dropped']!.replace('{title}', title));
+      const rows = await says.evaluate((node) => {
+        const { paddingTop, paddingBottom } = getComputedStyle(node);
+        return { shown: node.clientHeight / 20, all: node.scrollHeight / 20, padding: paddingTop + paddingBottom };
+      });
+      expect(rows.padding, 'no further row shows in the padding').toBe('0px0px');
+      expect(rows.shown).toBe(Math.min(rows.all, 3));
+      if (title === 'Winter Nocturne') expect(rows.all, 'the name is whole').toBeLessThanOrEqual(3);
+      const [text, button, notice, art] = [
+        await box(says), await box(undo(page).getByRole('button')), await box(undo(page)), await box(cover(sheet).locator('..')),
+      ];
+      expect(button.y, 'the button stands under the words').toBeGreaterThanOrEqual(text.y + text.height);
+      expect(button.height).toBeGreaterThanOrEqual(44);
+      expect(notice.x + notice.width).toBeLessThanOrEqual(art.x + art.width + 1);
+      for (const place of await boxes(places(sheet))) expect(apart(notice, place)).toBe(true);
+    });
+  });
+}
+
+for (const [width, height, locale] of [[390, 844, 'de'], [320, 568, 'ru'], [390, 844, 'en']] as const) {
+  test.describe(`the full player of ${width} px in ${locale}`, () => {
+    test.use({ locale, viewport: { width, height } });
+
+    test('a refusal stands below Undo, which stays where it is', async ({ context, page }) => {
+      const server = await openDiscover(context, page);
+      const sheet = await openPlayer(page, locale);
+      await places(sheet).first().click();
+      await expect(sheet.getByRole('heading', { name: 'Moth Lantern' })).toBeVisible();
+      const stands = await atRest(undo(page));
+      server.refuses = true;
+      const said = page.locator('#soulbeet-notice');
+      await pressUntil(places(sheet).nth(2), said);
+      await expect(said).toContainText('Moth Lantern');
+      const refusal = await atRest(said);
+      expect(await box(undo(page)), 'Undo does not move').toEqual(stands);
+      expect(refusal.y, 'the refusal stands 8 below').toBeCloseTo(stands.y + stands.height + 8, 0);
+    });
+  });
+}
+
+test('the player closes when the window is wide enough for the bar, and Back is free again', async ({ context, page }) => {
+  await page.addInitScript(() => {
+    const open: object[] = [];
+    Object.assign(window, {
+      waiting: () => open.length,
+      CloseWatcher: class {
+        constructor() { open.push(this); }
+        destroy() { if (open.includes(this)) open.splice(open.indexOf(this), 1); }
+      },
+    });
+  });
+  const waiting = () => page.evaluate(() => (window as unknown as { waiting: () => number }).waiting());
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openDiscover(context, page);
+  await openPlayer(page);
+  expect(await waiting()).toBe(1);
+  await page.setViewportSize({ width: 639, height: 400 });
+  await expect(page.getByRole('dialog', { name: 'Now Playing' })).toBeVisible();
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(page.getByRole('dialog', { name: 'Now Playing', includeHidden: true })).toHaveCount(0);
+  await expect.poll(waiting).toBe(0);
+});
 
 test('closing a sheet closes the one on top and gives the focus back', async ({ context, page }) => {
   // A browser that tells the page about Back. The newest one that is left is asked first.
@@ -273,7 +413,9 @@ test('on a phone on its side a soft edge says that there is more below the choic
   await expect.poll(mask).toBe('none');
 });
 
-for (const [width, locale] of [[320, 'en'], [320, 'de'], [320, 'ru'], [360, 'de'], [360, 'ru']] as const) {
+for (const [width, locale] of [
+  [320, 'en'], [320, 'de'], [320, 'ru'], [360, 'de'], [360, 'ru'], [411, 'es'], [412, 'es'], [415, 'es'], [416, 'es'],
+] as const) {
   test.describe(`the bar of a phone of ${width} px in ${locale}`, () => {
     test.use({ locale, viewport: { width, height: 640 } });
 
@@ -315,21 +457,32 @@ for (const [width, locale] of [[320, 'en'], [320, 'de'], [320, 'ru'], [360, 'de'
   });
 }
 
-for (const [width, height] of [[768, 1000], [1440, 900]] as const) {
-  test(`the wide card has the same room above and below at ${width} px`, async ({ context, page }) => {
-    await page.setViewportSize({ width, height });
-    await openDiscover(context, page, { reason: 'A long and winding reason that needs more than one line of the card on Discover, said once more' });
+for (const [width, reason] of [[900, true], [1280, true], [1440, true], [900, false], [1440, false]] as const) {
+  test(`the wide card has the cover, the words and the buttons on one middle at ${width} px ${reason ? 'with' : 'without'} a reason`, async ({ context, page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const why = 'A long and winding reason that needs more than one line of the card on Discover, said once more';
+    await openDiscover(context, page, reason ? { reason: why } : {});
     const main = page.getByRole('main');
-    const reason = main.getByText('A long and winding reason');
-    await expect(reason).toHaveAttribute('title', /said once more/);
-    expect((await box(reason)).height).toBeCloseTo(18, 0);
-    const picture = await box(main.getByRole('button', { name: /^Play Paper Lanterns/ }));
-    const card = await main.getByRole('button', { name: /^Play Paper Lanterns/ })
-      .evaluate((node) => node.parentElement!.parentElement!.getBoundingClientRect().toJSON() as { y: number; height: number });
-    const decision = await box(main.locator('[data-decision]').first());
-    if (decision.y < picture.y + picture.height) {
-      expect(Math.abs((decision.y - card.y) - (card.y + card.height - decision.y - decision.height))).toBeLessThanOrEqual(1);
-      expect(card.height).toBeLessThanOrEqual(124);
+    const art = main.getByRole('button', { name: /^Play Paper Lanterns/ });
+    const picture = await box(art);
+    const card = await art.evaluate((node) => node.parentElement!.parentElement!.getBoundingClientRect().toJSON() as { y: number; height: number });
+    const wordsAt = await art.evaluate((node) => {
+      const lines = Array.from(node.nextElementSibling!.children).filter((line) => line.getBoundingClientRect().height > 0);
+      const [first, last] = [lines[0]!.getBoundingClientRect(), lines.at(-1)!.getBoundingClientRect()];
+      return { y: first.y, height: last.bottom - first.y };
+    });
+    const buttons = await box(main.locator('[data-decision]').first());
+    expect(card.height).toBeCloseTo(110, 0);
+    expect(picture.y - card.y, 'above the cover').toBeCloseTo(17, 0);
+    expect(card.y + card.height - picture.y - picture.height, 'below the cover').toBeCloseTo(17, 0);
+    expect(wordsAt.height).toBeCloseTo(reason ? 76 : 58, 0);
+    const middle = picture.y + picture.height / 2;
+    expect(wordsAt.y + wordsAt.height / 2).toBeCloseTo(middle, 0);
+    expect(buttons.y + buttons.height / 2).toBeCloseTo(middle, 0);
+    if (reason) {
+      const line = main.getByText('A long and winding reason');
+      await expect(line).toHaveAttribute('title', /said once more/);
+      expect((await box(line)).height).toBeCloseTo(18, 0);
     }
   });
 }
@@ -368,9 +521,7 @@ test.describe('in German', () => {
     await expect(said('player.keep_failed')).toBeVisible();
     expect(await said('player.keep_failed').evaluate((node) => node.scrollHeight - node.clientHeight)).toBeLessThanOrEqual(1);
     server.refuses = false;
-    await page.waitForTimeout(700);
-    await places(sheet).nth(2).click();
-    await expect(places(sheet).nth(2)).toHaveAccessibleName(text['player.radio']!);
+    await pressUntil(places(sheet).nth(2), sheet.getByRole('button', { name: text['player.radio']! }));
     server.refuses = true;
     await places(sheet).nth(1).click();
     await expect(said('player.favorite_failed')).toBeVisible();
