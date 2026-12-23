@@ -1195,6 +1195,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     internal var enqueueTracksLastLocalAction: (List<FfiTrack>, Set<String>, String?) -> Unit =
         { tracks, offlineIds, label -> mediaBridge.enqueueLast(tracks, offlineIds, label) }
     internal var remoteCommandSender: (FfiConnectCommand) -> Unit = { sendRemoteCommand(it) }
+    internal var toggleStarHere: suspend (String) -> Boolean = {
+        mediaBridge.sendCustomActionAndAwait(AutoCustomActions.ACTION_STAR_TOGGLE, it)
+    }
     internal var scheduleShareNotificationWorkAction: () -> Unit =
         { ShareNotificationWorkScheduler.schedulePeriodic(appContext) }
     internal var cancelShareNotificationWorkAction: () -> Unit =
@@ -6555,8 +6558,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         viewModelScope.launch {
-            val handledBySession = if (_uiState.value.playback.currentTrackId == trackId) {
-                mediaBridge.sendCustomActionAndAwait(AutoCustomActions.ACTION_STAR_TOGGLE, trackId)
+            // The player here would turn its own state around, and the listener saw the other device.
+            val shownHere = !prevState.isRemoteControlling && _uiState.value.playback.currentTrackId == trackId
+            val handledBySession = if (shownHere) {
+                toggleStarHere(trackId)
             } else {
                 false
             }

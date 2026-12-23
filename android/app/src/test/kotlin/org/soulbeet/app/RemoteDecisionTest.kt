@@ -34,6 +34,7 @@ import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.core.FfiOutboxRow
 import org.soulbeet.core.FfiPlaybackSnapshot
+import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.SongDecisionLock.Companion.NEXT_SONG_LOCK_MS
 
 /** Drop, Keep, the favorite, the stars and Undo while this phone controls a TV. */
@@ -216,5 +217,34 @@ class RemoteDecisionTest {
         core.refusedMutations = listOf(FfiOutboxRow(1L, "key", "keep", "a", "{}", 0L, 1L, "gone", 0L, true))
         vm.giveBackRefusedKeeps()
         assertTrue(vm.uiState.value.effectivePlayback.isPendingDiscovery)
+    }
+
+    @Test
+    fun theHeartChangesWhatTheListenerSeesAndNotTheSongThatIsPausedHere() = controlling {
+        val here = mutableListOf<String>()
+        vm.toggleStarHere = { here.add(it) }
+        controlTv(snapshot(listOf("a"), pending = false))
+        for (shown in listOf(true, false)) {
+            vm.updateUiStateForTest {
+                it.copy(
+                    playback = MediaPlaybackUiState(currentTrackId = "a", isStarred = !shown),
+                    remoteTrackDetails = sampleTrack("a", "a", "Artist").copy(starred = shown),
+                )
+            }
+            press(SongDecision.FAVORITE)
+            runCurrent()
+        }
+        assertEquals(emptyList<String>(), here)
+        assertEquals(
+            listOf(FfiOutboxMutation.Unstar("a", null), FfiOutboxMutation.Star("a", null)),
+            core.enqueuedMutations,
+        )
+
+        vm.switchToLocalControl()
+        runCurrent()
+        vm.updateUiStateForTest { it.copy(playback = MediaPlaybackUiState(currentTrackId = "a")) }
+        press(SongDecision.FAVORITE)
+        runCurrent()
+        assertEquals("the player here answers for its own song", listOf("a"), here)
     }
 }
