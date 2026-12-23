@@ -3064,6 +3064,8 @@ fn spawn_studio_task<T: 'static>(
     owner: Signal<T>,
     task: impl std::future::Future<Output = ()> + 'static,
 ) {
+    // In a debug build each call on the way down copies the whole task, 2 MB for a heart.
+    let task = Box::pin(task);
     dioxus::core::Runtime::current().in_scope(owner.origin_scope(), || spawn(task));
 }
 
