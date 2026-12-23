@@ -3,6 +3,7 @@
 
 import { expect, test, type Page, type Route } from '@playwright/test';
 import { freshSession } from '../helpers/app.js';
+import { words } from '../helpers/discover.js';
 
 const FIRST = 'Paper Lanterns';
 const SECOND = 'Harbor Lights';
@@ -309,6 +310,7 @@ test('an attempt leaves the line of a Discovery song as it was where the words d
     return (await page.screenshot({ clip: (await says(page, 'Static Harbor').boundingBox())!, animations: 'disabled' })).toString('base64');
   };
   const playing = await line();
+  await page.setViewportSize({ width: 768, height: 800 });
   Object.assign(stage.server, { stream: 'refused', details: 'waits' });
   await button(page, 'Next track').click();
   await button(page, 'Previous track').click();
@@ -481,6 +483,8 @@ test('a late answer still counts after Retry has asked again', async ({ context,
   expect(stage.soulbeet.questions).toBe(2);
 });
 
+const favorites = (page: Page) => page.getByRole('list', { name: words('en')['home.starred_tracks_aria']! });
+
 /** Playlists, recent albums and starred songs, each with one entry. */
 async function stageLists(page: Page) {
   const lists: Record<string, object> = {
@@ -494,7 +498,7 @@ async function stageLists(page: Page) {
 }
 
 async function showsTheLists(page: Page) {
-  await expect(page.getByRole('list', { name: 'Starred tracks' })).toContainText('Low Tide Lights');
+  await expect(favorites(page)).toContainText('Low Tide Lights');
   await expect(page.getByRole('main')).toContainText('Night Garden');
   await expect(page.getByRole('complementary').first()).toContainText('Slow Evenings');
 }
@@ -513,7 +517,7 @@ for (const [first, title] of [
     stage.soulbeet.next = first === 'fails' ? 'fails once' : 'waits';
     await page.goto('/');
     await expect(says(page, 'Server not answering')).toBeVisible(AFTER_THE_WAIT);
-    await expect(page.getByRole('list', { name: 'Starred tracks' })).toHaveCount(0);
+    await expect(favorites(page)).toHaveCount(0);
 
     stage.soulbeet.next = first === 'answers late' ? 'waits' : 'answers';
     stage.soulbeet.questions = 0;
