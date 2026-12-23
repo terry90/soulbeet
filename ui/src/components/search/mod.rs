@@ -1,5 +1,7 @@
 mod album_asks;
-pub use album_asks::{use_album_asks, use_album_asks_provider, AlbumAsks, LibraryAlbum};
+pub use album_asks::{
+    search_for_album, use_album_asks, use_album_asks_provider, AlbumAsks, LibraryAlbum,
+};
 
 mod catalog;
 pub use catalog::{focus_if, CatalogSlot, CatalogSubheading, SearchBack, SearchHeading};

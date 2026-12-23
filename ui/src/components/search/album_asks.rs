@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use dioxus::prelude::*;
 use shared::download::{AutoDownloadEvent, DownloadableGroup, ManualReason};
 use shared::metadata::CatalogAlbum;
-use shared::search_norm::{album_dedup_key, canonical_album_key, canonical_artist_key};
+use shared::search_norm::{album_dedup_key, canonical_artist_key};
 use shared::standing::{has_whole_album, Asked, OnItsWay};
 
 use super::catalog_view::{catalog_state, CatalogState};
@@ -71,6 +71,25 @@ pub struct LibraryAlbum {
     pub artist: String,
     pub title: String,
     pub songs: u32,
+}
+
+/// The editions of an album that the library has. A search finds names as they are written and not
+/// folded, so it asks for the artist, and for the title only when that finds nothing of the album.
+/// None when the library cannot be asked.
+pub async fn search_for_album<T, F: std::future::Future<Output = Option<Vec<T>>>>(
+    artist: &str,
+    title: &str,
+    look: impl Fn(String) -> F,
+    names: impl Fn(&T) -> (String, String),
+) -> Option<Vec<T>> {
+    let wanted = album_dedup_key(artist, title);
+    let mut found = look(artist.to_string()).await?;
+    found.retain(|album| names(album) == wanted);
+    if found.is_empty() {
+        found = look(title.to_string()).await?;
+        found.retain(|album| names(album) == wanted);
+    }
+    Some(found)
 }
 
 /// Belongs to the shell, so an answer counts after Search was left.
@@ -226,9 +245,15 @@ impl AlbumAsks {
         let turn = self.next_turn();
         let (mut library, looks) = (self.library, self.looks);
         self.run.call(Box::pin(async move {
-            // The library may have another edition of the album.
-            let text = title.as_deref().map(canonical_album_key);
-            let Some(found) = self.look.call(text.unwrap_or_else(|| artist.clone())).await else {
+            let found = match &title {
+                Some(title) => {
+                    let names = |album: &LibraryAlbum| album_dedup_key(&album.artist, &album.title);
+                    search_for_album(&artist, title, |text| self.look.call(text), names).await
+                }
+                None => self.look.call(artist.clone()).await,
+            };
+            // Finding nothing does not unsay what was found before.
+            let Some(found) = found.filter(|found| !found.is_empty()) else {
                 return;
             };
             if turn < *looks.peek() {
@@ -425,8 +450,13 @@ mod tests {
             SENT.with_borrow_mut(|sent| sent.push(tx));
             Box::pin(async move { rx.await.unwrap_or(Err("gone".into())) })
         });
-        let look = use_callback(|_| -> Pending<Option<Vec<LibraryAlbum>>> {
-            Box::pin(std::future::ready(Some(LIBRARY.with_borrow(Clone::clone))))
+        // As Navidrome searches: nothing under two bytes, else the text as it is written.
+        let look = use_callback(|text: String| -> Pending<Option<Vec<LibraryAlbum>>> {
+            let mut found = LIBRARY.with_borrow(Clone::clone);
+            found.retain(|album| {
+                text.len() >= 2 && (album.artist.contains(&text) || album.title.contains(&text))
+            });
+            Box::pin(std::future::ready(Some(found)))
         });
         let asks = use_album_asks_provider(notice, send, look, use_signal(Vec::new));
         ASKS.set(Some(asks));
@@ -661,4 +691,37 @@ mod tests {
         assert_eq!(state(1, None), CatalogSlot::Ready);
         LIBRARY.take();
     }
+
+    #[tokio::test]
+    async fn the_library_is_found_under_the_names_as_they_are_written() {
+        let mut dom = start();
+        let titles = ["1", "\u{bc24}\u{d3b8}\u{c9c0}"];
+        LIBRARY.set(
+            titles
+                .iter()
+                .map(|title| LibraryAlbum {
+                    artist: "Static Harbor".into(),
+                    title: (*title).into(),
+                    songs: 8,
+                })
+                .collect(),
+        );
+        let slot = |dom: &mut VirtualDom, title: &str| {
+            let mut slot = None;
+            with(dom, |asks| slot = Some(asks.state(&album(title), &OnItsWay::default()).slot));
+            slot.unwrap()
+        };
+        for title in titles {
+            with(&mut dom, |asks| asks.look_up("Static Harbor".into(), Some(title.into())));
+            assert_eq!(slot(&mut dom, title), CatalogSlot::Ready, "{title}");
+        }
+        LIBRARY.take();
+        for title in titles {
+            with(&mut dom, |asks| asks.look_up("Static Harbor".into(), Some(title.into())));
+            assert_eq!(slot(&mut dom, title), CatalogSlot::Ready, "{title} was known");
+        }
+        with(&mut dom, |asks| asks.look_up("Static Harbor".into(), None));
+        assert_eq!(slot(&mut dom, "1"), CatalogSlot::Ready, "an empty answer");
+    }
+
 }

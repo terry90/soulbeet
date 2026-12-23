@@ -27,7 +27,7 @@ use shared::standing::{has_whole_album, OnItsWay};
 use soulbeet_i18n::use_i18n;
 use ui::{
     bare_album, friendly_error, use_album_asks, use_folder_answer, use_player, use_search_commands,
-    use_system_health, AlbumEditionsPickerModal, CatalogActions, CatalogAlbumPage,
+    use_system_health, search_for_album, AlbumEditionsPickerModal, CatalogActions, CatalogAlbumPage,
     CatalogArtistPage, CatalogResults, CatalogSlot, CatalogSongPage, DownloadOptions, FolderCheck,
     IconCheck, IconMusic, IconSearch, PlayerTrack, SearchBack, SearchCommandSet, SearchField,
     SearchFilter, SearchHead, SearchPrefill, SearchReset, SearchTabs, SystemStatus,
@@ -1164,12 +1164,14 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         };
         let choice = player.music_choice();
         spawn(async move {
-            let wanted = album_dedup_key(&album.artist, &album.title);
-            let found = find_albums(&info, &wanted.1).await.unwrap_or_default();
+            let look = |text: String| {
+                let info = info.clone();
+                async move { find_albums(&info, &text).await.ok() }
+            };
+            let names = |owned: &SubsonicAlbumSummary| album_dedup_key(&owned.artist, &owned.name);
+            let found = search_for_album(&album.artist, &album.title, look, names).await;
             // The one with the most songs, when there are more editions of it.
-            let owned = (found.into_iter())
-                .filter(|owned| album_dedup_key(&owned.artist, &owned.name) == wanted)
-                .max_by_key(|owned| owned.song_count);
+            let owned = (found.into_iter().flatten()).max_by_key(|owned| owned.song_count);
             match owned {
                 Some(owned) if player.music_choice() == choice => play_local_album.call(owned.id),
                 Some(_) => {}
