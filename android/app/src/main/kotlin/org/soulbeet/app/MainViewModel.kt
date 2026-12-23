@@ -9452,6 +9452,7 @@ class MainViewModel @JvmOverloads constructor(
             return
         }
         if (!tryAcquirePlaylistMutation()) return
+        val session = sessionGen.get()
         viewModelScope.launch {
             try {
                 val result = apiClient.createPlaylist(
@@ -9478,7 +9479,7 @@ class MainViewModel @JvmOverloads constructor(
                     },
                 )
             } finally {
-                _uiState.update { it.copy(playlistMutationInFlight = false) }
+                if (sessionGen.get() == session) _uiState.update { it.copy(playlistMutationInFlight = false) }
             }
         }
     }
@@ -9501,6 +9502,7 @@ class MainViewModel @JvmOverloads constructor(
         val state = _uiState.value
         val dialog = state.saveQueue ?: return
         if (dialog.saving || dialog.blocked != null || name.isBlank() || !tryAcquirePlaylistMutation()) return
+        val session = sessionGen.get()
         _uiState.update { it.copy(saveQueue = dialog.copy(saving = true, error = null)) }
         viewModelScope.launch {
             try {
@@ -9518,7 +9520,7 @@ class MainViewModel @JvmOverloads constructor(
                     },
                 )
             } finally {
-                _uiState.update { it.copy(playlistMutationInFlight = false) }
+                if (sessionGen.get() == session) _uiState.update { it.copy(playlistMutationInFlight = false) }
             }
         }
     }
@@ -9535,6 +9537,7 @@ class MainViewModel @JvmOverloads constructor(
             return
         }
         if (!tryAcquirePlaylistMutation()) return
+        val session = sessionGen.get()
         viewModelScope.launch {
             try {
                 val result = apiClient.updatePlaylist(
@@ -9579,7 +9582,7 @@ class MainViewModel @JvmOverloads constructor(
                     },
                 )
             } finally {
-                _uiState.update { it.copy(playlistMutationInFlight = false) }
+                if (sessionGen.get() == session) _uiState.update { it.copy(playlistMutationInFlight = false) }
             }
         }
     }
@@ -9591,6 +9594,7 @@ class MainViewModel @JvmOverloads constructor(
             return false
         }
         if (!tryAcquirePlaylistMutation()) return false
+        val session = sessionGen.get()
         _uiState.update { it.copy(deletingPlaylistId = playlistId) }
         viewModelScope.launch {
             try {
@@ -9643,7 +9647,7 @@ class MainViewModel @JvmOverloads constructor(
                     },
                 )
             } finally {
-                _uiState.update { state ->
+                if (sessionGen.get() == session) _uiState.update { state ->
                     state.copy(
                         playlistMutationInFlight = false,
                         deletingPlaylistId = if (state.deletingPlaylistId == playlistId) null else state.deletingPlaylistId,
@@ -9665,6 +9669,7 @@ class MainViewModel @JvmOverloads constructor(
             return
         }
         if (!tryAcquirePlaylistMutation()) return
+        val session = sessionGen.get()
         viewModelScope.launch {
             try {
                 val result = apiClient.addPlaylistTracks(cfg, playlist.id, songs.songIds)
@@ -9681,7 +9686,7 @@ class MainViewModel @JvmOverloads constructor(
                     },
                 )
             } finally {
-                _uiState.update { it.copy(playlistMutationInFlight = false) }
+                if (sessionGen.get() == session) _uiState.update { it.copy(playlistMutationInFlight = false) }
             }
         }
     }
@@ -9697,6 +9702,7 @@ class MainViewModel @JvmOverloads constructor(
             return
         }
         if (!tryAcquirePlaylistMutation()) return
+        val session = sessionGen.get()
         val openGen = containerDetailGeneration.get()
         var removedEntries: List<Pair<Int, FfiTrack>> = emptyList()
         _uiState.update { state ->
@@ -9754,7 +9760,7 @@ class MainViewModel @JvmOverloads constructor(
                     },
                 )
             } finally {
-                _uiState.update { it.copy(playlistMutationInFlight = false) }
+                if (sessionGen.get() == session) _uiState.update { it.copy(playlistMutationInFlight = false) }
             }
         }
     }

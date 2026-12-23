@@ -27,6 +27,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.soulbeet.app.data.AppPreferencesStore
+import org.soulbeet.app.data.ResolvedShareUrlUi
 import org.soulbeet.app.data.SignInPlace
 import org.soulbeet.app.data.SoulbeetApiClient
 import org.soulbeet.app.data.StoredAuthKind
@@ -37,6 +38,7 @@ import org.soulbeet.core.FfiConnectEvent
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.core.FfiOutboxMutation
+import org.soulbeet.core.FfiPlaylist
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
@@ -297,6 +299,49 @@ class SignOutTest {
         assertEquals("ben", prefs.getSnapshot().username)
         assertTrue(prefs.getSnapshot().isConfigured)
         assertEquals("ben", vm.uiState.value.config.username)
+    }
+
+    @Test
+    fun anAnswerForTheOldAccountIsToldToNobody() = runTest(dispatcher) {
+        val shared = ResolvedShareUrlUi.Track("deezer", "https://deezer.example/track/7", "Fen", "Tin Roof")
+        val playlist = FfiPlaylist(
+            id = "p", name = "Rain", comment = null, owner = "anna", songCount = 1L, durationSecs = 1L, coverArtId = null,
+            isSmart = false, kind = "user", slug = null, changedAt = null, offlinePriority = false, updatedAt = 0L,
+        )
+        val late = listOf<Triple<String, String, (MainViewModel) -> Unit>>(
+            Triple("a new playlist", "/api/playlists/create") { it.createPlaylist("Rain") },
+            Triple("a new name", "/api/playlists/update") { it.updatePlaylist("p", "Rain", null) },
+            Triple("a deleted playlist", "/api/playlists/delete") { it.deletePlaylist("p", "Rain") },
+            Triple("songs for a playlist", "/api/playlists/add-tracks") {
+                it.addToPlaylist(playlist, PlaylistAddition("Moth Lantern", "Hollow Pines", listOf("a")))
+            },
+            Triple("a song out of a playlist", "/api/playlists/remove-tracks") { it.removeTrackFromPlaylist("p", song) },
+            Triple("a shared song", "/api/acquire-and-play") { it.addSharedTrackToLibrary(shared) },
+            Triple("a song of the catalog", "/api/acquire-and-play") { it.getRemoteTrack(catalogSong("Tin Roof"), play = true) },
+        )
+        val vm = start()
+        val told = late.mapNotNull { (what, path, press) ->
+            val answer = hold(path)
+            asked.clear()
+            vm.dismissNotice()
+            press(vm)
+            waitFor(what) { path in asked }
+            vm.disconnectSession()
+            ends(vm)
+            vm.dismissNotice()
+            signIn(vm, "ben", core())
+            vm.updateUiStateForTest { it.copy(playlistMutationInFlight = true) }
+            answer.countDown()
+            held.remove(path)
+            Thread.sleep(50)
+            settles()
+            val shown = vm.uiState.value
+            vm.updateUiStateForTest { it.copy(playlistMutationInFlight = false) }
+            signIn(vm, "anna", core())
+            shown.notice?.let { "$what: ${it.message}" } ?: "$what ended a change of ben".takeUnless { shown.playlistMutationInFlight }
+        }
+        assertEquals(emptyList<String>(), told)
+        assertEquals(0, starts)
     }
 
     @Test
