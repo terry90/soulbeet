@@ -153,7 +153,6 @@ impl Controller {
         });
         this.session.add(&this);
         this.check();
-        this.check_folder();
         if must_search {
             this.search(SearchFor::Page);
         }
@@ -192,8 +191,8 @@ impl Controller {
         let (this, server) = (Arc::downgrade(self), self.server.clone());
         self.runtime.spawn(async move {
             let Some(server) = server else { return };
-            if let (Ok(false), Some(this)) = (server.has_folder().await, this.upgrade()) {
-                this.change(|pick, _| pick.set_folder_missing(true));
+            if let (Ok(has), Some(this)) = (server.has_folder().await, this.upgrade()) {
+                this.change(|pick, _| pick.set_folder_missing(!has));
             }
         });
     }
@@ -294,6 +293,7 @@ impl Controller {
             pick.search_opened(whose);
             whose
         });
+        self.check_folder();
         self.search(whose);
     }
 
@@ -377,7 +377,25 @@ impl Controller {
         self.listener.on_answered(queued);
     }
 
-    /// The listener opens the page once more, or puts it away.
+    /// The listener opens the page once more, maybe with what the server `found` since.
+    fn opens_again(self: &Arc<Self>, found: Option<(String, Vec<DownloadableGroup>)>) {
+        let has_nothing = self.change(|pick, _| {
+            if let Some((search_id, groups)) = found {
+                pick.show_found(&search_id, groups);
+            }
+            let has_nothing = pick.has_nothing();
+            if has_nothing {
+                pick.search_anew();
+            }
+            has_nothing
+        });
+        self.comes_into_sight(true);
+        if has_nothing {
+            self.search(SearchFor::Page);
+        }
+    }
+
+    /// The page is shown, or put away.
     fn comes_into_sight(self: &Arc<Self>, in_sight: bool) {
         self.in_sight.store(in_sight, Ordering::Relaxed);
         if in_sight {
@@ -385,11 +403,13 @@ impl Controller {
         }
     }
 
-    /// A song that failed since can be sent again, which only the server can say.
+    /// A song that failed since can be sent again, which only the server can say. The listener may
+    /// have a folder by now.
     fn check(self: &Arc<Self>) {
         locked(&self.session.record).check(self.now());
         self.look();
         self.watch();
+        self.check_folder();
     }
 
     /// Looks at Transfers and at the clock each second while a page waits for either, and asks the

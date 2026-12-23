@@ -32,7 +32,8 @@ pub struct PickServer {
     /// The ids of the services that are on, none when nobody can say.
     pub services: Callback<(), Pending<Vec<String>>>,
     pub takes_lossy: Callback<(), Pending<bool>>,
-    pub has_folder: Callback<(), Pending<bool>>,
+    /// None when nobody can say.
+    pub has_folder: Callback<(), Pending<Option<bool>>>,
     /// Gives the id of the search, or none when the service did not answer.
     pub start: Callback<DownloadQuery, Pending<Option<String>>>,
     pub poll: Callback<String, Pending<Option<SearchResult>>>,
@@ -323,8 +324,24 @@ impl PickHandle {
         *views.write() += 1;
         self.take_message_back();
         // It is drawn just now, and news may close it.
-        let session = self.session;
-        session.run.call(Box::pin(async move { session.check() }));
+        let this = *self;
+        (self.session.run).call(Box::pin(async move { this.check() }));
+    }
+
+    /// Asks what may have changed while nobody saw the page.
+    fn check(&self) {
+        self.session.check();
+        self.check_folder();
+    }
+
+    fn check_folder(&self) {
+        let (this, open) = (*self, *self.open.peek());
+        let Some(round) = open else { return };
+        self.session.run.call(Box::pin(async move {
+            if let Some(has) = this.session.server.has_folder.call(()).await {
+                this.change(round, |page| page.pick.set_folder_missing(!has));
+            }
+        }));
     }
 
     fn take_message_back(&self) {
@@ -352,10 +369,11 @@ impl PickHandle {
         let round = match self.known(&query) {
             Some(round) => {
                 self.show(round);
-                if !self.stays {
+                let has_nothing = self.change(round, |page| page.pick.has_nothing());
+                if !self.stays && has_nothing != Some(true) {
                     return;
                 }
-                // Here a search was asked for, not a page.
+                // A search was asked for, not a page, or there is no page to come back to.
                 self.change(round, |page| {
                     page.among = among;
                     page.searches += 1;
@@ -380,7 +398,13 @@ impl PickHandle {
         query: DownloadQuery,
     ) {
         match self.known(&query) {
-            Some(round) => self.show(round),
+            Some(round) => {
+                self.change(round, |page| {
+                    page.searches += 1;
+                    page.pick.show_found(search_id, groups);
+                });
+                self.show(round);
+            }
             None => {
                 self.add(SourcePick::with_found(search_id, groups), query, Vec::new());
             }
@@ -412,7 +436,7 @@ impl PickHandle {
         self.take_message_back();
         // Else it is done when a view shows it.
         if self.is_in_sight(round) {
-            self.session.check();
+            self.check();
         }
     }
 
@@ -430,12 +454,6 @@ impl PickHandle {
             heard: 0,
         });
         self.show(round);
-        let this = *self;
-        self.session.run.call(Box::pin(async move {
-            if !this.session.server.has_folder.call(()).await {
-                this.change(round, |page| page.pick.set_folder_missing(true));
-            }
-        }));
         round
     }
 
@@ -611,6 +629,7 @@ impl PickHandle {
             whose
         });
         if let Some(whose) = whose {
+            self.check_folder();
             self.search(round, whose);
         }
     }

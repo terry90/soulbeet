@@ -98,11 +98,11 @@ fn use_pick_server(studio: DesktopStudio) -> PickServer {
                 takes.await.unwrap_or(true)
             })
         }),
-        has_folder: use_callback(move |()| -> Pending<bool> {
-            Box::pin(async move {
-                let has = ask(studio, |sources| async move { sources.has_folder().await });
-                has.await.unwrap_or(true)
-            })
+        has_folder: use_callback(move |()| -> Pending<Option<bool>> {
+            Box::pin(ask(
+                studio,
+                |sources| async move { sources.has_folder().await },
+            ))
         }),
         start: use_callback(move |query: DownloadQuery| -> Pending<Option<String>> {
             Box::pin(ask(studio, |sources| async move {

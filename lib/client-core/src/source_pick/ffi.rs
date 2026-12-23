@@ -1,6 +1,6 @@
 //! The Download options page as Kotlin sees it.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use shared::backends;
 use shared::download::{DirectSearchScope, DownloadQuery, DownloadableGroup, DownloadableItem};
@@ -11,7 +11,7 @@ use shared::source_pick::{
     SongState, SourceSort,
 };
 
-use super::{App, Controller};
+use super::{locked, App, Controller};
 use crate::ffi::{FfiAcquireChoiceCandidate, FfiTransferProblem, SoulbeetCoreHandle};
 
 /// What sources are looked for.
@@ -186,7 +186,7 @@ pub trait SourcePickListener: Send + Sync {
 #[derive(uniffi::Object)]
 pub struct SourcePickHandle {
     page: Arc<Controller>,
-    earlier: Vec<FfiPickCard>,
+    earlier: Mutex<Vec<FfiPickCard>>,
 }
 
 #[uniffi::export]
@@ -209,7 +209,7 @@ impl SoulbeetCoreHandle {
         let page = Controller::open(target.into(), known.sources, known.among, app, listener);
         Arc::new(SourcePickHandle {
             page,
-            earlier: known.earlier,
+            earlier: Mutex::new(known.earlier),
         })
     }
 }
@@ -219,7 +219,7 @@ impl SourcePickHandle {
     pub fn view(&self) -> FfiPickView {
         let mut view = FfiPickView::from(self.page.view());
         if view.sources == 0 && view.other_source.is_none() {
-            view.earlier.clone_from(&self.earlier);
+            view.earlier.clone_from(&locked(&self.earlier));
         }
         view
     }
@@ -264,9 +264,14 @@ impl SourcePickHandle {
         self.page.takes_press(action.into())
     }
 
-    /// The listener opens the page once more.
-    pub fn opened_again(&self) {
-        self.page.comes_into_sight(true);
+    /// The listener opens the page once more, maybe with what the server `found` since.
+    pub fn opened_again(&self, found: Option<FfiPickFound>) {
+        let known = found.map(|found| known_from(Some(found)));
+        let sources = known.and_then(|known| {
+            *locked(&self.earlier) = known.earlier;
+            known.sources
+        });
+        self.page.opens_again(sources);
     }
 
     /// Nobody sees it any more, so it need not know at once what fails.

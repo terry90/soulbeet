@@ -205,13 +205,31 @@ impl SourcePick {
     /// A page with what a search of the server already found.
     pub fn with_found(search_id: &str, groups: Vec<DownloadableGroup>) -> Self {
         let mut pick = Self::default();
+        pick.show_found(search_id, groups);
+        pick
+    }
+
+    /// Shows what a search of the server already found in place of what was there, unless that is
+    /// what it shows.
+    pub fn show_found(&mut self, search_id: &str, groups: Vec<DownloadableGroup>) {
+        if (self.page.found.iter()).any(|found| found.search_id == search_id) {
+            return;
+        }
+        self.put_away();
         for group in groups {
-            pick.page
+            self.page
                 .add(search_id, facts::backend_id(&group).to_string(), group);
         }
-        pick.page.services = pick.services_of(&pick.page.found);
-        pick.page.asked = true;
-        pick
+        self.page.services = self.services_of(&self.page.found);
+        self.page.asked = true;
+    }
+
+    /// Its search is over and found nothing, so there is nothing to come back to.
+    pub fn has_nothing(&self) -> bool {
+        let is_running = |service: &Searched| service.state == SearchState::Running;
+        self.page.found.is_empty()
+            && !self.page.preparing
+            && !self.page.services.iter().any(is_running)
     }
 
     fn services_of(&self, found: &[Found]) -> Vec<Searched> {

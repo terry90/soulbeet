@@ -9,7 +9,7 @@ use shared::download::{
 };
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::metadata::Track;
-use shared::source_pick::{BarAction, SendRequest, SongState, SourceSort, Unanswered};
+use shared::source_pick::{BarAction, PickBar, SendRequest, SongState, SourceSort, Unanswered};
 
 use super::controller::AHEAD_MS;
 use super::*;
@@ -108,7 +108,9 @@ fn server() -> PickServer {
             Box::pin(async { [SOULSEEK, ARCHIVE, YOUTUBE].map(String::from).to_vec() })
         }),
         takes_lossy: use_callback(|()| -> Pending<bool> { Box::pin(async { LOSSY.get() }) }),
-        has_folder: use_callback(|()| -> Pending<bool> { Box::pin(async { FOLDER.get() }) }),
+        has_folder: use_callback(|()| -> Pending<Option<bool>> {
+            Box::pin(async { Some(FOLDER.get()) })
+        }),
         start: use_callback(|query: DownloadQuery| -> Pending<Option<String>> {
             Box::pin(async move {
                 let service = query.backend.clone().unwrap();
@@ -1099,6 +1101,100 @@ async fn a_direct_search_and_an_album_page_know_of_each_other() {
     assert_eq!(sent.len(), 1, "only the missing one: {sent:?}");
     answer(&mut dom, Ok(vec![EnqueueStatus::Enqueued]));
     assert_eq!((boxes(&dom), bar(&dom)), (0, vec!["Download".to_string()]));
+}
+
+#[tokio::test]
+async fn a_page_that_is_opened_again_asks_for_the_folder_again() {
+    let mut dom = page(false);
+    FOLDER.set(false);
+    open_album(&mut dom, "Driftwood Codes");
+    with_pick(&mut dom, |pick| pick.toggle_all(SOULSEEK_CARD));
+    assert!(html(&dom).contains("aria-disabled=true"));
+    // The listener makes one elsewhere, and comes back in one way or the other.
+    let comes_back: [fn(&mut VirtualDom); 3] = [
+        |dom| {
+            put_in_front(dom, false);
+            put_in_front(dom, true);
+        },
+        |dom| {
+            with_pick(dom, |pick| pick.close());
+            open_album(dom, "Driftwood Codes");
+        },
+        |dom| with_pick(dom, |pick| pick.search_again()),
+    ];
+    let is_missing = |dom: &mut VirtualDom| {
+        let view = with_pick(dom, |pick| pick.view()).unwrap();
+        matches!(
+            view.bar,
+            PickBar::Choose {
+                folder_missing: true,
+                ..
+            }
+        )
+    };
+    for comes_back in comes_back {
+        for has_folder in [true, false] {
+            FOLDER.set(has_folder);
+            comes_back(&mut dom);
+            assert_eq!(is_missing(&mut dom), !has_folder);
+        }
+    }
+}
+
+/// The services with a source on the page.
+fn services(dom: &mut VirtualDom) -> Vec<String> {
+    let view = with_pick(dom, |pick| pick.view()).unwrap();
+    view.cards
+        .into_iter()
+        .map(|card| card.service.name)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_page_opened_for_given_sources_shows_them() {
+    let mut dom = page(false);
+    let given = |pick: PickHandle, search: &str, service: &str| {
+        let found = vec![group(service, "found", 0.8)];
+        pick.open_found(search, found, album("Driftwood Codes"));
+    };
+    HOLD_SEARCHES.set(true);
+    open_album(&mut dom, "Driftwood Codes");
+    with_pick(&mut dom, |pick| pick.close());
+    with_pick(&mut dom, |pick| given(pick, "s1", YOUTUBE));
+    assert_eq!(services(&mut dom), ["YouTube Music"]);
+    HOLD_SEARCHES.set(false);
+    wake();
+    crate::settle(&mut dom);
+    let after = services(&mut dom);
+    assert_eq!(after, ["YouTube Music"], "the search before is over");
+
+    // They are what the page shows already.
+    with_pick(&mut dom, |pick| {
+        pick.toggle_all("ytdlp::found::Driftwood Codes")
+    });
+    with_pick(&mut dom, |pick| given(pick, "s1", YOUTUBE));
+    assert!(texts(&dom).contains(&"Download (3)".to_string()));
+    with_pick(&mut dom, |pick| given(pick, "s2", ARCHIVE));
+    assert_eq!(services(&mut dom), ["Internet Archive"]);
+}
+
+#[tokio::test]
+async fn a_page_with_nothing_in_it_is_searched_for_again() {
+    let mut dom = page(false);
+    let only_youtube = |dom: &mut VirtualDom| {
+        with_pick(dom, |pick| {
+            pick.open(album("Driftwood Codes"), vec![YOUTUBE.into()])
+        })
+    };
+    only_youtube(&mut dom);
+    let asked = || ASKED.with(|asked| asked.borrow().len());
+    assert_eq!((services(&mut dom).len(), asked()), (0, 1));
+    with_pick(&mut dom, |pick| pick.close());
+    open_album(&mut dom, "Driftwood Codes");
+    assert_eq!((services(&mut dom).len(), asked()), (2, 4));
+    with_pick(&mut dom, |pick| pick.close());
+    open_album(&mut dom, "Driftwood Codes");
+    assert_eq!(asked(), 4, "a page with sources comes back as it was");
 }
 
 #[tokio::test]

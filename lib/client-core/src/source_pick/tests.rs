@@ -22,6 +22,7 @@ struct Server {
     /// What became of each file whose answer got lost. An older server cannot say.
     knows: Arc<Mutex<Option<Value>>>,
     questions: Arc<Mutex<usize>>,
+    has_no_folder: Arc<Mutex<bool>>,
 }
 
 struct Told(mpsc::UnboundedSender<Option<FfiPickQueued>>);
@@ -68,12 +69,19 @@ impl Server {
                 get(|| async { Json(json!([{ "id": "slskd" }, { "id": "archive" }])) }),
             )
             .route("/api/settings", get(|| async { Json(json!({})) }))
-            .route("/api/folder", get(|| async { Json(json!({ "id": "f" })) }))
+            .route("/api/folder", get(Self::folder))
             .route("/api/download/search/start", post(Self::start))
             .route("/api/download/search/poll", post(Self::poll))
             .route("/api/downloads/queue", post(Self::queue))
             .route("/api/downloads/sent", post(Self::became))
             .with_state(self)
+    }
+
+    async fn folder(State(server): State<Self>) -> Json<Value> {
+        match *server.has_no_folder.lock().unwrap() {
+            true => Json(Value::Null),
+            false => Json(json!({ "id": "f" })),
+        }
     }
 
     async fn start(State(server): State<Self>, Json(body): Json<Value>) -> Json<Value> {
@@ -493,6 +501,73 @@ async fn a_change_in_transfers_asks_again_while_a_page_is_in_sight() {
     opened.page.in_sight.store(true, Ordering::Relaxed);
     changes(40_000).await;
     assert_eq!(*questions.lock().unwrap(), 1);
+}
+
+#[tokio::test]
+async fn a_page_that_is_opened_again_asks_for_the_folder_again() {
+    let opened = open(None, &[]).await;
+    opened.searched().await;
+    let is_missing = |view: &FfiPickView| {
+        matches!(
+            &view.bar,
+            FfiPickBar::Choose {
+                folder_missing: true,
+                ..
+            }
+        )
+    };
+    for has_no_folder in [true, false, true] {
+        *opened.server.has_no_folder.lock().unwrap() = has_no_folder;
+        opened.page.comes_into_sight(false);
+        opened.page.opens_again(None);
+        opened.until(|view| is_missing(view) == has_no_folder).await;
+    }
+    *opened.server.has_no_folder.lock().unwrap() = false;
+    opened.page.search_again();
+    opened.until(|view| !is_missing(view)).await;
+    assert_eq!(opened.server.asked().len(), 4, "searched for twice");
+}
+
+#[tokio::test]
+async fn a_page_that_is_opened_again_shows_what_the_server_found_since() {
+    let found = |service: &str| {
+        let found = FfiPickFound {
+            search_id: format!("found in {service}"),
+            candidates: vec![candidate(service, true)],
+        };
+        ffi::known_from(Some(found)).sources
+    };
+    let keys = |opened: &Opened| -> Vec<String> {
+        let view = FfiPickView::from(opened.page.view());
+        view.cards.into_iter().map(|card| card.key).collect()
+    };
+    let opened = open(None, &[]).await;
+    opened.searched().await;
+    opened.page.opens_again(found("archive"));
+    assert_eq!(keys(&opened), ["archive::archive_peer::archive"]);
+
+    // The same ones again take nothing back.
+    let ticked = |opened: &Opened| match FfiPickView::from(opened.page.view()).bar {
+        FfiPickBar::Choose { songs, .. } => songs,
+        bar => panic!("{bar:?}"),
+    };
+    (opened.page).change(|pick, record| pick.toggle_all(record, "archive::archive_peer::archive"));
+    opened.page.opens_again(found("archive"));
+    assert_eq!(ticked(&opened), 3);
+    opened.page.opens_again(found("slskd"));
+    assert_eq!(keys(&opened), ["slskd::slskd_peer::slskd"]);
+    assert_eq!(ticked(&opened), 0);
+}
+
+#[tokio::test]
+async fn a_page_with_nothing_in_it_is_searched_for_again() {
+    let opened = open(Some(("s".into(), Vec::new())), &[]).await;
+    assert_eq!(opened.server.asked(), [""; 0]);
+    opened.page.opens_again(None);
+    let view = opened.searched().await;
+    assert_eq!(view.sources, 2);
+    opened.page.opens_again(None);
+    assert_eq!(opened.server.asked(), ["archive", "slskd"]);
 }
 
 #[tokio::test]

@@ -107,10 +107,10 @@ fn use_pick_server() -> PickServer {
                 !settings.is_ok_and(|settings| never(settings.lossy_fallback))
             })
         }),
-        has_folder: use_callback(move |()| -> Pending<bool> {
+        has_folder: use_callback(move |()| -> Pending<Option<bool>> {
             Box::pin(async move {
                 let folder = auth.call(api::get_user_folder()).await;
-                !matches!(folder, Ok(None))
+                folder.ok().map(|folder| folder.is_some())
             })
         }),
         start: use_callback(move |query: DownloadQuery| -> Pending<Option<String>> {

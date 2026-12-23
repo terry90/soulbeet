@@ -53,7 +53,7 @@ class SourcePicks internal constructor(
     private val scope: CoroutineScope,
     private val onQueued: (SourcePickFor, FfiPickQueued) -> Unit,
 ) {
-    private inner class Page(val of: SourcePickFor) : SourcePickListener {
+    private inner class Page(var of: SourcePickFor) : SourcePickListener {
         lateinit var pick: SourcePickHandle
 
         override fun onChanged() {
@@ -106,10 +106,13 @@ class SourcePicks internal constructor(
         pages.values
             .filter { page -> (byItself || page.of.key != of.key) && !page.isUnderWay() }
             .forEach(::drop)
+        val found = of.earlier.takeIf { it.isNotEmpty() }?.let { FfiPickFound(of.searchId, it) }
         val kept = pages[of.key]
-        kept?.pick?.openedAgain()
+        // The listener asked for these sources, so an older page does not hide them.
+        val given = found?.takeUnless { byItself }
+        if (given != null) kept?.of = of
+        kept?.pick?.openedAgain(given)
         val page = kept ?: Page(of).also {
-            val found = of.earlier.takeIf { it.isNotEmpty() }?.let { FfiPickFound(of.searchId, it) }
             it.pick = core.openSourcePick(of.target, found, it)
             pages[of.key] = it
         }
