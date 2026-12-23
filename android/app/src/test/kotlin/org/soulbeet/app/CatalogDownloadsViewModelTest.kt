@@ -60,10 +60,7 @@ class CatalogDownloadsViewModelTest {
     private suspend fun viewModel(): MainViewModel {
         val answered = SoulbeetApiClient(OkHttpClient.Builder().addInterceptor(::answer).build())
         val vm = models.own(MainViewModel(ApplicationProvider.getApplicationContext<Application>(), answered))
-        vm.uiState.first { !it.isBooting }
-        // The saved settings arrive on their own and would sign the test out again.
-        ApplicationProvider.getApplicationContext<SoulbeetApplication>().preferencesStore.setOledMode(true)
-        vm.uiState.first { it.config.oledMode }
+        vm.hasStarted()
         vm.coreClientProvider = { core }
         vm.ioDispatcher = main
         vm.updateUiStateForTest {
@@ -328,6 +325,8 @@ class CatalogDownloadsViewModelTest {
         vm.pressRemoteTrack(song)
         vm.pressRemoteAlbum(album)
         accepted(vm)
+        // Every test reads the same preferences, so offline mode is not saved.
+        vm.setOfflineOnlyPrefAction = {}
         val change = vm.toggleOfflineOnly()
         waitFor("Offline Only") { change.isCompleted }
         assertTrue(vm.uiState.value.config.offlineOnly)

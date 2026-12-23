@@ -35,6 +35,7 @@ internal enum class Asked { NO, RUNNING, SENT, CHOOSE, FAILED }
  */
 internal class CatalogStates(private val state: AppUiState) {
     private val transfers = state.transferSnapshot
+    private val isListKnown = transfers?.connected == true
     private val library: Map<String, FfiAlbum> by lazy(LazyThreadSafetyMode.PUBLICATION) {
         // With the most songs, when the library has more editions of it.
         buildMap {
@@ -47,7 +48,10 @@ internal class CatalogStates(private val state: AppUiState) {
 
     fun of(song: FfiOnlineTrackMatch): CatalogSlot {
         val request = state.trackAcquireStates[acquireTrackKey(song)]
+        val own = files(song)
         val isRunning = request is TrackAcquireState.InFlight
+        // Its request is over. Without the list nobody can say that its files are gone.
+        val isLeft = request is TrackAcquireState.NeedsAttention && own == null && !isListKnown
         // While it runs its files only say how far it is, because only the request says when it can play.
         val shows = { files: FfiStanding -> files is FfiStanding.Getting || files.isLeft && !(isRunning && files == FfiStanding.Imported) }
         return catalogSlot(
@@ -58,7 +62,7 @@ internal class CatalogStates(private val state: AppUiState) {
                 is TrackAcquireState.NeedsAttention -> Asked.SENT
                 is TrackAcquireState.InLibrary, null -> Asked.NO
             },
-            own = files(song)?.takeIf(shows),
+            own = if (isLeft) FfiStanding.NotShown else own?.takeIf(shows),
             named = named(song)?.takeIf(shows),
             inLibrary = songId(song) != null,
             reason = (request as? TrackAcquireState.Failed)?.message,
@@ -67,16 +71,17 @@ internal class CatalogStates(private val state: AppUiState) {
 
     fun of(album: FfiOnlineAlbumMatch): CatalogSlot {
         val request = state.albumDownloadStates[albumDownloadKey(album)]
+        val hasWhole = hasWhole(album)
         return catalogSlot(
             asked = when (request) {
-                is AlbumDownloadState.InFlight -> if (request.isSettled) Asked.SENT else Asked.RUNNING
+                is AlbumDownloadState.InFlight -> if (request.isSettled && (isListKnown || hasWhole)) Asked.SENT else Asked.RUNNING
                 is AlbumDownloadState.NeedsManualChoice -> Asked.CHOOSE
                 is AlbumDownloadState.Failed -> Asked.FAILED
                 null -> Asked.NO
             },
             own = files(album),
             named = named(album),
-            inLibrary = hasWhole(album),
+            inLibrary = hasWhole,
             reason = (request as? AlbumDownloadState.Failed)?.message,
         )
     }

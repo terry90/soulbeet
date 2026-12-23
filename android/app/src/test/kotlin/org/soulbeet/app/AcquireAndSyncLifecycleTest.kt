@@ -7,7 +7,6 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -621,6 +620,7 @@ class AcquireAndSyncLifecycleTest {
         }
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
+        vm.hasStarted()
         val track = sampleOnlineTrack()
         val album = sampleOnlineAlbum()
         val songOnItsWay = TrackAcquireState.InFlight(jobId = "job-1", title = track.title, artist = track.artist, plays = null)
@@ -645,7 +645,6 @@ class AcquireAndSyncLifecycleTest {
             assertEquals("job-1", (vm.uiState.value.trackAcquireStates[acquireTrackKey(track)] as TrackAcquireState.NeedsAttention).request.jobId)
             val waits = CatalogSlot.InTransfers(needsAttention = true)
             for (press in listOf({ vm.getRemoteTrack(track, play = true) }, { vm.downloadRemoteAlbum(album) })) {
-                // The stored sign-in of a new model, none, comes in while it is idle.
                 vm.signIn()
                 vm.updateUiStateForTest { it.copy(showTransfersSheet = false) }
                 press()
@@ -770,8 +769,10 @@ class AcquireAndSyncLifecycleTest {
         val shown = CatalogSlot.InTransfers(needsAttention = true)
         assertEquals(shown, vm.uiState.value.catalogStates.of(track))
         assertNull(vm.uiState.value.notice)
-        advanceUntilIdle()
+        // The connection of the transfers may never have been there.
+        vm.hasStarted()
         vm.signIn()
+        vm.updateUiStateForTest { it.copy(transferSnapshot = null) }
         vm.getRemoteTrack(track, play = true)
         advanceUntilIdle()
         assertTrue(vm.uiState.value.showTransfersSheet)
@@ -788,8 +789,7 @@ class AcquireAndSyncLifecycleTest {
         }
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
-        // What is stored would take the place of the account below.
-        vm.uiState.first { !it.isBooting }
+        vm.hasStarted()
         val shared = ResolvedShareUrlUi.Track(
             platform = "deezer", sourceUrl = "https://deezer.example/track/7", artist = "Fen", title = "Tin Roof",
         )
@@ -898,8 +898,7 @@ class AcquireAndSyncLifecycleTest {
         val core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
-        // What is stored would take the place of the account below.
-        vm.uiState.first { !it.isBooting }
+        vm.hasStarted()
         // Every test reads the same preferences, so offline mode is not saved.
         vm.setOfflineOnlyPrefAction = {}
         vm.signIn()
