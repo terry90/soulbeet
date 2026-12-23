@@ -121,6 +121,7 @@ import org.soulbeet.app.data.VibeStudioController
 import org.soulbeet.app.data.VibeStudioUiState
 import org.soulbeet.app.data.WaitingRemovalStore
 import org.soulbeet.app.data.WeatherConditionUi
+import org.soulbeet.app.data.deleteCoreStore
 import org.soulbeet.app.data.deletionLooks
 import org.soulbeet.app.data.deletionWords
 import org.soulbeet.app.data.failureReason
@@ -2232,6 +2233,9 @@ class MainViewModel @JvmOverloads constructor(
             var resolvedRoleFromBoot = role
             val (core, resolvedUserFromBoot, resolvedNavidrome) = withContext(Dispatchers.IO) {
                 SoulbeetCoreProvider.clear(closeExisting = true)
+                // What waits belongs to the account it was made with. Signing out forgets the name.
+                val isSameAccount = username.isNotBlank() && baseSnapshot.account == candidateConfig.account
+                check(isSameAccount || deleteCoreStore(appContext)) { "The library of another account is still here" }
                 val opened = openCoreAction(candidateConfig)
                 opened.setActiveLocale(
                     LocalizedContext.effectiveBcp47(appContext, candidateConfig.localePreference),
@@ -2572,10 +2576,7 @@ class MainViewModel @JvmOverloads constructor(
                 runCatching { shareNotificationStateStore.clearForSignOut() }
 
                 // 4. Wipe local SQLite mirror/outbox and offline caches so another user never sees previous account data
-                val dbDir = File(appContext.filesDir, "soulbeet_core")
-                listOf("client_core.db", "client_core.db-wal", "client_core.db-shm").forEach { name ->
-                    runCatching { File(dbDir, name).delete() }
-                }
+                deleteCoreStore(appContext)
                 runCatching {
                     File(appContext.filesDir, "audio_cache").listFiles()?.forEach { it.deleteRecursively() }
                 }

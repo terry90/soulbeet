@@ -35,6 +35,7 @@ import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.core.FfiClientBootstrap
 import org.soulbeet.core.FfiException
 import org.soulbeet.corebindings.SoulbeetCoreProvider
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -298,6 +299,46 @@ class SignInViewModelTest {
         answer.countDown()
         model.uiState.first { it.config.isConfigured && it.connecting == null }
         assertEquals(listOf(REDEEM), signInsAsked())
+    }
+
+    @Test
+    fun whatWaitsOfAnotherAccountIsGoneBeforeTheNextOneOpensTheLibrary() = runTest(dispatcher) {
+        val dir = File(ApplicationProvider.getApplicationContext<Application>().filesDir, "soulbeet_core")
+        val files = listOf("client_core.db", "client_core.db-wal", "client_core.db-shm").map { File(dir, it) }
+        fun leave() = files.onEach { it.parentFile!!.mkdirs() }.forEach { it.writeText("one star") }
+        val model = model(bootstrap = null)
+        var found: List<File>? = null
+        model.openCoreAction = {
+            found = files.filter(File::exists)
+            core
+        }
+        leave()
+        model.connectWithPassword(SERVER, "mara", "secret")
+        model.uiState.first { it.config.isConfigured && it.connecting == null }
+        assertEquals(emptyList<File>(), found)
+
+        // Signing out could not delete it, and it still cannot be deleted.
+        store.clearSession()
+        found = null
+        File(files.first(), "in use").mkdirs()
+        val next = model(bootstrap = null)
+        next.openCoreAction = {
+            found = emptyList()
+            core
+        }
+        next.connectWithPassword(SERVER, "mara", "secret")
+        assertEquals(FailedSignIn(SignInPlace.PASSWORD, SignInFailure.Unavailable, 1), next.failure())
+        assertNull("nobody opens it", found)
+        assertFalse(next.uiState.value.config.isConfigured)
+        files.first().deleteRecursively()
+
+        // The same listener comes back after the key on the phone was lost.
+        store.saveSession(SERVER, StoredAuthKind.COOKIE, "", "mara", null, "user")
+        leave()
+        next.connectWithPassword(SERVER, "mara", "secret")
+        next.uiState.first { it.config.isConfigured && it.connecting == null }
+        assertEquals(files, files.filter(File::exists))
+        files.forEach(File::delete)
     }
 
     @Test

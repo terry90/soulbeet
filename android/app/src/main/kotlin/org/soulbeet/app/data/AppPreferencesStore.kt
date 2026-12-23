@@ -56,6 +56,15 @@ enum class StoredAuthKind {
     BEARER,
 }
 
+private const val CORE_STORE = "client_core.db"
+
+/** Deletes the songs and the waiting changes of an account. False if any of it is still there. */
+internal fun deleteCoreStore(context: Context): Boolean =
+    listOf("", "-wal", "-shm")
+        .map { File(File(context.filesDir, "soulbeet_core"), CORE_STORE + it) }
+        .onEach { runCatching { it.delete() } }
+        .none { it.exists() }
+
 data class PersistedAppConfig(
     val serverUrl: String = "",
     val authKind: StoredAuthKind = StoredAuthKind.NONE,
@@ -123,7 +132,7 @@ data class PersistedAppConfig(
             autoPinDriveMix = autoPinDriveMix,
         )
         return FfiClientConfig(
-            dbPath = File(dbDir, "client_core.db").absolutePath,
+            dbPath = File(dbDir, CORE_STORE).absolutePath,
             cacheDir = audioCacheDir.absolutePath,
             coverArtDir = coverArtDir.absolutePath,
             soulbeetBaseUrl = normalizedServerUrl().takeIf { it.isNotBlank() },
