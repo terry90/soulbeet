@@ -185,12 +185,19 @@ private class DevicePlaces {
     private var order = emptyList<FfiConnectDevice>()
     private var inCard = ""
     private var last: FfiConnectState? = null
+    private val said = mutableMapOf<String, FfiPlaybackSnapshot?>()
 
     /** What this phone heard last about the others, while it is not connected itself. */
     fun lastHeard(now: FfiConnectState?): FfiConnectState? {
-        if (now != null) last = now
+        if (now != null) {
+            last = now
+            now.devices.forEach { said[it.deviceId] = now.snapshotOf(it.deviceId) }
+        }
         return last
     }
+
+    /** Also of a device that has left. */
+    fun lastMusic(deviceId: String): FfiPlaybackSnapshot? = said[deviceId]
 
     /** [plays] has its place from the start, also when it is out of reach by then. */
     fun update(known: List<KnownDevice>, online: List<FfiConnectDevice>, here: FfiConnectDevice, plays: FfiConnectDevice) {
@@ -270,14 +277,14 @@ internal fun DevicesContent(
     places.update(state.knownDevices, online, here, plays)
     val music = remember(state.playback, heard, movingSong) {
         places.all().associate { device ->
-            val held = if (device.deviceId == config.deviceId) state.ownMusic() else heard?.snapshotOf(device.deviceId)
+            val held = if (device.deviceId == config.deviceId) state.ownMusic() else places.lastMusic(device.deviceId)
             device.deviceId to musicThere(held, movingSong)
         }
     }
     val rows = places.rows().map { device ->
         val own = device.deviceId == config.deviceId
-        val held = heard?.snapshotOf(device.deviceId)
-        val gone = !own && online.none { it.deviceId == device.deviceId }
+        // Without a connection nobody knows who left.
+        val gone = !own && connect != null && online.none { it.deviceId == device.deviceId }
         DeviceRow(
             id = device.deviceId,
             name = names.of(device.deviceId, device.name),
@@ -286,7 +293,7 @@ internal fun DevicesContent(
             gone = gone,
             there = own || connect != null && !gone,
             music = music.getValue(device.deviceId),
-            coverArtId = if (own) state.playback.coverArtId else held?.coverArtId,
+            coverArtId = if (own) state.playback.coverArtId else places.lastMusic(device.deviceId)?.coverArtId,
         )
     }
     val place = state.musicPlace(res, move)

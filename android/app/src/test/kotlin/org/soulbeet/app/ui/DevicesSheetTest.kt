@@ -316,6 +316,22 @@ class DevicesSheetTest {
     }
 
     @Test
+    fun aDeviceThatHadLeftHasItsLastWordsAgainWhenThisPhoneIsCutOff() {
+        open()
+        val without = here.connectState!!.run {
+            copy(devices = devices.filter { it.deviceId != "l" }, snapshots = snapshots - "l")
+        }
+        turn { state.value = here.copy(connectState = without) }
+        row("No longer online").assertIsNotEnabled()
+        turn { state.value = here.copy(connectState = null) }
+        compose.saveScreen("devices-cut-off-after-leaving")
+        compose.onNodeWithText("No longer online").assertDoesNotExist()
+        row("Paused · Night Bus").assertIsNotEnabled()
+        turn { state.value = here.copy(connectState = without) }
+        row("No longer online").assertIsNotEnabled()
+    }
+
+    @Test
     fun aDeviceThatWasAwayFromTheStartGetsItsRowWhenItsControlEnds() {
         val without = here.connectState!!.run { copy(devices = devices.filter { it.deviceId != "k" }) }
         open(here.controls("k").run { copy(awayDevice = controlledDevice!!.copy(snapshot = signalPath), connectState = without) })
