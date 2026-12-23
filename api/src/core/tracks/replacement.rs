@@ -782,7 +782,7 @@ pub(crate) async fn replace_one(
 }
 
 /// Whether `new` may take the place of `old`: a picture with at least as many pixels, or lyrics
-/// with a time for at least half as many lines and words, and not the same again.
+/// with times for at least four fifths of the lines and words, and not the same again.
 fn is_better(asset: CareAsset, new: &[u8], old: &[u8]) -> bool {
     match asset {
         CareAsset::Artwork => {
@@ -799,15 +799,18 @@ fn is_better(asset: CareAsset, new: &[u8], old: &[u8]) -> bool {
             let (new, old) = (new.trim(), old.trim());
             !new.is_empty()
                 && new != old
-                && (timed(new).iter().zip(timed(old))).all(|(new, old)| 2 * new >= old)
+                && (timed(new).iter().zip(timed(old))).all(|(new, old)| 5 * new >= 4 * old)
         }
     }
 }
 
-/// The pixels of a picture, 0 for an empty file or text such as a saved error page. None: anything
-/// else, which may be a picture whose size cannot be read here.
+/// The pixels of a picture, 0 for text such as a saved error page in any encoding and for a file
+/// that is empty or only zeros. None: anything else, which may be a picture whose size cannot be
+/// read here.
 fn pixels(bytes: &[u8]) -> Option<u64> {
+    let text = |b: &u8| !b.is_ascii_control() || b"\t\r\n".contains(b);
     let size = match image::guess_format(bytes) {
+        Err(_) if bytes.iter().all(text) || bytes.iter().all(|b| *b == 0) => (0, 0),
         Err(_) => text_of(bytes).map(|_| (0, 0))?,
         Ok(image::ImageFormat::Gif) => {
             let side = |at| {
@@ -888,6 +891,7 @@ mod tests {
             let line = |i| format!("[00:{i:02}.00] Line {i}\n").into_bytes();
             (0..n).flat_map(line).collect()
         };
+        let translated = [lines(10), lines(10)].concat();
         let words = |n: usize| format!("[00:01.00]{}", " <00:01.00> word".repeat(n)).into_bytes();
         for (asset, new, old, better) in [
             (CareAsset::Artwork, &large[..], &small[..], true),
@@ -901,7 +905,26 @@ mod tests {
             (CareAsset::Artwork, &small, b"", true),
             (CareAsset::Artwork, &large, b"BM of unknown size", false),
             (CareAsset::Artwork, &large, b"\0\0\0\x18ftypheic", false),
-            (CareAsset::Artwork, &large, b"\xff\x0a a JPEG XL", false),
+            (
+                CareAsset::Artwork,
+                &large,
+                b"\xff\x0a\xfa\x1f\x01\x90",
+                false,
+            ),
+            (
+                CareAsset::Artwork,
+                &small,
+                b"<p>\n\tNicht verf\xfcgbar",
+                true,
+            ),
+            (
+                CareAsset::Artwork,
+                b"<p>\n\tNicht verf\xfcgbar",
+                &small,
+                false,
+            ),
+            (CareAsset::Artwork, &small, &[0; 32], true),
+            (CareAsset::Artwork, &[0; 32], &small, false),
             (CareAsset::Artwork, b"\0\0\0\x18ftypheic", &small, false),
             (CareAsset::Lyrics, timed, plain, true),
             (CareAsset::Lyrics, plain, timed, false),
@@ -919,10 +942,11 @@ mod tests {
             (CareAsset::Lyrics, timed, &plain_le, true),
             (CareAsset::Lyrics, timed, b"Gr\xfc\xdfe", false),
             (CareAsset::Lyrics, timed, &lines(3), false),
-            (CareAsset::Lyrics, &lines(4), &lines(9), false),
-            (CareAsset::Lyrics, &lines(5), &lines(10), true),
-            (CareAsset::Lyrics, by_word, &words(3), false),
-            (CareAsset::Lyrics, &words(2), &words(4), true),
+            (CareAsset::Lyrics, &lines(10), &translated, false),
+            (CareAsset::Lyrics, &lines(8), &lines(10), true),
+            (CareAsset::Lyrics, &lines(7), &lines(10), false),
+            (CareAsset::Lyrics, &words(8), &words(10), true),
+            (CareAsset::Lyrics, &words(7), &words(10), false),
         ] {
             let (n, o) = (new.len(), old.len());
             assert_eq!(is_better(asset, new, old), better, "{asset:?} {n} {o}");
