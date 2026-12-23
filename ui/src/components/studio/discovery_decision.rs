@@ -248,6 +248,9 @@ pub fn DiscoveryDecision(
     #[props(default)]
     shortcuts: bool,
     #[props(default)] class: String,
+    /// With the row of the buttons.
+    #[props(default)]
+    onmounted: EventHandler<MountedEvent>,
 ) -> Element {
     let decisions = use_hook(try_consume_context::<Decisions>);
     let mut shown = use_hook(|| CopyValue::new(Shown::default()));
@@ -314,6 +317,7 @@ pub fn DiscoveryDecision(
             keeps_room,
             shortcuts,
             class,
+            onmounted,
         }
     }
 }
@@ -329,6 +333,7 @@ fn DecisionButtons(
     #[props(default)] keeps_room: bool,
     #[props(default)] shortcuts: bool,
     #[props(default)] class: String,
+    #[props(default)] onmounted: EventHandler<MountedEvent>,
 ) -> Element {
     let t = use_i18n();
     let decisions = use_hook(try_consume_context::<Decisions>);
@@ -398,6 +403,7 @@ fn DecisionButtons(
                 DecisionStage::Kept => "kept",
                 DecisionStage::KeptBefore | DecisionStage::Own => "own",
             },
+            onmounted: move |evt| onmounted.call(evt),
             onpointerdown: {
                 let song = song.clone();
                 move |_| pressed_on.set(Some(song.clone()))

@@ -616,6 +616,7 @@ private fun MainStudioShell(
                 notice = state.undoNotice.takeUnless { state.showNowPlayingSheet },
                 onUndo = viewModel::undo,
                 page = contentPadding,
+                of = state.selectedTab,
             )
         }
     }
@@ -1579,13 +1580,8 @@ internal fun MiniPlayer(
         // On a narrow phone a message reaches into the places beside it. Their buttons go, nothing moves.
         val connectGivesWay = showConnect && notice != null && maxWidth < 440.dp
         val compact = maxWidth <= 276.dp
-        // Drop and Keep have their two places with every song and with none. In a bar this narrow the
-        // name would be left with a few letters: there only the time lock guards the press.
-        val songPlaces = when {
-            !compact || song?.isDiscovery == true -> 2
-            song != null -> 1
-            else -> 0
-        }
+        // Drop and Keep have their two places with every song and with none.
+        val songPlaces = 2
         val freePlaces = when {
             idle && !showConnect -> songPlaces
             notice == null || showConnect && !connectGivesWay -> 0
@@ -1747,7 +1743,7 @@ internal fun MiniPlayer(
                         song = song,
                         size = DecisionSize.CIRCLES,
                         modifier = Modifier.leavesItsPlaceEmpty(notice.hidesSongTools),
-                        keepsRoom = !compact,
+                        keepsRoom = true,
                         reachesUp = 4.dp,
                         quietHeart = MiniPlayerSecondary,
                     )

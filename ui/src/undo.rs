@@ -8,6 +8,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 
+use dioxus::html::geometry::{euclid::Point2D, PixelsRect, PixelsSize};
 use dioxus::prelude::*;
 use futures::future::{join_all, FutureExt, Shared};
 
@@ -208,6 +209,16 @@ pub struct UndoHost {
     watch: Callback<UndoNotice>,
     places: Signal<Vec<UndoPlace>>,
     kept_free: CopyValue<Option<Rc<MountedData>>>,
+    /// Where the notice of the full player ends, in the window.
+    ends: Signal<Option<f64>>,
+}
+
+/// Room between the notice and what it must not hide.
+const APART: f64 = 8.0;
+
+/// How much of `free` a notice hides that stands at `notice` and leaves less than `APART` beside it.
+fn hides(notice: PixelsRect, free: PixelsRect) -> f64 {
+    notice.inflate(APART, APART).intersection(&free).map_or(0.0, |over| over.height())
 }
 
 /// Creates the host and hands it to everything below.
@@ -250,6 +261,7 @@ pub fn use_undo_host() -> UndoHost {
 
     let places = use_signal(Vec::new);
     let kept_free = use_hook(|| CopyValue::new(None));
+    let ends = use_signal(|| None);
     let host = use_context_provider(|| UndoHost {
         stack,
         offers,
@@ -258,6 +270,7 @@ pub fn use_undo_host() -> UndoHost {
         watch,
         places,
         kept_free,
+        ends,
     });
     use_drop(move || host.leave());
     host
@@ -365,22 +378,43 @@ impl UndoHost {
         self.places.read().iter().max().copied()
     }
 
-    /// Names what the notice of the page may not cover: it stands under the title bar when it would.
-    /// `None` when that is gone.
+    /// Names what the notice of the page may not cover: it stands under the title bar when it would,
+    /// unless it hides as much there. `None` when that is gone.
     pub(crate) fn keep_free(mut self, place: Option<Rc<MountedData>>) {
         if let Ok(mut kept_free) = self.kept_free.try_write() {
             *kept_free = place;
         }
     }
 
-    /// Whether a notice of the page that stands at `notice` covers what has to stay free.
-    pub(crate) async fn covers(self, notice: Rc<MountedData>) -> bool {
+    /// Whether a notice of the page belongs under the title bar: low it hides more of what has to
+    /// stay free. It would begin at the first mark there and ends at the second one low.
+    pub(crate) async fn stands_high(self, notice: Rc<MountedData>, marks: [Rc<MountedData>; 2]) -> bool {
         let Some(free) = self.kept_free.peek().clone() else {
             return false;
         };
-        match (notice.get_client_rect().await, free.get_client_rect().await) {
-            (Ok(notice), Ok(free)) => notice.intersects(&free),
-            _ => false,
+        let [high, low] = marks;
+        // The notice still moves while it comes, so only its height counts.
+        let (Ok(notice), Ok(high), Ok(low), Ok(free)) = (
+            notice.get_client_rect().await,
+            high.get_client_rect().await,
+            low.get_client_rect().await,
+            free.get_client_rect().await,
+        ) else {
+            return false;
+        };
+        let size = PixelsSize::new(low.width(), notice.height());
+        let at = |y: f64| PixelsRect::new(Point2D::new(low.min_x(), y), size);
+        hides(at(high.min_y()), free) < hides(at(low.min_y() - notice.height()), free)
+    }
+
+    /// Where the notice of the full player ends. What is said beside it stands below that.
+    pub(crate) fn ends(self) -> Option<f64> {
+        (self.ends)()
+    }
+
+    pub(crate) fn set_ends(mut self, ends: Option<f64>) {
+        if let Ok(mut now) = self.ends.try_write() {
+            *now = ends;
         }
     }
 
@@ -421,6 +455,17 @@ pub(crate) mod tests {
         assert_eq!((shown.key.as_str(), shown.elapsed_ms(4_000)), ("a", 3_000));
         assert!(!stack.undo("a", 6_000), "the deadline of a did not move");
         assert!(stack.is_open("a"), "a late click leaves the commit to the timer");
+    }
+
+    #[test]
+    fn a_notice_leaves_eight_pixels_beside_what_stays_free() {
+        let at = |y, height| PixelsRect::new(Point2D::new(16.0, y), PixelsSize::new(300.0, height));
+        let notice = at(64.0, 48.0);
+        assert_eq!(hides(notice, at(120.0, 36.0)), 0.0);
+        assert_eq!(hides(notice, at(112.0, 36.0)), 8.0);
+        assert_eq!(hides(notice, at(80.0, 36.0)), 36.0);
+        let beside = PixelsRect::new(Point2D::new(330.0, 64.0), PixelsSize::new(200.0, 36.0));
+        assert_eq!(hides(notice, beside), 0.0);
     }
 
     #[test]

@@ -1353,6 +1353,9 @@
   .min-h-\[104px\] {
     min-height: 104px;
   }
+  .min-h-\[108px\] {
+    min-height: 108px;
+  }
   .min-h-\[112px\] {
     min-height: 112px;
   }
@@ -1742,9 +1745,6 @@
   }
   .max-w-\[576px\] {
     max-width: 576px;
-  }
-  .max-w-\[600px\] {
-    max-width: 600px;
   }
   .max-w-\[740px\] {
     max-width: 740px;
@@ -5801,12 +5801,14 @@
       transition-property: none;
     }
   }
+  @media (width < 416px) {
+    .max-\[416px\]\:hidden {
+      display: none;
+    }
+  }
   @media (width < 410px) {
     .max-\[410px\]\:invisible {
       visibility: hidden;
-    }
-    .max-\[410px\]\:hidden {
-      display: none;
     }
     .max-\[410px\]\:overflow-visible {
       overflow: visible;
@@ -6411,8 +6413,14 @@
     .md\:mx-0 {
       margin-inline: 0px;
     }
+    .md\:mt-0 {
+      margin-top: 0px;
+    }
     .md\:-mr-\[17px\] {
       margin-right: calc(17px * -1);
+    }
+    .md\:mb-0 {
+      margin-bottom: 0px;
     }
     .md\:line-clamp-1 {
       overflow: hidden;
@@ -6454,11 +6462,11 @@
     .md\:h-\[52px\] {
       height: 52px;
     }
+    .md\:h-\[76px\] {
+      height: 76px;
+    }
     .md\:h-\[84px\] {
       height: 84px;
-    }
-    .md\:h-\[88px\] {
-      height: 88px;
     }
     .md\:min-h-\[18px\] {
       min-height: 18px;
@@ -6576,11 +6584,18 @@
     .md\:py-\[20px\] {
       padding-block: 20px;
     }
+    .md\:pt-\[23px\] {
+      padding-top: 23px;
+    }
     .md\:pb-0 {
       padding-bottom: 0px;
     }
     .md\:text-\[24px\] {
       font-size: 24px;
+    }
+    .md\:leading-\[16px\] {
+      --tw-leading: 16px;
+      line-height: 16px;
     }
     .md\:\[--player\:143px\] {
       --player: 143px;
@@ -6935,8 +6950,17 @@
     .landscape\:right-auto {
       right: auto;
     }
+    .landscape\:-mx-\[14px\] {
+      margin-inline: calc(14px * -1);
+    }
     .landscape\:mx-0 {
       margin-inline: 0px;
+    }
+    .landscape\:line-clamp-3 {
+      overflow: hidden;
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 3;
     }
     .landscape\:aspect-square {
       aspect-ratio: 1 / 1;
@@ -6956,17 +6980,32 @@
     .landscape\:w-\[calc\(\(100\%-40px\)\*0\.38-20px\)\] {
       width: calc((100% - 40px) * 0.38 - 20px);
     }
-    .landscape\:max-w-none {
-      max-width: none;
+    .landscape\:flex-col {
+      flex-direction: column;
     }
     .landscape\:flex-row {
       flex-direction: row;
     }
+    .landscape\:items-stretch {
+      align-items: stretch;
+    }
     .landscape\:justify-center {
       justify-content: center;
     }
+    .landscape\:gap-0 {
+      gap: 0px;
+    }
     .landscape\:gap-\[20px\] {
       gap: 20px;
+    }
+    .landscape\:pr-\[14px\] {
+      padding-right: 14px;
+    }
+    .landscape\:pb-\[2px\] {
+      padding-bottom: 2px;
+    }
+    .landscape\:text-left {
+      text-align: left;
     }
   }
   @media (width < 40rem) {
@@ -7058,6 +7097,11 @@
     }
     .max-sm\:\[\&\>button\]\:basis-full > button {
       flex-basis: 100%;
+    }
+  }
+  @container (max-height:110px) {
+    .\[\@container\(max-height\:110px\)\]\:hidden {
+      display: none;
     }
   }
   @container (max-height:150px) {
@@ -7696,7 +7740,7 @@ body {
   max-width: 448px;
   margin-inline: auto;
 }
-.beet-undo-page > [data-high] {
+.beet-undo-page > [data-high], .beet-undo-page > .beet-undo-high {
   position: fixed;
   top: calc(var(--beet-window-top, 0px) + env(safe-area-inset-top, 0px) + 64px);
   bottom: auto;

@@ -136,7 +136,7 @@ pub fn NewPicks(
 
 const CARD: &str = "p-[14px] md:p-[16px] rounded-[14px] bg-beet-surface border border-beet-border-default flex flex-wrap items-center gap-[16px]";
 /// The text keeps 200 px beside the cover, else the buttons go below it.
-const SONG: &str = "grow-[99999] shrink basis-[276px] md:basis-[292px] min-w-0 flex items-start gap-[12px] md:gap-[16px]";
+const SONG: &str = "grow-[99999] shrink basis-[276px] md:basis-[292px] min-w-0 flex items-start md:items-center gap-[12px] md:gap-[16px]";
 const COVER: &str = "size-[64px] md:size-[76px] shrink-0 rounded-[10px]";
 const TAG: &str = "h-[20px] px-[8px] inline-flex items-center rounded-full border text-[11px] font-semibold whitespace-nowrap";
 
@@ -178,11 +178,6 @@ fn PickCard(
     rsx! {
         div {
             class: CARD,
-            onmounted: move |evt| {
-                if let Some(undo) = undo {
-                    undo.keep_free(Some(evt.data()));
-                }
-            },
             onresize: move |evt| {
                 if let (Some(decisions), Ok(size)) = (decisions, evt.get_content_box_size()) {
                     decisions.measure(|m| m.card = Some(size.width));
@@ -218,8 +213,9 @@ fn PickCard(
                 }
                 div { class: "min-w-0 flex-1",
                     // One line of tags and two of the reason, on a wide page one, always, so that
-                    // the buttons stay where they are when the next song comes.
-                    div { class: "h-[20px] mb-[6px] flex items-center gap-[6px] overflow-hidden",
+                    // the buttons stay where they are when the next song comes. On a wide page the four
+                    // lines are as high as the cover: 20, 22, 16 and 18.
+                    div { class: "h-[20px] mb-[6px] md:mb-0 flex items-center gap-[6px] overflow-hidden",
                         if expiring {
                             span { class: "{TAG} shrink-0 bg-beet-crimson-surface border-beet-crimson-text/30 text-beet-crimson-text",
                                 "{t.discover_expiring_soon()}"
@@ -238,11 +234,11 @@ fn PickCard(
                     p { class: "text-[16px] leading-[22px] font-semibold text-beet-text-primary truncate", title: "{track.title}",
                         "{track.title}"
                     }
-                    p { class: "text-[13px] leading-[18px] text-beet-text-secondary truncate", title: "{line}",
+                    p { class: "text-[13px] leading-[18px] md:leading-[16px] text-beet-text-secondary truncate", title: "{line}",
                         "{line}"
                     }
                     if reasons {
-                        p { class: "mt-[4px] min-h-[36px] md:min-h-[18px] flex items-start gap-[6px] text-[13px] leading-[18px] text-beet-text-secondary",
+                        p { class: "mt-[4px] md:mt-0 min-h-[36px] md:min-h-[18px] flex items-start gap-[6px] text-[13px] leading-[18px] text-beet-text-secondary",
                             if let Some(reason) = reason {
                                 IconDiscover { size: 14, class: "mt-[2px] shrink-0 text-beet-accent-text" }
                                 span { class: "min-w-0 wrap-anywhere line-clamp-2 md:line-clamp-1", title: "{reason}", "{reason}" }
@@ -255,6 +251,11 @@ fn PickCard(
                 song: DecisionSong::from(&track),
                 size: DecisionSize::Card,
                 on_decide,
+                onmounted: move |evt: MountedEvent| {
+                    if let Some(undo) = undo {
+                        undo.keep_free(Some(evt.data()));
+                    }
+                },
             }
         }
     }
@@ -289,7 +290,7 @@ fn PickPlaceholder() -> Element {
             class: "{CARD} animate-pulse motion-reduce:animate-none",
             div { class: SONG,
                 div { class: "{COVER} bg-beet-surface-high" }
-                div { class: "h-[106px] md:h-[88px] min-w-0 flex-1 pt-[28px] space-y-[8px]",
+                div { class: "h-[106px] md:h-[76px] min-w-0 flex-1 pt-[28px] md:pt-[23px] space-y-[8px]",
                     div { class: "h-[16px] w-[180px] max-w-[65%] rounded bg-beet-surface-high" }
                     div { class: "h-[12px] w-[130px] max-w-[45%] rounded bg-beet-surface-high/70" }
                 }

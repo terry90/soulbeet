@@ -1,11 +1,11 @@
 package org.soulbeet.app.ui
 
 import android.os.SystemClock
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
@@ -16,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -65,11 +66,14 @@ class PageUndoNoticeTest {
         isOfflineCached = false,
     )
 
+    private val discover = mutableStateOf(true)
+    private val scroll = ScrollState(0)
+
     private fun show() {
         compose.setContent {
             SoulbeetTheme {
                 Box(Modifier.fillMaxSize()) {
-                    Box(Modifier.verticalScroll(rememberScrollState()).padding(page).padding(horizontal = 16.dp)) {
+                    if (discover.value) Box(Modifier.verticalScroll(scroll).padding(page).padding(horizontal = 16.dp)) {
                         NewPicks(
                             state = AppUiState(isBooting = false, hasLoadedLibrarySnapshot = true, triageDeck = picks.value),
                             mixes = emptyList(),
@@ -78,7 +82,7 @@ class PageUndoNoticeTest {
                             modifier = Modifier.padding(bottom = 400.dp),
                         )
                     }
-                    PageUndoNotice(notice.value, onUndo = {}, page = page)
+                    PageUndoNotice(notice.value, onUndo = {}, page = page, of = discover.value)
                 }
             }
         }
@@ -106,6 +110,57 @@ class PageUndoNoticeTest {
         // What scrolls under it later does not make it jump.
         compose.onNodeWithText("Song a").performScrollTo()
         assertEquals(68f, undo().top.value, 1f)
+    }
+
+    /** However far the page is scrolled, one of the two places leaves the buttons free, or hides less of them. */
+    private fun undoLeavesTheButtonsFreeOnAScrolledPage(heightDp: Float) {
+        show()
+        var covered = 0
+        for (step in 0..scroll.maxValue step with(compose.density) { 12.dp.roundToPx() }) {
+            compose.runOnIdle { notice.value = null }
+            compose.runOnIdle { runBlocking { scroll.scrollTo(step) } }
+            drop("at-$step")
+            val pill = control()
+            val seen = maxOf(pill.top.value + 6f, 0f) to minOf(pill.bottom.value - 6f, heightDp)
+            val height = undo().let { it.bottom.value - it.top.value }
+            fun hidden(top: Float) = (minOf(top + height + 8f, seen.second) - maxOf(top - 8f, seen.first)).coerceAtLeast(0f)
+            val places = listOf(68f, heightDp - 140f - 16f - height)
+            val here = hidden(undo().top.value)
+            assertTrue("scrolled $step: hides $here of $seen", here <= places.minOf(::hidden) + 8f)
+            if (places.minOf(::hidden) == 0f) assertEquals("scrolled $step: 8 between ${undo()} and $seen", 0f, here, 0.6f) else covered++
+        }
+        assertTrue("seen beside and under it", scroll.maxValue > 0)
+        println("PageUndoNotice $heightDp: no free place at $covered steps")
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w844dp-h330dp-land-xhdpi")
+    fun undoLeavesTheButtonsFreeAt844By330() = undoLeavesTheButtonsFreeOnAScrolledPage(330f)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w915dp-h350dp-land-xhdpi")
+    fun undoLeavesTheButtonsFreeAt915By350() = undoLeavesTheButtonsFreeOnAScrolledPage(350f)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w568dp-h320dp-land-xhdpi")
+    fun undoLeavesTheButtonsFreeAt568By320() = undoLeavesTheButtonsFreeOnAScrolledPage(320f)
+
+    /** A song dropped on another page, and Discover opened within the five seconds. */
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w320dp-h460dp-xhdpi")
+    fun undoLooksForItsPlaceAgainOnTheNextPage() {
+        discover.value = false
+        show()
+        drop("z")
+        val low = (460 - 140 - 16).toFloat()
+        assertEquals("nothing to keep free", low, undo().bottom.value, 1f)
+        compose.runOnIdle { discover.value = true }
+        compose.waitForIdle()
+        assertTrue("${undo()} over ${control()}", undo().bottom <= control().top)
+        assertEquals(68f, undo().top.value, 1f)
+        compose.runOnIdle { discover.value = false }
+        compose.waitForIdle()
+        assertEquals(low, undo().bottom.value, 1f)
     }
 
     @Test

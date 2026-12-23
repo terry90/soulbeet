@@ -1,6 +1,6 @@
 use dioxus::prelude::*;
 
-use crate::{sleep_ms, use_i18n, IconCheck, PlayerCommand, Translator};
+use crate::{sleep_ms, use_i18n, IconCheck, PlayerCommand, Translator, UndoHost};
 
 #[derive(Clone, Debug, PartialEq)]
 enum Message {
@@ -89,6 +89,13 @@ impl Notices {
         self.post(Message::Status(text));
     }
 
+    /// For news of its own accord: it never takes the place of a message that is still read.
+    pub fn show_if_free(self, text: String) {
+        if self.slot.peek().1.as_ref().is_none_or(Message::is_confirmation) {
+            self.show(text);
+        }
+    }
+
     pub fn confirm(self, text: String) {
         self.post(Message::Confirmation(text));
     }
@@ -153,6 +160,8 @@ impl Notices {
 #[component]
 pub fn FloatingNotice(notices: Notices, dialog: Option<String>) -> Element {
     let t = use_i18n();
+    let undo = use_hook(try_consume_context::<UndoHost>);
+    let mut stands = use_hook(|| CopyValue::new((0u64, None::<f64>)));
     // A native modal makes everything outside it inert, including live regions.
     if notices.dialogs.read().last() != dialog.as_ref() {
         return rsx! {};
@@ -162,11 +171,24 @@ pub fn FloatingNotice(notices: Notices, dialog: Option<String>) -> Element {
     };
     let label = message.label(t);
     let confirmation = message.is_confirmation();
+    // Below Undo of the full player, and it stays there also when that has gone.
+    let below = undo.filter(|_| dialog.is_none()).and_then(UndoHost::ends);
+    let top = {
+        let mut stands = stands.write();
+        if stands.0 != id {
+            *stands = (id, None);
+        }
+        if below > stands.1 {
+            stands.1 = below;
+        }
+        stands.1.map(|ends| format!("top: {}px;", ends + 8.0))
+    };
     rsx! {
         div {
             key: "{id}",
             id: "soulbeet-notice",
             class: "beet-notice",
+            style: top,
             role: "status",
             aria_live: "polite",
             aria_atomic: "true",
@@ -234,6 +256,32 @@ mod tests {
         assert_eq!(html.matches("beet-notice-check").count(), 1);
         assert!(html.contains("Second"));
         assert!(!html.contains("First"));
+    }
+
+    #[test]
+    fn news_of_its_own_accord_waits_behind_a_message_that_is_read() {
+        let shown = |says: fn(Notices)| {
+            let mut dom = VirtualDom::new_with_props(
+                |says: fn(Notices)| {
+                    let notices = use_notices();
+                    use_hook(move || says(notices));
+                    rsx! { FloatingNotice { notices } }
+                },
+                says,
+            );
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom)
+        };
+        let html = shown(|notices| {
+            notices.show("Not kept".into());
+            notices.show_if_free("Synced".into());
+        });
+        assert!(html.contains("Not kept") && !html.contains("Synced"), "{html}");
+        let html = shown(|notices| {
+            notices.confirm("Saved".into());
+            notices.show_if_free("Synced".into());
+        });
+        assert!(html.contains("Synced") && !html.contains("Saved"), "{html}");
     }
 
     #[test]

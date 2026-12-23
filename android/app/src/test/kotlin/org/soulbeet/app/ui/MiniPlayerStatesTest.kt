@@ -41,6 +41,7 @@ import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.imageLoader
 import coil.memory.MemoryCache
@@ -194,11 +195,11 @@ class MiniPlayerStatesTest {
     /** Drop and Keep of a Discovery song stand where an own song leaves the bar empty or has its heart. */
     private fun word(id: Int): String = RuntimeEnvironment.getApplication().getString(id)
 
-    private fun assertPlacesHold(name: String, first: AppUiState, widthDp: Int) {
+    private fun assertPlacesHold(name: String, first: AppUiState, widthDp: Int, least: Dp = 80.dp) {
         fun show(app: AppUiState) = compose.runOnIdle { state.value = app; width.value = widthDp.dp }.also { compose.waitForIdle() }
         fun box(id: Int) = compose.onNodeWithContentDescription(word(id)).getUnclippedBoundsInRoot()
         fun words() = compose.onNodeWithText(checkNotNull(first.playback.title), useUnmergedTree = true).getUnclippedBoundsInRoot()
-            .also { assertTrue("$name: the name has ${it.right - it.left}", it.right - it.left >= 80.dp) }.right
+            .also { assertTrue("$name: the name has ${it.right - it.left}", it.right - it.left >= least) }.right
         fun playing(discovery: Boolean) = first.copy(playback = first.playback.copy(isPendingDiscovery = discovery))
         show(playing(discovery = true))
         val (drop, keep, pause) = listOf(box(R.string.player_drop), box(R.string.player_keep), box(R.string.android_player_pause_cd))
@@ -237,6 +238,33 @@ class MiniPlayerStatesTest {
         compose.onNodeWithContentDescription("Drop").performTouchInput { click(center) }
         compose.runOnIdle { assertEquals(listOf("DROP"), taps) }
     }
+
+    /** A phone on its side gives the player the width the tabs leave: 275 dp. */
+    private fun assertHeldOnItsSide(widthDp: Int) {
+        width.value = widthDp.dp
+        showPanel()
+        val card = compose.onNodeWithTag("MiniPlayerCard", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertTrue("beside the tabs: $card", card.right - card.left <= 276.dp)
+        val long = local.copy(playback = song.copy(title = "The Lights Across the Water All Night Long"))
+        assertPlacesHold("on its side at $widthDp", long, widthDp, least = 75.dp)
+        capture("side-$widthDp-own")
+        compose.runOnIdle { taps.clear(); state.value = long.copy(playback = long.playback.copy(isPendingDiscovery = true)) }
+        compose.waitForIdle()
+        capture("side-$widthDp-waiting")
+        // Where Drop comes nothing answers for an own song but the player that opens.
+        val drop = compose.onNodeWithContentDescription("Drop").getUnclippedBoundsInRoot()
+        for (at in listOf("Drop", "Keep")) {
+            val box = compose.onNodeWithContentDescription(at).getUnclippedBoundsInRoot()
+            assertEquals("$at can be touched", 48f, (box.right - box.left).value, 0.6f)
+        }
+        compose.runOnIdle { state.value = local }
+        compose.waitForIdle()
+        assertTrue(compose.onNodeWithText("Night Drive", useUnmergedTree = true).getUnclippedBoundsInRoot().right <= drop.left)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w568dp-h320dp-land-xhdpi")
+    fun theTwoPlacesAreHeldOnASmallPhoneOnItsSide() = assertHeldOnItsSide(568)
 
     @Test
     @Config(sdk = [34], qualifiers = "de-w390dp-h844dp-xhdpi")
@@ -358,8 +386,9 @@ class MiniPlayerStatesTest {
         render("layout-landscape-playing", remote(FfiDevicePlatform.DESKTOP, "Studio PC", song), "Pause", 560)
         val card = compose.onNodeWithTag("MiniPlayerCard", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         assertTrue("Cutout must be applied: $card", card.left >= with(compose.density) { 48.dp.toPx() })
-        assertFits(song.title)
-        assertFits(song.artist)
+        // The two places beside it are held, so of a larger text the name shows what 75 dp can hold.
+        val name = compose.onNodeWithText(song.title, useUnmergedTree = true).assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue("the name: $name", name.right - name.left >= 74.dp)
         assertFits("Discover")
         compose.onNodeWithContentDescription("Favorite").performTouchInput { click(center) }
         compose.onNodeWithContentDescription("Pause").performTouchInput { click(center) }

@@ -4,23 +4,30 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.data.UndoNotice
 import org.soulbeet.app.ui.undoNoticePlace
 
-/** What the Undo notice of a page must not lie on, in the window. */
+/** What the Undo notice of a page must not lie on, in a window of this size. */
 class KeptFree {
-    var place: Rect? = null
+    internal var place by mutableStateOf<Pair<IntSize, Rect>?>(null)
 }
 
 val LocalKeptFree = staticCompositionLocalOf { KeptFree() }
@@ -29,19 +36,26 @@ val LocalKeptFree = staticCompositionLocalOf { KeptFree() }
 internal fun Modifier.keptFree(): Modifier = composed {
     val free = LocalKeptFree.current
     DisposableEffect(free) { onDispose { free.place = null } }
-    onGloballyPositioned { free.place = it.boundsInWindow() }
+    onGloballyPositioned { free.place = it.findRootCoordinates().size to it.boundsInWindow() }
+}
+
+/** How much of [control] a notice hides that leaves less than [gap] beside it. */
+private fun Rect.hides(control: Rect, gap: Float): Float {
+    val over = inflate(gap).intersect(control)
+    return if (control.isEmpty || over.isEmpty) 0f else over.height
 }
 
 /**
  * The Undo notice of a page. Where it would cover what the page keeps free it stands under the title
- * bar, as in the full player. It is placed once: nothing that scrolls or comes later moves it.
+ * bar, as in the full player, unless it would cover more there. It is placed once for a page and a
+ * window: nothing that scrolls or comes later moves it.
  */
 @Composable
-internal fun PageUndoNotice(notice: UndoNotice?, onUndo: (key: String) -> Unit, page: PaddingValues) {
+internal fun PageUndoNotice(notice: UndoNotice?, onUndo: (key: String) -> Unit, page: PaddingValues, of: Any = Unit) {
     if (notice == null) return
     val free = LocalKeptFree.current
-    key(notice.key, notice.deadlineMs) {
-        val stands = remember { arrayOfNulls<Boolean>(1) }
+    key(notice.key, notice.deadlineMs, of) {
+        val decided = remember { arrayOfNulls<Pair<IntSize, Boolean>>(1) }
         Layout(
             content = { UndoNoticeBar(notice, onUndo, Modifier.undoNoticePlace(page)) },
             modifier = Modifier.fillMaxSize(),
@@ -50,13 +64,22 @@ internal fun PageUndoNotice(notice: UndoNotice?, onUndo: (key: String) -> Unit, 
             val low = constraints.maxHeight - placed.height
             val under = (page.calculateTopPadding() + 4.dp).roundToPx()
             layout(constraints.maxWidth, constraints.maxHeight) {
-                val high = stands[0] ?: coordinates?.positionInWindow()?.let { at ->
-                    val top = at.y + low
-                    val bottom = at.y + constraints.maxHeight - (page.calculateBottomPadding() + 16.dp).toPx()
-                    val control = free.place
-                    control != null && !control.isEmpty && control.top < bottom && control.bottom > top
-                }?.also { stands[0] = it } ?: false
-                placed.place((constraints.maxWidth - placed.width) / 2, if (high) under else low)
+                val left = (constraints.maxWidth - placed.width) / 2
+                val here = coordinates
+                val window = here?.findRootCoordinates()?.size
+                val (seenIn, control) = free.place ?: (null to Rect.Zero)
+                // The control tells its place after it was laid out: in a window that turned, a moment later.
+                if (window != null && seenIn == window && decided[0]?.first != window) {
+                    val side = 16.dp.toPx()
+                    val height = placed.height - (page.calculateBottomPadding() + 16.dp).toPx()
+                    fun hiddenFrom(top: Int) = Rect(
+                        Offset(left + side, top.toFloat()),
+                        Size(placed.width - side * 2, height),
+                    ).translate(here.positionInWindow()).hides(control, 8.dp.toPx())
+                    decided[0] = window to (hiddenFrom(under) < hiddenFrom(low))
+                }
+                val high = decided[0]?.takeIf { it.first == window }?.second ?: false
+                placed.place(left, if (high) under else low)
             }
         }
     }

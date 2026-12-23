@@ -26,6 +26,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -62,11 +63,19 @@ internal class NoticePosition(private val topInset: Int) : PopupPositionProvider
 }
 
 @Composable
-internal fun FloatingNotice(notice: UiNotice?, onDismiss: () -> Unit) {
+internal fun FloatingNotice(notice: UiNotice?, onDismiss: () -> Unit) = FloatingNotice(notice, null, onDismiss)
+
+/** [below] is where another notice ends, in the window. */
+@Composable
+internal fun FloatingNotice(notice: UiNotice?, below: State<Int?>?, onDismiss: () -> Unit) {
     // When sheets are stacked, only the front window should show and announce the message.
     if (notice == null || notice.message.isBlank() || !LocalWindowInfo.current.isWindowFocused) return
 
-    val topInset = WindowInsets.safeDrawing.getTop(LocalDensity.current)
+    val density = LocalDensity.current
+    // 8 dp below what stands there, 10 of them its own margin. It stays there also when that is gone.
+    val lowest = remember(notice) { intArrayOf(0) }
+    below?.value?.let { lowest[0] = maxOf(lowest[0], it - with(density) { 2.dp.roundToPx() }) }
+    val topInset = maxOf(WindowInsets.safeDrawing.getTop(density), lowest[0])
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     // A quick confirmation must let the very next tap through, even on a short screen.
