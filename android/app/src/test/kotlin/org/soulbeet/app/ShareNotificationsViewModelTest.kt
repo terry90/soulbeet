@@ -64,8 +64,7 @@ class ShareNotificationsViewModelTest {
         vm.shareNotificationStateStore = store
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
-        // The preferences read runs on a real IO dispatcher. Finish boot before injecting account state.
-        vm.uiState.first { !it.isBooting }
+        models.started(vm)
         return vm to store
     }
 

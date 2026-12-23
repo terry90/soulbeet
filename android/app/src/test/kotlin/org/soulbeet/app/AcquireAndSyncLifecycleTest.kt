@@ -842,8 +842,7 @@ class AcquireAndSyncLifecycleTest {
         }
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
-        // What is stored would take the place of the account below.
-        vm.uiState.first { !it.isBooting }
+        models.started(vm)
         val shared = ResolvedShareUrlUi.Track(
             platform = "deezer", sourceUrl = "https://deezer.example/track/7", artist = "Fen", title = "Tin Roof",
         )
@@ -971,8 +970,7 @@ class AcquireAndSyncLifecycleTest {
         val core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
-        // What is stored would take the place of the account below.
-        vm.uiState.first { !it.isBooting }
+        models.started(vm)
         // Every test reads the same preferences, so offline mode is not saved.
         vm.setOfflineOnlyPrefAction = {}
         vm.signIn()
