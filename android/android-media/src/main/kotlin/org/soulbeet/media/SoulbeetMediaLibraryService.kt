@@ -4505,6 +4505,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 emptyList()
             },
             endlessIndices = collectEndlessRawIndices(currentPlayer).toList(),
+            pickIndices = queueIds.indices.filter { AutoBrowseTree.isNewPick(currentPlayer.getMediaItemAt(it)) },
             activePlay = scrobbleTracker.snapshot(),
         )
         // Viewing a downloads-only subset must not replace the full saved queue.

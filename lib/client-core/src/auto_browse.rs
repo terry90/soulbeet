@@ -2695,6 +2695,7 @@ mod tests {
             source_label: None,
             shuffle_order: vec![0, 1],
             endless_indices: Vec::new(),
+            pick_indices: Vec::new(),
             updated_at: 1_700_000_000,
         })
         .await

@@ -2287,6 +2287,7 @@ fn desktop_session(state: &PlayerState, position_secs: f64) -> PersistedPlayback
             .filter(|(_, track)| track.origin == QueueItemOrigin::Endless)
             .map(|(idx, _)| idx as u32)
             .collect(),
+        pick_indices: Vec::new(),
         updated_at: Utc::now().timestamp(),
     }
 }

@@ -143,7 +143,7 @@ class NewPicksPlaybackTest {
         }
     }
 
-    /** a, b and c stand on b at 61 seconds. */
+    /** a, b and c stand on b at 61 seconds, or what [prepare] says was saved. */
     private fun listening(prepare: FakeCoreClient.() -> Unit = {}, check: Listener.() -> Unit) {
         val core = FakeCoreClient().apply {
             for (id in SONGS) tracksById[id] = FakeCoreClient.sampleTrack(id, durationSecs = DURATION_MS / 1000)
@@ -167,7 +167,11 @@ class NewPicksPlaybackTest {
                 if (!connecting.isDone) Thread.sleep(5)
             }
             val listener = Listener(built.get(), connecting.get(), core)
-            listener.controller.setMediaItems(listener.songs("a b c"), 1, 61_000L)
+            if (core.persistedSession == null) {
+                listener.controller.setMediaItems(listener.songs("a b c"), 1, 61_000L)
+            } else {
+                listener.send(SessionCommand(SoulbeetMediaLibraryService.ACTION_RESTORE_PHONE_QUEUE, Bundle.EMPTY))
+            }
             listener.controller.prepare()
             listener.until("the queue is ready") { listener.exo.playbackState == Player.STATE_READY }
             listener.check()
@@ -351,6 +355,22 @@ class NewPicksPlaybackTest {
         until("Endless") { queue.startsWith("*x e") }
         picks("y")
         assertFalse(repository.playbackState.value.queueWaits)
+    }
+
+    @Test
+    fun picksOfYesterdayAreNotTheQueueFromBefore() {
+        lateinit var yesterday: FakeCoreClient
+        listening {
+            yesterday = core
+            picks()
+            controller.pause()
+            until("paused") { !exo.playWhenReady }
+        }
+        listening({ persistedSession = yesterday.persistedSession }) {
+            until("restored") { queue.startsWith("*x y paused") }
+            picks("z")
+            assertFalse(repository.playbackState.value.queueWaits)
+        }
     }
 
     // --- Anything newer wins, then Endless goes on ---

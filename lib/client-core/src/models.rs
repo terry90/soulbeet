@@ -765,6 +765,9 @@ pub struct PersistedPlaybackSession {
     /// Raw indices of generated occurrences, including repeated track IDs.
     #[serde(default)]
     pub endless_indices: Vec<u32>,
+    /// Raw indices of the songs that were started as New picks.
+    #[serde(default)]
+    pub pick_indices: Vec<u32>,
     #[serde(
         default,
         deserialize_with = "ActiveDiscoveryPlay::deserialize_optional",

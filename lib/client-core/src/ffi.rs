@@ -1490,6 +1490,8 @@ pub struct FfiPersistedPlaybackSession {
     pub shuffle_order: Vec<u32>,
     #[uniffi(default = [])]
     pub endless_indices: Vec<u32>,
+    #[uniffi(default = [])]
+    pub pick_indices: Vec<u32>,
     #[uniffi(default = None)]
     pub active_play: Option<FfiActiveDiscoveryPlay>,
 }
@@ -1505,6 +1507,7 @@ impl From<FfiPersistedPlaybackSession> for PersistedPlaybackSession {
             updated_at: v.updated_at,
             shuffle_order: v.shuffle_order,
             endless_indices: v.endless_indices,
+            pick_indices: v.pick_indices,
             active_play: v.active_play.map(Into::into),
         }
     }
@@ -1521,6 +1524,7 @@ impl From<PersistedPlaybackSession> for FfiPersistedPlaybackSession {
             updated_at: v.updated_at,
             shuffle_order: v.shuffle_order,
             endless_indices: v.endless_indices,
+            pick_indices: v.pick_indices,
             active_play: v.active_play.map(Into::into),
         }
     }
