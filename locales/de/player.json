@@ -171,6 +171,8 @@
   "player.rated_tooltip": "Mit {rating} von 5 Sternen bewertet (zum Ändern klicken)",
   "player.start_track_radio": "Titel-Radio starten",
   "player.track_radio": "Titel-Radio",
+  "player.radio_starting": "Radio startet…",
+  "player.tap_play": "Tippe auf Abspielen, um den Ton in diesem Browser-Tab zu erlauben",
   "player.share_track": "Titel teilen",
   "player.toggle_lyrics": "Songtexte umschalten",
   "player.lyrics_shortcut": "Songtexte (L)",

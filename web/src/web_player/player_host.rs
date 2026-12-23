@@ -644,7 +644,8 @@ pub(super) fn use_web_audio_engine(
                     match end {
                         StreamEnd::Stale => return,
                         StreamEnd::NeedsTap => {
-                            studio_ev.show_toast("Tap Play to allow audio in this browser tab");
+                            studio_ev
+                                .show_toast(crate::views::active_translator().player_tap_play());
                             checkpoint(None);
                             return;
                         }

@@ -3399,6 +3399,29 @@ fn spawn_studio_task<T: 'static>(
     dioxus::core::Runtime::current().in_scope(owner.origin_scope(), || spawn(task));
 }
 
+/// Whom or what a radio is named after.
+fn radio_name(seed: &PlayerTrack) -> &str {
+    let artist = seed.artist.trim();
+    if artist.is_empty() {
+        &seed.title
+    } else {
+        artist
+    }
+}
+
+async fn check_song(core: &SoulbeetCore, t: ui::Translator, song_id: &str) -> DeleteGuardPreview {
+    core.song_delete_preview(song_id)
+        .await
+        .unwrap_or_else(|err| {
+            tracing::warn!("Song check failed: {err}");
+            let reason = match err {
+                CoreError::Http(_) | CoreError::Offline(_) => t.errors_server_unreachable(),
+                _ => t.guard_song_check_failed(),
+            };
+            fail_closed_guard_preview(song_id.to_string(), reason.to_string())
+        })
+}
+
 fn removal_mutations(item: &PendingDropItem, removal: Removal) -> Vec<OutboxMutation> {
     let song_id = item.song_id.clone();
     if removal == Removal::Hide {
@@ -3995,7 +4018,7 @@ impl DesktopStudio {
             return;
         }
         if !self.has_soulbeet_server_peek() {
-            self.show_notice("Connect a Soulbeet server in Settings to share music.");
+            self.show_notice(self.settings_translator().discover_connect_server_first());
             return;
         }
         let offline = self.config.peek().offline_only
@@ -7041,7 +7064,10 @@ impl DesktopStudio {
         let seed_song_id = (!seed.id.trim().is_empty()).then(|| seed.id.clone());
         let seed_artist = (!seed.artist.trim().is_empty()).then(|| seed.artist.clone());
         if seed_song_id.is_none() && seed_artist.is_none() {
-            self.show_notice("Cannot start radio for a track without metadata.");
+            self.show_notice(
+                self.settings_translator()
+                    .library_radio_no_match(&seed.title),
+            );
             return;
         }
         player.music_chosen();
@@ -7057,7 +7083,8 @@ impl DesktopStudio {
                 .map(|t| t.id.trim())
                 == Some(seed_id_at_start.as_str());
         let mut studio = *self;
-        studio.show_notice(format!("Building radio from \"{}\"...", seed.title));
+        let t = self.settings_translator();
+        studio.show_notice(t.player_radio_starting());
         spawn(async move {
             let result = core.start_radio(seed_song_id, seed_artist, 20).await;
             if radio_gen_arc.load(Ordering::SeqCst) != my_gen {
@@ -7100,7 +7127,7 @@ impl DesktopStudio {
                             .filter(|t| t.id.trim() != seed_id)
                             .collect();
                         if upcoming.is_empty() {
-                            studio.show_notice("No additional tracks found for radio");
+                            studio.show_notice(t.library_radio_no_more());
                         } else {
                             let count = upcoming.len();
                             studio.handle_player_command(
@@ -7108,10 +7135,9 @@ impl DesktopStudio {
                                 PlayerCommand::ReplaceUpcoming { tracks: upcoming },
                             );
                             if studio.controlled_device_id.peek().is_none() {
-                                studio.show_notice(format!(
-                                    "Radio queued after \"{}\" ({count} tracks)",
-                                    seed.title
-                                ));
+                                studio.show_notice(
+                                    t.library_radio_queued(count as u64, radio_name(&seed)),
+                                );
                             }
                         }
                     } else {
@@ -7121,22 +7147,18 @@ impl DesktopStudio {
                             radio.push(fallback_seed);
                         }
                         if radio.is_empty() {
-                            studio.show_notice("No matching library tracks found for radio seed.");
+                            studio.show_notice(t.library_radio_no_match(radio_name(&seed)));
                         } else {
-                            let count = radio.len();
                             player.play_queue(radio, 0);
                             if studio.controlled_device_id.peek().is_none() {
-                                studio.show_notice(format!(
-                                    "Started Track Radio from \"{}\" ({count} tracks)",
-                                    seed.title
-                                ));
+                                studio.show_notice(t.library_radio_playing(radio_name(&seed)));
                             }
                         }
                     }
                 }
                 Err(err) => {
                     tracing::warn!("Desktop Start Radio failed: {err}");
-                    studio.show_notice(format!("Radio failed: {err}"));
+                    studio.show_notice(t.library_radio_failed(refusal_reason(t, &err)));
                 }
             }
         });
@@ -7679,10 +7701,10 @@ impl DesktopStudio {
                     studio
                         .end_of_sync(
                             &core,
-                            format!(
-                                "Synced {} tracks, {} albums, {} playlists",
-                                report.tracks_synced, report.albums_synced, report.playlists_synced
-                            ),
+                            studio
+                                .settings_translator()
+                                .library_synced_toast()
+                                .to_string(),
                         )
                         .await;
                     studio.refresh_pinned_downloads(core.clone(), None);
@@ -8348,13 +8370,18 @@ impl DesktopStudio {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
         else {
-            self.notices.show("Connect a Soulbeet server to play Living Mixes.".into());
+            self.notices.show(
+                self.settings_translator()
+                    .discover_connect_server_first()
+                    .into(),
+            );
             return;
         };
         let auth = cfg.soulbeet_auth();
         let client = self.http_client();
         let core_opt = self.core.peek().clone();
         let studio = *self;
+        let t = self.settings_translator();
         spawn(async move {
             match crate::vibe_api::fetch_contextual_mix_playlist(&client, &base, auth.as_ref(), &slug).await {
                 Ok(pl) => {
@@ -8374,22 +8401,20 @@ impl DesktopStudio {
                         .map(|t| crate::vibe_api::contextual_track_to_desktop_player_track(t, &cached_ids))
                         .collect();
                     if tracks.is_empty() {
-                        studio.notices.show(
-                            "No matching songs in this Living Mix yet.".into(),
-                        );
+                        studio.notices.show(t.mix_detail_no_ready_tracks().into());
                     } else {
-                        let count = tracks.len();
                         let title = ui::format_mix_title(&pl.summary);
                         player.play_queue(tracks, 0);
                         player.set_playback_source(
                             Some(pl.summary.slug.clone()),
                             pl.summary.navidrome_playlist_id.clone(),
                         );
-                        studio.notices.show(format!("Playing {title} ({count} songs)"));
+                        studio.notices.show(t.search_playing_named(title));
                     }
                 }
                 Err(err) => {
-                    studio.notices.show(format!("Could not load mix: {err}"));
+                    tracing::warn!("Living Mix failed: {err}");
+                    studio.notices.show(t.mix_detail_load_error().into());
                 }
             }
         });

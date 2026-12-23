@@ -1134,10 +1134,10 @@
     <string name="errors_code_backend_not_configured">The download backend is not configured.</string>
     <string name="errors_code_backend_response_unreadable">The download backend returned an unexpected response.</string>
     <string name="errors_code_backend_unreachable">Could not reach the download backend.</string>
-    <string name="errors_code_delete_blocked_by_other_user">Kept because another household listener rated this track, added it to favorites, or saved it.</string>
+    <string name="errors_code_delete_blocked_by_other_user">Kept because another listener rated it, added it to favorites, or saved it.</string>
     <string name="errors_code_delete_changed_since_preview">Files changed since the deletion preview. Run the preview again.</string>
     <string name="errors_code_delete_failed">Could not remove the file from disk.</string>
-    <string name="errors_code_delete_in_use">This track is currently in use and cannot be deleted yet.</string>
+    <string name="errors_code_delete_in_use">This music is in use right now and cannot be deleted yet.</string>
     <string name="errors_code_delete_not_a_track">Refused to delete because the path is not an audio track.</string>
     <string name="errors_code_delete_outside_library">Refused to delete a file outside your library folder.</string>
     <string name="errors_code_delete_path_unresolved">Could not resolve the file path on disk.</string>

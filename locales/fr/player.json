@@ -171,6 +171,8 @@
   "player.rated_tooltip": "Noté {rating} sur 5 étoiles (cliquer pour modifier)",
   "player.start_track_radio": "Lancer la Radio du titre",
   "player.track_radio": "Radio du titre",
+  "player.radio_starting": "Démarrage de la radio…",
+  "player.tap_play": "Appuyez sur Lecture pour autoriser le son dans cet onglet",
   "player.share_track": "Partager le titre",
   "player.toggle_lyrics": "Afficher/masquer les paroles",
   "player.lyrics_shortcut": "Paroles (L)",

@@ -171,6 +171,8 @@
   "player.rated_tooltip": "Rated {rating} out of 5 stars (click to edit)",
   "player.start_track_radio": "Start Track Radio",
   "player.track_radio": "Track Radio",
+  "player.radio_starting": "Starting radio…",
+  "player.tap_play": "Tap Play to allow sound in this browser tab",
   "player.share_track": "Share track",
   "player.toggle_lyrics": "Toggle Lyrics",
   "player.lyrics_shortcut": "Lyrics (L)",

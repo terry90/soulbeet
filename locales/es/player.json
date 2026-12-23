@@ -171,6 +171,8 @@
   "player.rated_tooltip": "Valorada con {rating} de 5 estrellas (clic para editar)",
   "player.start_track_radio": "Iniciar Radio de la canción",
   "player.track_radio": "Radio de canción",
+  "player.radio_starting": "Iniciando la radio…",
+  "player.tap_play": "Pulsa Reproducir para permitir el sonido en esta pestaña",
   "player.share_track": "Compartir canción",
   "player.toggle_lyrics": "Mostrar/ocultar letras",
   "player.lyrics_shortcut": "Letras (L)",

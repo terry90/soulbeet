@@ -1134,10 +1134,10 @@
     <string name="errors_code_backend_not_configured">Le backend de téléchargement n\'est pas configuré.</string>
     <string name="errors_code_backend_response_unreadable">Le backend de téléchargement a renvoyé une réponse inattendue.</string>
     <string name="errors_code_backend_unreachable">Impossible de joindre le backend de téléchargement.</string>
-    <string name="errors_code_delete_blocked_by_other_user">Conservé car un autre membre du foyer a noté ce titre, l\'a ajouté aux favoris ou l\'a gardé.</string>
+    <string name="errors_code_delete_blocked_by_other_user">Conservé, car une autre personne du foyer l’a noté, ajouté à ses favoris ou enregistré.</string>
     <string name="errors_code_delete_changed_since_preview">Les fichiers ont changé depuis l\'aperçu de suppression. Relancez l\'aperçu.</string>
     <string name="errors_code_delete_failed">Impossible de supprimer le fichier du disque.</string>
-    <string name="errors_code_delete_in_use">Ce titre est en cours d\'utilisation et ne peut pas encore être supprimé.</string>
+    <string name="errors_code_delete_in_use">Cette musique est en cours d’utilisation et ne peut pas encore être supprimée.</string>
     <string name="errors_code_delete_not_a_track">Suppression refusée car ce chemin n\'est pas un titre audio.</string>
     <string name="errors_code_delete_outside_library">Suppression refusée pour un fichier situé hors de votre bibliothèque.</string>
     <string name="errors_code_delete_path_unresolved">Impossible de résoudre le chemin du fichier sur le disque.</string>
@@ -1150,7 +1150,7 @@
     <string name="errors_code_index_not_found_after_scan">Les titres importés ne sont pas apparus dans Navidrome après l\'analyse.</string>
     <string name="errors_code_invalid_input">Saisie invalide.</string>
     <string name="errors_code_navidrome_auth_failed">Navidrome a refusé les identifiants enregistrés.</string>
-    <string name="errors_code_navidrome_circuit_open">Navidrome est temporairement en pause après plusieurs échecs de connexion.</string>
+    <string name="errors_code_navidrome_circuit_open">Navidrome est en pause après plusieurs échecs de connexion.</string>
     <string name="errors_code_navidrome_not_linked">Connectez d\'abord votre compte Navidrome.</string>
     <string name="errors_code_navidrome_refused">Navidrome a refusé la requête.</string>
     <string name="errors_code_navidrome_unreachable">Impossible de joindre Navidrome.</string>

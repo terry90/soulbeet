@@ -689,7 +689,8 @@ pub fn WebStudioProvider(children: Element) -> Element {
                     }
                 }
                 if let Some(err) = nav_err {
-                    studio.show_toast(format!("Navidrome browse warning: {err}"));
+                    studio
+                        .show_toast(crate::views::active_translator().library_err_load_albums(err));
                 }
                 studio.browse_loaded.set(true);
             });
@@ -829,7 +830,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
             let mut s = studio;
             if let Some(expected_uid) = msg.recipient_user_id.as_deref() {
                 if auth.peek_user_id().as_deref() != Some(expected_uid) {
-                    s.show_toast("That shared link belongs to another account.");
+                    s.show_toast(crate::views::active_translator().share_other_account());
                     return;
                 }
             }

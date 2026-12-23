@@ -501,8 +501,10 @@ async fn a_sync_tells_a_refusal_and_not_how_many_songs_it_read() {
     desk.core.set_navidrome_credentials(desk.music_server()).await;
     desk.with(|studio, _| studio.sync_now(false));
     desk.settle().await;
-    assert_eq!(desk.notices.len(), 1);
-    assert!(desk.notices[0].starts_with("Synced "));
+    assert_eq!(
+        desk.notices,
+        [ui::Translator(ui::Locale::En).library_synced_toast()]
+    );
 
     let mut desk = Desk::new().await;
     desk.core.set_navidrome_credentials(desk.music_server()).await;

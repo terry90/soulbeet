@@ -179,6 +179,8 @@
   "player.rated_tooltip": "Оценка: {rating} из 5 (нажмите, чтобы изменить)",
   "player.start_track_radio": "Запустить радио по треку",
   "player.track_radio": "Радио по треку",
+  "player.radio_starting": "Радио запускается…",
+  "player.tap_play": "Нажмите «Воспроизвести», чтобы разрешить звук в этой вкладке",
   "player.share_track": "Поделиться треком",
   "player.toggle_lyrics": "Показать или скрыть текст",
   "player.lyrics_shortcut": "Текст песни (L)",
