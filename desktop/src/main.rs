@@ -45,8 +45,8 @@ use ui::{
 use crate::assets::StudioAssets;
 use crate::audio_mpv::ensure_c_numeric_locale;
 use crate::desktop_state::{
-    fail_closed_guard_preview, play_inspected, use_desktop_studio, use_shared_songs_requests,
-    DesktopConfig, DesktopStudioProvider, PlaylistAddition,
+    play_inspected, use_desktop_studio, use_shared_songs_requests, DesktopConfig,
+    DesktopStudioProvider, PlaylistAddition,
 };
 use crate::views::settings::{settings_commands, SettingsTarget};
 use crate::views::{
@@ -824,17 +824,7 @@ fn DesktopShell() -> Element {
             if let Some(track) = guard_modal_track {
                 {
                     let track_confirm = track.clone();
-                    // Nothing found yet while the server checks the song.
-                    let preview = (!guard_loading).then(|| {
-                        guard_preview
-                            .filter(|p| p.song_id == track.id)
-                            .unwrap_or_else(|| {
-                                fail_closed_guard_preview(
-                                    track.id.clone(),
-                                    t.guard_verifying_protection().into(),
-                                )
-                            })
-                    });
+                    let preview = studio.guard_modal_found.read().clone();
                     let found = preview.clone();
                     rsx! {
                         MultiListenerGuardModal {

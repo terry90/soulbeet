@@ -148,6 +148,7 @@ fn use_silent_studio(player: Signal<PlayerState>) -> DesktopStudio {
         last_seen_device: Signal::new(None),
         taken_music,
         guard_modal_track: Signal::new(None),
+        guard_modal_found: Signal::new(None),
         guard_preview: Signal::new(None),
         guard_loading: Signal::new(false),
         inspector_sound_profile: Signal::new(None),

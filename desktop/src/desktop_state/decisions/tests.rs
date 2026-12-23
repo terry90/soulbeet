@@ -613,7 +613,18 @@ async fn a_late_check_of_another_song_does_not_replace_the_question() {
     desk.server.slow_may_answer.add_permits(1);
     desk.server.slow_answered.acquire().await.unwrap().forget();
     desk.settle().await;
-    let checked = desk.with(|studio, _| studio.guard_preview.peek().clone()).unwrap();
+    let found = |desk: &mut Desk| {
+        desk.with(|studio, _| studio.guard_modal_found.peek().clone())
+            .unwrap()
+    };
+    let checked = found(&mut desk);
     assert_eq!(checked.song_id, OWN);
-    assert!(!checked.can_delete, "a failed check never leads to a deletion");
+    assert!(
+        !checked.can_delete,
+        "a failed check never leads to a deletion"
+    );
+
+    // The side panel follows the music, and its song can take long.
+    desk.with(|studio, _| studio.audit_delete_guard("slow".into()));
+    assert!(found(&mut desk) == checked, "the dialog keeps its answer");
 }

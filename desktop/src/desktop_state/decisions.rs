@@ -213,7 +213,7 @@ impl DesktopStudio {
             return;
         }
         self.guard_modal_track.set(Some(track.clone()));
-        self.audit_delete_guard(track.id);
+        self.check_for_dialog(track.id);
     }
 }
 

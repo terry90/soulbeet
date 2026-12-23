@@ -3179,6 +3179,8 @@ pub struct DesktopStudio {
     last_seen_device: Signal<Option<ConnectDevice>>,
     taken_music: Signal<Option<ui::TakenMusic>>,
     pub guard_modal_track: Signal<Option<PlayerTrack>>,
+    /// What the check found for the song the dialog asks about, None while it runs.
+    pub guard_modal_found: Signal<Option<DeleteGuardPreview>>,
     pub guard_preview: Signal<Option<DeleteGuardPreview>>,
     pub guard_loading: Signal<bool>,
     pub inspector_sound_profile: Signal<Option<shared::vibe::TrackSoundProfile>>,
@@ -8057,39 +8059,73 @@ impl DesktopStudio {
         given_up
     }
 
-    /// Asks the server who else listens to a song. Without an answer it can not be deleted.
-    pub fn audit_delete_guard(&mut self, song_id: String) {
+    /// Who can be asked about a song, or why nobody can.
+    fn delete_check(&self) -> Result<Arc<SoulbeetCore>, &'static str> {
         let t = self.settings_translator();
         let cfg = self.config.peek().clone();
-        let blocked = |song_id: &str, reason: &str| {
-            Some(fail_closed_guard_preview(song_id.to_string(), reason.to_string()))
-        };
-        let no_server = no_server_reason(t, cfg.soulbeet_base_url.is_some(), cfg.offline_only);
-        let core = self.core.peek().clone().filter(|_| no_server.is_none());
-        self.guard_loading.set(core.is_some());
-        let waiting = no_server.unwrap_or_else(|| t.guard_inspecting_protection());
-        self.guard_preview.set(blocked(&song_id, waiting));
-        let Some(core) = core else {
+        match no_server_reason(t, cfg.soulbeet_base_url.is_some(), cfg.offline_only) {
+            Some(reason) => Err(reason),
+            None => self
+                .core
+                .peek()
+                .clone()
+                .ok_or(t.guard_inspecting_protection()),
+        }
+    }
+
+    /// Asks the server who else listens to the song in the side panel. Without an answer it can not
+    /// be deleted.
+    pub fn audit_delete_guard(&mut self, song_id: String) {
+        let t = self.settings_translator();
+        let core = self.delete_check();
+        self.guard_loading.set(core.is_ok());
+        let waiting = core
+            .as_ref()
+            .err()
+            .copied()
+            .unwrap_or_else(|| t.guard_inspecting_protection());
+        self.guard_preview.set(Some(fail_closed_guard_preview(
+            song_id.clone(),
+            waiting.into(),
+        )));
+        let Ok(core) = core else {
             return;
         };
         let mut studio = *self;
         spawn_studio_task(self.guard_loading, async move {
-            let checked = core.song_delete_preview(&song_id).await;
+            let checked = check_song(&core, t, &song_id).await;
             // Another song is asked about by now.
             if studio.guard_preview.peek().as_ref().is_none_or(|asked| asked.song_id != song_id) {
                 return;
             }
-            studio.guard_preview.set(match checked {
-                Ok(preview) => Some(preview),
-                Err(err) => {
-                    tracing::warn!("Song check failed: {err}");
-                    blocked(&song_id, match err {
-                        CoreError::Http(_) | CoreError::Offline(_) => t.errors_server_unreachable(),
-                        _ => t.guard_song_check_failed(),
-                    })
-                }
-            });
+            studio.guard_preview.set(Some(checked));
             studio.guard_loading.set(false);
+        });
+    }
+
+    /// As `audit_delete_guard`, for the dialog. The side panel can ask about its own song meanwhile.
+    fn check_for_dialog(&mut self, song_id: String) {
+        let t = self.settings_translator();
+        let core = self.delete_check();
+        let refused = core
+            .as_ref()
+            .err()
+            .map(|why| fail_closed_guard_preview(song_id.clone(), why.to_string()));
+        self.guard_modal_found.set(refused);
+        let Ok(core) = core else {
+            return;
+        };
+        let mut studio = *self;
+        spawn_studio_task(self.guard_modal_found, async move {
+            let checked = check_song(&core, t, &song_id).await;
+            if studio
+                .guard_modal_track
+                .peek()
+                .as_ref()
+                .is_some_and(|asked| asked.id == song_id)
+            {
+                studio.guard_modal_found.set(Some(checked));
+            }
         });
     }
 
@@ -9041,6 +9077,7 @@ impl DesktopStudio {
         self.inspected_track.set(None);
         self.active_drawer.set(None);
         self.guard_modal_track.set(None);
+        self.guard_modal_found.set(None);
         self.guard_preview.set(None);
         self.search_seed_query.set(String::new());
         self.vibe_initial_filter.set(None);
@@ -10523,6 +10560,7 @@ fn use_studio(
     let last_seen_device = use_signal(|| None::<ConnectDevice>);
     let taken_music = ui::use_taken_music(player_state);
     let guard_modal_track = use_signal(|| None::<PlayerTrack>);
+    let guard_modal_found = use_signal(|| None::<DeleteGuardPreview>);
     let guard_preview = use_signal(|| None::<DeleteGuardPreview>);
     let guard_loading = use_signal(|| false);
     let notices = ui::use_notices();
@@ -10665,6 +10703,7 @@ fn use_studio(
         last_seen_device,
         taken_music,
         guard_modal_track,
+        guard_modal_found,
         guard_preview,
         guard_loading,
         inspector_sound_profile,
