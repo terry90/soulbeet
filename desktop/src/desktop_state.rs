@@ -11286,7 +11286,7 @@ pub(crate) mod tests {
             snapshot.is_playing = true;
             snapshot.receipt = settled.map(|settled| MoveReceipt { move_id: "m1".into(), settled });
             let entered =
-                should_auto_enter_remote_control(&[sent], Some("web-1"), "desk-1", false, None);
+                should_auto_enter_remote_control(&[sent], Some("web-1"), "desk-1", false, &Default::default());
             assert_eq!(entered.as_deref(), expected, "{settled:?}");
         }
 

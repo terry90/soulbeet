@@ -365,16 +365,18 @@ class WidgetWithoutScreenTest {
         saved.registerOnSharedPreferenceChangeListener(listener)
 
         tv = playing("b", "a")
-        val shownPlayers = List(3) {
+        // The place in the song changes each time. The notification needs it, the widget does not show it.
+        val onTheWidget = List(3) {
             tv = checkNotNull(tv).copy(positionMs = (5_000L * it).toULong(), updatedAtMs = ++updates)
             hears(room())
             runCurrent()
-            ControlledPlayer.current.value
+            assertEquals(5_000L * it, notification?.positionMs?.invoke())
+            SoulbeetWidgetUpdater.mapPlaybackState(shown, isSignedIn = true)
         }
         saved.unregisterOnSharedPreferenceChangeListener(listener)
         assertEquals("b", shown.currentTrackId)
         assertEquals(1, writes)
-        assertEquals("the widget hears of it once", 1, shownPlayers.distinct().size)
+        assertEquals("the widget hears of it once", 1, onTheWidget.distinct().size)
     }
 
     @Test

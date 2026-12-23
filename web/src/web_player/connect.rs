@@ -1071,7 +1071,7 @@ pub(super) fn press_while_controlling(
 }
 
 /// Forwards a `PlayerCommand` to the controlled remote Connect device when in Remote Control Mode.
-fn dispatch_remote_player_command(
+pub(super) fn dispatch_remote_player_command(
     studio: WebStudioContext,
     playback: PlaybackSignals,
     connect: ConnectSignals,

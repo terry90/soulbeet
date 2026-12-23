@@ -139,7 +139,7 @@ async function openKitchen(browser: Browser, user: TestUser) {
 async function controlKitchen(page: Page) {
   const devices = await openDevices(page);
   await devices.getByRole('listitem').filter({ hasText: 'Kitchen' }).getByRole('button').first().click();
-  await expect(devices.getByText('You control it from here').last()).toBeVisible();
+  await expect(devices.getByText('You control it from here').filter({ visible: true })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(devices).toHaveCount(0);
 }

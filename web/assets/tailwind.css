@@ -480,6 +480,9 @@
   .bottom-2 {
     bottom: calc(var(--spacing) * 2);
   }
+  .bottom-\[1px\] {
+    bottom: 1px;
+  }
   .bottom-\[8px\] {
     bottom: 8px;
   }
@@ -1737,6 +1740,9 @@
   .w-\[384px\] {
     width: 384px;
   }
+  .w-\[calc\(50\%-4px\)\] {
+    width: calc(50% - 4px);
+  }
   .w-\[calc\(100cqw-32px\)\] {
     width: calc(100cqw - 32px);
   }
@@ -2317,9 +2323,6 @@
   }
   .place-items-start {
     place-items: start;
-  }
-  .content-end {
-    align-content: flex-end;
   }
   .content-start {
     align-content: flex-start;
@@ -4961,9 +4964,6 @@
   }
   .\[--spacing\:4px\] {
     --spacing: 4px;
-  }
-  .\[animation-play-state\:paused\] {
-    animation-play-state: paused;
   }
   .\[ar\:Air\] {
     ar: Air;
@@ -7677,12 +7677,6 @@
     .max-md\:\[\&\:has\(\>\.w-full\)\]\:w-full:has( > .w-full) {
       width: 100%;
     }
-  }
-  .\[data-bottom-bar\]\:visible:is(data-bottom-bar) {
-    visibility: visible;
-  }
-  .\[data-music-strip\]\:visible:is(data-music-strip) {
-    visibility: visible;
   }
   .\[\&\>\*\]\:pointer-events-none > * {
     pointer-events: none;

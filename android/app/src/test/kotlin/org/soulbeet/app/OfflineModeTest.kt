@@ -213,8 +213,8 @@ class OfflineModeTest {
             songId = "s",
             title = "Low Tide",
             playing = true,
-            positionMs = 0L,
-            askedAtMs = 0L,
+            positionMs = 0uL,
+            askedAtMs = 0uL,
         )
         phone.mode.set(true, inPlace = true).join()
         val question = OfflineQuestion("Kitchen", requested = false, unanswered = false, copying = true, inPlace = true)

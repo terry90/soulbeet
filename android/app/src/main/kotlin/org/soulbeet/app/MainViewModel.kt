@@ -6493,7 +6493,7 @@ class MainViewModel @JvmOverloads constructor(
             if (there.sent.await() || action !in _uiState.value.removals) return@launch
             undoHost.withdraw(action.undoKey)
             showAgain(action)
-            showNotReached(there.device.name)
+            showNotReached(_uiState.value.deviceNames().of(there.device.deviceId, there.device.name))
         }
     }
 

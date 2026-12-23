@@ -499,6 +499,7 @@
     <string name="android_qr_title">Vincular este teléfono</string>
     <string name="android_queue_loading">Cargando cola...</string>
     <string name="android_queue_up_next">A continuación</string>
+    <string name="android_radio_only_here">Cambia a este teléfono para iniciar la radio de canción</string>
     <string name="android_search_acquire">Obtener</string>
     <string name="android_search_albums_upper">ÁLBUMES</string>
     <string name="android_search_artist_empty">No hay canciones destacadas ni discografía disponibles para este artista.</string>
@@ -766,7 +767,6 @@
     <string name="android_sound_stat_songs">Canciones en biblio</string>
     <string name="android_sound_subtitle">A lo que siempre vuelves, lo que sube y las épocas que definen tu biblioteca.</string>
     <string name="android_sound_tap_era_hint">Toca para mezclar</string>
-    <string name="android_topbar_connect_cd">Conectar dispositivos</string>
     <string name="android_topbar_notifications_cd">Notificaciones</string>
     <string name="android_topbar_notifications_unread_cd">Notificaciones: %1$d sin leer</string>
     <string name="android_topbar_settings_cd">Ajustes</string>
@@ -817,6 +817,7 @@
     <string name="android_tv_now_playing">Reproduciendo</string>
     <string name="android_tv_play_failed">No se pudo iniciar la reproducción. Inténtalo de nuevo.</string>
     <string name="android_tv_play_here">Reproducir en esta TV</string>
+    <string name="android_tv_playing_on">Suena en %1$s</string>
     <string name="android_tv_server_hint">Introduce la dirección que usas para abrir Soulbeet en el navegador.</string>
     <string name="android_tv_sign_in">Inicia sesión en esta TV</string>
     <string name="android_tv_transfer_failed">Error al transferir. Revisa el otro dispositivo e inténtalo de nuevo.</string>
@@ -1183,6 +1184,7 @@
     <string name="player_devices_none_hint">Abre Soulbeet en un teléfono, ordenador o TV con la misma cuenta. Aparecerá aquí.</string>
     <string name="player_devices_nothing">No suena nada</string>
     <string name="player_devices_nothing_here">Aquí no suena nada</string>
+    <string name="player_devices_nothing_on">No suena nada en %1$s</string>
     <string name="player_devices_offline">Solo sin conexión</string>
     <string name="player_devices_offline_hint">Conéctate para ver tus dispositivos.</string>
     <string name="player_devices_own_queue">Su propia cola</string>

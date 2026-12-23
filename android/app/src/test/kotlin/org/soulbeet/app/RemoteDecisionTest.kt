@@ -791,7 +791,7 @@ class RemoteDecisionTest {
         runCurrent()
         ViewModelStore().apply { put("screen", vm) }.clear()
         runCurrent()
-        app.connectController.controlled.playsHere()
+        (app as SoulbeetApplication).connectController.controlled.playsHere()
         assertNull(ControlledPlayer.current.value)
 
         vm = models.own(MainViewModel(app))

@@ -499,6 +499,7 @@
     <string name="android_qr_title">Link This Phone</string>
     <string name="android_queue_loading">Loading queue...</string>
     <string name="android_queue_up_next">Up Next</string>
+    <string name="android_radio_only_here">Switch to this phone to start Track Radio</string>
     <string name="android_search_acquire">Acquire</string>
     <string name="android_search_albums_upper">ALBUMS</string>
     <string name="android_search_artist_empty">No top tracks or discography releases available for this artist.</string>
@@ -766,7 +767,6 @@
     <string name="android_sound_stat_songs">Songs in Library</string>
     <string name="android_sound_subtitle">What you return to, what is rising, and the eras that anchor your library.</string>
     <string name="android_sound_tap_era_hint">Tap any era to mix</string>
-    <string name="android_topbar_connect_cd">Connect devices</string>
     <string name="android_topbar_notifications_cd">Notifications</string>
     <string name="android_topbar_notifications_unread_cd">Notifications: %1$d unread</string>
     <string name="android_topbar_settings_cd">Settings</string>
@@ -817,6 +817,7 @@
     <string name="android_tv_now_playing">Now Playing</string>
     <string name="android_tv_play_failed">Couldn’t start playback. Try again.</string>
     <string name="android_tv_play_here">Play on this TV</string>
+    <string name="android_tv_playing_on">Playing on %1$s</string>
     <string name="android_tv_server_hint">Enter the address you use to open Soulbeet in your browser.</string>
     <string name="android_tv_sign_in">Sign in on this TV</string>
     <string name="android_tv_transfer_failed">Couldn’t transfer playback. Check the other device and try again.</string>
@@ -1183,6 +1184,7 @@
     <string name="player_devices_none_hint">Open Soulbeet on a phone, computer or TV with the same account. It shows up here.</string>
     <string name="player_devices_nothing">Nothing playing</string>
     <string name="player_devices_nothing_here">Nothing playing here</string>
+    <string name="player_devices_nothing_on">Nothing playing on %1$s</string>
     <string name="player_devices_offline">Offline only</string>
     <string name="player_devices_offline_hint">Go online to see your devices.</string>
     <string name="player_devices_own_queue">Its own queue</string>
