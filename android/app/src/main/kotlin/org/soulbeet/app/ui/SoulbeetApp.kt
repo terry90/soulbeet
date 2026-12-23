@@ -1206,6 +1206,7 @@ private fun MainStudioShell(
     state.addToPlaylist?.let { songs ->
         AddToPlaylistSheet(
             songs = songs,
+            account = state.config.account,
             playlists = state.editableUserPlaylists,
             artAuthority = viewModel.artAuthority,
             isBusy = state.playlistMutationInFlight,

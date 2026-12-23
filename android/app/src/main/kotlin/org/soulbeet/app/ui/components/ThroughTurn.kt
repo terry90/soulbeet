@@ -5,12 +5,15 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.currentCompositeKeyHash
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
-import java.util.UUID
+import androidx.compose.runtime.staticCompositionLocalOf
 
-/** The page of [about] ends with the app, so a later start must not find what was open on it. */
-internal val ThisStart = UUID.randomUUID().toString()
+/** Made with the view model, which knows the open pages and ends with the app. */
+val LocalAppStart = staticCompositionLocalOf { "" }
 
-/** Keeps what is open or typed on the page of [about] when the phone is turned. */
+/**
+ * Keeps the open menu or question of the page of [about] when the phone is turned. It never comes up by
+ * itself after the app was ended. A name that is typed goes by `rememberSaveable` with a key of its own.
+ */
 @Composable
 internal fun <T> rememberThroughTurn(about: String, initial: T): MutableState<T> =
-    rememberSaveable(about, key = "$ThisStart $about $currentCompositeKeyHash") { mutableStateOf(initial) }
+    rememberSaveable(about, key = "${LocalAppStart.current} $about $currentCompositeKeyHash") { mutableStateOf(initial) }

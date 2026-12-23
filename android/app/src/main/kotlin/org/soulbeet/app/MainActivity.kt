@@ -18,12 +18,14 @@ import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
 import androidx.browser.customtabs.CustomTabColorSchemeParams
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.runtime.CompositionLocalProvider
 import org.soulbeet.app.data.AppPreferencesStore
 import org.soulbeet.app.data.IncomingIntentRouter
 import org.soulbeet.app.data.IncomingRoute
 import org.soulbeet.app.data.ShareNotificationManager
 import org.soulbeet.app.tv.SoulbeetTv
 import org.soulbeet.app.ui.SoulbeetApp
+import org.soulbeet.app.ui.components.LocalAppStart
 
 internal val Context.isTelevision: Boolean
     get() = resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK == Configuration.UI_MODE_TYPE_TELEVISION ||
@@ -54,11 +56,13 @@ class MainActivity : AppCompatActivity() {
             if (television) {
                 SoulbeetTv(viewModel)
             } else {
-                SoulbeetApp(
-                    viewModel = viewModel,
-                    onLaunchCustomTab = ::launchAuthCustomTab,
-                    onPromptNotificationPermissionOnce = ::promptNotificationPermissionOnce,
-                )
+                CompositionLocalProvider(LocalAppStart provides viewModel.startId) {
+                    SoulbeetApp(
+                        viewModel = viewModel,
+                        onLaunchCustomTab = ::launchAuthCustomTab,
+                        onPromptNotificationPermissionOnce = ::promptNotificationPermissionOnce,
+                    )
+                }
             }
         }
     }

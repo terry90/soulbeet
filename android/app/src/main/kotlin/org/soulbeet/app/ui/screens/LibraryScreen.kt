@@ -188,7 +188,8 @@ fun LibraryScreen(
         ?: (4L * 1024L * 1024L * 1024L)
     val budgetFrac = FormattingUtils.cacheBudgetFraction(usedBytes, maxBytes)
     val isLibraryReady = state.hasLoadedLibrarySnapshot && !state.isCompletingInitialSync
-    var showCreatePlaylistDialog by rememberSaveable { mutableStateOf(false) }
+    val newPlaylist = "new playlist ${state.config.account}"
+    var showCreatePlaylistDialog by rememberSaveable(newPlaylist, key = newPlaylist) { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val currentState by rememberUpdatedState(state)
     val currentLoadMore by rememberUpdatedState(onLoadMoreLibraryTracks)
@@ -806,6 +807,7 @@ fun LibraryScreen(
 
     if (showCreatePlaylistDialog) {
         PlaylistFormDialog(
+            about = newPlaylist,
             title = stringResource(R.string.android_common_new_playlist),
             confirmLabel = stringResource(R.string.android_common_create),
             initialName = "",
@@ -1213,8 +1215,9 @@ internal fun ContainerDetailSheet(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var showRenameDialog by rememberSaveable(detail.id) { mutableStateOf(false) }
-    var showDeleteConfirm by rememberSaveable(detail.id) { mutableStateOf(false) }
+    val rename = "rename ${detail.id}"
+    var showRenameDialog by rememberSaveable(rename, key = rename) { mutableStateOf(false) }
+    var showDeleteConfirm by rememberThroughTurn(detail.id, false)
     var showAllArtistTracks by remember(detail.id) { mutableStateOf(false) }
     var pendingDelete by rememberThroughTurn(detail.id, false)
     var sawDeleteInFlight by rememberThroughTurn(detail.id, false)
@@ -1558,6 +1561,7 @@ internal fun ContainerDetailSheet(
 
     if (showRenameDialog && detail.isStaticUserPlaylist) {
         PlaylistFormDialog(
+            about = rename,
             title = stringResource(R.string.android_library_edit_playlist),
             confirmLabel = stringResource(R.string.android_common_save),
             initialName = detail.title,

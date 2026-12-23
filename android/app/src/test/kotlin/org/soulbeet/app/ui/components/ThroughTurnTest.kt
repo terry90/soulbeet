@@ -23,11 +23,12 @@ class ThroughTurnTest {
     fun whatIsOpenIsKeptForItsOwnPageAndNotForALaterStart() {
         val shown = mutableStateOf(false)
         var page = ""
+        var start = "this start"
         var registry = SaveableStateRegistry(emptyMap()) { true }
         lateinit var open: MutableState<Boolean>
         compose.setContent {
             if (shown.value) {
-                CompositionLocalProvider(LocalSaveableStateRegistry provides registry) {
+                CompositionLocalProvider(LocalSaveableStateRegistry provides registry, LocalAppStart provides start) {
                     open = rememberThroughTurn(page, false)
                 }
             }
@@ -49,6 +50,7 @@ class ThroughTurnTest {
         }
         assertTrue(opensWith(saved, "album"))
         assertFalse(opensWith(saved, "another album"))
-        assertFalse(opensWith(saved.mapKeys { (key, _) -> key.replace(ThisStart, "an earlier start") }, "album"))
+        start = "a later start"
+        assertFalse(opensWith(saved, "album"))
     }
 }

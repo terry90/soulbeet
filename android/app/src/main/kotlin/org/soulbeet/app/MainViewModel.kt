@@ -1131,6 +1131,8 @@ class MainViewModel @JvmOverloads constructor(
     preferencesStore: AppPreferencesStore? = null,
 ) : AndroidViewModel(application) {
 
+    /** Ties what is kept for the open pages to them: both end with the app. */
+    internal val startId = java.util.UUID.randomUUID().toString()
     private val soulbeetApp: SoulbeetApplication? = application as? SoulbeetApplication
     private val appContext = application.applicationContext
     private val appScope: CoroutineScope =

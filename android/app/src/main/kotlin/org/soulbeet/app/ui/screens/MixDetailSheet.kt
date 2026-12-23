@@ -147,22 +147,8 @@ internal fun MixDetailSheet(
     val isPinned = state.pinnedTargets.any { it.target == pinTarget }
     val downloadProgress =
         offlineProgress(state.pinningTargets[pinTarget], isPinned, detail.tracks, state.offlineTrackIds)
-    var showSaveDialog by rememberSaveable(mix.slug) { mutableStateOf(false) }
-
-    if (showSaveDialog) {
-        PlaylistFormDialog(
-            title = stringResource(R.string.android_common_new_playlist),
-            confirmLabel = stringResource(R.string.android_common_create),
-            initialName = mixTitle,
-            initialComment = "",
-            isBusy = state.playlistMutationInFlight,
-            onDismiss = { showSaveDialog = false },
-            onConfirm = { name, comment ->
-                showSaveDialog = false
-                onSaveAsPlaylist(name, comment)
-            },
-        )
-    }
+    val copy = "copy ${state.config.account} ${mix.slug}"
+    var showSaveDialog by rememberSaveable(copy, key = copy) { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -437,6 +423,22 @@ internal fun MixDetailSheet(
             }
         }
     }
+
+    if (showSaveDialog) {
+        PlaylistFormDialog(
+            about = copy,
+            title = stringResource(R.string.android_common_new_playlist),
+            confirmLabel = stringResource(R.string.android_common_create),
+            initialName = mixTitle,
+            initialComment = "",
+            isBusy = state.playlistMutationInFlight,
+            onDismiss = { showSaveDialog = false },
+            onConfirm = { name, comment ->
+                showSaveDialog = false
+                onSaveAsPlaylist(name, comment)
+            },
+        )
+    }
 }
 
 @Composable
@@ -555,6 +557,7 @@ private fun MixPreparingStatusCard(
 @Composable
 internal fun AddToPlaylistSheet(
     songs: PlaylistAddition,
+    account: String,
     playlists: List<FfiPlaylist>,
     artAuthority: String,
     isBusy: Boolean,
@@ -567,7 +570,8 @@ internal fun AddToPlaylistSheet(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var showCreateDialog by rememberSaveable { mutableStateOf(false) }
+    val newPlaylist = "new playlist $account ${songs.songIds.hashCode()}"
+    var showCreateDialog by rememberSaveable(newPlaylist, key = newPlaylist) { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -641,6 +645,7 @@ internal fun AddToPlaylistSheet(
 
     if (showCreateDialog) {
         PlaylistFormDialog(
+            about = newPlaylist,
             title = stringResource(R.string.android_common_new_playlist),
             confirmLabel = stringResource(R.string.android_common_create),
             initialName = "",
@@ -716,6 +721,8 @@ private fun PlaylistPickerHeader(songs: PlaylistAddition, isBusy: Boolean, onCre
  */
 @Composable
 internal fun PlaylistFormDialog(
+    /** What the typed words belong to. They are kept when the phone is turned and shown nowhere else. */
+    about: String,
     title: String,
     confirmLabel: String,
     initialName: String,
@@ -726,8 +733,8 @@ internal fun PlaylistFormDialog(
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
-    var name by rememberSaveable(initialName) { mutableStateOf(initialName) }
-    var comment by rememberSaveable(initialComment) { mutableStateOf(initialComment) }
+    var name by rememberSaveable(about, key = "$about, name") { mutableStateOf(initialName) }
+    var comment by rememberSaveable(about, key = "$about, words") { mutableStateOf(initialComment) }
     val canSubmit = name.trim().isNotEmpty() && !isBusy
 
     val fieldColors = OutlinedTextFieldDefaults.colors(

@@ -6,6 +6,7 @@ import android.graphics.Insets
 import android.provider.Settings
 import android.view.WindowInsets
 import android.view.inspector.WindowInspector
+import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
@@ -226,7 +227,13 @@ internal class TurnedPhoneTest(private val opened: Opened, private val text: Flo
         asked += focused
     }
 
-    private fun assertOpen(moment: String) = stays.forEach { assertTrue("$moment: no ${it.description}", find(it)) }
+    /** A window that lies under another one is not open for the listener. */
+    private val inFront = SemanticsMatcher("is in the window in front") {
+        (it.root as ViewRootForTest).view.rootView === WindowInspector.getGlobalWindowViews().last()
+    }
+
+    private fun assertOpen(moment: String) =
+        stays.forEach { assertTrue("$moment: no ${it.description} in front", find(it and inFront)) }
 
     private fun scrollDown() {
         val scrolls = SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollBy)
