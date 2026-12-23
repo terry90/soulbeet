@@ -46,6 +46,7 @@ import org.soulbeet.app.widget.SoulbeetWidgetUpdater
 import org.soulbeet.app.widget.WidgetContextAction
 import org.soulbeet.app.widget.WidgetDropAction
 import org.soulbeet.app.widget.WidgetNextAction
+import org.soulbeet.app.widget.WidgetPlaybackSnapshot
 import org.soulbeet.app.widget.WidgetPlayPauseAction
 import org.soulbeet.app.widget.WidgetRetryAction
 import org.soulbeet.app.widget.WidgetSong
@@ -72,7 +73,14 @@ class WidgetWithoutScreenTest {
     private val app = ApplicationProvider.getApplicationContext<Application>()
 
     @Before
-    fun setUp() = Dispatchers.setMain(dispatcher)
+    fun setUp() {
+        Dispatchers.setMain(dispatcher)
+        // The clock starts again with each test, so a Drop drawn in an earlier one still waits. One
+        // drawn now is old enough a second later.
+        SoulbeetWidgetUpdater.drawn(WidgetPlaybackSnapshot())
+        SoulbeetWidgetUpdater.drawn(WidgetPlaybackSnapshot(trackId = "drawn", offersDrop = true, isPendingDiscovery = true))
+        ShadowSystemClock.advanceBy(1, TimeUnit.SECONDS)
+    }
 
     @After
     fun tearDown() {
