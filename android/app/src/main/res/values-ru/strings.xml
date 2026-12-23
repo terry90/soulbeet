@@ -1629,6 +1629,10 @@
     <string name="settings_advanced_ratings">Оценки из других приложений</string>
     <string name="settings_advanced_reset">Вернуть исходные настройки</string>
     <string name="settings_advanced_volume">Громкость</string>
+    <string name="settings_audio_rg_album">По альбому</string>
+    <string name="settings_audio_rg_auto">Авто</string>
+    <string name="settings_audio_rg_off">Выкл.</string>
+    <string name="settings_audio_rg_track">По треку</string>
     <string name="settings_common_copied">Скопировано</string>
     <string name="settings_common_copy">Копировать</string>
     <string name="settings_common_not_saved">Не сохранено.</string>
@@ -1653,6 +1657,7 @@
     <string name="settings_discovery_skip_live_title">Пропускать концертные записи</string>
     <string name="settings_discovery_track_count_label">Число треков</string>
     <string name="settings_discovery_weekly_desc">Автоматически скачивать новые треки для знакомства. Когда срок на прослушивание истечёт, несохранённые треки могут удалиться.</string>
+    <string name="settings_endless_continuation_description">Добавлять похожие треки, когда очередь подходит к концу.</string>
     <string name="settings_history_detail">Учитывать превью в аккаунте, даже если позже вы уберёте трек.</string>
     <string name="settings_history_previews">Учитывать превью из Обзора в истории прослушиваний</string>
     <string name="settings_history_title">История прослушиваний</string>

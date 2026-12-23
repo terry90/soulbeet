@@ -1485,6 +1485,10 @@
     <string name="settings_advanced_ratings">Notes d\'autres apps</string>
     <string name="settings_advanced_reset">Rétablir les valeurs par défaut</string>
     <string name="settings_advanced_volume">Volume</string>
+    <string name="settings_audio_rg_album">Par album</string>
+    <string name="settings_audio_rg_auto">Automatique</string>
+    <string name="settings_audio_rg_off">Désactivé</string>
+    <string name="settings_audio_rg_track">Par titre</string>
     <string name="settings_common_copied">Copié</string>
     <string name="settings_common_copy">Copier</string>
     <string name="settings_common_not_saved">Non enregistré.</string>
@@ -1507,6 +1511,7 @@
     <string name="settings_discovery_skip_live_title">Ignorer les versions live</string>
     <string name="settings_discovery_track_count_label">Nombre de titres</string>
     <string name="settings_discovery_weekly_desc">Télécharge automatiquement de nouveaux titres à écouter. À la fin du délai, ceux que vous n\'avez pas gardés peuvent être supprimés.</string>
+    <string name="settings_endless_continuation_description">Ajoute des titres similaires quand la file est presque vide.</string>
     <string name="settings_history_detail">Pour tout le compte, même si vous ignorez ensuite le titre.</string>
     <string name="settings_history_previews">Inclure les aperçus Découverte dans l\'historique d\'écoute</string>
     <string name="settings_history_title">Historique d\'écoute</string>

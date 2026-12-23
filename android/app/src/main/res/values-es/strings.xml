@@ -1485,6 +1485,10 @@
     <string name="settings_advanced_ratings">Valoraciones de otras apps</string>
     <string name="settings_advanced_reset">Restaurar valores iniciales</string>
     <string name="settings_advanced_volume">Volumen</string>
+    <string name="settings_audio_rg_album">Por álbum</string>
+    <string name="settings_audio_rg_auto">Automático</string>
+    <string name="settings_audio_rg_off">Desactivado</string>
+    <string name="settings_audio_rg_track">Por canción</string>
     <string name="settings_common_copied">Copiado</string>
     <string name="settings_common_copy">Copiar</string>
     <string name="settings_common_not_saved">No se guardó.</string>
@@ -1507,6 +1511,7 @@
     <string name="settings_discovery_skip_live_title">Omitir grabaciones en directo</string>
     <string name="settings_discovery_track_count_label">Número de canciones</string>
     <string name="settings_discovery_weekly_desc">Descarga automáticamente canciones nuevas para que las escuches. Al vencer el plazo de revisión, se pueden borrar las que no hayas guardado.</string>
+    <string name="settings_endless_continuation_description">Añade canciones similares cuando queden pocas en la cola.</string>
     <string name="settings_history_detail">Registra en tu cuenta las vistas previas aunque las descartes.</string>
     <string name="settings_history_previews">Incluir las vistas previas de Descubrimiento en el historial de escucha</string>
     <string name="settings_history_title">Historial de escucha</string>

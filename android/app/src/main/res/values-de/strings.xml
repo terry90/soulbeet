@@ -1485,6 +1485,10 @@
     <string name="settings_advanced_ratings">Bewertungen aus anderen Apps</string>
     <string name="settings_advanced_reset">Standardwerte wiederherstellen</string>
     <string name="settings_advanced_volume">Lautstärke</string>
+    <string name="settings_audio_rg_album">Pro Album</string>
+    <string name="settings_audio_rg_auto">Automatisch</string>
+    <string name="settings_audio_rg_off">Aus</string>
+    <string name="settings_audio_rg_track">Pro Titel</string>
     <string name="settings_common_copied">Kopiert</string>
     <string name="settings_common_copy">Kopieren</string>
     <string name="settings_common_not_saved">Nicht gespeichert.</string>
@@ -1507,6 +1511,7 @@
     <string name="settings_discovery_skip_live_title">Live-Aufnahmen überspringen</string>
     <string name="settings_discovery_track_count_label">Titelanzahl</string>
     <string name="settings_discovery_weekly_desc">Neue Titel automatisch zum Reinhören laden. Titel, die du nicht behältst, können nach Ablauf der Frist gelöscht werden.</string>
+    <string name="settings_endless_continuation_description">Ähnliche Titel hinzufügen, wenn die Warteschlange fast leer ist.</string>
     <string name="settings_history_detail">Vorschau im ganzen Konto zählen, auch bei späterem Verwerfen.</string>
     <string name="settings_history_previews">Vorschau aus „Entdecken“ im Hörverlauf mitzählen</string>
     <string name="settings_history_title">Hörverlauf</string>

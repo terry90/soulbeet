@@ -523,6 +523,36 @@
     "context": "Indicates where the setting applies",
     "android": "app"
   },
+  "settings.endless.continuation_description": {
+    "slot": "setting_label",
+    "max_chars": 120,
+    "context": "Playback in settings, on every client",
+    "android": "app"
+  },
+  "settings.audio.rg_track": {
+    "slot": "setting_label",
+    "max_chars": 120,
+    "context": "Playback in settings, on every client",
+    "android": "app"
+  },
+  "settings.audio.rg_album": {
+    "slot": "setting_label",
+    "max_chars": 120,
+    "context": "Playback in settings, on every client",
+    "android": "app"
+  },
+  "settings.audio.rg_auto": {
+    "slot": "setting_label",
+    "max_chars": 120,
+    "context": "Playback in settings, on every client",
+    "android": "app"
+  },
+  "settings.audio.rg_off": {
+    "slot": "setting_label",
+    "max_chars": 120,
+    "context": "Playback in settings, on every client",
+    "android": "app"
+  },
   "settings.scope.device": {
     "slot": "settings_scope",
     "max_chars": 32,

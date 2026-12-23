@@ -1485,6 +1485,10 @@
     <string name="settings_advanced_ratings">Ratings from other apps</string>
     <string name="settings_advanced_reset">Restore defaults</string>
     <string name="settings_advanced_volume">Volume</string>
+    <string name="settings_audio_rg_album">By album</string>
+    <string name="settings_audio_rg_auto">Automatic</string>
+    <string name="settings_audio_rg_off">Off</string>
+    <string name="settings_audio_rg_track">By song</string>
     <string name="settings_common_copied">Copied</string>
     <string name="settings_common_copy">Copy</string>
     <string name="settings_common_not_saved">Couldn’t save.</string>
@@ -1507,6 +1511,7 @@
     <string name="settings_discovery_skip_live_title">Skip live recordings</string>
     <string name="settings_discovery_track_count_label">Number of songs</string>
     <string name="settings_discovery_weekly_desc">Automatically download new songs for you to try. Picks you don’t keep can be deleted after the review period.</string>
+    <string name="settings_endless_continuation_description">Add similar songs as your queue runs low.</string>
     <string name="settings_history_detail">Count previews across your account, even if you drop the song later.</string>
     <string name="settings_history_previews">Include Discovery previews in listening history</string>
     <string name="settings_history_title">Listening history</string>
