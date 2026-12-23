@@ -43,7 +43,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,7 +54,6 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -135,15 +133,13 @@ private fun LibraryImportsUiState.read(id: String?): Read? = cards.firstNotNullO
 
 /**
  * The imports of folders into the library: how far each one is, what arrived, and the songs that
- * need their listener, one at a time. Nothing while there are none. [onMoved] is told another
- * number whenever the cards become taller, lower or stand in another order.
+ * need their listener, one at a time. Nothing while there are none.
  */
 @Composable
 internal fun LibraryImports(
     state: LibraryImportsUiState,
     actions: LibraryImportActions,
     modifier: Modifier = Modifier,
-    onMoved: (Int) -> Unit = {},
 ) {
     // They stay, as they were last known, until they are closed. The card can go first.
     var readId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -151,8 +147,7 @@ internal fun LibraryImports(
     val read = state.read(readId) ?: lastRead?.takeIf { it.id == readId }
     SideEffect { lastRead = read }
 
-    if (state.isThere) ImportSection(state, actions, onRead = { readId = it }, modifier, onMoved)
-    LaunchedEffect(state.isThere) { if (!state.isThere) onMoved(0) }
+    if (state.isThere) ImportSection(state, actions, onRead = { readId = it }, modifier)
     read?.dialog?.invoke { readId = null }
 }
 
@@ -162,7 +157,6 @@ private fun ImportSection(
     actions: LibraryImportActions,
     onRead: (id: String) -> Unit,
     modifier: Modifier,
-    onMoved: (Int) -> Unit,
 ) {
     val activity = LocalContext.current.findActivity()
     DisposableEffect(actions) {
@@ -177,9 +171,7 @@ private fun ImportSection(
     val ids = state.cards.map { it.id }
     val hadFocus = remember(ids) { focused }
     LaunchedEffect(ids) { if (hadFocus != null && hadFocus !in ids) heading.requestFocusIfPresent() }
-    var height by remember { mutableIntStateOf(0) }
-    LaunchedEffect(height, ids) { onMoved(31 * ids.hashCode() + height) }
-    BoxWithConstraints(modifier.fillMaxWidth().onSizeChanged { height = it.height }) {
+    BoxWithConstraints(modifier.fillMaxWidth()) {
         val listWidth = maxWidth
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             val title = stringResource(R.string.activity_library_imports)
@@ -490,6 +482,7 @@ private fun ControlButton(
         border = BorderStroke(1.dp, colors.borderDefault),
         contentPadding = if (isCircle) PaddingValues() else PaddingValues(horizontal = 20.dp, vertical = 8.dp),
         modifier = Modifier
+            .heldAfterMoves(rememberHold(does = control))
             .then(if (isCircle) Modifier.size(48.dp) else Modifier)
             .heightIn(min = 48.dp)
             .semantics {
@@ -614,6 +607,7 @@ private fun AgainButton(
         border = BorderStroke(1.dp, colors.borderDefault),
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
         modifier = modifier
+            .heldAfterMoves(rememberHold(does = title))
             .heightIn(min = 48.dp)
             .semantics {
                 contentDescription = "$word: $title"

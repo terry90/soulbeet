@@ -205,11 +205,13 @@ fun TransfersSheet(
                 val imports = state.libraryImports
                 val importsHadFocus = remember(imports.isThere) { importsHaveFocus }
                 LaunchedEffect(imports.isThere) { if (importsHadFocus && !imports.isThere) title.requestFocusIfPresent() }
-                LibraryImports(
-                    state = imports,
-                    actions = importActions,
-                    modifier = Modifier.padding(bottom = 14.dp).onFocusChanged { importsHaveFocus = it.hasFocus },
-                )
+                CompositionLocalProvider(LocalPressGround provides ground) {
+                    LibraryImports(
+                        state = imports,
+                        actions = importActions,
+                        modifier = Modifier.padding(bottom = 14.dp).onFocusChanged { importsHaveFocus = it.hasFocus },
+                    )
+                }
 
                 when {
                     state.config.offlineOnly -> {

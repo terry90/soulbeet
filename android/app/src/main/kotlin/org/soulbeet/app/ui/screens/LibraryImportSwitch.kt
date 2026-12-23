@@ -326,6 +326,7 @@ private fun Arrow(open: FfiOpenSongs, forward: Boolean, isLast: Boolean, end: Dp
     Box(
         contentAlignment = Alignment.CenterEnd,
         modifier = Modifier
+            .heldAfterMoves(rememberHold())
             .size(48.dp)
             .clip(SoulbeetShapes.full)
             .clickable(role = Role.Button) { if (!isOff) onClick() }

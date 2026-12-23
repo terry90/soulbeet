@@ -34,6 +34,7 @@ import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isFocused
@@ -122,6 +123,15 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
+import org.soulbeet.app.data.withLibraryImports
+import org.soulbeet.app.failedSong
+import org.soulbeet.app.importCard
+import org.soulbeet.app.importSong
+import org.soulbeet.app.libraryImports
+import org.soulbeet.app.openSongs
+import org.soulbeet.core.FfiImportCard
+import org.soulbeet.core.FfiImportReason
+import org.soulbeet.core.FfiOpenKind
 
 internal val noTransferDetails = FfiTransferDetails(
     results = emptyList(), service = null, sources = emptyList(), sizeBytes = 0uL, speedBps = 0.0,
@@ -1050,6 +1060,48 @@ class TransfersSheetTest {
         holdEnds()
         press(stop)
         assertEquals(listOf("stop [Quiet Antenna]"), asked)
+    }
+
+    @Test
+    fun aDownloadThatMovesTheImportsHoldsTheirButtonsForHalfASecond() {
+        val gone = importSong("Low Water", FfiImportReason.FILES_GONE, main = FfiTransferAction.REMOVE_FROM_LIST)
+        val card = importCard(open = openSongs(FfiOpenKind.FAILED, gone, failed = 2))
+        val again = importCard(from = "Rips", open = openSongs(FfiOpenKind.FAILED, failedSong("Cold Frame"), failed = 1))
+        fun becomes(card: FfiImportCard?, vararg groups: FfiTransferGroup) = compose.runOnIdle {
+            asked.clear()
+            state.value = listing(*groups).withLibraryImports(libraryImports(*listOfNotNull(card).toTypedArray()), 0)
+        }
+        fun press(button: SemanticsMatcher): List<String> {
+            compose.onNode(button).performClick()
+            compose.waitForIdle()
+            return asked.filterNot { it.startsWith("show ") }
+        }
+        show(nightSwim)
+        for ((shown, button, asks) in listOf(
+            Triple(card, hasText("Remove from list"), "remove Low Water"),
+            Triple(card, hasContentDescription("Next song"), "next"),
+            Triple(card, hasText("Pause"), "PAUSE Incoming"),
+            Triple(again, hasText("Try again"), "Cold Frame"),
+        )) {
+            becomes(shown, nightSwim)
+            holdEnds()
+            // A new download pushes the cards up.
+            becomes(shown, quietAntenna, nightSwim)
+            assertEquals("at once: $asks", emptyList<String>(), press(button))
+            holdEnds()
+            val told = press(button)
+            assertTrue("later: $told", told.singleOrNull().orEmpty().contains(asks))
+        }
+
+        // The other way round: a card that leaves moves the downloads of a full sheet.
+        val many = (1..12).map { loading("Song $it") }.toTypedArray()
+        becomes(card, *many)
+        holdEnds()
+        becomes(null, *many)
+        val stop = hasContentDescription("Cancel download: Song 1")
+        assertEquals(emptyList<String>(), press(stop))
+        holdEnds()
+        assertEquals(listOf("stop [Song 1]"), press(stop))
     }
 
     @Test
