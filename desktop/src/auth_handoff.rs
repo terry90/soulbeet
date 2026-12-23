@@ -65,42 +65,6 @@ pub fn generate_browser_auth_params() -> BrowserAuthParams {
     }
 }
 
-/// Returns `true` when `raw_url` uses cleartext `http://` to a non-local host.
-pub fn is_cleartext_non_local_http(raw_url: &str) -> bool {
-    let Ok(parsed) = url::Url::parse(raw_url.trim()) else {
-        return false;
-    };
-    if parsed.scheme() != "http" {
-        return false;
-    }
-    let Some(host) = parsed.host_str() else {
-        return false;
-    };
-    let lower = host.trim_matches(['[', ']']).to_ascii_lowercase();
-    if lower == "localhost"
-        || lower.ends_with(".localhost")
-        || lower.ends_with(".local")
-        || lower.ends_with(".home.arpa")
-        || lower.ends_with(".lan")
-        || lower.ends_with(".internal")
-    {
-        return false;
-    }
-    if let Ok(ip) = lower.parse::<std::net::IpAddr>() {
-        return match ip {
-            std::net::IpAddr::V4(v4) => {
-                let oct = v4.octets();
-                let is_tailscale = oct[0] == 100 && (64..=127).contains(&oct[1]);
-                !(v4.is_loopback() || v4.is_private() || v4.is_link_local() || is_tailscale)
-            }
-            std::net::IpAddr::V6(v6) => {
-                !(v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00)
-            }
-        };
-    }
-    true
-}
-
 /// Normalizes a server base URL entered by the user.
 pub fn normalize_server_url(raw: &str) -> Result<String, SignInFailure> {
     let trimmed = raw.trim().trim_end_matches('/');
@@ -677,18 +641,6 @@ mod tests {
         assert!(url.contains("native_redirect=http%3A%2F%2F127.0.0.1%3A43123%2Fcallback"));
         assert!(url.contains(&format!("code_challenge={}", p.code_challenge)));
         assert!(url.contains(&format!("client_state={}", p.client_state)));
-    }
-
-    #[test]
-    fn cleartext_http_detector_distinguishes_local_and_public_hosts() {
-        assert!(!is_cleartext_non_local_http("https://music.example.com"));
-        assert!(!is_cleartext_non_local_http("http://localhost:8080"));
-        assert!(!is_cleartext_non_local_http("http://127.0.0.1:8080"));
-        assert!(!is_cleartext_non_local_http("http://192.168.1.42:8080"));
-        assert!(!is_cleartext_non_local_http("http://100.88.1.5:8080"));
-        assert!(!is_cleartext_non_local_http("http://music.home.arpa"));
-        assert!(is_cleartext_non_local_http("http://music.example.com"));
-        assert!(is_cleartext_non_local_http("http://203.0.113.10:8080"));
     }
 
     #[tokio::test]

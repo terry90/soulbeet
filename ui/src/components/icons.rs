@@ -1483,6 +1483,28 @@ pub fn IconQrCode(#[props(default = 18)] size: u32, #[props(default)] class: Str
 }
 
 #[component]
+pub fn IconLinkOff(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            path { d: "M9 17H7A5 5 0 0 1 7 7" }
+            path { d: "M15 7h2a5 5 0 0 1 4 8" }
+            path { d: "M8 12h4" }
+            path { d: "m2 2 20 20" }
+        }
+    }
+}
+
+#[component]
 pub fn IconGlobe(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
     rsx! {
         svg {

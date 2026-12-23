@@ -660,6 +660,7 @@
   "android_qr_tab_scan": "Escanear QR",
   "android_qr_tab_code": "Introducir código",
   "android_qr_no_camera": "No se detectó cámara en este dispositivo. Cambia a Introducir código para escribir los 8 caracteres.",
+  "android_qr_already_signed_in": "Ya has iniciado sesión como {username}. Para usar un código, desconéctate antes del servidor.",
   "android_qr_enter_code_instead": "Introducir código",
   "android_qr_camera_permission": "Se necesita acceso a la cámara para escanear tu código QR de Soulbeet. También puedes escribir el código.",
   "android_qr_allow_camera": "Permitir cámara",

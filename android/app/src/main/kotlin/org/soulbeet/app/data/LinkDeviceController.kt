@@ -36,13 +36,15 @@ class LinkDeviceController(
 
     /** Counts the codes asked for. What belongs to an earlier one is ignored. */
     private var run = 0
-    private var changed = clock()
+
+    /** The last press on the button that makes a code. */
+    private var pressed: ClockReading? = null
 
     fun open(server: PairingServer, username: String, address: String, isOpenHttp: Boolean) {
-        close()
+        // The second of two quick taps on the row.
+        if (this.server != null) return
         this.server = server
-        val now = clock()
-        _state.value = LinkDeviceState(username, address, isOpenHttp, LinkDeviceSession.creating(now).view(now))
+        _state.value = LinkDeviceState(username, address, isOpenHttp, LinkDeviceSession.creating(clock()).view())
         start(server)
     }
 
@@ -52,23 +54,19 @@ class LinkDeviceController(
         _state.value = null
     }
 
-    /** A new code in the place of the one that ended. */
+    /** A new code in the place of the one there is. The second tap of a double tap makes none. */
     fun again() {
-        server?.takeIf { isMeant() }?.let(::start)
-    }
-
-    fun done() {
-        if (isMeant()) close()
+        val now = clock()
+        val isDouble = pressed?.let { now.since(it) < DOUBLE_PRESS_MS } == true
+        pressed = now
+        if (!isDouble) server?.let(::start)
     }
 
     fun checkAgain() {
         val now = clock()
         if (session?.checkAgain(now) == true) ask(now)
-        refresh(now)
+        refresh()
     }
-
-    /** Whether the buttons have been what they are for long enough to be meant. */
-    private fun isMeant(): Boolean = clock().since(changed) >= STRAY_PRESS_MS
 
     /** Leaves the code there is, if any. */
     private fun stop() {
@@ -90,27 +88,29 @@ class LinkDeviceController(
                 if (answer is PairingAnswer.Told) server.revoke(answer.value.id)
                 return@launch
             }
-            val now = clock()
-            show(
-                when (answer) {
-                    is PairingAnswer.Told -> {
-                        name(answer.value)
-                        LinkDeviceSession.created(answer.value, sent, now)
-                    }
-                    is PairingAnswer.Refused -> LinkDeviceSession.failed(
-                        // The session is fine, only this request was not understood.
-                        answer.failure.takeIf { it != PairingFailure.Gone } ?: PairingFailure.Other,
-                        now,
-                    )
-                },
-            )
-            while (session?.runs(clock()) == true) {
+            var now = clock()
+            val next = when (answer) {
+                is PairingAnswer.Told -> {
+                    name(answer.value)
+                    LinkDeviceSession.created(answer.value, sent, now)
+                }
+                is PairingAnswer.Refused -> LinkDeviceSession.failed(
+                    // The session is fine, only this request was not understood.
+                    answer.failure.takeIf { it != PairingFailure.Gone } ?: PairingFailure.Other,
+                    now,
+                )
+            }
+            // Before anything is shown, because the code may have ended on its way.
+            var mustAsk = next.tick(now)
+            show(next)
+            while (true) {
+                if (mustAsk) ask(now)
+                if (!next.runs) return@launch
                 delay(TICK_MS)
                 if (run != mine) return@launch
-                val moment = clock()
-                val mustAsk = session?.tick(moment) == true
-                refresh(moment)
-                if (mustAsk) ask(moment)
+                now = clock()
+                mustAsk = next.tick(now)
+                refresh()
             }
         }
     }
@@ -122,15 +122,14 @@ class LinkDeviceController(
         scope.launch {
             val answer = asked.status(id)
             if (run != mine) return@launch
-            val now = clock()
-            if (session?.answered(sent, now, answer) == true) asked.revoke(id)
-            if (run == mine) refresh(clock())
+            if (session?.answered(sent, clock(), answer) == true) asked.revoke(id)
+            if (run == mine) refresh()
         }
     }
 
     private fun show(next: LinkDeviceSession) {
         session = next
-        refresh(clock())
+        refresh()
     }
 
     private fun name(code: PairingCode) {
@@ -138,17 +137,13 @@ class LinkDeviceController(
         _state.value = shown.copy(address = code.serverUrl, isOpenHttp = shown.isOpenHttp || code.isOpenHttp)
     }
 
-    private fun refresh(now: ClockReading) {
+    private fun refresh() {
         val shown = _state.value ?: return
-        val view = session?.view(now) ?: return
-        if (shown.view.phase != view.phase) changed = now
-        _state.value = shown.copy(view = view)
+        _state.value = shown.copy(view = session?.view() ?: return)
     }
 
     private companion object {
         const val TICK_MS = 250L
-
-        /** A finger on its way to a button when the sheet changed under it. */
-        const val STRAY_PRESS_MS = 600L
+        const val DOUBLE_PRESS_MS = 500L
     }
 }

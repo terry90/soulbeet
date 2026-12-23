@@ -660,6 +660,7 @@
   "android_qr_tab_scan": "Scan QR",
   "android_qr_tab_code": "Enter Code",
   "android_qr_no_camera": "No camera detected on this device. Switch to Enter Code to type the 8-character pairing code.",
+  "android_qr_already_signed_in": "You are already signed in as {username}. To use a code, disconnect from the server first.",
   "android_qr_enter_code_instead": "Enter Code Instead",
   "android_qr_camera_permission": "Camera access is needed to scan your Soulbeet QR code. You can also enter the 8-character code manually.",
   "android_qr_allow_camera": "Allow Camera",

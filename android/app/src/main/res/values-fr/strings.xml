@@ -520,6 +520,7 @@
         <item quantity="other">%1$d TITRES</item>
     </plurals>
     <string name="android_qr_allow_camera">Autoriser la caméra</string>
+    <string name="android_qr_already_signed_in">Vous êtes déjà connecté en tant que %1$s. Pour utiliser un code, déconnectez-vous d\'abord du serveur.</string>
     <string name="android_qr_camera_permission">L\'accès à la caméra est requis pour scanner le code QR Soulbeet. Vous pouvez aussi saisir le code à 8 caractères.</string>
     <string name="android_qr_code_label">Code d\'association</string>
     <string name="android_qr_connecting">Connexion du téléphone...</string>
@@ -1349,6 +1350,7 @@
     <string name="settings_advanced_volume">Volume</string>
     <string name="settings_common_copied">Copié</string>
     <string name="settings_common_copy">Copier</string>
+    <string name="settings_desktop_offline">Désactivez « Hors ligne uniquement » pour modifier votre compte.</string>
     <string name="settings_discovery_expires_after_label">Jours pour choisir</string>
     <string name="settings_discovery_invalid_name">Saisissez un nom de playlist de 1 à 255 caractères.</string>
     <string name="settings_discovery_last_mix">Pour arrêter tous les mix, désactivez les mix Découverte.</string>
@@ -1377,6 +1379,7 @@
     <string name="settings_link_device_check_again">Vérifier à nouveau</string>
     <string name="settings_link_device_check_failed">Vérification impossible.</string>
     <string name="settings_link_device_choose_password">Choisissez d\'abord votre propre mot de passe. Vous pourrez ensuite associer un appareil.</string>
+    <string name="settings_link_device_code_rules">Il sert une fois et jusqu\'à ce que vous en créiez un autre.</string>
     <string name="settings_link_device_connected_generic">Connecté à votre nouvel appareil</string>
     <string name="settings_link_device_connected_to">Connecté à %1$s</string>
     <string name="settings_link_device_copy_failed">Sélectionnez le code et copiez-le à la main.</string>
@@ -1394,11 +1397,13 @@
     <string name="settings_link_device_link_another">Associer un autre appareil</string>
     <string name="settings_link_device_linked_desc">L\'appareil est connecté en tant que &lt;strong&gt;%1$s&lt;/strong&gt;. Ce code ne peut plus servir.</string>
     <string name="settings_link_device_linked_title">Appareil associé</string>
-    <string name="settings_link_device_manual_code_hint">Pas de caméra ? Saisissez ce code. Il ne sert qu\'une fois.</string>
+    <string name="settings_link_device_loopback">Cette adresse ne fonctionne que sur l\'ordinateur où tourne Soulbeet. Les autres appareils ne peuvent pas l\'ouvrir.</string>
+    <string name="settings_link_device_manual_code_hint">Pas de caméra ? Saisissez ce code.</string>
     <string name="settings_link_device_modal_subtitle">Ouvrez Soulbeet sur un téléphone, un ordinateur ou une télé, puis scannez ou saisissez ce code pour vous connecter en tant que &lt;strong&gt;%1$s&lt;/strong&gt;.</string>
     <string name="settings_link_device_modal_subtitle_type">Ouvrez Soulbeet sur un téléphone, un ordinateur ou une télé, puis saisissez ce code pour vous connecter en tant que &lt;strong&gt;%1$s&lt;/strong&gt;.</string>
     <string name="settings_link_device_qr_alt">Code QR d\'association d\'appareil</string>
     <string name="settings_link_device_qr_fallback">Utilisez plutôt le code à 8 caractères.</string>
+    <string name="settings_link_device_ready">Code prêt</string>
     <string name="settings_link_device_revoked_desc">Ce code ne fonctionne plus. Générez-en un nouveau pour vous connecter en tant que &lt;strong&gt;%1$s&lt;/strong&gt; sur un autre appareil.</string>
     <string name="settings_link_device_revoked_title">Code annulé</string>
     <string name="settings_link_device_row_desc">Utilisez un code à usage unique pour vous connecter en tant que %1$s sur un téléphone, un ordinateur ou une télé.</string>

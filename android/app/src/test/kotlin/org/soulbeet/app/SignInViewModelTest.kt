@@ -297,6 +297,7 @@ class SignInViewModelTest {
             advanceUntilIdle()
         }
         assertTrue(model.pairingState.value.isRedeeming)
+        assertNull("nobody is signed in yet", model.uiState.value.notice)
         answer.countDown()
         model.uiState.first { it.config.isConfigured && it.connecting == null }
         assertEquals(listOf(REDEEM), signInsAsked())

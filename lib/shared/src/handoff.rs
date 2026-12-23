@@ -43,6 +43,10 @@ pub struct CreatePairingResponse {
 pub enum PairingRefusal {
     /// Too many codes: the next one is possible after this many seconds.
     Wait { seconds: u32 },
+    /// Another account is signed in than the one the client named.
+    OtherAccount,
+    /// The account still has the password it was given.
+    ChoosePassword,
 }
 
 /// Response returned by `GET /api/auth/pairing/status?id=<pairing_id>`.
@@ -140,13 +144,25 @@ pub fn format_manual_code(normalized: &str) -> String {
     }
 }
 
+/// Whether `address` leads to the computer it is opened on, wherever that is.
+pub fn is_loopback_address(address: &str) -> bool {
+    let parsed = Url::parse(address.trim()).ok();
+    match parsed.as_ref().and_then(Url::host) {
+        Some(Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        // The parser has made it lower case.
+        Some(Host::Domain(name)) => name == "localhost" || name.ends_with(".localhost"),
+        None => false,
+    }
+}
+
 /// Whether others can read what is sent to `address`: plain `http://` to a host
 /// that is neither this computer, on a private network nor on Tailscale.
 pub fn is_public_http_address(address: &str) -> bool {
     let Ok(parsed) = Url::parse(address.trim()) else {
         return true;
     };
-    if parsed.scheme() == "https" {
+    if parsed.scheme() == "https" || is_loopback_address(address) {
         return false;
     }
     let Some(host) = parsed.host() else {
@@ -156,7 +172,6 @@ pub fn is_public_http_address(address: &str) -> bool {
         Host::Ipv4(ip) => {
             let [a, b, _, _] = ip.octets();
             let is_private = ip.is_private()
-                || ip.is_loopback()
                 || ip.is_link_local()
                 // Tailscale / CGNAT 100.64.0.0/10
                 || (a == 100 && (64..=127).contains(&b));
@@ -166,15 +181,15 @@ pub fn is_public_http_address(address: &str) -> bool {
             let seg0 = ip.segments()[0];
             let is_unique_local = (seg0 & 0xfe00) == 0xfc00;
             let is_link_local = (seg0 & 0xffc0) == 0xfe80;
-            !(ip.is_loopback() || is_unique_local || is_link_local)
+            !(is_unique_local || is_link_local)
         }
         Host::Domain(domain) => {
             let lower = domain.to_ascii_lowercase();
-            let is_local_name = lower == "localhost"
-                || !lower.contains('.')
+            let is_local_name = !lower.contains('.')
                 || lower.ends_with(".local")
                 || lower.ends_with(".lan")
                 || lower.ends_with(".home")
+                || lower.ends_with(".home.arpa")
                 || lower.ends_with(".internal")
                 || lower.ends_with(".ts.net");
             !is_local_name
@@ -282,42 +297,44 @@ mod tests {
 
     #[test]
     fn a_refused_code_keeps_its_wire_form() {
-        let wire = serde_json::json!({"reason": "wait", "seconds": 42});
-        let refusal = PairingRefusal::Wait { seconds: 42 };
-        assert_eq!(serde_json::to_value(refusal).unwrap(), wire);
-        assert_eq!(
-            serde_json::from_value::<PairingRefusal>(wire).unwrap(),
-            refusal
-        );
+        for (refusal, wire) in [
+            (
+                PairingRefusal::Wait { seconds: 42 },
+                serde_json::json!({"reason": "wait", "seconds": 42}),
+            ),
+            (
+                PairingRefusal::OtherAccount,
+                serde_json::json!({"reason": "other_account"}),
+            ),
+            (
+                PairingRefusal::ChoosePassword,
+                serde_json::json!({"reason": "choose_password"}),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(refusal).unwrap(), wire);
+            assert_eq!(
+                serde_json::from_value::<PairingRefusal>(wire).unwrap(),
+                refusal
+            );
+        }
     }
 
+    /// The apps check the same list.
     #[test]
     fn only_a_public_address_without_https_is_open_to_others() {
-        for local in [
-            "https://music.example.com",
-            "http://localhost:9765",
-            "http://127.0.0.1:9765",
-            "http://192.168.1.20:9765/",
-            "http://100.64.0.9",
-            "http://[::1]:9765",
-            "http://[fd12:3456::1]/music",
-            "http://nas:9765",
-            "http://NAS.local",
-            "http://music.tail1234.ts.net",
-        ] {
-            assert!(!is_public_http_address(local), "{local}");
+        let list = include_str!("../tests/server_addresses.json");
+        let addresses: std::collections::BTreeMap<String, Vec<String>> =
+            serde_json::from_str(list).unwrap();
+        for (group, addresses) in &addresses {
+            for address in addresses {
+                assert_eq!(
+                    (is_public_http_address(address), is_loopback_address(address)),
+                    (group == "open", group == "this_computer"),
+                    "{address}"
+                );
+            }
         }
-        for public in [
-            "http://music.example.com",
-            "HTTP://music.example.com:9765/app",
-            "http://203.0.113.7:9765",
-            // The host is what a browser connects to, however it is written.
-            "http://nas:secret@music.example.com",
-            "http://3405803783",
-            "not an address",
-            "http://[2001:db8::7]:9765",
-        ] {
-            assert!(is_public_http_address(public), "{public}");
-        }
+        assert!(is_public_http_address("not an address"));
+        assert!(!is_loopback_address("not an address"));
     }
 }

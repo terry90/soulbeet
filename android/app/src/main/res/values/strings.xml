@@ -520,6 +520,7 @@
         <item quantity="other">%1$d TRACKS</item>
     </plurals>
     <string name="android_qr_allow_camera">Allow Camera</string>
+    <string name="android_qr_already_signed_in">You are already signed in as %1$s. To use a code, disconnect from the server first.</string>
     <string name="android_qr_camera_permission">Camera access is needed to scan your Soulbeet QR code. You can also enter the 8-character code manually.</string>
     <string name="android_qr_code_label">Pairing Code</string>
     <string name="android_qr_connecting">Connecting your phone...</string>
@@ -1349,6 +1350,7 @@
     <string name="settings_advanced_volume">Volume</string>
     <string name="settings_common_copied">Copied</string>
     <string name="settings_common_copy">Copy</string>
+    <string name="settings_desktop_offline">Turn off Offline Only to make changes to your account.</string>
     <string name="settings_discovery_expires_after_label">Days to review</string>
     <string name="settings_discovery_invalid_name">Enter a playlist name of 1 to 255 characters.</string>
     <string name="settings_discovery_last_mix">To stop all mixes, turn off Discovery mixes.</string>
@@ -1377,6 +1379,7 @@
     <string name="settings_link_device_check_again">Check again</string>
     <string name="settings_link_device_check_failed">Couldn\'t check this code.</string>
     <string name="settings_link_device_choose_password">Choose your own password first. Then you can link a device.</string>
+    <string name="settings_link_device_code_rules">It works once and until you make a new one.</string>
     <string name="settings_link_device_connected_generic">Connected to your new device</string>
     <string name="settings_link_device_connected_to">Connected to %1$s</string>
     <string name="settings_link_device_copy_failed">Select and copy the code manually.</string>
@@ -1394,11 +1397,13 @@
     <string name="settings_link_device_link_another">Link another device</string>
     <string name="settings_link_device_linked_desc">The device is signed in as &lt;strong&gt;%1$s&lt;/strong&gt;. This code can\'t be used again.</string>
     <string name="settings_link_device_linked_title">Device linked</string>
-    <string name="settings_link_device_manual_code_hint">No camera? Type this code. It works once.</string>
+    <string name="settings_link_device_loopback">This address works only on the computer Soulbeet runs on. Other devices can\'t reach it.</string>
+    <string name="settings_link_device_manual_code_hint">No camera? Type this code.</string>
     <string name="settings_link_device_modal_subtitle">Open Soulbeet on a phone, computer or TV and scan or type this code to sign in as &lt;strong&gt;%1$s&lt;/strong&gt;.</string>
     <string name="settings_link_device_modal_subtitle_type">Open Soulbeet on a phone, computer or TV and type this code to sign in as &lt;strong&gt;%1$s&lt;/strong&gt;.</string>
     <string name="settings_link_device_qr_alt">Device pairing QR code</string>
-    <string name="settings_link_device_qr_fallback">Use the 8-character code instead.</string>
+    <string name="settings_link_device_qr_fallback">Use the 8‑character code instead.</string>
+    <string name="settings_link_device_ready">Code ready</string>
     <string name="settings_link_device_revoked_desc">This code no longer works. Generate a new one to sign in as &lt;strong&gt;%1$s&lt;/strong&gt; on another device.</string>
     <string name="settings_link_device_revoked_title">Pairing code cancelled</string>
     <string name="settings_link_device_row_desc">Use a one-time code to sign in as %1$s on a phone, computer or TV.</string>

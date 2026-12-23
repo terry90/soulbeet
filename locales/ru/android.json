@@ -704,6 +704,7 @@
   "android_qr_tab_scan": "Сканировать QR",
   "android_qr_tab_code": "Ввести код",
   "android_qr_no_camera": "Камера на устройстве не найдена. Переключитесь на «Ввести код» и наберите 8-значный код.",
+  "android_qr_already_signed_in": "Вы уже вошли как {username}. Чтобы использовать код, сначала отключитесь от сервера.",
   "android_qr_enter_code_instead": "Ввести код вручную",
   "android_qr_camera_permission": "Для сканирования QR-кода Soulbeet нужен доступ к камере. Также код можно ввести вручную.",
   "android_qr_allow_camera": "Разрешить камеру",

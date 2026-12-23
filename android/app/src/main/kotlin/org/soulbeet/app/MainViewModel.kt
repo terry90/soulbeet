@@ -3147,8 +3147,6 @@ class MainViewModel @JvmOverloads constructor(
 
     fun linkDeviceAgain() = linkDeviceController.again()
 
-    fun finishLinkDevice() = linkDeviceController.done()
-
     fun checkLinkCodeAgain() = linkDeviceController.checkAgain()
 
     fun submitChangePassword(currentPassword: String, newPassword: String) {
@@ -4780,7 +4778,10 @@ class MainViewModel @JvmOverloads constructor(
             is IncomingRoute.DevicePairingUri -> {
                 viewModelScope.launch {
                     val cfg = if (_uiState.value.isBooting) prefsStore.getSnapshot() else _uiState.value.config
-                    if (!cfg.isConfigured && !pairingState.value.isRedeeming) {
+                    if (cfg.isConfigured) {
+                        val name = cfg.username.ifBlank { savedLanguageString(R.string.android_settings_connected_account) }
+                        showNotice(savedLanguageString(R.string.android_qr_already_signed_in, name))
+                    } else if (!pairingState.value.isRedeeming) {
                         devicePairingController.openSheet()
                         onQrScanned(route.rawUri)
                     }

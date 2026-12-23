@@ -17,8 +17,7 @@ use ui::{
 
 use super::server_probe::{use_server_probe, ServerProbe};
 use crate::auth_handoff::{
-    apply_native_exchange_to_config, is_cleartext_non_local_http, redeem_pairing_input,
-    run_desktop_browser_sign_in,
+    apply_native_exchange_to_config, redeem_pairing_input, run_desktop_browser_sign_in,
 };
 use crate::desktop_state::{
     login_with_password, normalize_auth_token, use_desktop_studio, verify_desktop_config,
@@ -323,7 +322,9 @@ pub fn SetupView() -> Element {
         _ => None,
     };
     let no_browser_sign_in = sso_provider.is_none() && matches!(probe(), ServerProbe::Ready(_));
-    let cleartext = is_cleartext_non_local_http(&soulbeet_url());
+    // Only once a whole address is typed.
+    let cleartext = url::Url::parse(soulbeet_url().trim()).is_ok()
+        && shared::handoff::is_public_http_address(&soulbeet_url());
     let current_tab = active_tab();
     let place = Place::Tab(current_tab);
     let working = busy().is_some();

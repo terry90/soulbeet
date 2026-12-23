@@ -554,6 +554,7 @@
         <item quantity="other">%1$d ТРЕКА</item>
     </plurals>
     <string name="android_qr_allow_camera">Разрешить камеру</string>
+    <string name="android_qr_already_signed_in">Вы уже вошли как %1$s. Чтобы использовать код, сначала отключитесь от сервера.</string>
     <string name="android_qr_camera_permission">Для сканирования QR-кода Soulbeet нужен доступ к камере. Также код можно ввести вручную.</string>
     <string name="android_qr_code_label">Код привязки</string>
     <string name="android_qr_connecting">Подключение телефона...</string>
@@ -1473,6 +1474,7 @@
     <string name="settings_advanced_volume">Громкость</string>
     <string name="settings_common_copied">Скопировано</string>
     <string name="settings_common_copy">Копировать</string>
+    <string name="settings_desktop_offline">Чтобы изменить настройки аккаунта, выключите режим «Только офлайн».</string>
     <string name="settings_discovery_expires_after_label">Дней на прослушивание</string>
     <string name="settings_discovery_invalid_name">Введите название плейлиста длиной от 1 до 255 символов.</string>
     <string name="settings_discovery_last_mix">Чтобы остановить все миксы, выключите «Миксы Обзора».</string>
@@ -1501,8 +1503,9 @@
     <string name="settings_language_label">Язык интерфейса</string>
     <string name="settings_language_section">Язык</string>
     <string name="settings_link_device_check_again">Проверить снова</string>
-    <string name="settings_link_device_check_failed">Не удалось проверить код.</string>
+    <string name="settings_link_device_check_failed">Код не проверен.</string>
     <string name="settings_link_device_choose_password">Сначала задайте свой пароль. После этого можно привязать устройство.</string>
+    <string name="settings_link_device_code_rules">Он сработает один раз и до создания нового.</string>
     <string name="settings_link_device_connected_generic">Новое устройство подключено</string>
     <string name="settings_link_device_connected_to">Подключено к %1$s</string>
     <string name="settings_link_device_copy_failed">Выделите код и скопируйте его вручную.</string>
@@ -1522,11 +1525,13 @@
     <string name="settings_link_device_link_another">Привязать ещё устройство</string>
     <string name="settings_link_device_linked_desc">На устройстве выполнен вход как &lt;strong&gt;%1$s&lt;/strong&gt;. Этот код больше не сработает.</string>
     <string name="settings_link_device_linked_title">Устройство привязано</string>
-    <string name="settings_link_device_manual_code_hint">Нет камеры? Введите этот код. Он сработает один раз.</string>
+    <string name="settings_link_device_loopback">Этот адрес работает только на компьютере, где запущен Soulbeet. Другим устройствам он недоступен.</string>
+    <string name="settings_link_device_manual_code_hint">Нет камеры? Введите этот код.</string>
     <string name="settings_link_device_modal_subtitle">Откройте Soulbeet на телефоне, компьютере или телевизоре и отсканируйте или введите этот код, чтобы войти как &lt;strong&gt;%1$s&lt;/strong&gt;.</string>
     <string name="settings_link_device_modal_subtitle_type">Откройте Soulbeet на телефоне, компьютере или телевизоре и введите этот код, чтобы войти как &lt;strong&gt;%1$s&lt;/strong&gt;.</string>
     <string name="settings_link_device_qr_alt">QR-код привязки устройства</string>
-    <string name="settings_link_device_qr_fallback">Используйте 8-символьный код вместо QR.</string>
+    <string name="settings_link_device_qr_fallback">Используйте 8‑символьный код вместо QR.</string>
+    <string name="settings_link_device_ready">Код готов</string>
     <string name="settings_link_device_revoked_desc">Этот код больше не работает. Создайте новый, чтобы войти как &lt;strong&gt;%1$s&lt;/strong&gt; на другом устройстве.</string>
     <string name="settings_link_device_revoked_title">Код отменён</string>
     <string name="settings_link_device_row_desc">Войдите как %1$s на телефоне, компьютере или телевизоре по одноразовому коду.</string>

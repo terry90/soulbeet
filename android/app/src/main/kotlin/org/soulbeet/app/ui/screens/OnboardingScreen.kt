@@ -77,8 +77,7 @@ import org.soulbeet.app.ui.components.SignInOptionsRow
 import org.soulbeet.app.ui.components.SignInStep
 import org.soulbeet.app.ui.components.SoulbeetPixelLogo
 import org.soulbeet.app.ui.components.requestFocusIfPresent
-import java.net.URI
-import java.util.Locale
+import org.soulbeet.core.isPublicHttpAddress
 
 private val BrowserFailures = listOf(
     SignInFailure.SsoFailed,
@@ -603,65 +602,10 @@ private fun OnboardingCard(content: @Composable ColumnScope.() -> Unit) {
     }
 }
 
+/** The rule of the server and all other clients, once a host is typed. */
 internal fun isCleartextNonPrivateUrl(rawUrl: String): Boolean {
-    val trimmed = rawUrl.trim()
-    if (!trimmed.startsWith("http://", ignoreCase = true)) return false
-    val host = runCatching { URI(trimmed).host }
-        .getOrNull()
-        ?.trim()
-        ?.trimStart('[')
-        ?.trimEnd(']')
-        ?.lowercase(Locale.ROOT)
-        ?: trimmed.substring(7)
-            .substringBefore('/')
-            .substringBefore('?')
-            .substringBefore('#')
-            .substringAfterLast('@')
-            .let { authority ->
-                if (authority.startsWith("[")) {
-                    authority.substringAfter('[').substringBefore(']')
-                } else {
-                    authority.substringBefore(':')
-                }
-            }
-            .trim()
-            .lowercase(Locale.ROOT)
-    if (host.isEmpty()) return false
-    if (host == "localhost" ||
-        host == "::1" ||
-        host.endsWith(".local") ||
-        host.endsWith(".lan") ||
-        host.endsWith(".home") ||
-        host.endsWith(".internal") ||
-        host.endsWith(".ts.net")
-    ) {
-        return false
-    }
-    val ipv4 = parseStrictIpv4Octets(host)
-    if (ipv4 != null) {
-        val (o0, o1) = ipv4[0] to ipv4[1]
-        val isPrivateIpv4 = o0 == 10 ||
-            o0 == 127 ||
-            (o0 == 192 && o1 == 168) ||
-            (o0 == 172 && o1 in 16..31) ||
-            (o0 == 100 && o1 in 64..127)
-        if (isPrivateIpv4) {
-            return false
-        }
-    }
-    return true
+    val typed = rawUrl.trim()
+    return typed.startsWith(HTTP, ignoreCase = true) && typed.length > HTTP.length && isPublicHttpAddress(typed)
 }
 
-private fun parseStrictIpv4Octets(host: String): IntArray? {
-    val parts = host.split('.')
-    if (parts.size != 4) return null
-    val octets = IntArray(4)
-    for (i in 0..3) {
-        val part = parts[i]
-        if (part.isEmpty() || part.length > 3 || !part.all { it in '0'..'9' }) return null
-        val value = part.toIntOrNull() ?: return null
-        if (value !in 0..255) return null
-        octets[i] = value
-    }
-    return octets
-}
+private const val HTTP = "http://"

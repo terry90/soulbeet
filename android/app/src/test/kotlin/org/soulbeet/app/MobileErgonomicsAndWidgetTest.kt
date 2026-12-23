@@ -7,7 +7,6 @@ import org.junit.Test
 import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.ui.screens.NOW_PLAYING_TWO_PANE_MAX_ARTWORK_DP
 import org.soulbeet.app.ui.screens.computeNowPlayingArtworkSizeDp
-import org.soulbeet.app.ui.screens.isCleartextNonPrivateUrl
 import org.soulbeet.app.ui.screens.NowPlayingLayoutMode
 import org.soulbeet.app.ui.screens.nowPlayingLayoutMode
 import org.soulbeet.app.widget.SoulbeetWidgetUpdater
@@ -186,41 +185,5 @@ class MobileErgonomicsAndWidgetTest {
         )
         assertFalse(signedOut.isSignedIn)
         assertEquals("", signedOut.trackId)
-    }
-
-    @Test
-    fun cleartextNonPrivateUrlEnforcesStrictIpv4OctetsAndPrivateSuffixes() {
-        val privateHttpUrls = listOf(
-            "http://localhost:8080",
-            "http://127.0.0.1:4533",
-            "http://10.0.0.5:8080",
-            "http://192.168.1.42:8080",
-            "http://172.16.0.1:8080",
-            "http://172.31.255.254:8080",
-            "http://100.64.0.1:8080",
-            "http://100.127.255.254:8080",
-            "http://soulbeet.local",
-            "http://soulbeet.lan",
-            "http://soulbeet.home",
-            "http://soulbeet.internal",
-            "http://nas.tailnet.ts.net",
-        )
-        for (url in privateHttpUrls) {
-            assertFalse("Expected private URL not to warn: $url", isCleartextNonPrivateUrl(url))
-        }
-
-        val publicHttpUrls = listOf(
-            "http://10.evil.com",
-            "http://192.168.evil.com",
-            "http://127.0.0.1.evil.com",
-            "http://100.1.2.3:8080",
-            "http://100.128.0.1:8080",
-            "http://172.15.0.1:8080",
-            "http://172.32.0.1:8080",
-            "http://music.example.com",
-        )
-        for (url in publicHttpUrls) {
-            assertTrue("Expected public cleartext URL to warn: $url", isCleartextNonPrivateUrl(url))
-        }
     }
 }

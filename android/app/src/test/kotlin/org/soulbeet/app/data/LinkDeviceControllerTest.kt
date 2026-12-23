@@ -1,6 +1,7 @@
 package org.soulbeet.app.data
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
@@ -14,6 +15,7 @@ import org.junit.Test
 
 private const val HOME = "http://nas:9765"
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class LinkDeviceControllerTest {
     private class Server(private val held: CompletableDeferred<Unit>? = null) : PairingServer {
         val revoked = mutableListOf<String>()
@@ -38,8 +40,11 @@ class LinkDeviceControllerTest {
         }
     }
 
-    private fun TestScope.open(server: Server): LinkDeviceController {
-        val controller = LinkDeviceController(this) { ClockReading(currentTime, currentTime) }
+    private fun TestScope.open(
+        server: Server,
+        clock: () -> ClockReading = { ClockReading(currentTime, currentTime) },
+    ): LinkDeviceController {
+        val controller = LinkDeviceController(this, clock)
         controller.open(server, "alice", HOME, isOpenHttp = false)
         runCurrent()
         return controller
@@ -81,22 +86,47 @@ class LinkDeviceControllerTest {
     }
 
     @Test
-    fun anExpiredCodeIsRevokedAndATapOnItsWayDoesNothing() = runTest {
+    fun anExpiredCodeIsRevokedAndANewOneTakesItsPlace() = runTest {
         val server = Server()
         val controller = open(server)
         pass(89_000)
         assertEquals(LinkPhase.Expired, controller.phase)
         assertEquals(listOf("pair-1"), server.revoked)
         controller.again()
-        pass(500)
-        assertEquals(LinkPhase.Expired, controller.phase)
-        assertEquals(1, server.made)
-        pass(100)
-        controller.again()
         runCurrent()
         assertEquals(LinkPhase.Live, controller.phase)
         assertEquals("pair-2", controller.state.value?.view?.code?.id)
         assertEquals(setOf("pair-1"), server.revoked.toSet())
+        controller.close()
+    }
+
+    @Test
+    fun aDoubleTapMakesOneCode() = runTest {
+        val server = Server()
+        val controller = open(server)
+        controller.again()
+        pass(200)
+        controller.again()
+        pass(200)
+        controller.again()
+        assertEquals(2, server.made)
+        pass(500)
+        controller.again()
+        runCurrent()
+        assertEquals(3, server.made)
+        controller.close()
+    }
+
+    @Test
+    fun aCodeThatArrivesTooLateIsNotShownForAMoment() = runTest {
+        val held = CompletableDeferred<Unit>()
+        val server = Server(held)
+        val controller = open(server)
+        pass(95_000)
+        held.complete(Unit)
+        runCurrent()
+        assertEquals(LinkPhase.Expired, controller.phase)
+        assertEquals(listOf("pair-1"), server.revoked)
         controller.close()
     }
 
@@ -107,13 +137,29 @@ class LinkDeviceControllerTest {
         server.status = PairingAnswer.Told(PairingStatus(PairingState.REDEEMED, "Living room TV"))
         pass(2_250)
         assertEquals(LinkPhase.Linked("Living room TV"), controller.phase)
-        controller.done()
-        assertNotNull(controller.state.value)
-        pass(600)
-        controller.done()
+        controller.close()
         runCurrent()
         assertNull(controller.state.value)
         assertTrue(server.revoked.isEmpty())
+    }
+
+    @Test
+    fun theWaitForTheNextCodeEndsOnAClockThatMovesWhileTheSheetWorks() = runTest {
+        var at = 0L
+        var read = 0
+        val clock = {
+            if (currentTime != at) {
+                at = currentTime
+                read = 0
+            }
+            // The first moment is one millisecond late, so the last one has one left.
+            val now = if (at == 0L) 1 else at + read++
+            ClockReading(now, now)
+        }
+        val controller = open(Server().apply { refusal = PairingFailure.TooMany(42) }, clock)
+        pass(45_000)
+        assertEquals(0L, controller.state.value?.view?.leftSecs)
+        controller.close()
     }
 
     @Test

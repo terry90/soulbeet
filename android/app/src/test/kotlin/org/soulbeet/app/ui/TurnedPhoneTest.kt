@@ -73,6 +73,7 @@ import org.soulbeet.app.data.LinkDeviceState
 import org.soulbeet.app.data.LinkDeviceView
 import org.soulbeet.app.data.LinkPhase
 import org.soulbeet.app.data.ListenerProtectionUi
+import org.soulbeet.app.data.NotSaved
 import org.soulbeet.app.data.PairingCode
 import org.soulbeet.app.data.ParsedPairingUri
 import org.soulbeet.app.data.PlaylistReviewUi
@@ -461,12 +462,22 @@ internal class TurnedPhoneTest(private val opened: Opened, private val text: Flo
             },
             Opened("the code for another device") {
                 val code = PairingCode("pair-1", "https://music.example.com", "soulbeet://pair?v=1&s=a&t=b", "K7P4-M9X2", 90, false)
-                signedIn()
+                signedIn { copy(showSettingsSheet = true) }
+                tap("Account")
                 part(
                     "linkDeviceController",
                     LinkDeviceState("alice", code.serverUrl, false, LinkDeviceView(LinkPhase.Live, code, leftSecs = 85, lastsSecs = 90)),
                 )
                 stays("K7P4")
+            },
+            Opened("another device that is linked") {
+                signedIn { copy(showSettingsSheet = true) }
+                tap("Account")
+                part(
+                    "linkDeviceController",
+                    LinkDeviceState("alice", "https://music.example.com", false, LinkDeviceView(LinkPhase.Linked("Living Room TV"))),
+                )
+                stays("Connected to Living Room TV")
             },
             Opened("the name of a mix saved as playlist") {
                 signedIn { copy(selectedMixDetail = MixDetailUi(mix("late_night", "Late Night"), songs, isLoading = false)) }
@@ -609,7 +620,12 @@ internal class TurnedPhoneTest(private val opened: Opened, private val text: Flo
             },
             Opened("a mix to save") {
                 signedIn { copy(selectedTab = AppTab.DISCOVER) }
-                part("vibeStudioController", VibeStudioUiState(discoverMode = DiscoverStudioMode.PLAY_A_MOOD, showSaveMixSheet = true))
+                part(
+                    "vibeStudioController",
+                    VibeStudioUiState(
+                        discoverMode = DiscoverStudioMode.PLAY_A_MOOD, showSaveMixSheet = true, saveMixFailed = NotSaved.REFUSED,
+                    ),
+                )
                 type("Mix Name")
                 type("Short Note")
                 tap("Expand schedule")

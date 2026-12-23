@@ -66,17 +66,23 @@ internal class AccountPairingServer(
         /** The window in which the server counts codes, for one that names no time. */
         private const val USUAL_WAIT_SECS = 60L
 
-        fun failureOf(status: Int, body: String): PairingFailure = when (status) {
-            401 -> PairingFailure.SignedOut
-            403 -> PairingFailure.ChoosePassword
-            404, 409 -> PairingFailure.Gone
-            429 -> PairingFailure.TooMany(waitOf(body) ?: USUAL_WAIT_SECS)
-            else -> PairingFailure.Other
+        /** How a server that names no reason refuses an account with the password it was given. */
+        private const val OLD_PASSWORD_REFUSAL = "still has the default password"
+
+        fun failureOf(status: Int, body: String): PairingFailure {
+            val refusal = refusalIn(body)
+            return when {
+                refusal?.optString("reason") == "choose_password" -> PairingFailure.ChoosePassword
+                status == 403 && OLD_PASSWORD_REFUSAL in body -> PairingFailure.ChoosePassword
+                status == 401 -> PairingFailure.SignedOut
+                status == 404 || status == 409 -> PairingFailure.Gone
+                status == 429 -> PairingFailure.TooMany(refusal?.optLong("seconds", USUAL_WAIT_SECS) ?: USUAL_WAIT_SECS)
+                else -> PairingFailure.Other
+            }
         }
 
-        private fun waitOf(body: String): Long? = try {
-            JSONObject(body).getJSONObject("data").getJSONObject("ServerError")
-                .getJSONObject("details").getLong("seconds")
+        private fun refusalIn(body: String): JSONObject? = try {
+            JSONObject(body).getJSONObject("data").getJSONObject("ServerError").getJSONObject("details")
         } catch (_: JSONException) {
             null
         }
