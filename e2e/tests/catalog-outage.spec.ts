@@ -666,7 +666,8 @@ test.describe('Direct search', () => {
       await expect(sourceCards(page, 'Soulseek')).toBeVisible();
       const [filters, head] = [await boxOf(button(page, 'Filters')), await boxOf(title(page))];
       expect(Math.abs(filters.y + filters.height / 2 - head.y - head.height / 2)).toBeLessThanOrEqual(1);
-      const [count, first] = [page.locator('#download-options-count'), sourceCards(page, 'Soulseek')];
+      // The words, as the row around them is as high as a finger.
+      const [count, first] = [page.locator('#download-options-count > span').last(), sourceCards(page, 'Soulseek')];
       const [countBox, firstBox] = [await boxOf(count), await boxOf(first)];
       expect(Math.round(firstBox.y - countBox.y - countBox.height)).toBe(12);
     });
