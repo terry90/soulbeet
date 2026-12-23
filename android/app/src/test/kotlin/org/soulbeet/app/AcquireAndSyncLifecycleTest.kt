@@ -55,6 +55,7 @@ import org.soulbeet.core.FfiTransferSection
 import org.soulbeet.core.FfiTransferSnapshot
 import org.soulbeet.core.FfiTransferState
 import org.soulbeet.corebindings.CoreClient
+import org.soulbeet.media.SoulbeetMediaRepository
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -919,6 +920,10 @@ class AcquireAndSyncLifecycleTest {
         val core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
+        // What is stored would take the place of the account below.
+        vm.uiState.first { !it.isBooting }
+        // Every test reads the same preferences, so offline mode is not saved.
+        vm.setOfflineOnlyPrefAction = {}
         vm.signIn()
         vm.openDownloadOptions(sampleOnlineAlbum())
         assertNotNull(vm.sourcePicks.shown.value)
@@ -932,8 +937,7 @@ class AcquireAndSyncLifecycleTest {
             assertNull(vm.sourcePicks.shown.value)
             assertEquals("Connect online to download", vm.uiState.value.notice?.message)
         } finally {
-            // It is saved, and every test reads the same preferences.
-            vm.toggleOfflineOnly().join()
+            SoulbeetMediaRepository.shared.setOfflineOnly(false)
         }
     }
 
