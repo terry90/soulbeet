@@ -1418,6 +1418,10 @@ class MainViewModel @JvmOverloads constructor(
     private val undoHost = UndoHost(timerScope = viewModelScope, commitScope = appScope)
     private val waitingRemovals = soulbeetApp?.waitingRemovals ?: WaitingRemovalStore(application)
     private val settling = Mutex()
+
+    /** Nobody sees the notices of this one any more. What it has begun still ends. */
+    @Volatile
+    private var isClosed = false
     private var nextQueueUndo = 0L
 
     init {
@@ -1864,6 +1868,7 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     override fun onCleared() {
+        isClosed = true
         stopDiscoveryProgressPolling()
         notificationsFetchJob?.cancel()
         sharedBatchJob?.cancel()
@@ -6573,18 +6578,21 @@ class MainViewModel @JvmOverloads constructor(
         val noted = waitingRemovals.ofAccount(account)
         val changes = runCatching { core?.pendingOutbox() }.getOrNull().orEmpty()
             .count { row -> row.kind != "drop" || noted.none { it.trackId == row.songId } }
-        val arrived = ConcurrentHashMap.newKeySet<PendingDropAction>()
-        // A deletion may have arrived without an answer.
+        // A deletion may have arrived without an answer. As long as the server cannot tell, its note
+        // stays for the next sign-in of this listener.
+        val doubtful = noted.filter { it.mode == PendingDropMode.DeleteFromLibrary && !cfg.offlineOnly }
+        val there = ConcurrentHashMap<PendingDropAction, Boolean>()
         withContext(ioDispatcher) {
             withTimeoutOrNull(LAST_QUESTION_MS) {
-                noted.filter { it.mode == PendingDropMode.DeleteFromLibrary && !cfg.offlineOnly }.forEach { action ->
-                    launch { if (apiClient.hasSong(cfg, action.trackId) == false) arrived += action }
+                doubtful.forEach { action ->
+                    launch { apiClient.hasSong(cfg, action.trackId)?.let { there[action] = it } }
                 }
             }
         }
-        noted.forEach { waitingRemovals.forget(account, it) }
+        val settled = noted.filter { it !in doubtful || there.containsKey(it) }
+        settled.forEach { waitingRemovals.forget(account, it) }
         _uiState.update { it.copy(removals = emptyList()) }
-        val lost = changes + noted.size - arrived.size
+        val lost = changes + settled.count { there[it] != false }
         if (lost == 0) return null
         return LocalizedContext.wrapSaved(appContext).resources
             .getQuantityString(R.plurals.undo_changes_not_saved, lost, lost)
@@ -6604,14 +6612,19 @@ class MainViewModel @JvmOverloads constructor(
                 .partition { it.mode == PendingDropMode.DropDiscovery }
             drops.forEach { commitDropMutation(it) }
             if (cfg.offlineOnly) return
-            val lost = others.filter { action ->
-                if (isOnItsWay(core, action)) return@filter false
-                val there = action.mode == PendingDropMode.UnstarAndHide ||
-                    (apiClient.hasSong(cfg, action.trackId) ?: return@filter false)
-                waitingRemovals.forget(account, action) && there && !waitsForUndo(action.ids)
+            val there = others.filterNot { isOnItsWay(core, it) }.mapNotNull { action ->
+                val isThere = action.mode == PendingDropMode.UnstarAndHide ||
+                    (apiClient.hasSong(cfg, action.trackId) ?: return@mapNotNull null)
+                action to isThere
             }
             // A retry of the failed changes must not delete it after all.
-            lost.forEach { runCatching { core.takeRefusedRemoval(it.trackId) } }
+            there.forEach { (action, isThere) ->
+                if (isThere) runCatching { core.takeRefusedRemoval(action.trackId) }
+            }
+            // A new sync can end this one wherever it waits. From here it waits for nothing.
+            val lost = there.filter { (action, _) -> waitingRemovals.forget(account, action) }
+                .filter { (action, isThere) -> isThere && !waitsForUndo(action.ids) }
+                .map { (action, _) -> action }
             notRemovedNotice(LocalizedContext.wrapSaved(appContext), lost)?.let(::showNotice)
         }
     }
@@ -7060,7 +7073,7 @@ class MainViewModel @JvmOverloads constructor(
             }
             // From here the outbox keeps it, or it failed for good. The note of a deletion stays
             // until the server has answered.
-            if (!isDeletion || !enqueued) waitingRemovals.forget(account, action)
+            if (!isDeletion || (!enqueued && !isClosed)) waitingRemovals.forget(account, action)
             if (!enqueued) {
                 bringBack(action)
                 hiddenTriageIds.update { it - keysToRelease }
@@ -7111,7 +7124,8 @@ class MainViewModel @JvmOverloads constructor(
                 // Its row left the library here and comes back with the next sync.
                 scheduleCoreDomainSync(delayMs = 0L)
             }
-            if (isDeletion && !isOnItsWay(core, action)) waitingRemovals.forget(account, action)
+            // Without this screen nobody sees its notice. The next one asks what became of the song.
+            if (isDeletion && !isOnItsWay(core, action) && !isClosed) waitingRemovals.forget(account, action)
             refreshLibrarySnapshot()
             if (enqueued && keysToRelease.isNotEmpty()) {
                 hiddenTriageIds.update { it - keysToRelease }

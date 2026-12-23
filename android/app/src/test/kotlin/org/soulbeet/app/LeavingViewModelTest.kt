@@ -27,6 +27,7 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -49,6 +50,7 @@ import org.soulbeet.media.SoulbeetMediaRepository
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** What happens to removals that can still be undone when the app closes or the listener signs out. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -71,9 +73,12 @@ class LeavingViewModelTest {
     @Volatile
     private var answersGetLost = false
 
-    /** Every request waits for it. */
+    /** Every request about [heldSong] waits for it, or every request at all. */
     @Volatile
     private var held = CountDownLatch(0)
+
+    @Volatile
+    private var heldSong = ""
 
     private val signedIn = PersistedAppConfig(
         serverUrl = "https://soulbeet.example.com",
@@ -90,7 +95,7 @@ class LeavingViewModelTest {
                 throw IOException("unreachable")
             }
             asked += request.url.encodedPath
-            held.await()
+            if (request.url.encodedPath.endsWith(heldSong)) held.await()
             val isDeletion = request.url.encodedPath == "/api/curation/drop"
             if (answersGetLost && isDeletion) throw IOException("the answer got lost")
             Response.Builder()
@@ -121,6 +126,10 @@ class LeavingViewModelTest {
     /** Keeps what the outbox took until [answer] comes. */
     private class SlowCore(private val core: ConnectRemoteControlTest.StubCoreClient) : CoreClient by core {
         val answer = CompletableDeferred<Unit>()
+
+        /** The server says no, which the core tells once. */
+        val refuses = AtomicBoolean(false)
+        override suspend fun takeRefusedRemoval(songId: String) = refuses.getAndSet(false)
         override suspend fun drainOutbox(): FfiDrainReport {
             answer.await()
             return core.drainOutbox()
@@ -166,11 +175,11 @@ class LeavingViewModelTest {
         advanceTimeBy(1_000)
     }
 
-    private fun delete(vm: MainViewModel) {
+    private fun delete(vm: MainViewModel, songId: String = "s2", title: String = "Slow Harbour") {
         vm.confirmGuardedRemoval(
             DeleteGuardPreviewUi(
-                songId = "s2",
-                trackTitle = "Slow Harbour",
+                songId = songId,
+                trackTitle = title,
                 trackArtist = "Artist",
                 isPendingDiscovery = false,
                 discoveryTrackId = null,
@@ -262,18 +271,22 @@ class LeavingViewModelTest {
     }
 
     @Test
-    fun signingOutWithoutAConnectionGivesUpAndSaysSo() = runTest(testDispatcher) {
+    fun signingOutWithoutAnAnswerKeepsTheDeletionForTheNextSignIn() = runTest(testDispatcher) {
         reachable = false
         val (vm, core) = start()
         dropAndDelete(vm)
         vm.disconnectSession()
         vm.disconnectSessionJob?.join()
-        assertEquals("2 changes weren’t saved", vm.uiState.value.notice?.message)
+        assertEquals("the deletion may have arrived", "1 change wasn’t saved", vm.uiState.value.notice?.message)
         reachable = true
         advanceTimeBy(20_000)
+        vm.dismissNotice()
+        vm.settleWaitingRemovals(signedIn.copy(username = "ben"))
+        assertNull(vm.uiState.value.notice)
         vm.settleWaitingRemovals(signedIn)
+        assertEquals("“Slow Harbour” wasn’t deleted", vm.uiState.value.notice?.message)
         assertEquals(emptyList<FfiOutboxMutation>(), core.enqueuedMutations)
-        assertTrue(asked.none { "curation" in it })
+        assertTrue(asked.none { it == "/api/curation/drop" })
     }
 
     /** The five seconds of a deletion are over, and the server takes its time with it. */
@@ -317,6 +330,42 @@ class LeavingViewModelTest {
     }
 
     @Test
+    fun aRefusalAfterTheScreenHasClosedIsToldByTheNextOne() = runTest(testDispatcher) {
+        val (vm, slow) = deleteSlowly()
+        store.clear()
+        slow.refuses.set(true)
+        slow.answer.complete(Unit)
+        waitUntil { vm.uiState.value.removals.isEmpty() }
+        assertFalse("the first screen heard it", slow.refuses.get())
+        val (next, _) = start()
+        next.settleWaitingRemovals(signedIn)
+        runCurrent()
+        assertEquals("“Slow Harbour” wasn’t deleted", next.uiState.value.notice?.message)
+    }
+
+    @Test
+    fun aSyncThatIsCutOffBetweenTwoQuestionsForgetsNothing() = runTest(testDispatcher) {
+        reachable = false
+        val (vm, _) = start()
+        delete(vm)
+        delete(vm, "s3", "Night Ferry")
+        store.clear()
+        waitUntil { unheard.count { it == "/api/curation/drop" } == 2 }
+        reachable = true
+        heldSong = "s3"
+        held = CountDownLatch(1)
+        val (next, _) = start()
+        val settling = launch { next.settleWaitingRemovals(signedIn) }
+        waitUntil { asked.any { it.endsWith("s3") } }
+        settling.cancel()
+        held.countDown()
+        settling.join()
+        assertNull(next.uiState.value.notice)
+        next.settleWaitingRemovals(signedIn)
+        assertEquals("2 songs weren’t removed", next.uiState.value.notice?.message)
+    }
+
+    @Test
     fun theNextScreenWaitsForWhatTheLastOneSends() = runTest(testDispatcher) {
         held = CountDownLatch(1)
         val (vm, _) = start()
@@ -349,6 +398,7 @@ class LeavingViewModelTest {
         val (vm, slow) = deleteSlowly()
         slow.enqueueMutation(FfiOutboxMutation.Star("s8", null))
         slow.enqueueMutation(FfiOutboxMutation.Rate("s9", 4u, null))
+        vm.ioDispatcher = Dispatchers.IO
         vm.disconnectSession()
         vm.disconnectSessionJob?.join()
         assertEquals("3 changes weren’t saved", vm.uiState.value.notice?.message)
