@@ -861,13 +861,16 @@ class MediaControllerBridge(
     }
 
     /**
-     * Removes every non-current occurrence of [trackId] from the active Media3 queue without
-     * interrupting or seeking the currently playing track (used for cross-device drops).
+     * Removes every occurrence of [trackId] from the active Media3 queue without interrupting the
+     * one that plays (used for cross-device drops). In a paused player the next song takes its place.
      */
     fun removeUpcomingTrackFromQueue(trackId: String) {
         if (trackId.isBlank()) return
         withControllerOrQueue { active ->
+            val currentLeaves = AutoBrowseTree.waitsWith(active, trackId)
+            if (currentLeaves) clearPendingSeek(updateRepo = true)
             val removed = AutoBrowseTree.removeUpcomingTrackFromQueue(active, trackId)
+            if (currentLeaves) _playbackPositionMs.value = 0L
             if (removed > 0) {
                 syncQueueFlows(active)
                 _snapshotTriggerFlow.tryEmit(Unit)

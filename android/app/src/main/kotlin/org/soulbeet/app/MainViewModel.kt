@@ -10194,7 +10194,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (patch.dropped == true) {
             droppedSongs.update { it + songId }
-            // Audio-safe cross-device drop cleanup: remove all non-current/upcoming occurrences
+            // Audio-safe cross-device drop cleanup: remove all occurrences that are not heard now
             // from the local queue (keeping active playback uninterrupted) and purge local SQLite
             // track + sonic rows so offline Endless never recommends a remotely dropped track.
             removeUpcomingTrackFromQueueAction(songId)
