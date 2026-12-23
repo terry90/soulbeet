@@ -489,6 +489,82 @@ for (const size of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) 
       await page.mouse.click(x, y);
       await expect(player(page)).toContainText('Moth Lantern');
     });
+
+    /** Reset filters was pressed at `now`, and Play mix stands there, ready. The clock stands still. */
+    async function playMixAfterReset(context: BrowserContext, page: Page, reset: () => Promise<void>) {
+      const { asks } = await openMood(context, page);
+      await last(asks).reply(2384);
+      await choose(page, 'Late Night Calm');
+      await expect.poll(() => asks.length).toBe(2);
+      await last(asks).reply(0);
+      await expect(main(page)).toHaveAccessibleName('Reset filters');
+      await page.route('**/api/vibe/preview', (route) => answer(route, 2384, ['Moth Lantern']));
+      const now = Date.now();
+      await page.clock.setFixedTime(now);
+      await reset();
+      await expect(main(page)).toHaveAccessibleName('Play mix');
+      await expect(main(page)).not.toHaveAttribute('aria-disabled', 'true');
+      return (ms: number) => page.clock.setFixedTime(now + ms);
+    }
+
+    /** Play mix does nothing. The page had time to answer. */
+    async function nothingStarts(page: Page) {
+      await page.waitForTimeout(700);
+      await expect(player(page)).not.toContainText('Moth Lantern');
+    }
+
+    test('a finger counts from the moment it goes down, however long it is held', async ({ context, page }) => {
+      const at = await playMixAfterReset(context, page, () => main(page).click());
+      await at(100);
+      await page.mouse.down();
+      await page.waitForTimeout(300);
+      await at(550);
+      await page.mouse.up();
+      await nothingStarts(page);
+
+      await at(1150);
+      await page.mouse.down();
+      await at(1160);
+      await page.mouse.up();
+      await expect(player(page)).toContainText('Moth Lantern');
+    });
+
+    test('a key counts from its first moment, also one that is held', async ({ context, page }) => {
+      const at = await playMixAfterReset(context, page, async () => {
+        await main(page).focus();
+        await page.keyboard.down('Enter');
+      });
+      await expect(main(page)).toBeFocused();
+      await page.waitForTimeout(300);
+      await at(550);
+      // A key that is held presses the button again and again.
+      await page.keyboard.down('Enter');
+      await page.keyboard.up('Enter');
+      await nothingStarts(page);
+
+      await at(700);
+      await page.keyboard.down(' ');
+      await page.waitForTimeout(300);
+      await at(1100);
+      await page.keyboard.up(' ');
+      await nothingStarts(page);
+
+      await at(1650);
+      await page.keyboard.press(' ');
+      await expect(player(page)).toContainText('Moth Lantern');
+    });
+
+    test('a screen reader sends only a click, which counts from itself', async ({ context, page }) => {
+      const click = () => main(page).evaluate((button: HTMLElement) => button.click());
+      const at = await playMixAfterReset(context, page, click);
+      await at(300);
+      await click();
+      await nothingStarts(page);
+
+      await at(850);
+      await click();
+      await expect(player(page)).toContainText('Moth Lantern');
+    });
   });
 }
 
