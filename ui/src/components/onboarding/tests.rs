@@ -1,6 +1,11 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    task::{Context, Poll},
+};
 
 use dioxus::core::{DynamicNode, ElementId, TemplateAttribute, TemplateNode};
+use dioxus::document::{Document, Eval, EvalError, Evaluator};
 
 use super::*;
 use crate::components::simple::{
@@ -513,6 +518,7 @@ impl Home {
                             link,
                             hold,
                             first_way,
+                            arriving: arriving().then_some(Arriving { songs: 3, folder: false }),
                             folder: GuideFolder::Set("/music/jamie".into()),
                             on_preview: |_| {},
                             on_find: |_| {},
@@ -705,4 +711,49 @@ fn a_late_answer_needs_no_page() {
     let Home { dom, library, .. } = Home::new(LINK, StartingWay::Playlist);
     drop(dom);
     library.hold.imported(LINK);
+}
+
+/// A page that took the focused button away and said nothing: the focus is not in the guide.
+struct FocusElsewhere(dioxus::signals::Owner);
+
+struct Answer(bool);
+
+impl Evaluator for Answer {
+    fn send(&self, _: serde_json::Value) -> Result<(), EvalError> {
+        Ok(())
+    }
+
+    fn poll_recv(&mut self, _: &mut Context<'_>) -> Poll<Result<serde_json::Value, EvalError>> {
+        Poll::Pending
+    }
+
+    fn poll_join(&mut self, _: &mut Context<'_>) -> Poll<Result<serde_json::Value, EvalError>> {
+        Poll::Ready(Ok(self.0.into()))
+    }
+}
+
+impl Document for FocusElsewhere {
+    fn eval(&self, _: String) -> Eval {
+        Eval::new(self.0.insert(Box::new(Answer(false)) as Box<dyn Evaluator>))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_focus_the_page_has_lost_does_not_keep_the_guide_above_the_music() {
+    // View Activity of the desktop app goes with the last song on its way.
+    let mut home = Home::new("", StartingWay::Playlist);
+    home.dom.in_scope(ScopeId::ROOT, || {
+        provide_context(Rc::new(FocusElsewhere(Default::default())) as Rc<dyn Document>)
+    });
+    home.tell(|mut library| library.arriving.set(true));
+    let guide = home.guide;
+    focus(&mut home.dom, guide, true);
+    home.wait(5_000).await;
+    home.tell(|mut library| {
+        library.arriving.set(false);
+        library.has_songs.set(Some(true));
+    });
+    assert_eq!(home.shows(), "guide", "the usual moment first");
+    home.wait(2_000).await;
+    assert_eq!(home.shows(), "shelves");
 }

@@ -1,7 +1,7 @@
 //! One rule for when the guide may leave, for the website and the desktop app. The Android app
 //! has the same one in its `GuideHold`.
 
-use super::{assistant::AssistantDraft, disk::DiskDraft, StartingWay};
+use super::{assistant::AssistantDraft, disk::DiskDraft, playlist_link::FIELD, StartingWay};
 use dioxus::prelude::*;
 
 /// How long the guide counts as in use after the last touch, key or movement in it.
@@ -36,8 +36,9 @@ pub struct GuideHold {
     focused: Signal<bool>,
     touched: Signal<bool>,
     uses: Signal<u64>,
-    /// The songs were asked for. A focus that a closed window gives back is no use of the guide.
-    done: Signal<bool>,
+    /// The listener did not put the focus where it is: the songs were asked for and a closed window
+    /// gave it back, or the button that had it went away. Such a focus is no use of the guide.
+    unasked: Signal<bool>,
     stands: CopyValue<bool>,
     music: CopyValue<Music>,
     /// Draws the page again after a change that only `stands` and `music` know.
@@ -57,7 +58,7 @@ impl GuideHold {
             focused: use_signal(|| false),
             touched: use_signal(|| false),
             uses: use_signal(|| 0),
-            done: use_signal(|| false),
+            unasked: use_signal(|| false),
             stands: use_hook(|| CopyValue::new(false)),
             music: use_hook(|| CopyValue::new(Music::Forgotten)),
             turn: use_signal(|| 0),
@@ -78,6 +79,9 @@ impl GuideHold {
             _ => {}
         }
         self.stands.set(stands);
+        if stands && has_songs != Some(false) && self.focus_counts() {
+            self.ask_after_focus();
+        }
         if stood && !stands {
             self.pass_focus_on();
         }
@@ -128,20 +132,24 @@ impl GuideHold {
                 link.clear();
             }
         }
-        if let Ok(mut done) = self.done.try_write() {
-            *done = true;
+        if let Ok(mut unasked) = self.unasked.try_write() {
+            *unasked = true;
         }
     }
 
     fn in_use(self) -> bool {
         let typed = || !self.link.read().trim().is_empty() || self.disk.has_path();
-        (self.touched)() || ((self.focused)() && !(self.done)()) || (!(self.folded)() && typed())
+        (self.touched)() || self.focus_counts() || (!(self.folded)() && typed())
+    }
+
+    fn focus_counts(self) -> bool {
+        (self.focused)() && !(self.unasked)()
     }
 
     /// A press, a key or a word in the guide.
     pub(super) fn act(mut self) {
-        if *self.done.peek() {
-            self.done.set(false);
+        if *self.unasked.peek() {
+            self.unasked.set(false);
         }
         self.touch();
     }
@@ -175,11 +183,49 @@ impl GuideHold {
         self.touch();
         // Another window takes the focus from this one, not from the field.
         self.on_the_page(async move {
-            let here = dioxus::document::eval(&format!(
-                r#"return !!document.getElementById("{GUIDE}")?.contains(document.activeElement);"#
-            ));
-            if here.join::<bool>().await.unwrap_or(false) {
+            if focus_is_in_guide().await == Some(true) {
                 self.focus_in();
+            }
+        });
+    }
+
+    /// A browser says nothing when it takes the focused element off the page, so the focus is
+    /// looked for before it alone keeps the guide above the music.
+    fn ask_after_focus(mut self) {
+        self.on_the_page(async move {
+            if focus_is_in_guide().await == Some(false) && *self.focused.peek() {
+                self.focused.set(false);
+                self.touch();
+            }
+        });
+    }
+
+    /// Watches what the guide shows. The focus of an element that goes away is handed to the link
+    /// field, or else to the title.
+    pub(super) fn watch_focus(mut self) {
+        spawn(async move {
+            let mut lost = dioxus::document::eval(&format!(
+                r#"
+                const guide = document.getElementById("{GUIDE}");
+                if (!guide) return;
+                let held = guide.contains(document.activeElement) ? document.activeElement : null;
+                guide.addEventListener("focusin", (event) => held = event.target);
+                guide.addEventListener("focusout", ({{ target }}) => setTimeout(() => {{
+                    if (held === target && target.isConnected && !guide.contains(document.activeElement)) held = null;
+                }}));
+                new MutationObserver(() => {{
+                    if (!guide.isConnected || !held || held.isConnected) return;
+                    held = null;
+                    if (document.activeElement && document.activeElement !== document.body) return;
+                    dioxus.send(true);
+                    (document.getElementById("{FIELD}") || document.getElementById("{GUIDE_TITLE}"))?.focus();
+                }}).observe(guide, {{ childList: true, subtree: true }});
+                await new Promise(() => {{}});
+                "#
+            ));
+            while lost.recv::<bool>().await.is_ok() {
+                self.unasked.set(true);
+                self.touch();
             }
         });
     }
@@ -224,6 +270,14 @@ impl GuideHold {
     fn on_the_page(self, work: impl std::future::Future<Output = ()> + 'static) {
         dioxus::core::Runtime::current().in_scope(self.touched.origin_scope(), || spawn(work));
     }
+}
+
+/// `None` when the page does not answer.
+async fn focus_is_in_guide() -> Option<bool> {
+    let here = dioxus::document::eval(&format!(
+        r#"return !!document.getElementById("{GUIDE}")?.contains(document.activeElement);"#
+    ));
+    here.join().await.ok()
 }
 
 /// Stands for the guide while it settles, for a few seconds at most.

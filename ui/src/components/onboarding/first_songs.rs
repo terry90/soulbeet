@@ -136,6 +136,7 @@ pub fn FirstSongs(
             onpointermove: move |_| hold.touch(),
             onfocusin: move |_| hold.focus_in(),
             onfocusout: move |_| hold.focus_out(),
+            onmounted: move |_| hold.watch_focus(),
             TitleRow { level, folded, arriving, on_activity, on_fold }
             div {
                 class: "mt-[16px] grid grid-cols-1 items-start gap-[24px]",
@@ -243,7 +244,7 @@ fn TitleRow(
                         StudioVinylMark { size: 24 }
                     }
                 }
-                Heading { level, id: GUIDE_TITLE, class: "grid min-w-0 items-center",
+                Heading { level, id: GUIDE_TITLE, tabindex: "-1", class: "grid min-w-0 items-center outline-none",
                     span {
                         class: "col-start-1 row-start-1 min-w-0 break-words font-bold tracking-[-0.025em] {size}",
                         class: if is_arriving { "invisible" },

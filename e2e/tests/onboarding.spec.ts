@@ -693,6 +693,42 @@ test('the guide stays under the focus and gives it to the shelves when it is sen
   await expect(page.getByRole('heading', { name: 'Recently added' })).toBeFocused();
 });
 
+test('a button the guide takes away leaves its focus to a place that stays', async ({
+  context,
+  page,
+}) => {
+  await stageConnectedLibrary(page);
+  let albums: string[] = [];
+  await stageNewest(page, () => albums);
+  let folder: string | null = null;
+  await page.route('**/api/folder', (route) =>
+    route.fulfill({ json: folder && { id: 'mine', user_id: 'u', name: 'Music', path: folder } }),
+  );
+  let answers = true;
+  await page.route(MCP_METADATA, (route) => {
+    if (answers) return route.fulfill({ status: 503, json: { error: 'mcp_unavailable' } });
+  });
+  const tell = await stageUpdates(page);
+  await freshSession(context, page, 'onboarding-gone-button');
+  const guide = await openWay(page, ASSISTANT);
+  answers = false;
+  await guide.getByRole('button', { name: 'Retry' }).press('Enter');
+  await expect(guide.getByRole('heading', { name: GUIDE })).toBeFocused();
+
+  await openWay(page, PLAYLIST);
+  await guide.getByRole('button', { name: 'Open Settings' }).focus();
+  await page.waitForTimeout(2_500);
+  folder = '/music/library';
+  tell({ DomainChanged: { domain: 'settings', rev: ++revision } });
+  await expect(guide.getByLabel('Playlist link')).toBeFocused();
+
+  albums = ['Late Arrival'];
+  await changeLibrary(page, tell);
+  await expect(page.getByRole('link', { name: 'Late Arrival' })).toBeVisible();
+  await expect(guide).toBeHidden();
+  await expect(page.getByRole('heading', { name: 'Recently added' })).toBeFocused();
+});
+
 test('a folder path keeps the guide only while it stands in its field', async ({ context, page }) => {
   await stageConnectedLibrary(page);
   let albums: string[] = [];

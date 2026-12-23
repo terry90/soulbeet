@@ -3,7 +3,7 @@
 use super::*;
 use crate::{use_i18n, ChangingWords, FieldKind, FieldLook, IconChevronRight, TextInput};
 
-const FIELD: &str = "first-songs-link";
+pub(super) const FIELD: &str = "first-songs-link";
 const NOTES: &str = "first-songs-notes";
 const LINE: &str = "col-start-1 row-start-1";
 
