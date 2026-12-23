@@ -1,5 +1,6 @@
 package org.soulbeet.app.tv
 
+import org.soulbeet.app.ui.components.requestFocusIfPresent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -229,10 +230,10 @@ private fun ServerAddress(
             keyboard?.hide()
             onContinue(server)
         } else {
-            field.requestFocus()
+            field.requestFocusIfPresent()
         }
     }
-    LaunchedEffect(Unit) { field.requestFocus() }
+    LaunchedEffect(Unit) { field.requestFocusIfPresent() }
     Column(
         Modifier.widthIn(max = 550.dp).verticalScroll(rememberScrollState()).padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -262,7 +263,7 @@ private fun ServerAddress(
                 .onPreviewKeyEvent {
                     if (it.key != Key.DirectionDown || it.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     keyboard?.hide()
-                    next.requestFocus()
+                    next.requestFocusIfPresent()
                     true
                 },
             singleLine = true,
@@ -319,6 +320,7 @@ private fun TvPairingKeypad(
     var code by rememberSaveable { mutableStateOf("") }
     val first = remember { FocusRequester() }
     val link = remember { FocusRequester() }
+    var erasing by remember { mutableStateOf(false) }
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val gap = if (compact) 4.dp else 8.dp
@@ -337,7 +339,8 @@ private fun TvPairingKeypad(
         if (!busy && failure != null && (codeSpent || failure == SignInFailure.CodeRefused)) code = ""
     }
     LaunchedEffect(complete) {
-        if (complete) link.requestFocus() else first.requestFocus()
+        // With the delete key in hand the listener stays on it.
+        if (complete) link.requestFocusIfPresent() else if (!erasing) first.requestFocusIfPresent()
     }
     Column(
         modifier.onPreviewKeyEvent { event ->
@@ -392,7 +395,7 @@ private fun TvPairingKeypad(
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-            PairingKey(button.weight(1f), { change(code.dropLast(1)) }) {
+            PairingKey(button.weight(1f).onFocusChanged { erasing = it.hasFocus }, { change(code.dropLast(1)) }) {
                 Icon(Icons.AutoMirrored.Outlined.Backspace, stringResource(R.string.android_tv_erase))
             }
             PairingKey(button.weight(3f).focusRequester(link), ::submit, enabled = complete) {

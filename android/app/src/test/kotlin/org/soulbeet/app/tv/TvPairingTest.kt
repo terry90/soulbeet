@@ -1,5 +1,7 @@
 package org.soulbeet.app.tv
 
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
@@ -144,6 +146,18 @@ class TvPairingTest {
         type("K7P4M9X2")
         link.performClick()
         compose.runOnIdle { assertEquals(listOf(url to "99999990", url to "K7P4M9X2"), attempts) }
+    }
+
+    @Test
+    fun deletingFromAFullCodeLeavesTheFocusOnTheDeleteKey() {
+        showPairing()
+        server.performTextInput("music.example.com")
+        server.performImeAction()
+        type("23456789")
+        val erase = compose.onNodeWithContentDescription("Delete last character")
+        erase.performSemanticsAction(SemanticsActions.RequestFocus)
+        key(Key.DirectionCenter)
+        erase.assertIsFocused()
     }
 
     @Test
