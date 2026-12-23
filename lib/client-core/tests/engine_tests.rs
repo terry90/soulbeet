@@ -2231,6 +2231,28 @@ async fn signing_out_gives_up_only_drops_and_deletions() {
 }
 
 #[tokio::test]
+async fn a_drop_that_failed_is_still_there_to_retry_after_signing_out() {
+    let state = Arc::new(StubState::default());
+    state.fail_drop_409_permanent.store(true, Ordering::SeqCst);
+    let dir = TempDir::new().unwrap();
+    let core = synced_core(&dir, &state).await;
+
+    core.enqueue_mutation(removal_of("s3", false)).await.unwrap();
+    core.enqueue_mutation(removal_of("s2", true)).await.unwrap();
+    core.drain_outbox().await.unwrap();
+    assert_eq!(core.outbox_summary().await.unwrap().dead_letter_count, 2);
+
+    assert!(core.discard_removals().await.unwrap().is_empty());
+    let failed = core.dead_letter_outbox().await.unwrap();
+    assert_eq!(failed.iter().map(|row| row.song_id.as_str()).collect::<Vec<_>>(), ["s3"]);
+
+    state.fail_drop_409_permanent.store(false, Ordering::SeqCst);
+    assert_eq!(core.retry_dead_letters().await.unwrap(), 1);
+    core.drain_outbox().await.unwrap();
+    assert_eq!(*state.curation_log.lock().await, ["drop:s3"], "the refused deletion is over");
+}
+
+#[tokio::test]
 async fn the_last_try_before_signing_out_waits_for_nothing() {
     let state = Arc::new(StubState::default());
     let dir = TempDir::new().unwrap();

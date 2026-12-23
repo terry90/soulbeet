@@ -17,7 +17,7 @@ use crate::connect::ConnectState;
 use crate::db::{
     clear_dropped_song_tombstones_tx, delete_tracks_local_tx, now_unix, now_unix_millis,
 };
-use crate::deletions;
+use crate::deletions::{self, CONFIRMED};
 use crate::discovery_play::{classify_song, map_owner};
 use crate::error::{CoreError, CoreResult};
 use crate::hearts::{self, HeartRefusal};
@@ -633,13 +633,15 @@ impl MutationOutbox {
         }
     }
 
-    /// Gives up every Drop and deletion. Their songs come back with the next sync. Returns the songs
-    /// the server has not judged yet.
+    /// Gives up every deletion and the Drops that wait. Their songs come back with the next sync. A
+    /// Drop that failed stays among the failed changes of its account. Returns the songs the server
+    /// has not judged yet.
     pub(crate) async fn discard_removals(&self) -> CoreResult<Vec<String>> {
         let mut tx = self.pool.begin().await?;
-        let given_up: Vec<(String, bool)> = sqlx::query_as(
-            "DELETE FROM mutation_outbox WHERE kind = 'drop' RETURNING song_id, dead_letter",
-        )
+        let given_up: Vec<(String, bool)> = sqlx::query_as(&format!(
+            "DELETE FROM mutation_outbox WHERE kind = 'drop' AND (dead_letter = 0 OR {CONFIRMED})
+             RETURNING song_id, dead_letter"
+        ))
         .fetch_all(&mut *tx)
         .await?;
         let waited: Vec<String> = given_up
