@@ -817,6 +817,7 @@
   "downloads.importing": "Wird importiert…",
   "downloads.hide_matches": "Treffer ausblenden",
   "downloads.try_again": "Erneut versuchen",
+  "downloads.asking_again": "Wird erneut angefordert…",
   "downloads.match_again": "Abgleich wiederholen",
   "downloads.match_again_hint": "Sucht noch einmal nach der richtigen Veröffentlichung.",
   "downloads.current_tags": "Mit aktuellen Tags importieren",

@@ -181,6 +181,11 @@ pub enum AcquireStage {
         told: Option<String>,
         can_pick_source: bool,
     },
+    /// It failed for this reason, and the server has not answered the new try yet.
+    AskedAgain {
+        reason: String,
+        told: Option<String>,
+    },
     Downloading,
     Adding,
 }
@@ -204,7 +209,8 @@ impl AcquireTransferRow {
         RowDetails {
             title: self.title.clone(),
             results: match &self.stage {
-                AcquireStage::Failed { reason, told, .. } => {
+                AcquireStage::Failed { reason, told, .. }
+                | AcquireStage::AskedAgain { reason, told } => {
                     let told = told.clone().filter(|told| told != reason);
                     [Some(reason.clone()), told].into_iter().flatten().collect()
                 }
@@ -242,6 +248,12 @@ pub(super) fn acquire_row(t: Translator, item: &AcquireTransferRow) -> ListRow {
                 menu,
             )
         }
+        AcquireStage::AskedAgain { .. } => (
+            TransferSection::Failed,
+            Some(t.downloads_asking_again().to_string()),
+            Some(Action::TryAgain),
+            vec![Action::Details],
+        ),
         AcquireStage::Downloading => (
             TransferSection::InProgress,
             Some(t.downloads_state_downloading().to_string()),
@@ -270,7 +282,7 @@ pub(super) fn acquire_row(t: Translator, item: &AcquireTransferRow) -> ListRow {
         menu,
         songs: vec![],
         import: None,
-        busy: false,
+        busy: matches!(item.stage, AcquireStage::AskedAgain { .. }),
         stoppable: vec![],
         opens_details: section == TransferSection::InProgress,
     }
@@ -400,10 +412,21 @@ mod tests {
                 Some(TryAgain),
                 vec![Details, RemoveFromList],
             ),
+            (
+                AcquireStage::AskedAgain {
+                    reason: "No source has this song".into(),
+                    told: None,
+                },
+                Section::Failed,
+                Some(TryAgain),
+                vec![Details],
+            ),
             (AcquireStage::Adding, Section::InProgress, None, vec![]),
         ];
         for (stage, section, main, menu) in cases {
+            let is_asked = matches!(stage, AcquireStage::AskedAgain { .. });
             let row = acquire_row(T, &request(stage));
+            assert_eq!(row.busy, is_asked);
             assert_eq!((row.section, row.main, row.menu), (section, main, menu));
         }
         // What the server said is for the details, after the same words as on the row.

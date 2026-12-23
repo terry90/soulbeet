@@ -817,6 +817,7 @@
   "downloads.importing": "Importing…",
   "downloads.hide_matches": "Hide matches",
   "downloads.try_again": "Try again",
+  "downloads.asking_again": "Asking for it again…",
   "downloads.match_again": "Try matching again",
   "downloads.match_again_hint": "Looks for the right release again.",
   "downloads.current_tags": "Import with current tags",

@@ -43,6 +43,7 @@ use shared::navidrome::{DiscoveryProgress, GenerationStatus, ProfilePhase};
 use shared::recommendation::{
     ContextualMixKind, ContextualMixSummary, CultureSteering, SteerSeasonalPackRequest,
 };
+use shared::transfers::TransferProblem;
 use tokio::sync::{broadcast, mpsc, watch};
 use ui::{
     acquire_refusal, answered_error, classify_guard_mode, classify_local_playlist_category,
@@ -2488,29 +2489,150 @@ pub struct ActiveAcquireRequest {
     pub row_key: String,
     pub remote: RemoteCatalogTrack,
     pub requested_device_id: Option<String>,
+    /// A download of it began, which has a row of its own in Transfers.
+    pub has_download: bool,
 }
 
-/// A song from the catalog that the server did not start, and why.
+/// A song from the catalog that the server did not start or found no source for, and why.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RefusedAcquire {
     pub remote: RemoteCatalogTrack,
     pub refusal: AcquireRefusal,
+    /// It is being asked for again.
+    pub is_asked: bool,
 }
 
-/// The songs that were not started as rows of the Transfers list.
+/// The songs of the catalog that the server was asked for.
+#[derive(Clone, Copy)]
+struct AskedSongs {
+    badges: Signal<HashMap<String, AcquireStageBadge>>,
+    refused: Signal<HashMap<String, RefusedAcquire>>,
+    active: Signal<HashMap<String, ActiveAcquireRequest>>,
+    early: Signal<PendingAcquireEventBuffer>,
+    /// Goes up when all are forgotten. An answer to an earlier one is for nobody.
+    session: Signal<u64>,
+}
+
+impl AskedSongs {
+    /// False when the song is being asked for or on its way already.
+    fn ask(mut self, key: &str) -> bool {
+        let badge = self.badges.peek().get(key).cloned();
+        if badge.is_some_and(|badge| badge.is_in_flight()) {
+            return false;
+        }
+        if let Some(refused) = self.refused.write().get_mut(key) {
+            refused.is_asked = true;
+        }
+        let label = Some("Soulbeet".into());
+        let badge = AcquireStageBadge::Acquiring { label };
+        self.badges.write().insert(key.into(), badge);
+        true
+    }
+
+    /// Waits for the answer to the song, also when the page it was asked for on is left.
+    fn send<F>(
+        mut self,
+        key: String,
+        remote: RemoteCatalogTrack,
+        answer: impl std::future::Future<Output = Result<AcquireAndPlayResponse, AcquireRefusal>> + 'static,
+        accepted: impl FnOnce(AcquireAndPlayResponse) -> F + 'static,
+    ) where
+        F: std::future::Future<Output = ()> + 'static,
+    {
+        let session = *self.session.peek();
+        spawn_studio_task(self.badges, async move {
+            let answer = answer.await;
+            if *self.session.peek() != session {
+                return;
+            }
+            match answer {
+                Ok(response) => {
+                    self.refused.write().remove(&key);
+                    accepted(response).await;
+                }
+                Err(refusal) => self.refuse(key, remote, refusal),
+            }
+        });
+    }
+
+    /// Its row in Search and in Transfers says why there is no download of it.
+    fn refuse(mut self, key: String, remote: RemoteCatalogTrack, refusal: AcquireRefusal) {
+        let message = Some(refusal.reason.clone());
+        let badge = AcquireStageBadge::Failed { message };
+        self.badges.write().insert(key.clone(), badge);
+        let refused = RefusedAcquire {
+            remote,
+            refusal,
+            is_asked: false,
+        };
+        self.refused.write().insert(key, refused);
+    }
+
+    /// What the server tells of a song on its way, short of being ready or needing a choice.
+    fn follow(mut self, request_id: &str, stage: &AcquireAndPlayStage, t: ui::Translator) {
+        let Some(request) = self.active.peek().get(request_id).cloned() else {
+            return;
+        };
+        match stage {
+            AcquireAndPlayStage::Failed { failure } => {
+                self.active.write().remove(request_id);
+                if !request.has_download {
+                    let reason = ui::problem_text(t, TransferProblem::of(failure)).into();
+                    let failure = Some(failure.clone());
+                    let refusal = AcquireRefusal { reason, failure };
+                    return self.refuse(request.row_key, request.remote, refusal);
+                }
+            }
+            AcquireAndPlayStage::Acquiring { source: None, .. } => {}
+            _ => {
+                if let Some(request) = self.active.write().get_mut(request_id) {
+                    request.has_download = true;
+                }
+            }
+        }
+        if let Some(badge) = AcquireStageBadge::from_stage_localized(stage, t) {
+            self.badges.write().insert(request.row_key, badge);
+        }
+    }
+
+    fn dismiss(mut self, key: &str) {
+        let is_over = (self.refused.peek().get(key)).is_some_and(|refused| !refused.is_asked);
+        if is_over {
+            self.refused.write().remove(key);
+            self.badges.write().remove(key);
+        }
+    }
+
+    fn forget_all(mut self) {
+        *self.session.write() += 1;
+        self.badges.write().clear();
+        self.refused.write().clear();
+        self.active.write().clear();
+        self.early.write().clear();
+    }
+}
+
+/// The songs without a download as rows of the Transfers list.
 pub fn refused_acquire_rows(refused: &HashMap<String, RefusedAcquire>) -> Vec<AcquireTransferRow> {
     let mut rows: Vec<AcquireTransferRow> = (refused.iter())
-        .map(|(key, RefusedAcquire { remote, refusal })| AcquireTransferRow {
-            key: key.clone(),
-            title: remote.title.clone(),
-            artist: remote.artist.clone(),
-            stage: AcquireStage::Failed {
-                reason: refusal.reason.clone(),
-                told: (refusal.failure.as_ref()).map(|failure| failure.message.clone()),
-                can_pick_source: false,
-            },
-            service: None,
-            job_id: None,
+        .map(|(key, song)| {
+            let reason = song.refusal.reason.clone();
+            let told = (song.refusal.failure.as_ref()).map(|failure| failure.message.clone());
+            AcquireTransferRow {
+                key: key.clone(),
+                title: song.remote.title.clone(),
+                artist: song.remote.artist.clone(),
+                stage: match song.is_asked {
+                    true => AcquireStage::AskedAgain { reason, told },
+                    false => AcquireStage::Failed {
+                        reason,
+                        told,
+                        can_pick_source: false,
+                    },
+                },
+                service: None,
+                job_id: None,
+            }
         })
         .collect();
     rows.sort_by(|a, b| (&a.title, &a.key).cmp(&(&b.title, &b.key)));
@@ -2628,6 +2750,7 @@ pub struct DesktopStudio {
     pub active_acquire_requests: Signal<HashMap<String, ActiveAcquireRequest>>,
     pub refused_acquires: Signal<HashMap<String, RefusedAcquire>>,
     pub pending_acquire_events: Signal<PendingAcquireEventBuffer>,
+    pub acquire_session: Signal<u64>,
     pub downloading_albums: Signal<HashMap<String, RemoteAlbumDownloadState>>,
     pub transfers_snapshot: Signal<TransferSnapshot>,
     pub connect_devices: Signal<Vec<ConnectDevice>>,
@@ -2805,6 +2928,31 @@ fn discard_error(t: ui::Translator, error: &CoreError) -> String {
         CoreError::Http(_) | CoreError::Offline(_) => t.errors_server_unreachable().into(),
         _ => t.errors_try_again().into(),
     }
+}
+
+/// What the server says to a request for a song of the catalog.
+async fn acquire_answer(
+    request: reqwest::RequestBuilder,
+    t: ui::Translator,
+) -> Result<AcquireAndPlayResponse, AcquireRefusal> {
+    let untold = |reason: &str| AcquireRefusal {
+        reason: reason.into(),
+        failure: None,
+    };
+    let response = request.send().await.map_err(|err| {
+        tracing::warn!("Instant Play did not reach the server: {}", err.without_url());
+        untold(t.errors_server_unreachable())
+    })?;
+    let status = response.status();
+    if !status.is_success() {
+        let body = response.text().await.unwrap_or_default();
+        tracing::warn!("Instant Play was refused: HTTP {}: {}", status.as_u16(), body.trim());
+        return Err(acquire_refusal(&answered_error(status.as_u16(), &body), t));
+    }
+    response.json().await.map_err(|err| {
+        tracing::warn!("Instant Play got no usable answer: {err}");
+        untold(t.errors_try_again())
+    })
 }
 
 // Navigation may unmount the caller while the studio still owns a pin or outbox write.
@@ -4952,10 +5100,7 @@ impl DesktopStudio {
             self.connect_devices.set(Vec::new());
             self.connect_status.set(ui::ConnectHubStatus::Connecting);
             self.transfers_snapshot.set(TransferSnapshot::default());
-            self.acquiring_tracks.write().clear();
-            self.refused_acquires.write().clear();
-            self.active_acquire_requests.write().clear();
-            self.pending_acquire_events.write().clear();
+            self.asked_songs().forget_all();
             self.downloading_albums.write().clear();
             if let Some(core) = core_opt {
                 spawn(async move {
@@ -6563,21 +6708,18 @@ impl DesktopStudio {
         });
     }
 
-    /// The server did not start the song: its row in Search and in Transfers says why.
-    fn refuse_acquire(&mut self, key: String, remote: RemoteCatalogTrack, refusal: AcquireRefusal) {
-        self.acquiring_tracks.write().insert(
-            key.clone(),
-            AcquireStageBadge::Failed {
-                message: Some(refusal.reason.clone()),
-            },
-        );
-        self.refused_acquires.write().insert(key, RefusedAcquire { remote, refusal });
+    fn asked_songs(&self) -> AskedSongs {
+        AskedSongs {
+            badges: self.acquiring_tracks,
+            refused: self.refused_acquires,
+            active: self.active_acquire_requests,
+            early: self.pending_acquire_events,
+            session: self.acquire_session,
+        }
     }
 
     pub fn dismiss_refused_acquire(&mut self, key: &str) {
-        if self.refused_acquires.write().remove(key).is_some() {
-            self.acquiring_tracks.write().remove(key);
-        }
+        self.asked_songs().dismiss(key);
     }
 
     /// Calls `POST {base}/api/acquire-and-play` (`{"req": AcquireAndPlayRequest}`) to acquire
@@ -6608,22 +6750,14 @@ impl DesktopStudio {
             .filter(|s| !s.trim().is_empty());
         let duration_opt = (remote.duration_secs > 0).then_some(remote.duration_secs);
 
-        self.refused_acquires.write().remove(&row_key);
-        self.acquiring_tracks.write().insert(
-            row_key.clone(),
-            AcquireStageBadge::Acquiring {
-                label: Some("Soulbeet".into()),
-            },
-        );
-        let auth = cfg.soulbeet_auth();
-        let core_opt = self.core.peek().clone();
-        let client = self.http_client();
-        let mut studio = *self;
-        let t = self.settings_translator();
-
-        spawn(async move {
-            let url = format!("{}/api/acquire-and-play", base.trim_end_matches('/'));
-            let payload = AcquireAndPlayRequest {
+        let asked = self.asked_songs();
+        if !asked.ask(&row_key) {
+            return;
+        }
+        let mut request = self
+            .http_client()
+            .post(format!("{}/api/acquire-and-play", base.trim_end_matches('/')))
+            .json(&serde_json::json!({ "req": AcquireAndPlayRequest {
                 artist: remote.artist.clone(),
                 title: remote.title.clone(),
                 album: album_opt.clone(),
@@ -6631,159 +6765,132 @@ impl DesktopStudio {
                 release_mbid: release_mbid_opt,
                 duration_s: duration_opt,
                 prefer_fast: true,
-            };
-            let mut req = client
-                .post(&url)
-                .json(&serde_json::json!({ "req": payload }));
-            if let Some(a) = auth {
-                let (k, v) = a.header_name_and_value();
-                req = req.header(k, v);
-            }
+            } }));
+        if let Some(auth) = cfg.soulbeet_auth() {
+            let (name, value) = auth.header_name_and_value();
+            request = request.header(name, value);
+        }
+        let core_opt = self.core.peek().clone();
+        let mut studio = *self;
+        let answer = acquire_answer(request, self.settings_translator());
 
-            match req.send().await {
-                Ok(resp) if resp.status().is_success() => {
-                    match resp.json::<AcquireAndPlayResponse>().await {
-                        Ok(acq) => match acq.status {
-                            AcquireAndPlayInitialStatus::AlreadyOwned {
-                                navidrome_song_id,
-                                codec,
-                                ..
-                            } => {
-                                studio.acquiring_tracks.write().remove(&row_key);
-                                studio.pending_acquire_events.write().take(&acq.request_id);
-                                let track = if let Some(ref core) = core_opt {
-                                    if let Ok(Some(local)) = core.get_track(&navidrome_song_id).await {
-                                        let cached = load_cached_track_ids(core).await;
-                                        let disc = load_pending_discovery_map(core).await;
-                                        let mut pt =
-                                            local_track_to_player_track(&local, &cached, &disc);
-                                        if pt.codec_badge.is_none() {
-                                            pt.codec_badge = codec;
-                                        }
-                                        pt
-                                    } else {
-                                        PlayerTrack {
-                                            id: navidrome_song_id,
-                                            title: remote.title.clone(),
-                                            artist: remote.artist.clone(),
-                                            album: album_opt.clone(),
-                                            cover_art_url: remote.cover_url.clone(),
-                                            duration_secs: duration_opt,
-                                            codec_badge: codec,
-                                            origin: QueueItemOrigin::Manual,
-                                            ..Default::default()
-                                        }
-                                    }
-                                } else {
-                                    PlayerTrack {
-                                        id: navidrome_song_id,
-                                        title: remote.title.clone(),
-                                        artist: remote.artist.clone(),
-                                        album: album_opt.clone(),
-                                        cover_art_url: remote.cover_url.clone(),
-                                        duration_secs: duration_opt,
-                                        codec_badge: codec,
-                                        origin: QueueItemOrigin::Manual,
-                                        ..Default::default()
-                                    }
-                                };
-                                if should_autoplay_acquired_track(
-                                    requested_device_id.as_deref(),
-                                    studio.controlled_device_id.peek().as_deref(),
-                                ) {
-                                    player.play_track(track);
-                                    studio.notices.show(format!(
-                                        "Already in library: playing \"{}\"",
-                                        remote.title
-                                    ));
-                                } else {
-                                    studio.notices.show(format!(
-                                        "Ready in library: \"{}\"",
-                                        remote.title
-                                    ));
-                                }
+        asked.send(row_key.clone(), remote.clone(), answer, move |acq| async move {
+            match acq.status {
+                AcquireAndPlayInitialStatus::AlreadyOwned {
+                    navidrome_song_id,
+                    codec,
+                    ..
+                } => {
+                    studio.acquiring_tracks.write().remove(&row_key);
+                    studio.pending_acquire_events.write().take(&acq.request_id);
+                    let track = if let Some(ref core) = core_opt {
+                        if let Ok(Some(local)) = core.get_track(&navidrome_song_id).await {
+                            let cached = load_cached_track_ids(core).await;
+                            let disc = load_pending_discovery_map(core).await;
+                            let mut pt =
+                                local_track_to_player_track(&local, &cached, &disc);
+                            if pt.codec_badge.is_none() {
+                                pt.codec_badge = codec;
                             }
-                            AcquireAndPlayInitialStatus::Started { backend_ids, .. } => {
-                                let label = backend_ids.first().cloned();
-                                studio.acquiring_tracks.write().insert(
-                                    row_key.clone(),
-                                    AcquireStageBadge::Acquiring { label },
-                                );
-                                studio.active_acquire_requests.write().insert(
-                                    acq.request_id.clone(),
-                                    ActiveAcquireRequest {
-                                        row_key: row_key.clone(),
-                                        remote: remote.clone(),
-                                        requested_device_id: requested_device_id.clone(),
-                                    },
-                                );
-                                studio.notices.show(format!(
-                                    "Acquiring \"{}\": tracking live in Activity",
-                                    remote.title
-                                ));
-                                // Start live `/api/downloads/updates` tracking only when no
-                                // Desktop supervisor is already running so we never tear down
-                                // `TransfersClient`'s active reconnect loop.
-                                if let Some(ref core) = core_opt {
-                                    if !studio
-                                        .transfers_supervisor_running
-                                        .peek()
-                                        .load(Ordering::SeqCst)
-                                        && !core.is_offline_only()
-                                    {
-                                        studio.start_supervised_transfers(core.clone(), player);
-                                    }
-                                }
-                                // Replay any fast WS events that arrived before this HTTP
-                                // response registered `acq.request_id`.
-                                let buffered_events = studio
-                                    .pending_acquire_events
-                                    .write()
-                                    .take(&acq.request_id);
-                                if let Some(ref core) = core_opt {
-                                    for ev in buffered_events {
-                                        if !studio
-                                            .active_acquire_requests
-                                            .peek()
-                                            .contains_key(&acq.request_id)
-                                        {
-                                            break;
-                                        }
-                                        handle_desktop_acquire_event(
-                                            &mut studio,
-                                            player,
-                                            core,
-                                            ev,
-                                        )
-                                        .await;
-                                    }
-                                }
+                            pt
+                        } else {
+                            PlayerTrack {
+                                id: navidrome_song_id,
+                                title: remote.title.clone(),
+                                artist: remote.artist.clone(),
+                                album: album_opt.clone(),
+                                cover_art_url: remote.cover_url.clone(),
+                                duration_secs: duration_opt,
+                                codec_badge: codec,
+                                origin: QueueItemOrigin::Manual,
+                                ..Default::default()
                             }
-                        },
-                        Err(err) => {
-                            tracing::warn!("Instant Play got no usable answer: {err}");
-                            let refusal = AcquireRefusal {
-                                reason: t.errors_try_again().into(),
-                                failure: None,
-                            };
-                            studio.refuse_acquire(row_key, remote, refusal);
                         }
+                    } else {
+                        PlayerTrack {
+                            id: navidrome_song_id,
+                            title: remote.title.clone(),
+                            artist: remote.artist.clone(),
+                            album: album_opt.clone(),
+                            cover_art_url: remote.cover_url.clone(),
+                            duration_secs: duration_opt,
+                            codec_badge: codec,
+                            origin: QueueItemOrigin::Manual,
+                            ..Default::default()
+                        }
+                    };
+                    if should_autoplay_acquired_track(
+                        requested_device_id.as_deref(),
+                        studio.controlled_device_id.peek().as_deref(),
+                    ) {
+                        player.play_track(track);
+                        studio.notices.show(format!(
+                            "Already in library: playing \"{}\"",
+                            remote.title
+                        ));
+                    } else {
+                        studio.notices.show(format!(
+                            "Ready in library: \"{}\"",
+                            remote.title
+                        ));
                     }
                 }
-                Ok(resp) => {
-                    let code = resp.status().as_u16();
-                    let body = resp.text().await.unwrap_or_default();
-                    tracing::warn!("Instant Play was refused: HTTP {code}: {}", body.trim());
-                    let refusal = acquire_refusal(&answered_error(code, &body), t);
-                    studio.refuse_acquire(row_key, remote, refusal);
-                }
-                Err(err) => {
-                    tracing::warn!("Instant Play did not reach the server: {}", err.without_url());
-                    let refusal = AcquireRefusal {
-                        reason: t.errors_server_unreachable().into(),
-                        failure: None,
-                    };
-                    studio.refuse_acquire(row_key, remote, refusal);
+                AcquireAndPlayInitialStatus::Started { backend_ids, .. } => {
+                    let label = backend_ids.first().cloned();
+                    studio.acquiring_tracks.write().insert(
+                        row_key.clone(),
+                        AcquireStageBadge::Acquiring { label },
+                    );
+                    studio.active_acquire_requests.write().insert(
+                        acq.request_id.clone(),
+                        ActiveAcquireRequest {
+                            row_key: row_key.clone(),
+                            remote: remote.clone(),
+                            requested_device_id: requested_device_id.clone(),
+                            has_download: false,
+                        },
+                    );
+                    studio.notices.show(format!(
+                        "Acquiring \"{}\": tracking live in Activity",
+                        remote.title
+                    ));
+                    // Start live `/api/downloads/updates` tracking only when no
+                    // Desktop supervisor is already running so we never tear down
+                    // `TransfersClient`'s active reconnect loop.
+                    if let Some(ref core) = core_opt {
+                        if !studio
+                            .transfers_supervisor_running
+                            .peek()
+                            .load(Ordering::SeqCst)
+                            && !core.is_offline_only()
+                        {
+                            studio.start_supervised_transfers(core.clone(), player);
+                        }
+                    }
+                    // Replay any fast WS events that arrived before this HTTP
+                    // response registered `acq.request_id`.
+                    let buffered_events = studio
+                        .pending_acquire_events
+                        .write()
+                        .take(&acq.request_id);
+                    if let Some(ref core) = core_opt {
+                        for ev in buffered_events {
+                            if !studio
+                                .active_acquire_requests
+                                .peek()
+                                .contains_key(&acq.request_id)
+                            {
+                                break;
+                            }
+                            handle_desktop_acquire_event(
+                                &mut studio,
+                                player,
+                                core,
+                                ev,
+                            )
+                            .await;
+                        }
+                    }
                 }
             }
         });
@@ -8222,8 +8329,7 @@ impl DesktopStudio {
             self.bootstrap.set(initial_bootstrap);
         }
         self.core_error.set(None);
-        self.acquiring_tracks.write().clear();
-        self.refused_acquires.write().clear();
+        self.asked_songs().forget_all();
         self.downloading_albums.write().clear();
         let mut studio = *self;
 
@@ -8355,10 +8461,7 @@ impl DesktopStudio {
         self.pending_drops.set(PendingDropQueue::new());
         self.in_flight_triage.write().clear();
         self.optimistic_kept.write().clear();
-        self.acquiring_tracks.write().clear();
-        self.refused_acquires.write().clear();
-        self.active_acquire_requests.write().clear();
-        self.pending_acquire_events.write().clear();
+        self.asked_songs().forget_all();
         self.downloading_albums.write().clear();
         self.transfers_snapshot.set(TransferSnapshot::default());
         self.discovery_poll_gen.peek().fetch_add(1, Ordering::SeqCst);
@@ -8980,6 +9083,7 @@ async fn handle_desktop_acquire_event(
         row_key,
         remote,
         requested_device_id,
+        ..
     }) = tracked
     else {
         // Fast WS events can arrive before `POST /api/acquire-and-play` returns and registers
@@ -9071,16 +9175,8 @@ async fn handle_desktop_acquire_event(
             ));
         }
         ref stage => {
-            if matches!(stage, AcquireAndPlayStage::Failed { .. }) {
-                studio
-                    .active_acquire_requests
-                    .write()
-                    .remove(&event.request_id);
-            }
             let t = studio.settings_translator();
-            if let Some(badge) = AcquireStageBadge::from_stage_localized(stage, t) {
-                studio.acquiring_tracks.write().insert(row_key, badge);
-            }
+            studio.asked_songs().follow(&event.request_id, stage, t);
         }
     }
 }
@@ -9977,6 +10073,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let active_acquire_requests = use_signal(HashMap::<String, ActiveAcquireRequest>::new);
     let refused_acquires = use_signal(HashMap::<String, RefusedAcquire>::new);
     let pending_acquire_events = use_signal(PendingAcquireEventBuffer::default);
+    let acquire_session = use_signal(|| 0);
     let downloading_albums = use_signal(HashMap::<String, RemoteAlbumDownloadState>::new);
     let transfers_snapshot = use_signal(TransferSnapshot::default);
     let connect_devices = use_signal(Vec::<ConnectDevice>::new);
@@ -10159,6 +10256,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         active_acquire_requests,
         refused_acquires,
         pending_acquire_events,
+        acquire_session,
         downloading_albums,
         transfers_snapshot,
         connect_devices,
@@ -10649,7 +10747,7 @@ pub fn remote_album_download_key(album: &RemoteCatalogAlbum) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -10690,10 +10788,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_song_the_server_did_not_start_has_a_row_with_the_reason_and_its_words() {
-        let t = ui::Translator(ui::Locale::De);
-        let song = |title: &str| RemoteCatalogTrack {
+    fn catalog_song(title: &str) -> RemoteCatalogTrack {
+        RemoteCatalogTrack {
             id: title.into(),
             mbid: String::new(),
             release_mbid: None,
@@ -10707,7 +10803,12 @@ mod tests {
             cover_url: None,
             variant_label: None,
             provider: "deezer".into(),
-        };
+        }
+    }
+
+    #[test]
+    fn a_song_the_server_did_not_start_has_a_row_with_the_reason_and_its_words() {
+        let t = ui::Translator(ui::Locale::De);
         let body = serde_json::json!({
             "message": "error running server function: No download backend is set up",
             "code": 409,
@@ -10723,8 +10824,15 @@ mod tests {
         let refused: HashMap<String, RefusedAcquire> = (["Low Water", "Amber"].iter().zip(answers))
             .map(|(title, (status, body))| {
                 let refusal = acquire_refusal(&answered_error(status, &body), t);
-                let remote = song(title);
-                (title.to_string(), RefusedAcquire { remote, refusal })
+                let remote = catalog_song(title);
+                (
+                    title.to_string(),
+                    RefusedAcquire {
+                        remote,
+                        refusal,
+                        is_asked: false,
+                    },
+                )
             })
             .collect();
         let rows = refused_acquire_rows(&refused);
@@ -10741,6 +10849,150 @@ mod tests {
             rows[1].stage,
             failed(t.errors_code_backend_not_configured(), told)
         );
+    }
+
+    /// "Low Water" was refused before and has a row for it.
+    fn asked_songs(dom: &VirtualDom) -> AskedSongs {
+        dom.in_scope(ScopeId::APP, || {
+            let songs = AskedSongs {
+                badges: Signal::new(HashMap::new()),
+                refused: Signal::new(HashMap::new()),
+                active: Signal::new(HashMap::new()),
+                early: Signal::new(PendingAcquireEventBuffer::default()),
+                session: Signal::new(0),
+            };
+            songs.refuse("low".into(), catalog_song("Low Water"), untold("No backend"));
+            songs
+        })
+    }
+
+    fn untold(reason: &str) -> AcquireRefusal {
+        AcquireRefusal {
+            reason: reason.into(),
+            failure: None,
+        }
+    }
+
+    fn started() -> AcquireAndPlayResponse {
+        AcquireAndPlayResponse {
+            request_id: "r1".into(),
+            status: AcquireAndPlayInitialStatus::Started {
+                batch_id: "b1".into(),
+                job_id: "j1".into(),
+                backend_ids: vec![],
+            },
+        }
+    }
+
+    fn stages(songs: AskedSongs) -> Vec<AcquireStage> {
+        let rows = refused_acquire_rows(&songs.refused.peek());
+        rows.into_iter().map(|row| row.stage).collect()
+    }
+
+    #[test]
+    fn a_new_try_for_a_song_is_answered_after_its_page_is_left() {
+        use std::{cell::Cell, rc::Rc};
+
+        let failed = |reason: &str| AcquireStage::Failed {
+            reason: reason.into(),
+            told: None,
+            can_pick_source: false,
+        };
+        let asked_again = AcquireStage::AskedAgain {
+            reason: "No backend".into(),
+            told: None,
+        };
+        for (answer, is_forgotten, left, badge) in [
+            (Ok(started()), false, vec![], Some(true)),
+            (Err(untold("Still none")), false, vec![failed("Still none")], Some(false)),
+            // As by Offline Only and by signing out.
+            (Ok(started()), true, vec![], None),
+            (Err(untold("Still none")), true, vec![], None),
+        ] {
+            let says = format!("{answer:?}, forgotten {is_forgotten}");
+            let (mut dom, page, mut showing) = mounted_album_detail();
+            let songs = asked_songs(&dom);
+            let accepted = Rc::new(Cell::new(0));
+            let (give, held) = tokio::sync::oneshot::channel();
+            let is_started = answer.is_ok();
+            dom.in_scope(page, || {
+                assert!(songs.ask("low"));
+                assert!(!songs.ask("low"), "a second press sends nothing");
+                let accepted = accepted.clone();
+                songs.send(
+                    "low".into(),
+                    catalog_song("Low Water"),
+                    async { held.await.unwrap() },
+                    move |_| async move { accepted.set(accepted.get() + 1) },
+                );
+                songs.dismiss("low");
+            });
+            dom.process_events();
+            assert_eq!(stages(songs), std::slice::from_ref(&asked_again), "{says}");
+
+            dom.in_scope(ScopeId::ROOT, || showing.set(false));
+            dom.render_immediate(&mut dioxus::core::NoOpMutations);
+            assert!(dom.get_scope(page).is_none());
+            if is_forgotten {
+                dom.in_scope(ScopeId::APP, || songs.forget_all());
+            }
+            assert!(give.send(answer).is_ok(), "{says}: nobody waits for the answer");
+            dom.process_events();
+            assert_eq!(stages(songs), left, "{says}");
+            let in_flight = songs.badges.peek().get("low").map(AcquireStageBadge::is_in_flight);
+            assert_eq!(in_flight, badge, "{says}");
+            assert_eq!(accepted.get() == 1, is_started && !is_forgotten, "{says}");
+        }
+    }
+
+    #[test]
+    fn a_song_that_no_source_has_is_under_failed_again_and_a_download_only_once() {
+        use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
+
+        let t = ui::Translator(ui::Locale::En);
+        let on_its_way = |source: Option<&str>| AcquireAndPlayStage::Acquiring {
+            backend_id: "slskd".into(),
+            backend_name: "Soulseek".into(),
+            source: source.map(String::from),
+            quality: None,
+        };
+        let failure = Failure::new(
+            FailureCode::SearchNoResults,
+            Stage::SourceSearch,
+            RetryAdvice::OtherQuery,
+            "nothing answered",
+        );
+        let reason = ui::problem_text(t, TransferProblem::of(&failure));
+        for source in [None, Some("peer")] {
+            let (dom, ..) = mounted_album_detail();
+            let mut songs = asked_songs(&dom);
+            dom.in_scope(ScopeId::APP, || {
+                songs.refused.write().clear();
+                let request = ActiveAcquireRequest {
+                    row_key: "low".into(),
+                    remote: catalog_song("Low Water"),
+                    requested_device_id: None,
+                    has_download: false,
+                };
+                songs.active.write().insert("r1".into(), request);
+                songs.follow("r1", &on_its_way(None), t);
+                songs.follow("r1", &on_its_way(source), t);
+                assert!(stages(songs).is_empty());
+                let failure = failure.clone();
+                songs.follow("r1", &AcquireAndPlayStage::Failed { failure }, t);
+            });
+            let failed = AcquireStage::Failed {
+                reason: reason.into(),
+                told: Some("nothing answered".into()),
+                can_pick_source: false,
+            };
+            let expected = if source.is_none() { vec![failed] } else { vec![] };
+            assert_eq!(stages(songs), expected, "{source:?}");
+            let badge = songs.badges.peek().get("low").cloned();
+            let message = Some(reason.into());
+            assert_eq!(badge, Some(AcquireStageBadge::Failed { message }));
+            assert!(songs.active.peek().is_empty());
+        }
     }
 
     #[test]
@@ -12192,7 +12444,7 @@ mod tests {
         assert!(core_snapshot_to_shared(&core_on).endless);
     }
 
-    fn test_client_config(dir: &Path) -> ClientConfig {
+    pub(crate) fn test_client_config(dir: &Path) -> ClientConfig {
         ClientConfig {
             db_path: dir.join("desktop-test.db"),
             cache_dir: dir.join("cache"),

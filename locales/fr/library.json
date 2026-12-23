@@ -817,6 +817,7 @@
   "downloads.importing": "Importation…",
   "downloads.hide_matches": "Masquer les éditions",
   "downloads.try_again": "Réessayer",
+  "downloads.asking_again": "Nouvelle demande en cours…",
   "downloads.match_again": "Relancer l'association",
   "downloads.match_again_hint": "Cherche à nouveau la bonne édition.",
   "downloads.current_tags": "Importer avec les tags actuels",

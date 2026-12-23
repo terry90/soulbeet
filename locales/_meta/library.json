@@ -289,6 +289,9 @@
     "context": "Asks once more for a failed import or song",
     "android": "app"
   },
+  "downloads.asking_again": {
+    "context": "Beside a failed song, until the server answers the new request for it"
+  },
   "downloads.match_again": {
     "slot": "android_menu_item",
     "max_chars": 40,
