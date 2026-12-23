@@ -400,7 +400,6 @@ class MediaControllerBridge(
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             val active = controller ?: return
             clearPendingSeek(updateRepo = true)
-            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) onMusicChosen?.invoke()
             _playbackPositionMs.value = effectivePositionMs(active)
             syncQueueFlows(active)
             _snapshotTriggerFlow.tryEmit(Unit)
