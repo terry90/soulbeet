@@ -297,6 +297,11 @@ impl<A> CatalogSearch<A> {
         };
     }
 
+    /// Another one with every question.
+    pub fn round(&self) -> u64 {
+        self.round
+    }
+
     pub fn waits_for(&self, round: u64) -> bool {
         self.is_running() && self.round == round
     }

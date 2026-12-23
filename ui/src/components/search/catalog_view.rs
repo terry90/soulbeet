@@ -11,10 +11,10 @@ use soulbeet_i18n::{use_i18n, Translator};
 
 use super::download_options::focus;
 use super::{
-    catalog_spoken, use_focus_after_notice, use_folder_answer, CatalogDetailHead, CatalogKind,
-    CatalogLegend, CatalogNotice, CatalogPageNotice, CatalogRow, CatalogSearcher, CatalogSlot,
-    CatalogSubheading, FolderCheck, PageMiss, SearchBack, SearchHeading, SearchMusicBrainz,
-    SpokenEnd, CATALOG_HEADING_ID,
+    catalog_spoken, use_focus_after_notice, use_folder_answer, use_said_once, CatalogDetailHead,
+    CatalogKind, CatalogLegend, CatalogNotice, CatalogPageNotice, CatalogRow, CatalogSearcher,
+    CatalogSlot, CatalogSubheading, FolderCheck, PageMiss, SearchBack, SearchHeading,
+    SearchMusicBrainz, SpokenEnd, CATALOG_HEADING_ID,
 };
 use crate::{
     AcquireStageBadge, IconActivity, IconCloudPlay, IconDisc3, IconDownload, IconMusic,
@@ -558,6 +558,7 @@ pub fn CatalogResults(
         provider.map(|provider| provider.display_name().to_string())
     };
     let spoken = catalog_spoken(searching, end, rows.as_ref(), tab, &query, t);
+    let spoken = use_said_once((state.round(), tab), spoken);
     use_focus_after_notice(end.is_some());
 
     let words = query.clone();
@@ -958,12 +959,12 @@ pub fn CatalogSongPage(track: CatalogTrack, back: String, on_back: EventHandler<
 
 #[cfg(test)]
 mod tests {
+    mod results;
+
     use super::*;
-    use crate::components::search::{use_catalog_search, use_folder_answer_provider, Pending};
-    use crate::components::simple::{click, click_and_find, settle, settle_and_find, Buttons};
+    use crate::components::search::{use_folder_answer_provider, Pending};
+    use crate::components::simple::{click, click_and_find, settle, Buttons};
     use dioxus::core::ElementId;
-    use shared::catalog_search::{CatalogAsk, CatalogMiss, CatalogTrouble};
-    use shared::metadata::UnifiedCatalogSearch;
     use std::cell::{Cell, RefCell};
 
     thread_local! {
@@ -1216,96 +1217,6 @@ mod tests {
         assert!(done.contains(&"settings".to_string()), "{done:?}");
         assert!(!done.iter().any(|what| what.starts_with("play") || what.starts_with("get")), "{done:?}");
         FOLDER.set(Some(true));
-    }
-
-    /// One song is found, and MusicBrainz gives no answer.
-    #[component]
-    fn Results(waiting: bool, owned: bool) -> Element {
-        use_app();
-        let search = use_catalog_search(use_callback(|ask: CatalogAsk| {
-            let found = UnifiedCatalogSearch {
-                query: ask.query,
-                provider: CatalogProvider::Deezer,
-                fallback_used: false,
-                tracks: vec![track("Tidal Memory", None)],
-                albums: vec![],
-                artists: vec![],
-                unanswered: vec![],
-            };
-            let answer = match ask.provider {
-                None => Ok(found.into()),
-                Some(_) => Err(CatalogMiss::new(CatalogTrouble::TimedOut)),
-            };
-            Box::pin(async move { answer }) as Pending<_>
-        }));
-        use_hook(|| search.search("tidal", None, 0));
-        let songs = if owned {
-            vec![]
-        } else {
-            vec![track("Tidal Memory", None)]
-        };
-        rsx! {
-            CatalogResults {
-                filter: SearchFilter::All,
-                search,
-                waiting,
-                songs,
-                albums: vec![],
-                on_choose_source: |()| {},
-                on_settings: |()| {},
-                on_show_all: |()| {},
-            }
-        }
-    }
-
-    fn results(waiting: bool, owned: bool) -> (VirtualDom, Vec<ElementId>) {
-        let mut dom = VirtualDom::new_with_props(Results, ResultsProps { waiting, owned });
-        dom.rebuild_in_place();
-        let buttons = settle_and_find(&mut dom, "click");
-        (dom, buttons)
-    }
-
-    const HEADING: &str = "id=\"catalog-heading\"";
-
-    #[tokio::test]
-    async fn the_rows_stay_when_the_larger_catalog_gives_no_answer() {
-        let (mut dom, buttons) = results(false, false);
-        let html = dioxus_ssr::render(&dom);
-        assert!(
-            html.contains(HEADING) && html.contains("Catalog. 1 match"),
-            "{html}"
-        );
-        assert_eq!(html.matches("Search MusicBrainz").count(), 1, "{html}");
-        click(&mut dom, *buttons.last().expect("the link below the rows"));
-        let html = dioxus_ssr::render(&dom);
-        let row = html.find(GET).expect("the song");
-        let card = html.rfind("Catalog took too long").expect("the card");
-        assert!(row < card && html.contains(HEADING), "{html}");
-        assert_eq!(
-            html.matches("Search MusicBrainz").count(),
-            0,
-            "it was just asked: {html}"
-        );
-    }
-
-    #[tokio::test]
-    async fn nothing_is_said_before_the_library_has_answered() {
-        let html = dioxus_ssr::render(&results(true, false).0);
-        assert!(
-            html.contains(HEADING) && html.contains("Searching…"),
-            "{html}"
-        );
-        assert!(!html.contains(GET) && !html.contains("Catalog. "), "{html}");
-    }
-
-    #[tokio::test]
-    async fn what_the_library_has_already_is_not_called_nothing() {
-        let html = dioxus_ssr::render(&results(false, true).0);
-        assert!(html.contains("Already in your library"), "{html}");
-        assert!(
-            !html.contains(HEADING) && !html.contains("No catalog matches"),
-            "{html}"
-        );
     }
 
     #[test]

@@ -8,8 +8,8 @@ use catalog::{CatalogDetailHead, CatalogKind, CatalogLegend, CatalogRow, SearchM
 mod catalog_notice;
 pub use catalog_notice::PageMiss;
 use catalog_notice::{
-    catalog_spoken, use_focus_after_notice, CatalogNotice, CatalogPageNotice, NoticeButton,
-    NoticeCard, SpokenEnd, CATALOG_HEADING_ID,
+    catalog_spoken, use_focus_after_notice, use_said_once, CatalogNotice, CatalogPageNotice,
+    NoticeButton, NoticeCard, SpokenEnd, CATALOG_HEADING_ID,
 };
 
 mod catalog_search;

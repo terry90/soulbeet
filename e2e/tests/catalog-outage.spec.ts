@@ -63,13 +63,13 @@ const refuse = (question: Question, code: string) =>
 /** What a proxy says while the server is away. */
 const away = (question: Question) =>
   question.route.fulfill({ status: 503, contentType: 'text/html', body: '<h1>503</h1>' });
-const answer = (question: Question, title?: string) => {
+const answer = (question: Question, title?: string, unanswered: string[] = []) => {
   const provider = question.provider ?? 'deezer';
   const album = { id: `dz-${title}`, title, artist: 'Mira Vale', provider };
   return question.route.fulfill({
     json: {
       query: question.query, provider, fallback_used: false,
-      tracks: [], albums: title ? [album] : [], artists: [],
+      tracks: [], albums: title ? [album] : [], artists: [], unanswered,
     },
   });
 };
@@ -227,6 +227,61 @@ test('typing takes the card away and keeps the focus', async ({ context, page })
   await away(await next());
   await expect(noticeCard(page)).toContainText('glass harbor');
   await expect(field(page)).toBeFocused();
+});
+
+/** Every text that comes into a region a reader listens to, from now on. */
+async function listen(page: Page): Promise<() => Promise<string[]>> {
+  await page.evaluate(() => {
+    const said = new WeakMap<Element, string>();
+    const heard: string[] = [];
+    Object.assign(window, { heard });
+    const read = (isNews: boolean) => {
+      document.querySelectorAll('[role=status], [role=alert], [aria-live]').forEach((region) => {
+        const words = region.textContent?.trim() ?? '';
+        if ((said.get(region) ?? '') !== words && isNews && words) heard.push(words);
+        said.set(region, words);
+      });
+    };
+    read(false);
+    new MutationObserver(() => read(true))
+      .observe(document.body, { subtree: true, childList: true, characterData: true });
+  });
+  return () => page.evaluate(() => (window as unknown as { heard: string[] }).heard.splice(0));
+}
+
+test('each end of a search is heard once, also when the listener types on before it', async ({ context, page }) => {
+  const { next } = await openSearch(context, page);
+  const ends: [RegExp, string, (question: Question) => Promise<void>][] = [
+    [/^Catalog\. 1 match$/, 'All', (question) => answer(question, 'Glasshouse')],
+    [/^No catalog matches\. /, 'All', (question) => answer(question)],
+    [/^Catalog took too long\. /, 'All', (question) => refuse(question, 'search_timeout')],
+    [/^Couldn’t reach the catalog\. /, 'All', away],
+    [/^No tracks in the catalog\. /, 'Tracks', (question) => answer(question, 'Glasshouse')],
+    [/^Couldn’t reach the catalog\. /, 'Tracks', (question) => answer(question, 'Glasshouse', ['tracks'])],
+  ];
+  // The first search brings the region a reader listens to.
+  await searchFor(page, 'warm up');
+  await answer(await next());
+  await expect(spoken(page)).toHaveText(/No catalog matches/);
+  const heard = await listen(page);
+  for (const [words, tab, end] of ends) {
+    await page.getByRole('tab', { name: tab, exact: true }).click();
+    await searchFor(page, 'glass');
+    const old = await next();
+    await heard();
+    await field(page).press('End');
+    await field(page).pressSequentially(' harbor');
+    await field(page).press('Enter');
+    const last = await next();
+    expect(last.query).toBe('glass harbor');
+    await end(old).catch(() => {});
+    await page.waitForTimeout(200);
+    expect(await heard()).toEqual([]);
+    await end(last);
+    await expect(spoken(page)).toHaveText(words);
+    await page.waitForTimeout(300);
+    expect(await heard()).toEqual([expect.stringMatching(words)]);
+  }
 });
 
 test.describe('Direct search', () => {

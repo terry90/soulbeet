@@ -92,6 +92,7 @@ import org.soulbeet.app.ui.components.WidePage
 import org.soulbeet.app.ui.components.catalogSpoken
 import org.soulbeet.app.ui.components.reachesOver
 import org.soulbeet.app.ui.components.requestFocusIfPresent
+import org.soulbeet.app.ui.components.saidOnce
 import org.soulbeet.app.ui.components.songRow
 import org.soulbeet.app.ui.components.tabListPadding
 import org.soulbeet.app.ui.localizedLabel
@@ -159,15 +160,14 @@ internal fun SearchScreen(
     }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        SpokenEnd(
-            catalogSpoken(
-                isWaiting = query.isEmpty() || state.config.offlineOnly || isAsking,
-                end = catalogEnd,
-                found = catalogFound.rows,
-                tab = state.searchFilter,
-                query = state.catalog.ask?.query.orEmpty(),
-            ).takeIf { catalogEnd != null || state.catalog.outcomes != null },
-        )
+        val spoken = catalogSpoken(
+            isWaiting = query.isEmpty() || state.config.offlineOnly || isAsking,
+            end = catalogEnd,
+            found = catalogFound.rows,
+            tab = state.searchFilter,
+            query = state.catalog.ask?.query.orEmpty(),
+        ).takeIf { catalogEnd != null || state.catalog.outcomes != null }
+        SpokenEnd(saidOnce(state.catalog to state.searchFilter, spoken))
         // Keep room for the tabs and a complete result above the player.
         val pinTabs = maxHeight - bottomContentPadding.calculateBottomPadding() >= 200.dp
         val wide = maxWidth >= WidePage

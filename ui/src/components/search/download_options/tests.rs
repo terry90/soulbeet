@@ -1,3 +1,5 @@
+mod heard;
+
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::task::{Poll, Waker};
@@ -38,6 +40,8 @@ thread_local! {
     /// The services that do not answer, and those that find nothing in their time.
     static SILENT: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
     static LATE: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    /// Every service answers that it has nothing.
+    static NOTHING: Cell<bool> = const { Cell::new(false) };
     static LOSSY: Cell<bool> = const { Cell::new(true) };
     static FOLDER: Cell<bool> = const { Cell::new(true) };
     static HOLD_SEARCHES: Cell<bool> = const { Cell::new(false) };
@@ -126,7 +130,7 @@ fn server() -> PickServer {
                 let service = search_id.strip_prefix("in ").unwrap();
                 let is_late = LATE.with(|late| late.borrow().contains(&service));
                 let groups = match service {
-                    _ if is_late => vec![],
+                    _ if is_late || NOTHING.get() => vec![],
                     SOULSEEK => vec![group(SOULSEEK, "prism", 0.9)],
                     _ => vec![group(ARCHIVE, "driftwood-codes", 0.7)],
                 };
@@ -182,6 +186,7 @@ fn page(stays: bool) -> VirtualDom {
     ON.with(|services| *services.borrow_mut() = Some(on));
     SILENT.with(|silent| *silent.borrow_mut() = vec![YOUTUBE]);
     LATE.with(|late| late.borrow_mut().clear());
+    NOTHING.set(false);
     LOSSY.set(true);
     FOLDER.set(true);
     HOLD_SEARCHES.set(false);

@@ -327,6 +327,22 @@ pub fn catalog_spoken(
     ))
 }
 
+/// The first words about an answer stay until another question or another tab. A song that comes
+/// into the library changes the rows below them, which is no news.
+pub fn use_said_once<Q: PartialEq + 'static, W: Clone + 'static>(
+    question: Q,
+    words: Option<W>,
+) -> Option<W> {
+    let mut said = use_hook(|| CopyValue::new(None::<(Q, W)>));
+    let before = (said.peek().as_ref())
+        .filter(|(of, _)| *of == question)
+        .map(|(_, words)| words.clone());
+    if let (None, Some(words)) = (&before, &words) {
+        said.set(Some((question, words.clone())));
+    }
+    before.or(words)
+}
+
 /// Says once what `words` are. Always on the page, since a reader hears only what changes in it, and
 /// empty while something is asked, so that the same words are heard again.
 #[component]

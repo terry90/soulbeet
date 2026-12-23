@@ -26,6 +26,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -298,6 +299,17 @@ internal fun catalogSpoken(isWaiting: Boolean, end: CatalogEnd?, found: Int, tab
         val matches = pluralStringResource(R.plurals.search_catalog_matches, found, found)
         "${stringResource(R.string.search_catalog_heading)}. $matches"
     }
+}
+
+/**
+ * The first words about an answer stay as long as [question] does. A song that comes into the
+ * library changes the rows below them, which is no news.
+ */
+@Composable
+internal fun saidOnce(question: Any, words: String?): String? {
+    val said = remember(question) { arrayOfNulls<String>(1) }
+    if (said[0] == null) said[0] = words
+    return said[0]
 }
 
 /**

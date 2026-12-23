@@ -228,6 +228,44 @@ class CatalogOutageTest {
     }
 
     @Test
+    fun everyEndIsHeardOnceAndNothingWhileTheListenerTypes() {
+        val two = found(library.localTracks, listOf(album, album.copy(id = "deezer:album:2", title = "Ferry Lights")))
+        val partial = FfiCatalogOutcomes(
+            FfiCatalogOutcome.FOUND, FfiCatalogOutcome.UNANSWERED, FfiCatalogOutcome.FOUND, FfiCatalogOutcome.OTHER_TAB,
+        )
+        val ends = listOf(
+            Triple("Catalog. 2 matches", SearchFilter.ALL, asked.answered(all(FfiCatalogOutcome.FOUND)) to two),
+            Triple("Catalog. 2 matches", SearchFilter.ALL, asked.answered(partial) to two),
+            Triple("Couldn’t reach the catalog. ", SearchFilter.TRACKS, asked.answered(partial) to two),
+            Triple("No artists in the catalog. ", SearchFilter.ARTISTS, asked.answered(partial) to two),
+            Triple("No catalog matches. ", SearchFilter.ALL, asked.answered(all(FfiCatalogOutcome.NOTHING)) to library),
+            Triple("Catalog took too long. ", SearchFilter.ALL, slow to library),
+            Triple(
+                "Couldn’t reach the catalog. ", SearchFilter.ALL,
+                asked.missed(CatalogMiss(CatalogTrouble.FAILED)) to library,
+            ),
+            Triple(
+                "No server connected. ", SearchFilter.ALL,
+                asked.missed(CatalogMiss(CatalogTrouble.NOT_CONNECTED)) to library,
+            ),
+        )
+        show()
+        for ((words, tab, end) in ends) {
+            for (typed in listOf("static h", "static harbor")) {
+                turnTo { copy(searchQuery = typed, searchFilter = tab, catalog = catalog.begin(CatalogAsk(typed))) }
+                assertEquals("$words while typing", listOf(""), spoken())
+            }
+            val (catalog, results) = end
+            turnTo { copy(catalog = catalog, searchResults = results) }
+            val said = spoken()
+            assertTrue("$words: $said", said.single().startsWith(words))
+            // One album comes into the library, which is no news about the search.
+            turnTo { copy(searchResults = results.copy(onlineAlbums = results.onlineAlbums.dropLast(1))) }
+            assertEquals(said, spoken())
+        }
+    }
+
+    @Test
     fun theFocusGoesToTheRowsOnlyAfterAPressOnTheCard() {
         show()
         val rows = found(library.localTracks, listOf(album))
