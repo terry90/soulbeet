@@ -103,12 +103,12 @@ class TransferCleanupController(
 
     fun clearHistory(items: List<String>) {
         val core = coreProvider() ?: return
-        scope.launch { withContext(ioDispatcher) { core.clearTransferHistory(items) } }
+        scope.launch { withContext(ioDispatcher) { runCatching { core.clearTransferHistory(items) } } }
     }
 
     fun dismiss(items: List<String>) {
         val core = coreProvider() ?: return
-        scope.launch { withContext(ioDispatcher) { core.dismissTransfers(items) } }
+        scope.launch { withContext(ioDispatcher) { runCatching { core.dismissTransfers(items) } } }
     }
 
     fun openReview(item: String, title: String) {

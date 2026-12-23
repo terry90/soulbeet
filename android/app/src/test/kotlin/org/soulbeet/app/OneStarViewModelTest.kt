@@ -242,6 +242,7 @@ class OneStarViewModelTest {
         vm.rateTrack("frame", 1)
         elapse(100)
         vm.disconnectSession()
+        vm.disconnectSessionJob?.join()
         elapse(20_000)
         assertTrue(core.enqueuedMutations.isEmpty())
         assertTrue(vm.uiState.value.waitingOneStars.isEmpty())
