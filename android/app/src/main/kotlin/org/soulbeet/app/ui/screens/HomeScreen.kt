@@ -2,6 +2,7 @@ package org.soulbeet.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +28,9 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalDensity
 import org.soulbeet.app.isCurrent
 import org.soulbeet.app.data.FormattingUtils
@@ -67,6 +71,7 @@ import org.soulbeet.app.ui.components.SlimSeasonalHeroStrip
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.TrackRow
 import org.soulbeet.app.ui.components.isActiveMixSlug
+import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.app.ui.components.tabIcon
 import org.soulbeet.app.ui.components.tabListPadding
@@ -120,6 +125,27 @@ fun HomeScreen(
     val listPadding = bottomContentPadding.tabListPadding()
     val hold = remember { GuideHold() }
     val start = homeStart(state, hasShelves, hold, firstSongs.stands)
+    // What stands first below the title takes the focus of a guide that left.
+    val first = when {
+        start != null -> "start"
+        state.quickResume.isNotEmpty() -> "resume"
+        sections.seasonalHero != null -> "hero"
+        state.pendingDiscoveryCount > 0 -> "triage"
+        sections.topRightNowMoments.isNotEmpty() -> "now"
+        sections.coreDailyMixes.isNotEmpty() -> "daily"
+        homeShelfPlaylists.isNotEmpty() -> "playlists"
+        else -> "recent"
+    }
+    val landing = remember { FocusRequester() }
+    fun landsOn(place: String): Modifier =
+        if (hold.handsFocusOn && place == first) Modifier.focusRequester(landing).focusable() else Modifier
+    LaunchedEffect(hold.handsFocusOn) {
+        if (hold.handsFocusOn) {
+            // The list lays its new items out first.
+            withFrameNanos {}
+            landing.requestFocusIfPresent()
+        }
+    }
     // The grey bars say already that songs are on their way.
     var pulled by remember { mutableStateOf(false) }
     LaunchedEffect(state.isSyncing) { if (!state.isSyncing) pulled = false }
@@ -142,7 +168,7 @@ fun HomeScreen(
         ) {
             if (start != null) {
                 item(key = "home_start") {
-                    StartOfHome(start, state, firstSongs, hold, pageEnd = listPadding.calculateBottomPadding())
+                    StartOfHome(start, state, firstSongs, hold, pageEnd = listPadding.calculateBottomPadding(), landing = landsOn("start"))
                 }
             }
             // Without this item the list would keep it at the top and the start above it, out of sight.
@@ -156,6 +182,7 @@ fun HomeScreen(
                             text = stringResource(R.string.android_home_jump_back_in),
                             style = type.titleMd,
                             color = colors.textPrimary,
+                            modifier = landsOn("resume"),
                         )
                         BoxWithConstraints(Modifier.fillMaxWidth()) {
                             val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
@@ -192,7 +219,7 @@ fun HomeScreen(
                         isActive = isActiveMixSlug(state.activePlayingMixSlug, hero.slug),
                         onOpenDetail = { onOpenMix(hero) },
                         onPlay = { onPlayMix(hero) },
-                        modifier = Modifier.animateItem(),
+                        modifier = Modifier.animateItem().then(landsOn("hero")),
                     )
                 }
             }
@@ -208,7 +235,8 @@ fun HomeScreen(
                         modifier = Modifier
                             .animateItem()
                             .fillMaxWidth()
-                            .heightIn(min = 52.dp),
+                            .heightIn(min = 52.dp)
+                            .then(landsOn("triage")),
                     ) {
                         Row(
                             modifier = Modifier
@@ -266,7 +294,7 @@ fun HomeScreen(
                                 color = colors.textPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).then(landsOn("now")),
                             )
                             Text(
                                 text = stringResource(R.string.android_home_live_moments),
@@ -314,7 +342,7 @@ fun HomeScreen(
                                 color = colors.textPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).then(landsOn("daily")),
                             )
                             Text(
                                 text = stringResource(R.string.android_home_your_sound_upper),
@@ -357,6 +385,7 @@ fun HomeScreen(
                             },
                             style = type.titleMd,
                             color = colors.textPrimary,
+                            modifier = landsOn("playlists"),
                         )
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -461,7 +490,7 @@ fun HomeScreen(
                         text = stringResource(R.string.android_home_quick_play),
                         style = type.titleMd,
                         color = colors.textPrimary,
-                        modifier = Modifier.animateItem(),
+                        modifier = Modifier.animateItem().then(landsOn("recent")),
                     )
                 }
                 items(state.recentTracks, key = { "recent_${it.id}" }) { track ->

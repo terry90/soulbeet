@@ -162,8 +162,13 @@ internal class GuideHold {
     private var touched by mutableStateOf(false)
     var hasFocus by mutableStateOf(false)
         private set
+    /** An import emptied the field and took the focus out of it. */
+    var importTookFocus by mutableStateOf(false)
+    /** The guide left with the focus, which goes to what has its place. */
+    var handsFocusOn by mutableStateOf(false)
 
     fun touch() {
+        importTookFocus = false
         touched = true
         touches++
     }
@@ -208,8 +213,9 @@ internal fun Modifier.leavesEmptyField(hold: GuideHold, link: String): Modifier 
                 awaitPointerEvent(PointerEventPass.Initial)
                 val before = hold.touches
                 val event = awaitPointerEvent(PointerEventPass.Main)
-                if (event.type == PointerEventType.Press && hold.touches == before && hold.hasFocus && empty) {
-                    focus.clearFocus()
+                if (event.type == PointerEventType.Press && hold.touches == before) {
+                    hold.importTookFocus = false
+                    if (hold.hasFocus && empty) focus.clearFocus()
                 }
             }
         }
@@ -248,6 +254,7 @@ private const val PATIENCE_MS = 500L
 internal fun homeStart(state: AppUiState, hasShelves: Boolean, hold: GuideHold, onStands: (Boolean) -> Unit): HomeStart? {
     val songs = state.librarySongs
     val stood = state.firstSongsStood
+    var drawn by remember { mutableStateOf(false) }
     // The guide has not been on the page since there was music.
     var hadMusic by remember { mutableStateOf(false) }
     hold.Expire()
@@ -277,7 +284,11 @@ internal fun homeStart(state: AppUiState, hasShelves: Boolean, hold: GuideHold, 
         songs == LibrarySongs.SOME -> HomeStart.NOTHING_PLAYED
         else -> HomeStart.WAITING
     }
+    val leavesWithFocus = drawn && start != HomeStart.GUIDE && (hold.hasFocus || hold.importTookFocus)
     SideEffect {
+        drawn = start == HomeStart.GUIDE
+        if (leavesWithFocus) hold.handsFocusOn = true
+        if (drawn) hold.handsFocusOn = false
         if (stands != stood) onStands(stands)
         if (songs == LibrarySongs.SOME) hadMusic = true else if (start == HomeStart.GUIDE) hadMusic = false
     }
@@ -315,11 +326,18 @@ internal fun KeepsTypedLink(state: AppUiState, changeLink: (String) -> Unit, sta
 }
 
 @Composable
-internal fun StartOfHome(start: HomeStart, state: AppUiState, actions: FirstSongsActions, hold: GuideHold, pageEnd: Dp) {
+internal fun StartOfHome(
+    start: HomeStart,
+    state: AppUiState,
+    actions: FirstSongsActions,
+    hold: GuideHold,
+    pageEnd: Dp,
+    landing: Modifier,
+) {
     when (start) {
-        HomeStart.WAITING -> FirstSongsWaiting(state, actions)
+        HomeStart.WAITING -> FirstSongsWaiting(state, actions, landing)
         HomeStart.GUIDE -> FirstSongsGuide(state, actions, pageEnd, hold)
-        HomeStart.NOTHING_PLAYED -> Column {
+        HomeStart.NOTHING_PLAYED -> Column(landing) {
             WayRow(AppTab.LIBRARY.tabIcon(), stringResource(R.string.home_open_library), actions.openLibrary)
             WayRow(AppTab.SEARCH.tabIcon(), stringResource(R.string.home_onboarding_find_song), actions.findSong)
         }
@@ -359,7 +377,7 @@ private fun FirstSongsGuide(state: AppUiState, actions: FirstSongsActions, pageE
         }
         Spacer(Modifier.height(12.dp))
         GuideCard {
-            PlaylistLink(state, actions, pageEnd)
+            PlaylistLink(state, actions, pageEnd, hold)
         }
         Spacer(Modifier.height(12.dp))
         WayRow(AppTab.SEARCH.tabIcon(), stringResource(R.string.home_onboarding_find_song), actions.findSong)
@@ -371,7 +389,7 @@ private fun FirstSongsGuide(state: AppUiState, actions: FirstSongsActions, pageE
  * reason and a button.
  */
 @Composable
-private fun FirstSongsWaiting(state: AppUiState, actions: FirstSongsActions) {
+private fun FirstSongsWaiting(state: AppUiState, actions: FirstSongsActions, landing: Modifier) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val songs = state.librarySongs
@@ -379,7 +397,7 @@ private fun FirstSongsWaiting(state: AppUiState, actions: FirstSongsActions) {
     val reading = !offline && songs != LibrarySongs.UNREAD
     val label = stringResource(R.string.android_home_syncing_library)
     val pulse = if (reading) breathing() else 1f
-    Column(if (reading) Modifier.clearAndSetSemantics { contentDescription = label } else Modifier) {
+    Column(if (reading) landing.clearAndSetSemantics { contentDescription = label } else Modifier) {
         TitleRow(arriving = 0, onViewActivity = {}) {
             Box(Modifier.size(24.dp).alpha(pulse).clip(SoulbeetShapes.full).background(colors.surfaceHighest))
             Box(Modifier.alpha(pulse)) { GreyWords(stringResource(R.string.home_onboarding_first_songs), type.titleLg) }
@@ -430,7 +448,7 @@ private fun FirstSongsWaiting(state: AppUiState, actions: FirstSongsActions) {
                         text = stringResource(if (offline) R.string.home_onboarding_unread_offline else R.string.home_onboarding_unread),
                         style = type.bodySm,
                         color = colors.textSecondary,
-                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        modifier = landing.semantics { liveRegion = LiveRegionMode.Polite },
                     )
                 }
             }
@@ -534,7 +552,7 @@ private fun GuideCard(content: @Composable ColumnScope.() -> Unit) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun PlaylistLink(state: AppUiState, actions: FirstSongsActions, pageEnd: Dp) {
+private fun PlaylistLink(state: AppUiState, actions: FirstSongsActions, pageEnd: Dp, hold: GuideHold) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     var missing by rememberSaveable { mutableStateOf(false) }
@@ -544,7 +562,10 @@ private fun PlaylistLink(state: AppUiState, actions: FirstSongsActions, pageEnd:
     // Emptied by the import, not by the listener: the field is done and gives the focus back.
     var typed by remember { mutableStateOf(link) }
     LaunchedEffect(link) {
-        if (link.isEmpty() && typed.isNotEmpty()) focusManager.clearFocus()
+        if (link.isEmpty() && typed.isNotEmpty()) {
+            hold.importTookFocus = true
+            focusManager.clearFocus()
+        }
         typed = link
     }
     val missingLink = missing && link.isBlank()

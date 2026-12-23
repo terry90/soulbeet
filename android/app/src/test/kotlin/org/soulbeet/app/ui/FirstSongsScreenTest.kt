@@ -1,6 +1,8 @@
 package org.soulbeet.app.ui
 
 import android.graphics.Color
+import org.soulbeet.core.FfiPlaylist
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsFocused
@@ -120,6 +122,10 @@ class FirstSongsScreenTest {
         "not-played" to none.copy(libraryStats = stats(songs = 1_204uL)),
     )
 
+    private val playlist = FfiPlaylist(
+        id = "walks", name = "Walks", comment = null, owner = "alice", songCount = 5L, durationSecs = 1200L,
+        coverArtId = null, isSmart = false, kind = "user", slug = null, changedAt = null, offlinePriority = false, updatedAt = 0L,
+    )
     private val state = mutableStateOf(none)
     private val keyboard = mutableStateOf(0.dp)
     private val stood = mutableStateOf(false)
@@ -711,5 +717,44 @@ class FirstSongsScreenTest {
         state.value = home(3uL)
         pass(2_000)
         assertEquals(false, exists("Preview tracks"))
+    }
+
+    private fun focused(text: String) = compose.onNode(hasText(text) and isFocused())
+
+    @Test
+    fun theFocusGoesFromTheImportedFieldToTheHeadingThatTakesTheGuidesPlace() {
+        compose.mainClock.autoAdvance = false
+        val playlists = home(3uL).copy(playlists = listOf(playlist))
+        open()
+        field.performTextInput(link)
+        pass(2_000)
+        state.value = playlists.copy(firstSongsLink = link)
+        pass(4_000)
+        previewButton.assertExists()
+        // The import takes the link out of the field.
+        state.value = playlists
+        pass(4_000)
+        assertEquals(false, exists("Preview tracks"))
+        focused(words(org.soulbeet.app.R.string.android_home_your_playlists)).assertExists()
+    }
+
+    @Test
+    fun theFocusGoesToTheReasonWhenOfflineOnlyTakesTheGuideAway() {
+        compose.mainClock.autoAdvance = false
+        open()
+        field.performClick()
+        pass(2_000)
+        state.value = states.getValue("offline")
+        pass(1_000)
+        focused(words(org.soulbeet.app.R.string.home_onboarding_unread_offline)).assertExists()
+    }
+
+    @Test
+    fun aGuideThatLeavesWithoutTheFocusGivesItToNothing() {
+        compose.mainClock.autoAdvance = false
+        open()
+        state.value = home(3uL).copy(playlists = listOf(playlist))
+        pass(2_000)
+        assertEquals(0, compose.onAllNodes(isFocused()).fetchSemanticsNodes().size)
     }
 }
