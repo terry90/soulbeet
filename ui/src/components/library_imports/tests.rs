@@ -465,7 +465,7 @@ fn picked() -> (VirtualDom, Vec<ElementId>, MatchKey) {
         crate::click(&mut dom, targets[nth]);
         (dioxus_ssr::render(&dom).contains("Birch")).then_some((dom, targets))
     });
-    let (mut dom, targets) = opened.expect("a picker");
+    let (dom, targets) = opened.expect("a picker");
     let key = found(&["Birch"]).candidates[0].key();
     dom.in_scope(ScopeId::ROOT, || {
         crate::edit_match_draft("song-1", |draft| draft.picked = Some(key.clone()));

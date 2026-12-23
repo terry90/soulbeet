@@ -31,13 +31,16 @@ pub fn import_failure(error: &ServerFnError) -> ImportFailure {
     }
 }
 
+/// Hears of the link of a playlist that was made, and of the answer.
+type Imported = dyn Fn(&str, &CommitPlaylistImportResponse);
+
 struct WebImports {
     t: Translator,
     auth: Auth,
     health: Health,
     player: PlayerContext,
     studio: WebStudioContext,
-    imported: Box<dyn Fn(&str, &CommitPlaylistImportResponse)>,
+    imported: Box<Imported>,
 }
 
 /// The calls of an import on this page. `imported` hears of the link of a playlist that was made,
