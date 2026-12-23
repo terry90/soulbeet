@@ -387,6 +387,15 @@ class RemoteDecisionTest {
     }
 
     @Test
+    fun theTvStaysOnTheScreenWhenTheBreakIsSeenBeforeItIsHeard() = controlling {
+        controlTv(snapshot(listOf("a")))
+        vm.updateUiStateForTest { it.copy(connectState = offline) }
+        vm.onConnectStateUpdated(offline)
+        assertEquals("Living room", vm.uiState.value.awayDevice?.name)
+        assertEquals("a", song.trackId)
+    }
+
+    @Test
     fun aSongThatDoesNotPlayThereCanStillBeDecided() = controlling {
         controlTv(snapshot(listOf("a")))
         vm.onConnectStateUpdated(offline)

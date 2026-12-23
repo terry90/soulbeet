@@ -1311,6 +1311,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var lastRemoteSnapshotKey: String? = null
     private var optimisticRemoteSeek: Pair<Long, Long>? = null
     private val leftDevices = LeftDevices()
+
+    /** The controlled device as it last was. The screen state can already be without it. */
+    private var lastSeenDevice: FfiConnectDevice? = null
     internal var phoneQueueChecked = false
     private var automaticRemote = false
     private val remoteSnapshotHydrator = RemoteSnapshotHydrator(
@@ -4462,7 +4465,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 _uiState.update {
                     it.copy(
-                        connectState = liveState ?: it.connectState,
                         transferSnapshot = liveTransfers ?: it.transferSnapshot,
                         isConnectingConnectWs = if (needConnectDial) {
                             true
@@ -9769,7 +9771,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val prevControlledSnap = _uiState.value.controlledSnapshot
-        val away = _uiState.value.lastSeen(nextControlled).takeUnless { state.shows(nextControlled) }
+        val there = nextControlled?.let { state?.deviceNow(it) }
+        if (there != null) lastSeenDevice = there
+        val away = lastSeenDevice?.takeIf { there == null && it.deviceId == nextControlled }
         val nextSnap = if (away != null) {
             away.snapshot
         } else {
@@ -9860,6 +9864,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val prevControlled = _controlledDeviceId.value
         val prevEffectiveTrackId = _uiState.value.effectivePlayback.currentTrackId
         _controlledDeviceId.value = deviceId
+        lastSeenDevice = deviceId?.let { _uiState.value.connectState?.deviceNow(it) }
         SoulbeetMediaRepository.shared.setRemoteControlling(deviceId != null)
         optimisticRemoteSeek = null
         lastRemoteSnapshotKey = null

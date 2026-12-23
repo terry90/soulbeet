@@ -86,9 +86,9 @@ internal fun FfiConnectState?.shows(deviceId: String?): Boolean =
 internal fun FfiConnectState.snapshotOf(deviceId: String): FfiPlaybackSnapshot? =
     snapshots[deviceId] ?: devices.firstOrNull { it.deviceId == deviceId }?.snapshot
 
-/** What the screen shows of the device now, for the time it cannot be reached. */
-internal fun AppUiState.lastSeen(deviceId: String?): FfiConnectDevice? =
-    controlledDevice?.takeIf { it.deviceId == deviceId }?.copy(snapshot = controlledSnapshot)
+/** The device in the list, with what it last said that it plays. */
+internal fun FfiConnectState.deviceNow(deviceId: String): FfiConnectDevice? =
+    devices.takeIf { connected }?.firstOrNull { it.deviceId == deviceId }?.copy(snapshot = snapshotOf(deviceId))
 
 /** The song that is loaded here was decided about on another device. */
 internal fun SoulbeetMediaRepository.applyCuration(patch: FfiCurationPatch) {
