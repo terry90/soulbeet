@@ -10,7 +10,7 @@ use soulbeet_i18n::{format as i18n_format, use_i18n};
 
 use crate::{
     ArtFallbackKind, CoverImage, IconPlay, IconRefreshCw, IconSlidersHorizontal, IconTrendingUp,
-    IconWifiOff,
+    OfflineMessage,
 };
 
 use super::CoverArtMode;
@@ -22,6 +22,7 @@ pub fn YourSoundPortraitPanel(
     loading: bool,
     error: Option<String>,
     #[props(default)] offline_mode: bool,
+    #[props(default)] on_go_online: EventHandler<()>,
     #[props(default)] cover_mode: CoverArtMode,
     on_retry: EventHandler<()>,
     on_open_play_a_mood: EventHandler<VibeFilter>,
@@ -31,17 +32,7 @@ pub fn YourSoundPortraitPanel(
 
     if offline_mode {
         return rsx! {
-            div { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-6 flex items-start gap-3.5",
-                IconWifiOff { size: 20, class: "text-beet-gold shrink-0 mt-0.5".to_string() }
-                div { class: "space-y-1 min-w-0",
-                    h2 { class: "text-[16px] font-bold text-beet-text-primary",
-                        "{t.vibe_portrait_offline_title()}"
-                    }
-                    p { class: "text-[13px] text-beet-text-secondary leading-relaxed",
-                        "{t.vibe_portrait_offline_body()}"
-                    }
-                }
-            }
+            OfflineMessage { line: t.vibe_portrait_offline_body(), on_go_online }
         };
     }
 

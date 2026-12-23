@@ -963,7 +963,7 @@ mod tests {
         page.act(|review| review.open_refused());
         has(
             &page,
-            "Offline Only is on. Turn it off to import. Try 1 song again",
+            "Offline only is on. Go online to import. Try 1 song again",
         );
         page.act(|review| review.retry());
         assert!(page.server.retries.borrow().is_empty());

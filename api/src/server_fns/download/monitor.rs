@@ -6628,6 +6628,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_song_nobody_waits_for_leaves_a_cut_off_file_for_the_next_source() {
+        let wav = |secs: usize| {
+            soulbeet::verify::encode_test_wav_pcm16(8_000, &vec![0.25_f32; 8_000 * secs])
+        };
+        for (play_now, taken) in [(Some(true), true), (None, true), (Some(false), false)] {
+            let request = shared::download::AcquireAndPlayRequest {
+                artist: "Kowloon".into(),
+                title: "One".into(),
+                album: None,
+                recording_mbid: None,
+                release_mbid: None,
+                duration_s: Some(120),
+                prefer_fast: false,
+                play_now,
+            };
+            let user = UserId::new(&format!("monitor-cut-off-{play_now:?}"));
+            let (mut m, base, _imports, _recorded) =
+                disk_monitor(&user, &["one.flac"], &[]).await;
+            m.batch.import_mode = ImportMode::Singleton;
+            m.batch.verify_policy = crate::core::acquire_play::verify_policy(&request);
+            m.tracked_files[0].expected_duration_s = request.duration_s;
+            m = m.with_failover(SourcePool::single(vec![
+                item("peer_a", "One", "one.flac"),
+                item("peer_b", "One", "alt/one.flac"),
+            ]));
+            let mut told = m.tx.as_ref().unwrap().subscribe();
+            let file = base.path().join(&m.batch.destination).join("one.flac");
+            std::fs::write(&file, wav(30)).unwrap();
+            let backend: Arc<dyn DownloadBackend> =
+                StubBackend::new(vec![ScriptedOutcome::Enqueued]);
+            let first = listed("peer_a", "one.flac", DownloadState::Completed);
+            poll_tracks(&mut m, &[first], &backend).await;
+            if taken {
+                assert_eq!(phase(&m, 0), SlotPhase::HandedOff, "{play_now:?}");
+                m.join_handoffs().await;
+                continue;
+            }
+            assert_eq!(m.tracked_files[0].source, "peer_b");
+            assert_eq!(phase(&m, 0), SlotPhase::Watching);
+            assert!(!file.exists(), "the cut off file is gone");
+            let failed = |state: &DownloadState| matches!(state, DownloadState::Failed(_));
+            assert!(!states_for(&mut told, "one.flac").iter().any(failed), "it has not failed yet");
+
+            // Its folder went with it.
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, wav(120)).unwrap();
+            let next = DownloadProgress {
+                id: m.tracked_files[0].transfer_id.clone(),
+                ..listed("peer_b", "alt/one.flac", DownloadState::Completed)
+            };
+            poll_tracks(&mut m, &[next], &backend).await;
+            assert_eq!(phase(&m, 0), SlotPhase::HandedOff, "the next source had all of it");
+            m.join_handoffs().await;
+        }
+    }
+
+    #[tokio::test]
     async fn verify_failure_cleanup_preserves_file_replaced_after_verification() {
         let (mut m, base, _imports, _recorded) = disk_monitor(
             &UserId::new("monitor-verify-toctou-stamp"),

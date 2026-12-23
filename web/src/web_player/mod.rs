@@ -4,12 +4,15 @@
 
 mod connect;
 mod curation;
+mod device_moves;
 mod favorites;
 mod hearts;
 mod mix_context;
+mod music_server;
 mod player_host;
 pub mod resume;
 mod session;
+mod share_inbox;
 #[cfg(any(feature = "web", test))]
 mod stream_end;
 mod studio_context;
@@ -32,11 +35,8 @@ use shared::download::{ArchivalUpgradeJob, DownloadProgress};
 use shared::endless::EndlessFeel;
 use shared::events::{DomainRevisions, StateDomain};
 use shared::navidrome::{DiscoveryProgress, DiscoveryTrack};
-use shared::notifications::UserNotificationDto;
 use shared::recommendation::{ContextualMixDefinition, ContextualMixSummary, UserCultureProfile};
 use shared::vibe::{TrackSoundProfile, VibeFilter};
-#[cfg(feature = "web")]
-use ui::PlaybackStatus;
 use ui::{
     use_offline_only_memo, AlbumDeletions, AutoDownloadSignal, ConnectHubStatus, DrawerTab,
     PlayerCommand, PlayerContext, PlayerState, PlayerTrack, ShareModalTarget,
@@ -53,14 +53,15 @@ pub use mix_context::{
     BrowserGeoResult,
 };
 pub use favorites::FavoritesState;
-pub use session::{clear_persisted_web_session, is_remote_connect_device_active};
+pub use session::clear_persisted_web_session;
+pub use share_inbox::use_shared_songs_requests;
 pub use studio_context::{play_inspected, use_studio, WebStudioContext};
 #[cfg(test)]
 pub(crate) use types::{count_acquire_needs_attention, count_total_needs_attention};
 pub(crate) use types::is_player_track_hidden_by_pending_drop;
 pub use types::{
-    acquire_key, AcquireTrackState, ConnectUiAction, GuardModalState, LiveNotificationToastState,
-    ManualChoiceModalState, PlaylistModalState, SharedBatchModalRequest, TrackCurationOverride,
+    acquire_key, AcquireTrackState, GuardModalState, ManualChoiceModalState, PlaylistModalState,
+    TrackCurationOverride,
 };
 
 use hearts::Hearts;
@@ -90,7 +91,10 @@ struct PlaybackSignals {
 #[derive(Clone, Copy)]
 struct ConnectSignals {
     pub controlled_device_id: Signal<Option<String>>,
-    pub suppressed_auto_remote_id: Signal<Option<String>>,
+    pub left_devices: Signal<ui::LeftDevices>,
+    /// The controlled device as it was before it left the list.
+    pub last_seen_device: Signal<Option<ConnectDevice>>,
+    pub taken_music: Signal<Option<ui::TakenMusic>>,
     pub remote_queue_window_offset: Signal<usize>,
     pub local_backup: Signal<Option<LocalPlaybackBackup>>,
     #[cfg_attr(not(feature = "web"), allow(dead_code))]
@@ -143,20 +147,25 @@ pub fn WebStudioProvider(children: Element) -> Element {
 
     let bootstrap = use_signal(|| None::<ClientBootstrap>);
     let bootstrap_loaded = use_signal(|| false);
+    let server_question = use_signal(music_server::ServerQuestion::default);
     let browse_loaded = use_signal(|| false);
     let triage_loaded = use_signal(|| false);
     let mixes_loaded = use_signal(|| false);
     let culture_loaded = use_signal(|| false);
     let upgrades_loaded = use_signal(|| false);
     let downloads_loaded = use_signal(|| false);
+    let download_lists = use_signal(|| 0);
     let connect_devices = use_signal(Vec::<ConnectDevice>::new);
     let connect_status = use_signal(|| ConnectHubStatus::Connecting);
     let local_device_id = use_signal(load_or_create_device_id);
     let local_device_name = use_signal(load_or_detect_device_name);
     let mut controlled_device_id = use_signal(|| None::<String>);
     let connect_outbound = use_signal(|| None::<UnboundedSender<ConnectClientMessage>>);
-    let connect_ui_action = use_signal(|| None::<Callback<ConnectUiAction>>);
-    let suppressed_auto_remote_id = use_signal(|| None::<String>);
+    let connect_ui_action = use_signal(|| None::<Callback<ui::DeviceAct>>);
+    let device_moves = ui::use_device_moves();
+    let mut left_devices = use_signal(ui::LeftDevices::default);
+    let mut last_seen_device = use_signal(|| None::<ConnectDevice>);
+    let mut taken_music = ui::use_taken_music(player_state);
     let remote_queue_window_offset = use_signal(|| 0usize);
     let mut local_backup = use_signal(|| None::<LocalPlaybackBackup>);
     let remote_vol_debounce_gen = use_signal(|| 0u64);
@@ -164,16 +173,10 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let downloads = use_signal::<HashMap<String, DownloadProgress>>(HashMap::new);
     let downloads_drawer_open = use_signal(|| false);
     let downloads_toggle_ref = use_signal(|| None::<Rc<MountedData>>);
-    let notifications = use_signal(Vec::<UserNotificationDto>::new);
-    let notifications_loaded = use_signal(|| false);
-    let unread_notifications = use_signal(|| 0u64);
-    let notifications_drawer_open = use_signal(|| false);
-    let notifications_toggle_ref = use_signal(|| None::<Rc<MountedData>>);
-    let live_notification_toast = use_signal(|| None::<LiveNotificationToastState>);
-    let live_notification_toast_gen = use_signal(|| 0u64);
-    let shared_batch_modal = use_signal(|| None::<SharedBatchModalRequest>);
+    let inbox = share_inbox::use_web_share_inbox(auth);
     let outdated = use_signal(|| false);
     let acquire_states = use_signal::<HashMap<String, AcquireTrackState>>(HashMap::new);
+    let acquired_songs = use_signal(HashMap::<String, PlayerTrack>::new);
     let manual_choice_modal = use_signal(|| None::<ManualChoiceModalState>);
     let pending_drops = ui::use_pending_drops();
     let guard_modal = use_signal(|| None::<GuardModalState>);
@@ -265,18 +268,20 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let endless_empty_key = use_signal(|| None::<(u64, String, EndlessFeel)>);
     let last_synced_endless_settings = use_signal(|| None::<(bool, EndlessFeel)>);
 
-    let auto_download_signal = use_signal(|| None::<shared::download::AutoDownloadEvent>);
+    let auto_download_signal = use_signal(Vec::<shared::download::AutoDownloadEvent>::new);
     use_context_provider(|| AutoDownloadSignal(auto_download_signal));
 
     let studio = use_context_provider(|| WebStudioContext {
         bootstrap,
         bootstrap_loaded,
+        server_question,
         browse_loaded,
         triage_loaded,
         mixes_loaded,
         culture_loaded,
         upgrades_loaded,
         downloads_loaded,
+        download_lists,
         connect_devices,
         connect_status,
         local_device_id,
@@ -284,19 +289,14 @@ pub fn WebStudioProvider(children: Element) -> Element {
         controlled_device_id,
         connect_outbound,
         connect_ui_action,
+        device_moves,
         downloads,
         downloads_drawer_open,
         downloads_toggle_ref,
-        notifications,
-        notifications_loaded,
-        unread_notifications,
-        notifications_drawer_open,
-        notifications_toggle_ref,
-        live_notification_toast,
-        live_notification_toast_gen,
-        shared_batch_modal,
+        inbox,
         outdated,
         acquire_states,
+        acquired_songs,
         manual_choice_modal,
         pending_drops,
         decisions,
@@ -396,7 +396,9 @@ pub fn WebStudioProvider(children: Element) -> Element {
     };
     let connect = ConnectSignals {
         controlled_device_id,
-        suppressed_auto_remote_id,
+        left_devices,
+        last_seen_device,
+        taken_music,
         remote_queue_window_offset,
         local_backup,
         remote_vol_debounce_gen,
@@ -423,9 +425,14 @@ pub fn WebStudioProvider(children: Element) -> Element {
     #[cfg(feature = "web")]
     let audio_for_cmd = Rc::clone(&audio_handle);
     let dispatcher = use_callback(move |cmd: PlayerCommand| {
-        if let Some(target_id) = connect.controlled_device_id.peek().clone() {
-            connect::dispatch_remote_player_command(studio, playback, connect, target_id, cmd);
-        } else {
+        let controlled = connect.controlled_device_id.peek().clone();
+        let here = match controlled {
+            Some(target_id) => {
+                connect::press_while_controlling(studio, playback, connect, target_id, cmd)
+            }
+            None => Some(cmd),
+        };
+        if let Some(cmd) = here {
             player_host::dispatch_local_player_command(
                 #[cfg(feature = "web")]
                 auth,
@@ -474,6 +481,9 @@ pub fn WebStudioProvider(children: Element) -> Element {
 
     #[cfg(feature = "web")]
     player_host::use_media_session_and_restore_effect(auth, studio, playback, &audio_handle);
+    use_effect(move || {
+        music_server::forget_missing_server(studio.bootstrap, player_state, connect.local_backup);
+    });
 
     connect::use_connect_ui_action(
         auth,
@@ -497,7 +507,6 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let audio_for_bootstrap = Rc::clone(&audio_handle);
     let mut boot_future = use_future(move || {
         let my_boot_gen = *boot_gen.peek();
-        let mut studio = studio;
         #[cfg(feature = "web")]
         let audio_for_bootstrap = Rc::clone(&audio_for_bootstrap);
         async move {
@@ -578,26 +587,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
                 }
             });
 
-            let mut studio_notifs = studio;
-            let auth_notifs = auth;
-            spawn(async move {
-                let known_before: HashSet<String> = HashSet::new();
-                if let Ok(page) = auth_notifs
-                    .call(api::list_notifications(Some(30), Some(0), Some(false)))
-                    .await
-                {
-                    if *boot_gen.peek() == my_boot_gen {
-                        studio_notifs.apply_fetched_notifications_page(
-                            &known_before,
-                            page.items,
-                            page.unread_count,
-                        );
-                    }
-                }
-                if *boot_gen.peek() == my_boot_gen {
-                    studio_notifs.notifications_loaded.set(true);
-                }
-            });
+            studio.inbox.reload();
 
             // Fallback guard so a blocked/stalled downloads WebSocket never leaves
             // `downloads_loaded` stuck `false` indefinitely.
@@ -614,34 +604,20 @@ pub fn WebStudioProvider(children: Element) -> Element {
                 });
             }
 
-            // Bootstrap (OpenSubsonic coordinates + capabilities), then Navidrome browse data.
-            let nav_for_restore = match auth.call(api::get_client_bootstrap()).await {
-                Ok(boot) if auth.peek_user_id().as_ref() == Some(&boot.user_id) => {
-                    if *boot_gen.peek() != my_boot_gen {
-                        return;
-                    }
-                    let nav_opt = boot.navidrome.clone();
-                    studio.bootstrap.set(Some(boot));
-                    nav_opt
-                }
-                Ok(_) | Err(_) => {
-                    if *boot_gen.peek() != my_boot_gen {
-                        return;
-                    }
-                    None
-                }
-            };
-            studio.bootstrap_loaded.set(true);
+            // Bootstrap (OpenSubsonic coordinates + capabilities).
+            music_server::ask_where_the_music_is(auth, studio, player_state).await;
 
             // Initiate deferred reload audio restore as soon as Subsonic credentials arrive
             // (do not wait for slow browse fetches like `getPlaylists`). Keep `pending_restore`
             // intact while in Remote Control Mode so exiting remote mode restores cleanly.
             #[cfg(feature = "web")]
             if let Some(engine) = audio_for_bootstrap.as_ref() {
-                if studio.controlled_device_id.peek().is_none() {
-                    if let Some(restore) = engine.take_pending_restore() {
-                        let mut st_sig = player_state;
-                        if let Some(ref nav) = nav_for_restore {
+                if *boot_gen.peek() == my_boot_gen
+                    && studio.controlled_device_id.peek().is_none()
+                {
+                    if let Some(ref nav) = studio.navidrome_info() {
+                        if let Some(restore) = engine.take_pending_restore() {
+                            let mut st_sig = player_state;
                             player_host::start_web_audio_restore(
                                 auth,
                                 engine,
@@ -652,14 +628,26 @@ pub fn WebStudioProvider(children: Element) -> Element {
                                 position_secs,
                                 duration_secs,
                             );
-                        } else if st_sig.peek().status == PlaybackStatus::Loading {
-                            st_sig.write().status = PlaybackStatus::Paused;
                         }
                     }
                 }
             }
+        }
+    });
 
-            if let Some(nav) = nav_for_restore {
+    // The lists of the library load once, with the first answer that names a music server.
+    // Placeholders end with them, or when no answer is on its way.
+    let mut lists_of = use_signal(|| None::<u64>);
+    use_effect(move || {
+        let mut studio = studio;
+        let settled = studio.server_question.read().is_settled();
+        if let Some(nav) = studio.navidrome_info() {
+            let my_boot_gen = *boot_gen.peek();
+            if lists_of.replace(Some(my_boot_gen)) == Some(my_boot_gen) {
+                return;
+            }
+            studio.bootstrap_loaded.set(true);
+            spawn(async move {
                 let (pl_res, alb_res) = futures::future::join(
                     fetch_playlists(&nav),
                     fetch_recent_albums(&nav, 12),
@@ -702,7 +690,10 @@ pub fn WebStudioProvider(children: Element) -> Element {
                 if let Some(err) = nav_err {
                     studio.show_toast(format!("Navidrome browse warning: {err}"));
                 }
-            }
+                studio.browse_loaded.set(true);
+            });
+        } else if settled {
+            studio.bootstrap_loaded.set(true);
             studio.browse_loaded.set(true);
         }
     });
@@ -717,6 +708,10 @@ pub fn WebStudioProvider(children: Element) -> Element {
             last_user_id.set(current_uid.clone());
             controlled_device_id.set(None);
             local_backup.set(None);
+            device_moves.reset();
+            left_devices.write().clear();
+            last_seen_device.set(None);
+            taken_music.set(None);
             #[cfg(feature = "web")]
             if let Some(engine) = audio_for_user_switch.as_ref() {
                 let _ = engine.take_pending_restore();
@@ -813,7 +808,6 @@ pub fn WebStudioProvider(children: Element) -> Element {
         auth,
         studio,
         playback,
-        connect,
         player_ctx,
         auto_download_signal,
     );

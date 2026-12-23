@@ -1,15 +1,16 @@
 //! What the listener decides about a song: Drop, Keep, the heart and Remove.
 
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
-
 use client_core::models::OutboxMutation;
 use client_core::SoulbeetCore;
 use dioxus::prelude::*;
 use ui::{
-    song_ids, DecisionSong, PendingDropItem, PlayerContext, PlayerTrack, Removal, SongDecision,
+    song_ids, DecisionSong, PendingDropItem, PlayerContext, PlayerState, PlayerTrack, Removal,
+    SongDecision,
 };
 
-use super::{discard_error, spawn_studio_task, DesktopStudio};
+use super::{discard_error, spawn_studio_task, DesktopStudio, SavedLocalPlayerState};
 
 impl DesktopStudio {
     /// Every button, key and menu entry that decides about a song ends here, also from the mini
@@ -123,16 +124,14 @@ impl DesktopStudio {
         starred: Option<bool>,
     ) {
         let discovery_id = pick.and_then(|pick| pick.discovery_track_id.as_deref());
-        {
-            let mut state = player.state_signal();
-            let mut state = state.write();
+        self.change_players(player, |state| {
             if let Some(pick) = pick {
                 state.restore_discovery_state(song_id, discovery_id, pick.days_remaining);
             }
             if starred.is_some() {
                 state.apply_curation_update(song_id, starred, None, false);
             }
-        }
+        });
         self.change_inspected(&song_ids(discovery_id, song_id), |shown| {
             if let Some(pick) = pick {
                 shown.is_discovery = true;
@@ -146,14 +145,12 @@ impl DesktopStudio {
     /// The song is a library song now, everywhere it is shown.
     fn show_kept(&mut self, player: PlayerContext, track: &PlayerTrack, favorite: bool) {
         let pick = track.discovery_track_id.as_deref();
-        {
-            let mut state = player.state_signal();
-            let mut state = state.write();
+        self.change_players(player, |state| {
             for id in song_ids(pick, &track.id) {
                 state.apply_curation_update(&id, favorite.then_some(true), None, true);
             }
             state.finalize_promoted_discovery(&track.id, pick);
-        }
+        });
         self.change_inspected(&song_ids(pick, &track.id), |shown| {
             shown.is_discovery = false;
             shown.discovery_track_id = None;
@@ -161,6 +158,32 @@ impl DesktopStudio {
             shown.starred |= favorite;
         });
         self.push_mini_snapshot(player);
+    }
+
+    /// A decision counts in the player, and in the one that waits while a device is controlled.
+    pub(super) fn change_players(&mut self, player: PlayerContext, change: impl Fn(&mut PlayerState)) {
+        change(&mut player.state_signal().write());
+        if let Some(saved) = self.saved_local_player.write().as_mut() {
+            change(&mut saved.state);
+        }
+    }
+
+    /// A dropped song leaves the player that waits, also when it is the current one there.
+    pub(super) fn take_out_of_saved_player(&mut self, song_id: &str) {
+        self.change_saved_player(|saved| saved.take_out(song_id));
+    }
+
+    /// A load on its way, or a song that mpv holds, belongs to the song that stood here before.
+    pub(super) fn change_saved_player(&mut self, change: impl FnOnce(&mut SavedLocalPlayerState)) {
+        let mut saved = self.saved_local_player.write();
+        let Some(saved) = saved.as_mut() else {
+            return;
+        };
+        let before = saved.state.current_track.as_ref().map(|track| track.id.clone());
+        change(saved);
+        if saved.state.current_track.as_ref().map(|track| &track.id) != before.as_ref() {
+            self.load_gen.peek().fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     fn change_inspected(&mut self, ids: &[String], change: impl FnOnce(&mut PlayerTrack)) {
@@ -183,7 +206,10 @@ impl DesktopStudio {
 
     /// For a library song the delete guard asks first, and allows nothing while it still loads.
     fn ask_to_remove(&mut self, track: PlayerTrack) {
-        if track.id.is_empty() || self.pending_drops.peek().waits(&PendingDropItem::from(&track)) {
+        if track.id.is_empty()
+            || self.decisions.is_locked()
+            || self.pending_drops.peek().waits(&PendingDropItem::from(&track))
+        {
             return;
         }
         self.guard_modal_track.set(Some(track.clone()));

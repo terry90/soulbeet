@@ -1,0 +1,50 @@
+# Where a song or an album of the catalog stands, for the tests of lib/shared/src/standing.rs and of
+# android/app/src/main/kotlin/org/soulbeet/app/CatalogStates.kt.
+# asked: how far the own request is. own: what its files say. named: a file of the same name comes, or is
+# downloaded with something left to do in Transfers. library: the library has it.
+# asked   own      named  library  stands
+no        none     no     no       free
+no        none     no     yes      ready
+no        none     yes    no       getting
+no        none     yes    yes      getting
+running   none     no     no       getting
+running   none     no     yes      getting
+running   getting  no     no       getting
+running   getting  yes    yes      getting
+running   ready    no     no       ready
+running   failed   no     no       failed
+running   failed   no     yes      ready
+running   free     no     no       free
+sent      none     no     no       free
+sent      none     no     yes      ready
+sent      getting  no     yes      getting
+sent      ready    no     no       ready
+sent      failed   no     no       failed
+sent      failed   yes    no       getting
+sent      free     no     no       free
+choose    none     no     no       choose
+choose    none     no     yes      ready
+choose    none     yes    no       getting
+choose    getting  no     no       getting
+choose    failed   no     no       choose
+choose    ready    no     no       ready
+failed    none     no     no       failed
+failed    none     no     yes      ready
+failed    none     yes    no       getting
+failed    getting  no     no       getting
+failed    ready    no     no       ready
+failed    failed   no     no       failed
+no        none     left   no       left
+no        none     left   yes      ready
+running   none     left   no       left
+running   none     left   yes      getting
+running   getting  left   no       getting
+running   left     no     no       left
+sent      left     no     no       left
+sent      left     no     yes      ready
+sent      left     yes    no       getting
+sent      ready    left   no       ready
+sent      failed   left   no       left
+choose    none     left   no       left
+failed    none     left   no       left
+failed    left     no     no       left

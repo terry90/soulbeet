@@ -44,7 +44,6 @@ pub(super) fn count_active_acquires<'a>(
         .count()
 }
 
-
 /// Counts total items needing attention across downloads and Acquire & Play requests.
 #[cfg(test)]
 pub(crate) fn count_total_needs_attention(
@@ -55,6 +54,9 @@ pub(crate) fn count_total_needs_attention(
     shared::transfers::attention_count(&cards)
         + count_acquire_needs_attention(acquire_states.values(), downloads)
 }
+
+/// See [`ui::PlayerContext::music_choice`].
+pub(super) type MusicChoice = (u64, Option<String>);
 
 /// In-flight or terminal state for an `Acquire & Play` request.
 #[derive(Debug, Clone, PartialEq)]
@@ -70,6 +72,8 @@ pub struct AcquireTrackState {
     pub manual_choice: Option<(String, Vec<DownloadableGroup>)>,
     pub auto_play: bool,
     pub(super) playback_device_id: Option<String>,
+    /// What was chosen to play when it was asked for. It never replaces a later choice.
+    pub(super) music_choice: Option<MusicChoice>,
     /// Events can precede the HTTP response. Only its request ID can confirm a match.
     pub(super) early_stages: HashMap<String, Rc<AcquireAndPlayStage>>,
 }
@@ -91,6 +95,7 @@ impl AcquireTrackState {
             manual_choice: None,
             auto_play,
             playback_device_id,
+            music_choice: None,
             early_stages: HashMap::new(),
         }
     }
@@ -171,26 +176,6 @@ pub enum PlaylistModalState {
     },
 }
 
-/// Active top-right clickable live notification toast (coalesces rapid bursts).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LiveNotificationToastState {
-    pub count: usize,
-    pub sender: String,
-    pub title: String,
-    pub body: String,
-    pub batch_id: Option<String>,
-    pub notification_id: Option<String>,
-    pub gen: u64,
-}
-
-/// Request to open the non-hijacking `SharedBatchModal`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SharedBatchModalRequest {
-    pub batch_id: String,
-    pub notification_id: Option<String>,
-    pub recipient_user_id: Option<String>,
-}
-
 /// Normalized lookup key for mapping `Acquire & Play` events back to search/catalog rows.
 /// Prefers the MusicBrainz recording MBID when present, then a catalog track ID (for providers
 /// like Deezer where `mbid` is `None`), and finally normalized `artist::title` so distinct
@@ -212,15 +197,6 @@ pub fn acquire_key(
         artist.trim().to_lowercase(),
         title.trim().to_lowercase()
     )
-}
-
-/// UI action routed from `StudioPlayerBar` or `CommandPalette` into `WebStudioProvider`'s
-/// Connect remote-control controller (which has direct access to `WebAudioEngine`).
-#[derive(Debug, Clone, PartialEq)]
-pub enum ConnectUiAction {
-    ControlDevice(Option<String>),
-    ClaimActive,
-    TransferTo(String),
 }
 
 #[derive(Debug, Clone)]

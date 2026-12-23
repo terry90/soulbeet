@@ -169,7 +169,7 @@ class StarredLibraryScreenComposeTest {
                             state = shown.value,
                             artAuthority = "org.soulbeet.app.art",
                             bottomContentPadding = PaddingValues(0.dp),
-                            onToggleOfflineOnly = { done += "offline" },
+                            onSetOffline = { done += "offline" },
                             onSelectCategory = {
                                 done += it.name
                                 shown.value = shown.value.copy(libraryCategory = it)

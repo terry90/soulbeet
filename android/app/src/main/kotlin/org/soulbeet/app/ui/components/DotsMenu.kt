@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -22,10 +23,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -176,15 +179,16 @@ internal fun Modifier.quietCircle(enabled: Boolean): Modifier {
         .border(1.dp, colors.borderDefault, SoulbeetShapes.full)
 }
 
+/** What opens at the button it stands beside. [fromEnd] is from the end of that button to the end of the menu. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Menu(
+internal fun Menu(
     title: String,
     subtitle: String?,
-    named: Boolean,
+    named: Boolean = false,
     fromEnd: Dp,
     onClose: () -> Unit,
-    entries: Modifier,
+    entries: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
@@ -357,6 +361,8 @@ fun MenuEntry(
     hint: String? = null,
     tone: MenuTone = MenuTone.PLAIN,
     enabled: Boolean = true,
+    /** How many wait behind it, at the end of the entry. */
+    count: String? = null,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -386,7 +392,7 @@ fun MenuEntry(
             modifier = Modifier.size(20.dp).alpha(strength),
         )
         Spacer(Modifier.width(12.dp))
-        Column {
+        Column(if (count != null) Modifier.weight(1f).alignByBaseline() else Modifier) {
             Text(
                 text = label,
                 style = type.body.copy(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
@@ -400,6 +406,68 @@ fun MenuEntry(
                     color = colors.textSecondary,
                 )
             }
+        }
+        count?.let {
+            Text(
+                text = it,
+                style = type.monoSm.copy(lineHeight = 20.sp),
+                color = colors.textSecondary,
+                modifier = Modifier.alignByBaseline().padding(start = 12.dp),
+            )
+        }
+    }
+}
+
+/** Heads the entries of a group. */
+@Composable
+internal fun MenuTitle(text: String) {
+    Text(
+        text = text,
+        style = LocalSoulbeetTypography.current.bodySm.copy(
+            fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium,
+        ),
+        color = LocalSoulbeetColors.current.textSecondary,
+        modifier = Modifier
+            .padding(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 4.dp)
+            .semantics { heading() },
+    )
+}
+
+/** One of several, with a tick when it is the chosen one. It closes the menu before it acts. */
+@Composable
+internal fun MenuChoice(label: String, isChosen: Boolean, onClick: () -> Unit, detail: String? = null) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    val close = LocalCloseMenu.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .widthIn(min = MenuWidth - MenuPadding * 2)
+            .fillMaxWidth()
+            .clip(SoulbeetShapes.sm)
+            .selectable(selected = isChosen, role = Role.RadioButton) {
+                close()
+                onClick()
+            }
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 10.dp, vertical = 14.dp),
+    ) {
+        Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+            if (isChosen) Icon(Icons.Outlined.Check, null, Modifier.size(18.dp), tint = colors.accentText)
+        }
+        Text(
+            text = label,
+            style = type.body.copy(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
+            color = colors.textPrimary,
+            modifier = Modifier.weight(1f),
+        )
+        detail?.let {
+            Text(
+                text = it,
+                style = type.bodySm.copy(fontSize = 13.sp, lineHeight = 19.sp),
+                color = colors.textSecondary,
+            )
         }
     }
 }

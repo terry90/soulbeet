@@ -1,5 +1,8 @@
 package org.soulbeet.app.ui
 
+import android.Manifest
+import android.app.Application
+import android.app.NotificationManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.inspector.WindowInspector
@@ -23,6 +26,8 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -33,6 +38,11 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.test.core.app.ApplicationProvider
+import org.robolectric.Shadows.shadowOf
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -94,11 +104,12 @@ class SettingsSheetComposeTest {
         config: PersistedAppConfig = PersistedAppConfig(),
         over: @Composable () -> Unit = {},
         linkDeviceOpen: () -> Boolean = { false },
+        state: AppUiState = AppUiState(config = config),
     ) {
         composeRule.setContent {
             SoulbeetTheme {
                 SettingsSheet(
-                    state = AppUiState(config = config),
+                    state = state,
                     onDismiss = { writes += "dismiss" },
                     onToggleOled = { writes += "oled" },
                     onSelectAutoSecondaryAction = { writes += "car" },
@@ -175,12 +186,37 @@ class SettingsSheetComposeTest {
     }
 
     @Test
+    fun alertsAllowedInAndroidShowOnceTheListenerIsBack() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val android = shadowOf(app.getSystemService(NotificationManager::class.java))
+        android.setNotificationsEnabled(false)
+        lateinit var lifecycle: LifecycleRegistry
+        showSettings(
+            mutableListOf(),
+            over = { lifecycle = LocalLifecycleOwner.current.lifecycle as LifecycleRegistry },
+            state = AppUiState(shareNotificationPreferenceLoaded = true),
+        )
+        composeRule.onNodeWithText("General").performScrollTo().performClick()
+        val alerts = composeRule.onNode(isToggleable() and hasText("Shared music alerts"))
+        alerts.performScrollTo().assertIsOff()
+        composeRule.onNodeWithText("Open Android settings").assertExists()
+
+        composeRule.runOnIdle { lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE) }
+        android.setNotificationsEnabled(true)
+        composeRule.runOnIdle { lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_RESUME) }
+
+        alerts.assertIsOn()
+        composeRule.onNodeWithText("Open Android settings").assertDoesNotExist()
+    }
+
+    @Test
     fun linkingStaysInItsPlaceWhileOffline() {
         val writes = mutableListOf<String>()
         showSettings(writes, PersistedAppConfig(username = "alice", offlineOnly = true))
         openAccount()
         composeRule.onNodeWithText("Link a Device").performScrollTo().assertIsNotEnabled()
-        composeRule.onNodeWithText("Turn off Offline Only to make changes to your account.").assertExists()
+        composeRule.onNodeWithText("Go online to make changes to your account.").assertExists()
         composeRule.runOnIdle { assertTrue(writes.isEmpty()) }
     }
 

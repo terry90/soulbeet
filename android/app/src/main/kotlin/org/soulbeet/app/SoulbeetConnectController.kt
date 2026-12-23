@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioManager
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.media3.common.Player
 import kotlinx.coroutines.CancellationException
@@ -27,10 +28,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.ShareNotificationManager
 import org.soulbeet.app.data.ShareNotificationStateStore
@@ -51,17 +56,21 @@ import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiCurationPatch
 import org.soulbeet.core.FfiDomainRevisions
 import org.soulbeet.core.FfiDrainReport
+import org.soulbeet.core.FfiMoveArrivals
 import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.core.FfiSyncReport
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.core.FfiTransferSnapshot
 import org.soulbeet.core.FfiUserNotification
 import org.soulbeet.core.TransferEventListener
+import org.soulbeet.core.arrivingMusicStartsAtMs
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.PlaybackContinuation
 import org.soulbeet.media.AutoBrowseTree
+import org.soulbeet.media.LocalizedContext
 import org.soulbeet.media.MediaPlaybackUiState
+import org.soulbeet.media.PlaybackNotice
 import org.soulbeet.media.QueueTrackMeta
 import org.soulbeet.media.SoulbeetMediaRepository
 import java.lang.ref.WeakReference
@@ -254,6 +263,7 @@ class SoulbeetConnectController internal constructor(
         ShareNotificationManager.reconcileActiveNotifications(ctx, unreadIds)
     },
     private val configProvider: (suspend () -> PersistedAppConfig?)? = null,
+    private val words: (Int) -> String = { id -> appContext?.let { LocalizedContext.wrapSaved(it).getString(id) }.orEmpty() },
 ) {
     constructor(
         appContext: Context,
@@ -284,7 +294,37 @@ class SoulbeetConnectController internal constructor(
     private val audioManager: AudioManager? =
         appContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
+    internal val known = KnownDevices()
+
+    @Volatile
+    private var ownDeviceId = ""
+
+    /** The device this phone controls, also for a process without a screen. */
+    /** Left on a screen or without one. */
+    internal val leftDevices = LeftDevices()
+
+    internal val controlled = ControlledDevice(
+        context = appContext,
+        repository = mediaRepository,
+        core = coreAwaitProvider,
+        room = ::room,
+        connectState = { _connectState.value },
+        left = leftDevices,
+        ownDeviceId = { ownDeviceId },
+        names = { state -> DeviceNames(known.meet(state, ownDeviceId)) },
+        scope = appScope,
+    )
+
+    private val takenMusic = TakenMusic()
+
     internal val tvConnect = appContext?.takeIf { it.isTelevision }?.let(::TvConnect)
+
+    /** The move of the music that was asked for on this device. */
+    val moves = DeviceMoves(appScope)
+    private val savedMove = SavedMove(appContext)
+
+    // The core is loaded when music arrives, not when the app starts.
+    private val arrivals by lazy { FfiMoveArrivals() }
 
     private val _connectState = MutableStateFlow<FfiConnectState?>(null)
     val connectState: StateFlow<FfiConnectState?> = _connectState.asStateFlow()
@@ -377,7 +417,46 @@ class SoulbeetConnectController internal constructor(
     init {
         registerVolumeObserver()
         observeLocalPlaybackForConnect()
+        observeControlledDevice()
+        observeOpenMove()
         if (tvConnect != null) observeTvPresence()
+    }
+
+    private fun observeOpenMove() {
+        savedMove.read()?.let(moves::goOn)
+        appScope.launch { moves.open.collect(savedMove::write) }
+        appScope.launch { moves.arrived.collect { followWithoutScreen() } }
+        appScope.launch { SoulbeetApplication.isAppInForeground.collect { if (it) moves.looksAtTheClock() } }
+    }
+
+    /** Widget and notification go on with the device that has the music, also after the app was closed. */
+    fun goOnWithoutScreen() {
+        controlled.goOnWithoutScreen(_connectState.value)
+        followWithoutScreen()
+        // A new process has no connection yet and would never learn what plays there.
+        if (controlled.followed != null) appScope.launch { room { true } }
+    }
+
+    private fun followWithoutScreen() {
+        val move = moves.arrived.value ?: return
+        if (controlled.follow(move, _connectState.value)) moves.forget()
+    }
+
+    private fun observeControlledDevice() {
+        appScope.launch { _connectState.collect(controlled::heard) }
+        appScope.launch {
+            val context = appContext ?: return@launch
+            combine(ControlledPlayer.current, mediaRepository.localeVersion) { there, _ -> there }.collect { there ->
+                mediaRepository.elsewhere.value = there?.inNotification(LocalizedContext.wrapSaved(context).resources) { act ->
+                    appScope.launch(mainDispatcher) { act() }
+                }
+            }
+        }
+        appScope.launch {
+            mediaRepository.playbackState.map { it.isPlaying || it.playWhenReady }.distinctUntilChanged()
+                .collect { plays -> if (plays) controlled.playsHere() }
+        }
+        appScope.launch { mediaRepository.playbackState.collect(takenMusic::follow) }
     }
 
     private fun tvIdle() = tvConnect != null && !isAppInForegroundProvider() &&
@@ -471,13 +550,20 @@ class SoulbeetConnectController internal constructor(
         }
     }
 
-    private fun supersedeQueueCommand(): Long = synchronized(commandWorkerLock) {
+    /** Music that is still looked up for an earlier command does not start any more. */
+    internal fun supersedeQueueCommand(): Long = synchronized(commandWorkerLock) {
         val next = commandGeneration.incrementAndGet()
         activeQueueCommand?.cancel()
         next
     }
 
     internal fun enqueueConnectCommand(command: FfiConnectCommand, sender: String = "") {
+        if (command is FfiConnectCommand.TransferPlayback) {
+            val askedHere = moves.open.value?.let { it.to == null } == true || tvConnect?.isClaiming == true
+            if (!arrivals.take(command.moveId, command.snapshot, moves.clock().toULong())) return
+            if (askedHere) arrivals.askedHere()
+            moves.forgetMove()
+        }
         val gen = when (command) {
             is FfiConnectCommand.Pause,
             is FfiConnectCommand.LoadQueue,
@@ -489,6 +575,24 @@ class SoulbeetConnectController internal constructor(
         ensureCommandWorkerRunning()
         val tvWasIdle = tvConnect != null && !mediaRepository.playbackState.value.tvPlaybackActive
         commandChannel.trySend(QueuedConnectCommand(command, gen, sender, tvWasIdle))
+    }
+
+    /** The connection to the other devices is lost. A song that was sent here and has not started yet waits. */
+    private fun losesTheOthers() {
+        appScope.launch(mainDispatcher) {
+            val now = mediaRepository.playbackState.value
+            if (arrivals.lost(now.currentTrackId, now.isPlaying, !now.isPlaying && now.playWhenReady)) playbackBridge.pause()
+        }
+    }
+
+    /** The first list after a break says whether somebody still waits for that song. */
+    private fun findsTheOthers(state: FfiConnectState) {
+        appScope.launch(mainDispatcher) {
+            val here = configProvider?.invoke()?.deviceId ?: return@launch
+            val now = mediaRepository.playbackState.value
+            val wanted = arrivals.back(now.currentTrackId, here, state.devices, moves.clock().toULong())
+            if (wanted && !now.playWhenReady) playbackBridge.play()
+        }
     }
 
     private fun registerVolumeObserver() {
@@ -538,6 +642,7 @@ class SoulbeetConnectController internal constructor(
         val songId = patch.songId.trim()
         if (songId.isEmpty() || _events.subscriptionCount.value > 0) return
         appScope.launch(mainDispatcher) {
+            controlled.heard(patch)
             mediaRepository.applyCuration(patch)
             if (patch.dropped == true && songId in mediaRepository.playbackState.value.queueTrackIds) {
                 playbackBridge.removeUpcomingTrackFromQueue(songId)
@@ -584,6 +689,12 @@ class SoulbeetConnectController internal constructor(
                     scheduleSnapshotPublish()
                 }
             }
+        }
+
+        // Whoever starts the music here has decided about an open move, also without the app.
+        appScope.launch {
+            mediaRepository.playbackState.map { it.playWhenReady }.distinctUntilChanged()
+                .collect { plays -> if (plays) moves.forgetMove() }
         }
 
         // Observe MediaControllerBridge triggers (seek, shuffle, repeat, queue edits, timeline updates).
@@ -666,20 +777,27 @@ class SoulbeetConnectController internal constructor(
                     if (!attached.get()) return
                     val wasConnected = _connectState.value?.connected == true
                     _connectState.value = state
+                    moves.listed(state)
+                    stopTakenMusic(state)
+                    if (!state.connected) losesTheOthers() else if (state.devices.isNotEmpty()) findsTheOthers(state)
                     if (state.connected) {
                         _isConnectingConnectWs.value = false
-                        if (!wasConnected) {
-                            val pb = mediaRepository.playbackState.value
-                            if (pb.currentTrackId != null) {
-                                scheduleSnapshotPublish(immediate = true)
-                            }
-                        }
+                        // Also with an empty player: who controls this phone waits for its state.
+                        if (!wasConnected) scheduleSnapshotPublish(immediate = true)
                     }
                 }
 
                 override fun onConnectEvent(event: FfiConnectEvent) {
                     if (!attached.get()) return
+                    if (event is FfiConnectEvent.PlaybackUpdated) {
+                        moves.heard(event.deviceId, event.snapshot)
+                    }
                     if (event is FfiConnectEvent.Command && !tvIdle()) {
+                        if (event.command == FfiConnectCommand.Pause &&
+                            takenMusic.holdsPauseOf(event.fromDeviceId, SystemClock.elapsedRealtime())
+                        ) {
+                            return
+                        }
                         enqueueConnectCommand(event.command, event.fromDeviceId)
                     }
                 }
@@ -785,6 +903,8 @@ class SoulbeetConnectController internal constructor(
      */
     fun detachAndDisconnect(core: CoreClient? = null) {
         attached.set(false)
+        moves.forget()
+        arrivals.forget()
         tvConnect?.cancelClaim()
         commandGeneration.incrementAndGet()
         cancelDialJobs()
@@ -944,6 +1064,7 @@ class SoulbeetConnectController internal constructor(
         force: Boolean = false,
     ) {
         attachCore(core)
+        ownDeviceId = cfg.deviceId
         if (core.isOfflineOnly() || cfg.offlineOnly || !cfg.isConfigured || tvIdle()) {
             _isConnectingConnectWs.value = false
             return
@@ -965,7 +1086,7 @@ class SoulbeetConnectController internal constructor(
                     if (force) {
                         _events.tryEmit(
                             ConnectControllerEvent.Notice(
-                                "Could not reconnect to Soulbeet Connect",
+                                words(R.string.player_devices_unreachable),
                                 isError = true,
                             ),
                         )
@@ -976,9 +1097,7 @@ class SoulbeetConnectController internal constructor(
                 if (liveState != null) {
                     _connectState.value = liveState
                     _isConnectingConnectWs.value = false
-                    if (liveState.connected && mediaRepository.playbackState.value.currentTrackId != null) {
-                        pushPlaybackSnapshotNow()
-                    }
+                    if (liveState.connected) pushPlaybackSnapshotNow()
                 }
             } finally {
                 if (connectWsGen.get() == gen) {
@@ -1043,6 +1162,17 @@ class SoulbeetConnectController internal constructor(
         } else if (connectTransfersWsGen.get() == gen) {
             _isConnectingTransfersWs.value = false
         }
+    }
+
+    /** The devices once one is as asked for. Dials when this process has no connection. Null when that takes too long. */
+    private suspend fun room(ready: (FfiConnectState) -> Boolean): FfiConnectState? = withTimeoutOrNull(ROOM_MS) {
+        if (_connectState.value?.connected != true) {
+            val core = coreAwaitProvider() ?: return@withTimeoutOrNull null
+            val cfg = configProvider?.invoke() ?: return@withTimeoutOrNull null
+            if (core.isOfflineOnly() || cfg.offlineOnly) return@withTimeoutOrNull null
+            launchConnectWsDial(core, cfg)
+        }
+        _connectState.filterNotNull().first { it.connected && ready(it) }
     }
 
     fun isConnectDialActive(): Boolean = connectWsJob.get()?.isActive == true
@@ -1141,13 +1271,38 @@ class SoulbeetConnectController internal constructor(
     suspend fun pushPlaybackSnapshotNow() {
         val core = coreGetProvider() ?: return
         if (core.isOfflineOnly() || _connectState.value?.connected != true) return
-        val snap = buildLocalPlaybackSnapshot()
+        val pb = mediaRepository.playbackState.value
+        val receipt = arrivals.answer(
+            songId = pb.currentTrackId,
+            playing = pb.isPlaying,
+            held = !pb.isPlaying && !pb.playWhenReady,
+        )
+        val snap = buildLocalPlaybackSnapshot(pb).copy(receipt = receipt)
         runCatching { core.connectUpdateState(snap) }
     }
 
     // =========================================================================
     // Incoming Connect Command Handling (Background-Resilient)
     // =========================================================================
+
+    /** Plays or holds here what another device played, as if it had handed it over. */
+    fun takeOver(deviceId: String, music: FfiPlaybackSnapshot, wasAway: Boolean) {
+        if (wasAway) takenMusic.take(deviceId, music)
+        enqueueConnectCommand(FfiConnectCommand.TransferPlayback(deviceId, music, moveId = null), deviceId)
+        arrivals.askedHere()
+    }
+
+    /** The device whose music was brought here is back: only one of the two goes on. */
+    private fun stopTakenMusic(state: FfiConnectState) {
+        val here = mediaRepository.playbackState.value
+        when (val after = takenMusic.hear(state, here, SystemClock.elapsedRealtime())) {
+            is TakenMusic.AfterReturn.PauseThere -> appScope.launch(ioDispatcher) {
+                runCatching { coreGetProvider()?.connectSendCommand(after.deviceId, FfiConnectCommand.Pause) }
+            }
+            TakenMusic.AfterReturn.PauseHere -> enqueueConnectCommand(FfiConnectCommand.Pause)
+            null -> Unit
+        }
+    }
 
     private suspend fun handleConnectCommand(queued: QueuedConnectCommand) {
         if (tvIdle()) return
@@ -1169,9 +1324,11 @@ class SoulbeetConnectController internal constructor(
                 }
                 is FfiConnectCommand.Next -> {
                     playbackBridge.skipNext()
+                    scheduleSnapshotPublish()
                 }
                 is FfiConnectCommand.Previous -> {
                     playbackBridge.skipPrevious()
+                    scheduleSnapshotPublish()
                 }
                 is FfiConnectCommand.Seek -> {
                     playbackBridge.seekTo(cmd.positionMs.toLong().coerceAtLeast(0L))
@@ -1228,7 +1385,7 @@ class SoulbeetConnectController internal constructor(
                             startIndex = cmd.startIndex.toInt(),
                             startPositionMs = cmd.startPositionMs.toLong(),
                             autoPlay = cmd.autoplay,
-                            sourceLabel = "Connect",
+                            sourceLabel = null,
                             queued = queued,
                         )
                     }
@@ -1241,14 +1398,14 @@ class SoulbeetConnectController internal constructor(
                             (activeRemoteQueueRow(snap) ?: 0)
                         else -> listOfNotNull(snap.songId) to 0
                     }
-                    val startPositionMs = computeTransferStartPositionMs(snap)
+                    val startPositionMs = arrivingMusicStartsAtMs(snap, cmd.moveId, System.currentTimeMillis()).toLong()
                     mediaRepository.whileQueueComes {
                         applyIncomingConnectQueue(
                             songIds = ids,
                             startIndex = startIndex,
                             startPositionMs = startPositionMs,
                             autoPlay = snap.isPlaying,
-                            sourceLabel = "Transferred",
+                            sourceLabel = null,
                             fallbackItems = snap.queueTracks,
                             fallbackSnapshot = snap,
                             activeSongId = snap.songId,
@@ -1377,7 +1534,7 @@ class SoulbeetConnectController internal constructor(
         var applied = false
         withContext(mainDispatcher) {
             if (tvIdle() || commandGeneration.get() != expectedGeneration) return@withContext
-            edit(tracks, offlineIds, "Connect")
+            edit(tracks, offlineIds, null)
             applied = true
         }
         if (!applied || commandGeneration.get() != expectedGeneration) return
@@ -1389,7 +1546,7 @@ class SoulbeetConnectController internal constructor(
         startIndex: Int,
         startPositionMs: Long,
         autoPlay: Boolean,
-        sourceLabel: String,
+        sourceLabel: String?,
         fallbackItems: List<FfiConnectQueueItem> = emptyList(),
         fallbackSnapshot: FfiPlaybackSnapshot? = null,
         activeSongId: String? = null,
@@ -1445,16 +1602,18 @@ class SoulbeetConnectController internal constructor(
             ?: resolved.resolvedStartIndex.coerceIn(0, tracks.lastIndex)
 
         var applied = false
+        var starts = autoPlay
         withContext(mainDispatcher) {
             if (tvIdle() || commandGeneration.get() != expectedGeneration) return@withContext
             if (endless == false) {
                 playbackBridge.setEndlessEnabled(false)
             }
+            starts = autoPlay && !(transferredFrom != null && arrivals.holds())
             playbackBridge.playQueueAtPosition(
                 tracks = tracks,
                 startIndex = resolvedTrackIndex,
                 startPositionMs = startPositionMs.coerceAtLeast(0L),
-                autoPlay = autoPlay,
+                autoPlay = starts,
                 offlineIds = offlineIds,
                 sourceLabel = sourceLabel,
                 shuffle = shuffle,
@@ -1477,17 +1636,12 @@ class SoulbeetConnectController internal constructor(
                 sourceLabel = sourceLabel,
             ),
         )
-        if (tvConnect == null) {
-            val notice = if (transferredFrom != null) "Playback handed off to this phone" else "Queue loaded from Connect"
-            _events.tryEmit(ConnectControllerEvent.Notice(notice))
-        } else {
-            tvConnect.remoteAction(
-                sender = transferredFrom ?: queued.sender,
-                state = _connectState.value,
-                action = if (transferredFrom != null) TvConnectAction.TRANSFER else TvConnectAction.LOAD_QUEUE,
-                started = queued.tvWasIdle && autoPlay,
-            )
-        }
+        tvConnect?.remoteAction(
+            sender = transferredFrom ?: queued.sender,
+            state = _connectState.value,
+            action = if (transferredFrom != null) TvConnectAction.TRANSFER else TvConnectAction.LOAD_QUEUE,
+            started = queued.tvWasIdle && starts,
+        )
         scheduleSnapshotPublish()
     }
 
@@ -1498,6 +1652,7 @@ class SoulbeetConnectController internal constructor(
         private const val PERIODIC_SNAPSHOT_INTERVAL_MS = 5_000L
         private const val VOLUME_DEBOUNCE_MS = 200L
         private const val SNAPSHOT_COALESCE_MS = 120L
+        private const val ROOM_MS = 4_000L
         const val MAX_QUEUE_SONG_IDS = 500
         const val MAX_QUEUE_TRACKS = 100
     }
@@ -1685,7 +1840,8 @@ internal fun buildPlaybackSnapshotFromState(
         artist = pb.artist.takeIf { it.isNotBlank() },
         album = pb.album.takeIf { it.isNotBlank() },
         coverArtId = pb.coverArtId,
-        isPlaying = pb.isPlaying,
+        // Pause on the other device ends an attempt too.
+        isPlaying = pb.isPlaying || pb.notice == PlaybackNotice.Trying || pb.notice == PlaybackNotice.Retrying,
         positionMs = positionMs.coerceAtLeast(0L).toULong(),
         durationMs = pb.durationMs.coerceAtLeast(0L).toULong(),
         queueSongIds = idWindow.items,
@@ -1754,18 +1910,6 @@ internal fun remoteQueueIndexForRow(snapshot: FfiPlaybackSnapshot, row: Int): UI
     val baseOffset = remoteQueueBaseOffset(snapshot).coerceAtLeast(0).toLong()
     return (baseOffset + safeRow).coerceAtMost(UInt.MAX_VALUE.toLong()).toUInt()
 }
-
-/**
- * Computes the interpolated start position in milliseconds for an incoming `TransferPlayback`
- * snapshot using `updatedAtMs` / `updatedAtUnix` and `isPlaying`, clamped to `durationMs`.
- */
-internal fun computeTransferStartPositionMs(
-    snapshot: FfiPlaybackSnapshot,
-    nowMs: Long = System.currentTimeMillis(),
-): Long = interpolateSnapshotPositionMs(
-    snapshot = snapshot,
-    nowMs = nowMs,
-)
 
 /**
  * Smoothly interpolates a remote device's [FfiPlaybackSnapshot] position at [nowMs].
@@ -1901,6 +2045,7 @@ internal suspend fun hydrateConnectTracks(
     }
 }
 
+/** A song without a row on this phone. Its heart and rating are placeholders: they are not known. */
 internal fun buildFallbackFfiTrack(
     songId: String,
     title: String,

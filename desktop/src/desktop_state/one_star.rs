@@ -298,10 +298,9 @@ impl DesktopStudio {
 
     /// Shows a rating everywhere in this window. Nothing is stored.
     fn show_rating(&mut self, player: PlayerContext, track: &PlayerTrack, rating: u8) {
-        player
-            .state_signal()
-            .write()
-            .apply_curation_update(&track.id, None, Some(rating), false);
+        self.change_players(player, |state| {
+            state.apply_curation_update(&track.id, None, Some(rating), false);
+        });
         {
             let mut inspected = self.inspected_track.write();
             if let Some(t) = inspected.as_mut() {

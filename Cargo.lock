@@ -1565,6 +1565,7 @@ dependencies = [
  "dioxus-ssr",
  "directories",
  "futures",
+ "futures-util",
  "gtk",
  "libc",
  "libmpv2",
@@ -1581,6 +1582,7 @@ dependencies = [
  "sqlx",
  "tempfile",
  "tokio",
+ "tokio-tungstenite 0.28.0",
  "tracing",
  "tracing-subscriber",
  "ui",
@@ -6612,6 +6614,7 @@ dependencies = [
  "serde",
  "serde_json",
  "unicode-normalization",
+ "unicode-segmentation",
  "url",
 ]
 

@@ -4,7 +4,6 @@ import android.app.Activity
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,13 +39,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentWidth
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsNone
@@ -55,10 +51,10 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
@@ -72,6 +68,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.Offset
@@ -83,14 +80,17 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -102,32 +102,46 @@ import kotlinx.coroutines.flow.StateFlow
 import org.soulbeet.app.AppTab
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.ContainerKind
+import org.soulbeet.app.DeviceMove
 import org.soulbeet.app.LibraryCategory
 import org.soulbeet.app.LibraryTracksQueue
 import org.soulbeet.app.LocalSongDecisions
 import org.soulbeet.app.MainViewModel
 import org.soulbeet.app.PlaybackOrigin
 import org.soulbeet.app.R
+import org.soulbeet.app.SearchFilter
 import org.soulbeet.app.data.DiscoverStudioMode
+import org.soulbeet.app.data.OfflineShown
+import org.soulbeet.app.data.SoulbeetApiClient
 import org.soulbeet.app.data.moodTrouble
-import org.soulbeet.app.isDecisionOff
+import org.soulbeet.app.decisionsOff
+import org.soulbeet.app.musicPlace
 import org.soulbeet.app.playingSong
 import org.soulbeet.app.ui.components.DecisionSize
 import org.soulbeet.app.ui.components.DiscoveryCurationRow
+import org.soulbeet.app.ui.components.HeaderLogo
+import org.soulbeet.app.ui.components.HeaderLogoGap
+import org.soulbeet.app.ui.components.HeaderRow
+import org.soulbeet.app.ui.components.HeaderTarget
+import org.soulbeet.app.ui.components.OfflinePairOr
+import org.soulbeet.app.ui.components.takesFocus
+import org.soulbeet.app.ui.components.rememberStripOpener
 import org.soulbeet.app.withoutLeavingSongs
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.theme.SoulbeetTheme
+import org.soulbeet.app.ui.components.CatalogNoticeActions
 import org.soulbeet.app.ui.components.CompactStarBadge
 import org.soulbeet.app.ui.components.AlbumDeleteGuardSheet
 import org.soulbeet.app.ui.components.LocalPageEnd
 import org.soulbeet.app.ui.components.MultiListenerGuardSheet
 import org.soulbeet.app.ui.components.MiniPlayerMint
+import org.soulbeet.app.ui.components.MusicStrip
 import org.soulbeet.app.ui.components.PickNoticeCard
+import org.soulbeet.app.ui.components.PickNoticeTime
 import org.soulbeet.app.ui.components.PickNoticePopup
 import org.soulbeet.app.ui.components.PlayControlIcon
-import org.soulbeet.app.ui.components.PlaybackDeviceLabel
 import org.soulbeet.app.ui.components.PlaybackNoticeLine
 import org.soulbeet.app.ui.components.PlaybackSeekBar
 import org.soulbeet.app.ui.components.SeamLightBar
@@ -135,30 +149,39 @@ import org.soulbeet.app.ui.components.SoulbeetPixelLogo
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.LocalOpenOneStarDeletion
-import org.soulbeet.app.ui.components.PageUndoNotice
+import org.soulbeet.app.ui.components.PageNotices
 import org.soulbeet.app.ui.components.hidesSongTools
+import org.soulbeet.app.ui.components.noticeWords
 import org.soulbeet.app.ui.components.playControl
+import org.soulbeet.app.ui.components.switchedOff
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.app.ui.screens.AddToPlaylistSheet
 import org.soulbeet.app.ui.screens.AlbumEditionsSheet
-import org.soulbeet.app.ui.screens.ConnectDevicesSheet
+import org.soulbeet.app.ui.screens.CatalogActions
+import org.soulbeet.app.ui.screens.CatalogPageSheet
 import org.soulbeet.app.ui.screens.ContainerDetailSheet
+import org.soulbeet.app.ui.screens.DeviceActions
+import org.soulbeet.app.ui.screens.DevicesSheet
+import org.soulbeet.app.ui.screens.DirectSearchActions
+import org.soulbeet.app.ui.screens.DirectSearchPage
 import org.soulbeet.app.ui.screens.DiscoverScreen
 import org.soulbeet.app.ui.screens.DiscoveryMixSettings
 import org.soulbeet.app.ui.screens.DownloadOptionsSheet
-import org.soulbeet.app.ui.screens.ForegroundShareBannerCard
 import org.soulbeet.app.ui.screens.HomeScreen
 import org.soulbeet.app.ui.screens.LibraryScreen
 import org.soulbeet.app.ui.screens.LinkDeviceSheet
+import org.soulbeet.app.ui.screens.LiveShareCard
 import org.soulbeet.app.ui.screens.MixDetailSheet
 import org.soulbeet.app.ui.screens.MoodBar
-import org.soulbeet.app.ui.screens.NotificationsInboxSheet
+import org.soulbeet.app.ui.screens.NotificationActions
+import org.soulbeet.app.ui.screens.NotificationsSheet
 import org.soulbeet.app.ui.screens.NowPlayingSheet
+import org.soulbeet.app.ui.screens.OfflineQuestionDialog
 import org.soulbeet.app.ui.screens.QueueActions
 import org.soulbeet.app.ui.screens.OnboardingScreen
-import org.soulbeet.app.ui.screens.RemoteAlbumDetailSheet
-import org.soulbeet.app.ui.screens.RemoteArtistDetailSheet
+import org.soulbeet.app.ui.screens.SearchMore
 import org.soulbeet.app.ui.screens.SearchScreen
+import org.soulbeet.app.ui.screens.SearchTopBar
 import org.soulbeet.app.ui.screens.SettingsSheet
 import org.soulbeet.app.ui.screens.ShareBottomSheet
 import org.soulbeet.app.ui.screens.ShareCaptureSheet
@@ -166,7 +189,10 @@ import org.soulbeet.app.ui.screens.ShareHistorySheet
 import org.soulbeet.app.ui.screens.SharedBatchSheet
 import org.soulbeet.app.ui.screens.TrackSoundSheet
 import org.soulbeet.app.ui.screens.TransfersSheet
+import org.soulbeet.app.ui.screens.whyHeld
 import org.soulbeet.media.FailureAction
+import org.soulbeet.media.PlaybackFailure
+import org.soulbeet.media.PlaybackNotice
 import kotlin.math.abs
 
 @Composable
@@ -342,21 +368,54 @@ private fun MainStudioShell(
     viewModel: MainViewModel,
 ) {
     val context = LocalContext.current
+    val deviceMove by viewModel.deviceMove.collectAsStateWithLifecycle()
     val hasMiniPlayer = state.effectivePlayback.currentTrackId != null || state.isRemoteControlling
     val sourcePick by viewModel.sourcePicks.shown.collectAsStateWithLifecycle()
     val pickNotice by viewModel.sourcePicks.notice.collectAsStateWithLifecycle()
+    val shareInbox by viewModel.shareInbox.state.collectAsStateWithLifecycle()
+    val direct by viewModel.direct.ui.collectAsStateWithLifecycle()
+    val isDirect = direct.isOpen && state.selectedTab == AppTab.SEARCH
+    // Known before its page opens, so that nothing has to move there.
+    val asksServices = state.selectedTab == AppTab.SEARCH && state.config.isConfigured && !state.config.offlineOnly
+    LaunchedEffect(asksServices) { if (asksServices) viewModel.direct.lookForServices() }
+    // The bar of Direct search, which nothing may cover.
+    var directBar by remember { mutableStateOf(0.dp) }
+    var isTyping by remember { mutableStateOf(false) }
     val viewTransfers = { viewModel.setShowTransfersSheet(true) }
+    val links = LocalUriHandler.current
+    val catalogActions = remember(viewModel, links, viewTransfers) {
+        CatalogActions(
+            pressSong = viewModel::pressRemoteTrack,
+            pressAlbum = viewModel::pressRemoteAlbum,
+            getSong = viewModel::getRemoteTrack,
+            getAlbum = viewModel::downloadRemoteAlbum,
+            chooseSong = viewModel::openDownloadOptions,
+            chooseAlbum = viewModel::openDownloadOptions,
+            openSong = viewModel::openRemoteTrack,
+            chooseEdition = { viewModel.openAlbumEditions(it.id, it.title, it.artist) },
+            openAlbum = viewModel::openRemoteAlbum,
+            openArtist = viewModel::openRemoteArtist,
+            openArtistNamed = viewModel::openRemoteArtistNamed,
+            viewTransfers = viewTransfers,
+            checkFolder = viewModel::checkFolder,
+            openFolderSettings = {
+                // The folder is chosen on the website, and asked for again on the way back.
+                val server = SoulbeetApiClient.normalizeBaseUrl(viewModel.uiState.value.config.serverUrl)
+                runCatching { links.openUri("$server/settings?tab=library") }
+            },
+        )
+    }
+
     val hasOpenOverlay = vibeStudioState.hasOpenModal ||
         sourcePick != null ||
         state.sharedBatch.isOpen ||
-        state.notificationsInbox.isOpen ||
+        shareInbox.isOpen ||
         state.shareHistory.isOpen ||
         state.shareSheet != null ||
         state.albumDeletion != null ||
         state.albumEditions != null ||
         state.songRemoval != null ||
-        state.remoteAlbumDetail != null ||
-        state.remoteArtistDetail != null ||
+        state.catalogPages.isNotEmpty() ||
         state.addToPlaylist != null ||
         state.selectedContainer != null ||
         state.selectedMixDetail != null ||
@@ -378,14 +437,13 @@ private fun MainStudioShell(
                 if (state.showTransfersSheet) viewModel.setShowTransfersSheet(false) else viewModel.sourcePicks.hide()
             state.addToPlaylist != null -> viewModel.dismissAddToPlaylist()
             state.sharedBatch.isOpen -> viewModel.closeSharedBatch()
-            state.notificationsInbox.isOpen -> viewModel.closeNotificationsInbox()
+            shareInbox.isOpen -> viewModel.shareInbox.close()
             state.shareHistory.isOpen -> viewModel.closeShareHistory()
             state.shareSheet != null -> if (!state.shareSheet.isSubmitting) viewModel.closeShareSheet()
             state.albumEditions != null -> viewModel.dismissAlbumEditions()
             state.albumDeletion != null -> viewModel.dismissAlbumGuardSheet()
             state.songRemoval != null -> viewModel.dismissGuardSheet()
-            state.remoteAlbumDetail != null -> viewModel.closeRemoteAlbum()
-            state.remoteArtistDetail != null -> viewModel.closeRemoteArtist()
+            state.catalogPages.isNotEmpty() -> viewModel.closeCatalogPage()
             state.selectedContainer != null -> viewModel.closeContainerDetail()
             state.selectedMixDetail != null -> viewModel.closeMixDetail()
             state.showChangePasswordDialog -> if (!state.passwordChangeInFlight) viewModel.dismissChangePasswordDialog()
@@ -405,18 +463,50 @@ private fun MainStudioShell(
         topBar = {
             val hasSiblingConnectDevices = !state.config.offlineOnly &&
                 (state.connectState?.devices?.count { it.deviceId != state.config.deviceId } ?: 0) > 0
+            val showConnectAction = !state.config.offlineOnly && (state.isRemoteControlling || hasSiblingConnectDevices)
+            if (isDirect) {
+                // The page has its own head.
+                Spacer(Modifier.statusBarsPadding())
+                return@StudioScaffold
+            }
+            if (state.selectedTab == AppTab.SEARCH) {
+                SearchTopBar(
+                    query = state.searchQuery,
+                    offlineOnly = state.config.offlineOnly,
+                    busy = state.isSearching || state.catalog.isRunning,
+                    onQueryChange = viewModel::onSearchQueryChanged,
+                    onSubmit = viewModel::submitSearch,
+                    onTyping = { isTyping = it },
+                ) {
+                    SearchMore(
+                        offline = state.offlineShown,
+                        unreadNotifications = shareInbox.inbox.unread,
+                        activeTransfers = state.activeTransfersCount,
+                        needsAttentionTransfers = state.needsAttentionTransfersCount,
+                        showConnectAction = showConnectAction,
+                        isRemoteControlling = state.isRemoteControlling,
+                        onDirectSearch = viewModel::openDirectSearch,
+                        onOpenConnect = { viewModel.setShowConnectSheet(true) },
+                        onOpenNotifications = viewModel.shareInbox::open,
+                        onOpenTransfers = { viewModel.setShowTransfersSheet(true) },
+                        onGoOnline = { viewModel.setOfflineOnly(false) },
+                        onOpenSettings = { viewModel.setShowSettingsSheet(true) },
+                    )
+                }
+                return@StudioScaffold
+            }
             SoulbeetTopAppBar(
                 title = stringResource(state.selectedTab.labelRes()),
-                offlineOnly = state.config.offlineOnly,
-                unreadNotifications = state.unreadNotificationCount,
+                offline = state.offlineShown,
+                unreadNotifications = shareInbox.inbox.unread,
                 activeTransfers = state.activeTransfersCount,
                 needsAttentionTransfers = state.needsAttentionTransfersCount,
-                showConnectAction = !state.config.offlineOnly && (state.isRemoteControlling || hasSiblingConnectDevices),
+                showConnectAction = showConnectAction,
                 isRemoteControlling = state.isRemoteControlling,
                 onOpenConnect = { viewModel.setShowConnectSheet(true) },
-                onOpenNotifications = viewModel::openNotificationsInbox,
+                onOpenNotifications = viewModel.shareInbox::open,
                 onOpenTransfers = { viewModel.setShowTransfersSheet(true) },
-                onToggleOffline = viewModel::toggleOfflineOnly,
+                onGoOnline = { viewModel.setOfflineOnly(false) },
                 onOpenSettings = { viewModel.setShowSettingsSheet(true) },
             )
         },
@@ -425,17 +515,6 @@ private fun MainStudioShell(
                 vibeStudioState.discoverMode == DiscoverStudioMode.PLAY_A_MOOD
             Column(Modifier.fillMaxWidth()) {
                 val safeEdges = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
-                pickNotice?.takeIf { !hasOpenOverlay }?.let { notice ->
-                    PickNoticeCard(
-                        notice = notice,
-                        onViewTransfers = viewTransfers,
-                        onDismiss = viewModel.sourcePicks::dismissNotice,
-                        modifier = Modifier
-                            .align(Alignment.CenterHorizontally)
-                            .windowInsetsPadding(safeEdges)
-                            .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-                    )
-                }
                 if (shapingMood) {
                     MoodBar(
                         stage = vibeStudioState.moodStage(state.config.moodTrouble()),
@@ -446,7 +525,7 @@ private fun MainStudioShell(
                         onPlay = { viewModel.playMood() },
                         onRetry = viewModel::retryMood,
                         onReset = viewModel::resetMoodFilter,
-                        onGoOnline = viewModel::toggleOfflineOnly,
+                        onGoOnline = { viewModel.setOfflineOnly(false) },
                         onSave = viewModel::openSaveLivingMixSheet,
                         modifier = Modifier.windowInsetsPadding(safeEdges),
                     )
@@ -461,6 +540,7 @@ private fun MainStudioShell(
                 ) { onArtworkTint ->
                     MiniPlayer(
                         state = state,
+                        move = deviceMove,
                         onArtworkTint = onArtworkTint,
                         playbackPositionMs = viewModel.playbackPositionMs,
                         artAuthority = viewModel.artAuthority,
@@ -510,6 +590,7 @@ private fun MainStudioShell(
                     onOpenMix = viewModel::openMixDetail,
                     onPlayMix = viewModel::playContextualMix,
                     onRefreshDiscover = viewModel::refreshDiscoverNow,
+                    onGoOnline = { viewModel.setOfflineOnly(false) },
                     onPreviewTriageCard = viewModel::playTriageFrom,
                     onOpenCultureEditor = { viewModel.setShowCultureEditor(true) },
                     onDismissCultureEditor = { viewModel.setShowCultureEditor(false) },
@@ -552,11 +633,35 @@ private fun MainStudioShell(
                     onRetryYourSoundPortrait = viewModel::retryYourSoundPortrait,
                 )
 
-                AppTab.SEARCH -> SearchScreen(
+                AppTab.SEARCH -> if (isDirect) {
+                    val found by viewModel.direct.picks.shown.collectAsStateWithLifecycle()
+                    DisposableEffect(Unit) {
+                        viewModel.direct.cameIntoSight()
+                        onDispose(viewModel.direct::wentOutOfSight)
+                    }
+                    DirectSearchPage(
+                        direct = direct,
+                        words = state.searchQuery,
+                        shown = found,
+                        held = whyHeld("direct", state.transferSnapshot?.connected == true, state.config.offlineOnly),
+                        isAdmin = state.isAdmin,
+                        actions = DirectSearchActions(
+                            onWords = viewModel::setDirectSearchWords,
+                            onClear = viewModel::clearDirectSearch,
+                            onSearch = viewModel::searchDirect,
+                            onScope = viewModel.direct::setScope,
+                            onService = viewModel.direct::toggle,
+                            onViewTransfers = viewTransfers,
+                            onBack = viewModel::leaveDirectSearch,
+                        ),
+                        pageEnd = contentPadding.calculateBottomPadding(),
+                        takesBack = !hasOpenOverlay,
+                        onBarHeight = { directBar = it },
+                    )
+                } else SearchScreen(
                     state = state,
                     artAuthority = viewModel.artAuthority,
                     bottomContentPadding = contentPadding,
-                    onQueryChange = viewModel::onSearchQueryChanged,
                     onSubmitQuery = viewModel::submitSearch,
                     onClearRecents = viewModel::clearRecentSearches,
                     onSelectFilter = viewModel::setSearchFilter,
@@ -572,10 +677,17 @@ private fun MainStudioShell(
                     onOpenAlbum = viewModel::openAlbumDetail,
                     onOpenArtist = viewModel::openArtistDetail,
                     onOpenPlaylist = viewModel::openPlaylistDetail,
-                    onAcquireTrack = viewModel::acquireAndPlayTrack,
-                    onOpenRemoteAlbum = { album -> viewModel.openRemoteAlbum(album) },
-                    onOpenRemoteArtist = viewModel::openRemoteArtist,
+                    isTyping = { isTyping },
+                    catalog = catalogActions,
                     onSearchDeepCatalog = viewModel::searchDeepCatalogMusicBrainz,
+                    noticeActions = CatalogNoticeActions(
+                        onTryAgain = viewModel::askCatalogAgain,
+                        onMusicBrainz = viewModel::askMusicBrainzInstead,
+                        onDefault = viewModel::askUsualCatalog,
+                        onChooseSource = viewModel::openDirectSearch,
+                        onSettings = { viewModel.setShowSettingsSheet(true) },
+                        onShowAll = { viewModel.setSearchFilter(SearchFilter.ALL) },
+                    ),
                     onOpenMix = viewModel::openMixDetail,
                     onPlayMix = viewModel::playContextualMix,
                 )
@@ -584,7 +696,8 @@ private fun MainStudioShell(
                     state = state,
                     artAuthority = viewModel.artAuthority,
                     bottomContentPadding = contentPadding,
-                    onToggleOfflineOnly = viewModel::toggleOfflineOnly,
+                    onSetOffline = { viewModel.setOfflineOnly(it, inPlace = true) },
+                    onChooseFolder = viewModel::setDownloadFolder,
                     onSelectCategory = viewModel::setLibraryCategory,
                     onOpenPlaylist = viewModel::openPlaylistDetail,
                     onOpenAlbum = viewModel::openAlbumDetail,
@@ -632,12 +745,21 @@ private fun MainStudioShell(
                     onPlaySong = viewModel::playSongFromStats,
                 )
             }
-            PageUndoNotice(
+            val page = PaddingValues(
+                top = contentPadding.calculateTopPadding(),
+                bottom = contentPadding.calculateBottomPadding() + if (isDirect) directBar else 0.dp,
+            )
+            PickNoticeTime(pickNotice, viewModel.sourcePicks::dismissNotice)
+            PageNotices(
                 undoNotice = state.undoNotice,
                 onUndo = viewModel::undo,
-                page = contentPadding,
-                of = state.selectedTab,
-            )
+                page = page,
+                of = state.selectedTab to isDirect,
+            ) {
+                pickNotice?.takeIf { !hasOpenOverlay }?.let { notice ->
+                    PickNoticeCard(notice, viewTransfers, viewModel.sourcePicks::dismissNotice)
+                }
+            }
         }
     }
 
@@ -706,7 +828,7 @@ private fun MainStudioShell(
                 )
             },
             onOpenConnect = { viewModel.setShowConnectSheet(true) },
-            onClaimActiveDevice = viewModel::claimActiveConnectDevice,
+            move = deviceMove,
             onSetRemoteVolume = viewModel::setRemoteVolume,
             onToggleRemoteMute = viewModel::toggleRemoteMute,
             onDismissNotice = viewModel::dismissNotice,
@@ -719,36 +841,25 @@ private fun MainStudioShell(
     }
 
     if (state.showConnectSheet) {
-        ConnectDevicesSheet(
+        val question by viewModel.moveQuestion.collectAsStateWithLifecycle()
+        DevicesSheet(
             state = state,
+            move = deviceMove,
+            question = question,
+            artAuthority = viewModel.artAuthority,
+            actions = remember(viewModel) {
+                DeviceActions(
+                    moveTo = viewModel::transferPlaybackToDevice,
+                    control = { id -> id?.let(viewModel::selectRemoteDeviceToControl) ?: viewModel.switchToLocalControl() },
+                    closeQuestion = viewModel::closeMoveQuestion,
+                    tryAgain = viewModel::moveMusicAgain,
+                    stay = viewModel::keepMusicHere,
+                    rename = viewModel::renameConnectDevice,
+                    reconnect = { viewModel.reconnectConnect(force = true) },
+                    goOnline = { viewModel.setOfflineOnly(false) },
+                )
+            },
             onDismiss = { viewModel.setShowConnectSheet(false) },
-            onReconnect = { viewModel.reconnectConnect(force = true) },
-            onControlRemote = viewModel::selectRemoteDeviceToControl,
-            onUseLocal = viewModel::switchToLocalControl,
-            onClaimActive = viewModel::claimActiveConnectDevice,
-            onTransferTo = viewModel::transferPlaybackToDevice,
-            onRenameDevice = viewModel::renameConnectDevice,
-            onDismissNotice = viewModel::dismissNotice,
-        )
-    }
-
-    if (state.showTransfersSheet) {
-        TransfersSheet(
-            state = state,
-            onDismiss = { viewModel.setShowTransfersSheet(false) },
-            onStopTransfers = viewModel::stopTransfers,
-            onClearHistory = viewModel::clearTransferHistory,
-            onDismissTransfers = viewModel::dismissTransfers,
-            onReviewDiscard = viewModel::reviewDiscard,
-            onCheckDiscardAgain = viewModel::checkDiscardAgain,
-            onConfirmDiscard = viewModel::confirmDiscard,
-            onCloseDiscardReview = viewModel::closeDiscardReview,
-            onFindMatches = viewModel::findTransferMatches,
-            onCloseMatchPicker = viewModel::closeMatchPicker,
-            onResolveImportChoice = viewModel::resolveImportChoice,
-            onCheckLibrary = viewModel::checkLibrary,
-            onReconnect = viewModel::reconnectTransfers,
-            notice = state.notice,
             onDismissNotice = viewModel::dismissNotice,
         )
     }
@@ -1027,44 +1138,51 @@ private fun MainStudioShell(
     val noticeInSheet = @Composable {
         PickNoticePopup(pickNotice, viewTransfers, viewModel.sourcePicks::dismissNotice)
     }
-    val remoteAlbum = state.remoteAlbumDetail
-    val remoteArtist = state.remoteArtistDetail
-    if (remoteAlbum != null) {
-        RemoteAlbumDetailSheet(
-            detail = remoteAlbum,
-            state = state,
-            onDismiss = viewModel::closeRemoteAlbum,
-            onDismissNotice = viewModel::dismissNotice,
-            onBackToArtist = if (remoteAlbum.returnToArtist != null) viewModel::closeRemoteAlbum else null,
-            onOpenArtist = viewModel::openRemoteArtist,
-            onSearchArtist = viewModel::searchArtistByName,
-            onDownloadAlbum = { viewModel.downloadRemoteAlbum(remoteAlbum.album) },
-            onDownloadOptions = { viewModel.openDownloadOptions(remoteAlbum.album) },
-            onAcquireTrack = viewModel::acquireAndPlayTrack,
-            pickNotice = noticeInSheet,
-        )
-    } else if (remoteArtist != null) {
-        RemoteArtistDetailSheet(
-            detail = remoteArtist,
-            state = state,
-            onDismiss = viewModel::closeRemoteArtist,
-            onDismissNotice = viewModel::dismissNotice,
-            onSelectDisambiguationArtist = viewModel::openRemoteArtist,
-            onAcquireTrack = viewModel::acquireAndPlayTrack,
-            onOpenAlbum = { album ->
-                val currentArtist = remoteArtist.detail?.artist ?: remoteArtist.artist
-                viewModel.openRemoteAlbum(album, returnToArtist = currentArtist)
-            },
-            pickNotice = noticeInSheet,
-        )
-    }
+    CatalogPageSheet(
+        pages = state.catalogPages,
+        state = state,
+        actions = catalogActions,
+        onBack = viewModel::closeCatalogPage,
+        onRetry = viewModel::retryCatalogPage,
+        onSettings = {
+            viewModel.closeCatalogPages()
+            viewModel.setShowSettingsSheet(true)
+        },
+        onDismissNotice = viewModel::dismissNotice,
+        pickNotice = noticeInSheet,
+    )
 
     sourcePick?.let { shown ->
         DownloadOptionsSheet(
             shown = shown,
             isLive = state.transferSnapshot?.connected == true,
+            offlineOnly = state.config.offlineOnly,
             onViewTransfers = viewTransfers,
             onDismiss = viewModel.sourcePicks::hide,
+            notice = state.notice,
+            onDismissNotice = viewModel::dismissNotice,
+            isAdmin = state.isAdmin,
+        )
+    }
+
+    // After the page it was opened from, so that it is still in front once the phone was turned.
+    if (state.showTransfersSheet) {
+        TransfersSheet(
+            state = state,
+            onDismiss = { viewModel.setShowTransfersSheet(false) },
+            onStopTransfers = viewModel::stopTransfers,
+            onClearHistory = viewModel::clearTransferHistory,
+            onDismissTransfers = viewModel::dismissTransfers,
+            onReviewDiscard = viewModel::reviewDiscard,
+            onCheckDiscardAgain = viewModel::checkDiscardAgain,
+            onConfirmDiscard = viewModel::confirmDiscard,
+            onCloseDiscardReview = viewModel::closeDiscardReview,
+            onFindMatches = viewModel::findTransferMatches,
+            onCloseMatchPicker = viewModel::closeMatchPicker,
+            onResolveImportChoice = viewModel::resolveImportChoice,
+            onCheckLibrary = viewModel::checkLibrary,
+            onReconnect = viewModel::reconnectTransfers,
+            onGoOnline = { viewModel.setOfflineOnly(false) },
             notice = state.notice,
             onDismissNotice = viewModel::dismissNotice,
         )
@@ -1123,22 +1241,25 @@ private fun MainStudioShell(
             onSelectDirection = viewModel::setShareHistoryDirection,
             onRefresh = viewModel::refreshShareHistory,
             onOpenEntry = viewModel::openSharedBatchFromHistory,
-            onGoOnline = { if (state.config.offlineOnly) viewModel.toggleOfflineOnly() },
+            onGoOnline = { viewModel.setOfflineOnly(false) },
         )
     }
 
-    if (state.notificationsInbox.isOpen) {
-        NotificationsInboxSheet(
-            inboxState = state.notificationsInbox,
-            unreadCount = state.unreadNotificationCount,
+    if (shareInbox.isOpen) {
+        NotificationsSheet(
+            inbox = shareInbox.inbox,
+            offline = state.offlineShown,
             artAuthority = viewModel.artAuthority,
             notice = state.notice,
             onDismissNotice = viewModel::dismissNotice,
-            onDismiss = viewModel::closeNotificationsInbox,
-            onRefresh = { viewModel.refreshNotifications(forceList = true) },
-            onMarkAllRead = viewModel::markAllNotificationsRead,
-            onOpenNotification = viewModel::openNotification,
-            onDismissNotification = viewModel::dismissNotification,
+            actions = NotificationActions(
+                close = viewModel.shareInbox::close,
+                markAllRead = viewModel.shareInbox::markAllRead,
+                retry = viewModel.shareInbox::retry,
+                open = viewModel::openNotification,
+                dismiss = viewModel.shareInbox::dismiss,
+                goOnline = { viewModel.setOfflineOnly(false) },
+            ),
         )
     }
 
@@ -1178,11 +1299,19 @@ private fun MainStudioShell(
         )
     }
 
-    if (!hasOpenOverlay && state.foregroundShareBanner == null) {
+    state.offlineQuestion?.let { question ->
+        OfflineQuestionDialog(
+            question = question,
+            onAgree = { viewModel.offlineMode.agree() },
+            onClose = viewModel.offlineMode::closeQuestion,
+        )
+    }
+
+    if (!hasOpenOverlay && shareInbox.card == null) {
         FloatingNotice(state.notice, viewModel::dismissNotice)
     }
 
-    state.foregroundShareBanner?.let { banner ->
+    shareInbox.card?.let { live ->
         Popup(
             alignment = Alignment.TopCenter,
             properties = PopupProperties(
@@ -1192,11 +1321,7 @@ private fun MainStudioShell(
                 clippingEnabled = false,
             ),
         ) {
-            ForegroundShareBannerCard(
-                banner = banner,
-                onOpen = viewModel::onClickForegroundShareBanner,
-                onDismiss = viewModel::dismissForegroundShareBanner,
-            )
+            LiveShareCard(live, onOpen = viewModel::openShareCard, onDismiss = viewModel.shareInbox::hideCard)
         }
     }
 }
@@ -1211,7 +1336,7 @@ internal fun AppTab.labelRes(): Int = when (this) {
 @Composable
 internal fun SoulbeetTopAppBar(
     title: String,
-    offlineOnly: Boolean,
+    offline: OfflineShown,
     unreadNotifications: Int,
     activeTransfers: Int,
     needsAttentionTransfers: Int,
@@ -1220,11 +1345,12 @@ internal fun SoulbeetTopAppBar(
     onOpenConnect: () -> Unit,
     onOpenNotifications: () -> Unit,
     onOpenTransfers: () -> Unit,
-    onToggleOffline: () -> Unit,
+    onGoOnline: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
+    var pillHasFocus by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -1232,27 +1358,20 @@ internal fun SoulbeetTopAppBar(
             .background(colors.canvas)
             .statusBarsPadding(),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                .height(56.dp)
-                .padding(start = 12.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
+        HeaderRow { room ->
             Row(
                 modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(HeaderLogoGap),
             ) {
-                SoulbeetPixelLogo(size = 26.dp)
+                if (room.hasLogo) SoulbeetPixelLogo(size = HeaderLogo)
                 Text(
                     text = title,
-                    style = type.titleMd,
+                    style = room.title,
                     color = colors.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.takesFocus(pillHasFocus && offline == OfflineShown.ONLINE),
                 )
             }
 
@@ -1260,16 +1379,18 @@ internal fun SoulbeetTopAppBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(0.dp),
             ) {
-                if (showConnectAction) {
-                    IconButton(
-                        onClick = onOpenConnect,
-                        modifier = Modifier.size(44.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (isRemoteControlling) Icons.Filled.CastConnected else Icons.Filled.Cast,
-                            contentDescription = stringResource(R.string.android_topbar_connect_cd),
-                            tint = if (isRemoteControlling) colors.leafText else colors.textSecondary,
-                        )
+                OfflinePairOr(offline, room.pair, onGoOnline, onFocus = { pillHasFocus = it }) { press ->
+                    if (showConnectAction) {
+                        IconButton(
+                            onClick = { press(onOpenConnect) },
+                            modifier = Modifier.size(HeaderTarget),
+                        ) {
+                            Icon(
+                                imageVector = if (isRemoteControlling) Icons.Filled.CastConnected else Icons.Filled.Cast,
+                                contentDescription = stringResource(R.string.player_devices_title),
+                                tint = if (isRemoteControlling) colors.leafText else colors.textSecondary,
+                            )
+                        }
                     }
                 }
 
@@ -1283,7 +1404,7 @@ internal fun SoulbeetTopAppBar(
                 }
                 IconButton(
                     onClick = onOpenNotifications,
-                    modifier = Modifier.size(44.dp),
+                    modifier = Modifier.size(HeaderTarget),
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         Icon(
@@ -1293,7 +1414,7 @@ internal fun SoulbeetTopAppBar(
                                 Icons.Rounded.NotificationsNone
                             },
                             contentDescription = notifDescription,
-                            tint = if (hasUnread) colors.leafText else colors.textSecondary,
+                            tint = if (hasUnread) colors.textPrimary else colors.textSecondary,
                             modifier = Modifier.align(Alignment.Center),
                         )
                         if (hasUnread) {
@@ -1301,11 +1422,11 @@ internal fun SoulbeetTopAppBar(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
-                                    .padding(top = 5.dp, end = 3.dp)
+                                    .padding(top = 7.dp, end = 5.dp)
                                     .heightIn(min = 16.dp)
                                     .widthIn(min = 16.dp)
                                     .clip(SoulbeetShapes.full)
-                                    .background(colors.leafSolid)
+                                    .background(colors.accentSolid)
                                     .border(1.dp, colors.canvas, SoulbeetShapes.full)
                                     .padding(horizontal = 4.dp, vertical = 1.dp)
                                     .clearAndSetSemantics {},
@@ -1313,7 +1434,7 @@ internal fun SoulbeetTopAppBar(
                                 Text(
                                     text = notifBadgeText,
                                     style = type.monoXs.copy(fontSize = 9.sp, lineHeight = 11.sp),
-                                    color = colors.leafInk,
+                                    color = colors.textPrimary,
                                     maxLines = 1,
                                     softWrap = false,
                                 )
@@ -1358,7 +1479,7 @@ internal fun SoulbeetTopAppBar(
                 }
                 IconButton(
                     onClick = onOpenTransfers,
-                    modifier = Modifier.size(44.dp),
+                    modifier = Modifier.size(HeaderTarget),
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         Icon(
@@ -1373,7 +1494,7 @@ internal fun SoulbeetTopAppBar(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
-                                    .padding(top = 5.dp, end = 3.dp)
+                                    .padding(top = 7.dp, end = 5.dp)
                                     .heightIn(min = 16.dp)
                                     .widthIn(min = 16.dp)
                                     .clip(SoulbeetShapes.full)
@@ -1394,72 +1515,9 @@ internal fun SoulbeetTopAppBar(
                     }
                 }
 
-                // Compact Online status indicator (expands to "Offline" pill when Offline Only is active)
-                val offlineGold = colors.gold
-                val offlineGoldSurface = colors.goldSurface
-                val offlineGoldBorder = colors.gold.copy(alpha = 0.45f)
-                val statusDescription = if (offlineOnly) {
-                    stringResource(R.string.android_topbar_offline_active_cd)
-                } else {
-                    stringResource(R.string.android_topbar_online_cd)
-                }
-                Box(
-                    modifier = Modifier
-                        .heightIn(min = 44.dp)
-                        .widthIn(min = 44.dp)
-                        .clip(SoulbeetShapes.full)
-                        .semantics { contentDescription = statusDescription }
-                        .clickable(role = Role.Button, onClick = onToggleOffline),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Surface(
-                        modifier = Modifier.height(30.dp),
-                        color = if (offlineOnly) offlineGoldSurface else colors.surface,
-                        shape = SoulbeetShapes.full,
-                        border = BorderStroke(
-                            1.dp,
-                            if (offlineOnly) offlineGoldBorder else colors.borderDefault,
-                        ),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = if (offlineOnly) 9.dp else 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            if (offlineOnly) {
-                                Icon(
-                                    imageVector = Icons.Filled.CloudOff,
-                                    contentDescription = null,
-                                    tint = offlineGold,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                                Text(
-                                    text = stringResource(R.string.android_topbar_offline),
-                                    style = type.monoXs,
-                                    color = offlineGold,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            } else {
-                                Box(
-                                    modifier = Modifier.size(14.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(colors.leafGlow),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
                 IconButton(
                     onClick = onOpenSettings,
-                    modifier = Modifier.size(44.dp),
+                    modifier = Modifier.size(HeaderTarget),
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Settings,
@@ -1492,7 +1550,7 @@ private fun Modifier.playerHighlight(alpha: Float, verticalInset: Dp): Modifier 
 }
 
 @Composable
-private fun Modifier.playerFeedback(
+internal fun Modifier.playerFeedback(
     target: MutableInteractionSource,
     rowActive: Boolean,
     verticalInset: Dp = 0.dp,
@@ -1513,7 +1571,7 @@ private fun Modifier.playerFeedback(
 }
 
 /** Can neither be seen nor pressed, and nothing beside it moves. */
-private fun Modifier.leavesItsPlaceEmpty(empty: Boolean): Modifier = if (!empty) this else
+internal fun Modifier.leavesItsPlaceEmpty(empty: Boolean): Modifier = if (!empty) this else
     clearAndSetSemantics {}.focusProperties { canFocus = false }.layout { measurable, constraints ->
         val gone = measurable.measure(constraints)
         layout(gone.width, gone.height) {}
@@ -1568,6 +1626,32 @@ private fun MiniPlayerButton(
     }
 }
 
+/** How the reasons fit into the bar. The longest decides, so nothing changes from one to the next. */
+private class MiniPlayerMessage(val castStays: Boolean, val style: TextStyle, val tryingFits: Boolean)
+
+/** [room] is what the words and the buttons next to them share. The buttons of the song leave [songPlaces] empty. */
+@Composable
+private fun rememberMiniPlayerMessage(room: Dp, cast: Boolean, songPlaces: Int, style: TextStyle): MiniPlayerMessage {
+    val reasons = (PlaybackFailure.entries.map { it.label } + PlaybackNotice.Retrying.label).map { stringResource(it) }
+    val trying = stringResource(PlaybackNotice.Trying.label)
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    return remember(room, cast, songPlaces, style, reasons, trying, density) {
+        fun fits(words: String, style: TextStyle, buttons: Int): Boolean {
+            val width = measurer.measure(words, style.noticeWords, softWrap = false).size.width
+            return with(density) { width.toDp() } <= room - 48.dp * buttons
+        }
+        val all = 1 + songPlaces + if (cast) 1 else 0
+        val small = style.copy(fontSize = 12.sp)
+        // Large letters may shrink further, but never below 12 dp.
+        val smallest = style.copy(fontSize = maxOf(10f, 12f / density.fontScale).sp)
+        val (buttons, size) = listOf(all to style, all to small, 1 to style, 1 to small)
+            .firstOrNull { (buttons, size) -> (cast || buttons == 1) && reasons.all { fits(it, size, buttons) } }
+            ?: (1 to smallest)
+        MiniPlayerMessage(castStays = buttons > 1, style = size, tryingFits = fits(trying, style, all))
+    }
+}
+
 private val MiniPlayerSecondary = Color(0xFFEDE6F5)
 
 @Composable
@@ -1584,11 +1668,14 @@ internal fun MiniPlayer(
     onSkipPrevious: () -> Unit,
     modifier: Modifier = Modifier,
     onArtworkTint: ((Color) -> Unit)? = null,
+    move: DeviceMove? = null,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val haptics = LocalHapticFeedback.current
     val pb = state.effectivePlayback
+    val place = state.musicPlace(LocalContext.current.resources, move)
+    val opener = rememberStripOpener(state.showConnectSheet, place)
     val controlledDevice = state.controlledDevice
     val isRemote = controlledDevice != null
     val idle = isRemote && pb.currentTrackId == null
@@ -1611,39 +1698,33 @@ internal fun MiniPlayer(
         val showConnect = !state.config.offlineOnly && maxWidth >= 336.dp
         val nameEnds = if (showConnect && maxWidth < 344.dp) 4.dp else 12.dp
         val song = state.playingSong
-        // On a narrow phone a message reaches into the places beside it. Their buttons go, nothing moves.
-        val connectGivesWay = showConnect && notice != null && maxWidth < 440.dp
         val compact = maxWidth <= 276.dp
+        val artistStyle = if (compact) type.bodySm.copy(fontSize = 12.sp, lineHeight = 16.sp) else type.bodySm
         // Drop and Keep have their two places with every song and with none.
         val songPlaces = 2
+        val message = rememberMiniPlayerMessage(maxWidth - if (compact) 66.dp else 82.dp, showConnect, songPlaces, artistStyle)
+        // A reason reaches into the places beside it. Their buttons go, nothing moves.
+        val connectGivesWay = showConnect && notice.hidesSongTools && !message.castStays
         val freePlaces = when {
             idle && !showConnect -> songPlaces
-            notice == null || showConnect && !connectGivesWay -> 0
-            else -> (if (connectGivesWay) 1 else 0) + when {
-                notice.hidesSongTools -> songPlaces
-                song?.isDiscovery == true -> 0
-                else -> songPlaces - 1
-            }
+            !notice.hidesSongTools || message.castStays -> 0
+            else -> songPlaces + if (showConnect) 1 else 0
         }
         // Without a song the words need the room of the empty cover.
         val showsCover = !idle || maxWidth >= 440.dp
         val trackPadding = if (maxHeight < 480.dp) 6.dp else 8.dp
-        val topPadding = if (isRemote && maxHeight >= 480.dp) 12.dp else 6.dp
+        val stripPadding = if (maxHeight < 480.dp) 0.dp else 2.dp
+        val topPadding = 6.dp
         Column(Modifier.onSizeChanged { playerHeightPx = it.height }) {
-            if (controlledDevice != null) {
-                val devices = remember { MutableInteractionSource() }
-                PlaybackDeviceLabel(
-                    device = controlledDevice,
-                    playing = pb.isPlaying,
-                    away = state.awayDevice != null,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(interactionSource = devices, indication = null, role = Role.Button, onClick = onOpenConnect)
-                        .wrapContentWidth(Alignment.Start)
-                        .playerFeedback(devices, rowActive = false)
-                        .padding(horizontal = if (compact) 6.dp else 10.dp, vertical = 4.dp),
-                )
-            }
+            MusicStrip(
+                place = place,
+                // Its icon stands on the line of the cover.
+                inside = if (compact) 6.dp else 10.dp,
+                opener = opener,
+                onOpen = onOpenConnect,
+                announce = !state.showNowPlayingSheet && !state.showConnectSheet,
+                modifier = Modifier.padding(top = stripPadding),
+            )
 
             val expand = remember { MutableInteractionSource() }
             val pressing by expand.collectIsPressedAsState()
@@ -1718,16 +1799,17 @@ internal fun MiniPlayer(
                             color = colors.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.reachingBeside(if (idle) 48.dp * freePlaces else 0.dp),
+                            // The reason below is read with the title.
+                            modifier = Modifier.testTag("MiniPlayerTitle")
+                                .reachingBeside(if (idle) 48.dp * freePlaces else 0.dp)
+                                .then(if (notice is PlaybackNotice.Failed) Modifier.clearAndSetSemantics {} else Modifier),
                         )
-                        val artistStyle = if (compact) type.bodySm.copy(fontSize = 12.sp, lineHeight = 16.sp) else type.bodySm
                         PlaybackNoticeLine(
                             notice = notice,
-                            // The row reads the title already.
-                            song = "",
-                            style = artistStyle,
+                            song = pb.title,
+                            style = if (notice.hidesSongTools) message.style else artistStyle,
                             modifier = Modifier.reachingBeside(48.dp * freePlaces),
-                            waitingColor = MiniPlayerSecondary,
+                            keepsLine = notice == PlaybackNotice.Trying && !message.tryingFits,
                             announce = !state.showNowPlayingSheet,
                         ) {
                             Row(
@@ -1758,11 +1840,11 @@ internal fun MiniPlayer(
                     MiniPlayerButton(
                         rowActive = rowActive,
                         onClick = onOpenConnect,
-                        modifier = Modifier.leavesItsPlaceEmpty(connectGivesWay),
+                        modifier = Modifier.focusRequester(opener.button).leavesItsPlaceEmpty(connectGivesWay),
                     ) {
                         Icon(
                             imageVector = if (isRemote) Icons.Filled.CastConnected else Icons.Filled.Cast,
-                            contentDescription = stringResource(R.string.android_topbar_connect_cd),
+                            contentDescription = stringResource(R.string.player_devices_title),
                             tint = when {
                                 isRemote -> colors.leafText
                                 hasConnectOnline && hasSiblingDevices -> colors.leafText.copy(alpha = 0.85f)
@@ -1778,7 +1860,7 @@ internal fun MiniPlayer(
                         song = song,
                         size = DecisionSize.CIRCLES,
                         modifier = Modifier.leavesItsPlaceEmpty(notice.hidesSongTools),
-                        off = state.isDecisionOff(song),
+                        off = state.decisionsOff.of(song),
                         keepsRoom = true,
                         reachesUp = 4.dp,
                         quietHeart = MiniPlayerSecondary,
@@ -1791,6 +1873,7 @@ internal fun MiniPlayer(
                 val play = playControl(notice, pb.title, showPause)
                 MiniPlayerButton(
                     rowActive = rowActive,
+                    modifier = Modifier.switchedOff(state.awayDevice != null),
                     enabled = play.enabled,
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1820,7 +1903,7 @@ internal fun MiniPlayer(
             }
         }
         SeamLightBar(
-            active = pb.isBuffering || state.activeAcquisitionsCount > 0,
+            active = pb.isBuffering || notice == PlaybackNotice.Trying || state.activeAcquisitionsCount > 0,
             modifier = Modifier.padding(horizontal = 16.dp),
         )
     }

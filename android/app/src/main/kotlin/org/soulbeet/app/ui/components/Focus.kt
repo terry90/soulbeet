@@ -1,6 +1,10 @@
 package org.soulbeet.app.ui.components
 
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalInputModeManager
 
 /**
  * Moves the focus to the target. While it is not laid out (a row a lazy list has scrolled past, a
@@ -16,3 +20,14 @@ internal fun FocusRequester.requestFocusIfPresent(): Boolean =
         if ("FocusRequester is not initialized" !in e.message.orEmpty()) throw e
         false
     }
+
+/**
+ * For a press whose answer moves the focus. A button takes none from a finger, so what had it before
+ * would look like what the listener went to after the press. With keys the button itself has it.
+ */
+@Composable
+internal fun letsGoOfFocus(): () -> Unit {
+    val focus = LocalFocusManager.current
+    val input = LocalInputModeManager.current
+    return { if (input.inputMode == InputMode.Touch) focus.clearFocus() }
+}

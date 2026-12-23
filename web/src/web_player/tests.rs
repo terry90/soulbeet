@@ -16,9 +16,28 @@ use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::navidrome::DiscoveryTrack;
 use shared::replaygain::{ReplayGainInfo, ReplayGainMode};
 use ui::{
-    AcquireStageBadge, ConnectHubStatus, PendingDropQueue, PlaybackStatus, PlayerState,
-    PlayerTrack, RepeatMode,
+    AcquireStageBadge, ConnectHubStatus, PendingDropQueue, PlaybackFailure, PlaybackStatus,
+    PlayerState, PlayerTrack, Recovery, RepeatMode,
 };
+
+#[test]
+fn another_device_can_pause_a_song_that_is_tried_again() {
+    for (status, playing) in [
+        (PlaybackStatus::Playing, true),
+        (PlaybackStatus::Buffering, true),
+        (PlaybackStatus::Recovering(Recovery::Automatic), true),
+        (PlaybackStatus::Recovering(Recovery::Retry), true),
+        // A tab that opens again must not take over from the device that plays.
+        (PlaybackStatus::Loading, false),
+        (PlaybackStatus::Paused, false),
+        (PlaybackStatus::Error(PlaybackFailure::Load), false),
+    ] {
+        let mut state = PlayerState::default();
+        state.status = status;
+        let shown = build_connect_snapshot_from_parts(&state, 0.0, 200.0, 1_000);
+        assert_eq!(shown.is_playing, playing, "{:?}", state.status);
+    }
+}
 
 #[test]
 fn connect_device_visible_equality_ignores_keepalive_timestamps() {
@@ -48,6 +67,8 @@ fn connect_device_visible_equality_ignores_keepalive_timestamps() {
             active_play: None,
             updated_at_unix: 100,
             updated_at_ms: 100_000,
+            receipt: None,
+            moved_away: false,
             shuffle: false,
             repeat_mode: ConnectRepeatMode::Off,
             muted: false,
@@ -202,6 +223,7 @@ fn pending_acquire(catalog: &str, play: bool, device: Option<&str>) -> AcquireTr
             release_mbid: Some("release-1".into()),
             duration_s: Some(308),
             prefer_fast: false,
+            play_now: Some(false),
         },
         Some(catalog.into()),
         play,
@@ -290,6 +312,36 @@ fn acquire_key_distinguishes_deezer_tracks_without_mbid_and_correlates_ws_events
 }
 
 #[test]
+fn a_song_is_asked_for_once_until_it_is_there_or_has_failed() {
+    use super::studio_context::begin_acquire;
+    let ask = || pending_acquire("id", true, None);
+    let mut states = HashMap::new();
+    let first = ask();
+    let request = first.request.clone();
+    assert!(begin_acquire(&mut states, "track", first));
+    assert!(!begin_acquire(&mut states, "track", ask()), "a double click");
+    assert!(std::rc::Rc::ptr_eq(&states["track"].request, &request));
+    assert!(begin_acquire(&mut states, "other", ask()));
+    let error = Err("Could not start the download.".into());
+    assert!(apply_acquire_response(&mut states, "track", &request, error, None).is_none());
+    assert!(begin_acquire(&mut states, "track", ask()));
+}
+
+#[test]
+fn what_was_chosen_at_the_press_comes_with_a_song_that_is_there() {
+    let mut state = pending_acquire("id", true, None);
+    state.music_choice = Some((7, None));
+    let request = state.request.clone();
+    let mut states = HashMap::from([("track".into(), state)]);
+    let started = started_acquire("a");
+    assert!(apply_acquire_response(&mut states, "track", &request, Ok(started), None).is_none());
+    assert!(matches!(
+        apply_acquire_event(&mut states, ready_event("a"), None),
+        Some(AcquireEffect::Play { key, music_choice: Some((7, None)), .. }) if key == "track"
+    ));
+}
+
+#[test]
 fn add_to_library_cannot_replace_the_local_or_another_tabs_remote_queue() {
     let add = pending_acquire("id", false, None);
     let request = add.request.clone();
@@ -350,8 +402,6 @@ fn only_the_current_submission_on_the_original_device_may_play_an_owned_track() 
 
 #[test]
 fn retry_keeps_the_original_library_request_and_quality_choice_without_playback() {
-    use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
-
     let mut add = pending_acquire("id", false, Some("car"));
     std::rc::Rc::make_mut(&mut add.request).recording_mbid = Some("recording-1".into());
     let request = add.request.clone();
@@ -418,7 +468,7 @@ fn retry_keeps_the_original_library_request_and_quality_choice_without_playback(
     assert!(apply_acquire_event(&mut states, ready_event("third"), target).is_none());
     let effect =
         apply_acquire_response(&mut states, "track", &third, Ok(started_acquire("third")), target);
-    assert!(matches!(effect, Some(AcquireEffect::Toast(_))));
+    assert!(matches!(effect, Some(AcquireEffect::Added { .. })));
     assert!(states.is_empty());
 }
 
@@ -1351,6 +1401,8 @@ fn claim_active_suppression_and_playback_updated_prevent_snap_back() {
         active_play: None,
         updated_at_unix: 1_700_000_000,
         updated_at_ms: 1_700_000_000_000,
+        receipt: None,
+        moved_away: false,
         shuffle: false,
         repeat_mode: ConnectRepeatMode::Off,
         muted: false,
@@ -1378,12 +1430,9 @@ fn claim_active_suppression_and_playback_updated_prevent_snap_back() {
     };
 
     // 1. User clicks ClaimActive while desktop-1 is active -> suppress auto-remote for desktop-1.
-    let suppressed = resolve_claim_active_suppression(
-        &[desktop_active.clone(), web_idle.clone()],
-        "web-1",
-        Some("desktop-1"),
-    );
-    assert_eq!(suppressed.as_deref(), Some("desktop-1"));
+    let mut left = ui::LeftDevices::default();
+    left.leave(&[desktop_active.clone(), web_idle.clone()], "web-1", Some("desktop-1"));
+    assert!(left.has("desktop-1"));
 
     // 2. In-flight PlaybackUpdated from desktop-1 before DeviceList confirms ClaimActive:
     //    blocked by suppression!
@@ -1393,7 +1442,7 @@ fn claim_active_suppression_and_playback_updated_prevent_snap_back() {
         &desktop_active,
         &playing_snap,
         false,
-        suppressed.as_deref(),
+        &left,
     ));
 
     // 3. Server sends DeviceList confirming active_device_id == web-1 -> active_remote is None
@@ -1402,14 +1451,10 @@ fn claim_active_suppression_and_playback_updated_prevent_snap_back() {
     desktop_inactive.is_active = false;
     let mut web_active = web_idle.clone();
     web_active.is_active = true;
-    assert!(
-        resolve_active_remote_device(
-            &[desktop_inactive.clone(), web_active],
-            Some("web-1"),
-            "web-1"
-        )
-        .is_none()
-    );
+    let confirmed = [desktop_inactive.clone(), web_active];
+    assert!(resolve_active_remote_device(&confirmed, Some("web-1"), "web-1").is_none());
+    left.hear(&confirmed);
+    assert_eq!(left, ui::LeftDevices::default());
 
     // 4. Late in-flight PlaybackUpdated { is_playing: true } from non-active desktop-1
     //    (awaiting pause ack) even after suppression cleared -> blocked because !dev.is_active!
@@ -1419,7 +1464,7 @@ fn claim_active_suppression_and_playback_updated_prevent_snap_back() {
         &desktop_inactive,
         &playing_snap,
         false,
-        None,
+        &left,
     ));
 
     // 5. Genuine active remote device playing without suppression -> auto-enters Remote Control Mode.
@@ -1429,7 +1474,7 @@ fn claim_active_suppression_and_playback_updated_prevent_snap_back() {
         &desktop_active,
         &playing_snap,
         false,
-        None,
+        &left,
     ));
 }
 
@@ -1508,7 +1553,7 @@ fn remote_queue_edits_during_transfer_follow_the_original_occurrence() {
     let mut snapshot = build_connect_snapshot_from_parts(&state, 0.0, 0.0, 0);
     snapshot.queue_window_start = 100;
     let mut edits = ui::ConnectQueueEdits::default();
-    edits.begin_load(1);
+    edits.begin_move(1, snapshot.queue_window_start, snapshot.queue_song_ids.clone());
     let transfer = PendingConnectTransfer::hydrating(1, snapshot);
     for cmd in [
         ConnectCommand::JumpToQueueIndex { index: 103 },
@@ -1521,7 +1566,6 @@ fn remote_queue_edits_during_transfer_follow_the_original_occurrence() {
         assert!(PendingConnectTransfer::defer_remote_index(
             &mut edits,
             1,
-            transfer.hydrating_snapshot(1).unwrap(),
             &cmd
         ));
     }
@@ -1698,6 +1742,8 @@ fn snapshots_visibly_equal_detects_queue_window_offset_changes() {
         active_play: None,
         updated_at_unix: 1_700_000_000,
         updated_at_ms: 1_700_000_000_000,
+        receipt: None,
+        moved_away: false,
         shuffle: false,
         repeat_mode: ConnectRepeatMode::Off,
         muted: false,
@@ -1925,14 +1971,14 @@ fn transfer_slots_survive_injected_active_track_and_translate_following_edits() 
     state.hydrate_restored_session(hydrated, cursor, PlaybackStatus::Playing);
 
     let mut edits = ui::ConnectQueueEdits::default();
-    edits.begin_load(1);
+    edits.begin_move(1, snapshot.queue_window_start, snapshot.queue_song_ids.clone());
     for cmd in [
         ConnectCommand::RemoveFromQueue { index: 12, song_id: None }, // "c" after injection point
         ConnectCommand::JumpToQueueIndex { index: 13 }, // "d" after injection point
         ConnectCommand::JumpToQueueIndex { index: 10 }, // "a" before injection point
     ] {
         assert!(PendingConnectTransfer::defer_remote_index(
-            &mut edits, 1, &snapshot, &cmd
+            &mut edits, 1, &cmd
         ));
     }
 
@@ -2097,7 +2143,6 @@ fn transfer_hydration_preserves_receipt_order_across_uncached_enqueue_and_deferr
     assert!(PendingConnectTransfer::defer_remote_index(
         &mut edits,
         7,
-        &snapshot,
         &ConnectCommand::JumpToQueueIndex { index: 52 }, // Receipt 2: jump to "c"
     ));
     assert!(PendingConnectTransfer::defer_local(
@@ -2396,9 +2441,9 @@ fn a_named_remove_command_during_a_transfer_finds_the_song_or_does_nothing() {
         (101, "gone", None),
     ] {
         let mut edits = ui::ConnectQueueEdits::default();
-        edits.begin_load(1);
+        edits.begin_move(1, snapshot.queue_window_start, snapshot.queue_song_ids.clone());
         let command = ConnectCommand::RemoveFromQueue { index, song_id: Some(song.into()) };
-        assert!(PendingConnectTransfer::defer_remote_index(&mut edits, 1, &snapshot, &command));
+        assert!(PendingConnectTransfer::defer_remote_index(&mut edits, 1, &command));
         let waiting: Vec<_> = removed.map(PlayerCommand::RemoveFromQueue).into_iter().collect();
         assert_eq!(edits.finish_load(1, 1), waiting, "{song} at {index}");
     }
@@ -2412,9 +2457,8 @@ fn the_real_favorite_and_rating_of_a_song_on_another_device_are_shown() {
         favorite.rating = 4;
     }
     let shown = |snapshot: PlaybackSnapshot| {
-        let told = snapshot.clone();
         let (mut mirrored, _, _, _) = build_mirrored_player_state(&device_with(snapshot), None, 0);
-        fill_favorites(&mut mirrored, Some(&told), &favorites);
+        fill_favorites(mirrored.queue.iter_mut().chain(&mut mirrored.current_track), &favorites);
         let current = mirrored.current_track.clone().unwrap();
         assert_eq!((mirrored.queue[0].starred, mirrored.queue[0].rating), (current.starred, current.rating));
         let marks: Vec<_> = mirrored.queue.iter().map(|t| (t.starred, t.rating)).collect();
@@ -2437,6 +2481,30 @@ fn the_real_favorite_and_rating_of_a_song_on_another_device_are_shown() {
     older.queue_tracks.clear();
     (older.starred, older.rating) = (Some(true), Some(9));
     assert_eq!(shown(older)[0], (true, 5));
+}
+
+#[test]
+fn a_song_from_another_device_is_not_told_as_a_no_until_its_heart_and_stars_are_known() {
+    let item = playing_there("a").queue_tracks.remove(0);
+    let mut state = PlayerState::default();
+    let song = connect_queue_item_to_player_track(&item, false);
+    state.hydrate_restored_session(vec![song], 0, PlaybackStatus::Playing);
+    let told = |state: &PlayerState| {
+        let snapshot = build_connect_snapshot_from_parts(state, 0.0, 0.0, 0);
+        (snapshot.starred, snapshot.rating)
+    };
+    assert_eq!(told(&state), (None, None));
+
+    state.apply_curation_update("a", Some(false), None, false);
+    assert_eq!(told(&state), (Some(false), None), "only what was decided here");
+
+    let mut known = songs("a").remove(0);
+    (known.starred, known.rating) = (true, 3);
+    state.tell_untold(&known);
+    assert_eq!(told(&state), (Some(false), Some(3)));
+
+    let kept = PersistedPlayerTrack::from(&connect_queue_item_to_player_track(&item, false));
+    assert_eq!(kept.into_player_track().told_heart(), None, "also after a reload");
 }
 
 #[test]

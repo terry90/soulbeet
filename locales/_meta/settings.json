@@ -470,17 +470,17 @@
   "settings.notifications.status_pending": {
     "slot": "setting_description",
     "max_chars": 104,
-    "context": "Browser alerts for shared music"
-  },
-  "settings.notifications.allow": {
-    "slot": "setting_description",
-    "max_chars": 32,
-    "context": "Browser alerts for shared music"
+    "context": "Beside the switch for shared music alerts, while the browser itself asks for the permission"
   },
   "settings.notifications.status_failed": {
     "slot": "setting_description",
     "max_chars": 96,
     "context": "Browser alerts for shared music"
+  },
+  "settings.notifications.turn_on_failed": {
+    "slot": "setting_description",
+    "max_chars": 80,
+    "context": "Browser alerts for shared music, never longer than the text for a failed check"
   },
   "settings.notifications.save_failed": {
     "slot": "setting_description",
@@ -890,6 +890,12 @@
     "slot": "setting_description",
     "max_chars": 64,
     "context": "Listener settings"
+  },
+  "settings.navidrome_creds.connecting": {
+    "slot": "button",
+    "max_chars": 24,
+    "context": "Word for a connection that is being made, also in the place of Offline only until the server answers",
+    "android": "app"
   },
   "settings.advanced.reset_device": {
     "slot": "setting_description",

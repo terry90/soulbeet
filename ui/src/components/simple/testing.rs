@@ -2,7 +2,9 @@
 
 use std::{any::Any, rc::Rc};
 
-use dioxus::core::{AttributeValue, ElementId, Mutation};
+use dioxus::core::{
+    AttributeValue, DynamicNode, ElementId, Mutation, TemplateAttribute, TemplateNode, VNode,
+};
 use dioxus::html::{
     geometry::PixelsSize, Code, Location, PlatformEventData, SerializedFocusData,
     SerializedFormData, SerializedFormObject, SerializedKeyboardData, SerializedMouseData,
@@ -14,14 +16,58 @@ use futures::FutureExt;
 /// The elements of a freshly built `dom` that listen for `name`, in
 /// document order.
 pub(crate) fn listeners(dom: &mut VirtualDom, name: &str) -> Vec<ElementId> {
-    dom.rebuild_to_vec()
-        .edits
-        .into_iter()
+    listening_to(&dom.rebuild_to_vec().edits, name)
+}
+
+/// The elements in what was rendered that listen for `name`.
+pub(crate) fn listening_to(edits: &[Mutation], name: &str) -> Vec<ElementId> {
+    (edits.iter())
         .filter_map(|edit| match edit {
-            Mutation::NewEventListener { name: n, id } if n == name => Some(id),
+            Mutation::NewEventListener { name: n, id } if n == name => Some(*id),
             _ => None,
         })
         .collect()
+}
+
+/// The elements that listen for `name` now, in the order of the page. A page is built from back to
+/// front, so `listeners` only has this order for a list of equal parts.
+pub(crate) fn listening_now(dom: &VirtualDom, name: &str) -> Vec<ElementId> {
+    fn node(dom: &VirtualDom, vnode: &VNode, part: &TemplateNode, name: &str, found: &mut Vec<ElementId>) {
+        match part {
+            TemplateNode::Element { attrs, children, .. } => {
+                for attr in attrs.iter() {
+                    let TemplateAttribute::Dynamic { id } = attr else {
+                        continue;
+                    };
+                    let listens = |attr: &Attribute| {
+                        attr.name == name && matches!(attr.value, AttributeValue::Listener(_))
+                    };
+                    if vnode.dynamic_attrs[*id].iter().any(listens) {
+                        found.extend(vnode.mounted_dynamic_attribute(*id, dom));
+                    }
+                }
+                children.iter().for_each(|child| node(dom, vnode, child, name, found));
+            }
+            TemplateNode::Dynamic { id } => match &vnode.dynamic_nodes[*id] {
+                DynamicNode::Component(component) => {
+                    if let Some(scope) = component.mounted_scope(*id, vnode, dom) {
+                        page(dom, scope.root_node(), name, found);
+                    }
+                }
+                DynamicNode::Fragment(parts) => {
+                    parts.iter().for_each(|part| page(dom, part, name, found));
+                }
+                DynamicNode::Text(_) | DynamicNode::Placeholder(_) => {}
+            },
+            TemplateNode::Text { .. } => {}
+        }
+    }
+    fn page(dom: &VirtualDom, vnode: &VNode, name: &str, found: &mut Vec<ElementId>) {
+        (vnode.template.roots.iter()).for_each(|root| node(dom, vnode, root, name, found));
+    }
+    let mut found = Vec::new();
+    page(dom, dom.base_scope().root_node(), &format!("on{name}"), &mut found);
+    found
 }
 
 /// Runs what is pending until nothing is left to do.
@@ -135,18 +181,82 @@ pub(crate) fn click_and_find(
 /// Runs what is pending and returns the elements it rendered that listen for `name`, in document
 /// order.
 pub(crate) fn settle_and_find(dom: &mut VirtualDom, name: &str) -> Vec<ElementId> {
-    let mut found = Vec::new();
+    listening_to(&settle_to_vec(dom), name)
+}
+
+/// Runs what is pending and returns what it changed on the page.
+pub(crate) fn settle_to_vec(dom: &mut VirtualDom) -> Vec<Mutation> {
+    let mut edits = Vec::new();
     loop {
-        let rendered = dom.render_immediate_to_vec();
-        found.extend(rendered.edits.into_iter().filter_map(|edit| match edit {
-            Mutation::NewEventListener { name: n, id } if n == name => Some(id),
-            _ => None,
-        }));
+        edits.extend(dom.render_immediate_to_vec().edits);
         if dom.wait_for_work().now_or_never().is_none() {
             break;
         }
     }
-    found
+    edits
+}
+
+/// Reports `text` as what the field `target` holds now, as typing does, and returns what that
+/// changed on the page.
+pub(crate) fn type_text(dom: &mut VirtualDom, target: ElementId, text: &str) -> Vec<Mutation> {
+    dioxus::html::set_event_converter(Box::new(dioxus::html::SerializedHtmlEventConverter));
+    let data = PlatformEventData::new(Box::new(SerializedFormData::new(text.to_string(), vec![])));
+    let event = Event::new(Rc::new(data) as Rc<dyn Any>, true);
+    dom.runtime().handle_event("input", event, target);
+    settle_to_vec(dom)
+}
+
+/// The buttons of a freshly built `dom`, found by the name they are read out by.
+pub(crate) struct Buttons(Vec<(ElementId, String)>);
+
+impl Buttons {
+    pub(crate) fn of(dom: &mut VirtualDom) -> Self {
+        let mut found = Self(Vec::new());
+        found.add(dom.rebuild_to_vec().edits);
+        loop {
+            found.add(dom.render_immediate_to_vec().edits);
+            if dom.wait_for_work().now_or_never().is_none() {
+                return found;
+            }
+        }
+    }
+
+    fn add(&mut self, edits: Vec<Mutation>) {
+        for edit in &edits {
+            if let Mutation::NewEventListener { name, id } = edit {
+                if name == "click" && self.0.iter().all(|(known, _)| known != id) {
+                    self.0.push((*id, String::new()));
+                }
+            }
+        }
+        for edit in edits {
+            let Mutation::SetAttribute { name: "aria-label", value: AttributeValue::Text(label), id, .. } = edit else {
+                continue;
+            };
+            if let Some((_, name)) = self.0.iter_mut().find(|(known, _)| *known == id) {
+                *name = label;
+            }
+        }
+    }
+
+    pub(crate) fn every(&self) -> Vec<ElementId> {
+        self.0.iter().map(|(id, _)| *id).collect()
+    }
+
+    pub(crate) fn all(&self, name: &str) -> Vec<ElementId> {
+        self.0.iter().filter(|(_, known)| known == name).map(|(id, _)| *id).collect()
+    }
+
+    pub(crate) fn named(&self, name: &str) -> ElementId {
+        let found = self.all(name);
+        assert_eq!(found.len(), 1, "{name}: {:?}", self.0);
+        found[0]
+    }
+
+    /// Those that are read out by the words inside them.
+    pub(crate) fn unnamed(&self) -> Vec<ElementId> {
+        self.all("")
+    }
 }
 
 /// Fires a change at `target`, as a radio sends when it is chosen, and

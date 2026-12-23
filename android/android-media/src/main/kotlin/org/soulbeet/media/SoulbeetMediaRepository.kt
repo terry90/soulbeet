@@ -161,6 +161,9 @@ class SoulbeetMediaRepository {
     /** Keys of what was taken out of the queue and can still return to it. */
     val queueCuts: StateFlow<Set<String>> = _queueCuts.asStateFlow()
 
+    /** Another device that this phone controls. The notification shows it in place of the player here. */
+    val elsewhere = MutableStateFlow<ElsewherePlayback?>(null)
+
     /** Told when somebody chooses what plays in the car, on a headset, the notification or the widget. */
     @Volatile
     var onMusicChosen: (() -> Unit)? = null
@@ -169,9 +172,9 @@ class SoulbeetMediaRepository {
     val mixesSyncVersion: StateFlow<Long> = _mixesSyncVersion.asStateFlow()
 
     // Only an open app can show it, so a late reader gets nothing.
-    private val _skippedToSaved = MutableSharedFlow<String>(extraBufferCapacity = 1)
-    /** The title of a song that was left for a saved one. */
-    val skippedToSaved: SharedFlow<String> = _skippedToSaved.asSharedFlow()
+    private val _skippedToSaved = MutableSharedFlow<SkippedSong>(extraBufferCapacity = 1)
+    /** A song that was left for a saved one. */
+    val skippedToSaved: SharedFlow<SkippedSong> = _skippedToSaved.asSharedFlow()
 
     private val _localeVersion = MutableStateFlow(0L)
     val localeVersion: StateFlow<Long> = _localeVersion.asStateFlow()
@@ -181,6 +184,9 @@ class SoulbeetMediaRepository {
     // After an idle seek to zero Media3 keeps the old segment length until it prepares again.
     @Volatile internal var awaitingFullStream = false
     @Volatile var sequentialTrackId: String? = null
+        internal set
+    /** Nothing of the current song is loaded any more. A new place waits for the next start. */
+    @Volatile var sourceLost = false
         internal set
 
     fun setStreamBaseOffsetMs(offsetMs: Long) {
@@ -551,10 +557,16 @@ class SoulbeetMediaRepository {
 
     fun setOfflineOnly(offlineOnly: Boolean) {
         _playbackState.update { it.copy(offlineOnly = offlineOnly) }
+        if (!offlineOnly) forgetFailure(PlaybackFailure.OFFLINE_ONLY)
     }
 
-    fun reportSkippedToSaved(title: String) {
-        _skippedToSaved.tryEmit(title)
+    /** [cause] stopped being true, so the song waits for Play like any other. */
+    fun forgetFailure(cause: PlaybackFailure) {
+        _playbackState.update { if (it.notice == PlaybackNotice.Failed(cause)) it.copy(notice = null) else it }
+    }
+
+    fun reportSkippedToSaved(song: SkippedSong) {
+        _skippedToSaved.tryEmit(song)
     }
 
     /** While another device plays, a failure from here is not shown. */
@@ -604,6 +616,7 @@ class SoulbeetMediaRepository {
     fun reset() {
         endlessGeneration.incrementAndGet()
         sequentialTrackId = null
+        sourceLost = false
         awaitingFullStream = false
         _streamBaseOffsetMs.value = 0L
         _playbackState.value = MediaPlaybackUiState()

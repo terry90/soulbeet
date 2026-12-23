@@ -696,6 +696,7 @@ impl FileEntry {
             library_check: None,
             import_sent: false,
             check_sent: false,
+            asked_album: None,
         };
         match failure {
             Some(failure) if pending => crate::download::DownloadProgress {

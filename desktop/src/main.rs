@@ -29,27 +29,27 @@ use std::collections::HashSet;
 use client_core::{ShareTrackEntry, ShareTracksRequest, ShareTracksResponse};
 use dioxus::prelude::*;
 use dioxus_desktop::{Config, LogicalSize, WindowBuilder};
-use shared::client::ConnectDevice;
 use soulbeet_i18n::{use_i18n, Translator};
 use tracing_subscriber::EnvFilter;
 use ui::{
-    use_player, AlbumDeleteGuardModal, CommandPalette, DrawerTab,
-    IconDisc3, IconListMusic, IconMusic, IconPlus, IconShare2, ListHint, Modal,
-    MultiListenerGuardModal, PaletteCategory, PaletteCommand, PickNoticeCard, ShareButton,
-    ShareModalTarget, ShareOutcome, SharePeople, SharePeopleState, SharePerson, ShortcutsModal,
-    SongDecision, StudioMobileNav, StudioNavSection, StudioPlayerBar, StudioRightDrawer,
-    StudioSidebar, StudioTopBar,
+    use_player, AlbumDeleteGuardModal, CommandPalette, ConfirmModal, DrawerTab, IconDisc3,
+    IconListMusic, IconMusic, IconPlus, IconShare2, ListHint, LiveShareCard, Modal, MoveMusic,
+    MultiListenerGuardModal, NotificationsDrawer, PaletteCategory, PaletteCommand, PickNoticeCard,
+    ShareButton, ShareModalTarget, ShareOutcome, SharePeople, SharePeopleState, SharePerson,
+    SharedSongs, ShortcutsModal, SongDecision, StudioMobileNav, StudioNavSection, StudioPlayerBar,
+    StudioRightDrawer, StudioSidebar, StudioTopBar,
 };
 
 use crate::assets::StudioAssets;
 use crate::audio_mpv::ensure_c_numeric_locale;
 use crate::desktop_state::{
-    fail_closed_guard_preview, play_inspected, use_desktop_studio, DesktopConfig,
-    DesktopStudioProvider, PlaylistAddition,
+    fail_closed_guard_preview, play_inspected, use_desktop_studio, use_shared_songs_requests,
+    DesktopConfig, DesktopStudioProvider, PlaylistAddition,
 };
 use crate::views::settings::{settings_commands, SettingsTarget};
 use crate::views::{
-    care_command, ActivityTab, ActivityView, DesktopTransfersDrawer, DiscoverView, HomeView,
+    care_command, ActivityTab, ActivityView, CatalogEditions, DesktopTransfersDrawer, DiscoverView,
+    HomeView,
     LibraryView, SearchView, SettingsView, SetupView,
 };
 use crate::window_chrome::DesktopWindowFrame;
@@ -152,7 +152,12 @@ fn DesktopShell() -> Element {
     views::home::use_resume_recorder(studio, player);
     let mut transfers_open = use_signal(|| false);
     let picks = source_picks::use_source_picks(transfers_open);
-    views::search::use_search_place();
+    let mut settings_target = use_signal(|| None::<SettingsTarget>);
+    ui::use_search_commands_provider();
+    views::search::use_catalog(use_callback(move |()| {
+        settings_target.set(Some(SettingsTarget::Library));
+        studio.active_section.set(StudioNavSection::Settings);
+    }));
     // Menu bar status item and app menu "Mini Player" (Shift+Cmd+M). Unconditional on every
     // render: the cfg is compile time, so the hook order never changes.
     #[cfg(target_os = "macos")]
@@ -162,6 +167,7 @@ fn DesktopShell() -> Element {
     let active_section = (studio.active_section)();
     let active_drawer = (studio.active_drawer)();
     let offline_only = player.offline_only();
+    let offline_shown = studio.offline.shown(offline_only);
     let sync_st = studio.sync_status.read().clone();
     let transfers_snap = studio.transfers_snapshot.read().clone();
     let total_active_badge =
@@ -182,8 +188,9 @@ fn DesktopShell() -> Element {
     let sound_profile_offline = (studio.inspector_sound_profile_offline)();
     let mut save_queue_ids = use_signal(|| None::<Vec<String>>);
     let mut shortcuts_open = use_signal(|| false);
-    let mut settings_target = use_signal(|| None::<SettingsTarget>);
     let mut transfers_toggle = use_signal(|| None);
+    let shared_songs = studio.inbox.songs.read().clone();
+    let shared_songs_requests = use_shared_songs_requests();
     let navigate = use_callback(move |section: StudioNavSection| {
         settings_target.set(None);
         studio.activity_tab.set(ActivityTab::default());
@@ -226,15 +233,17 @@ fn DesktopShell() -> Element {
         }
     });
 
-    let mut palette_commands = build_palette_commands_localized(
-        offline_only,
-        mini_open,
-        cfg.replaygain,
+    let mut palette_commands = build_palette_commands(offline_only, mini_open, cfg.replaygain, t);
+    let controlled_name = player.remote_device_name().unwrap_or_default();
+    palette_commands.extend(ui::device_commands(
+        t,
+        ui::ThisDevice::Computer,
+        &studio.device_moves.known(),
         &connect_devices,
         &cfg.device_id,
-        controlled_device_id.as_deref(),
-        t,
-    );
+        controlled_device_id.as_deref().map(|id| (id, controlled_name.as_str())),
+        player.snapshot().song_to_move().is_some(),
+    ));
 
     if let Some(track) = player.current_track() {
         palette_commands.extend(PaletteCommand::decisions(t, &track));
@@ -407,12 +416,19 @@ fn DesktopShell() -> Element {
                         shortcuts_open.set(false);
                     } else if *st.cmdk_open.peek() {
                         st.cmdk_open.set(false);
+                    } else if st.offline.has_question() {
+                        st.offline.close_question();
                     } else if st.share_modal.peek().is_some() {
                         if !*st.share_submitting.peek() {
                             st.share_modal.set(None);
                         }
                     } else if st.guard_modal_track.peek().is_some() {
                         st.guard_modal_track.set(None);
+                    } else if *st.inbox.is_open.peek() {
+                        // Its own menu closes first, and its window by itself.
+                        if !native_dialog_open {
+                            st.inbox.close();
+                        }
                     } else if *transfers_open.peek() {
                         // A dialog over the drawer closes by itself.
                         if !native_dialog_open {
@@ -429,7 +445,10 @@ fn DesktopShell() -> Element {
 
                 match key {
                     "?" => shortcuts_open.toggle(),
-                    "/" => st.active_section.set(StudioNavSection::Search),
+                    "/" => {
+                        st.active_section.set(StudioNavSection::Search);
+                        ui::focus_search_field();
+                    }
                     " " => player.toggle_play_pause(),
                     "ArrowUp" => {
                         let cur = player.state_signal().peek().volume;
@@ -504,9 +523,8 @@ fn DesktopShell() -> Element {
                 StudioSidebar {
                     active: active_section,
                     on_navigate: navigate,
-                    offline_only,
-                    on_toggle_offline: move |next| player.set_offline_only(next),
-                    show_offline_toggle: true,
+                    offline: offline_shown,
+                    on_go_online: move |()| player.set_offline_only(false),
                     active_transfers_count: total_active_badge,
                     needs_attention_count: needs_attention_badge,
                     playlists: sidebar_playlists,
@@ -521,12 +539,17 @@ fn DesktopShell() -> Element {
                 div { class: "relative flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden",
                     StudioTopBar {
                         active: active_section,
-                        offline_only,
-                        on_toggle_offline: move |next| player.set_offline_only(next),
-                        show_offline_toggle: true,
+                        offline: Some(offline_shown),
+                        on_go_online: move |()| player.set_offline_only(false),
                         hide_search_bar: active_section == StudioNavSection::Search,
                         on_open_palette: move |_| studio.cmdk_open.set(true),
                         on_open_downloads: move |_| transfers_open.toggle(),
+                        unread_notifications: studio.inbox.unread(),
+                        notifications_open: (studio.inbox.is_open)(),
+                        on_toggle_notifications: Some(EventHandler::new(move |_| studio.inbox.toggle())),
+                        on_notifications_toggle_mounted: Some(EventHandler::new(move |bell| {
+                            studio.inbox.bell.set(Some(bell));
+                        })),
                         on_downloads_toggle_mounted: move |toggle| transfers_toggle.set(Some(toggle)),
                         on_open_settings: Some(EventHandler::new(move |_| {
                             settings_target.set(None);
@@ -546,20 +569,6 @@ fn DesktopShell() -> Element {
                             StudioNavSection::Library => rsx! { LibraryView { settings: settings_target } },
                             StudioNavSection::Activity => rsx! { ActivityView {} },
                             StudioNavSection::Settings => rsx! { SettingsView { target: settings_target } },
-                        }
-                    }
-
-                    div {
-                        class: "absolute right-[24px] w-[384px] z-40",
-                        // Above the bar of the page, which is only there with the page.
-                        style: if active_section == StudioNavSection::Search {
-                            "bottom: {picks.pick.bar_height() + 16.0}px"
-                        } else {
-                            "bottom: 16px"
-                        },
-                        PickNoticeCard {
-                            notice: picks.notice,
-                            on_view_transfers: move |_| picks.view_transfers(),
                         }
                     }
                 }
@@ -663,7 +672,29 @@ fn DesktopShell() -> Element {
                 return_focus_to: transfers_toggle,
                 on_open_activity: move |()| studio.open_activity(ActivityTab::Transfers),
             }
-            ui::UndoNotices { place: ui::UndoPlace::Page, class: "beet-undo-page" }
+            NotificationsDrawer {
+                inbox: studio.inbox,
+                covers: ui::CoverArtMode::Desktop,
+                offline: offline_shown,
+                on_go_online: move |()| player.set_offline_only(false),
+            }
+            LiveShareCard { inbox: studio.inbox }
+            if let Some(request) = shared_songs {
+                SharedSongs {
+                    key: "{request:?}",
+                    inbox: studio.inbox,
+                    request,
+                    requests: shared_songs_requests,
+                    covers: ui::CoverArtMode::Desktop,
+                    on_open_album: move |id| studio.open_album_detail(id),
+                }
+            }
+            ui::PageNotices {
+                PickNoticeCard {
+                    notice: picks.notice,
+                    on_view_transfers: move |_| picks.view_transfers(),
+                }
+            }
 
             // Persistent 84px Studio Bottom Player Bar (+ Desktop Mini-Player Pop-Out)
             StudioPlayerBar {
@@ -702,15 +733,15 @@ fn DesktopShell() -> Element {
                 on_rate: move |(track, rating)| studio.rate_track(player, track, rating),
                 on_share: move |track| studio.open_share_track(&track),
                 on_add_to_playlist: move |track| studio.open_add_to_playlist(track),
-                on_claim_active_device: Some(EventHandler::new(move |_| {
-                    studio.claim_connect_active(player);
-                })),
-                on_transfer_to_device: Some(EventHandler::new(move |dev_id| {
-                    studio.transfer_playback_to(player, dev_id);
-                })),
-                on_control_device: Some(EventHandler::new(move |dev_id| {
-                    studio.set_controlled_device(player, dev_id);
-                })),
+                this_device: ui::ThisDevice::Computer,
+                own_device_name: cfg.device_name.clone(),
+                moves: studio.device_moves,
+                on_device: move |act| studio.moving(player).does(act),
+                on_open_status: move |()| {
+                    settings_target.set(Some(SettingsTarget::Account));
+                    studio.active_section.set(StudioNavSection::Settings);
+                },
+                on_go_online: move |()| player.set_offline_only(false),
                 on_rename_device: Some(EventHandler::new(move |name| {
                     studio.rename_connect_device(name);
                 })),
@@ -732,6 +763,8 @@ fn DesktopShell() -> Element {
 
             ui::FloatingNotice { notices: studio.notices }
             desktop_state::ImportNotice {}
+
+            CatalogEditions {}
 
             // Shared Add-to-Playlist Picker Modal
             if let Some(songs) = studio.collections.add_to_playlist.read().clone() {
@@ -764,6 +797,15 @@ fn DesktopShell() -> Element {
                             },
                         }
                     }
+                }
+            }
+
+            if let Some(question) = studio.offline.question() {
+                ConfirmModal {
+                    message: question.words(t),
+                    confirm_label: t.modal_offline_turn_on().to_string(),
+                    on_confirm: move |_| studio.agree_to_offline_only(player),
+                    on_cancel: move |_| studio.offline.close_question(),
                 }
             }
 
@@ -849,13 +891,11 @@ fn DesktopShell() -> Element {
                             let next = studio.config.peek().replaygain.cycle();
                             studio.set_replaygain(next);
                         }
-                        "mode.offline" => player.toggle_offline_only(),
+                        "mode.offline" => player.set_offline_only(!offline_only),
                         "sync.now" => studio.sync_now(false),
                         "drawer.queue" => studio.toggle_drawer(DrawerTab::Queue),
                         "drawer.lyrics" => studio.toggle_drawer(DrawerTab::Lyrics),
                         "drawer.inspector" => studio.toggle_drawer(DrawerTab::Inspector),
-                        "connect.claim" => studio.claim_connect_active(player),
-                        "connect.local" => studio.set_controlled_device(player, None),
                         other => {
                             if other.starts_with("curate.") {
                                 if let Some(track) = player.current_track() {
@@ -866,10 +906,8 @@ fn DesktopShell() -> Element {
                             } else if let Some(target) = SettingsTarget::command(other) {
                                 settings_target.set(Some(target));
                                 studio.active_section.set(StudioNavSection::Settings);
-                            } else if let Some(dev_id) = other.strip_prefix("connect.control:") {
-                                studio.set_controlled_device(player, Some(dev_id.to_string()));
-                            } else if let Some(dev_id) = other.strip_prefix("connect.transfer:") {
-                                studio.transfer_playback_to(player, dev_id.to_string());
+                            } else if let Some(act) = ui::device_command(other) {
+                                studio.moving(player).does(act);
                             }
                         }
                     }
@@ -898,36 +936,13 @@ fn localized_replaygain_label(mode: audio_mpv::ReplayGainMode, t: Translator) ->
     }
 }
 
-#[cfg(test)]
 fn build_palette_commands(
     offline_only: bool,
     mini_open: bool,
     rg: audio_mpv::ReplayGainMode,
-    connect_devices: &[ConnectDevice],
-    local_device_id: &str,
-    controlled_device_id: Option<&str>,
-) -> Vec<PaletteCommand> {
-    build_palette_commands_localized(
-        offline_only,
-        mini_open,
-        rg,
-        connect_devices,
-        local_device_id,
-        controlled_device_id,
-        Translator(soulbeet_i18n::Locale::En),
-    )
-}
-
-fn build_palette_commands_localized(
-    offline_only: bool,
-    mini_open: bool,
-    rg: audio_mpv::ReplayGainMode,
-    connect_devices: &[ConnectDevice],
-    local_device_id: &str,
-    controlled_device_id: Option<&str>,
     t: Translator,
 ) -> Vec<PaletteCommand> {
-    let mut commands = vec![
+    vec![
         PaletteCommand {
             id: "nav.home".into(),
             label: t.palette_go_home().into(),
@@ -1114,82 +1129,7 @@ fn build_palette_commands_localized(
             shortcut: Some("I".into()),
             keywords: vec!["codec".into(), "flac".into()],
         },
-    ];
-
-    let remote_active = connect_devices
-        .iter()
-        .any(|d| d.is_active && d.device_id != local_device_id);
-    if remote_active || controlled_device_id.is_some() {
-        commands.push(PaletteCommand {
-            id: "connect.claim".into(),
-            label: t.palette_connect_play_here().into(),
-            subtitle: Some(t.palette_connect_play_here_desktop_sub().into()),
-            category: PaletteCategory::Playback,
-            shortcut: None,
-            keywords: vec![
-                "connect".into(),
-                "local".into(),
-                "claim".into(),
-                "device".into(),
-            ],
-        });
-    }
-    if controlled_device_id.is_some() {
-        commands.push(PaletteCommand {
-            id: "connect.local".into(),
-            label: t.palette_connect_return_local().into(),
-            subtitle: Some(t.palette_connect_return_local_desktop_sub().into()),
-            category: PaletteCategory::Playback,
-            shortcut: None,
-            keywords: vec![
-                "connect".into(),
-                "local".into(),
-                "disconnect".into(),
-                "remote".into(),
-            ],
-        });
-    }
-
-    for dev in connect_devices
-        .iter()
-        .filter(|d| d.device_id != local_device_id)
-    {
-        let dev_kw = dev.name.to_lowercase();
-        let is_controlled = controlled_device_id == Some(dev.device_id.as_str());
-        commands.push(PaletteCommand {
-            id: format!("connect.control:{}", dev.device_id),
-            label: t.palette_connect_control_device(&dev.name),
-            subtitle: Some(if is_controlled {
-                t.palette_connect_controlling_sub().into()
-            } else {
-                t.palette_connect_control_desktop_sub().into()
-            }),
-            category: PaletteCategory::Playback,
-            shortcut: None,
-            keywords: vec![
-                "connect".into(),
-                "remote".into(),
-                "control".into(),
-                dev_kw.clone(),
-            ],
-        });
-        commands.push(PaletteCommand {
-            id: format!("connect.transfer:{}", dev.device_id),
-            label: t.palette_connect_transfer_device(&dev.name),
-            subtitle: Some(t.palette_connect_transfer_desktop_sub().into()),
-            category: PaletteCategory::Playback,
-            shortcut: None,
-            keywords: vec![
-                "connect".into(),
-                "transfer".into(),
-                "handoff".into(),
-                "cast".into(),
-                dev_kw,
-            ],
-        });
-    }
-
-    commands
+    ]
 }
 
 #[component]
@@ -2010,61 +1950,5 @@ mod share_modal_tests {
             intersect_selected_recipients(&selected, &available),
             vec!["u-bob".to_string()]
         );
-    }
-
-    #[test]
-    fn build_palette_commands_includes_dynamic_connect_actions() {
-        let devices = vec![
-            ConnectDevice {
-                device_id: "desk-1".into(),
-                name: "Studio Desk".into(),
-                platform: shared::client::DevicePlatform::Desktop,
-                is_active: false,
-                last_seen_unix: 100,
-                snapshot: None,
-            },
-            ConnectDevice {
-                device_id: "phone-1".into(),
-                name: "Pixel Phone".into(),
-                platform: shared::client::DevicePlatform::Android,
-                is_active: true,
-                last_seen_unix: 100,
-                snapshot: None,
-            },
-        ];
-
-        let cmds = build_palette_commands(
-            false,
-            false,
-            audio_mpv::ReplayGainMode::Track,
-            &devices,
-            "desk-1",
-            Some("phone-1"),
-        );
-        let ids: Vec<&str> = cmds.iter().map(|c| c.id.as_str()).collect();
-        assert!(ids.contains(&"connect.claim"));
-        assert!(ids.contains(&"connect.local"));
-        assert!(cmds
-            .iter()
-            .any(|c| c.id == "connect.local" && c.label == "Connect: Return to local control"));
-        assert!(ids.contains(&"connect.control:phone-1"));
-        assert!(ids.contains(&"connect.transfer:phone-1"));
-        assert!(!ids.contains(&"connect.control:desk-1"));
-        assert!(!ids.contains(&"connect.transfer:desk-1"));
-
-        // When no remote device is active and none controlled, claim and return-to-local are omitted.
-        let mut local_active = devices;
-        local_active[0].is_active = true;
-        local_active[1].is_active = false;
-        let cmds_local = build_palette_commands(
-            false,
-            false,
-            audio_mpv::ReplayGainMode::Track,
-            &local_active,
-            "desk-1",
-            None,
-        );
-        assert!(!cmds_local.iter().any(|c| c.id == "connect.claim"));
-        assert!(!cmds_local.iter().any(|c| c.id == "connect.local"));
     }
 }

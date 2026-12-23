@@ -20,6 +20,7 @@ use shared::events::StateDomain;
 #[cfg(feature = "web")]
 use shared::navidrome::{GenerationStatus, ProfilePhase};
 use shared::transfers::misses_in_library;
+use ui::i18n::active_translator;
 use ui::AcquireStageBadge;
 #[cfg(feature = "web")]
 use ui::{Auth, PlayerContext};
@@ -30,18 +31,33 @@ use crate::navidrome_web::{fetch_playlists, fetch_recent_albums};
 #[cfg(feature = "web")]
 use super::mix_context::fetch_contextual_mixes_with_context;
 #[cfg(feature = "web")]
-use super::studio_context::WebStudioContext;
-use super::types::AcquireTrackState;
+use super::music_server;
 #[cfg(feature = "web")]
-use super::{ConnectSignals, PlaybackSignals};
+use super::studio_context::WebStudioContext;
+use super::types::{AcquireTrackState, MusicChoice};
+#[cfg(feature = "web")]
+use super::PlaybackSignals;
 
 /// Side effects run only after releasing the acquisition and device signal borrows.
 #[derive(Debug)]
 pub(super) enum AcquireEffect {
     Play {
+        key: String,
         request: Rc<AcquireAndPlayRequest>,
         song_id: String,
         codec: Option<String>,
+        /// None when nothing speaks against it.
+        music_choice: Option<MusicChoice>,
+        /// It was there before it was asked for.
+        already_owned: bool,
+    },
+    /// It is in the library and nobody waits to hear it.
+    Added {
+        key: String,
+        request: Rc<AcquireAndPlayRequest>,
+        song_id: Option<String>,
+        codec: Option<String>,
+        already_owned: bool,
     },
     Toast(String),
 }
@@ -89,8 +105,10 @@ pub(super) fn apply_acquire_response(
             state.request_id = Some(response.request_id);
             state.job_id = Some(job_id);
             let Some(stage) = stage else {
-                return (!state.auto_play)
-                    .then(|| AcquireEffect::Toast("Downloading to your library.".to_string()));
+                return (!state.auto_play).then(|| {
+                    let title = &state.request.title;
+                    AcquireEffect::Toast(active_translator().search_queued_item_download(title))
+                });
             };
             Rc::unwrap_or_clone(stage)
         }
@@ -156,21 +174,25 @@ fn apply_acquire_stage(
         } => {
             // Consume the local intent before dispatching any command, including to Connect.
             let state = states.remove(key)?;
-            let request = state.request;
-            if state.auto_play && state.playback_device_id.as_deref() == device {
-                if let Some(song_id) = navidrome_song_id.filter(|id| !id.trim().is_empty()) {
-                    return Some(AcquireEffect::Play {
-                        request,
-                        song_id,
-                        codec,
-                    });
-                }
-            }
-            Some(AcquireEffect::Toast(if already_owned {
-                format!("“{}” is already in your library.", request.title)
-            } else {
-                format!("Added “{}” to your library.", request.title)
-            }))
+            let (key, request) = (key.to_string(), state.request);
+            let plays = state.auto_play && state.playback_device_id.as_deref() == device;
+            Some(match navidrome_song_id.filter(|id| !id.trim().is_empty()) {
+                Some(song_id) if plays => AcquireEffect::Play {
+                    key,
+                    request,
+                    song_id,
+                    codec,
+                    music_choice: state.music_choice,
+                    already_owned,
+                },
+                song_id => AcquireEffect::Added {
+                    key,
+                    request,
+                    song_id,
+                    codec,
+                    already_owned,
+                },
+            })
         }
         AcquireAndPlayStage::NeedsManualChoice {
             search_id, results, ..
@@ -211,12 +233,10 @@ pub(super) fn use_downloads_and_state_sync_ws(
     auth: Auth,
     studio: WebStudioContext,
     playback: PlaybackSignals,
-    connect: ConnectSignals,
     player_ctx: PlayerContext,
-    auto_download_signal: Signal<Option<shared::download::AutoDownloadEvent>>,
+    auto_download_signal: Signal<Vec<shared::download::AutoDownloadEvent>>,
 ) {
     let player_state = playback.player_state;
-    let mut local_backup = connect.local_backup;
     let downloads = studio.downloads;
     let downloads_loaded = studio.downloads_loaded;
     let outdated = studio.outdated;
@@ -444,16 +464,7 @@ pub(super) fn use_downloads_and_state_sync_ws(
                     if let Some(settings) = settings_ctx {
                         settings.refresh_silently();
                     }
-                    if let Ok(boot) = auth.call(api::get_client_bootstrap()).await {
-                        if *gen_sig.peek() == my_gen
-                            && *s.session_gen.peek() == expected_session
-                            && auth.peek_user_id().as_deref() == Some(expected_user.as_str())
-                            && boot.user_id == expected_user
-                            && s.bootstrap.peek().as_ref() != Some(&boot)
-                        {
-                            s.bootstrap.set(Some(boot));
-                        }
-                    }
+                    music_server::ask_after_a_change(auth, s, player_state).await;
                 });
             }
             StateDomain::Notifications => {
@@ -469,30 +480,7 @@ pub(super) fn use_downloads_and_state_sync_ws(
                         return;
                     }
                     s.dirty_domains.write().remove(&StateDomain::Notifications);
-                    let known_before: HashSet<String> = s
-                        .notifications
-                        .peek()
-                        .iter()
-                        .map(|n| n.id.clone())
-                        .collect();
-                    if let Ok(page) = auth
-                        .call(api::list_notifications(Some(30), Some(0), Some(false)))
-                        .await
-                    {
-                        if *gen_sig.peek() == my_gen
-                            && *s.session_gen.peek() == expected_session
-                            && auth.peek_user_id().as_deref() == Some(expected_user.as_str())
-                        {
-                            s.apply_fetched_notifications_page(
-                                &known_before,
-                                page.items,
-                                page.unread_count,
-                            );
-                            if !*s.notifications_loaded.peek() {
-                                s.notifications_loaded.set(true);
-                            }
-                        }
-                    }
+                    s.inbox.reload();
                 });
             }
         }
@@ -532,6 +520,8 @@ pub(super) fn use_downloads_and_state_sync_ws(
                 }
                 DownloadEvent::Snapshot(rows) => {
                     shared::download::apply_snapshot(&mut dl_sig.write(), rows);
+                    let mut lists = studio.download_lists;
+                    lists += 1;
                     if !*dl_loaded_sig.peek() {
                         dl_loaded_sig.set(true);
                     }
@@ -548,7 +538,7 @@ pub(super) fn use_downloads_and_state_sync_ws(
                     }
                 }
                 DownloadEvent::AutoDownload(auto_event) => {
-                    auto_download_signal.set(Some(auto_event));
+                    auto_download_signal.write().push(auto_event);
                 }
                 DownloadEvent::AcquireAndPlay(acquire_event) => {
                     let mut studio = studio;
@@ -642,26 +632,19 @@ pub(super) fn use_downloads_and_state_sync_ws(
                         return;
                     }
                     if let Some(ref patch) = curation_patch {
-                        let removed_upcoming =
-                            s.apply_remote_curation_patch(player_state, patch);
+                        s.apply_remote_curation_patch(player_state, patch);
                         if patch.dropped == Some(true) {
-                            let sid = patch.song_id.trim();
-                            if !sid.is_empty() {
-                                player_ctx.song_is_gone(sid);
-                                let is_remote =
-                                    player_state.peek().remote_device_id.is_some();
-                                if is_remote {
-                                    if let Some(ref mut backup) = *local_backup.write() {
-                                        backup.state.remove_upcoming_track_from_queue(
-                                            sid,
-                                            &mut backup.position_secs,
-                                            &mut backup.duration_secs,
-                                        );
-                                    }
-                                } else if removed_upcoming {
-                                    player_ctx.remove_upcoming_track_from_queue(sid);
-                                }
-                            }
+                            player_ctx.song_is_gone(&patch.song_id);
+                        }
+                        // The rows of a controlled device wait for the device itself, and the
+                        // player that waits here catches up when control ends.
+                        let leaves = {
+                            let st = player_state.peek();
+                            let here = patch.dropped == Some(true) && st.remote_device_id.is_none();
+                            here.then(|| st.without_dropped(patch.song_id.trim())).flatten()
+                        };
+                        if let Some(command) = leaves {
+                            player_ctx.dispatch(command);
                         }
                     }
                     s.applied_revisions.write().set(domain, rev);
@@ -724,27 +707,7 @@ pub(super) fn use_downloads_and_state_sync_ws(
                             .write()
                             .set(StateDomain::Notifications, rev);
                     }
-                    let notif = *notification;
-                    let already_present = s
-                        .notifications
-                        .peek()
-                        .iter()
-                        .any(|existing| existing.id == notif.id);
-                    if !already_present {
-                        let was_unread = notif.is_unread();
-                        {
-                            let mut list = s.notifications.write();
-                            list.insert(0, notif.clone());
-                            if list.len() > 100 {
-                                list.truncate(100);
-                            }
-                        }
-                        if was_unread {
-                            let next_unread = s.unread_notifications.peek().saturating_add(1);
-                            s.unread_notifications.set(next_unread);
-                        }
-                        s.push_live_notification_toast(&notif);
-                    }
+                    s.inbox.arrived(*notification);
                 }
             }
         },

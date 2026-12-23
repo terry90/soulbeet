@@ -94,7 +94,7 @@ class NowPlayingPlacesTest {
                         onSeekTo = {}, onToggleShuffle = {}, onCycleRepeat = {}, onRate = {}, onAddToPlaylist = {},
                         onShareTrack = {}, onClickPlayingFrom = {}, onClickTitleOrAlbum = {}, onClickArtist = {},
                         onToggleLyrics = {}, onFetchLyrics = {}, onOpenQueue = {}, onDismissQueue = {},
-                        queueActions = QueueActions(), onOpenConnect = {}, onClaimActiveDevice = {},
+                        queueActions = QueueActions(), onOpenConnect = {},
                         onSetRemoteVolume = {}, onToggleRemoteMute = {},
                     )
                 }

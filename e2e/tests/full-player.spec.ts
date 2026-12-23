@@ -355,16 +355,17 @@ test('closing a sheet closes the one on top and gives the focus back', async ({ 
   const song = page.getByRole('button', { name: 'Expand Now Playing' });
   await expect(song).toBeFocused();
 
-  const devices = page.getByRole('dialog', { name: words('en')['player.connect_devices_aria']! });
+  const devices = page.getByRole('dialog', { name: words('en')['player.devices_title']! });
   for (const close of [() => page.keyboard.press('Escape'), goBack]) {
     await song.focus();
     await page.keyboard.press('Enter');
     await expect(player).toBeFocused();
-    const button = player.getByRole('button', { name: words('en')['player.connect_devices_aria']! });
+    const button = player.getByRole('button', { name: words('en')['player.devices_title']! });
     await button.focus();
     await page.keyboard.press('Enter');
-    await expect(devices).toBeFocused();
-    await close();
+    await expect(devices.locator('[data-devices-close]')).toBeFocused();
+    // The browser itself closes this one, for Back as for Escape.
+    await page.keyboard.press('Escape');
     await expect(devices).toHaveCount(0);
     await expect(player).toBeVisible();
     await expect(button).toBeFocused();
@@ -433,7 +434,7 @@ for (const [width, locale] of [
       const play = bar.locator('button.bg-beet-leaf-solid');
       // On the narrowest phones the button for devices is only in the full player.
       const fixed = async () => ({
-        devices: await button('connect_devices_aria').count() ? await button('connect_devices_aria').boundingBox() : null,
+        devices: await button('devices_title').count() ? await button('devices_title').boundingBox() : null,
         play: await play.boundingBox(),
       });
       const empty = await fixed();
@@ -519,7 +520,8 @@ test.describe('in German', () => {
   test('a refusal speaks the language of the listener and is shown to its end', async ({ context, page }) => {
     const text = words('de');
     const said = (key: string) => page.getByText(
-      text[key]!.replace('{title}', 'Paper Lanterns').replace('{error}', text['errors.try_again']!));
+      text[key]!.replace('{title}', 'Paper Lanterns').replace('{error}', text['errors.try_again']!)
+        .replace('{reason}', text['player.heart_reason_refused']!));
     const server = await openDiscover(context, page);
     const sheet = await openPlayer(page, 'de');
     server.refuses = true;
@@ -530,6 +532,6 @@ test.describe('in German', () => {
     await pressUntil(places(sheet).nth(2), sheet.getByRole('button', { name: text['player.radio']! }));
     server.refuses = true;
     await places(sheet).nth(1).click();
-    await expect(said('player.favorite_failed')).toBeVisible();
+    await expect(said('player.heart_add_failed')).toBeVisible();
   });
 });

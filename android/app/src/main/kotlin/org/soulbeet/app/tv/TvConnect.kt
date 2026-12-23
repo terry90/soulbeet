@@ -90,6 +90,9 @@ internal class TvConnect(private val context: Context) {
         pending.getAndSet(null)?.received?.cancel()
     }
 
+    /** Somebody has asked on this TV for the music of another device. */
+    val isClaiming: Boolean get() = pending.get() != null
+
     suspend fun claim(handoff: TvHandoff, core: CoreClient?, current: () -> AppUiState) {
         val request = Claim(handoff.deviceId)
         if (!pending.compareAndSet(null, request)) return

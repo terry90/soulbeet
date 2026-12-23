@@ -64,8 +64,7 @@ class ShareNotificationsViewModelTest {
         vm.shareNotificationStateStore = store
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
-        // The preferences read runs on a real IO dispatcher. Finish boot before injecting account state.
-        vm.uiState.first { !it.isBooting }
+        models.started(vm)
         return vm to store
     }
 
@@ -110,9 +109,10 @@ class ShareNotificationsViewModelTest {
 
     private class ShareBatchFakeCoreClient(
         private val initialTracks: Map<String, FfiTrack> = emptyMap(),
-        private val batches: Map<String, FfiShareBatchDetail> = emptyMap(),
+        batches: Map<String, FfiShareBatchDetail> = emptyMap(),
         private val delegate: CoreClient = ConnectRemoteControlTest.StubCoreClient(tracks = initialTracks),
     ) : CoreClient by delegate {
+        val batches = batches.toMutableMap()
         val localTracks = LinkedHashMap<String, FfiTrack>(initialTracks)
         val syncedSongIds = mutableListOf<String>()
         val markedReadIds = mutableListOf<String>()
@@ -366,14 +366,56 @@ class ShareNotificationsViewModelTest {
         )
 
         vm.onForegroundNotificationReceived(n1, 1uL)
-        assertEquals(1, vm.uiState.value.unreadNotificationCount)
-        assertEquals("Bob shared a track", vm.uiState.value.foregroundShareBanner?.title)
-        assertEquals(1, vm.uiState.value.foregroundShareBanner?.coalescedCount)
+        assertEquals(1, vm.shareInbox.state.value.inbox.unread)
+        assertEquals(LiveShares(n1), vm.shareInbox.state.value.card)
 
         vm.onForegroundNotificationReceived(n2, 2uL)
-        assertEquals(2, vm.uiState.value.unreadNotificationCount)
-        assertEquals("2 new shared items", vm.uiState.value.foregroundShareBanner?.title)
-        assertEquals(2, vm.uiState.value.foregroundShareBanner?.coalescedCount)
+        assertEquals(2, vm.shareInbox.state.value.inbox.unread)
+        assertEquals(LiveShares(n2, count = 2, oneSender = false), vm.shareInbox.state.value.card)
+
+        vm.setShareNotificationsEnabled(false).join()
+        assertNull("Turned off, nothing passes by any more", vm.shareInbox.state.value.card)
+        assertEquals(2, vm.shareInbox.state.value.inbox.unread)
+    }
+
+    @Test
+    fun aMessageIsReadOnceItsSongsAreThere() = runTest(testDispatcher) {
+        val core = ShareBatchFakeCoreClient()
+        val (vm, _) = newViewModel(core, "read_once.preferences_pb")
+        vm.updateUiStateForTest { it.copy(isBooting = false, config = configuredCfg()) }
+        val message = sharedSong("n-1", "Cold Frame")
+        vm.shareInbox.arrived(message, showCard = true)
+
+        vm.openNotification(message)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.sharedBatch.isOpen)
+        assertNull(vm.shareInbox.state.value.card)
+        assertEquals("The songs did not load", emptyList<String>(), core.markedReadIds)
+        assertEquals(1, vm.shareInbox.state.value.inbox.unread)
+
+        core.batches["b-n-1"] = FfiShareBatchDetail(
+            batchId = "b-n-1", senderUsername = "Mina", recipientUsernames = listOf("alice"), isRecipient = true,
+            createdAt = "2026-12-12T12:00:00Z", isAlbum = false, albumName = "Night Garden", albumId = null,
+            coverArtId = null, alreadyOwnedCount = 0u, indexingCount = 0u, tracks = emptyList(),
+        )
+        vm.openNotification(message)
+        advanceUntilIdle()
+        assertEquals(listOf("n-1"), core.markedReadIds)
+        assertEquals(0, vm.shareInbox.state.value.inbox.unread)
+    }
+
+    @Test
+    fun signingOutLeavesNoMessageBehind() = runTest(testDispatcher) {
+        val (vm, _) = newViewModel(storeFileName = "sign_out.preferences_pb")
+        vm.updateUiStateForTest { it.copy(isBooting = false, config = configuredCfg()) }
+        vm.shareInbox.arrived(sharedSong("n-1", "Cold Frame"), showCard = true)
+        vm.shareInbox.open()
+
+        vm.disconnectSession()
+        advanceUntilIdle()
+
+        val left = vm.shareInbox.state.value
+        assertEquals(listOf(false, null, 0, 0), listOf(left.isOpen, left.card, left.inbox.unread, left.inbox.rows.size))
     }
 
     @Test
@@ -424,7 +466,7 @@ class ShareNotificationsViewModelTest {
         }
 
         // Go offline -> cancels periodic share notification worker
-        vm.toggleOfflineOnly().join()
+        vm.setOfflineOnly(true).join()
         advanceUntilIdle()
         assertTrue(vm.uiState.value.config.offlineOnly)
         assertEquals(1, cancelCount)
@@ -432,7 +474,7 @@ class ShareNotificationsViewModelTest {
 
         // Disable share notifications while offline, then go back online -> must NOT reschedule
         store.setNotificationsEnabled(false)
-        vm.toggleOfflineOnly().join()
+        vm.setOfflineOnly(false).join()
         advanceUntilIdle()
         assertFalse(vm.uiState.value.config.offlineOnly)
         assertEquals(0, scheduleCount)
@@ -440,12 +482,12 @@ class ShareNotificationsViewModelTest {
 
         // Enable notifications, toggle offline then online -> reschedules cleanly
         store.setNotificationsEnabled(true)
-        vm.toggleOfflineOnly().join()
+        vm.setOfflineOnly(true).join()
         advanceUntilIdle()
         assertTrue(vm.uiState.value.config.offlineOnly)
         assertEquals(3, cancelCount)
 
-        vm.toggleOfflineOnly().join()
+        vm.setOfflineOnly(false).join()
         advanceUntilIdle()
         assertFalse(vm.uiState.value.config.offlineOnly)
         assertEquals(1, scheduleCount)

@@ -19,6 +19,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -29,6 +30,7 @@ import org.robolectric.annotation.Config
 import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.app.tv.tvHandoff
 import org.soulbeet.core.FfiAudioQualityProfile
+import org.soulbeet.core.FfiConnectCommand
 import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiConnectState
@@ -122,6 +124,7 @@ class PhoneQueueConnectTest {
             proceed.complete(Unit)
             store.clear()
             service.destroy()
+            ControlledPlayer.show(null)
             SoulbeetCoreProvider.clear()
             SoulbeetMediaRepository.shared.reset()
         }
@@ -144,6 +147,26 @@ class PhoneQueueConnectTest {
             assertFalse(vm.uiState.value.isRemoteControlling)
             assertEquals("second", vm.uiState.value.effectivePlayback.currentTrackId)
             assertEquals(32_000L, vm.playbackPositionMs.value)
+        }
+    }
+
+    @Test
+    fun musicThatArrivesIsAChoiceOfMusicAndAPausedSongStaysPaused() {
+        val saved = FfiPersistedPlaybackSession(phoneIds, 1u, 32_000uL, false, "Phone", 1L)
+        withDelayedQueue(saved) { vm, online ->
+            awaitMain { vm.uiState.value.queueTracks.size == 2 }
+            vm.connectController.attachCore(SoulbeetCoreProvider.getOrNull()!!)
+            vm.selectRemoteDeviceToControl("web")
+            val before = vm.musicChoice()
+            val paused = online.snapshots.getValue("web").copy(
+                isPlaying = false, songId = "first", queueSongIds = listOf("first"), positionMs = 61_000uL,
+            )
+            val arrives = FfiConnectCommand.TransferPlayback("web", paused, moveId = "m1")
+            vm.connectController.enqueueConnectCommand(arrives, "web")
+            awaitMain { vm.uiState.value.playback.queueTrackIds == listOf("first") && !vm.uiState.value.isRemoteControlling }
+            assertNotEquals(before, vm.musicChoice())
+            assertFalse(vm.uiState.value.playback.playWhenReady)
+            awaitMain { vm.playbackPositionMs.value == 61_000L }
         }
     }
 

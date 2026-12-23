@@ -31,8 +31,8 @@ import org.soulbeet.app.AlbumDeletionUi
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.ContainerDetailUi
 import org.soulbeet.app.ContainerKind
+import org.soulbeet.app.Inbox
 import org.soulbeet.app.MixDetailUi
-import org.soulbeet.app.NotificationsInboxUiState
 import org.soulbeet.app.ShareSheetUiState
 import org.soulbeet.app.ShareTarget
 import org.soulbeet.app.SongRemovalUi
@@ -43,17 +43,19 @@ import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.CultureSteeringOption
 import org.soulbeet.app.data.DeleteGuardPreviewUi
 import org.soulbeet.app.data.ListenerProtectionUi
+import org.soulbeet.app.data.OfflineShown
+import org.soulbeet.app.sharedSong
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.components.AlbumDeleteGuardSheet
 import org.soulbeet.app.ui.components.MultiListenerGuardSheet
 import org.soulbeet.app.ui.screens.ContainerDetailSheet
 import org.soulbeet.app.ui.screens.MixDetailSheet
-import org.soulbeet.app.ui.screens.NotificationsInboxSheet
+import org.soulbeet.app.ui.screens.NotificationActions
+import org.soulbeet.app.ui.screens.NotificationsSheet
 import org.soulbeet.app.ui.screens.ShareBottomSheet
 import org.soulbeet.core.FfiShareRecipient
 import org.soulbeet.core.FfiShareTrackEntry
 import org.soulbeet.core.FfiShareTracksResponse
-import org.soulbeet.core.FfiUserNotification
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -263,16 +265,14 @@ class SheetScrollingTest {
     @Config(sdk = [34], qualifiers = "en-w320dp-h560dp-xhdpi")
     fun lastNotificationCanBeOpenedWhileAConfirmationIsVisible() {
         val message = "Added to queue"
-        val inbox = NotificationsInboxUiState(
-            items = List(12) {
-                FfiUserNotification("$it", "share", "Song $it", "Shared by Jo", null, "2026-03-05T13:30:00Z", null)
-            },
-        )
+        val inbox = (11 downTo 0).fold(Inbox()) { inbox, nth -> inbox.arrived(sharedSong("$nth", "Song $nth")).first }
         show {
-            NotificationsInboxSheet(
-                inboxState = inbox, unreadCount = 0, artAuthority = "test.art", notice = UiNotice(message, isConfirmation = true),
-                onDismissNotice = {}, onDismiss = {}, onRefresh = {}, onMarkAllRead = {},
-                onOpenNotification = { actions += it.id }, onDismissNotification = {},
+            NotificationsSheet(
+                inbox = inbox, offline = OfflineShown.ONLINE, artAuthority = "test.art",
+                notice = UiNotice(message, isConfirmation = true), onDismissNotice = {},
+                actions = NotificationActions(
+                    close = {}, markAllRead = {}, retry = {}, open = { actions += it.id }, dismiss = {}, goOnline = {},
+                ),
             )
         }
         compose.focusSheet()

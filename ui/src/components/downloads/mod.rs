@@ -355,7 +355,10 @@ fn TransferDialogs(hosted: HostedList) -> Element {
                 .or_else(|| {
                     (hosted.acquire_items.iter())
                         .find(|item| item.list_key() == key)
-                        .map(AcquireTransferRow::details)
+                        .map(|item| match item.listed(&cards) {
+                            Some(card) => details::transfer_details(t, card),
+                            None => item.details(),
+                        })
                 });
             rsx! {
                 LiveDetails {
@@ -464,6 +467,9 @@ pub fn Downloads(props: DownloadsProps) -> Element {
     }
 }
 
+/// The id of the heading of [`TransfersDrawer`].
+pub const TRANSFERS_TITLE: &str = "transfers-title";
+
 /// The Transfers list over the page, from the right.
 #[component]
 pub fn TransfersDrawer(
@@ -541,7 +547,10 @@ pub fn TransfersDrawer(
           // Header
           div { class: "px-[16px] py-[12px] border-b border-beet-border-subtle flex justify-between items-center gap-[12px] shrink-0",
             div { class: "min-w-0",
-              h2 { class: "text-[17px] font-semibold tracking-tight text-beet-text-primary leading-snug",
+              h2 {
+                id: TRANSFERS_TITLE,
+                tabindex: "-1",
+                class: "text-[17px] font-semibold tracking-tight text-beet-text-primary leading-snug outline-none",
                 "{t.activity_tab_transfers()}"
               }
             }
@@ -890,6 +899,57 @@ mod tests {
         assert!(html.contains("Check library again"), "{html}");
         assert!(!html.contains("Try again"), "{html}");
         assert!(!html.contains("Could not be added"), "{html}");
+    }
+
+    thread_local! {
+        static ASKED_AGAIN: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(vec![]) };
+    }
+
+    #[test]
+    fn a_song_that_failed_is_on_the_list_once_and_its_new_try_takes_its_place() {
+        let mut dom = VirtualDom::new(|| {
+            let mut lost = row("Roygbiv.flac", DownloadState::Failed("offline".into()));
+            lost.job_id = Some("j1".into());
+            let downloads = use_signal(|| panel(vec![lost]));
+            let request = AcquireTransferRow {
+                key: "k1".into(),
+                title: "Roygbiv".into(),
+                artist: "Boards of Canada".into(),
+                stage: AcquireStage::Failed {
+                    reason: "The source went offline".into(),
+                    told: None,
+                    can_pick_source: false,
+                },
+                service: None,
+                job_id: Some("j1".into()),
+            };
+            // The page forgets the old answer of a request once it asks again.
+            let requests = if downloads.read().is_empty() {
+                vec![]
+            } else {
+                vec![request]
+            };
+            rsx! {
+                InlineTransfers {
+                    downloads,
+                    acquire_items: requests,
+                    on_retry_acquire: |key| ASKED_AGAIN.with_borrow_mut(|asked| asked.push(key)),
+                }
+            }
+        });
+        // Its dots, then its button.
+        let clicks = crate::listeners(&mut dom, "click");
+        let html = dioxus_ssr::render(&dom);
+        assert_eq!(
+            html.matches("data-testid=\"transfer-row\"").count(),
+            1,
+            "{html}"
+        );
+        assert!(html.contains("Try again"), "{html}");
+        crate::click(&mut dom, clicks[1]);
+        assert_eq!(ASKED_AGAIN.take(), ["k1"]);
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains("transfer-row"), "{html}");
     }
 
     /// A refusal as the client gets it: built by the server's helper and

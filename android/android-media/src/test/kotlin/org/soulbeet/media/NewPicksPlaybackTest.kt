@@ -284,6 +284,29 @@ class NewPicksPlaybackTest {
     fun aPickDroppedOnTheLockScreenIsMissingInTheQueueThatComesBack() = dropThere("b", "a *c paused at 0")
 
     @Test
+    fun theLastPickStandsPausedAndIsDroppedOnAnotherDevice() = listening {
+        picks("x")
+        controller.pause()
+        until("paused") { !exo.playWhenReady }
+        assertTrue(repository.playbackState.value.queueWaits)
+        cut("x", key = null)
+        shows("a *b c paused at 61")
+    }
+
+    @Test
+    fun aSongDroppedElsewhereLeavesAPausedQueueAndTheNextOneWaitsInItsPlace() = listening {
+        val cases = mapOf("a gone b gone" to "a *b paused at 0", "b gone" to "*b paused at 0", "gone" to "paused at 0")
+        for ((ids, left) in cases) {
+            play(songs(ids), at = ids.split(' ').indexOf("gone"))
+            until("$ids plays") { exo.playbackState == Player.STATE_READY && "*gone" in queue }
+            controller.pause()
+            until("paused") { !exo.playWhenReady }
+            cut("gone", key = null)
+            shows(left, ids)
+        }
+    }
+
+    @Test
     fun noCutIsOpenOnceTheQueueIsBack() = listening {
         picks("x y", at = 1)
         cut("y")

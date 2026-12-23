@@ -102,7 +102,7 @@ Administrators also have **Users & Libraries** for accounts and folders, **Conne
 
 ### Browser Notifications (Web Push)
 
-Shared music alerts start on for new browsers. Choose **Allow alerts** under **Settings > General > Notifications** to grant permission. If the browser blocks alerts, change the site's notification permission and try again. Web Push requires HTTPS or `localhost`. On iOS, add Soulbeet to the Home Screen first.
+Turn on **Shared music alerts** under **Settings > General > Notifications**. The browser asks for permission then, and the switch shows on once this browser really gets alerts for your account. If the browser blocks them, allow notifications for the site in the browser's settings and choose **Check again**. Web Push requires HTTPS or `localhost`. On iOS, add Soulbeet to the Home Screen first.
 
 Soulbeet automatically generates and persists a server VAPID keypair in `soulbeet.db` (private key encrypted under `SECRET_KEY`), encrypts every notification payload end-to-end (`aes128gcm`), and clears subscriptions when you turn Browser Notifications off, sign out, or reset your password. You can optionally set `VAPID_SUBJECT` (`https://...` or `mailto:...`) to override the VAPID `sub` claim sent to browser push services.
 

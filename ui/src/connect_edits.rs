@@ -1,5 +1,6 @@
-use crate::{PlayerCommand, PlayerContext, PlayerTrack, QueueCut};
+use crate::{PlayerCommand, PlayerContext, PlayerState, PlayerTrack, QueueCut};
 use dioxus::prelude::*;
+use shared::client::queue_row_to_remove;
 use std::collections::VecDeque;
 
 /// More than one listener takes out while Undo is offered.
@@ -13,12 +14,35 @@ pub struct ConnectQueueEdits {
     loading: bool,
     next_ticket: u64,
     pending: VecDeque<(u64, Option<PlayerCommand>)>,
+    moving: Option<MovingQueue>,
     /// What other devices took out of the queue here, the newest last.
     cuts: VecDeque<QueueCut>,
 }
 
+/// The queue of another device on its way here. That device counts the rows.
+struct MovingQueue {
+    first_row: usize,
+    song_ids: Vec<String>,
+}
+
+impl MovingQueue {
+    fn song_in(&self, row: usize) -> Option<&str> {
+        let song_id = self.song_ids.get(row.checked_sub(self.first_row)?)?;
+        Some(song_id.trim()).filter(|id| !id.is_empty())
+    }
+
+    fn row_of(&self, index: usize, song_id: Option<&str>) -> Option<usize> {
+        let song_id = song_id.map(str::trim).filter(|id| !id.is_empty());
+        if song_id.is_none() && index < self.first_row {
+            return None;
+        }
+        let row = queue_row_to_remove(&self.song_ids, index.saturating_sub(self.first_row), song_id)?;
+        Some(self.first_row + row)
+    }
+}
+
 impl ConnectQueueEdits {
-    fn keep_cut(&mut self, cut: QueueCut) {
+    pub fn keep_cut(&mut self, cut: QueueCut) {
         if self.cuts.len() == CUTS_KEPT {
             self.cuts.pop_front();
         }
@@ -39,12 +63,59 @@ impl ConnectQueueEdits {
     pub fn cancel(&mut self) {
         self.loading = false;
         self.pending.clear();
+        self.moving = None;
     }
 
     pub fn begin_load(&mut self, generation: u64) {
         self.generation = generation;
         self.loading = true;
         self.pending.clear();
+        self.moving = None;
+    }
+
+    pub fn begin_move(&mut self, generation: u64, first_row: usize, song_ids: Vec<String>) {
+        self.begin_load(generation);
+        self.moving = Some(MovingQueue { first_row, song_ids });
+    }
+
+    fn moving(&self, generation: u64) -> Option<&MovingQueue> {
+        self.moving.as_ref().filter(|_| self.loading && self.generation == generation)
+    }
+
+    /// A song leaves the queue that is still on its way. True when that waits until it is here.
+    pub fn take_out_later(&mut self, generation: u64, index: usize, song_id: Option<&str>) -> bool {
+        let Some(queue) = self.moving(generation) else {
+            return false;
+        };
+        if let Some(row) = queue.row_of(index, song_id) {
+            self.push(Some(PlayerCommand::RemoveFromQueue(row)));
+        }
+        true
+    }
+
+    /// The Undo of [`Self::take_out_later`]: the songs just stay. The others are returned. `None`
+    /// when no queue is on its way.
+    pub fn stay(&mut self, generation: u64, song_ids: &[String], copies: usize) -> Option<Vec<String>> {
+        let queue = self.moving(generation)?;
+        let mut stays = Vec::new();
+        let mut others = song_ids.to_vec();
+        others.retain(|id| {
+            let of_song = |cmd: &Option<PlayerCommand>| {
+                matches!(cmd, Some(PlayerCommand::RemoveFromQueue(row)) if queue.song_in(*row) == Some(id))
+            };
+            let newest = self.pending.iter().rev().filter(|(_, cmd)| of_song(cmd)).map(|(ticket, _)| *ticket);
+            let before = stays.len();
+            stays.extend(newest.take(copies));
+            stays.len() == before
+        });
+        self.pending.retain(|(ticket, _)| !stays.contains(ticket));
+        Some(others)
+    }
+
+    /// Where a row of the moved queue stands now that it is here. Songs may be missing.
+    pub fn row_here(&self, row: usize, state: &PlayerState) -> Option<usize> {
+        let queue = self.moving.as_ref()?;
+        state.row_to_remove(row - queue.first_row.min(row), Some(queue.song_in(row)?))
     }
 
     /// The songs of another queue are still being looked up.
@@ -205,7 +276,7 @@ impl PlayerContext {
 mod tests {
     use super::*;
     use crate::undo::tests::with_host;
-    use crate::{PlaybackStatus, PlayerState};
+    use crate::PlaybackStatus;
 
     fn track(id: &str) -> PlayerTrack {
         PlayerTrack {
@@ -235,6 +306,28 @@ mod tests {
             format!("{}{}", t.id, if state.queue_index == Some(i) { "*" } else { "" })
         };
         state.queue.iter().enumerate().map(mark).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn a_song_that_leaves_a_queue_on_its_way_waits_for_it_and_undo_lets_it_stay() {
+        // The other device counts from row 10, and "c" cannot be had here.
+        let moved = || ["a", "b", "c", "b", "d"].map(String::from).to_vec();
+        let mut edits = ConnectQueueEdits::default();
+        assert!(!edits.take_out_later(1, 11, Some("b")), "nothing is on its way");
+        assert_eq!(edits.stay(1, &["b".into()], 1), None);
+
+        edits.begin_move(1, 10, moved());
+        for (row, song) in [(13, Some("b")), (11, Some("b")), (14, None), (3, None), (12, Some("gone"))] {
+            assert!(edits.take_out_later(1, row, song));
+        }
+        assert_eq!(edits.stay(1, &["b".into(), "z".into()], 1), Some(vec!["z".to_string()]));
+        let left = edits.finish_load(1, 1);
+        assert_eq!(left, [13, 14].map(PlayerCommand::RemoveFromQueue));
+
+        let mut here = PlayerState::default();
+        here.hydrate_restored_session(["a", "b", "b", "d"].map(track).to_vec(), 0, PlaybackStatus::Paused);
+        assert_eq!([10, 13, 14, 12, 9].map(|row| edits.row_here(row, &here)), [Some(0), Some(2), Some(3), None, None]);
+        assert!(!edits.take_out_later(1, 13, Some("b")), "it is here");
     }
 
     #[test]

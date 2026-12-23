@@ -715,6 +715,27 @@ pub fn IconCloudCheck(
     }
 }
 
+/// Downloads and plays. An arrow alone downloads without playing.
+#[component]
+pub fn IconCloudPlay(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            path { d: "M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" }
+            path { fill: "currentColor", stroke: "none", d: "M9.75 10.6v5.8a.5.5 0 0 0 .77.42l4.4-2.9a.5.5 0 0 0 0-.84l-4.4-2.9a.5.5 0 0 0-.77.42Z" }
+        }
+    }
+}
+
 #[component]
 pub fn IconCloudOff(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
     rsx! {
@@ -1844,8 +1865,6 @@ mod tests {
                     StudioSidebar {
                         active,
                         on_navigate: |_| {},
-                        offline_only: false,
-                        on_toggle_offline: |_| {},
                         on_logout: |_| {},
                     }
                     StudioMobileNav { active, on_navigate: |_| {} }

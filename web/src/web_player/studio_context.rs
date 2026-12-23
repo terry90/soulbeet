@@ -15,7 +15,6 @@ use shared::endless::{EndlessFeel, EndlessTrack, QueueItemOrigin};
 use shared::events::{CurationPatch, DomainRevisions, StateDomain};
 use shared::library_care::BackfillJobStatus;
 use shared::navidrome::{DiscoveryProgress, DiscoveryTrack};
-use shared::notifications::UserNotificationDto;
 use shared::recommendation::{
     ContextualMixDefinition, ContextualMixSummary, ContextualMixTrack, SeedRadioRequest,
     UserCultureProfile,
@@ -24,9 +23,10 @@ use shared::replaygain::ReplayGainInfo;
 use shared::transfers::ListedSongs;
 use shared::vibe::{SimilarLibraryTrack, TrackSoundProfile, VibeFilter};
 use ui::{
-    format_candidate_reason, friendly_error, transfer_refusal, web_cover_art_url,
+    format_candidate_reason, friendly_error, refused_song, transfer_refusal, web_cover_art_url,
     AcquireStageBadge, AlbumDeletions, Auth, ConnectHubStatus, DrawerTab, OtherDevice,
-    PendingDropQueue, PlayerContext, PlayerState, PlayerTrack, ShareModalTarget, WaitingSongs,
+    PendingDropQueue, PlayerContext, PlayerState, PlayerTrack, ShareInbox, ShareModalTarget,
+    SharedSongsRequest, WaitingSongs,
 };
 
 use crate::navidrome_web::{SubsonicAlbumSummary, SubsonicPlaylistSummary};
@@ -40,12 +40,12 @@ use super::mix_context::LIVE_WEATHER_LOCATION_KEY;
 use super::mix_context::{local_browser_hour, local_browser_weekday};
 use super::sync_ws::{apply_acquire_response, AcquireEffect};
 use super::triage::{triage_press, TriagePress};
+use super::music_server::ServerQuestion;
 use super::types::{
     acquire_key, count_acquire_needs_attention, count_active_acquires,
     discovery_track_days_remaining, is_player_track_hidden_by_pending_drop, pick_ids,
-    AcquireTrackState, ConnectUiAction, GuardModalState, LiveNotificationToastState,
-    ManualChoiceModalState, PlaylistModalState,
-    SharedBatchModalRequest, TrackCurationOverride,
+    AcquireTrackState, GuardModalState, ManualChoiceModalState, PlaylistModalState,
+    TrackCurationOverride,
 };
 
 /// Shared reactive Studio state & actions provided to every view inside the authenticated shell.
@@ -53,6 +53,7 @@ use super::types::{
 pub struct WebStudioContext {
     pub bootstrap: Signal<Option<ClientBootstrap>>,
     pub bootstrap_loaded: Signal<bool>,
+    pub server_question: Signal<ServerQuestion>,
     pub browse_loaded: Signal<bool>,
     pub triage_loaded: Signal<bool>,
     pub mixes_loaded: Signal<bool>,
@@ -65,20 +66,18 @@ pub struct WebStudioContext {
     pub local_device_name: Signal<String>,
     pub controlled_device_id: Signal<Option<String>>,
     pub connect_outbound: Signal<Option<UnboundedSender<ConnectClientMessage>>>,
-    pub connect_ui_action: Signal<Option<Callback<ConnectUiAction>>>,
+    pub connect_ui_action: Signal<Option<Callback<ui::DeviceAct>>>,
+    pub device_moves: ui::DeviceMoves,
     pub downloads: Signal<HashMap<String, DownloadProgress>>,
+    /// How many complete lists of them came. What was said before the last one may be lost.
+    pub download_lists: Signal<u32>,
     pub downloads_drawer_open: Signal<bool>,
     pub downloads_toggle_ref: Signal<Option<Rc<MountedData>>>,
-    pub notifications: Signal<Vec<UserNotificationDto>>,
-    pub notifications_loaded: Signal<bool>,
-    pub unread_notifications: Signal<u64>,
-    pub notifications_drawer_open: Signal<bool>,
-    pub notifications_toggle_ref: Signal<Option<Rc<MountedData>>>,
-    pub live_notification_toast: Signal<Option<LiveNotificationToastState>>,
-    pub live_notification_toast_gen: Signal<u64>,
-    pub shared_batch_modal: Signal<Option<SharedBatchModalRequest>>,
+    pub inbox: ShareInbox,
     pub outdated: Signal<bool>,
     pub acquire_states: Signal<HashMap<String, AcquireTrackState>>,
+    /// Songs that came since the page was loaded, by the key they were asked for with.
+    pub acquired_songs: Signal<HashMap<String, PlayerTrack>>,
     pub manual_choice_modal: Signal<Option<ManualChoiceModalState>>,
     pub pending_drops: Signal<PendingDropQueue>,
     pub decisions: ui::Decisions,
@@ -180,6 +179,19 @@ pub struct WebStudioContext {
 
 pub fn use_studio() -> WebStudioContext {
     use_context::<WebStudioContext>()
+}
+
+/// Whether the server has to be asked for the song: not while it is on its way.
+pub(super) fn begin_acquire(
+    states: &mut HashMap<String, AcquireTrackState>,
+    key: &str,
+    state: AcquireTrackState,
+) -> bool {
+    let on_its_way = states.get(key).is_some_and(|known| known.badge.is_in_flight());
+    if !on_its_way {
+        states.insert(key.to_string(), state);
+    }
+    !on_its_way
 }
 
 fn song_or_notice(notices: ui::Notices, track: &PlayerTrack) -> bool {
@@ -294,7 +306,7 @@ impl WebStudioContext {
         });
     }
 
-    /// Opens the non-hijacking `SharedBatchModal` and closes competing drawers/toasts.
+    /// Shows shared songs over the page, and nothing else over it. What plays goes on.
     pub fn open_shared_batch(
         &mut self,
         batch_id: impl Into<String>,
@@ -305,10 +317,8 @@ impl WebStudioContext {
         if batch_id.is_empty() {
             return;
         }
-        self.notifications_drawer_open.set(false);
         self.downloads_drawer_open.set(false);
-        self.dismiss_live_notification_toast();
-        self.shared_batch_modal.set(Some(SharedBatchModalRequest {
+        self.inbox.open_songs(SharedSongsRequest {
             batch_id,
             notification_id: notification_id
                 .map(|s| s.trim().to_string())
@@ -316,21 +326,19 @@ impl WebStudioContext {
             recipient_user_id: recipient_user_id
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
-        }));
+        });
     }
 
     /// Toggles the Notifications inbox drawer while keeping it mutually exclusive with Transfers
     /// (and with the contextual right drawer when in `< xl` overlay mode).
     pub fn toggle_notifications_drawer(&mut self) {
-        let next = !*self.notifications_drawer_open.peek();
-        if next {
+        if !*self.inbox.is_open.peek() {
             self.downloads_drawer_open.set(false);
             if is_overlay_viewport_now() {
                 self.drawer_tab.set(None);
             }
-            self.dismiss_live_notification_toast();
         }
-        self.notifications_drawer_open.set(next);
+        self.inbox.toggle();
     }
 
     /// Toggles the Transfers drawer while keeping it mutually exclusive with Notifications
@@ -338,7 +346,7 @@ impl WebStudioContext {
     pub fn toggle_downloads_drawer(&mut self) {
         let next = !*self.downloads_drawer_open.peek();
         if next {
-            self.notifications_drawer_open.set(false);
+            self.inbox.close();
             if is_overlay_viewport_now() {
                 self.drawer_tab.set(None);
             }
@@ -348,139 +356,11 @@ impl WebStudioContext {
 
     /// Opens the Transfers drawer while closing mutually exclusive transient drawers.
     pub fn open_downloads_drawer(&mut self) {
-        self.notifications_drawer_open.set(false);
+        self.inbox.close();
         if is_overlay_viewport_now() {
             self.drawer_tab.set(None);
         }
         self.downloads_drawer_open.set(true);
-    }
-
-    /// Merges a fetched notifications page into local state without losing live WS
-    /// notifications that arrived while the HTTP request was in flight.
-    pub fn apply_fetched_notifications_page(
-        &mut self,
-        known_before_fetch: &HashSet<String>,
-        page_items: Vec<UserNotificationDto>,
-        page_unread_count: u64,
-    ) {
-        let (merged_items, merged_unread) = merge_notification_page(
-            &self.notifications.peek(),
-            known_before_fetch,
-            page_items,
-            page_unread_count,
-        );
-        if *self.notifications.peek() != merged_items {
-            self.notifications.set(merged_items);
-        }
-        if *self.unread_notifications.peek() != merged_unread {
-            self.unread_notifications.set(merged_unread);
-        }
-    }
-
-    /// Dismisses the top-right clickable live notification toast immediately.
-    pub fn dismiss_live_notification_toast(&mut self) {
-        let next_gen = self.live_notification_toast_gen.peek().wrapping_add(1);
-        self.live_notification_toast_gen.set(next_gen);
-        self.live_notification_toast.set(None);
-    }
-
-    /// Shows or coalesces a live incoming notification in the top-right clickable toast.
-    #[cfg_attr(not(feature = "web"), allow(dead_code))]
-    pub fn push_live_notification_toast(&mut self, notification: &UserNotificationDto) {
-        let next_gen = self.live_notification_toast_gen.peek().wrapping_add(1);
-        self.live_notification_toast_gen.set(next_gen);
-
-        let payload = notification.share_payload();
-        let sender = payload
-            .as_ref()
-            .map(|p| p.sender_username.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "Someone".to_string());
-        let batch_id = payload.map(|p| p.batch_id);
-
-        let next_state = match self.live_notification_toast.peek().clone() {
-            Some(existing) => {
-                let count = existing.count.saturating_add(1);
-                let (title, body) = if existing.sender == sender {
-                    (
-                        format!("{sender} shared {count} new items"),
-                        "Click to open your notifications".to_string(),
-                    )
-                } else {
-                    (
-                        format!("{count} new notifications"),
-                        "Music shared with you is ready to preview".to_string(),
-                    )
-                };
-                LiveNotificationToastState {
-                    count,
-                    sender,
-                    title,
-                    body,
-                    batch_id: None,
-                    notification_id: None,
-                    gen: next_gen,
-                }
-            }
-            None => LiveNotificationToastState {
-                count: 1,
-                sender,
-                title: notification.title.clone(),
-                body: notification.body.clone(),
-                batch_id,
-                notification_id: Some(notification.id.clone()),
-                gen: next_gen,
-            },
-        };
-        self.live_notification_toast.set(Some(next_state));
-    }
-
-    /// Optimistically marks a notification read in local state and updates unread count.
-    pub fn mark_notification_read_local(&mut self, notification_id: &str) {
-        let mut decremented = false;
-        {
-            let mut list = self.notifications.write();
-            if let Some(item) = list.iter_mut().find(|n| n.id == notification_id) {
-                if item.read_at.is_none() {
-                    item.read_at = Some(chrono::Utc::now().to_rfc3339());
-                    decremented = true;
-                }
-            }
-        }
-        if decremented {
-            let next = self.unread_notifications.peek().saturating_sub(1);
-            self.unread_notifications.set(next);
-        }
-    }
-
-    /// Optimistically marks every loaded notification read in local state.
-    pub fn mark_all_notifications_read_local(&mut self) {
-        let now = chrono::Utc::now().to_rfc3339();
-        {
-            let mut list = self.notifications.write();
-            for item in list.iter_mut() {
-                if item.read_at.is_none() {
-                    item.read_at = Some(now.clone());
-                }
-            }
-        }
-        self.unread_notifications.set(0);
-    }
-
-    /// Optimistically removes a dismissed notification from local state.
-    pub fn dismiss_notification_local(&mut self, notification_id: &str) {
-        let mut was_unread = false;
-        {
-            let mut list = self.notifications.write();
-            if let Some(pos) = list.iter().position(|n| n.id == notification_id) {
-                was_unread = list[pos].is_unread();
-                list.remove(pos);
-            }
-        }
-        if was_unread {
-            let next = self.unread_notifications.peek().saturating_sub(1);
-            self.unread_notifications.set(next);
-        }
     }
 
     pub fn set_live_weather_location(&self, enabled: bool) {
@@ -547,20 +427,14 @@ impl WebStudioContext {
         self.kept_imports.clear();
         self.bootstrap.set(None);
         self.bootstrap_loaded.set(false);
+        self.server_question.write().forget();
         self.browse_loaded.set(false);
         self.triage_loaded.set(false);
         self.mixes_loaded.set(false);
         self.culture_loaded.set(false);
         self.upgrades_loaded.set(false);
         self.downloads_loaded.set(false);
-        self.notifications.set(Vec::new());
-        self.notifications_loaded.set(false);
-        self.unread_notifications.set(0);
-        self.notifications_drawer_open.set(false);
-        self.live_notification_toast.set(None);
-        let next_notif_toast_gen = self.live_notification_toast_gen.peek().wrapping_add(1);
-        self.live_notification_toast_gen.set(next_notif_toast_gen);
-        self.shared_batch_modal.set(None);
+        self.inbox.reset();
         self.playlists.set(Vec::new());
         self.recent_albums.set(Vec::new());
         self.starred_tracks.set(Vec::new());
@@ -581,6 +455,7 @@ impl WebStudioContext {
         self.controlled_device_id.set(None);
         self.downloads.write().clear();
         self.acquire_states.write().clear();
+        self.acquired_songs.write().clear();
         self.manual_choice_modal.set(None);
         self.server_epoch.set(None);
         self.applied_revisions.set(DomainRevisions::default());
@@ -607,19 +482,16 @@ impl WebStudioContext {
     }
 
     /// Applies an authoritative cross-device `CurationPatch` immediately in-memory without
-    /// interrupting, seeking, or resetting active playback. When `patch.dropped == Some(true)`,
-    /// removes all non-current/upcoming occurrences of `patch.song_id` from the queue so
-    /// playback never advances into a remotely dropped track. Returns `true` if any upcoming
-    /// queue entries were removed.
+    /// interrupting, seeking, or resetting active playback.
     #[cfg_attr(not(feature = "web"), allow(dead_code))]
     pub fn apply_remote_curation_patch(
         &mut self,
         mut player_state: Signal<PlayerState>,
         patch: &CurationPatch,
-    ) -> bool {
+    ) {
         let song_id = patch.song_id.trim();
         if song_id.is_empty() {
-            return false;
+            return;
         }
         // An open press on the heart is newer. This may be the echo of the one before.
         let starred = patch.starred.filter(|_| self.hearts.peek().get(song_id).is_none());
@@ -642,9 +514,7 @@ impl WebStudioContext {
             is_discovery,
         );
 
-        let mut removed_upcoming = false;
         // Patch active playback metadata badges in-place (audio-safe: never touch active audio).
-        // When remotely dropped, also purge all non-current/upcoming occurrences from the queue.
         {
             let needs_player_patch = {
                 let st = player_state.peek();
@@ -663,12 +533,7 @@ impl WebStudioContext {
                     if t.id != song_id {
                         return;
                     }
-                    if let Some(s) = starred {
-                        t.starred = s;
-                    }
-                    if let Some(r) = rating {
-                        t.rating = r.min(5);
-                    }
+                    t.set_marks(starred, rating);
                     if is_discovery == Some(false) {
                         t.is_discovery = false;
                         t.discovery_track_id = None;
@@ -680,16 +545,6 @@ impl WebStudioContext {
                 }
                 for item in st.queue.iter_mut() {
                     patch_track(item);
-                }
-                // Mirrored rows wait for the device itself: their places count in its queue.
-                if patch.dropped == Some(true) && st.remote_device_id.is_none() {
-                    let mut dummy_pos = 0.0;
-                    let mut dummy_dur = 0.0;
-                    removed_upcoming = st.remove_upcoming_track_from_queue(
-                        song_id,
-                        &mut dummy_pos,
-                        &mut dummy_dur,
-                    );
                 }
             }
         }
@@ -723,7 +578,6 @@ impl WebStudioContext {
         {
             self.deleted_song_ids.write().push(song_id.to_string());
         }
-        removed_upcoming
     }
 
     pub fn has_active_acquisitions(&self) -> bool {
@@ -867,12 +721,7 @@ impl WebStudioContext {
         }
         let mut explicit_is_discovery = None;
         if let Some(ov) = self.curation_overrides.read().get(&track.id).copied() {
-            if let Some(s) = ov.starred {
-                track.starred = s;
-            }
-            if let Some(r) = ov.rating {
-                track.rating = r.min(5);
-            }
+            track.set_marks(ov.starred, ov.rating);
             if let Some(is_disc) = ov.is_discovery {
                 explicit_is_discovery = Some(is_disc);
                 track.is_discovery = is_disc;
@@ -929,12 +778,7 @@ impl WebStudioContext {
         let mut inspected = self.inspected_track.write();
         if let Some(t) = inspected.as_mut() {
             if !t.id.is_empty() && t.id == song_id {
-                if let Some(s) = starred {
-                    t.starred = s;
-                }
-                if let Some(r) = rating {
-                    t.rating = r.min(5);
-                }
+                t.set_marks(starred, rating);
                 if let Some(disc) = is_discovery {
                     t.is_discovery = disc;
                     if !disc {
@@ -1018,6 +862,15 @@ impl WebStudioContext {
         if let Some(choice) = choice {
             self.downloads_drawer_open.set(false);
             self.manual_choice_modal.set(Some(choice));
+        }
+    }
+
+    /// The listener has sent a source for it, so nothing is left to choose or to try again.
+    pub fn song_was_sent(&mut self, track: &shared::metadata::Track) {
+        let key = acquire_key(track.mbid.as_deref(), Some(&track.id), &track.artist, &track.title);
+        let mut states = self.acquire_states.write();
+        if states.get(&key).is_some_and(|state| !state.badge.is_in_flight()) {
+            states.remove(&key);
         }
     }
 
@@ -1211,7 +1064,7 @@ impl WebStudioContext {
     }
 
     /// Sends without a word on the screen.
-    fn pass_on(&self, msg: ConnectClientMessage) -> bool {
+    pub(super) fn pass_on(&self, msg: ConnectClientMessage) -> bool {
         self.connect_outbound.peek().as_ref().is_some_and(|tx| tx.unbounded_send(msg).is_ok())
     }
 
@@ -1227,21 +1080,10 @@ impl WebStudioContext {
             })
     }
 
-    pub fn control_device(&self, target_id: Option<String>) {
+    /// A press about the devices, from the player or the command palette.
+    pub fn act_on_device(&self, act: ui::DeviceAct) {
         if let Some(cb) = *self.connect_ui_action.peek() {
-            cb.call(ConnectUiAction::ControlDevice(target_id));
-        }
-    }
-
-    pub fn claim_active_device(&self) {
-        if let Some(cb) = *self.connect_ui_action.peek() {
-            cb.call(ConnectUiAction::ClaimActive);
-        }
-    }
-
-    pub fn transfer_to_device(&self, target_id: String) {
-        if let Some(cb) = *self.connect_ui_action.peek() {
-            cb.call(ConnectUiAction::TransferTo(target_id));
+            cb.call(act);
         }
     }
 
@@ -1262,7 +1104,7 @@ impl WebStudioContext {
         self.send_connect(ConnectClientMessage::RenameDevice {
             name: trimmed.clone(),
         });
-        self.show_toast(format!("Renamed device to {trimmed}"));
+        self.show_toast(ui::current_translator().player_devices_renamed(&trimmed));
     }
 
     pub fn toggle_drawer(&mut self, tab: DrawerTab) {
@@ -1270,7 +1112,7 @@ impl WebStudioContext {
         if current == Some(tab) {
             self.drawer_tab.set(None);
         } else {
-            self.notifications_drawer_open.set(false);
+            self.inbox.close();
             self.downloads_drawer_open.set(false);
             self.drawer_tab.set(Some(tab));
         }
@@ -1280,7 +1122,7 @@ impl WebStudioContext {
         self.apply_curation_overrides(&mut track);
         let song_id = track.id.clone();
         self.inspected_track.set(Some(track));
-        self.notifications_drawer_open.set(false);
+        self.inbox.close();
         self.downloads_drawer_open.set(false);
         self.drawer_tab.set(Some(DrawerTab::Inspector));
         if !song_id.is_empty() {
@@ -1324,6 +1166,7 @@ impl WebStudioContext {
             reason_label,
             replay_gain: None,
             origin: QueueItemOrigin::Manual,
+            untold: Default::default(),
         };
         self.apply_curation_overrides(&mut track);
         track
@@ -1397,6 +1240,7 @@ impl WebStudioContext {
             reason_label: ct.reason.as_ref().map(format_candidate_reason),
             replay_gain: None,
             origin: QueueItemOrigin::Manual,
+            untold: Default::default(),
         };
         self.apply_curation_overrides(&mut track);
         track
@@ -1435,6 +1279,7 @@ impl WebStudioContext {
             reason_label,
             replay_gain: t.replay_gain.and_then(ReplayGainInfo::sanitized),
             origin: QueueItemOrigin::Endless,
+            untold: Default::default(),
         };
         self.normalize_pending_discovery_track(&mut track);
         self.apply_curation_overrides(&mut track);
@@ -1762,7 +1607,7 @@ impl WebStudioContext {
 
     pub fn start_radio(&mut self, auth: Auth, player: PlayerContext, track: PlayerTrack) {
         if player.offline_only() {
-            self.show_toast("Offline Only mode is active: Seed Radio requires a network connection.");
+            self.show_toast(active_translator().modal_offline_refused());
             return;
         }
         player.music_chosen();
@@ -1884,7 +1729,7 @@ impl WebStudioContext {
 
     pub fn play_contextual_mix(&mut self, auth: Auth, player: PlayerContext, slug: String) {
         if player.offline_only() {
-            self.show_toast("Offline Only mode is active: contextual mixes require a network connection.");
+            self.show_toast(active_translator().modal_offline_refused());
             return;
         }
         let mut studio = *self;
@@ -1928,14 +1773,10 @@ impl WebStudioContext {
         });
     }
 
-    pub fn trigger_acquire_and_play(
-        &mut self,
-        auth: Auth,
-        player: PlayerContext,
-        req: AcquireAndPlayRequest,
-        catalog_id: Option<String>,
-    ) {
-        self.trigger_acquire(auth, player, req, catalog_id, true);
+    /// In Offline Only nobody says what becomes of a song that is on its way.
+    pub fn forget_acquires(&mut self) {
+        self.acquire_states.write().clear();
+        self.manual_choice_modal.set(None);
     }
 
     pub fn trigger_acquire(
@@ -1949,12 +1790,8 @@ impl WebStudioContext {
         let catalog_id = catalog_id
             .map(|id| id.trim().to_string())
             .filter(|id| !id.is_empty());
-        let target = self.controlled_device_id.peek().clone();
-        self.submit_acquire(
-            auth,
-            player,
-            AcquireTrackState::pending(req, catalog_id, auto_play, target),
-        );
+        let state = AcquireTrackState::pending(req, catalog_id, auto_play, None);
+        self.submit_acquire(auth, player, state);
     }
 
     pub fn retry_acquire(&mut self, auth: Auth, player: PlayerContext, key: &str) {
@@ -1968,9 +1805,10 @@ impl WebStudioContext {
         }
     }
 
-    fn submit_acquire(&mut self, auth: Auth, player: PlayerContext, state: AcquireTrackState) {
+    /// Asks for a song once, however often and from wherever it is pressed until it is there.
+    fn submit_acquire(&mut self, auth: Auth, player: PlayerContext, mut state: AcquireTrackState) {
         if player.offline_only() {
-            self.show_toast("Turn off Offline Only to download this track.");
+            self.show_toast(active_translator().modal_offline_refused());
             return;
         }
         let songs = ListedSongs::of(self.downloads.peek().values());
@@ -1993,13 +1831,24 @@ impl WebStudioContext {
             &request.artist,
             &request.title,
         );
-        studio.acquire_states.write().insert(key.clone(), state);
+        state.playback_device_id = studio.controlled_device_id.peek().clone();
+        state.music_choice = Some(player.music_choice());
+        if !begin_acquire(&mut studio.acquire_states.write(), &key, state) {
+            return;
+        }
         // The reply has the ID that the buffered download events need.
         spawn_with_state(studio.acquire_states, async move {
             let response = auth
                 .call(api::acquire_and_play((*request).clone()))
                 .await
-                .map_err(|error| transfer_refusal(&error, active_translator()));
+                .map_err(|error| {
+                    let t = active_translator();
+                    let details = match &error {
+                        ServerFnError::ServerError { details, .. } => details.as_ref(),
+                        _ => None,
+                    };
+                    refused_song(details, t).unwrap_or_else(|| transfer_refusal(&error, t))
+                });
             let effect = apply_acquire_response(
                 &mut studio.acquire_states.write(),
                 &key,
@@ -2011,33 +1860,70 @@ impl WebStudioContext {
         });
     }
 
+    fn acquired_track(
+        &self,
+        request: &AcquireAndPlayRequest,
+        song_id: String,
+        codec: Option<String>,
+    ) -> PlayerTrack {
+        let mut track = PlayerTrack {
+            cover_art_url: self
+                .navidrome_info()
+                .map(|_| web_cover_art_url(&song_id, 256)),
+            cover_art_id: Some(song_id.clone()),
+            id: song_id,
+            title: request.title.clone(),
+            artist: request.artist.clone(),
+            album: request.album.clone(),
+            duration_secs: request.duration_s,
+            codec_badge: codec,
+            ..Default::default()
+        };
+        self.apply_curation_overrides(&mut track);
+        track
+    }
+
     pub(super) fn apply_acquire_effect(
         &mut self,
         player: PlayerContext,
         effect: Option<AcquireEffect>,
     ) {
+        let t = active_translator();
+        let in_library = |title: &str, already_owned: bool| match already_owned {
+            true => t.search_already_in_library(title),
+            false => t.search_added_named(title),
+        };
         match effect {
             Some(AcquireEffect::Play {
+                key,
                 request,
                 song_id,
                 codec,
+                music_choice,
+                already_owned,
             }) => {
-                let mut track = PlayerTrack {
-                    cover_art_url: self
-                        .navidrome_info()
-                        .map(|_| web_cover_art_url(&song_id, 256)),
-                    cover_art_id: Some(song_id.clone()),
-                    id: song_id,
-                    title: request.title.clone(),
-                    artist: request.artist.clone(),
-                    album: request.album.clone(),
-                    duration_secs: request.duration_s,
-                    codec_badge: codec,
-                    ..Default::default()
-                };
-                self.apply_curation_overrides(&mut track);
-                player.play_track(track);
-                self.show_toast(format!("Playing “{}”.", request.title));
+                let track = self.acquired_track(&request, song_id, codec);
+                self.acquired_songs.write().insert(key, track.clone());
+                // Music that was chosen in the meantime goes on.
+                if music_choice.is_none_or(|choice| choice == player.music_choice()) {
+                    player.play_track(track);
+                    self.show_toast(t.search_playing_named(&request.title));
+                } else {
+                    self.show_toast(in_library(&request.title, already_owned));
+                }
+            }
+            Some(AcquireEffect::Added {
+                key,
+                request,
+                song_id,
+                codec,
+                already_owned,
+            }) => {
+                if let Some(song_id) = song_id {
+                    let track = self.acquired_track(&request, song_id, codec);
+                    self.acquired_songs.write().insert(key, track);
+                }
+                self.show_toast(in_library(&request.title, already_owned));
             }
             Some(AcquireEffect::Toast(message)) => self.show_toast(message),
             None => {}
@@ -2057,50 +1943,6 @@ fn is_overlay_viewport_now() -> bool {
     {
         false
     }
-}
-
-/// Merges a freshly fetched notification page with any live WebSocket notifications
-/// that arrived while the HTTP request was in flight (present in `current` and absent
-/// from both `known_before_fetch` and `page_items`), preserving newest-first order.
-pub(crate) fn merge_notification_page(
-    current: &[UserNotificationDto],
-    known_before_fetch: &HashSet<String>,
-    mut page_items: Vec<UserNotificationDto>,
-    page_unread_count: u64,
-) -> (Vec<UserNotificationDto>, u64) {
-    let page_ids: HashSet<String> = page_items.iter().map(|n| n.id.clone()).collect();
-    let local_read_by_id: HashMap<&str, &str> = current
-        .iter()
-        .filter_map(|n| n.read_at.as_deref().map(|r| (n.id.as_str(), r)))
-        .collect();
-
-    let mut adjusted_unread = page_unread_count;
-    for item in &mut page_items {
-        if item.is_unread() {
-            if let Some(&local_read) = local_read_by_id.get(item.id.as_str()) {
-                item.read_at = Some(local_read.to_string());
-                adjusted_unread = adjusted_unread.saturating_sub(1);
-            }
-        }
-    }
-
-    let mut live_extras: Vec<UserNotificationDto> = Vec::new();
-    let mut extra_unread = 0u64;
-    for item in current {
-        if !known_before_fetch.contains(&item.id) && !page_ids.contains(&item.id) {
-            if item.is_unread() {
-                extra_unread = extra_unread.saturating_add(1);
-            }
-            live_extras.push(item.clone());
-        }
-    }
-
-    live_extras.extend(page_items);
-    if live_extras.len() > 100 {
-        live_extras.truncate(100);
-    }
-
-    (live_extras, adjusted_unread.saturating_add(extra_unread))
 }
 
 pub(super) fn classify_playlists_in_place(
@@ -2150,57 +1992,4 @@ pub(super) fn spawn_mix_playlist_live_count_sync(
             }
         }
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use shared::notifications::NotificationKind;
-
-    fn sample_notif(id: &str, read_at: Option<&str>) -> UserNotificationDto {
-        UserNotificationDto {
-            id: id.to_string(),
-            kind: NotificationKind::ShareReceived,
-            title: format!("Title {id}"),
-            body: String::new(),
-            payload: serde_json::json!({}),
-            created_at: "2026-12-12T00:00:00Z".to_string(),
-            read_at: read_at.map(str::to_string),
-        }
-    }
-
-    #[test]
-    fn merge_notification_page_preserves_live_ws_notifications_arrived_during_boot() {
-        let current = vec![sample_notif("live-1", None)];
-        let known_before = HashSet::new();
-        let page = vec![
-            sample_notif("boot-1", None),
-            sample_notif("boot-2", Some("2026-12-12T00:01:00Z")),
-        ];
-
-        let (merged, unread) = merge_notification_page(&current, &known_before, page, 1);
-        let ids: Vec<&str> = merged.iter().map(|n| n.id.as_str()).collect();
-        assert_eq!(ids, vec!["live-1", "boot-1", "boot-2"]);
-        assert_eq!(unread, 2);
-    }
-
-    #[test]
-    fn merge_notification_page_drops_remotely_dismissed_and_preserves_local_read() {
-        let current = vec![
-            sample_notif("live-new", None),
-            sample_notif("dismissed-remotely", None),
-            sample_notif("read-locally", Some("2026-12-12T00:05:00Z")),
-        ];
-        let known_before: HashSet<String> = ["dismissed-remotely", "read-locally"]
-            .into_iter()
-            .map(str::to_string)
-            .collect();
-        let page = vec![sample_notif("read-locally", None)];
-
-        let (merged, unread) = merge_notification_page(&current, &known_before, page, 1);
-        let ids: Vec<&str> = merged.iter().map(|n| n.id.as_str()).collect();
-        assert_eq!(ids, vec!["live-new", "read-locally"]);
-        assert!(merged[1].read_at.is_some());
-        assert_eq!(unread, 1);
-    }
 }

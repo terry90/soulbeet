@@ -169,7 +169,8 @@ pub fn HomeView() -> Element {
         }
     });
 
-    let cards = use_resume_cards(studio, player);
+    let mut cards = use_resume_cards(studio, player);
+    cards.retain(|card| !card.removed(player));
     let start = use_home_starts(studio.core, player, move |what, tracks| match what {
         HomeStart::Starred(action, began) => match tracks {
             Some(tracks) => {

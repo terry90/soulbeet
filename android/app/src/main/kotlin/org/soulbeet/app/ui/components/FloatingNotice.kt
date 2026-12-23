@@ -131,9 +131,10 @@ internal fun FloatingNotice(
                     onDismiss()
                 }.verticalScroll(key(notice) { rememberScrollState() })
             }
-            val hasIcon = notice.isConfirmation || notice.isError
+            // An action brings its own room at the start, see WordsAndButton.
+            val isInset = notice.isConfirmation || notice.isError || notice.action != null
             Row(
-                modifier = interaction.padding(start = if (hasIcon) 12.dp else 16.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
+                modifier = interaction.padding(start = if (isInset) 12.dp else 16.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(9.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -152,7 +153,7 @@ internal fun FloatingNotice(
                         style = type.body,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.canvas,
-                        maxLines = if (notice.isConfirmation) 2 else Int.MAX_VALUE,
+                        maxLines = if (notice.isConfirmation && !notice.isError) 2 else Int.MAX_VALUE,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }

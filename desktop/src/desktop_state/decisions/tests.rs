@@ -20,6 +20,7 @@ use ui::{FloatingNotice, PlayerState};
 use super::*;
 use crate::desktop_state::{load_pending_discovery_tracks, use_studio, DesktopConfig};
 use crate::media_controls::MediaControlsBridge;
+use crate::waiting_removals::RemovalFile;
 
 const PICK: &str = "pick-1";
 const SONG: &str = "song-1";
@@ -100,8 +101,8 @@ struct Start {
 fn studio(start: Start) -> Element {
     let media_controls = use_signal(|| Arc::new(Mutex::new(MediaControlsBridge::default())));
     let mini_actions = use_signal(|| mpsc::unbounded_channel().0);
-    let studio = use_studio(start.config, media_controls, mini_actions);
     let state = use_signal(PlayerState::default);
+    let studio = use_studio(start.config, media_controls, mini_actions, state);
     let (position, duration) = (use_signal(|| 0.0), use_signal(|| 0.0));
     let offline_only = ui::use_offline_only_memo(state);
     let nothing = use_callback(|_| {});
@@ -192,7 +193,10 @@ impl Desk {
         let mut dom = VirtualDom::new_with_props(studio, start);
         dom.rebuild_in_place();
         let (studio, player) = handles.take().unwrap();
-        Self { dom, studio, player, core, server, config, notices: Vec::new(), _dir: dir }
+        let notes = RemovalFile::beside(&dir.path().join("config.json"));
+        let mut desk = Self { dom, studio, player, core, server, config, notices: Vec::new(), _dir: dir };
+        desk.with(|studio, _| studio.removal_file.set(notes));
+        desk
     }
 
     fn signed_in(config: &ClientConfig) -> DesktopConfig {

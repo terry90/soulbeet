@@ -57,6 +57,7 @@ import org.soulbeet.app.DiscoveryHistoryState
 import org.soulbeet.app.R
 import org.soulbeet.app.data.FavoriteEraPortraitUi
 import org.soulbeet.app.data.ListeningStylePortraitUi
+import org.soulbeet.app.data.OfflineShown
 import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.VibeStudioUiState
 import org.soulbeet.app.data.YourSoundPortraitUi
@@ -495,7 +496,8 @@ class LocalizationOverflowComposeTest {
                 ) {
                     YourSoundView(
                         vibeState = sampleVibeState,
-                        isOfflineOnly = false,
+                        offline = OfflineShown.ONLINE,
+                        onGoOnline = {},
                         artAuthority = "org.soulbeet.app.art",
                         onOpenPlayAMood = {},
                         onJumpToEra = {},

@@ -140,7 +140,7 @@ test.describe('in German with large letters', () => {
     await openLibrary(context, page, 'Unter den Dächern der leeren Stadt im Regen');
     await page.goto('/album/night');
     await main(page).getByRole('button', { name: 'Abspielen', exact: true }).first().click();
-    await page.getByRole('button', { name: 'Warteschlange umschalten' }).click();
+    await page.getByRole('button', { name: 'Liste umschalten' }).click();
     await page.addStyleTag({ content: '[role="status"] p, [role="status"] button { font-size: 28px !important; line-height: 40px !important; }' });
     await queue(page).getByRole('button', { name: 'Bearbeiten', exact: true }).click();
     await queue(page).getByRole('button', { name: 'Song 3 aus Warteschlange entfernen' }).click();

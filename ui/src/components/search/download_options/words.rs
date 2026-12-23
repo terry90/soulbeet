@@ -3,12 +3,14 @@
 use shared::download::{DownloadableItem, QueuedDownload};
 use shared::failure::Failure;
 use shared::source_pick::{
-    answer_for_song, AllQueued, Doubt, Heading, HeadingKind, LeftOut, Missing, PickCard,
-    PickResult, PickView, Reason, ReasonKind, RefusalReason, SongAnswer, SourceSort,
+    answer_for_song, AllQueued, Doubt, Heading, HeadingKind, LeftOut, Missing, NoAnswer, PickBar,
+    PickCard, PickResult, PickView, Reason, ReasonKind, RefusalReason, Service, SongAnswer,
+    SourceSort,
 };
 use soulbeet_i18n::format::format_bytes;
 use soulbeet_i18n::Translator;
 
+use super::PickHeld;
 use crate::components::downloads::{problem_text, RowDetails, SourceFile};
 use crate::components::track_row::format_duration;
 use crate::failure_code_message;
@@ -23,33 +25,108 @@ pub(super) fn sort_name(t: Translator, sort: SourceSort) -> &'static str {
     }
 }
 
-/// How many sources there are, and which services did not answer.
+/// How many sources there are, and which service did not answer.
 pub(super) fn sources_line(t: Translator, view: &PickView) -> String {
-    let sources = t.search_n_sources(view.sources as u64);
-    let names: Vec<&str> = (view.unavailable.iter())
-        .map(|service| service.name.as_str())
-        .collect();
-    if names.is_empty() {
-        return sources;
-    }
-    let missing = t.search_sources_unavailable(names.len() as u64, names.join(", "));
-    format!("{sources} · {missing}")
+    let missing = match &view.unavailable[..] {
+        [] => return t.search_n_sources(view.sources as u64),
+        [service] => t.search_service_unavailable(&service.name),
+        services => t.search_services_unavailable(services.len() as u64),
+    };
+    format!("{} · {missing}", t.search_n_sources(view.sources as u64))
 }
 
-pub(super) fn for_songs(t: Translator, missing: &Missing) -> String {
-    match &missing.title {
-        Some(title) => t.search_for_song(title),
-        None => t.search_for_songs(missing.songs as u64),
+/// Everything that line can say once the search is over.
+pub(super) fn sources_lines(t: Translator, view: &PickView) -> Vec<String> {
+    let of = |unavailable: &[&String]| {
+        let service = |name: &&String| Service {
+            id: String::new(),
+            name: name.to_string(),
+        };
+        let view = PickView {
+            sources: view.sources.max(10),
+            unavailable: unavailable.iter().map(service).collect(),
+            ..view.clone()
+        };
+        sources_line(t, &view)
+    };
+    let all: Vec<&String> = view.asked.iter().collect();
+    let one = all.iter().map(|name| of(&[*name]));
+    one.chain((all.len() > 1).then(|| of(&all))).collect()
+}
+
+/// The songs another source is looked for: what stands before the name of the only one, the name,
+/// and what stands after it.
+pub(super) fn for_songs(t: Translator, missing: &Missing) -> (String, String, String) {
+    let Some(title) = &missing.title else {
+        let songs = t.search_for_songs(missing.songs as u64);
+        return (songs, String::new(), String::new());
+    };
+    const NAME: &str = "\u{0}";
+    let line = t.search_for_song(NAME);
+    let (before, after) = line.split_once(NAME).unwrap_or((&line, ""));
+    (before.to_string(), title.clone(), after.to_string())
+}
+
+pub(super) fn held(t: Translator, held: PickHeld) -> &'static str {
+    match held {
+        PickHeld::OfflineOnly => t.modal_offline_refused(),
+        PickHeld::NoConnection => t.search_held_no_connection(),
     }
+}
+
+/// What a screen reader is told of while the page changes by itself.
+pub(super) fn announced(t: Translator, view: &PickView, is_admin: bool) -> String {
+    let is_over = !view.searching && !matches!(view.bar, PickBar::Result(_));
+    if let Some((title, detail)) = no_answer(t, view, is_admin).filter(|_| is_over) {
+        return format!("{title}. {detail}");
+    }
+    match (&view.bar, &view.other_source) {
+        (PickBar::Result(result), _) => {
+            let heading = heading(t, result.heading);
+            format!("{heading}. {}", reasons(t, result, false))
+        }
+        _ if view.searching => t.search_searching_sources().to_string(),
+        _ if view.nothing_found => nothing_found(t, view).0.to_string(),
+        (_, Some(missing)) => {
+            let (before, song, after) = for_songs(t, missing);
+            format!("{before}{song}{after}")
+        }
+        (_, None) => sources_line(t, view),
+    }
+}
+
+fn why_left_out(t: Translator, view: &PickView) -> Option<&'static str> {
+    Some(match view.left_out? {
+        LeftOut::Lossy => t.search_lossy_hidden_note(),
+        LeftOut::NoDirectSearch => t.search_no_direct_source(),
+        LeftOut::NoneOn => t.search_no_source_on_detail(),
+    })
+}
+
+/// Title and sentence of a page where nobody could say whether there are sources. An admin can
+/// switch one on.
+pub(super) fn no_answer(
+    t: Translator,
+    view: &PickView,
+    is_admin: bool,
+) -> Option<(&'static str, &'static str)> {
+    let title = match view.no_answer? {
+        NoAnswer::NoneOn => t.search_no_source_on(),
+        NoAnswer::NoneFits => t.search_no_source_fits(),
+        NoAnswer::TimedOut => t.search_direct_too_long(),
+        NoAnswer::Failed => t.search_direct_failed(),
+    };
+    let detail = match view.left_out {
+        Some(LeftOut::NoneOn) if is_admin => t.search_no_source_on_admin(),
+        _ => why_left_out(t, view).unwrap_or(t.search_direct_retry()),
+    };
+    Some((title, detail))
 }
 
 /// The first words of the card of a page without any source, and what else there is to say.
 pub(super) fn nothing_found(t: Translator, view: &PickView) -> (&'static str, Option<String>) {
     let Some(missing) = &view.other_source else {
-        let why = view.left_out.map(|left_out| match left_out {
-            LeftOut::Lossy => t.search_lossy_hidden_note().to_string(),
-            LeftOut::NoDirectSearch => t.search_no_direct_source().to_string(),
-        });
+        let why = why_left_out(t, view).map(String::from);
         return (t.search_no_results_found(), why);
     };
     let title = match missing.songs {
@@ -133,7 +210,7 @@ pub(super) fn state(t: Translator, answer: SongAnswer) -> &'static str {
         SongAnswer::Refused(refusal) => match refusal.reason {
             RefusalReason::NotShared => t.search_state_not_shared(),
             RefusalReason::Busy => t.search_state_busy(),
-            RefusalReason::Problem(_) | RefusalReason::Code(_) | RefusalReason::NotInTransfers => {
+            RefusalReason::Problem(_) | RefusalReason::Code(_) | RefusalReason::NeverArrived => {
                 t.search_state_not_sent()
             }
         },
@@ -181,8 +258,8 @@ fn why(t: Translator, reason: &Reason) -> String {
         (ReasonKind::Busy, None) => t.search_reason_busy_n(songs),
         (ReasonKind::MayBeOnItsWay, Some(title)) => t.search_reason_on_its_way(title),
         (ReasonKind::MayBeOnItsWay, None) => t.search_reason_on_its_way_n(songs),
-        (ReasonKind::NotInTransfers, Some(title)) => t.search_reason_not_in_transfers(title),
-        (ReasonKind::NotInTransfers, None) => t.search_reason_not_in_transfers_n(songs),
+        (ReasonKind::NeverArrived, Some(title)) => t.search_reason_never_arrived(title),
+        (ReasonKind::NeverArrived, None) => t.search_reason_never_arrived_n(songs),
         (ReasonKind::OtherListener, _) => t.errors_code_already_in_flight_other_user().to_string(),
         (ReasonKind::Problem(problem), _) => other(problem_text(t, problem)),
         (ReasonKind::Code(code), _) => other(failure_code_message(code, t)),
@@ -207,6 +284,15 @@ pub fn one_song_message(
         (SongAnswer::AlreadyRunning, None) => Ok(t.search_already_downloading(1)),
         (_, None) => Ok(t.search_queued_item_download(&item.title)),
     }
+}
+
+/// The usual words of `one_song_message` for a song that is not on its way.
+pub(super) fn one_song_refusals(t: Translator, title: &str) -> Vec<String> {
+    vec![
+        t.search_reason_not_shared(title),
+        t.search_reason_busy(title),
+        t.search_reason_on_its_way(title),
+    ]
 }
 
 /// The message once every song is queued, and its second line.

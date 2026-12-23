@@ -53,6 +53,11 @@ class FormattingAndThemeTest {
         assertEquals("0 B", FormattingUtils.formatBytes(0L))
         assertEquals("512 KB", FormattingUtils.formatBytes(512L * 1024L))
         assertEquals("320 MB", FormattingUtils.formatBytes(320L * 1024L * 1024L))
+        // As the web writes it.
+        assertEquals("512 B", FormattingUtils.formatSize(512L, Locale.ENGLISH))
+        assertEquals("2.9 MB", FormattingUtils.formatSize(3_040_870L, Locale.ENGLISH))
+        assertEquals("2,9 Mo", FormattingUtils.formatSize(3_040_870L, Locale.FRENCH))
+        assertEquals("104,0 МБ", FormattingUtils.formatSize(109_051_904L, Locale.forLanguageTag("ru")))
         assertEquals(
             "1.5 GB / 4.0 GB",
             FormattingUtils.formatCacheBudget(
@@ -860,6 +865,7 @@ class FormattingAndThemeTest {
             tracks = listOf(remoteTrack),
             albums = emptyList(),
             artists = emptyList(),
+            tabs = catalogTabs(),
         )
 
         // Local arrives first, then remote merges in while keeping local tracks.
@@ -880,54 +886,6 @@ class FormattingAndThemeTest {
         val afterNewQuery = mergeLocalSearchResults(mergedAfterRemote, newQueryLocal, isOfflineOnly = false)
         assertTrue(afterNewQuery.onlineTracks.isEmpty())
         assertNull(afterNewQuery.remoteProvider)
-    }
-
-    @Test
-    fun remoteCatalogFormattingHelpersHandleFansYearsAndAlbumMeta() {
-        assertNull(formatFanCount(null))
-        assertNull(formatFanCount(0uL))
-        assertEquals("1 fan", formatFanCount(1uL))
-        assertEquals("842 fans", formatFanCount(842uL))
-        assertEquals("12K fans", formatFanCount(12_000uL))
-        assertEquals("48.5K fans", formatFanCount(48_500uL))
-        assertEquals("2M fans", formatFanCount(2_000_000uL))
-        assertEquals("4.3M fans", formatFanCount(4_300_000uL))
-
-        assertEquals("2013", formatReleaseYear("2013-05-17"))
-        assertEquals("1997", formatReleaseYear("1997"))
-        assertNull(formatReleaseYear("  "))
-        assertNull(formatReleaseYear("abcd-01-01"))
-
-        val album = org.soulbeet.core.FfiOnlineAlbumMatch(
-            id = "al-1",
-            title = "Random Access Memories",
-            artist = "Daft Punk",
-            artistId = "27",
-            releaseDate = "2013-05-17",
-            coverUrl = null,
-            mbid = null,
-            releaseTypes = listOf("Album"),
-            trackCount = 13u,
-            provider = "deezer",
-        )
-        assertEquals("2013 · Album · 13 tracks", formatRemoteAlbumMeta(album))
-        assertEquals("2013 · 1 track", formatRemoteAlbumMeta(album.copy(releaseTypes = emptyList(), trackCount = 1u)))
-    }
-
-    @Test
-    fun downloadAlbumQueuedMessageUsesHumanReadableTitleWithoutRawBatchId() {
-        assertEquals(
-            "Queued \"Random Access Memories\" for download",
-            formatDownloadAlbumQueuedMessage("Random Access Memories"),
-        )
-        assertEquals(
-            "Queued \"Agents of Fortune\" for download",
-            formatDownloadAlbumQueuedMessage("  Agents of Fortune  "),
-        )
-        assertEquals(
-            "Queued album for download",
-            formatDownloadAlbumQueuedMessage("   "),
-        )
     }
 
     @Test

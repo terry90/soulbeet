@@ -10,9 +10,9 @@ use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 use dioxus_desktop::{Config, DesktopContext, LogicalSize, WindowBuilder};
 use ui::{
-    ConnectEqBars, DecisionSize, DecisionSong, DevicePlatformIcon, DiscoveryDecision, IconDiscover,
-    IconPictureInPicture2, IconSkipBack, IconSkipForward, IconX, PendingDropItem, PlayButton,
-    PlaybackNoticeLine, SongDecision,
+    ConnectEqBars, DecisionSize, DecisionSong, DevicePlatformIcon, DiscoveryDecision,
+    IconAlertTriangle, IconDiscover, IconPictureInPicture2, IconSkipBack, IconSkipForward, IconX,
+    PendingDropItem, PlaceMark, PlayButton, PlaybackNoticeLine, SongDecision,
 };
 
 mod cover;
@@ -174,7 +174,8 @@ fn use_undo_key(on_undo: impl Fn() + 'static) {
 }
 
 const WINDOW_BUTTON: &str = "w-6 h-6 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary focus-visible:shadow-[inset_0_0_0_2px_var(--beet-leaf-solid)] cursor-pointer transition-colors";
-const SKIP_BUTTON: &str = "w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high focus-visible:shadow-[inset_0_0_0_2px_var(--beet-leaf-solid)] disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors";
+const SKIP_BUTTON: &str = "aria-disabled:opacity-40 aria-disabled:cursor-default w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high focus-visible:shadow-[inset_0_0_0_2px_var(--beet-leaf-solid)] disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors";
+const ANSWER_MS: u32 = 4_000;
 
 /// The first part of a quality like `FLAC · 16/44.1`, where a Discovery song has little room.
 fn short_quality(badge: &str) -> &str {
@@ -216,6 +217,24 @@ fn MiniPlayerView(
         .filter(|undo| dropped_here.read().as_ref() == Some(&undo.notice.key))
         .map(|undo| format!("{}. {}", undo.notice.message, t.modal_undo()));
 
+    // The notice of the big window would not be seen from here.
+    let mut answered = use_signal(|| None::<u64>);
+    let away = snap.not_reached.is_some();
+    let not_reached = use_callback(move |()| {
+        let now = ui::monotonic_ms();
+        answered.set(Some(now));
+        spawn(async move {
+            ui::sleep_ms(ANSWER_MS).await;
+            if *answered.peek() == Some(now) {
+                answered.set(None);
+            }
+        });
+    });
+    let control = use_callback(move |action: MiniPlayerAction| {
+        if away { not_reached.call(()) } else { send.call(action) }
+    });
+    let answer = snap.not_reached.clone().filter(|_| answered().is_some());
+
     let mut undo_focused = use_signal(|| false);
     let mut play = use_signal(|| None::<Rc<MountedData>>);
     let mut restore = use_signal(|| None::<Rc<MountedData>>);
@@ -234,7 +253,7 @@ fn MiniPlayerView(
     }));
 
     rsx! {
-        div { class: "sr-only", role: "status", aria_live: "polite", {said} }
+        div { class: "sr-only", role: "status", aria_live: "polite", {said.or(answer.clone())} }
         div {
             "data-oled": if snap.oled_mode { "true" } else { "false" },
             class: "[--spacing:4px] relative w-[360px] h-[110px] bg-beet-surface-low border border-beet-border-default rounded-[8px] overflow-hidden select-none flex flex-col justify-between",
@@ -290,7 +309,7 @@ fn MiniPlayerView(
                         }
                     }
 
-                    SecondLine { snap: snap.clone(), on_action }
+                    SecondLine { snap: snap.clone(), answer, on_action }
 
                     div {
                         class: "flex items-center justify-between mt-3 h-8 shrink-0",
@@ -300,8 +319,9 @@ fn MiniPlayerView(
                                 r#type: "button",
                                 aria_label: "{t.player_previous_track()}",
                                 disabled: idle,
+                                aria_disabled: away.then_some("true"),
                                 class: SKIP_BUTTON,
-                                onclick: move |_| on_action.call(MiniPlayerAction::Previous),
+                                onclick: move |_| control.call(MiniPlayerAction::Previous),
                                 IconSkipBack { size: 14 }
                             }
                             PlayButton {
@@ -310,17 +330,19 @@ fn MiniPlayerView(
                                 song: current.as_ref().map(|t| t.title.clone()).unwrap_or_default(),
                                 icon: 14,
                                 disabled: idle,
+                                away,
                                 class: "w-8 h-8 rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter,transform]",
-                                on_toggle: move |_| on_action.call(MiniPlayerAction::TogglePlayPause),
+                                on_toggle: move |_| control.call(MiniPlayerAction::TogglePlayPause),
                                 on_action: move |action| on_action.call(MiniPlayerAction::Recover(action)),
                                 onmounted: move |evt: MountedEvent| play.set(Some(evt.data())),
                             }
                             button {
                                 r#type: "button",
                                 aria_label: "{t.player_next_track()}",
-                                disabled: idle || snap.away,
+                                disabled: idle,
+                                aria_disabled: away.then_some("true"),
                                 class: SKIP_BUTTON,
-                                onclick: move |_| on_action.call(MiniPlayerAction::Next),
+                                onclick: move |_| control.call(MiniPlayerAction::Next),
                                 IconSkipForward { size: 14 }
                             }
                         }
@@ -329,6 +351,7 @@ fn MiniPlayerView(
                                 song: DecisionSong::from(&track),
                                 size: DecisionSize::Mini,
                                 off: snap.off,
+                                on_off: not_reached,
                                 on_decide: move |decision| send.call(MiniPlayerAction::Decide(Box::new(track.clone()), decision)),
                             }
                         }
@@ -358,7 +381,7 @@ fn MiniPlayerView(
                         class: "absolute inset-0 w-full h-full opacity-0 cursor-pointer disabled:cursor-default",
                         oninput: move |evt| {
                             if let Ok(next) = evt.value().parse::<f64>() {
-                                on_action.call(MiniPlayerAction::Seek(next));
+                                control.call(MiniPlayerAction::Seek(next));
                             }
                         },
                     }
@@ -368,53 +391,61 @@ fn MiniPlayerView(
     }
 }
 
-/// The artist or the device that plays, with what the song is at the right.
+/// The artist or the place where the music is, with what the song is at the right.
 #[component]
-fn SecondLine(snap: MiniPlayerSnapshot, on_action: EventHandler<MiniPlayerAction>) -> Element {
+fn SecondLine(
+    snap: MiniPlayerSnapshot,
+    /// To a press that did not reach the device.
+    answer: Option<String>,
+    on_action: EventHandler<MiniPlayerAction>,
+) -> Element {
     let t = ui::use_i18n();
     let row = "flex items-center justify-between gap-2 mt-1 h-4 min-w-0 shrink-0";
-    let Some(track) = snap.current_track else {
+    if snap.current_track.is_none() && snap.place.is_none() {
         return rsx! {
             div { class: row,
                 p { class: "text-[11px] leading-4 text-beet-text-tertiary truncate", "{t.player_ready_to_play()}" }
             }
         };
-    };
-    let notice = snap.notice.filter(|_| snap.device.is_none());
+    }
+    let track = snap.current_track.unwrap_or_default();
+    let warns = snap.place.as_ref().is_some_and(|place| place.mark == PlaceMark::Warning);
+    let is_preview = track.is_discovery && !warns && answer.is_none();
+    let notice = snap.notice.filter(|_| snap.place.is_none());
+    let line = answer.or_else(|| snap.place.as_ref().map(|place| place.alone.clone().unwrap_or(place.line.clone())));
+    let line = line.unwrap_or_default();
     let preview_hint = ui::i18n::discovery_preview_badge_tooltip(t, snap.preview_can_count);
     let quality = track
         .codec_badge
         .as_deref()
-        .filter(|_| snap.device.is_none())
+        .filter(|_| snap.place.is_none())
         .map(|badge| if track.is_discovery { (short_quality(badge), badge) } else { (badge, badge) });
 
     rsx! {
         div { class: row,
-            if let Some(ref device) = snap.device {
-                {
-                    let plays = snap.status.is_playing() && !snap.away;
-                    let line = if snap.away {
-                        t.player_connect_reconnecting(&device.name)
-                    } else if plays {
-                        t.player_playing_on(&device.name)
-                    } else {
-                        t.player_controlling(&device.name)
-                    };
-                    rsx! {
-                        button {
-                            r#type: "button",
-                            title: "{line}",
-                            class: "flex items-center gap-1.5 min-w-0 -ms-0.5 pe-0.5 -my-1 py-1 rounded-[6px] text-[11px] leading-4 font-semibold text-beet-leaf-text focus-visible:shadow-[0_0_0_2px_var(--beet-leaf-solid)] cursor-pointer",
-                            onmousedown: move |evt| evt.stop_propagation(),
-                            onclick: move |_| on_action.call(MiniPlayerAction::ShowDevices),
-                            DevicePlatformIcon { platform: device.platform, size: 12 }
-                            ConnectEqBars { height: "h-2", still: !plays }
-                            span { class: "truncate", "{line}" }
-                        }
+            if let Some(place) = snap.place {
+                button {
+                    r#type: "button",
+                    title: "{line}",
+                    class: "flex items-center gap-1.5 min-w-0 -ms-0.5 pe-0.5 -my-1 py-1 rounded-[6px] text-[11px] leading-4 font-semibold focus-visible:shadow-[0_0_0_2px_var(--beet-leaf-solid)] cursor-pointer",
+                    class: if warns { "text-beet-gold [&_.beet-eq-bar]:bg-beet-gold" } else { "text-beet-leaf-text" },
+                    onmousedown: move |evt| evt.stop_propagation(),
+                    onclick: move |_| on_action.call(MiniPlayerAction::ShowDevices),
+                    match place.mark {
+                        PlaceMark::Device { platform, playing } => rsx! {
+                            DevicePlatformIcon { platform, size: 12 }
+                            ConnectEqBars { height: "h-2", still: !playing }
+                        },
+                        PlaceMark::Warning => rsx! {
+                            IconAlertTriangle { size: 12 }
+                            ConnectEqBars { height: "h-2", still: true }
+                        },
+                        PlaceMark::Quiet(platform) => rsx! { DevicePlatformIcon { platform, size: 12 } },
                     }
+                    span { class: "truncate", "{line}" }
                 }
             } else {
-                div { class: "flex-1 min-w-0",
+                div { class: "flex-1 min-w-0 -mt-0.5",
                     PlaybackNoticeLine { notice, class: "text-[11px] leading-4",
                         p {
                             class: "text-[11px] leading-4 text-beet-text-secondary truncate",
@@ -424,9 +455,9 @@ fn SecondLine(snap: MiniPlayerSnapshot, on_action: EventHandler<MiniPlayerAction
                     }
                 }
             }
-            if notice.is_none() && (track.is_discovery || quality.is_some()) {
+            if notice.is_none() && (is_preview || quality.is_some()) {
                 div { class: "flex items-center gap-2 shrink-0",
-                    if track.is_discovery {
+                    if is_preview {
                         span {
                             role: "img",
                             title: "{preview_hint}",
@@ -454,10 +485,14 @@ mod tests {
     use std::{any::Any, cell::RefCell, rc::Rc};
 
     use super::*;
-    use crate::desktop_state::{MiniDevice, MiniUndo};
+    use crate::desktop_state::MiniUndo;
     use dioxus::core::{AttributeValue, ElementId, Mutation};
     use dioxus::html::{PlatformEventData, SerializedHtmlEventConverter, SerializedMouseData};
+    use shared::client::PlaybackSnapshot;
+    use shared::device_move::{DeviceMove, MoveEnd, MovePhase};
     use ui::{Locale, PlaybackFailure, PlaybackNotice, PlaybackStatus, PlayerTrack, UndoNotice};
+
+    const NOT_REACHED: &str = "Couldn’t reach Kitchen. Nothing was changed.";
 
     #[derive(Clone, Default)]
     struct Shown {
@@ -491,10 +526,24 @@ mod tests {
         dioxus_ssr::render(&dom)
     }
 
+    async fn settle(dom: &mut VirtualDom) {
+        while tokio::time::timeout(std::time::Duration::from_millis(1), dom.wait_for_work()).await.is_ok() {
+            dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        }
+    }
+
+    fn click(dom: &mut VirtualDom, name: &str) {
+        send(dom, "click", name);
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+    }
+
     /// Sends `event` to the element whose `aria-label` or `title` is `name`.
     fn press(shown: &Shown, event: &str, name: &str) {
+        send(&mut window(shown), event, name);
+    }
+
+    fn send(dom: &mut VirtualDom, event: &str, name: &str) {
         dioxus::html::set_event_converter(Box::new(SerializedHtmlEventConverter));
-        let mut dom = window(shown);
         let target: ElementId = dom
             .rebuild_to_vec()
             .edits
@@ -529,12 +578,45 @@ mod tests {
         }
     }
 
-    fn on_kitchen(mut snap: MiniPlayerSnapshot) -> MiniPlayerSnapshot {
-        snap.device = Some(MiniDevice {
+    fn on_kitchen(snap: MiniPlayerSnapshot) -> MiniPlayerSnapshot {
+        let there = ui::Elsewhere {
+            id: "k".into(),
             name: "Kitchen".into(),
             platform: shared::client::DevicePlatform::Android,
-        });
-        snap
+            playing: snap.status.is_playing(),
+            away: snap.not_reached.is_some(),
+        };
+        placed(snap, Some(&there), None)
+    }
+
+    fn placed(
+        snap: MiniPlayerSnapshot,
+        elsewhere: Option<&ui::Elsewhere>,
+        open: Option<&DeviceMove>,
+    ) -> MiniPlayerSnapshot {
+        let place = ui::Shown {
+            this: ui::ThisDevice::Computer,
+            own_name: "Studio desk",
+            names: &ui::DeviceNames::default(),
+            elsewhere,
+            open,
+            has_music: true,
+            playing: snap.status.is_playing(),
+        }
+        .place(ui::Translator(snap.locale), &[]);
+        MiniPlayerSnapshot { place: Some(place), ..snap }
+    }
+
+    fn sent_to_kitchen(snap: MiniPlayerSnapshot, phase: MovePhase) -> MiniPlayerSnapshot {
+        let kitchen = MoveEnd { device_id: "k".into(), name: "Kitchen".into() };
+        let song: PlaybackSnapshot = serde_json::from_value(serde_json::json!({
+            "song_id": "s1", "is_playing": true, "position_ms": 61_000, "duration_ms": 200_000,
+            "queue_song_ids": ["s1"], "queue_index": 0, "volume": 0.5, "updated_at_unix": 1
+        }))
+        .unwrap();
+        let mut sent = DeviceMove::new("m1".into(), None, Some(kitchen), &song, 0);
+        sent.phase = phase;
+        placed(MiniPlayerSnapshot { status: PlaybackStatus::Paused, ..snap }, None, Some(&sent))
     }
 
     fn dropped(mut snap: MiniPlayerSnapshot, title: &str) -> MiniPlayerSnapshot {
@@ -567,8 +649,14 @@ mod tests {
             playing(false, "FLAC · 16/44.1"),
             on_kitchen(playing(false, "FLAC")),
             on_kitchen(playing(true, "FLAC")),
-            MiniPlayerSnapshot { off: true, ..on_kitchen(playing(true, "FLAC")) },
-            MiniPlayerSnapshot { off: true, away: true, ..on_kitchen(playing(true, "FLAC")) },
+            MiniPlayerSnapshot { off: Some(ui::DecisionOff::Leaving), ..on_kitchen(playing(true, "FLAC")) },
+            on_kitchen(MiniPlayerSnapshot {
+                off: Some(ui::DecisionOff::Away),
+                not_reached: Some(NOT_REACHED.into()),
+                ..playing(true, "FLAC")
+            }),
+            sent_to_kitchen(playing(true, "FLAC"), MovePhase::Moving),
+            sent_to_kitchen(playing(true, "FLAC"), MovePhase::Unanswered),
             failed,
             loading,
             MiniPlayerSnapshot::default(),
@@ -649,7 +737,7 @@ mod tests {
         assert_eq!(*shown.sent.borrow(), expected);
 
         let leaving = Shown {
-            snap: MiniPlayerSnapshot { off: true, ..shown.snap },
+            snap: MiniPlayerSnapshot { off: Some(ui::DecisionOff::Leaving), ..shown.snap },
             ..Default::default()
         };
         press(&leaving, "click", "Drop");
@@ -676,22 +764,80 @@ mod tests {
         assert_eq!(*shown.sent.borrow(), [MiniPlayerAction::ShowDevices]);
         assert_eq!(*shown.drags.borrow(), 0);
 
+        let still = "ms;animation-play-state:paused;";
+        assert!(!page.contains(still));
         let away = Shown {
-            snap: MiniPlayerSnapshot { off: true, away: true, ..shown.snap.clone() },
+            snap: on_kitchen(MiniPlayerSnapshot {
+                off: Some(ui::DecisionOff::Away),
+                not_reached: Some(NOT_REACHED.into()),
+                ..shown.snap.clone()
+            }),
             ..Default::default()
         };
         let page = html(&away.snap);
         assert!(page.contains(">Reconnecting to Kitchen…</span>"), "{page}");
-        assert_eq!(page.matches(still).count(), 3, "{page}");
+        assert_eq!(page.matches(still).count(), 3, "nothing moves while it is away: {page}");
         press(&away, "click", "Reconnecting to Kitchen…");
         assert_eq!(*away.sent.borrow(), [MiniPlayerAction::ShowDevices]);
         let next = page.split("<button").find(|button| button.contains("Next track")).unwrap();
-        assert!(next.contains("disabled=true"), "{next}");
+        assert!(next.contains("aria-disabled=\"true\"") && !next.contains(" disabled="), "{next}");
+        press(&away, "click", "Next track");
+        assert_eq!(*away.sent.borrow(), [MiniPlayerAction::ShowDevices], "this window says why");
 
         for status in [PlaybackStatus::Paused, PlaybackStatus::Loading] {
-            let paused = html(&MiniPlayerSnapshot { status, ..shown.snap.clone() });
-            assert!(paused.contains(">Controlling Kitchen</span>"), "{paused}");
+            let paused = html(&on_kitchen(MiniPlayerSnapshot { status, ..shown.snap.clone() }));
+            assert!(paused.contains(">Paused on Kitchen</span>"), "{paused}");
             assert_eq!(paused.matches(still).count(), 3, "the words stay where they are: {paused}");
+        }
+    }
+
+    #[test]
+    fn a_move_says_where_the_music_goes_and_who_did_not_answer() {
+        for (phase, words) in [
+            (MovePhase::Moving, "Moving to Kitchen…"),
+            (MovePhase::Unanswered, "Kitchen did not answer. Paused here."),
+        ] {
+            let shown = Shown {
+                snap: sent_to_kitchen(playing(false, "FLAC"), phase),
+                ..Default::default()
+            };
+            let page = html(&shown.snap);
+            assert!(page.contains(&format!(">{words}</span>")), "{page}");
+            assert!(!page.contains("Playing on Kitchen"), "nobody has said so: {page}");
+            assert_eq!(page.matches("beet-eq-bar\"").count(), 3, "the words stay where they are: {page}");
+            press(&shown, "click", words);
+            assert_eq!(*shown.sent.borrow(), [MiniPlayerAction::ShowDevices]);
+        }
+    }
+
+    #[test]
+    fn without_a_song_the_window_still_names_the_device_and_opens_devices() {
+        let snap = on_kitchen(MiniPlayerSnapshot { current_track: None, ..playing(false, "FLAC") });
+        let shown = Shown { snap, ..Default::default() };
+        let page = html(&shown.snap);
+        assert!(page.contains(">Playing on Kitchen</span>") && !page.contains("Ready to play"), "{page}");
+        press(&shown, "click", "Playing on Kitchen");
+        assert_eq!(*shown.sent.borrow(), [MiniPlayerAction::ShowDevices]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_press_that_cannot_reach_the_device_is_answered_in_this_window() {
+        let away = MiniPlayerSnapshot {
+            off: Some(ui::DecisionOff::Away),
+            not_reached: Some(NOT_REACHED.into()),
+            ..playing(true, "FLAC")
+        };
+        for button in ["Previous track", "Next track", "Pause", "Drop"] {
+            let shown = Shown { snap: on_kitchen(away.clone()), ..Default::default() };
+            let mut dom = window(&shown);
+            click(&mut dom, button);
+            let page = dioxus_ssr::render(&dom);
+            assert!(page.contains(&format!(">{NOT_REACHED}</span>")), "{button}: {page}");
+            assert!(shown.sent.borrow().is_empty(), "{button}: the big window has nothing to say");
+            tokio::time::sleep(std::time::Duration::from_millis(ANSWER_MS as u64 + 50)).await;
+            settle(&mut dom).await;
+            let page = dioxus_ssr::render(&dom);
+            assert!(page.contains(">Reconnecting to Kitchen…</span>") && !page.contains(NOT_REACHED), "{page}");
         }
     }
 

@@ -255,8 +255,11 @@ test('a late Play All never replaces a song started after it on another device',
   await loginViaApi(kitchen, user);
   await there.goto('/');
   try {
-    await page.getByRole('button', { name: 'Connect devices' }).click();
-    await page.getByRole('button', { name: 'Tap to remote control' }).click();
+    await page.getByRole('button', { name: 'Devices', exact: true }).click();
+    const devices = page.getByRole('dialog', { name: 'Devices' });
+    await devices.getByRole('button', { name: /Nothing playing$/ }).click();
+    await expect(devices.getByText('You control it from here').filter({ visible: true })).toBeVisible();
+    await page.keyboard.press('Escape');
 
     await button(page, 'Play All').click();
     const collecting = await next();

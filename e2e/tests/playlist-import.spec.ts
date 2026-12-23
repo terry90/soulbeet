@@ -132,13 +132,13 @@ async function edgeSongs(inside: Locator) {
   return inside.evaluate((node) => {
     const scrolled: number[] = [];
     for (let box: Element | null = node; box; box = box.parentElement) scrolled.push(box.scrollTop);
-    const whole = [...node.querySelectorAll('input[type=checkbox]')].flatMap((input, nth) => {
+    const whole = Array.from(node.querySelectorAll('input[type=checkbox]')).flatMap((input, nth) => {
       const row = input.closest('label')!.getBoundingClientRect();
       const [x, y] = [row.left + row.width / 2, row.top + row.height / 2];
       const isSeen = [row.top + 1, row.bottom - 1].every((edge) => input.closest('label')!.contains(document.elementFromPoint(x, edge)));
       return isSeen ? [{ nth, x, y }] : [];
     });
-    return { scrolled, edges: [whole[0]!, whole[whole.length - 1]!] };
+    return { scrolled, edges: [whole[0]!, whole[whole.length - 1]!] as const };
   });
 }
 
@@ -347,9 +347,9 @@ test('Play Now on a shared song keeps its size while the song is fetched and is 
   );
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
-  let sent = 0;
+  const sent: unknown[] = [];
   await page.route('**/api/acquire-and-play', async (route) => {
-    sent += 1;
+    sent.push(route.request().postDataJSON());
     await gate;
     await route.fulfill({
       json: { request_id: 'r', status: { kind: 'started', batch_id: 'b', job_id: 'j', backend_ids: [] } },
@@ -365,7 +365,26 @@ test('Play Now on a shared song keeps its size while the song is fetched and is 
   await busy.click({ force: true });
   release();
   await expect(busy).toBeVisible();
-  expect(sent).toBe(1);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({ req: { title: 'Moth Lantern', play_now: true } });
+});
+
+test('Add to Library on a shared song says that nobody waits to hear it', async ({ context, page }) => {
+  await freshSession(context, page, 'import-song-add');
+  await page.route('**/api/share/resolve', (route) =>
+    route.fulfill({
+      json: { kind: 'track', platform: 'spotify', source_url: LINK, artist: 'Hollow Pines', title: 'Moth Lantern' },
+    }),
+  );
+  await page.route('**/api/acquire-and-play', (route) =>
+    route.fulfill({
+      json: { request_id: 'r', status: { kind: 'started', batch_id: 'b', job_id: 'j', backend_ids: [] } },
+    }),
+  );
+  await page.goto(`/share-capture?url=${encodeURIComponent(LINK)}`);
+  const asked = page.waitForRequest('**/api/acquire-and-play');
+  await page.getByRole('button', { name: 'Add to Library', exact: true }).click();
+  expect((await asked).postDataJSON()).toMatchObject({ req: { title: 'Moth Lantern', play_now: false } });
 });
 
 test('a song refused again says so above the button, which stays where it is', async ({ context, page }) => {

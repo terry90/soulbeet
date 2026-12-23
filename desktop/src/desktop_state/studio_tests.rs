@@ -221,8 +221,8 @@ fn Studio() -> Element {
     let shared = use_context::<Rc<Shared>>();
     let media_controls = use_signal(|| Arc::new(Mutex::new(MediaControlsBridge::default())));
     let mini_actions = use_signal(|| mpsc::unbounded_channel().0);
-    let studio = use_studio(shared.config.clone(), media_controls, mini_actions);
     let mut state = use_signal(PlayerState::default);
+    let studio = use_studio(shared.config.clone(), media_controls, mini_actions, state);
     let (position, duration) = (use_signal(|| 0.0), use_signal(|| 0.0));
     let offline_only = ui::use_offline_only_memo(state);
     let command = use_callback(move |command| {
@@ -1065,29 +1065,45 @@ async fn a_deletion_without_a_connection_is_never_sent_at_the_next_start_and_tol
 }
 
 #[tokio::test]
-async fn a_refused_deletion_returns_to_the_queue_and_is_told_once_with_its_reason() {
-    let mut library = two_playlists();
-    library.replies.insert("/api/curation/drop", refusal("delete_blocked"));
-    library.replies.insert("/api/curation/guard-preview/a", (200, song_check("a")));
-    let mut app = App::new(library).await;
-    let t = app.t();
-    let said = t.undo_delete_failed(t.player_heart_reason_refused(), "a");
-    delete_song(&mut app);
-    assert_eq!(queue(&app), ["z"]);
-    app.until(&said, |app| app.html().contains(&said)).await;
-    app.rest().await;
-    assert_eq!(queue(&app), ["z", "a"]);
-    assert_eq!(app.html().matches(&said).count(), 1);
-    assert!(app.core.get_track("a").await.unwrap().is_some());
+async fn a_refused_deletion_returns_and_is_told_once_with_its_reason() {
+    for is_late in [false, true] {
+        let mut library = two_playlists();
+        let refused = refusal("delete_blocked");
+        library.replies.insert("/api/curation/drop", if is_late { (503, json!(null)) } else { refused.clone() });
+        library.replies.insert("/api/curation/guard-preview/a", (200, song_check("a")));
+        let mut app = App::new(library).await;
+        let t = app.t();
+        let said = t.undo_delete_failed(t.player_heart_reason_refused(), "a");
+        let core = app.core.clone();
+        delete_song(&mut app);
+        assert_eq!(queue(&app), ["z"]);
+        if is_late {
+            app.until("the server is asked", |app| app.server.was_asked("/api/curation/drop") > 0).await;
+            app.rest().await;
+            app.server.library().replies.insert("/api/curation/drop", refused);
+            core.drain_outbox_last(&AtomicBool::new(false)).await.unwrap();
+            let core = core.clone();
+            app.on_page(|studio| {
+                spawn(async move {
+                    studio.tell_refused_changes(&core).await;
+                });
+            });
+        }
+        app.until(&said, |app| app.html().contains(&said)).await;
+        app.rest().await;
+        assert_eq!(app.html().matches(&said).count(), 1);
+        assert!(app.core.get_track("a").await.unwrap().is_some());
+        let in_queue = queue(&app);
+        assert!(is_late || in_queue == ["z", "a"], "{in_queue:?}");
 
-    let core = app.core.clone();
-    app.on_page(|studio| studio.notices.clear());
-    app.on_page(|studio| {
-        spawn(async move { studio.tell_lost_removals(&core).await });
-    });
-    app.rest().await;
-    assert!(!app.html().contains("(a)") && !app.html().contains(&t.undo_not_deleted("a")));
-    assert_eq!(queue(&app), ["z", "a"]);
+        app.on_page(|studio| studio.notices.clear());
+        app.on_page(|studio| {
+            spawn(async move { studio.tell_lost_removals(&core).await });
+        });
+        app.rest().await;
+        assert!(!app.html().contains("(a)") && !app.html().contains(&t.undo_not_deleted("a")));
+        assert_eq!(queue(&app), in_queue);
+    }
 }
 
 /// What the server says when it refuses, with the reason in `code`.
@@ -1450,4 +1466,53 @@ async fn settings_say_what_counts_for_this_device_and_what_for_the_account() {
     known(&mut app, EndlessSync::Current);
     let html = app.html();
     assert!(html.contains(">Keep playing when the queue ends<") && !html.contains("Your account"), "{html}");
+}
+
+#[tokio::test]
+async fn next_and_delete_while_the_other_device_is_away_change_nothing_and_say_so() {
+    let mut app = App::new(Library::default()).await;
+    let mut state = app.dom.in_scope(ScopeId::APP, || app.player.state_signal());
+    let player = app.player;
+    app.on_page(|mut studio| {
+        let song = |id: &str| PlayerTrack { id: id.into(), title: id.into(), ..Default::default() };
+        state.write().hydrate_restored_session(vec![song("a"), song("b")], 0, PlaybackStatus::Paused);
+        let kitchen: ConnectDevice = serde_json::from_value(json!({
+            "device_id": "kitchen", "name": "Kitchen", "platform": "android", "is_active": true, "last_seen_unix": 0,
+            "snapshot": {
+                "song_id": "y", "title": "Y", "artist": "Band", "is_playing": true, "position_ms": 1000,
+                "duration_ms": 200000, "queue_song_ids": ["y", "z"], "queue_index": 0, "volume": 1.0,
+                "updated_at_unix": 0,
+            },
+        }))
+        .unwrap();
+        studio.enter_remote_control_mode(player, "kitchen".into(), &[kitchen]);
+        state.write().remote_away = true;
+    });
+    let songs = |app: &App| {
+        app.dom.in_scope(ScopeId::APP, || {
+            let saved = app.studio.saved_local_player.peek();
+            (state.peek().clone(), saved.as_ref().map(|saved| saved.state.clone()))
+        })
+    };
+    let before = songs(&app);
+    let not_reached = app.t().player_connect_not_reached("Kitchen");
+    type Press = fn(DesktopStudio, PlayerContext);
+    let presses: [(&str, Press); 2] = [
+        ("Next", |mut studio, player| studio.handle_player_command(player, PlayerCommand::Next)),
+        ("Delete", |mut studio, player| {
+            let song = player.state_signal().peek().current_track.clone().unwrap();
+            studio.decide(player, song, SongDecision::Remove);
+        }),
+    ];
+    for (name, press) in presses {
+        app.on_page(|studio| {
+            studio.notices.clear();
+            press(studio, player);
+        });
+        app.rest().await;
+        assert!(app.html().contains(&not_reached), "{name}: {}", app.html());
+        assert!(songs(&app) == before, "{name}: the song here and the one there stay");
+        let asks = app.dom.in_scope(ScopeId::APP, || app.studio.guard_modal_track.peek().is_some());
+        assert!(!asks, "{name}: nothing offers to delete the song");
+    }
 }

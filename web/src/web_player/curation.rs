@@ -455,7 +455,10 @@ impl WebStudioContext {
 
     /// For a library song the delete guard asks first.
     fn ask_to_remove(&mut self, auth: Auth, track: PlayerTrack) {
-        if track.id.is_empty() || self.pending_drops.peek().waits(&PendingDropItem::from(&track)) {
+        if track.id.is_empty()
+            || self.decisions.is_locked()
+            || self.pending_drops.peek().waits(&PendingDropItem::from(&track))
+        {
             return;
         }
         let mut studio = *self;
@@ -698,8 +701,8 @@ impl WebStudioContext {
     /// written down so that the next start can say if it got lost.
     pub(super) fn leave_removals(self, user_id: &str) {
         for (item, removal) in self.pending_drops.peek().waiting() {
-            if *removal == Removal::Delete {
-                waiting_removals::remember(user_id, item, *removal);
+            if removal == Removal::Delete {
+                waiting_removals::remember(user_id, item, removal);
             }
         }
         drop(self.undo.leave());
@@ -710,7 +713,7 @@ impl WebStudioContext {
     pub async fn sign_out(mut self, mut auth: Auth, told: Notices) -> Result<(), ServerFnError> {
         let user_id = auth.peek_user_id().unwrap_or_default();
         for (item, removal) in self.pending_drops.peek().waiting() {
-            waiting_removals::remember(&user_id, item, *removal);
+            waiting_removals::remember(&user_id, item, removal);
         }
         // One star that waits for Undo could delete a file, so it is not among what is sent now.
         self.ratings.take_back_all();
@@ -832,6 +835,10 @@ impl WebStudioContext {
             return;
         };
         self.guard_modal.set(None);
+        // The device can have gone since the question was asked.
+        if self.says_device_is_away(player, &track) {
+            return;
+        }
         let removal = match classify_guard_mode(&preview) {
             GuardModalMode::HardBlocked => return,
             GuardModalMode::ListenerProtected => Removal::Hide,

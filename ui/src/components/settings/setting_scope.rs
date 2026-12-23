@@ -10,7 +10,11 @@ const INSET: &str = "px-4 sm:px-5";
 
 /// Rows that count for the same thing: this device, or the account on every device.
 #[component]
-pub fn SettingScope(label: &'static str, #[props(default = INSET)] inset: &'static str, children: Element) -> Element {
+pub fn SettingScope(
+    label: &'static str,
+    #[props(default = INSET)] inset: &'static str,
+    children: Element,
+) -> Element {
     rsx! {
         div {
             role: "group",
@@ -99,7 +103,10 @@ pub fn SettingChoiceRow(
     let half = if held { "opacity-50" } else { "" };
     let (below, above) = match (&status, late) {
         (None, _) => ("", ""),
-        (Some(_), true) => ("beet-gives-way @min-[480px]:animate-none", "beet-comes-late"),
+        (Some(_), true) => (
+            "beet-gives-way @min-[480px]:animate-none",
+            "beet-comes-late",
+        ),
         (Some(_), false) => ("invisible @min-[480px]:visible", ""),
     };
     rsx! {
@@ -130,21 +137,36 @@ mod tests {
 
     #[test]
     fn a_choice_that_is_held_back_stays_with_its_title() {
-        let held = html(|| rsx! { SettingChoiceRow { title: "Music variety", held: true, "Balanced" } });
-        assert!(held.contains("Music variety") && held.contains("Balanced"), "{held}");
+        let held =
+            html(|| rsx! { SettingChoiceRow { title: "Music variety", held: true, "Balanced" } });
+        assert!(
+            held.contains("Music variety") && held.contains("Balanced"),
+            "{held}"
+        );
         assert_eq!(held.matches("opacity-50").count(), 2, "{held}");
     }
 
     #[test]
     fn a_status_covers_the_title_and_leaves_its_room() {
-        let failed = html(|| rsx! { SettingChoiceRow { title: "Music variety", status: rsx! { "Not saved" }, "Balanced" } });
-        assert!(failed.contains("Music variety") && failed.contains("Not saved"), "{failed}");
-        assert!(failed.contains("invisible @min-[480px]:visible"), "{failed}");
+        let failed = html(
+            || rsx! { SettingChoiceRow { title: "Music variety", status: rsx! { "Not saved" }, "Balanced" } },
+        );
+        assert!(
+            failed.contains("Music variety") && failed.contains("Not saved"),
+            "{failed}"
+        );
+        assert!(
+            failed.contains("invisible @min-[480px]:visible"),
+            "{failed}"
+        );
     }
 
     #[test]
     fn rows_are_named_after_what_they_count_for() {
         let group = html(|| rsx! { SettingScope { label: "This browser", p { "Row" } } });
-        assert!(group.contains("role=\"group\"") && group.contains("aria-label=\"This browser\""), "{group}");
+        assert!(
+            group.contains("role=\"group\"") && group.contains("aria-label=\"This browser\""),
+            "{group}"
+        );
     }
 }

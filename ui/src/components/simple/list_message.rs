@@ -197,7 +197,7 @@ fn words_id(id: usize) -> String {
 
 /// Once this change is through, and again for a heading that comes a moment later. The page stays
 /// where it was scrolled to.
-fn focus_script(id: &str) -> String {
+pub(crate) fn focus_script(id: &str) -> String {
     format!(
         r#"const next = () => document.getElementById("{id}")?.focus({{ preventScroll: true }});
         queueMicrotask(next);

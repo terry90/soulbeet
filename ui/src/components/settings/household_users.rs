@@ -17,11 +17,13 @@ use crate::auth::{use_auth, Auth};
 use crate::components::error_display::current_translator;
 use crate::{
     button_classes, friendly_error, use_i18n, use_press_place, Autofill, ButtonShape, ButtonSize,
-    ButtonVariant, ChangingWords, ConfirmModal, FieldKind, IconChevronRight, IconLoader, IconPlus, IconRefreshCw, IconTrash2, Modal, Notices, TextInput,
+    ButtonVariant, ChangingWords, ConfirmModal, FieldKind, IconChevronRight, IconLoader, IconPlus,
+    IconRefreshCw, IconTrash2, Modal, Notices, TextInput,
 };
 
 const FIELD: &str = "min-h-[44px] bg-beet-sunken text-[13px] focus:bg-beet-surface";
-const ROW: &str = "flex items-center gap-[12px] min-h-[72px] sm:min-h-[76px] px-4 sm:px-5 py-[14px] sm:py-[16px]";
+const ROW: &str =
+    "flex items-center gap-[12px] min-h-[72px] sm:min-h-[76px] px-4 sm:px-5 py-[14px] sm:py-[16px]";
 /// The right end of a row, and of the heading. Without room for the word only the icon stays.
 const PILL: &str = "inline-flex shrink-0 items-center justify-center h-[44px] rounded-full text-[14px] leading-[20px] font-semibold whitespace-nowrap transition-colors cursor-pointer aria-disabled:cursor-wait";
 const PART: &str = "flex flex-col gap-[12px] @min-[440px]:flex-row @min-[440px]:items-center @min-[440px]:justify-between @min-[440px]:gap-[16px]";
@@ -32,7 +34,10 @@ enum People {
     Failed,
     /// What the server said last, with what was changed here since. `old` once it could not be
     /// asked again.
-    Known { users: Vec<UserSummary>, old: bool },
+    Known {
+        users: Vec<UserSummary>,
+        old: bool,
+    },
 }
 
 #[derive(Clone, PartialEq)]
@@ -109,7 +114,13 @@ struct Change {
 }
 
 fn lost_admin(error: &ServerFnError) -> bool {
-    matches!(error, ServerFnError::ServerError { code: api::FORBIDDEN_CODE, .. })
+    matches!(
+        error,
+        ServerFnError::ServerError {
+            code: api::FORBIDDEN_CODE,
+            ..
+        }
+    )
 }
 
 fn reason(error: &ServerFnError, t: Translator) -> String {
@@ -195,7 +206,8 @@ impl Household {
         self.reading.set(false);
         match answer {
             Ok(users) => {
-                let gone = (self.open.peek().as_ref()).is_some_and(|id| !users.iter().any(|user| user.id == *id));
+                let gone = (self.open.peek().as_ref())
+                    .is_some_and(|id| !users.iter().any(|user| user.id == *id));
                 self.people.set(People::Known { users, old: false });
                 if gone {
                     self.close();
@@ -215,23 +227,43 @@ impl Household {
     }
 
     fn is_busy(self) -> bool {
-        self.change.read().as_ref().is_some_and(|change| change.failed.is_none())
+        self.change
+            .read()
+            .as_ref()
+            .is_some_and(|change| change.failed.is_none())
     }
 
     /// Takes the only place for a change. A second press finds it taken.
     fn begin(mut self, user: &str, part: Part) -> bool {
-        if self.change.peek().as_ref().is_some_and(|change| change.failed.is_none()) {
+        if self
+            .change
+            .peek()
+            .as_ref()
+            .is_some_and(|change| change.failed.is_none())
+        {
             return false;
         }
-        self.change.set(Some(Change { user: user.to_string(), part, failed: None }));
+        self.change.set(Some(Change {
+            user: user.to_string(),
+            part,
+            failed: None,
+        }));
         true
     }
 
     fn failed(mut self, user: String, part: Part, error: &ServerFnError) {
         let why = reason(error, current_translator());
-        let seen = if part == Part::New { *self.adding.peek() } else { self.open.peek().as_deref() == Some(&user) };
+        let seen = if part == Part::New {
+            *self.adding.peek()
+        } else {
+            self.open.peek().as_deref() == Some(&user)
+        };
         if seen {
-            self.change.set(Some(Change { user, part, failed: Some(why) }));
+            self.change.set(Some(Change {
+                user,
+                part,
+                failed: Some(why),
+            }));
         } else {
             self.change.set(None);
             self.say(why);
@@ -256,7 +288,10 @@ impl Household {
     async fn follow_up(self, said: Option<String>) {
         self.read().await;
         if let Some(said) = said.filter(|_| self.is_old()) {
-            self.say(format!("{said} · {}", current_translator().settings_users_list_old()));
+            self.say(format!(
+                "{said} · {}",
+                current_translator().settings_users_list_old()
+            ));
         }
     }
 
@@ -269,7 +304,9 @@ impl Household {
             match self.auth.call(act.clone().send(id.clone())).await {
                 Ok(()) => {
                     self.done(&act, &id);
-                    if act == Act::Role(Role::User) && self.auth.peek_user_id().as_ref() == Some(&id) {
+                    if act == Act::Role(Role::User)
+                        && self.auth.peek_user_id().as_ref() == Some(&id)
+                    {
                         let mut auth = self.auth;
                         auth.set_role(Role::User);
                         return;
@@ -332,14 +369,23 @@ impl Household {
 
     /// A reason that was read. What is under way stays.
     fn forget(mut self) {
-        if self.change.peek().as_ref().is_some_and(|change| change.failed.is_some()) {
+        if self
+            .change
+            .peek()
+            .as_ref()
+            .is_some_and(|change| change.failed.is_some())
+        {
             self.change.set(None);
         }
     }
 
     /// What became of the last change, for the place of a sentence of its part.
     fn status(self, user: &str, part: Part) -> Option<Element> {
-        let change = self.change.read().clone().filter(|change| change.user == user && change.part == part)?;
+        let change = self
+            .change
+            .read()
+            .clone()
+            .filter(|change| change.user == user && change.part == part)?;
         Some(match change.failed {
             None => rsx! { SettingStatus { saving: true } },
             Some(problem) => rsx! { SettingStatus { problem } },
@@ -374,7 +420,10 @@ fn UserList(household: Household, own: String) -> Element {
         People::Known { users, old } => (users.clone(), *old),
         _ => (Vec::new(), false),
     };
-    let edited = users.iter().find(|user| Some(&user.id) == open.as_ref()).cloned();
+    let edited = users
+        .iter()
+        .find(|user| Some(&user.id) == open.as_ref())
+        .cloned();
     rsx! {
         SettingsSection {
             title: t.settings_users_title(),
@@ -464,8 +513,16 @@ fn HeadButton(
     children: Element,
 ) -> Element {
     // A long word does not fit beside the heading of a narrow phone.
-    let short = if word.chars().count() > 8 { "max-[389px]:w-[44px] max-[389px]:px-0" } else { "" };
-    let hidden = if short.is_empty() { "" } else { "max-[389px]:hidden" };
+    let short = if word.chars().count() > 8 {
+        "max-[389px]:w-[44px] max-[389px]:px-0"
+    } else {
+        ""
+    };
+    let hidden = if short.is_empty() {
+        ""
+    } else {
+        "max-[389px]:hidden"
+    };
     rsx! {
         button {
             id,
@@ -484,7 +541,10 @@ fn HeadButton(
 /// How an account signs in, when it is not just with a password.
 fn sign_in_tags(user: &UserSummary) -> Vec<String> {
     let t = current_translator();
-    let sso = user.sso_name.as_ref().map(|name| t.settings_users_tag_sso(name));
+    let sso = user
+        .sso_name
+        .as_ref()
+        .map(|name| t.settings_users_tag_sso(name));
     let none = (!user.has_password).then(|| t.settings_users_tag_no_password().to_string());
     sso.into_iter().chain(none).collect()
 }
@@ -500,7 +560,11 @@ fn role_name(role: Role, t: Translator) -> (&'static str, BadgeTone) {
 #[component]
 fn PersonRow(user: UserSummary, own: bool, on_manage: EventHandler<()>) -> Element {
     let t = use_i18n();
-    let letter = user.username.chars().next().map_or_else(|| "U".to_string(), |c| c.to_uppercase().to_string());
+    let letter = user
+        .username
+        .chars()
+        .next()
+        .map_or_else(|| "U".to_string(), |c| c.to_uppercase().to_string());
     let look = if user.role.is_admin() {
         "bg-beet-accent-surface border-beet-accent-solid/35 text-beet-accent-text"
     } else {
@@ -557,7 +621,11 @@ fn sign_in_words(user: &UserSummary, t: Translator) -> String {
 }
 
 fn longer(a: &'static str, b: &'static str) -> &'static str {
-    if a.chars().count() < b.chars().count() { b } else { a }
+    if a.chars().count() < b.chars().count() {
+        b
+    } else {
+        a
+    }
 }
 
 /// Everything about one account. Nothing in it moves while it is open, so the red button at its
@@ -576,9 +644,17 @@ fn PersonEditor(household: Household, user: UserSummary, own: bool) -> Element {
     let (role, tone) = role_name(user.role, t);
     let is_admin = user.role.is_admin();
     let (role_note, other_role, role_action) = if is_admin {
-        (t.settings_users_role_admin_note(), Role::User, t.settings_users_make_user())
+        (
+            t.settings_users_role_admin_note(),
+            Role::User,
+            t.settings_users_make_user(),
+        )
     } else {
-        (t.settings_users_role_member_note(), Role::Admin, t.settings_users_make_admin())
+        (
+            t.settings_users_role_member_note(),
+            Role::Admin,
+            t.settings_users_make_admin(),
+        )
     };
     let deletes = busy && household.status(&user.id, Part::Delete).is_some();
     let password_status = if no_password() {
@@ -817,11 +893,18 @@ mod tests {
     }
 
     fn two() -> Vec<UserSummary> {
-        vec![person("a", Role::Admin, None), person("b", Role::User, Some("b@id"))]
+        vec![
+            person("a", Role::Admin, None),
+            person("b", Role::User, Some("b@id")),
+        ]
     }
 
     fn refused(code: u16, message: &str) -> ServerFnError {
-        ServerFnError::ServerError { message: message.into(), code, details: None }
+        ServerFnError::ServerError {
+            message: message.into(),
+            code,
+            details: None,
+        }
     }
 
     /// The list as the admin `a` sees it, and what it runs on.
@@ -884,11 +967,21 @@ mod tests {
         assert!(screen.html().contains("Loading..."), "{}", screen.html());
         screen.answer(Err(refused(503, "")));
         let html = screen.html();
-        assert!(html.contains("Couldn’t load household users") && html.contains("Retry"), "{html}");
-        assert!(!html.contains("No users found") && !html.contains("0 account"), "{html}");
+        assert!(
+            html.contains("Couldn’t load household users") && html.contains("Retry"),
+            "{html}"
+        );
+        assert!(
+            !html.contains("No users found") && !html.contains("0 account"),
+            "{html}"
+        );
         // Only an empty answer is an empty household.
         screen.answer(Ok(Vec::new()));
-        assert!(screen.html().contains("No users found"), "{}", screen.html());
+        assert!(
+            screen.html().contains("No users found"),
+            "{}",
+            screen.html()
+        );
     }
 
     #[tokio::test]
@@ -896,8 +989,14 @@ mod tests {
         let mut screen = Screen::known();
         screen.answer(Err(refused(503, "")));
         let html = screen.html();
-        assert!(html.contains("listener-a") && html.contains("listener-b"), "{html}");
-        assert!(html.contains("The list may be old. Retry") && !html.contains("add-user"), "{html}");
+        assert!(
+            html.contains("listener-a") && html.contains("listener-b"),
+            "{html}"
+        );
+        assert!(
+            html.contains("The list may be old. Retry") && !html.contains("add-user"),
+            "{html}"
+        );
         screen.answer(Ok(two()));
         assert!(screen.html().contains("add-user"), "{}", screen.html());
     }
@@ -925,29 +1024,48 @@ mod tests {
             household.done(&Act::Delete, "b");
         });
         let html = screen.html();
-        assert!(!html.contains("listener-b") && html.contains("listener-a"), "{html}");
+        assert!(
+            !html.contains("listener-b") && html.contains("listener-a"),
+            "{html}"
+        );
     }
 
     #[tokio::test]
     async fn everybody_has_one_button_and_a_window_with_their_name() {
         let mut screen = Screen::known();
         let html = screen.html();
-        assert_eq!(html.matches("aria-label=\"Manage listener-").count(), 2, "{html}");
+        assert_eq!(
+            html.matches("aria-label=\"Manage listener-").count(),
+            2,
+            "{html}"
+        );
         assert_eq!(html.matches("<button").count(), 3, "{html}");
         screen.on(|mut household| household.open.set(Some("b".into())));
         let html = screen.html();
-        for id in ["user-role", "user-unlink", "reset-user-password", "user-delete"] {
+        for id in [
+            "user-role",
+            "user-unlink",
+            "reset-user-password",
+            "user-delete",
+        ] {
             assert!(html.contains(&format!("id=\"{id}\"")), "{id}: {html}");
         }
         // The question names who is meant in its title.
         screen.on(|mut household| household.asks_to_delete.set(true));
         let asked = screen.html();
-        assert!(asked.contains(">Delete listener-b?</h2>") && !asked.contains(">Delete listener-b? This"), "{asked}");
+        assert!(
+            asked.contains(">Delete listener-b?</h2>")
+                && !asked.contains(">Delete listener-b? This"),
+            "{asked}"
+        );
         screen.on(|mut household| household.asks_to_delete.set(false));
         // The own account has no password of its own to reset here, and is not to be deleted.
         screen.on(|mut household| household.open.set(Some("a".into())));
         let html = screen.html();
-        assert!(!html.contains("reset-user-password") && !html.contains("user-delete"), "{html}");
+        assert!(
+            !html.contains("reset-user-password") && !html.contains("user-delete"),
+            "{html}"
+        );
         assert!(html.contains("Another admin can."), "{html}");
     }
 
@@ -957,10 +1075,17 @@ mod tests {
         screen.on(|mut household| {
             household.open.set(Some("a".into()));
             assert!(household.begin("a", Part::Role));
-            household.failed("a".into(), Part::Role, &refused(api::REFUSAL_CODE, LAST_ADMIN));
+            household.failed(
+                "a".into(),
+                Part::Role,
+                &refused(api::REFUSAL_CODE, LAST_ADMIN),
+            );
         });
         let html = screen.html();
-        assert!(html.contains("Make somebody else an admin first."), "{html}");
+        assert!(
+            html.contains("Make somebody else an admin first."),
+            "{html}"
+        );
         assert!(html.contains("listener-a"), "{html}");
     }
 
@@ -974,7 +1099,10 @@ mod tests {
         assert!(screen.html().contains("a-typed-secret"));
         screen.answer(Ok(vec![person("a", Role::Admin, None)]));
         let html = screen.html();
-        assert!(!html.contains("reset-user-password") && !html.contains("a-typed-secret"), "{html}");
+        assert!(
+            !html.contains("reset-user-password") && !html.contains("a-typed-secret"),
+            "{html}"
+        );
         assert!(html.contains("This account no longer exists."), "{html}");
         screen.on(|household| assert!(household.secret.peek().is_empty()));
     }
@@ -993,7 +1121,10 @@ mod tests {
         });
         dom.rebuild_in_place();
         let field = dioxus_ssr::render(&dom);
-        assert!(field.contains("autocomplete=\"off\"") && field.contains("type=\"password\""), "{field}");
+        assert!(
+            field.contains("autocomplete=\"off\"") && field.contains("type=\"password\""),
+            "{field}"
+        );
     }
 
     #[test]

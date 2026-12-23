@@ -178,9 +178,9 @@ class PlayAMoodComposeTest {
                 StudioScaffold(
                     topBar = {
                         SoulbeetTopAppBar(
-                            title = "Discover", offlineOnly = !online, unreadNotifications = 0, activeTransfers = 0,
+                            title = "Discover", offline = state.offlineShown, unreadNotifications = 0, activeTransfers = 0,
                             needsAttentionTransfers = 0, showConnectAction = false, isRemoteControlling = false,
-                            onOpenConnect = {}, onOpenNotifications = {}, onOpenTransfers = {}, onToggleOffline = {},
+                            onOpenConnect = {}, onOpenNotifications = {}, onOpenTransfers = {}, onGoOnline = {},
                             onOpenSettings = {},
                         )
                     },
@@ -396,7 +396,7 @@ class PlayAMoodComposeTest {
         app.value = app.value.copy(config = offlineOnly)
         show()
         fun noMoodCanStart() = compose.onNodeWithContentDescription("Play Deep Cuts").assertIsNotEnabled().performClick()
-        compose.onNodeWithText("Offline Only Mode").assertExists()
+        compose.onNodeWithText("Offline only").assertExists()
         compose.onNodeWithText("Moods need a connection").assertExists()
         noMoodCanStart()
         compose.onNodeWithContentDescription("Go online").performClick()

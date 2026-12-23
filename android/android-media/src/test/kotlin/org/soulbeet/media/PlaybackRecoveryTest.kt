@@ -1,6 +1,7 @@
 package org.soulbeet.media
 
 import android.content.Context
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Bundle
@@ -17,6 +18,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -31,16 +33,21 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowNetworkCapabilities
+import org.robolectric.util.ReflectionHelpers
 import org.soulbeet.core.FfiDownloadOutcome
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiPersistedPlaybackSession
 import org.soulbeet.core.FfiPlaybackSource
+import org.soulbeet.core.FfiSyncReport
+import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 @OptIn(UnstableApi::class)
@@ -96,6 +103,12 @@ class PlaybackRecoveryTest {
         return done()
     }
 
+    /** The words follow the notice a moment later. */
+    private fun Player.awaitArtist(words: String) {
+        waitFor { mediaMetadata.artist == words }
+        assertEquals(words, mediaMetadata.artist)
+    }
+
     private fun playing(vararg ids: String, check: (Player) -> Unit) = runTest {
         repository.reset()
         ids.forEach { core.tracksById[it] = FakeCoreClient.sampleTrack(it) }
@@ -129,14 +142,14 @@ class PlaybackRecoveryTest {
         failWith(unreachable)
         playing("a", "b") { player ->
             assertTrue(waitFor { notice == PlaybackNotice.Trying })
+            player.awaitArtist("Trying again…")
             assertEquals(Player.STATE_BUFFERING, player.playbackState)
             assertNull(player.playerError)
-            assertEquals("Trying again…", player.mediaMetadata.artist)
             assertTrue(player.playWhenReady)
 
             assertTrue(waitFor { notice == PlaybackNotice.Failed(PlaybackFailure.SERVER) })
+            player.awaitArtist("Server not answering")
             assertEquals("Server not answering", player.playerError?.message)
-            assertEquals("Server not answering", player.mediaMetadata.artist)
             assertEquals("a", player.currentMediaItem?.mediaId)
             assertEquals("its notification stays", Player.STATE_READY, player.playbackState)
             assertFalse("the next press plays", player.playWhenReady)
@@ -155,8 +168,10 @@ class PlaybackRecoveryTest {
             player.play()
             assertTrue(waitFor { player.isPlaying })
             assertTrue(waitFor { notice == null })
+            assertTrue(waitFor { player.mediaMetadata.artist != "Retrying…" })
+            val current = checkNotNull(player.currentMediaItem).mediaId
+            assertEquals(FakeCoreClient.sampleTrack(current).artistName, player.mediaMetadata.artist)
             assertNull(player.playerError)
-            assertEquals(FakeCoreClient.sampleTrack("a").artistName, player.mediaMetadata.artist)
         }
     }
 
@@ -232,7 +247,7 @@ class PlaybackRecoveryTest {
         }
         val said = mutableListOf<String>()
         val scope = CoroutineScope(Dispatchers.Unconfined)
-        scope.launch { repository.skippedToSaved.collect(said::add) }
+        scope.launch { repository.skippedToSaved.collect { said += it.title } }
         playing("a", "b") { player ->
             assertTrue(waitFor { player.isPlaying })
             assertEquals("b", player.currentMediaItem?.mediaId)
@@ -253,6 +268,42 @@ class PlaybackRecoveryTest {
     }
 
     @Test
+    fun aLostConnectionGetsTheSameTwoAttempts() {
+        setOnline(false)
+        failWith(unreachable)
+        playing("a", "b") { _ ->
+            assertTrue(waitFor { notice == PlaybackNotice.Trying })
+            val once = opens.get()
+            assertTrue(waitFor { notice == PlaybackNotice.Failed(PlaybackFailure.OFFLINE) })
+            assertEquals("the song and two attempts", 3 * once, opens.get())
+            waitFor(20_000L) { false }
+            assertEquals(3 * once, opens.get())
+        }
+    }
+
+    @Test
+    fun aConnectionThatIsBackStartsTheAttemptAtOnce() {
+        setOnline(false)
+        failWith(unreachable)
+        val manager = ApplicationProvider.getApplicationContext<Context>()
+            .getSystemService(ConnectivityManager::class.java)
+        playing("a") { player ->
+            assertTrue(waitFor { notice == PlaybackNotice.Trying })
+            val file = wav()
+            core.playbackSourceHandler = { _, _ -> FfiPlaybackSource.LocalFile(file.path, "wav", null) }
+            assertTrue("it waits", repository.sourceLost)
+            setOnline(true)
+            val network = checkNotNull(manager.activeNetwork)
+            for (callback in shadowOf(manager).networkCallbacks.toList()) {
+                callback.onCapabilitiesChanged(network, checkNotNull(manager.getNetworkCapabilities(network)))
+            }
+            assertTrue("at once", waitFor(300L) { !repository.sourceLost })
+            assertTrue(waitFor { player.isPlaying })
+        }
+        assertTrue(shadowOf(manager).networkCallbacks.isEmpty())
+    }
+
+    @Test
     fun aQueueOfBrokenSavedSongsComesToAnEnd() {
         setOnline(false)
         core.offlineOnlyFlag = true
@@ -268,6 +319,91 @@ class PlaybackRecoveryTest {
             waitFor(20_000L) { false }
             assertEquals("repeat does not start it over", "c", player.currentMediaItem?.mediaId)
             assertTrue(notice is PlaybackNotice.Failed)
+        }
+    }
+
+    @Test
+    fun aMissingServerIsSaidAtOnceAndNoSongIsLeftForIt() {
+        setOnline(true)
+        core.offlineTracks += saved("b", wav())
+        failWith(FfiException.NotConfigured("navidrome credentials"))
+        playing("a", "b") { player ->
+            val seen = mutableSetOf<PlaybackNotice>()
+            assertTrue(waitFor { notice?.let(seen::add); notice is PlaybackNotice.Failed })
+            assertEquals(setOf<PlaybackNotice>(PlaybackNotice.Failed(PlaybackFailure.NO_SERVER)), seen)
+            waitFor(20_000L) { false }
+            assertEquals("a", player.currentMediaItem?.mediaId)
+            assertEquals("asked once", 1, opens.get())
+        }
+    }
+
+    @Test
+    fun aSyncThatFindsAServerMakesItAnOrdinaryPausedSong() {
+        setOnline(true)
+        failWith(FfiException.NotConfigured("navidrome credentials"))
+        playing("a") { player ->
+            assertTrue(waitFor { notice is PlaybackNotice.Failed })
+            fun sync(answer: () -> FfiSyncReport) = runBlocking {
+                val client = object : CoreClient by core {
+                    override suspend fun syncNow(forceFull: Boolean) = answer()
+                }
+                runCatching { SoulbeetWorkScheduler.syncAndSchedulePins(client, false) {} }
+            }
+            sync { throw FfiException.NotConfigured("navidrome credentials") }
+            assertEquals(PlaybackNotice.Failed(PlaybackFailure.NO_SERVER), notice)
+
+            sync { FfiSyncReport(false, 0uL, 0uL, 0uL, 0uL, 0uL, 0uL, emptyList()) }
+            waitFor(500L) { false }
+            assertNull(notice)
+            assertFalse(player.playWhenReady)
+            assertEquals("only Play asks for it", 1, opens.get())
+        }
+    }
+
+    private fun callTakesTheSound(player: Player) {
+        val manager = ApplicationProvider.getApplicationContext<Context>().getSystemService(AudioManager::class.java)
+        val request = checkNotNull(shadowOf(manager).lastAudioFocusRequest).audioFocusRequest
+        var silenced = false
+        player.addListener(object : Player.Listener {
+            override fun onPlaybackSuppressionReasonChanged(reason: Int) {
+                if (reason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) silenced = true
+            }
+        })
+        ReflectionHelpers.callInstanceMethod<AudioManager.OnAudioFocusChangeListener>(
+            request, "getOnAudioFocusChangeListener",
+        ).onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        assertTrue(waitFor { silenced })
+    }
+
+    @Test
+    fun aSongThatFailsDuringACallIsReadyForOnePressAfterwards() {
+        setOnline(true)
+        val answer = CountDownLatch(1)
+        core.playbackSourceHandler = { _, _ ->
+            opens.incrementAndGet()
+            answer.await(20, TimeUnit.SECONDS)
+            throw unreachable
+        }
+        playing("a", "b") { player ->
+            assertTrue(waitFor { opens.get() > 0 })
+            callTakesTheSound(player)
+            answer.countDown()
+            assertTrue(waitFor { notice == PlaybackNotice.Failed(PlaybackFailure.SERVER) })
+            assertFalse("the next press plays", player.playWhenReady)
+        }
+    }
+
+    @Test
+    fun aCallDuringTheWaitEndsTheAttemptWithItsReason() {
+        setOnline(true)
+        failWith(unreachable)
+        playing("a", "b") { player ->
+            assertTrue(waitFor { notice == PlaybackNotice.Trying })
+            callTakesTheSound(player)
+            assertTrue(waitFor { notice == PlaybackNotice.Failed(PlaybackFailure.SERVER) })
+            val asked = opens.get()
+            waitFor(20_000L) { false }
+            assertEquals(asked, opens.get())
         }
     }
 

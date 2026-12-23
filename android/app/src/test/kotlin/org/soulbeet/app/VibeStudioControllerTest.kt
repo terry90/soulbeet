@@ -580,6 +580,29 @@ class VibeStudioControllerTest {
     }
 
     @Test
+    fun goingOnlineLoadsTheOpenPartOfDiscoverOnce() = runTest {
+        for ((mode, path) in listOf(
+            DiscoverStudioMode.YOUR_SOUND to "/api/vibe/your-sound",
+            DiscoverStudioMode.LIVING_MIXES to "/api/discovery/mix-definitions",
+        )) {
+            val calls = CopyOnWriteArrayList<RecordedCall>()
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val client = fakeApiClient(calls, dispatcher) { 200 to "[]" }
+            val controller = VibeStudioController(client, CoroutineScope(dispatcher))
+            val offline = testConfig(offlineOnly = true)
+            controller.onConnectionChanged(offline)
+            controller.selectDiscoverMode(mode, offline)
+            advanceUntilIdle()
+            assertEquals(emptyList<String>(), calls.map { it.path })
+
+            // The settings are written more than once while the connection stays the same.
+            repeat(2) { controller.onConnectionChanged(testConfig()) }
+            advanceUntilIdle()
+            assertEquals(listOf(path), calls.map { it.path })
+        }
+    }
+
+    @Test
     fun aMixStartsOnceAndOnlyWhileItIsStillWanted() = runTest {
         val calls = CopyOnWriteArrayList<RecordedCall>()
         val controller = moodController(calls) { req ->
@@ -783,10 +806,11 @@ class VibeStudioControllerTest {
         assertNull(controller.state.value.soundProfileError)
         assertEquals("Glory Box", controller.state.value.soundProfile?.similarTracks?.firstOrNull()?.title)
 
-        // 3. Offline mode for Your Sound sets clean offline flag instead of error.
+        // 3. Offline mode for Your Sound is no error, and nobody is asked.
         controller.loadYourSoundPortrait(testConfig(offlineOnly = true))
         controllerScope.advanceUntilIdle()
-        assertTrue(controller.state.value.portraitOffline)
+        assertEquals(1, calls.size)
+        assertFalse(controller.state.value.portraitLoading)
         assertNull(controller.state.value.portraitError)
     }
 

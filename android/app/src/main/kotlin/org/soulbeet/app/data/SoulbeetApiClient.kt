@@ -307,7 +307,8 @@ sealed interface AcquireAndPlayOutcome {
         val jobId: String?,
         val stage: String = "acquiring",
     ) : AcquireAndPlayOutcome
-    data class Failed(val message: String) : AcquireAndPlayOutcome
+    /** [answer] is what the server sent, or null when it was not reached. */
+    data class Failed(val message: String, val answer: String?) : AcquireAndPlayOutcome
 }
 
 data class LoginOptionsResult(
@@ -749,14 +750,16 @@ class SoulbeetApiClient(
         album: String?,
         recordingMbid: String?,
         durationSecs: Long?,
-        preferFast: Boolean = true,
+        playNow: Boolean,
     ): AcquireAndPlayOutcome = withContext(Dispatchers.IO) {
         try {
             val base = normalizeBaseUrl(config.serverUrl)
             val inner = JSONObject()
                 .put("artist", artist)
                 .put("title", title)
-                .put("prefer_fast", preferFast)
+                // A song somebody waits to hear comes from the fastest source, others get the full check.
+                .put("prefer_fast", playNow)
+                .put("play_now", playNow)
             if (!album.isNullOrBlank()) inner.put("album", album)
             if (!recordingMbid.isNullOrBlank()) inner.put("recording_mbid", recordingMbid)
             if (durationSecs != null && durationSecs > 0L) inner.put("duration_s", durationSecs)
@@ -772,7 +775,8 @@ class SoulbeetApiClient(
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     return@use AcquireAndPlayOutcome.Failed(
-                        extractErrorMessage(raw) ?: "Acquire failed (HTTP ${response.code})",
+                        message = extractErrorMessage(raw) ?: "Acquire failed (HTTP ${response.code})",
+                        answer = raw,
                     )
                 }
                 val obj = JSONObject(raw)
@@ -794,7 +798,7 @@ class SoulbeetApiClient(
                 )
             }
         } catch (e: Exception) {
-            AcquireAndPlayOutcome.Failed(e.localizedMessage ?: "Acquisition request failed")
+            AcquireAndPlayOutcome.Failed(e.localizedMessage ?: "Acquisition request failed", answer = null)
         }
     }
 

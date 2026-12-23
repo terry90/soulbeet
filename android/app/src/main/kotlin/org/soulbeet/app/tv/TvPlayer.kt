@@ -63,12 +63,11 @@ import org.soulbeet.app.ui.components.PlayControl
 import org.soulbeet.app.ui.components.PlayControlIcon
 import org.soulbeet.app.ui.components.PlaybackNoticeLine
 import org.soulbeet.app.ui.components.playControl
+import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.app.ui.components.standsBehind
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.media.FailureAction
 import org.soulbeet.media.MediaPlaybackUiState
-import org.soulbeet.media.PlaybackFailure
-import org.soulbeet.media.PlaybackNotice
 
 internal fun AppUiState.tvNextTrack(): FfiTrack? {
     val index = playback.currentIndex
@@ -88,12 +87,6 @@ internal fun AppUiState.tvNextTrack(): FfiTrack? {
     // A replacement queue can arrive before the matching track metadata.
     return queueTracks.getOrNull(slot)?.takeIf { it.id == ids.getOrNull(slot) }
 }
-
-/** The TV has no settings to open, so it asks again. */
-private val MediaPlaybackUiState.tvNotice: PlaybackNotice?
-    get() = notice?.let {
-        if (it == PlaybackNotice.Failed(PlaybackFailure.NO_SERVER)) PlaybackNotice.Failed(PlaybackFailure.LOAD) else it
-    }
 
 @Composable
 internal fun TvPlayer(
@@ -164,7 +157,7 @@ internal fun TvPlayer(
                 TvTimeRail(pb.positionMs, pb.durationMs)
                 Spacer(Modifier.height(if (compact) 6.dp else 10.dp))
                 TvTransport(
-                    play = playControl(pb.tvNotice, pb.title, pb.tvPlaybackActive),
+                    play = playControl(pb.notice, pb.title, pb.tvPlaybackActive),
                     onPrevious = onPrevious,
                     onToggle = onToggle,
                     onRecover = onRecover,
@@ -222,11 +215,13 @@ private fun TvTransport(
             // A control that is off keeps the focus, or the remote has no place to start from.
             modifier = Modifier.focusRequester(center).semantics { if (!play.enabled) disabled() },
             primary = true,
-        ) { tint -> PlayControlIcon(play, tint, if (play.action == null) 34.dp else 30.dp, Modifier.alpha(play.alpha)) }
+            alpha = play.alpha,
+        ) { tint -> PlayControlIcon(play, tint, if (play.action == null) 34.dp else 30.dp) }
         TvSkip(Icons.Filled.SkipNext, stringResource(R.string.android_player_next_cd), onNext)
     }
+    LaunchedEffect(center) { center.requestFocusIfPresent() }
     // OK on the remote tries again, without looking for the button first.
-    LaunchedEffect(center, play.action != null) { center.requestFocus() }
+    LaunchedEffect(play.action != null) { if (play.action != null) center.requestFocusIfPresent() }
 }
 
 @Composable
@@ -239,6 +234,7 @@ private fun TvControl(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     primary: Boolean = false,
+    alpha: Float = 1f,
     icon: @Composable (tint: Color) -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
@@ -249,6 +245,7 @@ private fun TvControl(
             .onFocusChanged { focused = it.isFocused }
             .border(2.dp, if (focused) colors.textPrimary else Color.Transparent, CircleShape)
             .padding(5.dp)
+            .alpha(alpha)
             .clip(CircleShape)
             .background(if (focused) colors.leafSolid else Color.Transparent)
             .clickable(role = Role.Button, onClick = onClick),

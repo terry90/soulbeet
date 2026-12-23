@@ -58,13 +58,17 @@
     "slot": "sidebar_header",
     "max_chars": 24,
     "context": "Sidebar header above Soulbeet-managed mixes",
-    "protected_terms": ["Soulbeet"]
+    "protected_terms": [
+      "Soulbeet"
+    ]
   },
   "nav.connect_navidrome_playlists": {
     "slot": "empty_hint",
     "max_chars": 72,
     "context": "Sidebar empty state prompting user to connect Navidrome",
-    "protected_terms": ["Navidrome"]
+    "protected_terms": [
+      "Navidrome"
+    ]
   },
   "nav.badge_seasonal": {
     "slot": "compact_pill",
@@ -155,13 +159,17 @@
     "slot": "desktop_menu_item",
     "max_chars": 24,
     "context": "macOS menu bar item that brings the main window to the front",
-    "protected_terms": ["Soulbeet"]
+    "protected_terms": [
+      "Soulbeet"
+    ]
   },
   "window.menu_quit": {
     "slot": "desktop_menu_item",
     "max_chars": 24,
     "context": "macOS app menu and menu bar item that quits the app (Cmd+Q)",
-    "protected_terms": ["Soulbeet"]
+    "protected_terms": [
+      "Soulbeet"
+    ]
   },
   "window.menu_edit": {
     "slot": "desktop_menu_title",
@@ -177,13 +185,17 @@
     "slot": "page_title",
     "max_chars": 40,
     "context": "Heading shown when Soulbeet server is unreachable on boot",
-    "protected_terms": ["Soulbeet"]
+    "protected_terms": [
+      "Soulbeet"
+    ]
   },
   "auth.choose_password_title": {
     "slot": "page_title",
     "max_chars": 40,
     "context": "Browser document title for forced password change screen",
-    "protected_terms": ["Soulbeet"]
+    "protected_terms": [
+      "Soulbeet"
+    ]
   },
   "auth.signing_in": {
     "slot": "button",
@@ -372,12 +384,35 @@
     "slot": "page_title",
     "max_chars": 28,
     "context": "HTML title for loopback browser OIDC callback page",
-    "protected_terms": ["Soulbeet"]
+    "protected_terms": [
+      "Soulbeet"
+    ]
   },
   "setup.handoff_success_heading": {
     "slot": "page_title",
     "max_chars": 44,
     "context": "Loopback callback heading after successful browser sign-in",
-    "protected_terms": ["Soulbeet"]
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "nav.more": {
+    "slot": "button",
+    "max_chars": 16,
+    "context": "Spoken name of the dots at the top of Search",
+    "android": "app"
+  },
+  "nav.more_waiting": {
+    "context": "Spoken name of the dots at the top of Search when something waits behind them",
+    "android": "app"
+  },
+  "nav.more_waiting_both": {
+    "context": "Spoken name of the dots at the top of Search when something waits behind them",
+    "android": "app"
+  },
+  "nav.command_palette": {
+    "slot": "button",
+    "max_chars": 28,
+    "context": "Entry of the menu at the top of Search"
   }
 }

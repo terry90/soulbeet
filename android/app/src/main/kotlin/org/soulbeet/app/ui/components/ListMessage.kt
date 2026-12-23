@@ -40,7 +40,7 @@ import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 
 /** Without it Compose cuts the first and last line down to the letters. */
-private val WholeLines = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)
+internal val WholeLines = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)
 
 /** Something a [ListMessage] can say besides a failure. */
 internal data class ListHint(val title: String, val line: String, val hasButton: Boolean = false)

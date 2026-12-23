@@ -130,9 +130,12 @@ const focusNear = () => {
   const { activeElement } = document;
   if ((activeElement && activeElement !== document.body) || location.href !== page) return;
   if (trigger?.isConnected) return focusOn(trigger);
-  const [parent, at] = around.find(([el]) => el.isConnected) ?? [];
-  const next = parent?.children[Math.min(at, parent.children.length - 1)];
-  focusOn((next && targets(next)[0]) ?? (parent && targets(parent)[0]));
+  // What stood around the button can stay without anything that takes focus.
+  for (const [parent, at] of around.filter(([el]) => el.isConnected)) {
+    const next = parent.children[Math.min(at, parent.children.length - 1)];
+    const near = (next && targets(next)[0]) ?? targets(parent)[0];
+    if (near) return focusOn(near);
+  }
 };
 
 on(window, "resize", again);

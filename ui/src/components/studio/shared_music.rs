@@ -195,7 +195,7 @@ mod tests {
             ..Shown::default()
         });
         for part in [
-            "Offline Only",
+            "Offline only",
             "Turn this mode off",
             CLOUD_OFF,
             "Go online</button>",

@@ -10,7 +10,10 @@ import { join, relative } from 'node:path';
 import type { Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 import {
+  catalogRow,
+  downloadAlbumRow,
   downloadTrackRow,
+  expectNotDownloaded,
   freshSession,
   openConfigTab,
   openDownloadsPanel,
@@ -99,8 +102,8 @@ test('auto-download fetches an album only Direct Connect peers have and imports 
   const { folder } = await freshSession(context, page, 'dc-album');
 
   await performSearch(page, semaphoreGardens.title, 'ALBUM');
-  const card = page.locator('li').filter({ hasText: semaphoreGardens.title }).first();
-  await card.getByRole('button', { name: 'Download', exact: true }).click();
+  const card = catalogRow(page, semaphoreGardens.title);
+  await downloadAlbumRow(card);
 
   await openDownloadsPanel(page);
   await revealTransferRow(page, lighthousePeer.files[0]!.path, 90_000);
@@ -125,10 +128,10 @@ test('a file only a passive peer has is not offered to a passive AirDC++', async
   const track = liveAtTheExchange.tracks[0]!;
 
   await performSearch(page, track.title, 'TRACK');
-  const row = page.locator('li').filter({ hasText: track.title }).first();
+  const row = catalogRow(page, track.title);
   await downloadTrackRow(row);
 
-  await expect(row.getByTitle('No results found')).toBeVisible({ timeout: 120_000 });
+  await expectNotDownloaded(row, 'No source has this song', 120_000);
   const state = await airdcppState();
   expect(state.queued.filter((q) => q.target.includes(track.title))).toEqual([]);
 });
@@ -142,7 +145,7 @@ test('a peer gone from its hub at queue time is replaced by the next Direct Conn
   const track = collectedDispatches.tracks[0]!;
 
   await performSearch(page, track.title, 'TRACK');
-  const row = page.locator('li').filter({ hasText: track.title }).first();
+  const row = catalogRow(page, track.title);
   await downloadTrackRow(row);
 
   const imported = importedTrackPath(
@@ -166,8 +169,8 @@ test('cancelling a Direct Connect download removes its bundle and keeps the fini
   const done = atticSignals.tracks[0]!;
 
   await performSearch(page, atticSignals.title, 'ALBUM');
-  const card = page.locator('li').filter({ hasText: atticSignals.title }).first();
-  await card.getByRole('button', { name: 'Download', exact: true }).click();
+  const card = catalogRow(page, atticSignals.title);
+  await downloadAlbumRow(card);
 
   await openDownloadsPanel(page);
   const stalledPath = atticPeer.files[1]!.path;
@@ -243,9 +246,9 @@ test('turning Direct Connect off stops searching it and takes it off the status 
   await freshSession(context, page, 'dc-off');
   const track = liveAtTheExchange.tracks[0]!;
   await performSearch(page, track.title, 'TRACK');
-  const row = page.locator('li').filter({ hasText: track.title }).first();
+  const row = catalogRow(page, track.title);
   await downloadTrackRow(row);
-  await expect(row.getByTitle('No results found')).toBeVisible({ timeout: 120_000 });
+  await expectNotDownloaded(row, 'No source has this song', 120_000);
   expect((await airdcppState()).searches).toBe(before);
 
   await openServiceStatus(page);

@@ -17,7 +17,7 @@ use crate::{
     mix_sleeve_theme, render_mix_sleeve_stage, IconCheck, IconChevronDown, IconChevronUp,
     IconClock, IconCloudLightning, IconCloudRain, IconCopy, IconLoader, IconPencil, IconPlay,
     IconPlus, IconRefreshCw, IconSlidersHorizontal, IconSnowflake, IconSun, IconTrash2,
-    IconWifiOff, MixSleeveLayout, Modal,
+    MixSleeveLayout, Modal, OfflineMessage,
 };
 
 use super::{
@@ -80,6 +80,7 @@ pub fn LivingMixesStudio(
     is_admin: bool,
     #[props(default)] current_user_id: Option<String>,
     #[props(default)] offline_mode: bool,
+    #[props(default)] on_go_online: EventHandler<()>,
     #[props(default)] toggling_slug: Option<String>,
     #[props(default)] mutating: bool,
     #[props(default)] mutation_error: Option<String>,
@@ -108,17 +109,7 @@ pub fn LivingMixesStudio(
 
     if offline_mode {
         return rsx! {
-            div { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-6 flex items-start gap-3.5",
-                IconWifiOff { size: 20, class: "text-beet-gold shrink-0 mt-0.5".to_string() }
-                div { class: "space-y-1 min-w-0",
-                    h2 { class: "text-[16px] font-bold text-beet-text-primary",
-                        "{t.vibe_studio_offline_title()}"
-                    }
-                    p { class: "text-[13px] text-beet-text-secondary leading-relaxed",
-                        "{t.vibe_studio_offline_body()}"
-                    }
-                }
-            }
+            OfflineMessage { line: t.vibe_studio_offline_body(), on_go_online }
         };
     }
 
