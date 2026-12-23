@@ -29,8 +29,10 @@ import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectQueueItem
 import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiConnectState
+import org.soulbeet.core.FfiCurationPatch
 import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.core.FfiOutboxMutation
+import org.soulbeet.core.FfiOutboxRow
 import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.media.SongDecisionLock.Companion.NEXT_SONG_LOCK_MS
 
@@ -164,5 +166,55 @@ class RemoteDecisionTest {
         press(SongDecision.DROP)
         runCurrent()
         assertEquals(2, sent.size)
+    }
+
+    @Test
+    fun aKeptSongStaysKeptWhateverTheTvStillSays() = controlling {
+        for (decision in listOf(SongDecision.KEEP, SongDecision.FAVORITE_AND_KEEP)) {
+            val id = decision.name
+            controlTv(snapshot(listOf(id)))
+            press(decision)
+            assertFalse("at once", vm.uiState.value.effectivePlayback.isPendingDiscovery)
+            for (playing in listOf(true, false)) {
+                tvShows(snapshot(listOf(id), playing = playing))
+                assertFalse("$decision, playing $playing", vm.uiState.value.effectivePlayback.isPendingDiscovery)
+                runCurrent()
+                assertTrue(vm.uiState.value.remoteQueueTracks.none { it.isDiscovery })
+            }
+            passes(NEXT_SONG_LOCK_MS)
+            press(decision)
+            press(SongDecision.DROP)
+            runCurrent()
+            assertTrue(core.enqueuedMutations.none { it is FfiOutboxMutation.Unstar || it is FfiOutboxMutation.Drop })
+            assertEquals("a library song is only asked about", emptyList<Any>(), vm.uiState.value.removals)
+            passes(NEXT_SONG_LOCK_MS)
+        }
+    }
+
+    @Test
+    fun aSongThatAnotherDeviceDecidedAboutIsDecidedHereToo() = controlling {
+        controlTv(snapshot(listOf("kept", "loved", "dropped")))
+        vm.applyRemoteCurationPatch(FfiCurationPatch("kept", null, null, dropped = false, kept = true))
+        assertFalse(vm.uiState.value.effectivePlayback.isPendingDiscovery)
+        vm.applyRemoteCurationPatch(FfiCurationPatch("loved", true, null, dropped = false, kept = null))
+        tvShows(snapshot(listOf("loved", "dropped")))
+        assertFalse(vm.uiState.value.effectivePlayback.isPendingDiscovery)
+
+        tvShows(snapshot(listOf("dropped", "next")))
+        vm.applyRemoteCurationPatch(FfiCurationPatch("dropped", null, null, dropped = true, kept = null))
+        assertTrue(vm.uiState.value.isDecisionOff(song))
+        press(SongDecision.KEEP)
+        runCurrent()
+        assertEquals(emptyList<FfiOutboxMutation>(), core.enqueuedMutations)
+    }
+
+    @Test
+    fun aSongThatCouldNotBeKeptWaitsAgain() = controlling {
+        controlTv(snapshot(listOf("a")))
+        press(SongDecision.KEEP)
+        runCurrent()
+        core.refusedMutations = listOf(FfiOutboxRow(1L, "key", "keep", "a", "{}", 0L, 1L, "gone", 0L, true))
+        vm.giveBackRefusedKeeps()
+        assertTrue(vm.uiState.value.effectivePlayback.isPendingDiscovery)
     }
 }

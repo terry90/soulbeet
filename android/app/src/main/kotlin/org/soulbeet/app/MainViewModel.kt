@@ -785,6 +785,8 @@ data class AppUiState(
     val removals: List<PendingDropAction> = emptyList(),
     /** A song that is dropped for good while the controlled device still shows it. */
     val droppedThere: String? = null,
+    /** Kept here or on another device. A player that has not heard of it still says that they wait. */
+    val keptSongs: Set<String> = emptySet(),
     val saveQueue: SaveQueueUi? = null,
     val shareSheet: ShareSheetUiState? = null,
     val shareHistory: ShareHistoryUiState = ShareHistoryUiState(),
@@ -842,7 +844,7 @@ data class AppUiState(
         }
     val effectivePlayback: MediaPlaybackUiState
         get() {
-            val dev = controlledDevice ?: return playback
+            val dev = controlledDevice ?: return playback.withKept(keptSongs)
             val snap = controlledSnapshot
             val details = remoteTrackDetails?.takeIf { snap?.songId != null && it.id == snap.songId }
             val discInfo = remoteDiscoveryInfo?.takeIf { snap?.songId != null && it.songId == snap.songId }
@@ -881,7 +883,7 @@ data class AppUiState(
                 endlessIncludeDiscovery = playback.endlessIncludeDiscovery,
                 isRemoteControlling = true,
                 notice = null,
-            )
+            ).withKept(keptSongs)
         }
     val effectiveShuffleEnabled: Boolean
         get() = if (isRemoteControlling) {
@@ -904,7 +906,8 @@ data class AppUiState(
     val effectiveTrackDetails: FfiTrack?
         get() = if (isRemoteControlling) remoteTrackDetails else currentTrackDetails
     val effectiveDiscoveryInfo: FfiDiscoveryTrack?
-        get() = if (isRemoteControlling) remoteDiscoveryInfo else currentDiscoveryInfo
+        get() = (if (isRemoteControlling) remoteDiscoveryInfo else currentDiscoveryInfo)
+            ?.takeUnless { it.songId in keptSongs }
     val effectiveQueueTracks: List<FfiTrack>
         get() = if (isRemoteControlling) remoteQueueTracks else queueTracks
     val effectiveActiveDisplayIndex: Int
@@ -1307,7 +1310,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         coreProvider = { SoulbeetCoreProvider.getOrNull() },
         isStillControlled = { expectedId -> _controlledDeviceId.value == expectedId },
         onApplyImmediateQueue = { immediateQueue ->
-            _uiState.update { it.copy(remoteQueueTracks = immediateQueue) }
+            _uiState.update { it.copy(remoteQueueTracks = immediateQueue.withKept(it.keptSongs)) }
         },
         onClearDetails = {
             _uiState.update {
@@ -1323,7 +1326,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     remoteTrackDetails = trackDetail,
                     remoteDiscoveryInfo = discoveryInfo,
-                    remoteQueueTracks = enrichedQueue,
+                    remoteQueueTracks = enrichedQueue.withKept(it.keptSongs),
                 )
             }
         },
@@ -2252,6 +2255,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     remoteQueueTracks = emptyList(),
                     optimisticRemoteVolume = null,
                     optimisticRemoteMuted = null,
+                    droppedThere = null,
+                    keptSongs = emptySet(),
                     isConnectingConnectWs = false,
                     isConnectingTransfersWs = false,
                     isRefreshingDiscovery = false,
@@ -6404,7 +6409,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 rating = null,
                 kept = true,
                 dropped = false,
-            ).copy(triageDeck = starred.triageDeck.filterNot { it.discovery.id in song.ids || it.discovery.songId in song.ids })
+            ).copy(
+                triageDeck = starred.triageDeck.filterNot { it.discovery.id in song.ids || it.discovery.songId in song.ids },
+                keptSongs = starred.keptSongs + song.trackId,
+            )
         }
         showOnPlayer(song.trackId, isPending = false, isStarred = song.isStarred || favorite)
     }
@@ -6423,7 +6431,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun giveBack(sent: SentKeep) {
         val song = sent.song
         hiddenTriageIds.update { it - song.ids }
-        _uiState.update { restoreStarToggle(it, sent.before, song.trackId, song.isStarred) }
+        _uiState.update {
+            restoreStarToggle(it, sent.before, song.trackId, song.isStarred).copy(keptSongs = it.keptSongs - song.trackId)
+        }
         showOnPlayer(song.trackId, isPending = true, isStarred = song.isStarred)
         decisions.end(song)
         val words = LocalizedContext.wrapSaved(appContext)
@@ -10062,7 +10072,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 rating = patchRating,
                 kept = patch.kept,
                 dropped = patch.dropped == true,
-            )
+            ).afterDecisionElsewhere(patch, songId)
         }
         // Keep MiniPlayer and NowPlayingSheet in sync immediately for the active local track.
         val after = _uiState.value
