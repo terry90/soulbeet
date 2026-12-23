@@ -402,8 +402,15 @@ impl SearchEngine {
             return Ok(batch_id.to_string());
         }
         if let Some(why) = val.get("Error") {
-            let why = Failure::deserialize(why)?;
-            return Err(CoreError::DownloadRefused(Box::new(why)));
+            return Err(match Failure::deserialize(why) {
+                Ok(why) => CoreError::DownloadRefused(Box::new(why)),
+                // A newer server has reasons this app does not know.
+                Err(_) => CoreError::ServerHttp {
+                    status: status.as_u16(),
+                    body: (why.get("message").and_then(Value::as_str))
+                        .map_or_else(|| why.to_string(), str::to_string),
+                },
+            });
         }
         Err(CoreError::ServerHttp {
             status: status.as_u16(),
