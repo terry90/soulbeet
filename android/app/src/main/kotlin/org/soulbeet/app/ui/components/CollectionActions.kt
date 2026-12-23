@@ -28,7 +28,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -40,6 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.soulbeet.app.LocalSongDecisions
 import org.soulbeet.app.PinDownloadProgress
 import org.soulbeet.app.R
 import org.soulbeet.app.theme.LocalSoulbeetColors
@@ -74,6 +77,7 @@ fun CollectionActions(
     val shuffleWord = word.copy(fontWeight = FontWeight.Medium)
     val play = stringResource(R.string.android_common_play)
     val shuffle = stringResource(R.string.android_common_shuffle)
+    val takesPress = rememberTakesPress()
     val measurer = rememberTextMeasurer()
     BoxWithConstraints(modifier.fillMaxWidth()) {
         @Composable
@@ -104,7 +108,7 @@ fun CollectionActions(
                     .alpha(if (enabled) 1f else 0.5f)
                     .clip(SoulbeetShapes.full)
                     .background(colors.leafSolid)
-                    .clickable(enabled = enabled, role = Role.Button, onClick = onPlay),
+                    .clickable(enabled = enabled, role = Role.Button) { if (takesPress()) onPlay() },
             ) {
                 PillWords(
                     Icons.Filled.PlayArrow.takeIf { playHasIcon }, play, playStyle.copy(color = colors.leafInk),
@@ -115,7 +119,7 @@ fun CollectionActions(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .quietCircle(enabled)
-                    .clickable(enabled = enabled, role = Role.Button, onClick = onShuffle)
+                    .clickable(enabled = enabled, role = Role.Button) { if (takesPress()) onShuffle() }
                     .then(if (fits) Modifier else Modifier.size(Height).semantics { contentDescription = shuffle }),
             ) {
                 if (fits) {
@@ -128,6 +132,17 @@ fun CollectionActions(
             dots?.invoke()
         }
     }
+}
+
+/**
+ * After a Drop the songs move and their sheet gets shorter. The second tap of a double tap must not press
+ * what came to its place, so only keys count until the lock opens: they stay with their button.
+ */
+@Composable
+internal fun rememberTakesPress(): () -> Boolean {
+    val decisions = LocalSongDecisions.current
+    val input = LocalInputModeManager.current
+    return remember(decisions, input) { { input.inputMode == InputMode.Keyboard || !decisions.isLocked } }
 }
 
 @Composable
@@ -187,6 +202,7 @@ fun OfflineCircle(
     onRest: () -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
+    val takesPress = rememberTakesPress()
     val incomplete = progress?.phase == PinDownloadPhase.INCOMPLETE
     // How many songs there are is known shortly after it starts.
     val loading = progress?.takeIf { it.phase == PinDownloadPhase.DOWNLOADING && it.total > 0 }
@@ -204,7 +220,11 @@ fun OfflineCircle(
         modifier = Modifier
             .size(Height)
             .quietCircle(enabled)
-            .clickable(enabled = enabled, role = Role.Button) { if (incomplete) onRest() else onToggle() }
+            .clickable(enabled = enabled, role = Role.Button) {
+                if (takesPress()) {
+                    if (incomplete) onRest() else onToggle()
+                }
+            }
             .semantics { contentDescription = label },
     ) {
         if (loading != null) {

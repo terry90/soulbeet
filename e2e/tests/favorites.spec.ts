@@ -651,13 +651,10 @@ test('a Discovery song whose heart was taken off again does not lose a later hea
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: 'Expand Now Playing' }).click();
 
-  const [saved, save] = gate<Answer>();
-  library.heart = () => saved;
   const press = (name: string) => page.getByRole('dialog', { name: 'Now Playing' }).getByRole('button', { name, exact: true }).click();
-  await press('Add to favorites');
+  await press('Favorite & keep');
   await expect.poll(() => library.hearts.length).toBe(1);
-  await press('Remove from favorites');
-  save('yes');
+  await press('Favorited');
   await expect.poll(() => library.hearts).toEqual([{ song_id: 'song-0', starred: true }, { song_id: 'song-0', starred: false }]);
   await expect.poll(() => page.evaluate(() => localStorage.getItem('soulbeet.waiting_hearts.v1'))).toBeNull();
 

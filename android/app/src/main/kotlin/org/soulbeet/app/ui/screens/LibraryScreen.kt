@@ -126,6 +126,7 @@ import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.TrackRow
 import org.soulbeet.app.ui.components.isActiveMixSlug
 import org.soulbeet.app.ui.components.offlineProgress
+import org.soulbeet.app.ui.components.rememberTakesPress
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.app.ui.components.tabIcon
 import org.soulbeet.app.ui.components.tabListPadding
@@ -1705,6 +1706,7 @@ private fun ContainerMenu(
         circle = true,
         enabled = !detail.isLoading,
         busy = busy,
+        takesPress = rememberTakesPress(),
     ) {
         if (isAlbum) {
             MenuEntry(

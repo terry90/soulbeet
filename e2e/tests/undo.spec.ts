@@ -206,7 +206,7 @@ test('a deletion that is open when the session ends is not sent, and told after 
   await deleteSong(page, 'Song 2');
   await expect(undo(page)).toBeVisible();
   library.refuse = refusal('Unauthorized', undefined, 401);
-  await main(page).getByRole('button', { name: 'Favorite Song 3', exact: true }).click();
+  await main(page).getByRole('button', { name: 'Add Song 3 to favorites', exact: true }).click();
   await expect(page).toHaveURL(/\/login/, { timeout: 4_000 });
   await page.waitForTimeout(5_500);
   expect(sent(), 'whoever signs in now did not press it').toEqual(['star']);

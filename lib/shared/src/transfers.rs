@@ -1015,12 +1015,14 @@ impl ListedSong {
         let by_itself = song_name(row, false).1;
         let label = row.batch_label.as_deref().unwrap_or_default();
         let folder = album_folder(row).map(|folder| canonical_title_key(&folder));
+        let file = canonical_title_key(file_stem(row));
         // A song asked for by itself is called as its label says, not as an album is.
         let asked = (label.split_once(" - ").filter(|_| is_alone))
             .map(|(_, title)| title)
             .filter(|title| {
-                !(folder.as_ref())
-                    .is_some_and(|folder| has_words(folder, &canonical_title_key(title)))
+                let title = canonical_title_key(title);
+                let is_album = (folder.as_ref()).is_some_and(|folder| has_words(folder, &title));
+                !is_album || has_words(&file, &title)
             });
         let titles = ([Some(title.as_str()), Some(&by_itself), last, asked]
             .into_iter()
@@ -1030,7 +1032,7 @@ impl ListedSong {
         Self {
             status: song_status(row),
             titles,
-            file: canonical_title_key(file_stem(row)),
+            file,
             artist: canonical_artist_key(&artist),
             albums: ([Some(canonical_title_key(batch_album(label))), folder].into_iter())
                 .flatten()
@@ -1043,17 +1045,24 @@ impl ListedSong {
     fn is_called(&self, artist: &str, title: &str) -> bool {
         let in_front = || {
             let words = self.file.strip_suffix(title)?;
-            (words.is_empty() || words.ends_with(' ')).then(|| {
-                let mut words: Vec<&str> = words.split_whitespace().collect();
-                while words.pop_if(|word| is_track_number(word)).is_some() {}
-                let numbers = words.iter().take_while(|word| is_track_number(word));
-                words[numbers.count()..].join(" ")
-            })
+            (words.is_empty() || words.ends_with(' ')).then(|| words.split_whitespace().collect())
+        };
+        let is_by = |words: Vec<&str>| {
+            let first = words.iter().take_while(|word| is_track_number(word));
+            let last = words.iter().rev().take_while(|word| is_track_number(word));
+            let (first, last) = (first.count(), words.len() - last.count());
+            // A disc and a track, unlike the 7 of "02 7 Years".
+            let is_place = words.is_sorted_by_key(|number| number.len());
+            // A number can belong to the artist, as in "Maroon 5".
+            (first == words.len() && is_place)
+                || (0..=first).any(|from| {
+                    (last..=words.len())
+                        .filter_map(|to| words.get(from..to))
+                        .any(|by| canonical_artist_key(&by.join(" ")) == artist)
+                })
         };
         !title.is_empty()
-            && (self.titles.iter().any(|name| name == title)
-                || in_front()
-                    .is_some_and(|by| by.is_empty() || canonical_artist_key(&by) == artist))
+            && (self.titles.iter().any(|name| name == title) || in_front().is_some_and(is_by))
     }
 
     /// Whether it can be by this artist. A song that names nobody is told by its title alone.
@@ -1350,12 +1359,54 @@ mod tests {
         assert!(is_listed(&both[..1], "Kowloon", "Wake Up"));
         assert!(!is_listed(&both[..1], "Kowloon", "Rain"));
         assert!(!is_listed(&both, "Kowloon", "Wake Up"));
+        // Its folder is called like it, and its file says more than the title.
+        for file in [
+            "Kowloon - Wake Up (Single)/01 - Wake Up feat. Mira.flac",
+            "Kowloon-Wake_Up-SINGLE-WEB-2021-GRP/01-kowloon-wake_up-grp.mp3",
+            "Kowloon - Wake Up/01 - Wake Up - Kowloon.mp3",
+            "Kowloon - Wake Up/Kowloon - Wake Up [FLAC].flac",
+            "Kowloon - Wake Up/Kowloon - Wake Up (24bit-96kHz).flac",
+        ] {
+            let rows = [row(file, "Kowloon - Wake Up")];
+            assert!(is_listed(&rows, "Kowloon", "Wake Up"), "{file}");
+            assert!(!is_listed(&rows, "Kowloon", "Wake Up (Live)"), "{file}");
+        }
         // One song of an album is not the one the album is called like.
         let rain = row(
             "dl/Kowloon - Wake Up (2021)/04 - Rain.flac",
             "Kowloon - Wake Up",
         );
         assert!(!is_listed(&[rain], "Kowloon", "Wake Up"));
+    }
+
+    #[test]
+    fn a_number_belongs_to_the_artist_or_the_title_before_it_is_a_track_number() {
+        let is_listed = |file: &str, artist: &str, title: &str| {
+            let row = missed(song(&format!("dl/{file}"), State::Imported))
+                .with_batch("b3".into(), format!("{artist} - Some Album"));
+            ListedSongs::of([&row]).status(artist, title, None).is_some()
+        };
+        for (file, artist, title) in [
+            ("02-maroon_5-this_love.flac", "Maroon 5", "This Love"),
+            ("05-50_cent-in_da_club.mp3", "50 Cent", "In da Club"),
+            ("01-blink-182-dumpweed.mp3", "blink-182", "Dumpweed"),
+            ("Sum 41 - 08 - Pieces.mp3", "Sum 41", "Pieces"),
+            ("03 - Kowloon feat. Mira - Wake Up.flac", "Kowloon", "Wake Up"),
+            ("01-07 Kowloon - Wake Up.flac", "Kowloon", "Wake Up"),
+            ("02 - 7 Years.flac", "Lukas Graham", "7 Years"),
+        ] {
+            assert!(is_listed(file, artist, title), "{file}");
+        }
+        for (file, artist, title) in [
+            ("02 - 7 Years.flac", "Lukas Graham", "Years"),
+            ("03 - Wake Up (Live).flac", "Kowloon", "Wake Up"),
+            ("03 - Wake Up (Mira Remix).flac", "Kowloon", "Wake Up"),
+            ("03 - Kowloon - Dont Wake Up.flac", "Kowloon", "Wake Up"),
+            ("07 - Interlude 2.flac", "Kowloon", "Interlude"),
+            ("07 - Interlude 2.flac", "Kowloon", "2"),
+        ] {
+            assert!(!is_listed(file, artist, title), "{file}");
+        }
     }
 
     #[test]

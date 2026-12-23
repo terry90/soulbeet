@@ -107,13 +107,11 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -627,9 +625,8 @@ fun TrackRow(
     val resolvedRemoveLabel = removeLabel ?: stringResource(R.string.android_player_remove_library_cd)
     var dragOffsetX by remember(title, artist) { mutableFloatStateOf(0f) }
     val decisions = LocalSongDecisions.current
-    val input = LocalInputModeManager.current
-    // The second tap of a double tap on Drop must not reach the song that came to its place.
-    val takesPress = { inAlbum == null || input.inputMode == InputMode.Keyboard || !decisions.isLocked }
+    val albumTakesPress = rememberTakesPress()
+    val takesPress = { inAlbum == null || albumTakesPress() }
     val isPendingDiscovery = song?.isDiscovery == true
     val swiped by rememberUpdatedState(song)
 

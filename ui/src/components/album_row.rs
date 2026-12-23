@@ -29,8 +29,9 @@ const CHOICES: &str = "@min-[480px]:min-w-[96px] @min-[560px]:min-w-[120px] poin
 /// The heart and the dots. In a narrow row their icons stand 8 px from the right end of the target.
 pub(super) const ALBUM_ROW_BUTTON: &str = "w-[44px] h-[44px] pl-[20px] pr-[8px] @min-[480px]:w-[32px] @min-[480px]:h-[32px] @min-[480px]:px-0 rounded-[8px]";
 
-/// The presses on a row. After a decision the rows below move up, and the second tap of a double tap
-/// would land on another song: until the lock opens only keys count, which stay with their row.
+/// The presses on a row, or on the buttons above the songs. After a decision the songs move, and the
+/// second tap of a double tap would land on something else: until the lock opens only keys count, which
+/// stay with their button.
 #[derive(Clone, Copy, PartialEq)]
 pub struct RowPresses {
     decisions: Option<Decisions>,
@@ -45,11 +46,11 @@ pub(super) fn use_row_presses() -> RowPresses {
 }
 
 impl RowPresses {
-    fn began(mut self, by_pointer: bool) {
+    pub(super) fn began(mut self, by_pointer: bool) {
         self.by_pointer.set(by_pointer);
     }
 
-    pub(super) fn count(self) -> bool {
+    pub fn count(self) -> bool {
         !(*self.by_pointer.peek() && self.decisions.is_some_and(Decisions::is_locked))
     }
 }

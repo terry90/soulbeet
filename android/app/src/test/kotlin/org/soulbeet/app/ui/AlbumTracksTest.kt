@@ -121,7 +121,8 @@ class AlbumTracksTest {
             SoulbeetTheme {
                 ContainerDetailSheet(
                     detail = detail.value, state = state.value, artAuthority = "test.art", onDismiss = {},
-                    onPlayAll = {}, onPlayIndex = { done += "play $it" }, onTogglePin = {},
+                    onPlayAll = { done += "play all" }, onShuffleAll = { done += "shuffle all" },
+                    onPlayIndex = { done += "play $it" }, onTogglePin = { done += "keep offline" },
                     onAddToPlaylist = {}, onShareTrack = {}, onShareAlbum = {},
                     onRemoveFromPlaylist = {}, onRemoveFromLibrary = { done += "remove ${it.id}" },
                     onRenamePlaylist = { _, _ -> }, onDeletePlaylist = { false },
@@ -287,6 +288,50 @@ class AlbumTracksTest {
     fun aSecondTapOnDropDoesNotPlayTheSongBefore() =
         assertASecondTapOnDropPlaysNothing(listOf(mixed[3], mixed[4], mixed[2]), "play 1")
 
+    /** The sheet gets shorter with every song, so the card above the songs comes under the finger. */
+    private fun assertASecondTapOnDropPressesNothingInTheCard(songs: Int) {
+        val album = List(songs) { nth -> song(nth, "Song $nth") { copy(isDiscovery = nth == 0) } }
+        detail.value = detail.value.copy(tracks = album, songCount = songs)
+        whenDecided = { song, decision ->
+            decisions.begin(song, decision)
+            detail.value = detail.value.copy(tracks = detail.value.tracks.filterNot { it.id == song.trackId })
+        }
+        show()
+        val place = inRow("Song 0", "Drop").fetchSemanticsNode().boundsInRoot.center
+        fun tap() {
+            compose.onNode(isRoot() and hasAnyDescendant(hasScrollToNodeAction())).performTouchInput { click(place) }
+            compose.waitForIdle()
+        }
+        fun menus() = compose.onAllNodes(isPopup()).fetchSemanticsNodes().size
+        tap()
+        row("Song 0").assertDoesNotExist()
+        tap()
+        assertEquals(listOf("DROP s0") to 0, done to menus())
+        clock += 1_000
+        // The place does belong to a button of the card.
+        tap()
+        assertTrue("$done", done.last() == "keep offline" || menus() == 1)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w320dp-h640dp-xhdpi")
+    fun aSecondTapOnDropPressesNothingInTheCardAt320() = assertASecondTapOnDropPressesNothingInTheCard(3)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w360dp-h800dp-xhdpi")
+    fun aSecondTapOnDropPressesNothingInTheCardAt360() = assertASecondTapOnDropPressesNothingInTheCard(5)
+
+    @Test
+    fun aSecondTapOnDropPressesNothingInTheCardAt390() = assertASecondTapOnDropPressesNothingInTheCard(5)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w412dp-h915dp-xhdpi")
+    fun aSecondTapOnDropPressesNothingInTheCardAt412() = assertASecondTapOnDropPressesNothingInTheCard(5)
+
+    private val card = listOf("Play" to "play all", "Shuffle" to "shuffle all", "Keep offline" to "keep offline")
+
+    private fun inCard(name: String) = compose.onNode(hasClickAction() and (hasText(name) or hasContentDescription(name)))
+
     private fun showAfterADrop() {
         detail.value = detail.value.copy(tracks = mixed)
         whenDecided = { song, decision -> decisions.begin(song, decision) }
@@ -305,6 +350,35 @@ class AlbumTracksTest {
         clock += 1_000
         inRow("Low Water", "Track options").performClick()
         compose.onNodeWithText("Play next", ignoreCase = true).assertExists()
+    }
+
+    @Test
+    fun afterADecisionTheButtonsOfTheCardTakeNoTapsForAMoment() {
+        showAfterADrop()
+        for ((name, _) in card) inCard(name).performClick()
+        inCard("Album actions").performClick()
+        compose.runOnIdle { assertEquals(listOf("DROP s2"), done) }
+        compose.onNodeWithText("Share album", ignoreCase = true).assertDoesNotExist()
+        clock += 1_000
+        for ((name, does) in card) {
+            inCard(name).performClick()
+            compose.runOnIdle { assertEquals(does, done.last()) }
+        }
+        inCard("Album actions").performClick()
+        compose.onNodeWithText("Share album", ignoreCase = true).assertExists()
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun afterADecisionTheButtonsOfTheCardTakeKeysAtOnce() {
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        showAfterADrop()
+        for ((name, does) in card) {
+            inCard(name).requestFocus().performKeyInput { pressKey(Key.Enter) }
+            compose.runOnIdle { assertEquals(does, done.last()) }
+        }
+        inCard("Album actions").requestFocus().performKeyInput { pressKey(Key.Enter) }
+        compose.onNodeWithText("Share album", ignoreCase = true).assertExists()
     }
 
     @OptIn(ExperimentalTestApi::class)

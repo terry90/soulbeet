@@ -87,6 +87,7 @@ import org.soulbeet.app.ui.components.TextFieldDialogProperties
 import org.soulbeet.app.ui.components.TrackRow
 import org.soulbeet.app.ui.components.mixSleeveSpecFor
 import org.soulbeet.app.ui.components.offlineProgress
+import org.soulbeet.app.ui.components.rememberTakesPress
 import org.soulbeet.app.ui.components.textFieldDialogWidth
 import org.soulbeet.core.FfiPinTarget
 import org.soulbeet.core.FfiPlaylist
@@ -279,6 +280,7 @@ internal fun MixDetailSheet(
                             title = mixTitle,
                             circle = true,
                             busy = state.refreshingMixSlug == mix.slug,
+                            takesPress = rememberTakesPress(),
                         ) {
                             val online = !state.config.offlineOnly
                             val offline = stringResource(R.string.discover_offline_only_active).takeUnless { online }

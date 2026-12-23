@@ -2,19 +2,17 @@ package org.soulbeet.app
 
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -32,6 +30,11 @@ import kotlin.concurrent.thread
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class PlaylistImportViewModelTest {
+    private val dispatcher = StandardTestDispatcher()
+
+    @get:Rule
+    val models = MainViewModelRule(dispatcher)
+
     private val link = "https://open.spotify.com/playlist/night-walk"
     private val server = ServerSocket(0)
 
@@ -52,7 +55,6 @@ class PlaylistImportViewModelTest {
         gate.countDown()
         server.close()
         SoulbeetCoreProvider.clear()
-        Dispatchers.resetMain()
     }
 
     private fun answer(call: Socket) {
@@ -89,10 +91,8 @@ class PlaylistImportViewModelTest {
     }
 
     /** Signs in and imports the one song of the link, then does [meanwhile] before the answer comes. */
-    private fun import(meanwhile: (MainViewModel) -> Unit, check: suspend (MainViewModel, syncs: () -> Int) -> Unit) = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        Dispatchers.setMain(dispatcher)
-        val vm = MainViewModel(ApplicationProvider.getApplicationContext())
+    private fun import(meanwhile: (MainViewModel) -> Unit, check: suspend (MainViewModel, syncs: () -> Int) -> Unit) = runTest(dispatcher) {
+        val vm = models.own(MainViewModel(ApplicationProvider.getApplicationContext()))
         var syncs = 0
         val core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
         vm.ioDispatcher = dispatcher
