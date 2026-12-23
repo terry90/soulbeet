@@ -1524,6 +1524,8 @@
   "library.search_failed": "Suche nach „{query}“ fehlgeschlagen",
   "library.sort_failed": "Titel konnten nicht sortiert werden",
   "library.load_tracks_failed": "Titel konnten nicht geladen werden",
+  "library.load_albums_failed": "Alben konnten nicht geladen werden",
+  "library.load_artists_failed": "Künstler konnten nicht geladen werden",
   "library.refresh_failed": "Aktualisieren fehlgeschlagen. Stand: {time}",
   "library.load_more_failed": "Weitere Titel konnten nicht geladen werden",
   "library.queue_cut_short": {

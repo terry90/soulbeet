@@ -106,6 +106,7 @@ pub(super) fn LibrarySongsPanel(list: LibrarySongs, on_import_playlist: EventHan
     let studio = use_desktop_studio();
     let songs = list.read();
     let settled = songs.settled();
+    let ways = can_start(studio, player.offline_only());
     let (icon, title, line) = if player.offline_only() {
         (
             rsx! { IconCloudOff { size: 28 } },
@@ -128,8 +129,13 @@ pub(super) fn LibrarySongsPanel(list: LibrarySongs, on_import_playlist: EventHan
                     SongListEmpty {
                         list,
                         waiting: studio.core.read().is_none() && !(studio.local_files_failed)(),
-                        ListMessage { icon, title, line, room_for: t.library_load_tracks_failed() }
-                        if can_start(studio, player.offline_only()) {
+                        ListMessage {
+                            icon,
+                            title,
+                            line,
+                            room_for: (!ways).then(|| t.library_load_tracks_failed().to_string()),
+                        }
+                        if ways {
                             div { class: "-mt-[32px] pb-[48px]",
                                 WaysToStart { on_import_playlist }
                             }

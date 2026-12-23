@@ -1524,6 +1524,8 @@
   "library.search_failed": "Impossible de rechercher « {query} »",
   "library.sort_failed": "Impossible de trier vos titres",
   "library.load_tracks_failed": "Impossible de charger vos titres",
+  "library.load_albums_failed": "Impossible de charger vos albums",
+  "library.load_artists_failed": "Impossible de charger vos artistes",
   "library.refresh_failed": "Actualisation impossible. Mis à jour à {time}",
   "library.load_more_failed": "Impossible de charger plus de titres",
   "library.queue_cut_short": {

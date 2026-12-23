@@ -1651,6 +1651,12 @@
     "context": "In the line above the songs or in their place, beside Retry",
     "android": "app"
   },
+  "library.load_albums_failed": {
+    "context": "In the place of the albums, above Retry"
+  },
+  "library.load_artists_failed": {
+    "context": "In the place of the artists, above Retry"
+  },
   "library.refresh_failed": {
     "context": "In the line above the songs, beside Retry. {time} is a time of day such as 14:32",
     "android": "app"

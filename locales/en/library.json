@@ -1524,6 +1524,8 @@
   "library.search_failed": "Couldn't search for “{query}”",
   "library.sort_failed": "Couldn't sort your tracks",
   "library.load_tracks_failed": "Couldn't load your tracks",
+  "library.load_albums_failed": "Couldn't load your albums",
+  "library.load_artists_failed": "Couldn't load your artists",
   "library.refresh_failed": "Couldn't refresh. Last updated {time}",
   "library.load_more_failed": "Couldn't load more tracks",
   "library.queue_cut_short": {

@@ -1708,6 +1708,8 @@
   "library.search_failed": "Не удалось выполнить поиск «{query}»",
   "library.sort_failed": "Не удалось отсортировать треки",
   "library.load_tracks_failed": "Не удалось загрузить треки",
+  "library.load_albums_failed": "Не удалось загрузить альбомы",
+  "library.load_artists_failed": "Не удалось загрузить исполнителей",
   "library.refresh_failed": "Не удалось обновить. Последнее обновление: {time}",
   "library.load_more_failed": "Не удалось загрузить ещё треки",
   "library.queue_cut_short": {

@@ -1524,6 +1524,8 @@
   "library.search_failed": "No se pudo buscar «{query}»",
   "library.sort_failed": "No se pudieron ordenar tus canciones",
   "library.load_tracks_failed": "No se pudieron cargar tus canciones",
+  "library.load_albums_failed": "No se pudieron cargar tus álbumes",
+  "library.load_artists_failed": "No se pudieron cargar tus artistas",
   "library.refresh_failed": "No se pudo actualizar. Última vez: {time}",
   "library.load_more_failed": "No se pudieron cargar más canciones",
   "library.queue_cut_short": {

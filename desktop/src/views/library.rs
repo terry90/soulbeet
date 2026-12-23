@@ -39,6 +39,7 @@ use crate::desktop_state::{
 use crate::local_album::{play_local_album, LocalAlbumCard, LocalAlbumDetail};
 use crate::offline_button::OfflineButton;
 use crate::views::first_songs::WaysToStart;
+use crate::views::library_lists::{listed, NothingListed};
 use crate::views::library_songs::{use_library_songs, LibrarySongsPanel};
 
 const TRACKS_PAGE_SIZE: usize = 100;
@@ -126,28 +127,18 @@ pub fn LibraryView() -> Element {
     let can_edit_playlists = has_server && !offline_only && !playlist_mutating;
 
     // All reactive reads happen INSIDE each `use_resource` closure so Dioxus tracks them!
-    let albums_res = use_resource(move || {
+    let mut albums_res = use_resource(move || {
         let core = studio.core.read().clone();
         let _rev = (studio.library_revision)();
         let offline = player.offline_only();
-        async move {
-            match core {
-                Some(c) => load_library_albums(&c, offline).await,
-                None => Vec::new(),
-            }
-        }
+        async move { Some((offline, load_library_albums(&*core?, offline).await)) }
     });
 
-    let artists_res = use_resource(move || {
+    let mut artists_res = use_resource(move || {
         let core = studio.core.read().clone();
         let _rev = (studio.library_revision)();
         let offline = player.offline_only();
-        async move {
-            match core {
-                Some(c) => load_library_artists(&c, offline).await,
-                None => Vec::new(),
-            }
-        }
+        async move { Some((offline, load_library_artists(&*core?, offline).await)) }
     });
 
     let starred_limit = use_signal(|| TRACKS_PAGE_SIZE);
@@ -373,7 +364,8 @@ pub fn LibraryView() -> Element {
                                     rsx! {
                                         div { class: "space-y-[16px] rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-tertiary",
                                             p { "{t.library_desktop_no_playlists()}" }
-                                            WaysToStart { on_import_playlist: move |()| importing.set(true) }
+                                            // Import Playlist stands above.
+                                            WaysToStart {}
                                         }
                                     }
                                 } else {
@@ -1073,11 +1065,14 @@ pub fn LibraryView() -> Element {
                         }
                     } else {
                         {
-                            let read = albums_res.read().is_some() && studio.core.read().is_some();
-                            let albums = albums_res.read().clone().unwrap_or_default();
+                            let (read, albums) = listed(albums_res.read().as_ref(), offline_only, (studio.local_files_failed)());
                             rsx! {
-                                if read && albums.is_empty() {
-                                    div { class: "space-y-[16px] rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-tertiary",
+                                if albums.is_empty() {
+                                    NothingListed {
+                                        read,
+                                        failure: t.library_load_albums_failed(),
+                                        trying: *albums_res.state().read() == UseResourceState::Pending,
+                                        on_retry: move |()| albums_res.restart(),
                                         p {
                                             if offline_only {
                                                 "{t.library_desktop_no_offline_tracks()}"
@@ -1329,10 +1324,14 @@ pub fn LibraryView() -> Element {
                         }
                     } else {
                         {
-                            let artists = artists_res.read().clone().unwrap_or_default();
+                            let (read, artists) = listed(artists_res.read().as_ref(), offline_only, (studio.local_files_failed)());
                             if artists.is_empty() {
                                 rsx! {
-                                    div { class: "space-y-[16px] rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-tertiary",
+                                    NothingListed {
+                                        read,
+                                        failure: t.library_load_artists_failed(),
+                                        trying: *artists_res.state().read() == UseResourceState::Pending,
+                                        on_retry: move |()| artists_res.restart(),
                                         p { "{t.library_desktop_no_artists()}" }
                                         WaysToStart { on_import_playlist: move |()| importing.set(true) }
                                     }

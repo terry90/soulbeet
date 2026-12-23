@@ -1344,7 +1344,10 @@ pub async fn load_desktop_playlists(core: &SoulbeetCore) -> Vec<DesktopPlaylist>
         .collect()
 }
 
-pub async fn load_library_albums(core: &SoulbeetCore, offline_only: bool) -> Vec<(LocalAlbum, bool)> {
+pub async fn load_library_albums(
+    core: &SoulbeetCore,
+    offline_only: bool,
+) -> Result<Vec<(LocalAlbum, bool)>, String> {
     let pins = load_pinned_targets(core).await;
     let rows = if offline_only {
         sqlx::query_as::<_, LocalAlbum>(
@@ -1359,22 +1362,22 @@ pub async fn load_library_albums(core: &SoulbeetCore, offline_only: bool) -> Vec
         )
         .fetch_all(core.pool())
         .await
-        .unwrap_or_default()
     } else {
         sqlx::query_as::<_, LocalAlbum>(
             "SELECT * FROM albums ORDER BY name COLLATE NOCASE ASC LIMIT 200",
         )
         .fetch_all(core.pool())
         .await
-        .unwrap_or_default()
-    };
+    }
+    .map_err(|e| e.to_string())?;
 
-    rows.into_iter()
+    Ok(rows
+        .into_iter()
         .map(|alb| {
             let pinned = pins.contains(&("album".to_string(), alb.id.clone()));
             (alb, pinned)
         })
-        .collect()
+        .collect())
 }
 
 /// One page of local library tracks mapped to [`PlayerTrack`] plus the exact total matching count.
@@ -1444,7 +1447,10 @@ pub async fn load_album_detail(
     Some((album, is_pinned, tracks))
 }
 
-pub async fn load_library_artists(core: &SoulbeetCore, offline_only: bool) -> Vec<LocalArtist> {
+pub async fn load_library_artists(
+    core: &SoulbeetCore,
+    offline_only: bool,
+) -> Result<Vec<LocalArtist>, String> {
     if offline_only {
         sqlx::query_as::<_, LocalArtist>(
             r#"
@@ -1458,15 +1464,14 @@ pub async fn load_library_artists(core: &SoulbeetCore, offline_only: bool) -> Ve
         )
         .fetch_all(core.pool())
         .await
-        .unwrap_or_default()
     } else {
         sqlx::query_as::<_, LocalArtist>(
             "SELECT * FROM artists ORDER BY name COLLATE NOCASE ASC LIMIT 250",
         )
         .fetch_all(core.pool())
         .await
-        .unwrap_or_default()
     }
+    .map_err(|e| e.to_string())
 }
 
 pub async fn load_artist_detail(

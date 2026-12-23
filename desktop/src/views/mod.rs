@@ -3,6 +3,7 @@ pub mod discover;
 mod first_songs;
 pub mod home;
 pub mod library;
+mod library_lists;
 mod library_songs;
 pub mod search;
 mod server_probe;
