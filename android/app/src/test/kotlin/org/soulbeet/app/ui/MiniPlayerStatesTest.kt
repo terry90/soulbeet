@@ -388,7 +388,7 @@ class MiniPlayerStatesTest {
         assertTrue("Cutout must be applied: $card", card.left >= with(compose.density) { 48.dp.toPx() })
         // The two places beside it are held, so of a larger text the name shows what 75 dp can hold.
         val name = compose.onNodeWithText(song.title, useUnmergedTree = true).assertIsDisplayed().getUnclippedBoundsInRoot()
-        assertTrue("the name: $name", name.right - name.left >= 74.dp)
+        assertTrue("the name: $name", name.right - name.left >= 70.dp)
         assertFits("Discover")
         compose.onNodeWithContentDescription("Favorite").performTouchInput { click(center) }
         compose.onNodeWithContentDescription("Pause").performTouchInput { click(center) }

@@ -301,7 +301,7 @@ fn scroll_lyric_line_script(idx: usize) -> String {
 
 /// Under a low cover a line of two rows is still whole: the edges are soft only beside its middle,
 /// where the line that is sung stands, and the lines are too far apart to show two at once.
-const LOW_BOX: &str = "[@container(max-height:150px)]:py-[calc(50cqh_-_30px)] [@container(max-height:150px)]:space-y-[14px] [@container(max-height:150px)]:[mask-image:linear-gradient(to_bottom,transparent,black_max(4px,50%_-_24px),black_min(100%_-_4px,50%_+_24px),transparent)]";
+const LOW_BOX: &str = "[@container(max-height:150px)]:py-[calc(50cqh_-_23px)] [@container(max-height:150px)]:space-y-[14px] [@container(max-height:150px)]:[mask-image:linear-gradient(to_bottom,transparent,black_max(4px,50%_-_24px),black_min(100%_-_4px,50%_+_24px),transparent)]";
 
 /// Interactive karaoke / plain lyrics drawer panel.
 /// Subscribes directly to `player.position_signal()` so 4-10Hz audio ticks only re-render

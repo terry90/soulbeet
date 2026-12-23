@@ -7116,8 +7116,8 @@
     .\[\@container\(max-height\:150px\)\]\:py-0 {
       padding-block: 0px;
     }
-    .\[\@container\(max-height\:150px\)\]\:py-\[calc\(50cqh_-_30px\)\] {
-      padding-block: calc(50cqh - 30px);
+    .\[\@container\(max-height\:150px\)\]\:py-\[calc\(50cqh_-_23px\)\] {
+      padding-block: calc(50cqh - 23px);
     }
   }
   @media (hover:hover) {

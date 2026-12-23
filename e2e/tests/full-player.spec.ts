@@ -196,7 +196,7 @@ test('Undo in the full player is at most 448 wide, and on its side it leaves the
   for (const place of await boxes(places(sheet))) expect(apart(notice, place)).toBe(true);
 });
 
-for (const [width, height, high] of [[320, 640, true], [360, 560, true], [600, 600, true], [390, 844, false], [1440, 900, false]] as const) {
+for (const [width, height, high] of [[320, 640, true], [360, 560, false], [600, 600, true], [390, 844, false], [1440, 900, false]] as const) {
   test(`Undo on Discover never covers the buttons of the next song at ${width} by ${height}`, async ({ context, page }) => {
     await page.setViewportSize({ width, height });
     await openDiscover(context, page);
