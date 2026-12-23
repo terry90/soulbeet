@@ -89,7 +89,7 @@ fn bound_cache_fragment(raw: &str) -> String {
     format!("{prefix}:sha256:{hex}")
 }
 
-fn search_cache_fragment(query: &str) -> String {
+pub(crate) fn search_cache_fragment(query: &str) -> String {
     let folded = fold_search_text(query);
     let raw = if folded.is_empty() {
         query.trim().to_lowercase()

@@ -34,6 +34,7 @@ pub mod push;
 pub mod ratings;
 pub(crate) mod recommend;
 pub mod reconcile;
+mod running_searches;
 pub(crate) mod scan;
 pub mod settings;
 pub mod sonic;

@@ -33,6 +33,9 @@ use std::{
 use tokio::time::sleep;
 use tracing::{info, warn};
 
+use crate::deezer::client::search_cache_fragment;
+use crate::knowledge::{self, TTL_MUSICBRAINZ_SEARCH};
+use crate::traits::KnowledgeCache;
 use crate::MetadataError;
 
 /// Timeout for individual MusicBrainz requests (15 seconds)
@@ -1124,6 +1127,36 @@ pub async fn search_unified(
     limit: usize,
 ) -> Result<UnifiedCatalogSearch, MetadataError> {
     search_unified_with(musicbrainz_client(), query, limit).await
+}
+
+/// What a search for `query` said a while ago, else what `ask` says now. Its three questions take
+/// seconds, so a full answer is kept. Without its cache it still answers.
+pub async fn kept_search(
+    cache: &dyn KnowledgeCache,
+    query: &str,
+    limit: usize,
+    ask: impl Future<Output = Result<UnifiedCatalogSearch, MetadataError>>,
+) -> Result<UnifiedCatalogSearch, MetadataError> {
+    let words = search_cache_fragment(query);
+    let key = format!("kc1:musicbrainz:search:{words}:{limit}");
+    match knowledge::read::<UnifiedCatalogSearch>(cache, &key).await {
+        Ok(Some(kept)) => {
+            return Ok(UnifiedCatalogSearch {
+                query: query.to_string(),
+                ..kept
+            })
+        }
+        Ok(None) => {}
+        Err(e) => warn!("Could not look for an earlier MusicBrainz search: {e}"),
+    }
+    let found = ask.await?;
+    if found.unanswered.is_empty() {
+        let kept = knowledge::store(cache, &key, &found, TTL_MUSICBRAINZ_SEARCH);
+        if let Err(e) = kept.await {
+            warn!("Could not keep a MusicBrainz search: {e}");
+        }
+    }
+    Ok(found)
 }
 
 async fn search_unified_with(
