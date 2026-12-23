@@ -3,10 +3,11 @@
 
 mod transfers;
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use client_core::models::{OutboxMutation, OutboxRow};
+use client_core::models::{DroppedSong, OutboxMutation, OutboxRow};
 use client_core::{ShareDirection, ShareHistoryEntry, SoulbeetCore};
 use dioxus::prelude::*;
 use ui::{
@@ -199,11 +200,19 @@ async fn offline_changes(core: &SoulbeetCore) -> Vec<Change> {
     rows.extend(core.outbox().pending().await.unwrap_or_default());
     let ids: Vec<String> = rows.iter().map(|row| row.song_id.clone()).collect();
     let songs = core.get_tracks_by_ids(&ids).await.unwrap_or_default();
+    // The library forgets a dropped song, also for the changes made to it before.
+    let dropped: HashMap<String, DroppedSong> = (rows.iter())
+        .filter_map(|row| Some((row.song_id.clone(), row.dropped_song()?)))
+        .collect();
     (rows.into_iter())
         .map(|row| Change {
             song: (songs.iter())
                 .find(|song| song.id == row.song_id)
-                .map(|song| (song.title.clone(), song.artist_name.clone())),
+                .map(|song| (song.title.clone(), song.artist_name.clone()))
+                .or_else(|| {
+                    let song = dropped.get(&row.song_id)?;
+                    Some((song.title.clone(), song.artist.clone()))
+                }),
             row,
         })
         .collect()
@@ -656,6 +665,65 @@ mod tests {
             rating,
             discovery_track_id: None,
         }
+    }
+
+    #[tokio::test]
+    async fn offline_changes_name_a_song_that_was_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::desktop_state::tests::test_client_config(dir.path());
+        let core = SoulbeetCore::init(config).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO tracks (id, title, artist_name, album_name, updated_at)
+                VALUES ('song-1', 'Amber', 'Cedar Falls', 'Home', 1);
+             INSERT INTO discovery_tracks (id, song_id, artist, title, status, updated_at)
+                VALUES ('found-2', 'song-2', 'Hollow Pines', 'Birch', 'pending', 1);",
+        )
+        .execute(core.pool())
+        .await
+        .unwrap();
+        let drop = |song: &str, found: Option<&str>| OutboxMutation::Drop {
+            song_id: song.into(),
+            discovery_track_id: found.map(String::from),
+            confirm_delete: true,
+        };
+        for mutation in [
+            rate("song-1", 2),
+            drop("song-1", None),
+            drop("song-2", Some("found-2")),
+            drop("song-3", None),
+        ] {
+            core.enqueue_mutation(mutation).await.unwrap();
+        }
+        assert!(core.get_track("song-1").await.unwrap().is_none());
+        // As an earlier version kept it.
+        let old = serde_json::to_string(&drop("song-4", None)).unwrap();
+        sqlx::query(
+            "INSERT INTO mutation_outbox (idempotency_key, kind, song_id, payload_json, created_at)
+                VALUES ('old', 'drop', 'song-4', ?, 1)",
+        )
+        .bind(old)
+        .execute(core.pool())
+        .await
+        .unwrap();
+
+        let amber = Some(("Amber".to_string(), "Cedar Falls".to_string()));
+        let birch = Some(("Birch".to_string(), "Hollow Pines".to_string()));
+        let changes = offline_changes(&core).await;
+        let t = Translator(ui::Locale::De);
+        let said: Vec<_> = (changes.iter())
+            .map(|change| (change_text(t, &change.row), change.song.clone()))
+            .collect();
+        let dropped = t.settings_desktop_activity_change_drop().to_string();
+        assert_eq!(
+            said,
+            [
+                (t.settings_desktop_activity_change_rating(2), amber.clone()),
+                (dropped.clone(), amber),
+                (dropped.clone(), birch),
+                (dropped.clone(), None),
+                (dropped, None),
+            ]
+        );
     }
 
     #[test]
