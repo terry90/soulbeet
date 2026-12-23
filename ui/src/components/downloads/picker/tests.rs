@@ -66,6 +66,8 @@ fn album(count: u32) -> MatchChoices {
             .map(|n| edition(&format!("r{n}"), 2020 + n, &["missing tracks", "album"]))
             .collect(),
         missing_tags: false,
+        job: None,
+        files: None,
     }
 }
 
@@ -89,6 +91,8 @@ fn song() -> MatchChoices {
             ..edition("s1", 2019, &["length"])
         }],
         missing_tags: false,
+        job: None,
+        files: None,
     }
 }
 

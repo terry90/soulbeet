@@ -25,6 +25,7 @@ pub use discard::{
     read_discard, read_preview, DiscardAnswer, DiscardRequests, DiscardReview, DiscardTarget,
 };
 pub use list::{ImportHandler, ListHandlers, StopHandler, TransferList};
+use picker::job_of;
 pub use picker::{edit_draft as edit_match_draft, ChoicesLoader, MatchPicker, PickerBody, Reload};
 pub use rows::{
     problem_text, refusal_text, transfer_row, AcquireStage, AcquireTransferRow, ImportTarget,
@@ -58,12 +59,23 @@ enum OpenDialog {
     Discard(DiscardTarget),
 }
 
+/// A kept download to import again.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportRequest {
+    pub item: String,
+    pub choice: ImportChoice,
+    /// The import whose matches were in front of the listener. None for what the row asks for.
+    pub job: Option<String>,
+}
+
+type ImportRequester = Callback<ImportRequest, Pin<Box<dyn Future<Output = Result<(), String>>>>>;
+
 /// What a list asks the server, in the way of its client.
 #[derive(Clone, Copy, PartialEq)]
 pub struct TransferRequests {
     pub stop: StopHandler,
     pub load_choices: ChoicesLoader,
-    pub import: ImportHandler,
+    pub import: ImportRequester,
     pub discard: DiscardRequests,
     /// Takes failures with nothing kept off the list.
     pub dismiss: Callback<Vec<String>>,
@@ -137,6 +149,10 @@ pub fn use_hosted_list(
             _ => {}
         },
     );
+    let import = use_callback(move |(item, choice): (String, ImportChoice)| {
+        let job = job_of(&item, &choice);
+        requests.import.call(ImportRequest { item, choice, job })
+    });
     HostedList {
         cards,
         acquire_items,
@@ -145,7 +161,7 @@ pub fn use_hosted_list(
             on_song,
             stop: Some(requests.stop),
             load_choices: requests.load_choices,
-            import: requests.import,
+            import,
             sources: None,
         },
         requests,
@@ -198,13 +214,14 @@ fn use_page_requests(mut downloads: Panel) -> TransferRequests {
         reason
     };
     let import = use_callback(
-        move |(item, choice): (String, ImportChoice)| -> Pin<Box<dyn Future<Output = Result<(), String>>>> {
+        move |request: ImportRequest| -> Pin<Box<dyn Future<Output = Result<(), String>>>> {
+            let ImportRequest { item, choice, job } = request;
             Box::pin(async move {
                 // One that is on its way already says what becomes of it.
                 if !(downloads.try_write()).is_ok_and(|mut rows| begin_import(&mut rows, &item)) {
                     return Ok(());
                 }
-                let answer = api::retry_import(item.clone(), choice.clone());
+                let answer = api::retry_import(item.clone(), choice.clone(), job);
                 call_with_auth(auth, answer).await.map_err(|error| {
                     if let Ok(mut rows) = downloads.try_write() {
                         undo_import(&mut rows, &item);
@@ -662,6 +679,7 @@ mod tests {
     use dioxus::fullstack::RequestError;
     use shared::download::ImportRefusal;
     use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
+    use std::cell::RefCell;
 
     const T: Translator = Translator(soulbeet_i18n::Locale::En);
 
@@ -1101,6 +1119,58 @@ mod tests {
         let html = dioxus_ssr::render(&dom);
         assert!(html.contains("Discard downloaded files</h2>"), "{html}");
         assert_eq!(left(&dom).len(), 1);
+    }
+
+    #[test]
+    fn a_choice_names_the_import_its_matches_are_of() {
+        thread_local! {
+            static ASKED: RefCell<Vec<ImportRequest>> = const { RefCell::new(Vec::new()) };
+            static IMPORT: RefCell<Option<ImportHandler>> = const { RefCell::new(None) };
+        }
+        let mut dom = VirtualDom::new(|| {
+            let import = use_callback(
+                |request: ImportRequest| -> Pin<Box<dyn Future<Output = Result<(), String>>>> {
+                    ASKED.with_borrow_mut(|asked| asked.push(request));
+                    Box::pin(async { Ok(()) })
+                },
+            );
+            let requests = TransferRequests {
+                import,
+                ..use_page_requests(use_signal(HashMap::new))
+            };
+            let cards = use_memo(Vec::<TransferCard>::new);
+            let list = use_hosted_list(cards, vec![], AcquireHandlers::default(), requests);
+            IMPORT.set(Some(list.handlers.import));
+            rsx! {}
+        });
+        dom.rebuild_in_place();
+        let ask = |item: &str, choice| {
+            let import = IMPORT.with_borrow(|import| import.unwrap());
+            drop(dom.in_scope(ScopeId::ROOT, || import.call((item.into(), choice))));
+            ASKED.with_borrow(|asked| asked.last().unwrap().job.clone())
+        };
+        assert_eq!(
+            ask("a", ImportChoice::AsSingletons),
+            None,
+            "nothing was loaded"
+        );
+        let found = MatchChoices {
+            kind: shared::download::MatchKind::Album,
+            candidates: vec![],
+            missing_tags: false,
+            job: Some("night-garden".into()),
+            files: None,
+        };
+        dom.in_scope(ScopeId::ROOT, || {
+            edit_match_draft("a", |draft| draft.fill(found, "a", None))
+        });
+        assert_eq!(
+            ask("a", ImportChoice::AsSingletons).as_deref(),
+            Some("night-garden")
+        );
+        assert_eq!(ask("b", ImportChoice::AsSingletons), None);
+        // The row itself asks about whatever is kept now.
+        assert_eq!(ask("a", ImportChoice::Auto), None);
     }
 
     #[test]

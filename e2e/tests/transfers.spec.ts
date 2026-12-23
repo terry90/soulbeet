@@ -258,7 +258,7 @@ test('an album is stopped to its end while it moves to Failed, without the songs
 });
 
 const editions = {
-  kind: 'Album', missing_tags: false,
+  kind: 'Album', missing_tags: false, job: 'night-garden', files: 5,
   candidates: [['a1', 'Night Garden', 4], ['a2', 'Night Garden (Live)', 5]].map(([id, title, matched]) => ({
     data_source: 'MusicBrainz', id, artist: 'Hollow Pines', title, album: null, year: 2021, country: 'US',
     disambig: 'Studio edition', per_mille: 845, differs: ['album', 'missing tracks'], length_secs: null,
@@ -340,6 +340,8 @@ test('a second press on Hide matches imports nothing', async ({ context, page })
   await read(page);
   await again.click();
   await expect.poll(() => server.sent.length).toBe(1);
+  // It is about whatever is kept, not about the matches that were in front of the listener.
+  expect(JSON.stringify(server.sent)).not.toContain('night-garden');
 });
 
 for (const width of [390, 1280]) {
@@ -478,6 +480,8 @@ for (const [locale, width] of [['en', 1280], ['de', 320], ['ru', 390]] as const)
       await expect(card.getByText('a2 does not fit')).toHaveCount(0);
       expect(asked).toHaveLength(1);
       expect(JSON.stringify(asked)).toContain('"a2"');
+      // It names the import the matches are of, for the server to check.
+      expect(JSON.stringify(asked)).toContain('"job":"night-garden"');
     });
   });
 }

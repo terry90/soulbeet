@@ -58,8 +58,8 @@ class TransferImportControllerTest {
                 return finds.removeFirst()()
             }
 
-            override suspend fun resolveImportChoice(item: String, choice: FfiImportChoice) {
-                asked += "import $item"
+            override suspend fun resolveImportChoice(item: String, choice: FfiImportChoice, job: String?) {
+                asked += listOfNotNull("import $item", job).joinToString(" of ")
                 imports.removeFirst()()
             }
         }
@@ -108,6 +108,20 @@ class TransferImportControllerTest {
         assertEquals(choices.candidates[0].key, h.draft?.picked)
         assertTrue(h.picker!!.isOpen)
         assertTrue(h.draft!!.isSent)
+    }
+
+    @Test
+    fun aChoiceNamesTheImportItsMatchesAreFor() = runTest {
+        val h = Harness(this)
+        h.choose(found = matches(edition("r1"), job = "night-garden"))
+        h.imports += suspend { throw FfiException.TransferRefused(FfiTransferRefusal.MATCH_UNUSABLE, gone = false) }
+        h.controller.import(kept, first)
+        advanceUntilIdle()
+        // Trying again is about whatever is kept now.
+        h.imports += suspend { }
+        h.controller.import(kept, FfiImportChoice.Auto)
+        advanceUntilIdle()
+        assertEquals(listOf("find $kept", "import $kept of night-garden", "import $kept"), h.asked)
     }
 
     @Test

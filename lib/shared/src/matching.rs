@@ -27,9 +27,10 @@ impl MatchCandidate {
 impl MatchChoices {
     /// Whether each of its files could be imported by itself: it is an album of more than one.
     pub fn can_separate(&self) -> bool {
-        let files = (self.candidates.iter())
-            .find_map(|candidate| candidate.tracks)
-            .map(|fit| fit.matched + fit.extra_files);
+        let files = self.files.or_else(|| {
+            let fit = (self.candidates.iter()).find_map(|candidate| candidate.tracks)?;
+            Some(fit.matched + fit.extra_files)
+        });
         self.kind == MatchKind::Album && files != Some(1)
     }
 
@@ -294,6 +295,8 @@ mod tests {
             kind,
             candidates: ids.iter().map(|id| edition("MusicBrainz", id)).collect(),
             missing_tags: false,
+            job: None,
+            files: None,
         }
     }
 
@@ -326,6 +329,22 @@ mod tests {
         let draft = filled(found(MatchKind::Album, &["r1"]));
         assert_eq!(draft.picked, None);
         assert_eq!(draft.choice(ImportWay::Match), None);
+    }
+
+    #[test]
+    fn only_an_album_of_more_than_one_file_is_split() {
+        let of = |files, ids: &[&str]| MatchChoices {
+            files,
+            ..found(MatchKind::Album, ids)
+        };
+        assert!(!of(Some(1), &[]).can_separate());
+        assert!(of(Some(2), &[]).can_separate());
+        assert!(of(None, &[]).can_separate(), "an older server does not say");
+        // What the server says goes before what a match has.
+        assert!(!of(Some(1), &["r1"]).can_separate());
+        assert!(!filled(of(Some(1), &[]))
+            .other_ways()
+            .contains(&ImportWay::Separately));
     }
 
     #[test]

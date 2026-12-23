@@ -2892,6 +2892,8 @@ pub struct FfiMatchChoices {
     pub can_separate: bool,
     /// The tags to start from when they are typed by hand.
     pub tags: FfiImportTags,
+    /// Names the import they are for, and goes back with the choice.
+    pub job: Option<String>,
 }
 
 impl FfiMatchChoices {
@@ -2901,6 +2903,7 @@ impl FfiMatchChoices {
             missing_tags: v.missing_tags,
             can_separate: v.can_separate(),
             tags: v.first_tags(item, batch_label).into(),
+            job: v.job,
             candidates: (v.candidates.into_iter())
                 .map(|candidate| FfiMatchCandidate::new(candidate, t))
                 .collect(),
@@ -5502,11 +5505,12 @@ impl SoulbeetCoreHandle {
         &self,
         item: String,
         choice: FfiImportChoice,
+        job: Option<String>,
     ) -> Result<(), FfiError> {
         let core = self.core.clone();
         let native_choice: ImportChoice = choice.into();
         self.run_async_uninterruptible(async move {
-            core.resolve_import_choice(&item, native_choice)
+            core.resolve_import_choice(&item, native_choice, job)
                 .await
                 .map_err(FfiError::from)
         })
@@ -5665,6 +5669,8 @@ mod tests {
             kind: MatchKind::Album,
             candidates: vec![edition],
             missing_tags: false,
+            job: Some("night-garden".into()),
+            files: Some(1),
         };
         let shown =
             |locale| FfiMatchChoices::new(found.clone(), "a/b/1.flac", None, Translator(locale));
@@ -5675,7 +5681,8 @@ mod tests {
         );
         assert_ne!(difference(Locale::De), difference(Locale::En));
         let english = shown(Locale::En);
-        assert!(english.can_separate);
+        assert!(!english.can_separate, "it has a single file");
+        assert_eq!(english.job.as_deref(), Some("night-garden"));
         assert_eq!(english.tags.artist, "Hollow Pines");
         assert_eq!(english.tags.year.as_deref(), Some("2021"));
     }

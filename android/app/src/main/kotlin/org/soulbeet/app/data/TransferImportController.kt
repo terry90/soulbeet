@@ -99,9 +99,12 @@ class TransferImportController(
         if (!importing.add(item)) return
         finding.remove(item)?.cancel()
         updateState { it.copy(transferRefusals = it.transferRefusals - item) }
-        change(item) { it.copy(isFinding = false, draft = it.draft?.copy(asked = ImportWay.of(choice))) }
+        val way = ImportWay.of(choice)
+        change(item) { it.copy(isFinding = false, draft = it.draft?.copy(asked = way)) }
+        // The row itself asks about whatever is kept, without its matches.
+        val job = readState().matchPickers[item]?.draft?.found?.job.takeIf { way != null }
         scope.launch {
-            val answer = ask { it.resolveImportChoice(item, choice) }
+            val answer = ask { it.resolveImportChoice(item, choice, job) }
             importing -= item
             answer.fold(
                 onSuccess = { change(item) { it.copy(draft = it.draft?.copy(isSent = true)) } },

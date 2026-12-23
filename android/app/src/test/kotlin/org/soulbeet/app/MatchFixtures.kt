@@ -31,7 +31,8 @@ internal fun matches(
     kind: FfiMatchKind = FfiMatchKind.ALBUM,
     missingTags: Boolean = false,
     tags: FfiImportTags = FfiImportTags("Hollow Pines", "", "Night Garden", "2021"),
+    job: String? = null,
 ) = FfiMatchChoices(
     kind = kind, candidates = candidates.toList(), missingTags = missingTags,
-    canSeparate = kind == FfiMatchKind.ALBUM, tags = tags,
+    canSeparate = kind == FfiMatchKind.ALBUM, tags = tags, job = job,
 )

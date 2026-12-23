@@ -379,6 +379,8 @@ fn LibraryImportItemRow(
                 },
                 candidates: vec![],
                 missing_tags: !is_album_dir,
+                job: None,
+                files: None,
             });
         Box::pin(async move { Ok(choices) })
             as Pin<Box<dyn Future<Output = Result<MatchChoices, String>>>>

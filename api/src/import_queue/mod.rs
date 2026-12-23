@@ -1746,6 +1746,8 @@ impl Shared {
                 },
                 candidates: vec![],
                 missing_tags: true,
+                job: None,
+                files: None,
             });
             updated.missing_tags = true;
             choices = Some(Arc::new(updated));
@@ -3805,6 +3807,8 @@ mod tests {
             kind: shared::download::MatchKind::Album,
             candidates: vec![candidate("MusicBrainz", "rel-cd2")],
             missing_tags: false,
+            job: None,
+            files: None,
         };
         stub.script(ImportResult {
             outcome: ImportOutcome::Imported {
@@ -4127,6 +4131,8 @@ mod tests {
             kind: shared::download::MatchKind::Album,
             candidates: vec![candidate("MusicBrainz", "rel-cd2")],
             missing_tags: false,
+            job: None,
+            files: None,
         };
         stub.script(ImportResult {
             outcome: ImportOutcome::Imported {
@@ -4243,6 +4249,8 @@ mod tests {
             kind: shared::download::MatchKind::Album,
             candidates: vec![candidate("MusicBrainz", "rel-fallback")],
             missing_tags: false,
+            job: None,
+            files: None,
         };
         stub.script(ImportResult {
             outcome: ImportOutcome::Imported {

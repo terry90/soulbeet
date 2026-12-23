@@ -37,6 +37,12 @@ pub(super) fn peek_draft<T>(item: &str, look: impl FnOnce(&MatchDraft) -> T) -> 
     DRAFTS.peek().get(item).map(look)
 }
 
+/// The import whose matches are in front of the listener, for a choice they make there.
+pub(super) fn job_of(item: &str, choice: &ImportChoice) -> Option<String> {
+    ImportWay::of(choice)?;
+    peek_draft(item, |draft| draft.found.as_ref()?.job.clone())?
+}
+
 /// Forgets what was chosen for the imports that are over.
 pub(super) fn forget_drafts(is_over: impl Fn(&str, &MatchDraft) -> bool) {
     if (DRAFTS.peek().iter()).any(|(item, draft)| is_over(item, draft)) {

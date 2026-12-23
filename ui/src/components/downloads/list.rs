@@ -1488,6 +1488,8 @@ mod tests {
             kind: MatchKind::Track,
             candidates: vec![],
             missing_tags: false,
+            job: None,
+            files: None,
         };
         let (mut dom, button) = choose(Some(Ok(found)));
         let page = html(&dom);
@@ -1627,6 +1629,8 @@ mod tests {
             kind: MatchKind::Album,
             candidates: vec![],
             missing_tags: false,
+            job: None,
+            files: None,
         };
         CHOICES.with(|choices| *choices.borrow_mut() = Some(Ok(found)));
         let (mut dom, clicks) = waiting(vec![kept(song("Unsure.flac", State::ImportSkipped))]);
@@ -1667,6 +1671,8 @@ mod tests {
             kind: MatchKind::Album,
             candidates: vec![edition("r1"), edition("r2")],
             missing_tags: false,
+            job: None,
+            files: None,
         }
     }
 

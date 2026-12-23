@@ -96,6 +96,8 @@ pub fn track_choices(candidates: Vec<MatchCandidate>) -> MatchChoices {
         kind: MatchKind::Track,
         candidates,
         missing_tags: false,
+        job: None,
+        files: None,
     }
 }
 

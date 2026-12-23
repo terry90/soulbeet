@@ -1004,7 +1004,7 @@ class ShareViewModelTest {
         override suspend fun fetchImportChoices(item: String): FfiMatchChoices =
             FfiMatchChoices(
                 kind = FfiMatchKind.TRACK, candidates = emptyList(), missingTags = false, canSeparate = false,
-                tags = FfiImportTags(artist = "", title = "", album = null, year = null),
+                tags = FfiImportTags(artist = "", title = "", album = null, year = null), job = null,
             )
         override suspend fun getAlbum(albumId: String): FfiAlbum? = null
         override suspend fun getArtist(artistId: String): FfiArtist? = null
@@ -1039,7 +1039,7 @@ class ShareViewModelTest {
         override suspend fun pin(target: FfiPinTarget): List<String> = emptyList()
         override suspend fun pendingManualPinTracks(target: FfiPinTarget): List<String> = emptyList()
         override suspend fun prefetchQueue(queueTrackIds: List<String>, currentIndex: UInt, profile: FfiAudioQualityProfile, isWifi: Boolean): List<String> = emptyList()
-        override suspend fun resolveImportChoice(item: String, choice: FfiImportChoice) = Unit
+        override suspend fun resolveImportChoice(item: String, choice: FfiImportChoice, job: String?) = Unit
         override suspend fun playbackSessionHeaders(url: String): List<FfiHttpHeader> = throw UnsupportedOperationException()
         override suspend fun resolvePlaybackSource(trackId: String, profile: FfiAudioQualityProfile): FfiPlaybackSource = throw UnsupportedOperationException()
         override suspend fun resolvePlaybackSourceWithOffline(

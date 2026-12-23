@@ -331,6 +331,8 @@ mod tests {
                 kind,
                 candidates,
                 missing_tags: false,
+                job: None,
+                files: None,
             })),
             ..job(PathBuf::from("/dl/a.flac"), Path::new("/music"))
         }

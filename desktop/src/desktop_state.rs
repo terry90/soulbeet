@@ -36,7 +36,7 @@ use shared::client::{
 use shared::download::{
     AcquireAndPlayEvent, AcquireAndPlayInitialStatus, AcquireAndPlayRequest,
     AcquireAndPlayResponse, AcquireAndPlayStage, CurationPatch, DiscardReply,
-    ImportChoice, JobDiagnostics, MatchChoices, StateDomain,
+    JobDiagnostics, MatchChoices, StateDomain,
 };
 use shared::endless::{EndlessFeel, EndlessRequest, EndlessTrack, QueueItemOrigin};
 use shared::navidrome::{DiscoveryProgress, GenerationStatus, ProfilePhase};
@@ -46,9 +46,10 @@ use shared::recommendation::{
 use tokio::sync::{broadcast, mpsc, watch};
 use ui::{
     classify_guard_mode, classify_local_playlist_category, discovery_days_remaining,
-    percent_encode_param, AcquireStageBadge, DrawerTab, GuardModalMode, PendingDropItem,
-    PendingDropQueue, PlaybackStatus, PlayerCommand, PlayerContext, PlayerState, PlayerTrack,
-    RepeatMode, ShareModalTarget, SidebarPlaylistItem, SignInFailure, StudioNavSection,
+    percent_encode_param, AcquireStageBadge, DrawerTab, GuardModalMode, ImportRequest,
+    PendingDropItem, PendingDropQueue, PlaybackStatus, PlayerCommand, PlayerContext, PlayerState,
+    PlayerTrack, RepeatMode, ShareModalTarget, SidebarPlaylistItem, SignInFailure,
+    StudioNavSection,
 };
 use uuid::Uuid;
 
@@ -5537,13 +5538,10 @@ impl DesktopStudio {
         choices.map_err(|e| transfer_refusal(self.settings_translator(), self.notices, &e))
     }
 
-    pub async fn resolve_transfer_match(
-        self,
-        item: String,
-        choice: ImportChoice,
-    ) -> Result<(), String> {
+    pub async fn resolve_transfer_match(self, request: ImportRequest) -> Result<(), String> {
         let core = self.transfers_core()?;
-        let accepted = core.resolve_import_choice(&item, choice).await;
+        let ImportRequest { item, choice, job } = request;
+        let accepted = core.resolve_import_choice(&item, choice, job).await;
         accepted.map_err(|e| transfer_refusal(self.settings_translator(), self.notices, &e))
     }
 

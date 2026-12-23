@@ -377,6 +377,13 @@ test('a skipped row imports with the match picked from what beets found', async 
   await shot(downloadsPanel(page), '03-picker-phone');
   await page.setViewportSize({ width: 1280, height: 720 });
 
+  // Matches of an import that is not the kept one any more import nothing.
+  const [share] = sharesOf(cinderPsalm);
+  const late = await context.request.post('/api/downloads/retry-import', {
+    data: { item: share!.remotePath, choice: 'AsIs', job: 'an import before' },
+  });
+  expect(late.ok()).toBeFalsy();
+
   const asked = (await mbRequests()).length;
   let sent = 0;
   page.on('request', (request) => {
@@ -405,6 +412,11 @@ test('a skipped row imports with its current tags, without asking MusicBrainz', 
   const { folder, row } = await skippedRow(context, page, ashLullaby, 'imports-asis');
   const track = ashLullaby.tracks[0]!;
 
+  // An older app does not say which import it means, and the server passes over what it does not know.
+  await page.route('**/api/downloads/retry-import', (route) => {
+    const { item, choice } = route.request().postDataJSON();
+    return route.continue({ postData: JSON.stringify({ item, choice, unknown: 'new' }) });
+  });
   const asked = (await mbRequests()).length;
   await pickRowAction(row, 'Import with current tags');
   await expect(inLibrary(row)).toBeVisible({ timeout: 120_000 });

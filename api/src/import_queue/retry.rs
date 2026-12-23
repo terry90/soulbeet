@@ -122,6 +122,45 @@ impl RetryKey<'_> {
     }
 }
 
+impl ImportJob {
+    /// Names what a kept import would bring into the library. The same files, asked for by the
+    /// same rows, keep it through every retry; the songs of a split album have names of their own.
+    fn name(&self) -> String {
+        let rows = self.owner.iter().flat_map(|owner| &owner.rows);
+        let slots: Vec<_> = rows.map(|row| (&row.item, &row.job)).collect();
+        let holds = format!("{:?}", (self.mode, slots, &self.sources, &self.files));
+        format!("{:x}", Sha256::digest(holds))
+    }
+
+    /// Refuses when it is not the import its person saw. None from an older client says nothing.
+    fn check_seen(&self, seen: Option<&str>) -> Result<(), ImportRefusal> {
+        match seen {
+            Some(name) if name != self.name() => Err(nothing_to_retry()),
+            _ => Ok(()),
+        }
+    }
+
+    /// None when a folder stands for files nobody counted.
+    fn file_count(&self) -> Option<u32> {
+        let are_files = !self.files.is_empty() && self.files.iter().all(|file| !file.is_dir());
+        (are_files.then(|| self.files.len())).and_then(|count| u32::try_from(count).ok())
+    }
+
+    /// The matches it can pick from.
+    fn found(&self) -> MatchChoices {
+        self.choices.as_deref().cloned().unwrap_or(MatchChoices {
+            kind: match self.mode {
+                ImportMode::Album => MatchKind::Album,
+                ImportMode::Singleton => MatchKind::Track,
+            },
+            candidates: vec![],
+            missing_tags: false,
+            job: None,
+            files: None,
+        })
+    }
+}
+
 impl Kept {
     fn row(&self, item: &str) -> Option<&DownloadProgress> {
         let owner = self.job.owner.as_ref()?;
@@ -426,13 +465,28 @@ impl ImportQueue {
         self.retry_by(user, RetryKey::Item(item), choice).await
     }
 
+    /// `retry` for a person who saw the matches of `job`: another import kept for `item` by now
+    /// is not theirs to decide with that choice.
+    pub async fn retry_seen(
+        &self,
+        user: &UserId,
+        item: &str,
+        choice: ImportChoice,
+        job: Option<&str>,
+    ) -> Result<(), ImportRefusal> {
+        self.retry_with(user, RetryKey::Item(item), choice, job, |duplicates| {
+            duplicates
+        })
+        .await
+    }
+
     pub(crate) async fn retry_by(
         &self,
         user: &UserId,
         key: RetryKey<'_>,
         choice: ImportChoice,
     ) -> Result<(), ImportRefusal> {
-        self.retry_with(user, key, choice, |duplicates| duplicates)
+        self.retry_with(user, key, choice, None, |duplicates| duplicates)
             .await
     }
 
@@ -445,22 +499,24 @@ impl ImportQueue {
         choice: ImportChoice,
         replace: Replace,
     ) -> Result<(), ImportRefusal> {
-        self.retry_with(user, RetryKey::Item(item), choice, |duplicates| {
+        self.retry_with(user, RetryKey::Item(item), choice, None, |duplicates| {
             duplicates.for_app(replace)
         })
         .await
     }
 
-    /// `retry`, the kept import's duplicates rule passed through `rule`.
+    /// `retry`, the kept import's duplicates rule passed through `rule`. Refused as gone when it
+    /// is not the one `seen` names.
     async fn retry_with(
         &self,
         user: &UserId,
         key: RetryKey<'_>,
         choice: ImportChoice,
+        seen: Option<&str>,
         rule: impl FnOnce(Duplicates) -> Duplicates,
     ) -> Result<(), ImportRefusal> {
         if matches!(choice, ImportChoice::AsSingletons) {
-            return self.resubmit_as_singletons(user, key, rule).await;
+            return self.resubmit_as_singletons(user, key, seen, rule).await;
         }
         let raw_overrides = match &choice {
             ImportChoice::AsIsWithTags(overrides) => Some(overrides.clone()),
@@ -471,6 +527,7 @@ impl ImportQueue {
             let _emit = self.shared.emit_lock.lock().await;
             let (original, (job, validated), dropped) =
                 self.shared.retries.take(user, key, |kept| {
+                    kept.check_seen(seen)?;
                     let driver_choice = resolve(&choice, kept)?;
                     let validated = match &raw_overrides {
                         Some(ov) => Some(validate_tag_overrides_for_mode(ov, kept.mode)?),
@@ -501,11 +558,13 @@ impl ImportQueue {
         &self,
         user: &UserId,
         key: RetryKey<'_>,
+        seen: Option<&str>,
         rule: impl FnOnce(Duplicates) -> Duplicates,
     ) -> Result<(), ImportRefusal> {
         let (kept_original, duplicates) = {
             let _emit = self.shared.emit_lock.lock().await;
             let (original, duplicates, dropped) = self.shared.retries.take(user, key, |kept| {
+                kept.check_seen(seen)?;
                 let _ = resolve(&ImportChoice::AsSingletons, kept)?;
                 Ok(rule(kept.duplicates.clone()))
             })?;
@@ -721,20 +780,22 @@ impl ImportQueue {
         self.choices_by(user, RetryKey::Item(item))
     }
 
+    /// `import_choices` with what names the import, for `retry_seen`, and its number of files.
+    pub fn choices_seen(&self, user: &UserId, item: &str) -> Result<MatchChoices, ImportRefusal> {
+        let job = self.kept_by(user, RetryKey::Item(item))?;
+        Ok(MatchChoices {
+            job: Some(job.name()),
+            files: job.file_count(),
+            ..job.found()
+        })
+    }
+
     pub(crate) fn choices_by(
         &self,
         user: &UserId,
         key: RetryKey<'_>,
     ) -> Result<MatchChoices, ImportRefusal> {
-        let job = self.kept_by(user, key)?;
-        Ok(job.choices.as_deref().cloned().unwrap_or(MatchChoices {
-            kind: match job.mode {
-                ImportMode::Album => MatchKind::Album,
-                ImportMode::Singleton => MatchKind::Track,
-            },
-            candidates: vec![],
-            missing_tags: false,
-        }))
+        Ok(self.kept_by(user, key)?.found())
     }
 
     /// Takes the kept job of `item` as a retry takes it, so a retry after it
@@ -1325,12 +1386,13 @@ pub async fn retry_import_for(
     user: &UserId,
     item: &str,
     choice: ImportChoice,
+    job: Option<&str>,
 ) -> Result<(), ImportRefusal> {
-    IMPORT_QUEUE.retry(user, item, choice).await
+    IMPORT_QUEUE.retry_seen(user, item, choice, job).await
 }
 
 pub fn import_choices_for(user: &UserId, item: &str) -> Result<MatchChoices, ImportRefusal> {
-    IMPORT_QUEUE.import_choices(user, item)
+    IMPORT_QUEUE.choices_seen(user, item)
 }
 
 pub async fn discard_import_for(user: &UserId, item: &str) -> Result<Discarded, ImportRefusal> {
@@ -1544,6 +1606,8 @@ mod tests {
                 kind: MatchKind::Track,
                 candidates: vec![],
                 missing_tags: false,
+                job: None,
+                files: None,
             })
         );
         let pick = ImportChoice::Candidate {
@@ -1619,6 +1683,8 @@ mod tests {
                 kind: MatchKind::Track,
                 candidates: vec![],
                 missing_tags: false,
+                job: None,
+                files: None,
             })
         );
     }
@@ -2482,6 +2548,53 @@ mod tests {
         stub.script(no_match(2));
         finish(queue.submit(album).await).await;
         paths
+    }
+
+    #[tokio::test]
+    async fn a_choice_made_for_another_import_of_the_item_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (queue, stub, deps) = queue(StubImporter::new());
+        let user = alice();
+        let names = ["album/01.flac", "album/02.flac"];
+        kept_album(&queue, &stub, tmp.path(), &user, &names).await;
+        let item = names[0];
+        let seen = || queue.choices_seen(&user, item).unwrap();
+        let album = seen();
+        assert_eq!(album.files, Some(2));
+
+        // The same files stay the same import, however often they are tried.
+        stub.script(no_match(2));
+        let again = queue.retry_seen(&user, item, ImportChoice::Auto, album.job.as_deref());
+        assert_eq!(again.await, Ok(()));
+        done_row(&deps, item, 2).await;
+        assert_eq!(seen().job, album.job);
+
+        // Split on another device, its first song is kept under the item of the album.
+        stub.script(no_match(1));
+        stub.script(no_match(1));
+        let split = ImportChoice::AsSingletons;
+        assert_eq!(queue.retry(&user, item, split.clone()).await, Ok(()));
+        for name in names {
+            done_row(&deps, name, 3).await;
+        }
+        let song = seen();
+        assert_ne!(song.job, album.job);
+        assert_eq!(song.files, Some(1));
+        let link = "https://musicbrainz.org/recording/6a09041b-cc7f-45d3-b302-39752c525af6";
+        for choice in [
+            split,
+            ImportChoice::MusicBrainz(link.into()),
+            ImportChoice::AsIs,
+        ] {
+            let answer = queue.retry_seen(&user, item, choice, album.job.as_deref());
+            assert_eq!(answer.await, Err(nothing_to_retry()));
+        }
+        assert_eq!(seen(), song, "it stays kept");
+        assert_eq!(stub.calls(), 4);
+
+        let own = queue.retry_seen(&user, item, ImportChoice::AsIs, song.job.as_deref());
+        assert_eq!(own.await, Ok(()));
+        until_imported(&deps, item).await;
     }
 
     #[tokio::test]

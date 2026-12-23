@@ -564,7 +564,7 @@ class TransfersSheetTest {
         var answer = CompletableDeferred<Nothing>()
         val core = object : CoreClient by ConnectRemoteControlTest.StubCoreClient(emptyMap()) {
             override suspend fun fetchImportChoices(item: String): FfiMatchChoices = answer.await()
-            override suspend fun resolveImportChoice(item: String, choice: FfiImportChoice) = answer.await()
+            override suspend fun resolveImportChoice(item: String, choice: FfiImportChoice, job: String?) = answer.await()
         }
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         imports = TransferImportController(

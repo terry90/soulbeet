@@ -5,10 +5,11 @@ use std::pin::Pin;
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use shared::download::{ImportChoice, JobDiagnostics, MatchChoices};
+use shared::download::{JobDiagnostics, MatchChoices};
 use ui::{
     use_hosted_list, use_i18n, use_player, AcquireHandlers, DiscardAnswer, DiscardRequests,
-    HostedList, HostedTransfers, TransferRequests, TransfersDrawer, TransfersEmptyState,
+    HostedList, HostedTransfers, ImportRequest, TransferRequests, TransfersDrawer,
+    TransfersEmptyState,
 };
 
 use crate::desktop_state::use_desktop_studio;
@@ -40,8 +41,8 @@ fn use_desktop_transfers() -> DesktopTransfers {
             },
         ),
         import: use_callback(
-            move |(item, choice): (String, ImportChoice)| -> Pin<Box<dyn Future<Output = Result<(), String>>>> {
-                Box::pin(studio.resolve_transfer_match(item, choice))
+            move |request: ImportRequest| -> Pin<Box<dyn Future<Output = Result<(), String>>>> {
+                Box::pin(studio.resolve_transfer_match(request))
             },
         ),
         discard: DiscardRequests {

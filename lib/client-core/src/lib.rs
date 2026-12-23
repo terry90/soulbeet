@@ -1269,13 +1269,16 @@ impl SoulbeetCore {
         &self,
         item: &str,
         choice: shared::download::ImportChoice,
+        job: Option<String>,
     ) -> CoreResult<()> {
         if self.is_offline_only() {
             return Err(CoreError::Offline(
                 "match picker disabled in offline_only mode".into(),
             ));
         }
-        self.transfers.resolve_import_choice(item, choice).await
+        self.transfers
+            .resolve_import_choice(item, choice, job)
+            .await
     }
 
     pub async fn clear_transfer_history(&self, items: &[String]) -> u32 {
