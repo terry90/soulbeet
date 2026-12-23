@@ -5305,8 +5305,9 @@ impl DesktopStudio {
                         gen_arc_sync.load(Ordering::SeqCst) == my_gen
                             && !core_sync.is_offline_only()
                     };
-                    let status = studio_sync.sync_status;
-                    if silent_sync::sync_silently(&core_sync, status, current).await {
+                    let config = studio_sync.config.peek().clone();
+                    let (account, status) = (studio_sync.bootstrap, studio_sync.sync_status);
+                    if silent_sync::sync_silently(&core_sync, &config, account, status, current).await {
                         studio_sync.adopt_history(&core_sync);
                         studio_sync.sync_locale_from_core(&core_sync, Some(player));
                         studio_sync.refresh_cache_and_playlists().await;
@@ -7138,12 +7139,8 @@ impl DesktopStudio {
         let cfg = self.config.peek().clone();
         let mut studio = *self;
         AccountTasks::run(self.account_tasks, async move {
-            if let Ok(Some(boot)) = verify_desktop_config(&cfg).await {
-                if let Some(nav) = &boot.navidrome {
-                    core.set_navidrome_credentials(bootstrap_credentials(nav)).await;
-                }
-                studio.bootstrap.set(Some(boot));
-            }
+            let current = || studio.is_current_core(&core);
+            silent_sync::ask_about_account(&core, &cfg, studio.bootstrap, current).await;
             studio.drain_preview_history(core.clone());
             let drain = core.drain_outbox().await;
             if let Err(err) = drain {

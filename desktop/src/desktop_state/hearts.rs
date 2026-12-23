@@ -338,7 +338,9 @@ impl DesktopStudio {
         studio.refreshing_favorites.set(true);
         AccountTasks::run(self.account_tasks, async move {
             let current = || studio.is_current_core(&core) && !core.is_offline_only();
-            let ready = sync_silently(&core, studio.sync_status, current).await;
+            let config = studio.config.peek().clone();
+            let (account, status) = (studio.bootstrap, studio.sync_status);
+            let ready = sync_silently(&core, &config, account, status, current).await;
             studio.refreshing_favorites.set(false);
             if ready {
                 studio.refresh_cache_and_playlists().await;
