@@ -124,6 +124,13 @@ fn section_id(section: TransferSection) -> &'static str {
 static STOPPING: GlobalSignal<HashSet<String>> = Signal::global(HashSet::new);
 /// What the server refused, by the key of the row.
 static REFUSED: GlobalSignal<HashMap<String, Refusal>> = Signal::global(HashMap::new);
+/// The rows of every list. Those of a list that is gone cannot be read any more.
+static LISTS: GlobalSignal<Vec<CopyValue<Vec<ListRow>>>> = Signal::global(Vec::new);
+
+/// Whether this list has a row with this key that `is`.
+fn has_row(list: CopyValue<Vec<ListRow>>, key: &str, is: impl Fn(&ListRow) -> bool) -> bool {
+    (list.try_peek()).is_ok_and(|rows| rows.iter().any(|row| row.key == key && is(row)))
+}
 
 #[derive(Clone, PartialEq)]
 struct Refusal {
@@ -162,6 +169,8 @@ fn place(row: &ListRow) -> Place {
 /// What the rows of one list share.
 #[derive(Clone, Copy, PartialEq)]
 struct Shared {
+    /// The rows it shows.
+    rows: CopyValue<Vec<ListRow>>,
     /// The rows whose songs are shown, by key.
     open: Signal<HashSet<String>>,
     /// The row with the keyboard focus.
@@ -176,6 +185,13 @@ struct Shared {
 type Request = Pin<Box<dyn Future<Output = Result<(), String>>>>;
 
 fn use_shared(is_shown: Option<Signal<bool>>) -> Shared {
+    let rows = use_hook(|| {
+        let rows = CopyValue::new(Vec::new());
+        let mut lists = LISTS.write();
+        lists.retain(|list| list.try_peek().is_ok());
+        lists.push(rows);
+        rows
+    });
     let open = use_signal(HashSet::<String>::new);
     let notices = try_use_context::<Notices>();
     let ask = use_callback(move |(key, asked, request): (String, Asked, Request)| {
@@ -185,15 +201,18 @@ fn use_shared(is_shown: Option<Signal<bool>>) -> Shared {
             let Err(reason) = request.await else {
                 return;
             };
-            let in_sight = open.try_peek().is_ok()
-                && is_shown.is_none_or(|shown| shown.try_peek().is_ok_and(|shown| *shown));
-            if let Some(notices) = notices.filter(|_| !in_sight) {
+            let offers = |list| has_row(list, &key, |row| asked.is_offered(row));
+            let in_sight = is_shown.is_none_or(|shown| shown.try_peek().is_ok_and(|shown| *shown));
+            if let Some(notices) = notices.filter(|_| !(in_sight && offers(rows))) {
                 notices.show(reason.clone());
             }
-            REFUSED.write().insert(key, Refusal { asked, reason });
+            if LISTS.peek().iter().any(|list| offers(*list)) {
+                REFUSED.write().insert(key, Refusal { asked, reason });
+            }
         });
     });
     Shared {
+        rows,
         open,
         focused: use_hook(|| CopyValue::new(None)),
         ask,
@@ -243,22 +262,23 @@ pub fn TransferList(
     }
     // A download that starts over starts without the reasons of the last one. A list knows only
     // the rows it has had: Imports has others than the drawer.
-    let mut had = use_hook(|| CopyValue::new(HashSet::<String>::new()));
+    let mut listed = shared.rows;
     use_effect(use_reactive((&rows,), move |(rows,)| {
-        let mut had = had.write();
-        had.extend(rows.iter().map(|row| row.key.clone()));
         let is_over = |key: &String, refusal: &Refusal| {
-            had.contains(key)
-                && !rows
-                    .iter()
-                    .any(|row| row.key == *key && refusal.asked.is_offered(row))
+            let has = |list| has_row(list, key, |_| true);
+            match rows.iter().find(|row| row.key == *key) {
+                Some(row) => {
+                    !refusal.asked.is_offered(row) || !LISTS.peek().iter().any(|list| has(*list))
+                }
+                None => has(listed),
+            }
         };
         if REFUSED.peek().iter().any(|(key, r)| is_over(key, r)) {
             REFUSED
                 .write()
                 .retain(|key, refusal| !is_over(key, refusal));
         }
-        had.retain(|key| rows.iter().any(|row| row.key == *key));
+        listed.set(rows);
     }));
     let mut rows = rows;
     rows.sort_by_key(|row| row.section);
@@ -1198,6 +1218,7 @@ mod tests {
     fn waiting(rows: Vec<DownloadProgress>) -> (VirtualDom, Vec<ElementId>) {
         let mut dom = list(rows);
         let mut clicks = crate::listeners(&mut dom, "click");
+        crate::settle_and_find(&mut dom, "click");
         // Elements that depend on state are built from the last one on.
         clicks.swap(0, 1);
         (dom, clicks)
@@ -1424,6 +1445,41 @@ mod tests {
             let told = page.contains("beet-notice-label\">The files are gone.<");
             assert_eq!(told, left.is_some(), "{left:?} {page}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_song_that_ended_and_starts_again_has_no_reason_of_the_last_time() {
+        const REASON: &str = "The source is busy.";
+        let moves = || vec![song("Low Water.flac", State::InProgress)];
+        let ended = || vec![song("Low Water.flac", State::Imported)];
+        let is_told = |dom: &VirtualDom| {
+            let page = html(dom);
+            let (list, notice) = page.split_at(page.find("beet-notice").unwrap_or(page.len()));
+            (list.contains(REASON), notice.contains(REASON))
+        };
+
+        let mut dom = list(moves());
+        let ring = crate::listeners(&mut dom, "click")[0];
+        crate::click(&mut dom, ring);
+        assert_eq!(asked(), ["stop Low Water.flac"]);
+        change(&mut dom, ended());
+        answer(&mut dom);
+        assert_eq!(is_told(&dom), (false, true), "{}", html(&dom));
+        change(&mut dom, moves());
+        assert_eq!(is_told(&dom), (false, true), "{}", html(&dom));
+
+        // The list was left, and is opened again.
+        let mut dom = list(moves());
+        let ring = crate::listeners(&mut dom, "click")[0];
+        crate::click(&mut dom, ring);
+        answer(&mut dom);
+        assert_eq!(is_told(&dom), (true, false), "{}", html(&dom));
+        let [mut is_there, _] = PAGE.with(|page| page.borrow().unwrap());
+        for there in [false, true] {
+            dom.in_scope(ScopeId::ROOT, || is_there.set(there));
+            crate::settle_and_find(&mut dom, "click");
+        }
+        assert_eq!(is_told(&dom), (false, false), "{}", html(&dom));
     }
 
     #[test]

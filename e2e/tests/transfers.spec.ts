@@ -446,6 +446,15 @@ test.describe('a song that ends while it is being stopped', () => {
     await expect(page.getByRole('main').getByText(texts('en')['downloads.state_cancelled']!)).toHaveCount(0);
   });
 
+  test('starts again without the reason of the last time', async ({ context, page }) => {
+    const { stops, send } = await endsMeanwhile(context, page);
+    const reason = texts('en')['downloads.refused_moved_on']!;
+    await stops.answer(409, refusal('unknown_handle', 'Download not found'));
+    await expect(page.getByRole('status').getByText(reason)).toBeVisible();
+    send([row('Low Water.flac', 'InProgress', { percent: 80 })]);
+    await expect(section(page, 'in-progress').getByText('80%')).toBeVisible();
+    await expect(page.getByRole('main').getByTestId('transfers-in-progress').getByText(reason)).toHaveCount(0);
+  });
 });
 
 test('a ring names what it stops', async ({ context, page }) => {
