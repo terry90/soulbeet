@@ -1092,6 +1092,20 @@ test.describe('the songs of a playlist on Imports', () => {
     });
   }
 
+  test('the details of a song go with Imports', async ({ context, page }) => {
+    await openImports(context, page, song('failed', { error: 'raw words' }), 'retry');
+    await page.getByRole('tab', { name: 'History' }).click();
+    await page.getByRole('link', { name: /\bActivity\b/ }).first().click();
+    await page.getByRole('tab', { name: 'Imports' }).click();
+    await pick(page, say('downloads.diag_details'));
+    const details = page.getByRole('dialog');
+    await expect(details.getByText('raw words')).toBeVisible();
+    await expect(details.getByText(say('downloads.problem_download_failed'), { exact: true })).toBeVisible();
+    await page.goBack();
+    await expect(page.getByRole('tab', { name: 'History' })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('dialog')).toHaveCount(0);
+  });
+
   test('a reason stays while other downloads move on', async ({ context, page }) => {
     await page.route('**/api/playlists/import/jobs', (route) => route.fulfill({ json: [song('needs_decision')] }));
     await page.route('**/api/playlists/import/jobs/decide', (route) =>

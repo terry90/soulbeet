@@ -614,10 +614,11 @@ fn import_problem(t: Translator, job: &ImportJobSummary) -> &'static str {
     problem_text(t, problem)
 }
 
-fn import_details(job: &ImportJobSummary) -> RowDetails {
+fn import_details(t: Translator, job: &ImportJobSummary) -> RowDetails {
+    let problem = (job.state == "failed").then(|| import_problem(t, job).to_string());
     RowDetails {
         title: job.title.clone(),
-        results: job.error.clone().into_iter().collect(),
+        results: problem.into_iter().chain(job.error.clone()).collect(),
         job_id: Some(job.job_id.clone()),
         ..RowDetails::default()
     }
@@ -2238,7 +2239,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                     key: "{job_id}",
                     details: (import_job_list.iter())
                         .find(|job| job.job_id == job_id)
-                        .map(import_details),
+                        .map(|job| import_details(t, job)),
                     load_diagnostics: None,
                     on_close: move |_| shown_job.set(None),
                 }
@@ -2496,7 +2497,10 @@ mod tests {
             import_job_row(t, &job, false).note,
             [t.downloads_problem_download_failed()]
         );
-        assert_eq!(import_details(&job).results, ["raw words"]);
+        assert_eq!(
+            import_details(t, &job).results,
+            [t.downloads_problem_download_failed(), "raw words"]
+        );
         job.failure = Some(Failure::new(
             FailureCode::SearchNoResults,
             Stage::SourceSearch,
@@ -2505,6 +2509,16 @@ mod tests {
         ));
         let row = import_job_row(t, &job, false);
         assert_eq!(row.note, [t.downloads_problem_not_found()]);
+        assert_eq!(
+            import_details(t, &job).results,
+            [t.downloads_problem_not_found(), "raw words"]
+        );
+        // What the server says of one that goes on is no result.
+        let waits = ImportJobSummary {
+            state: "needs_decision".into(),
+            ..job.clone()
+        };
+        assert_eq!(import_details(t, &waits).results, ["raw words"]);
         assert!(!row.busy);
         // Only the song that was asked for waits.
         assert!(import_job_row(t, &job, true).busy);
