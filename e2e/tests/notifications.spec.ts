@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Locator, Page, Route, WebSocketRoute } from '@playwright/test';
 import { expect, test } from '@playwright/test';
-import { freshSession } from '../helpers/app.js';
+import { freshSession, type TestUser } from '../helpers/app.js';
 import { e2eRoot } from '../helpers/env.js';
 
 type Message = { id: string; read_at?: string; [key: string]: unknown };
@@ -23,7 +23,8 @@ const album = (n: number, title: string, read = false): Message => ({
 
 const busy = { status: 503, json: { message: 'error running server function: database is locked', code: 503, details: null } };
 
-async function withInbox(page: Page, messages: Message[]) {
+/** Answers for the messages. The page is not open yet. */
+async function giveInbox(page: Page, messages: Message[]) {
   const server = { messages, read: 'ok' as Answer, dismiss: 'ok' as Answer, list: 'ok' as Answer, writes: [] as unknown[] };
   const sockets: WebSocketRoute[] = [];
   let rev = 100;
@@ -59,11 +60,31 @@ async function withInbox(page: Page, messages: Message[]) {
     rev += 1;
     for (const socket of sockets) socket.send(Buffer.from(JSON.stringify({ Notification: { notification, rev } })));
   };
-  await page.goto('/');
   const bell = page.getByRole('button', { name: /^(Notifications|Benachrichtigungen|Notificaciones|Уведомления)/ });
+  return { server, sockets, unread, arrive, bell, drawer: page.getByRole('dialog', { name: 'Notifications', exact: true }) };
+}
+
+async function withInbox(page: Page, messages: Message[]) {
+  const { server, sockets, unread, arrive, bell, drawer } = await giveInbox(page, messages);
+  await page.goto('/');
   await expect(bell).toHaveAccessibleName(unread() ? new RegExp(`\\b${unread()}\\b`) : /^\S+$/);
   await expect.poll(() => sockets.length).toBeGreaterThan(0);
-  return { server, arrive, bell, drawer: page.getByRole('dialog', { name: 'Notifications', exact: true }) };
+  return { server, arrive, bell, drawer };
+}
+
+/** The two songs of n-2, once `when` is over. */
+async function giveSongs(page: Page, when = Promise.resolve()) {
+  await page.route('**/api/shares/batch**', async (route) => {
+    await when;
+    await route.fulfill({ json: {
+      batch_id: 'b-2', sender_username: 'Mina', recipient_usernames: [], is_recipient: true, created_at: new Date().toISOString(),
+      is_album: true, album_name: 'Night Garden', album_id: null, cover_art_id: null, already_owned_count: 0, indexing_count: 0,
+      tracks: [1, 2].map((n) => ({
+        share_id: `t-${n}`, song_id: `s-${n}`, title: `Porch Light ${n}`, artist: 'Hollow Pines', album: 'Night Garden', duration_s: 200,
+        album_id: null, cover_art_id: null, status: 'ready',
+      })),
+    } });
+  });
 }
 
 const dots = (drawer: Locator) => drawer.getByTestId('unread-dot');
@@ -78,7 +99,8 @@ const atRest = (drawer: Locator) =>
   drawer.evaluate((panel) => Promise.all(panel.getAnimations().map((slide) => slide.finished.catch(() => undefined))).then(() => undefined));
 
 test.use({ viewport: { width: 390, height: 844 } });
-test.beforeEach(async ({ context, page }) => { await freshSession(context, page, 'shared-with-me'); });
+let user: TestUser;
+test.beforeEach(async ({ context, page }) => { ({ user } = await freshSession(context, page, 'shared-with-me')); });
 
 test('a refused Mark all read keeps the dots and the count until the retry is confirmed', async ({ page }) => {
   const { server, bell, drawer } = await withInbox(page, [album(3, 'Night Garden'), album(2, 'Copper Season'), album(1, 'Tin Weather', true)]);
@@ -196,17 +218,7 @@ test('opening shared music marks it read once its songs are there, and a refusal
   const { server, bell, drawer } = await withInbox(page, [album(2, 'Night Garden'), album(1, 'Tin Weather')]);
   let showSongs = () => {};
   const songs = new Promise<void>((resolve) => { showSongs = resolve; });
-  await page.route('**/api/shares/batch**', async (route) => {
-    await songs;
-    await route.fulfill({ json: {
-      batch_id: 'b-2', sender_username: 'Mina', recipient_usernames: [], is_recipient: true, created_at: new Date().toISOString(),
-      is_album: true, album_name: 'Night Garden', album_id: null, cover_art_id: null, already_owned_count: 0, indexing_count: 0,
-      tracks: [1, 2].map((n) => ({
-        share_id: `t-${n}`, song_id: `s-${n}`, title: `Porch Light ${n}`, artist: 'Hollow Pines', album: 'Night Garden', duration_s: 200,
-        album_id: null, cover_art_id: null, status: 'ready',
-      })),
-    } });
-  });
+  await giveSongs(page, songs);
   server.read = 'fail';
   await bell.click();
   await drawer.getByRole('button', { name: /^Unread.*Night Garden/ }).click();
@@ -229,6 +241,27 @@ test('opening shared music marks it read once its songs are there, and a refusal
   await expect(dots(drawer)).toHaveCount(1);
   await expect(badge(page)).toHaveText('1');
 });
+
+for (const signedIn of [true, false]) {
+  test(`a link to shared music shows its songs ${signedIn ? 'at once' : 'after the sign-in'}`, async ({ context, page }) => {
+    const { server } = await giveInbox(page, [album(2, 'Night Garden'), album(1, 'Tin Weather')]);
+    await giveSongs(page);
+    if (!signedIn) await context.clearCookies();
+    await page.goto('/shared/b-2?notif=n-2');
+    if (!signedIn) {
+      await page.getByPlaceholder('Enter username').fill(user.username);
+      await page.getByPlaceholder('Enter password').fill(user.password);
+      await page.keyboard.press('Enter');
+    }
+    const shared = page.getByRole('dialog').filter({ hasText: 'Mina' });
+    await expect(shared.getByText('Porch Light 2')).toBeVisible();
+    await expect(page).toHaveURL('/');
+    await expect(badge(page)).toHaveText('1');
+    expect(server.writes).toEqual([expect.objectContaining({ ids: ['n-2'], all: false })]);
+    await page.keyboard.press('Escape');
+    await expect(shared).toHaveCount(0);
+  });
+}
 
 test('a new message waits above a list that was scrolled', async ({ page }) => {
   const { arrive, bell, drawer } = await withInbox(page, Array.from({ length: 30 }, (_, nth) => album(30 - nth, `Album ${30 - nth}`)));
