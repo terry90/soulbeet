@@ -139,12 +139,13 @@ fn song_stage(
     song: &RemoteCatalogTrack,
 ) -> Option<AcquireStageBadge> {
     let album = Some(song.album.trim()).filter(|album| !album.is_empty());
-    let status = listed.status(&song.artist, &song.title, album);
-    match (status.and_then(AcquireStageBadge::of_listed), asked) {
-        (Some(stage), None | Some(AcquireStageBadge::Failed { .. })) => Some(stage),
-        (Some(stage), _) if stage.opens_transfers() => Some(stage),
-        (_, asked) => asked.cloned(),
-    }
+    let is_pending = asked.is_some_and(|asked| !matches!(asked, AcquireStageBadge::Failed { .. }));
+    let status = listed.status_beside(
+        (song.artist.as_str(), song.title.as_str()),
+        album,
+        is_pending,
+    );
+    (status.and_then(AcquireStageBadge::of_listed)).or_else(|| asked.cloned())
 }
 
 /// Belongs to the shell, as Download options does.

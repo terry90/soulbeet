@@ -43,6 +43,11 @@ impl DownloadRowState {
     pub fn opens_transfers(&self) -> bool {
         matches!(self, Self::NeedsAttention | Self::Imported)
     }
+
+    /// Whether it was asked for and has not ended.
+    pub fn is_pending(&self) -> bool {
+        matches!(self, Self::Searching | Self::Downloading | Self::Done)
+    }
 }
 
 /// Leads from a song that is there already to the Transfers list.

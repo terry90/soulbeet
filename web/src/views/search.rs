@@ -257,14 +257,31 @@ fn catalog_track_state(
     folder_missing: bool,
     track: &CatalogTrack,
 ) -> DownloadRowState {
-    let status = listed.status(&track.artist, &track.title, track.album_title.as_deref());
-    let on_list = status.and_then(DownloadRowState::of_listed);
-    match (on_list, asked) {
-        (Some(state), _) if state.opens_transfers() => state,
+    let is_pending = asked.is_some_and(DownloadRowState::is_pending);
+    let song = (track.artist.as_str(), track.title.as_str());
+    let status = listed.status_beside(song, track.album_title.as_deref(), is_pending);
+    match status.and_then(DownloadRowState::of_listed) {
+        Some(state) if state.opens_transfers() => state,
         _ if folder_missing => DownloadRowState::Disabled,
-        (_, Some(asked)) if *asked != DownloadRowState::Idle => asked.clone(),
-        (on_list, _) => on_list.unwrap_or_default(),
+        Some(state) => state,
+        None => asked.cloned().unwrap_or_default(),
     }
+}
+
+/// How Instant Play of a song goes. That it failed counts no more once the song came another way.
+fn catalog_acquire_entry(
+    listed: &ListedSongs,
+    asked: &HashMap<String, AcquireTrackState>,
+    track: &CatalogTrack,
+) -> Option<AcquireTrackState> {
+    let (artist, title) = (track.artist.as_str(), track.title.as_str());
+    let key = acquire_key(track.mbid.as_deref(), Some(&track.id), artist, title);
+    let entry = asked.get(&key)?;
+    let is_pending = !matches!(entry.badge, AcquireStageBadge::Failed { .. });
+    let album = track.album_title.as_deref();
+    let status = listed.status_beside((artist, title), album, is_pending);
+    let is_over = !is_pending && status.and_then(AcquireStageBadge::of_listed).is_some();
+    (!is_over).then(|| entry.clone())
 }
 
 /// The same for an album. Of what is on the list only songs that need attention count, since
@@ -2196,13 +2213,11 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                                 folder_missing,
                                                                 track,
                                                             );
-                                                            let key = acquire_key(
-                                                                track.mbid.as_deref(),
-                                                                Some(&track.id),
-                                                                &track.artist,
-                                                                &track.title,
+                                                            let acq_entry = catalog_acquire_entry(
+                                                                &listed.read(),
+                                                                &acquire_map,
+                                                                track,
                                                             );
-                                                            let acq_entry = acquire_map.get(&key).cloned();
                                                             let acq_req = build_acquire_request(track);
                                                             let acq_track_id = track.id.clone();
                                                             let artist_id_click = track.artist_id.clone().unwrap_or_default();
@@ -2549,13 +2564,11 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                                     folder_missing,
                                                                     track,
                                                                 );
-                                                                let key = acquire_key(
-                                                                    track.mbid.as_deref(),
-                                                                    Some(&track.id),
-                                                                    &track.artist,
-                                                                    &track.title,
+                                                                let acq_entry = catalog_acquire_entry(
+                                                                    &listed.read(),
+                                                                    &acquire_map,
+                                                                    track,
                                                                 );
-                                                                let acq_entry = acquire_map.get(&key).cloned();
                                                                 let stage = acq_entry.as_ref().map(|e| e.badge.clone());
                                                                 let manual_choice = acq_entry.and_then(|e| e.manual_choice);
                                                                 let in_flight = stage
@@ -3141,13 +3154,11 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                             folder_missing,
                                                             track,
                                                         );
-                                                        let key = acquire_key(
-                                                            track.mbid.as_deref(),
-                                                            Some(&track.id),
-                                                            &track.artist,
-                                                            &track.title,
+                                                        let acq_entry = catalog_acquire_entry(
+                                                            &listed.read(),
+                                                            &acquire_map,
+                                                            track,
                                                         );
-                                                        let acq_entry = acquire_map.get(&key).cloned();
                                                         let acq_req = build_acquire_request(track);
                                                         let acq_track_id = track.id.clone();
                                                         let art_id = track.artist_id.clone().unwrap_or_default();
@@ -4240,13 +4251,11 @@ fn CatalogAlbumRow(props: CatalogAlbumRowProps) -> Element {
                                             !has_folder,
                                             track,
                                         );
-                                        let key = acquire_key(
-                                            track.mbid.as_deref(),
-                                            Some(&track.id),
-                                            &track.artist,
-                                            &track.title,
+                                        let acq_entry = catalog_acquire_entry(
+                                            &props.listed.read(),
+                                            &props.acquire_map,
+                                            track,
                                         );
-                                        let acq_entry = props.acquire_map.get(&key).cloned();
                                         let stage = acq_entry.as_ref().map(|e| e.badge.clone());
                                         let manual_choice = acq_entry.and_then(|e| e.manual_choice);
                                         let in_flight = stage.as_ref().is_some_and(AcquireStageBadge::is_in_flight);
@@ -4645,7 +4654,9 @@ mod tests {
             let state = catalog_album_state(&listed, Some(&asked), folder_missing, &album, &tracks);
             assert_eq!(state, DownloadRowState::NeedsAttention);
         }
-        let states = tracks.map(|track| catalog_track_state(&listed, None, false, &track));
+        let states = tracks
+            .each_ref()
+            .map(|track| catalog_track_state(&listed, None, false, track));
         assert_eq!(
             states,
             [
@@ -4655,6 +4666,31 @@ mod tests {
                 DownloadRowState::Idle,
             ]
         );
+
+        // It failed here, and came from another source.
+        let found = &tracks[1];
+        let state = |asked| catalog_track_state(&listed, Some(&asked), false, found);
+        assert_eq!(
+            state(DownloadRowState::Failed("timed out".into())),
+            DownloadRowState::InLibrary
+        );
+        for pending in [DownloadRowState::Searching, DownloadRowState::Done] {
+            assert_eq!(state(pending.clone()), pending);
+        }
+        let key = acquire_key(None, Some(&found.id), &found.artist, &found.title);
+        let entry = |badge: AcquireStageBadge, listed: &ListedSongs| {
+            let request = build_acquire_request(found);
+            let mut entry = AcquireTrackState::pending(request, None, false, None);
+            entry.badge = badge;
+            let asked = HashMap::from([(key.clone(), entry)]);
+            catalog_acquire_entry(listed, &asked, found).map(|entry| entry.badge)
+        };
+        let failed = AcquireStageBadge::Failed { message: None };
+        assert_eq!(entry(failed.clone(), &listed), None);
+        let still = entry(failed.clone(), &ListedSongs::default());
+        assert_eq!(still, Some(failed));
+        let importing = AcquireStageBadge::Importing;
+        assert_eq!(entry(importing.clone(), &listed), Some(importing));
 
         let listed = ListedSongs::of(&rows[1..]);
         assert_eq!(

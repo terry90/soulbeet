@@ -957,6 +957,24 @@ impl ListedSongs {
             .min_by_key(rank)
     }
 
+    /// The same for a song that was asked for in Search. While that `is_pending` it says more than
+    /// the list does, unless the song is there already. Once it is over the list comes first.
+    pub fn status_beside(
+        &self,
+        (artist, title): (&str, &str),
+        album: Option<&str>,
+        is_pending: bool,
+    ) -> Option<SongStatus> {
+        use SongStatus as Song;
+        self.status(artist, title, album).filter(|status| {
+            let is_there = matches!(
+                status,
+                Song::NeedsAttention | Song::NeedsMatch | Song::Imported
+            );
+            !is_pending || is_there
+        })
+    }
+
     /// Whether songs of an album were imported and do not show. `songs` are the artists and titles
     /// of its songs, as far as they are known.
     pub fn misses_songs_of<'s>(
@@ -1244,6 +1262,26 @@ mod tests {
         ] {
             rows.push(row);
             assert_eq!(status(&rows), Some(expected));
+        }
+    }
+
+    #[test]
+    fn the_list_comes_before_a_request_that_is_over_and_after_one_that_is_pending() {
+        let beside = |row: DownloadProgress, is_pending| {
+            let song = ("Hollow Pines", "Tin Roof");
+            ListedSongs::of([&row]).status_beside(song, None, is_pending)
+        };
+        let file = "Hollow Pines/a/Tin Roof.flac";
+        let found = listed(file);
+        assert_eq!(beside(found.clone(), false), Some(SongStatus::InLibrary));
+        assert_eq!(beside(found, true), None);
+        let imported = song(file, State::Imported);
+        for (row, status) in [
+            (missed(imported.clone()), SongStatus::NeedsAttention),
+            (imported, SongStatus::Imported),
+        ] {
+            assert_eq!(beside(row.clone(), true), Some(status));
+            assert_eq!(beside(row, false), Some(status));
         }
     }
 
