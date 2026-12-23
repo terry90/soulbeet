@@ -485,6 +485,7 @@ private fun MainStudioShell(
                         onOpenTriage = { viewModel.selectTab(AppTab.DISCOVER) },
                         onOpenPlaylist = viewModel::openPlaylistDetail,
                         onPlayTrack = { track -> viewModel.playTrack(track, sourceLabel = quickPlayLabel) },
+                        onQuickPlayHeart = viewModel::toggleQuickPlayHeart,
                         onAddToPlaylist = viewModel::openAddToPlaylist,
                         onShareTrack = viewModel::openShareTrack,
                         onPlayNextTrack = viewModel::enqueueTrackNext,
@@ -610,6 +611,8 @@ private fun MainStudioShell(
                     onPlayShuffledLibraryTracks = { viewModel.libraryTracks.play(LibraryTracksQueue.SHUFFLE) },
                     onSubmitLibraryTrackQuery = viewModel.libraryTracks::submit,
                     onPlayLibraryTrack = viewModel::playLibraryTrack,
+                    onTakeOffFavorites = viewModel::takeOffFavorites,
+                    onPlayStarredTrack = viewModel::playStarredTrack,
                     onPlayAllStarredTracks = viewModel::playAllStarredTracks,
                     onPlayShuffledStarredTracks = viewModel::playShuffledStarredTracks,
                     onOpenMix = viewModel::openMixDetail,
@@ -618,6 +621,9 @@ private fun MainStudioShell(
                             aboveTracks = viewModel.uiState.value.libraryCategory == LibraryCategory.TRACKS,
                         )
                     },
+                    onFindSong = { viewModel.selectTab(AppTab.SEARCH) },
+                    onRetryStats = viewModel::loadLibraryInsights,
+                    onPlaySong = viewModel::playSongFromStats,
                 )
             }
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {

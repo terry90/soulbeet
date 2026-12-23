@@ -1181,7 +1181,7 @@ async fn the_room_of_a_deleted_album_goes_to_the_downloads_that_wait() {
 
 #[tokio::test]
 async fn entries_that_wait_for_another_change_say_so() {
-    let mut app = App::with_page(two_playlists(), || rsx! { crate::views::library::LibraryView {} }).await;
+    let mut app = App::with_page(two_playlists(), || rsx! { crate::views::library::LibraryView { settings: use_signal(|| None) } }).await;
     let t = app.t();
     app.server.held.send_replace(Some("/api/playlists/update"));
     app.on_page(|mut studio| {
@@ -1243,7 +1243,7 @@ async fn a_playlist_of_the_listener_named_like_a_mix_keeps_its_name_and_its_menu
         mixes: vec![("drive", "nav")],
         ..Default::default()
     };
-    let mut app = App::with_page(library, || rsx! { crate::views::library::LibraryView {} }).await;
+    let mut app = App::with_page(library, || rsx! { crate::views::library::LibraryView { settings: use_signal(|| None) } }).await;
     let t = app.t();
     app.until("the mixes are read", |app| app.studio.contextual_mixes.peek().len() == 1).await;
     let own_entries = [t.library_rename_edit(), t.library_duplicate(), t.library_delete_playlist()];

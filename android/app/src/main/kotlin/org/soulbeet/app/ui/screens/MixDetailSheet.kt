@@ -67,6 +67,7 @@ import org.soulbeet.app.ui.components.OfflineCircle
 import org.soulbeet.app.ui.components.OfflineRemovalEntry
 import org.soulbeet.app.ui.components.SheetList
 import org.soulbeet.app.ui.components.sheetSection
+import org.soulbeet.app.ui.components.songRow
 import org.soulbeet.app.ui.localizedCompactPreparationPillLabel
 import org.soulbeet.app.ui.localizedMixSleeveMeta
 import org.soulbeet.app.ui.localizedMixSleeveTag
@@ -345,7 +346,7 @@ internal fun MixDetailSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .roomForSongs(mix.trackCount, between = 4.dp)
+                            .roomForSongs(mix.trackCount)
                             .padding(vertical = 28.dp),
                         horizontalArrangement = Arrangement.Center,
                     ) {
@@ -415,6 +416,7 @@ internal fun MixDetailSheet(
                             onSoundProfileClick = onSoundProfileTrack?.let { cb -> { cb(track) } },
                             onGoToAlbumClick = if (onGoToTrackAlbum != null && !track.albumId.isNullOrBlank()) ({ onGoToTrackAlbum(track) }) else null,
                             onGoToArtistClick = if (onGoToTrackArtist != null && !track.artistId.isNullOrBlank()) ({ onGoToTrackArtist(track) }) else null,
+                            modifier = Modifier.songRow(gap = 4.dp, last = idx == detail.tracks.lastIndex),
                         )
                     }
                 }

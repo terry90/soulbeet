@@ -32,10 +32,15 @@
   "undo.dropped_aria": "Deshacer: se descartó «{title}»",
   "undo.deleting": "Eliminando «{title}» de la biblioteca",
   "undo.hiding": "Ocultando «{title}» de tus mix",
+  "undo.unfavorited": "Se quitó de favoritos: {title}",
   "undo.restored": "Se restauró «{title}»",
   "undo.back_in_discover": "«{title}» vuelve a estar en Descubrir",
   "undo.drop_failed": "No se pudo descartar «{title}»: {error}",
   "undo.delete_failed": "No se ha eliminado. {error} ({title})",
+  "undo.deletes_failed": {
+    "one": "No se pudo eliminar {count} canción: {error}",
+    "other": "No se pudieron eliminar {count} canciones: {error}"
+  },
   "undo.hide_failed": "No se ha ocultado. {error} ({title})",
   "undo.drop_waiting": "«{title}» se descartará cuando tu servidor vuelva a responder.",
   "modal.ok": "OK",
@@ -298,7 +303,7 @@
   "shortcuts.focus_search": "Enfocar búsqueda o filtro",
   "shortcuts.show_shortcuts": "Mostrar atajos de teclado",
   "shortcuts.close_modal": "Cerrar ventana o panel",
-  "shortcuts.favorite": "Añadir o quitar canción actual de favoritos",
+  "shortcuts.favorite": "Añadir a favoritos o quitar",
   "shortcuts.rate": "Valorar canción actual de 1 a 5 estrellas",
   "shortcuts.keep": "Guardar sugerencia actual de Descubrir",
   "shortcuts.drop_remove": "Descartar o eliminar canción actual",
@@ -1538,7 +1543,7 @@
   "activity.lossy_badge": "Con pérdida",
   "activity.skip": "Omitir",
   "activity.archival_title": "Mejoras de archivo a FLAC",
-  "activity.archival_desc": "Canciones con pérdida encoladas automáticamente para reemplazo sin pérdida al guardarlas o marcarlas como favoritas.",
+  "activity.archival_desc": "Canciones con pérdida encoladas automáticamente para reemplazo sin pérdida al guardarlas o añadirlas a favoritos.",
   "activity.loading_upgrades": "Cargando mejoras de archivo...",
   "activity.no_upgrades": "Aún no hay mejoras a FLAC programadas.",
   "activity.already_lossless": "Ya es Lossless",
@@ -1567,7 +1572,6 @@
   "activity.received_from": "Recibido de {user}",
   "activity.load_more_shares": "Cargar más compartidos",
   "library.sections_aria": "Secciones de la biblioteca",
-  "library.tab_starred": "Favoritos",
   "library.tab_discovery": "Descubrir",
   "library.tab_stats": "Estadísticas",
   "library.matching_track_count": {
@@ -1582,13 +1586,14 @@
     "one": "{count} álbum",
     "other": "{count} álbumes"
   },
+  "library.album_count_more": "{formatted}+ álbumes",
   "library.artist_count": {
     "one": "{count} artista",
     "other": "{count} artistas"
   },
   "library.starred_track_count": {
-    "one": "{count} canción favorita",
-    "other": "{count} canciones favoritas"
+    "one": "{formatted} canción",
+    "other": "{formatted} canciones"
   },
   "library.track_count_upper": {
     "one": "{count} CANCIÓN",
@@ -1669,7 +1674,16 @@
   "library.previous_tracks_aria": "Canciones de la búsqueda anterior",
   "library.load_more_tracks_of": "Cargar más ({shown} de {total})",
   "library.loading_starred_aria": "Cargando favoritos",
-  "library.no_starred_yet": "Aún no hay favoritos. Pulsa S en cualquier canción en reproducción para marcarla.",
+  "library.no_starred_yet": "Tus canciones favoritas",
+  "library.favorites_none_hint": "Toca el corazón de una canción para encontrarla aquí.",
+  "library.favorites_find": "Buscar una canción",
+  "library.favorites_unlinked": "Conecta tu biblioteca",
+  "library.favorites_unlinked_hint": "Vincula Navidrome para ver tus canciones favoritas.",
+  "library.favorites_connect": "Conectar Navidrome",
+  "library.favorites_failed": "No se pudieron cargar los favoritos",
+  "library.favorites_failed_hint": "Tu servidor de música no respondió. Inténtalo de nuevo en un momento.",
+  "library.favorites_refresh_failed": "No se pudo actualizar",
+  "library.favorites_offline_hint": "No hay favoritos guardados en este dispositivo. Conéctate para verlos todos.",
   "library.starred_tracks_aria": "Canciones favoritas",
   "library.loading_discovery_aria": "Cargando canciones de Descubrir",
   "library.no_pending_discovery": "No hay canciones pendientes de Descubrir ahora mismo.",
@@ -1681,6 +1695,7 @@
   "library.play_playlist": "Reproducir playlist",
   "library.rename_edit": "Renombrar / Editar",
   "library.err_load_stats": "No se pudieron cargar las estadísticas: {err}",
+  "library.stats_failed": "No se pudieron cargar las estadísticas",
   "library.loading_stats": "Cargando estadísticas...",
   "library.playing_next_toast": "A continuación: \"{title}\"",
   "library.added_queue_toast": "\"{title}\" añadida a la cola",
@@ -1801,8 +1816,6 @@
   "library.desktop_awaiting_title": "Esperando primer llenado",
   "library.desktop_awaiting_hint": "Las canciones se descargarán en la próxima actualización de Descubrir.",
   "library.desktop_empty_pl": "Aún no hay canciones en esta playlist. Usa Añadir a playlist en cualquier canción.",
-  "library.desktop_add_track_pl_aria": "Añadir {title} a una playlist",
-  "library.desktop_remove_track_pl_aria": "Quitar {title} de la playlist",
   "library.desktop_select_pl_hint": "Selecciona una playlist para ver sus canciones, editarla o fijarla sin conexión.",
   "library.desktop_back_albums": "Volver a Álbumes",
   "library.desktop_back_artists": "Volver a Artistas",

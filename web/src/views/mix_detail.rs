@@ -13,7 +13,7 @@ use ui::{
     format_duration, format_mix_sleeve_tag_localized, friendly_error, mix_sleeve_theme,
     render_mix_sleeve_stage, use_i18n, use_player, CollectionActions, DecisionSong, FactLine,
     IconListPlus, IconRefreshCw, MixSleeveLayout, PlayerTrack, SongDecision, StudioMenuItem,
-    TrackRow, TrackRowState,
+    TrackRow, TrackRowState, SONG_ROWS,
 };
 
 use super::detail_views::{use_detail_route, DetailBackPill, DetailKind, DetailPageSkeleton};
@@ -713,7 +713,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                                 "{t.mix_detail_no_ready_tracks()}"
                             }
                         } else {
-                            div { class: "space-y-1", role: "list", aria_label: "{t.mix_detail_tracks_aria()}",
+                            div { class: SONG_ROWS, role: "list", aria_label: "{t.mix_detail_tracks_aria()}",
                                 for (idx, track) in tracks.iter().enumerate() {
                                     {
                                         let all = tracks.clone();

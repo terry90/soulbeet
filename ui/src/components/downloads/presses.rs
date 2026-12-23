@@ -1,21 +1,13 @@
-//! Rows go, come and change while a finger is on its way to them. What it hits then is not what it
-//! was meant for.
+//! What moves in the list of transfers, or begins to do something else.
 
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use dioxus::core::schedule_update;
 use dioxus::prelude::*;
 use shared::transfers::{SongStatus, TransferAction, TransferSection};
 
 use super::rows::{ListRow, RowEnd, SongRow};
-use crate::sleep_ms;
-
-/// How long what moved cannot be pressed.
-const HOLD_MS: u32 = 500;
-
-/// Pointer and finger pass over everything in it but an open menu. Keys do not.
-pub(super) const HELD: &str = "[&>*]:pointer-events-none";
+use crate::use_moved;
 
 /// What a press can hit.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -111,25 +103,10 @@ pub(super) fn use_held(
     has_line: impl Fn(&ListRow, Option<&SongRow>) -> bool,
 ) -> Held {
     let mut before = use_hook(|| CopyValue::new(None::<Vec<Stand>>));
-    let mut holds = use_hook(|| CopyValue::new(Vec::<Rc<HashSet<Spot>>>::new()));
-    let draw_again = use_hook(schedule_update);
     let now = stands(rows, has_line);
     let moved = (before.peek().as_ref()).map(|before| moved(before, &now, open));
     before.set(Some(now));
-    if let Some(moved) = moved.filter(|moved| !moved.is_empty()).map(Rc::new) {
-        holds.write().push(moved.clone());
-        spawn(async move {
-            sleep_ms(HOLD_MS).await;
-            holds.write().retain(|held| !Rc::ptr_eq(held, &moved));
-            draw_again();
-        });
-    }
-    let held = holds
-        .peek()
-        .iter()
-        .flat_map(|held| held.iter().cloned())
-        .collect();
-    Held(Rc::new(held))
+    Held(use_moved(moved.unwrap_or_default()))
 }
 
 #[cfg(test)]

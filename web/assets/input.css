@@ -761,7 +761,7 @@ body {
     display: flex;
     align-items: center;
     gap: 9px;
-    padding: 10px 16px 10px 12px;
+    padding: 10px 16px;
     border: 0;
     border-radius: 22px;
     background: var(--beet-text-primary);
@@ -773,6 +773,8 @@ body {
     pointer-events: none;
     user-select: none;
 }
+
+.beet-notice:has(> .beet-notice-check) { padding-left: 12px; }
 
 .beet-notice-check {
     display: grid;

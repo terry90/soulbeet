@@ -71,6 +71,15 @@ class TvLibraryTest {
     }
 
     @Test
+    fun favoritesStandFirstAndOnlyWhileThereAreSome() {
+        val mine = listOf(playlist("mine"))
+        assertEquals(listOf("mine"), tvLibrary(mine, emptyList()).playlists.map { it.id })
+        val cards = tvLibrary(mine, emptyList(), favorites = "Favorites").playlists
+        assertEquals(listOf(FAVORITES_CARD, "mine"), cards.map { it.id })
+        assertEquals("Favorites", cards.first().title)
+    }
+
+    @Test
     fun exactPlaylistWinsOverSyntheticAndAliasMatches() {
         val library = tvLibrary(
             listOf(

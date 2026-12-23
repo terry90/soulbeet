@@ -164,6 +164,8 @@ fun DiscoveryCurationRow(
     reachesUp: Dp = 0.dp,
     /** The heart that is off, where the player bar takes the colour of the cover. */
     quietHeart: Color = LocalSoulbeetColors.current.textSecondary,
+    /** In a list that the song can leave with its heart. */
+    onHeart: (() -> Unit)? = null,
 ) {
     val decisions = LocalSongDecisions.current
     val haptics = LocalHapticFeedback.current
@@ -230,7 +232,7 @@ fun DiscoveryCurationRow(
             if (quiet) HapticFeedbackType.TextHandleMove else HapticFeedbackType.LongPress,
         )
         if (face == Face.FAVORITE) shown.hearted = true
-        decisions.decide(song, decision)
+        if (decision == SongDecision.FAVORITE && onHeart != null) onHeart() else decisions.decide(song, decision)
     }
 
     @Composable

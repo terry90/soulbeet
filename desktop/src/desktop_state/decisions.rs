@@ -86,10 +86,11 @@ impl DesktopStudio {
             studio.decisions.end_kept(&ids);
             studio.decisions.say(if favorite { t.player_favorited() } else { t.player_kept() });
             studio.finish_curation(&core).await;
-            if !was_refused(&core, seq).await {
+            // A refused heart is told with the others, see `show_refused_changes`.
+            if favorite || !was_refused(&core, seq).await {
                 return;
             }
-            if let Err(err) = wait_again(&core, &track, favorite).await {
+            if let Err(err) = wait_again(&core, &track).await {
                 tracing::warn!("a refused song still counts as kept until the next sync: {err}");
             }
             if !studio.is_current_core(&core) {
@@ -100,7 +101,9 @@ impl DesktopStudio {
             let reason = t.errors_try_again();
             studio.notices.show(t.player_keep_failed(&track.title, reason));
             // The server may know more, for example that the song is gone.
-            if sync_silently(&core, studio.sync_status, || studio.is_current_core(&core)).await {
+            let config = studio.config.peek().clone();
+            let current = || studio.is_current_core(&core);
+            if sync_silently(&core, &config, studio.bootstrap, studio.sync_status, current).await {
                 studio.bump_library();
             }
         });
@@ -127,7 +130,7 @@ impl DesktopStudio {
     }
 
     /// The server refused to keep the song, so it waits for its decision again.
-    fn give_back(&mut self, player: PlayerContext, track: &PlayerTrack) {
+    pub(super) fn give_back(&mut self, player: PlayerContext, track: &PlayerTrack) {
         let ids = song_ids(track.discovery_track_id.as_deref(), &track.id);
         {
             let mut state = player.state_signal();
@@ -150,46 +153,6 @@ impl DesktopStudio {
         if let Some(shown) = inspected.as_mut().filter(|t| DecisionSong::from(&**t).is(&ids)) {
             change(shown);
         }
-    }
-
-    fn star_track(&mut self, player: PlayerContext, track: PlayerTrack, starred: bool) {
-        let Some(core) = self.core.peek().clone().filter(|_| !track.id.is_empty()) else {
-            return;
-        };
-        self.show_star(player, &track, starred);
-        let mut studio = *self;
-        spawn_studio_task(self.core, async move {
-            let saved = core
-                .enqueue_mutation(OutboxMutation::Star {
-                    song_id: track.id.clone(),
-                    starred,
-                    discovery_track_id: track.discovery_track_id.clone(),
-                })
-                .await;
-            if !studio.is_current_core(&core) {
-                return;
-            }
-            let t = studio.settings_translator();
-            if let Err(err) = saved {
-                studio.show_star(player, &track, !starred);
-                let reason = discard_error(t, &err);
-                studio.notices.show(t.player_favorite_failed(&track.title, &reason));
-                return;
-            }
-            if starred {
-                studio.decisions.say(t.player_favorited());
-            }
-            studio.finish_curation(&core).await;
-        });
-    }
-
-    fn show_star(&mut self, player: PlayerContext, track: &PlayerTrack, starred: bool) {
-        player
-            .state_signal()
-            .write()
-            .apply_curation_update(&track.id, Some(starred), None, false);
-        self.change_inspected(track, |shown| shown.starred = starred);
-        self.push_mini_snapshot(player);
     }
 
     /// A Discovery song leaves at once and can be brought back for five seconds.
@@ -221,19 +184,13 @@ async fn was_refused(core: &SoulbeetCore, seq: i64) -> bool {
 
 /// This computer counts the song as kept since the decision was saved. Now it is a new song again,
 /// also where the lists are read from.
-async fn wait_again(core: &SoulbeetCore, track: &PlayerTrack, favorite: bool) -> CoreResult<()> {
+async fn wait_again(core: &SoulbeetCore, track: &PlayerTrack) -> CoreResult<()> {
     let ids = song_ids(track.discovery_track_id.as_deref(), &track.id);
     for mut pick in core.list_discovery_triage(false).await? {
         if ids.contains(&pick.id) || pick.song_id.as_ref().is_some_and(|id| ids.contains(id)) {
             pick.status = "pending".into();
             upsert_discovery_track(core.pool(), &pick, false).await?;
         }
-    }
-    if favorite && !track.starred {
-        sqlx::query("UPDATE tracks SET starred = 0, starred_at = NULL WHERE id = ?")
-            .bind(&track.id)
-            .execute(core.pool())
-            .await?;
     }
     Ok(())
 }
@@ -308,18 +265,28 @@ mod tests {
         let song = waiting().await.remove(0);
         assert!(song.is_discovery && !song.starred);
 
+        let keep = OutboxMutation::Keep {
+            song_id: "s1".into(),
+            discovery_track_id: Some("pick-1".into()),
+            target_folder_id: None,
+        };
+        let seq = core.enqueue_mutation(keep).await.unwrap();
+        assert!(waiting().await.is_empty());
+        core.drain_outbox().await.unwrap();
+        assert!(was_refused(&core, seq).await);
+        assert!(waiting().await.is_empty(), "the refusal alone changes nothing here");
+        wait_again(&core, &song).await.unwrap();
+        assert_eq!(waiting().await, [song.clone()]);
+        sqlx::query("DELETE FROM mutation_outbox").execute(core.pool()).await.unwrap();
+
         let favorite = OutboxMutation::Star {
             song_id: "s1".into(),
             starred: true,
             discovery_track_id: Some("pick-1".into()),
         };
-        let seq = core.enqueue_mutation(favorite).await.unwrap();
+        core.enqueue_mutation(favorite).await.unwrap();
         assert!(waiting().await.is_empty());
         core.drain_outbox().await.unwrap();
-        assert!(was_refused(&core, seq).await);
-        assert!(waiting().await.is_empty(), "the refusal alone changes nothing here");
-
-        wait_again(&core, &song, true).await.unwrap();
-        assert_eq!(waiting().await, [song]);
+        assert_eq!(waiting().await, [song], "its heart went back with it");
     }
 }

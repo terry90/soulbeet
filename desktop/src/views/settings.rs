@@ -581,7 +581,16 @@ fn QueueDetails() -> Element {
 fn DeviceDetails() -> Element {
     let t = ui::use_i18n();
     let studio = use_desktop_studio();
-    let (db, audio, _) = studio.config.read().resolved_paths();
+    let (db, audio) = match studio.core.read().as_ref() {
+        Some(core) => {
+            let (db, audio) = core.local_paths();
+            (db.to_path_buf(), audio.to_path_buf())
+        }
+        None => {
+            let (db, audio, _) = studio.config.read().resolved_paths();
+            (db, audio)
+        }
+    };
     let media_keys = studio
         .media_controls
         .read()

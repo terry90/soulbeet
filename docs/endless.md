@@ -2,7 +2,7 @@
 
 Endless keeps music playing seamlessly after your queued tracks finish by picking matching songs from your own Navidrome library. It is **ON by default** across Web, Desktop, Android, and Android Auto, and works on every Soulbeet image tier.
 
-- On `:light` (`:latest`) and `:medium` (`:latest-medium`), Endless blends music knowledge graphs (ListenBrainz Labs similar recordings and similar artists, plus optional Deezer related artists) with Navidrome metadata (genres, moods, languages, groupings, BPM, musical key, ReplayGain loudness, release era, play history, ratings, and stars).
+- On `:light` (`:latest`) and `:medium` (`:latest-medium`), Endless blends music knowledge graphs (ListenBrainz Labs similar recordings and similar artists, plus optional Deezer related artists) with Navidrome metadata (genres, moods, languages, groupings, BPM, musical key, ReplayGain loudness, release era, play history, ratings, and favorites).
 - On `:full` (`:latest-full`), Soulbeet adds a **100% local audio analysis engine** (`/opt/sonic`) that extracts audio embeddings, Discogs-400 style activations, 11 Essentia semantic and mood/theme heads, BPM, Camelot key, and energy directly on your server so Endless transitions, Daily Mixes, Play a Mood, Living Mixes, Track Sound Profiles, and Your Sound reflect how tracks actually sound, even for obscure releases with sparse tags.
 
 ## How capabilities scale across tiers
@@ -112,7 +112,7 @@ Native clients built on `lib/client-core` provide seamless Endless playback and 
 1. **Delta neighbor graph sync:** During sync, `client-core` calls `GET /api/client/sonic-neighbors?since_version=<rev>`. The server exports the top-15 nearest neighbors per track plus BPM, Camelot key, and energy, skipping the payload whenever the revision has not changed. Edges are persisted locally in the client's `track_sonic_neighbors` SQLite table.
 2. **Online-first with 1.5s fallback:** When online, `client-core` calls `POST /api/endless/next` with a **1.5-second timeout** so you get the full server-side ranking. If the server is unreachable, offline, or slower than 1.5 seconds, `client-core` seamlessly computes the next Endless batch locally from `track_sonic_neighbors` (walking neighbor edges from recent seeds with early-skip repulsion, feel calibration, and artist/album cooldowns).
 3. **Offline Track Sound Profile fallback:** Desktop and Android use the same synced `track_sonic_neighbors` and local SQLite metadata to power `Sounds Like This` and `Drift From Here` while offline.
-4. **Non-sonic tier fallback:** When connected to a `:light` or `:medium` server (no neighbor graph), offline Endless falls back to local SQLite artist, genre, mood, rating, and star similarity.
+4. **Non-sonic tier fallback:** When connected to a `:light` or `:medium` server (no neighbor graph), offline Endless falls back to local SQLite artist, genre, mood, rating, and favorite similarity.
 5. **Headless Android Auto:** `SoulbeetMediaLibraryService` triggers Endless refills directly inside the media service (without needing the phone UI open) so car playback continues smoothly through dead zones and underground garages, and exposes Endless state in Android Auto.
 
 ## Unified Start Radio

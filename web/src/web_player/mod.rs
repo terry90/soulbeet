@@ -4,6 +4,8 @@
 
 mod connect;
 mod curation;
+mod favorites;
+mod hearts;
 mod mix_context;
 mod player_host;
 pub mod resume;
@@ -42,7 +44,7 @@ use ui::{
 
 use crate::auth::use_auth;
 use crate::navidrome_web::{
-    fetch_playlists, fetch_recent_albums, fetch_starred_tracks, SubsonicAlbumSummary,
+    fetch_playlists, fetch_recent_albums, SubsonicAlbumSummary,
     SubsonicPlaylistSummary,
 };
 
@@ -50,6 +52,7 @@ pub use mix_context::{
     fetch_browser_coarse_coords, fetch_contextual_mixes_at, fetch_contextual_mixes_with_context,
     BrowserGeoResult,
 };
+pub use favorites::FavoritesState;
 pub use session::{clear_persisted_web_session, is_remote_connect_device_active};
 pub use studio_context::{play_inspected, use_studio, WebStudioContext};
 #[cfg(test)]
@@ -60,6 +63,7 @@ pub use types::{
     ManualChoiceModalState, PlaylistModalState, SharedBatchModalRequest, TrackCurationOverride,
 };
 
+use hearts::Hearts;
 use connect::{load_or_create_device_id, load_or_detect_device_name};
 use mix_context::load_live_weather_location;
 use session::{
@@ -193,6 +197,9 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let selected_playlist_id = use_signal(|| None::<String>);
     let recent_albums = use_signal(Vec::<SubsonicAlbumSummary>::new);
     let starred_tracks = use_signal(Vec::<PlayerTrack>::new);
+    let favorites = use_signal(FavoritesState::default);
+    let favorites_request = use_signal(|| 0u64);
+    let hearts = use_signal(Hearts::default);
     let triage_tracks = use_signal(Vec::<DiscoveryTrack>::new);
     let triage_loaded_for = use_signal(|| None::<String>);
     let triage_request = use_signal(|| 0u64);
@@ -311,6 +318,9 @@ pub fn WebStudioProvider(children: Element) -> Element {
         selected_playlist_id,
         recent_albums,
         starred_tracks,
+        favorites,
+        favorites_request,
+        hearts,
         triage_tracks,
         triage_loaded_for,
         triage_request,
@@ -433,6 +443,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     )
     .with_queue_notices(notices, controlled_device_id);
 
+    favorites::use_favorites(auth, studio, player_ctx);
     ui::use_queue_undo_host(player_ctx, undo);
     #[cfg(feature = "web")]
     crate::beacon::use_page_leave(move || undo.leave());
@@ -642,10 +653,9 @@ pub fn WebStudioProvider(children: Element) -> Element {
             }
 
             if let Some(nav) = nav_for_restore {
-                let (pl_res, alb_res, star_res) = futures::future::join3(
+                let (pl_res, alb_res) = futures::future::join(
                     fetch_playlists(&nav),
                     fetch_recent_albums(&nav, 12),
-                    fetch_starred_tracks(&nav),
                 )
                 .await;
                 if *boot_gen.peek() != my_boot_gen {
@@ -679,13 +689,6 @@ pub fn WebStudioProvider(children: Element) -> Element {
                     Ok(albs) => studio.recent_albums.set(albs),
                     Err(e) => {
                         warn!("Navidrome getAlbumList2 failed: {e}");
-                        nav_err.get_or_insert(e);
-                    }
-                }
-                match star_res {
-                    Ok(stars) => studio.starred_tracks.set(stars),
-                    Err(e) => {
-                        warn!("Navidrome getStarred2 failed: {e}");
                         nav_err.get_or_insert(e);
                     }
                 }

@@ -82,7 +82,7 @@ Open **Sound Profile & Similar** from any track menu or the Now Playing sheet (`
 
 - Discovery creates a `Discovery/` directory inside your personal library folder, with subdirectories per profile (for example `Discovery/Balanced/`, `Discovery/Adventurous/`).
 - Tracks are downloaded, imported via beets into the profile subdirectory, and tagged.
-- Each run starts from your top artists and favourites, plus a few artists you play a little less. Which of those it picks changes every ISO week, so the starting points rotate, while the runs and previews of one week start from the same artists and reuse their cached lookups.
+- Each run starts from your top artists and favorites, plus a few artists you play a little less. Which of those it picks changes every ISO week, so the starting points rotate, while the runs and previews of one week start from the same artists and reuse their cached lookups.
 - A smart playlist is created in Navidrome (via the native API) for each profile. It holds the songs of your own `Discovery/<profile>/` folder only, by its path in Navidrome's library, so users who share one library each get their own tracks. To know that path Soulbeet needs the library's root: it learns it from an import, from one of your discovery tracks once Navidrome lists it, or from `NAVIDROME_MUSIC_PATH`. Until then no playlist is made. The playlist auto-updates as Navidrome scans new files. Later runs update that same playlist in place so players keep its ID; a new one is made only when Navidrome no longer has it.
 
 ### Seasonal Packs

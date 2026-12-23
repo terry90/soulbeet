@@ -1,8 +1,12 @@
 package org.soulbeet.app.ui.screens
 
 import android.text.format.DateFormat
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -18,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -25,6 +30,7 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.MusicNote
@@ -39,11 +45,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
@@ -80,6 +88,8 @@ import org.soulbeet.app.ui.components.ListMessage
 import org.soulbeet.app.ui.components.ListStatus
 import org.soulbeet.app.ui.components.ListStatusText
 import org.soulbeet.app.ui.components.ListStatusTone
+import org.soulbeet.app.ui.components.LoadingSongRow
+import org.soulbeet.app.ui.components.songRow
 import org.soulbeet.app.ui.components.tabIcon
 import org.soulbeet.app.ui.localizedLabel
 import org.soulbeet.core.FfiTrack
@@ -100,14 +110,14 @@ internal class LibraryTracksActions(
  * The Tracks section of the Library.
  *
  * @param gap what the list leaves between its items. The songs begin right under the status line.
- * @param row one song. It is held while the songs do not answer the filter.
+ * @param row one song at its place. It is held while the songs do not answer the filter.
  */
 internal fun LazyListScope.libraryTracks(
     state: AppUiState,
     ready: Boolean,
     gap: Dp,
     actions: LibraryTracksActions,
-    row: @Composable (track: FfiTrack, held: Boolean) -> Unit,
+    row: @Composable (track: FfiTrack, held: Boolean, place: Modifier) -> Unit,
 ) {
     val status = state.libraryTracksStatus
     val settled = state.libraryTracksSettled
@@ -118,6 +128,7 @@ internal fun LazyListScope.libraryTracks(
             SortRow(state.libraryTrackSort, state.libraryTrackSortAsc, actions)
             Spacer(Modifier.height(8.dp))
             PlayRow(
+                empty = state.libraryTracks.isEmpty(),
                 enabled = settled && state.libraryTracks.isNotEmpty(),
                 preparing = status.preparing,
                 onPlay = actions.onPlay,
@@ -127,7 +138,9 @@ internal fun LazyListScope.libraryTracks(
     }
     when {
         state.libraryTracks.isNotEmpty() -> {
-            items(state.libraryTracks, key = { "trk_${it.id}" }) { row(it, !settled) }
+            itemsIndexed(state.libraryTracks, key = { _, t -> "trk_${t.id}" }) { index, track ->
+                row(track, !settled, Modifier.songRow(gap, last = index == state.libraryTracks.lastIndex))
+            }
             if (settled && state.libraryTracksHasMore) {
                 item(key = "tracks_load_more") {
                     LoadMore(state, actions.onLoadMore)
@@ -135,18 +148,20 @@ internal fun LazyListScope.libraryTracks(
             }
         }
         !ready || (!settled && !status.failed && !status.retrying && status.shown == null) ->
-            items(LOADING_ROWS, key = { "tracks_loading_$it" }) { LoadingRow() }
+            items(LOADING_ROWS, key = { "tracks_loading_$it" }) {
+                LoadingSongRow(Modifier.songRow(gap, last = it == LOADING_ROWS.last()))
+            }
         else -> item(key = "tracks_none") { NoTracks(state, settled, actions) }
     }
 }
 
 /** Gives back the space the list leaves below its items. */
-private fun Modifier.without(gap: Dp) = layout { measurable, constraints ->
+internal fun Modifier.without(gap: Dp) = layout { measurable, constraints ->
     val placeable = measurable.measure(constraints)
     layout(placeable.width, placeable.height - gap.roundToPx()) { placeable.place(0, 0) }
 }
 
-private val LOADING_ROWS = (0 until 8).toList()
+internal val LOADING_ROWS = (0 until 8).toList()
 
 @Composable
 private fun TracksStatus(state: AppUiState, ready: Boolean, actions: LibraryTracksActions) {
@@ -362,7 +377,12 @@ private fun Direction(ascending: Boolean) {
 }
 
 @Composable
-private fun PlayRow(enabled: Boolean, preparing: LibraryTracksQueue?, onPlay: (LibraryTracksQueue) -> Unit) {
+private fun PlayRow(
+    empty: Boolean,
+    enabled: Boolean,
+    preparing: LibraryTracksQueue?,
+    onPlay: (LibraryTracksQueue) -> Unit,
+) {
     val colors = LocalSoulbeetColors.current
     val style = LocalSoulbeetTypography.current.body
     val playAll = stringResource(R.string.android_common_play_all)
@@ -386,9 +406,10 @@ private fun PlayRow(enabled: Boolean, preparing: LibraryTracksQueue?, onPlay: (L
                 worded = playAllWord,
                 enabled = enabled && preparing != LibraryTracksQueue.SHUFFLE,
                 working = preparing == LibraryTracksQueue.PLAY_ALL,
-                color = colors.leafSolid,
-                ink = colors.leafInk,
-                border = null,
+                // Nothing to play has no main button, so that the one that helps stands out.
+                color = if (empty) colors.surfaceHigh else colors.leafSolid,
+                ink = if (empty) colors.textPrimary else colors.leafInk,
+                border = if (empty) BorderStroke(1.dp, colors.borderDefault) else null,
                 onClick = { onPlay(LibraryTracksQueue.PLAY_ALL) },
             )
             PlayPill(
@@ -407,7 +428,7 @@ private fun PlayRow(enabled: Boolean, preparing: LibraryTracksQueue?, onPlay: (L
 }
 
 @Composable
-private fun PlayPill(
+internal fun PlayPill(
     icon: ImageVector,
     label: String,
     worded: Boolean,
@@ -416,6 +437,8 @@ private fun PlayPill(
     color: Color,
     ink: Color,
     border: BorderStroke?,
+    /** Its icon turns while it works, in place of a spinner. */
+    turns: Boolean = false,
     onClick: () -> Unit,
 ) {
     val busy = stringResource(R.string.android_common_loading)
@@ -440,10 +463,10 @@ private fun PlayPill(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (working) {
+            if (working && !turns) {
                 CircularProgressIndicator(color = ink, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
             } else {
-                Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(18.dp).turning(working))
             }
             if (worded) {
                 Text(
@@ -457,25 +480,17 @@ private fun PlayPill(
     }
 }
 
-/** As high as a song, so nothing moves when the songs arrive. */
+/** Goes round once a second while it is [on]. */
 @Composable
-private fun LoadingRow() {
-    val colors = LocalSoulbeetColors.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(64.dp)
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-            .clearAndSetSemantics {},
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.size(44.dp).background(colors.surfaceHigh, SoulbeetShapes.xs))
-        Spacer(Modifier.width(12.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(Modifier.size(180.dp, 12.dp).background(colors.surfaceHigh, SoulbeetShapes.xs))
-            Box(Modifier.size(120.dp, 10.dp).background(colors.surfaceHigh, SoulbeetShapes.xs))
-        }
-    }
+private fun Modifier.turning(on: Boolean): Modifier {
+    if (!on) return this
+    val angle by rememberInfiniteTransition(label = "turning").animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(1_000, easing = LinearEasing)),
+        label = "turning",
+    )
+    return graphicsLayer { rotationZ = angle }
 }
 
 @Composable
@@ -504,13 +519,14 @@ private fun NoTracks(state: AppUiState, settled: Boolean, actions: LibraryTracks
             offline -> stringResource(R.string.android_library_no_downloads_offline)
             else -> stringResource(R.string.library_empty_tracks_none)
         },
-        modifier = Modifier.alpha(if (settled || failed) 1f else 0.7f),
+        modifier = Modifier.padding(top = 8.dp).alpha(if (settled || failed) 1f else 0.7f),
         line = if (offline) stringResource(R.string.android_library_no_downloads_offline_hint) else null,
         action = when {
             failed -> stringResource(R.string.modal_retry)
             noMatch -> stringResource(R.string.library_clear_filter)
             else -> null
         },
+        actionIcon = if (failed) Icons.Filled.Refresh else Icons.Filled.Close,
         onAction = { if (failed) actions.onRetry() else actions.onType("") },
         busy = status.retrying,
         failed = failed,

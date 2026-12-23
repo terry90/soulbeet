@@ -22,6 +22,8 @@ import androidx.compose.ui.test.assertTouchHeightIsEqualTo
 import androidx.compose.ui.test.assertTouchWidthIsEqualTo
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
@@ -334,5 +336,17 @@ class PlaylistImportSheetTest {
         plus.performTouchInput { longClick() }
         compose.onNodeWithText("Nouvelle Playlist").assertExists()
         assertTrue(button("Importer une playlist").getUnclippedBoundsInRoot().right <= 320.dp)
+    }
+
+    @Test @Config(sdk = [34], qualifiers = "ru-w320dp-h640dp-xhdpi", fontScale = 2f)
+    fun largeWordsBecomeTwoCirclesWithNamesInOneLine() {
+        library()
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasContentDescription("Новый плейлист"))
+        val (new, import) = listOf("Новый плейлист", "Импорт плейлиста").map {
+            compose.onNodeWithContentDescription(it)
+                .assertTouchWidthIsEqualTo(48.dp).assertTouchHeightIsEqualTo(48.dp).getUnclippedBoundsInRoot()
+        }
+        assertEquals(new.top, import.top)
+        assertTrue("$new $import", new.right < import.left && import.right <= 320.dp)
     }
 }

@@ -616,7 +616,7 @@ test('the Christmas playlist is filled through every injected failure by followi
         code: 'delete_blocked_by_other_user',
         stage: 'delete',
         retry: 'not_retryable',
-        message: 'Another listener rated, starred or kept this track in a playlist',
+        message: 'Another listener rated this track or has it in their favorites or a playlist',
         facts: { song_id: holyId, verdict: 'blocked', song: { title: 'O Holy Night' } },
         // Asking again cannot help: only the other listener can change it.
         next: [],
@@ -751,7 +751,7 @@ test('the Christmas playlist is filled through every injected failure by followi
     const keptError = nth(kept.results, 0).error;
     expect([keptError?.code, keptError?.message, kept.confirmation_token, kept.will_delete]).toEqual([
       'delete_blocked_by_other_user',
-      'Another listener rated, starred or kept this track in a playlist',
+      'Another listener rated this track or has it in their favorites or a playlist',
       null,
       [],
     ]);

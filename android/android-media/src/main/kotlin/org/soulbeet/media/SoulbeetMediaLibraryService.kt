@@ -1272,7 +1272,7 @@ internal object MediaLibraryResolver {
         providedTitle?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
         return when {
             containerId == AutoBrowseTree.FOR_YOU_DRIVE_MIX -> "Drive Mix"
-            containerId == AutoBrowseTree.PLAYLIST_STARRED -> "Starred"
+            containerId == AutoBrowseTree.PLAYLIST_STARRED -> "Favorites"
             containerId == AutoBrowseTree.LIB_OFFLINE -> "Downloads"
             containerId == AutoBrowseTree.FOR_YOU_TRIAGE -> "New Picks"
             containerId == AutoBrowseTree.RADIO_SHUFFLE -> "Library Shuffle"
@@ -1738,6 +1738,22 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 .drop(1)
                 .collect { (secondaryAction, _) ->
                     publishControllerCustomLayouts(currentTrackContext, secondaryAction)
+                }
+        }
+
+        // A heart that changed in the app shows in the notification and the car too, and the next
+        // press there turns over the right one.
+        serviceScope.launch {
+            repository.playbackState
+                .map { it.currentTrackId to it.isStarred }
+                .distinctUntilChanged()
+                .collect { (trackId, starred) ->
+                    val context = currentTrackContext?.takeIf { it.trackId == trackId && it.isStarred != starred }
+                        ?: return@collect
+                    val updated = context.copy(isStarred = starred, isPendingDiscovery = !starred && context.isPendingDiscovery)
+                    currentTrackContext = updated
+                    refreshActiveMetadata(updated)
+                    publishControllerCustomLayouts(updated, repository.playbackState.value.librarySecondaryAction)
                 }
         }
 

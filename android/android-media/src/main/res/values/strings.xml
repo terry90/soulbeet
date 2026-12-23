@@ -10,7 +10,7 @@
     <string name="auto_action_star">Add to favorites</string>
     <string name="auto_action_track_radio">Track Radio</string>
     <string name="auto_action_unstar">Remove from favorites</string>
-    <string name="auto_browse_starred_favorites">Starred</string>
+    <string name="auto_browse_starred_favorites">Favorites</string>
     <string name="auto_continue_listening">Continue listening</string>
     <string name="auto_radio_no_similar">I couldn\'t find similar songs. Try another song.</string>
     <string name="errors_retry">Retry</string>

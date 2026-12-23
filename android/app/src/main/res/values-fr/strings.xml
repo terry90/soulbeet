@@ -208,7 +208,6 @@
     <string name="android_library_cat_albums">Albums</string>
     <string name="android_library_cat_artists">Artistes</string>
     <string name="android_library_cat_cached">En cache</string>
-    <string name="android_library_cat_discovery">Découverte</string>
     <string name="android_library_cat_playlists">Playlists</string>
     <string name="android_library_cat_starred">Favoris</string>
     <string name="android_library_cat_tracks">Titres</string>
@@ -226,7 +225,6 @@
     <string name="android_library_empty_discovery">Aucun titre Découverte en attente.</string>
     <string name="android_library_empty_playlist_tracks">Aucun titre dans cette playlist.</string>
     <string name="android_library_empty_playlists">Aucune playlist personnelle. Touchez + Nouvelle Playlist pour en créer une.</string>
-    <string name="android_library_empty_starred">Aucun titre favori pour l\'instant.</string>
     <string name="android_library_loading_albums">Chargement des albums...</string>
     <string name="android_library_loading_artists">Chargement des artistes...</string>
     <string name="android_library_loading_cached">Chargement du cache...</string>
@@ -261,7 +259,6 @@
     <string name="android_library_syncing_artists">Synchronisation des artistes...</string>
     <string name="android_library_syncing_cached">Synchronisation du cache...</string>
     <string name="android_library_syncing_playlists">Synchronisation des playlists...</string>
-    <string name="android_library_syncing_starred">Synchronisation des favoris...</string>
     <string name="android_library_syncing_tracks">Synchronisation des titres...</string>
     <string name="android_library_top_tracks_upper">TITRES POPULAIRES</string>
     <string name="android_living_active_summary">%1$s sur %2$s actif(s)</string>
@@ -881,6 +878,28 @@
         <item quantity="one">Trop de tentatives. Réessayez dans %1$d seconde.</item>
         <item quantity="other">Trop de tentatives. Réessayez dans %1$d secondes.</item>
     </plurals>
+    <plurals name="care_n_plays">
+        <item quantity="one">%1$d écoute</item>
+        <item quantity="other">%1$d écoutes</item>
+    </plurals>
+    <string name="dashboard_albums_and_artists">%1$s · %2$s</string>
+    <string name="dashboard_empty_title">Votre bibliothèque ne contient encore aucun titre indexé</string>
+    <string name="dashboard_genres_title">Genres</string>
+    <string name="dashboard_most_played_tracks">Titres les plus écoutés</string>
+    <string name="dashboard_no_artist_plays">Aucun historique d\'écoute d\'artiste.</string>
+    <string name="dashboard_no_genres_indexed">Aucun tag de genre indexé.</string>
+    <string name="dashboard_no_genres_yet">Aucun tag de genre</string>
+    <string name="dashboard_no_plays_yet">Aucune écoute</string>
+    <string name="dashboard_no_track_plays">Aucun historique d\'écoute de titres.</string>
+    <string name="dashboard_rated_unrated">%1$s notés · %2$s non notés</string>
+    <string name="dashboard_rating_dist">Répartition des notes</string>
+    <string name="dashboard_rating_health">Santé des notes</string>
+    <string name="dashboard_runtime">%1$s au total</string>
+    <string name="dashboard_top_artist">Top : %1$s</string>
+    <string name="dashboard_top_genre_line">Genre principal : %1$s</string>
+    <string name="dashboard_top_genres">Meilleurs genres</string>
+    <string name="dashboard_top_played_artists">Artistes les plus écoutés</string>
+    <string name="dashboard_total_plays">Écoutes totales</string>
     <string name="discover_new_picks_heading">Nouveaux titres</string>
     <string name="discover_offline_only_active">Le mode Hors ligne uniquement est actif.</string>
     <string name="discover_pick_of">%1$s sur %2$d</string>
@@ -1011,7 +1030,7 @@
     <string name="errors_code_backend_not_configured">Le backend de téléchargement n\'est pas configuré.</string>
     <string name="errors_code_backend_response_unreadable">Le backend de téléchargement a renvoyé une réponse inattendue.</string>
     <string name="errors_code_backend_unreachable">Impossible de joindre le backend de téléchargement.</string>
-    <string name="errors_code_delete_blocked_by_other_user">Conservé car un autre membre du foyer a noté, aimé ou gardé ce titre.</string>
+    <string name="errors_code_delete_blocked_by_other_user">Conservé car un autre membre du foyer a noté ce titre, l\'a ajouté aux favoris ou l\'a gardé.</string>
     <string name="errors_code_delete_changed_since_preview">Les fichiers ont changé depuis l\'aperçu de suppression. Relancez l\'aperçu.</string>
     <string name="errors_code_delete_failed">Impossible de supprimer le fichier du disque.</string>
     <string name="errors_code_delete_in_use">Ce titre est en cours d\'utilisation et ne peut pas encore être supprimé.</string>
@@ -1056,8 +1075,16 @@
     <string name="guard_hide_from_mixes">Masquer de mes mix</string>
     <string name="guard_protected_body">Le titre reste dans la bibliothèque. Vous le retirerez de vos favoris et lui donnerez 1 étoile.</string>
     <string name="library_added_to_playlist_toast">Ajouté à « %1$s »</string>
+    <plurals name="library_album_count">
+        <item quantity="one">%1$d album</item>
+        <item quantity="other">%1$d albums</item>
+    </plurals>
     <string name="library_album_deleted_toast">Supprimé : %1$s</string>
     <string name="library_album_still_there_toast">Toujours dans la bibliothèque. Vous pouvez réessayer : %1$s</string>
+    <plurals name="library_artist_count">
+        <item quantity="one">%1$d artiste</item>
+        <item quantity="other">%1$d artistes</item>
+    </plurals>
     <string name="library_clear_filter">Effacer le filtre</string>
     <string name="library_copy_suffix">%1$s (copie)</string>
     <string name="library_created_playlist_toast">Playlist « %1$s » créée</string>
@@ -1065,6 +1092,15 @@
     <string name="library_duplicate">Dupliquer</string>
     <string name="library_empty_tracks_none">Aucun titre trouvé dans votre bibliothèque Navidrome</string>
     <string name="library_empty_tracks_query">Aucun titre ne correspond à « %1$s »</string>
+    <string name="library_favorites_connect">Connecter Navidrome</string>
+    <string name="library_favorites_failed">Impossible de charger les favoris</string>
+    <string name="library_favorites_failed_hint">Votre serveur de musique n’a pas répondu. Réessayez dans un instant.</string>
+    <string name="library_favorites_find">Trouver un titre</string>
+    <string name="library_favorites_none_hint">Touchez le cœur d’un titre pour le retrouver ici.</string>
+    <string name="library_favorites_offline_hint">Aucun favori n’est enregistré sur cet appareil. Repassez en ligne pour tous les voir.</string>
+    <string name="library_favorites_refresh_failed">Actualisation échouée</string>
+    <string name="library_favorites_unlinked">Connectez votre bibliothèque</string>
+    <string name="library_favorites_unlinked_hint">Associez Navidrome pour voir vos titres favoris.</string>
     <string name="library_filter_tracks_aria">Filtrer les titres par nom, artiste ou album</string>
     <string name="library_filter_tracks_placeholder">Titre, artiste, album</string>
     <string name="library_imported_playlist_toast">« %1$s » importée : %2$s en bibliothèque, %3$s en file.</string>
@@ -1073,6 +1109,8 @@
     <string name="library_load_more_tracks_of">Charger plus (%1$s sur %2$s)</string>
     <string name="library_load_tracks_failed">Impossible de charger vos titres</string>
     <string name="library_loading_all_tracks">Chargement de tous les titres…</string>
+    <string name="library_loading_stats">Chargement des statistiques...</string>
+    <string name="library_no_starred_yet">Vos titres favoris</string>
     <string name="library_offline_incomplete">Télécharger le reste (%1$s sur %2$s)</string>
     <string name="library_offline_keep">Garder hors ligne</string>
     <string name="library_offline_keep_failed_toast">Impossible de garder « %1$s » hors ligne. Réessayez.</string>
@@ -1092,10 +1130,19 @@
     <string name="library_refresh_failed">Actualisation impossible. Mis à jour à %1$s</string>
     <string name="library_search_failed">Impossible de rechercher « %1$s »</string>
     <string name="library_searching_for">Recherche de « %1$s »…</string>
+    <string name="library_sections_aria">Sections de la bibliothèque</string>
     <string name="library_sort_asc_short">Crois.</string>
     <string name="library_sort_desc_short">Décrois.</string>
     <string name="library_sort_failed">Impossible de trier vos titres</string>
     <string name="library_sorting_tracks">Tri en cours…</string>
+    <plurals name="library_starred_track_count">
+        <item quantity="one">%1$s titre</item>
+        <item quantity="other">%1$s titres</item>
+    </plurals>
+    <string name="library_stats_failed">Impossible de charger les statistiques</string>
+    <string name="library_tab_discovery">Découverte</string>
+    <string name="library_tab_stats">Stats</string>
+    <string name="library_title">Bibliothèque</string>
     <string name="mix_detail_actions_menu_aria">Actions du mix</string>
     <string name="mix_detail_refresh_failed_toast">Échec de l\'actualisation : %1$s</string>
     <string name="mix_detail_refresh_mix">Actualiser le mix</string>
@@ -1109,6 +1156,7 @@
     <string name="modal_edit">Modifier</string>
     <string name="modal_loading_more">Chargement...</string>
     <string name="modal_lossy_chip">LOSSY · %1$s</string>
+    <string name="modal_offline_only">Hors ligne uniquement</string>
     <string name="modal_retry">Réessayer</string>
     <string name="modal_saving">Enregistrement...</string>
     <string name="modal_select_all">Tout sélectionner</string>
@@ -1137,9 +1185,19 @@
     <string name="player_endless_toggle_aria">Lecture continue</string>
     <string name="player_expires_today">Expire aujourd\'hui</string>
     <string name="player_favorite_and_keep">Favori et garder</string>
-    <string name="player_favorite_failed">Impossible de modifier le favori « %1$s » : %2$s</string>
     <string name="player_favorite_short">Favori</string>
     <string name="player_favorited">En favori</string>
+    <string name="player_heart_add_failed">Impossible d’ajouter « %1$s » aux favoris. %2$s</string>
+    <string name="player_heart_reason_gone">Il n’est plus dans votre bibliothèque.</string>
+    <string name="player_heart_reason_refused">Votre serveur n’a pas accepté la modification.</string>
+    <string name="player_heart_reason_unsaved">Il n’a pas pu être enregistré sur cet appareil.</string>
+    <string name="player_heart_reason_unsent">Votre serveur est resté injoignable.</string>
+    <string name="player_heart_remove_failed">Impossible de retirer « %1$s » des favoris. %2$s</string>
+    <plurals name="player_hearts_failed">
+        <item quantity="one">Impossible de modifier %1$d favori. %2$s</item>
+        <item quantity="other">Impossible de modifier %1$d favoris. %2$s</item>
+    </plurals>
+    <string name="player_hearts_reason_gone">Ils ne sont plus dans votre bibliothèque.</string>
     <string name="player_keep">Garder</string>
     <string name="player_keep_failed">Impossible de garder « %1$s » : %2$s</string>
     <string name="player_kept">Gardé</string>
@@ -1486,6 +1544,7 @@
     <string name="share_added_queue_single">Ajouté à la file</string>
     <string name="share_capture_edit_link">Modifier le lien</string>
     <string name="share_no_recipients_title">Aucun destinataire disponible</string>
+    <string name="share_play_all">Tout lire</string>
     <string name="share_playing_next_single">À suivre</string>
     <string name="share_recipients_failed">Impossible de charger les destinataires</string>
     <string name="share_target_label">Importer dans Soulbeet</string>
@@ -1496,10 +1555,16 @@
     <string name="track_row_paused_number_aria">En pause : piste %1$s, %2$s de %3$s</string>
     <string name="track_row_play_number_aria">Lire la piste %1$s, %2$s de %3$s</string>
     <string name="undo_back_in_discover">« %1$s » est de retour dans Découvrir</string>
+    <string name="undo_delete_failed">Non supprimé. %1$s (%2$s)</string>
+    <plurals name="undo_deletes_failed">
+        <item quantity="one">Impossible de supprimer %1$d titre : %2$s</item>
+        <item quantity="other">Impossible de supprimer %1$d titres : %2$s</item>
+    </plurals>
     <string name="undo_deleting">Suppression de « %1$s » de la bibliothèque</string>
     <string name="undo_dropped">« %1$s » ignoré</string>
     <string name="undo_hiding">Masquage de « %1$s » de vos mix</string>
     <string name="undo_restored">« %1$s » rétabli</string>
+    <string name="undo_unfavorited">Retiré des favoris : %1$s</string>
     <string name="vibe_energy_and_up">%1$s et plus</string>
     <string name="vibe_energy_any">Toute énergie</string>
     <string name="vibe_energy_electric">Électrique</string>

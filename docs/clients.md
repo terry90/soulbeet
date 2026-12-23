@@ -18,15 +18,38 @@ The web page, the desktop app and Android say why right above the button you pre
 
 If the other ways to sign in could not load, choose **Retry options**. It only asks for them again. You can sign in with your password meanwhile.
 
+## Library
+
+**Library** has the same sections on every client:
+
+| Section | Website | Desktop app | Android app |
+| --- | --- | --- | --- |
+| Playlists, Tracks, Albums, Artists, Favorites, Discovery | Yes | Yes | Yes |
+| Care | Yes | | |
+| Stats | Yes | Yes | Yes |
+| Cached (songs saved on this device) | | | Yes |
+
+Where every name fits, the sections are tabs. Use the arrow keys, `Home` and `End` to move between them. In a narrow window and on phones, one button shows the open section. Press it to see all of them and choose another.
+
+The website keeps the open section in the address, so you can bookmark `/library?tab=stats`. Old bookmarks of Starred (`/library?tab=starred`) open Favorites.
+
+**Stats** in the desktop and Android apps counts the songs that are synced to the device, so it also works offline.
+
 ## Tracks
 
 **Library > Tracks** lists every song. The filter searches while you type, and the line above the songs says how many it found. Until the answer is there, the songs of the search before stay visible but dimmed. **Play All**, **Shuffle** and the songs themselves wait for it, so they never play something you did not ask for. If a search or a refresh fails, the songs stay and the same line offers **Retry**. **Play All** and **Shuffle** take up to 500 songs on the website and 5,000 in the desktop and Android apps. If you start something else while they are still collecting songs, your newer choice keeps playing.
 
-## Starred songs
+## Favorites
 
-Open **Library > Starred** to see your most recently starred songs first. **Play All** starts at the top and turns off shuffle. **Shuffle** picks a random starting song. Both use the full list of playable songs, even when only the first page is visible. Rating a song keeps it in place.
+Tap the heart of a song to add it to your favorites, tap it again to remove it. The heart changes at once. If your server refuses the change, the heart goes back and a notice says why. Without a connection the change waits on the device and is sent once when you are back online.
 
-Desktop Home shows the ten latest stars. Choose a song or a playback action there to load the full queue, or open Starred to browse the rest.
+Navidrome and other Subsonic apps call the same list **Starred**: a song you starred there is a favorite here, and the other way round. A rating is something else and never changes the heart.
+
+Open **Library > Favorites** to see your newest favorites first. **Play All** starts at the top and turns off shuffle. **Shuffle** picks a random starting song. Both use the full list of playable songs, even when only the first page is visible. Rating a song keeps it in place.
+
+If the list cannot be refreshed, your songs stay and the line above them offers **Retry**. In Offline Only you see and play the favorites that are saved on the device.
+
+Desktop Home shows your ten latest favorites. Choose a song or a playback action there to load the full queue, or open Favorites to browse the rest.
 
 ## When a song does not play
 
@@ -130,7 +153,7 @@ Global shortcuts are active across both Web and Desktop whenever focus is outsid
 | `ArrowLeft` / `ArrowRight` | Seek backward / forward 5 seconds |
 | `Shift+ArrowLeft` / `Shift+ArrowRight` | Previous / Next track |
 | `M` | Mute / Unmute |
-| `S` | Favorite / Unfavorite current track |
+| `S` | Add the current track to favorites, or remove it |
 | `1` to `5` | Rate current track (1 to 5 stars) |
 | `P` | Keep (promote) active Discovery track |
 | `X` | Drop current track (5-second undo, and library tracks show a deletion preview first) |
@@ -155,7 +178,7 @@ The search field at the top names the keys of your computer: `Ctrl K` on Windows
 
 ### Reactive Real-Time Sync
 
-All clients stay synchronized without manual page refreshes via monotonic server `DomainChanged` invalidation events broadcast over WebSocket (alongside instant optimistic curation patches for stars and ratings). Changes to library tracks, playlists, discovery triage, settings, and contextual mixes (including automatic moment-mix and seasonal boundary rollovers) propagate immediately across open Web, Desktop, and Android sessions.
+All clients stay synchronized without manual page refreshes via monotonic server `DomainChanged` invalidation events broadcast over WebSocket (alongside instant optimistic curation patches for favorites and ratings). Changes to library tracks, playlists, discovery triage, settings, and contextual mixes (including automatic moment-mix and seasonal boundary rollovers) propagate immediately across open Web, Desktop, and Android sessions.
 
 ### Endless Queue & Unified Start Radio
 
@@ -222,7 +245,7 @@ When the window is too short for the menu, it opens as a sheet.
 
 ### Multi-Listener Deletion Guard
 
-On shared Navidrome servers, deleting or dropping a library track runs the Multi-Listener Deletion Guard before touching disk. Any track starred, rated above 1 star, or kept in a playlist by another household listener is protected. When a track is protected or cannot be verified safely, the UI opens a guard preview modal explaining which listeners or checks blocked deletion.
+On shared Navidrome servers, deleting or dropping a library track runs the Multi-Listener Deletion Guard before touching disk. Any track that another household listener has in their favorites or a playlist, or rated above 1 star, is protected. When a track is protected or cannot be verified safely, the UI opens a guard preview modal explaining which listeners or checks blocked deletion.
 
 **Delete Album** opens this check first. You cannot confirm anything until the server has answered. If the check fails, nothing is deleted. You can close the dialog while the deletion runs. It goes on, and a message tells you how it ended. **Delete Album** opens the same dialog again until then. If you reload the website during a deletion, the page forgets it: the deletion goes on, but no message tells you how it ended, and **Delete Album** asks you again. Look at the album first.
 
@@ -236,7 +259,7 @@ The desktop client (`desktop/`) is a native offline-first studio player built wi
 
 ### Architecture & features
 
-- **UI shell:** `dioxus-desktop` window (`1360x860` default, `960x640` minimum) sharing the Midnight Studio components, URL-free instant navigation, a full **Library > Starred** list ordered newest-starred-first with **Play All** and **Shuffle**, and full keyboard shortcuts (`Ctrl+K`, `/`, `?`, `ArrowUp`/`ArrowDown` volume, `Space`, `Q`/`L`/`I`, curation keys) with the web client.
+- **UI shell:** `dioxus-desktop` window (`1360x860` default, `960x640` minimum) sharing the Midnight Studio components, URL-free instant navigation, a full **Library > Favorites** list with the newest favorite first, **Play All** and **Shuffle**, and full keyboard shortcuts (`Ctrl+K`, `/`, `?`, `ArrowUp`/`ArrowDown` volume, `Space`, `Q`/`L`/`I`, curation keys) with the web client.
 - **Discover Studio & offline Track Sound Profile:** Includes all four Discover modes (**For You**, **Play a Mood**, **Living Mixes**, **Your Sound**) plus **Sound Profile & Similar** (`Sounds Like This` and `Drift From Here`), with automatic offline fallback powered by `client-core`'s synced neighbor graph and local SQLite metadata.
 - **In-process `client-core`:** Local SQLite WAL library mirror, FTS5 instant search, delta-synced `track_sonic_neighbors` graph (`GET /api/client/sonic-neighbors`) for offline Endless playback and track similarity, LRU offline audio/cover-art cache, offline curation/scrobble outbox, and Soulbeet Connect WebSocket.
 - **Playback** runs on a dedicated libmpv thread with gapless preloading and ReplayGain. For authenticated audio, the desktop client handles requests and seeks and passes the audio to libmpv without setting a global session header.
@@ -262,7 +285,7 @@ You can connect the desktop player in three ways.
 2. For a **pairing code**, open **Settings > Account > Link a Device** on any device that is already signed in: a browser, the desktop app or the Android app. On desktop, paste the complete pairing link or enter the server address and the eight-character code.
 3. **Password:** Sign in with your Soulbeet or Navidrome username and password (or paste a session token).
 
-Desktop saves credentials in its configuration directory with `0600` permissions on Unix. Pin music to keep it on this device. Pinned songs count toward the [audio limit](#offline-storage-limits).
+Desktop saves credentials in its configuration directory with `0600` permissions on Unix. Pin music to keep it on this device. Pinned songs count toward the [audio limit](#offline-storage-limits). If the address of your server changes, sign in with the new one and your pinned songs and waiting changes are still there, as long as Desktop and the server were both up to date when they last connected.
 
 **Shared computers.** Use a separate operating system account for each listener. Desktop keeps pending offline changes in its local database after sign-out. Reconnect and let changes finish syncing before switching accounts.
 
@@ -350,7 +373,7 @@ On first play, Navidrome can send audio before it knows the byte length. Android
 - **Automatic quality** uses a lossless profile on unmetered connections and Opus at 160 kbps on metered connections, including metered Wi-Fi. You can also choose a fixed quality for streams and downloads. Higher quality can use more data.
 - **Settings > My Library** controls downloads on this phone. A fresh install automatically downloads Drive Mix and favorites on unmetered networks. Weekly Radar and seasonal downloads start off. The network restriction applies to automatic downloads. Streaming or starting a download yourself can still use mobile data.
 - **Offline storage** defaults to 4 GB of audio, including pinned songs, plus a separate 256 MB artwork cache. Lowering the limit can immediately remove temporary songs, then automatic downloads, including those Soulbeet saved in a shared folder. If manual downloads, inaccessible files or active transfers prevent the reduction, the previous limit stays in effect. **Clear temporary music** keeps pinned songs. See [offline storage limits](#offline-storage-limits).
-- **Background sync** sends queued changes and refreshes the local library. Use **Retry Failed** in Settings to retry failed edits. Reconnect and finish syncing before signing out. On Android, signing out discards unsent edits and private downloads. Files in shared folders remain.
+- **Background sync** sends queued changes and refreshes the local library. Use **Retry Failed** in Settings to retry failed edits. While your server is out of reach they wait, however long it takes. On Android, reconnect and finish syncing before signing out: signing out discards unsent edits and private downloads. Files in shared folders remain. The desktop app keeps one library per server and account, so unsent edits wait there until the same account signs in again.
 - **Encrypted credentials:** Session secrets (`auth_token`, `subsonic_token`, `subsonic_salt`) are encrypted with an Android Keystore AES-256-GCM key (`SecretCipher`) before being stored in DataStore Preferences.
 
 ### Android TV
@@ -361,6 +384,8 @@ Use the arrow keys to browse playlists and mixes. Press **OK** to play one. In *
 
 If another device on your account is playing, choose **Play on this TV** to bring its queue and position to the TV. To pick an individual song, search, seek or change the queue, open **Devices** on your phone and choose **Control** for the TV. The TV plays the audio. You can still start a playlist or mix with the remote when the phone is away.
 
+**Favorites** is the first card under **Your Playlists** and plays your favorite songs, newest first. It is there as soon as you have one.
+
 New TV installs leave automatic downloads off. To disconnect a shared TV, move up to the device name on the browse screen and confirm that you want to disconnect. You can then pair a different account or server.
 
 ### Android Auto
@@ -368,7 +393,7 @@ New TV installs leave automatic downloads off. To disconnect a shared TV, move u
 Android Auto exposes a 4-tab media browser (`For You`, `Playlists`, `Library`, `Radio`) backed entirely by local SQLite queries in `client-core` so browsing works with zero network latency and continues working offline:
 
 - **For You:** Pending Discovery triage shortcut, active Moment Mixes, and Seasonal Packs.
-- **Playlists:** **Starred** followed by synced Navidrome playlists. Open Starred for **Play All**, **Shuffle** and your latest stars first. Longer lists use ranges to fit car displays. Offline playback includes only downloaded songs.
+- **Playlists:** **Favorites** followed by synced Navidrome playlists. Open Favorites for **Play All**, **Shuffle** and your newest favorites first. Longer lists use ranges to fit car displays. Offline playback includes only downloaded songs.
 - **Library:** Offline tracks, Recent albums, and A-Z artist buckets (`A-D`, `E-H`, `I-L`, `M-P`, `Q-T`, `U-Z / #`).
 - **Quick moods (on Radio):** Library Shuffle and the same four moods as **Play a Mood** (`Late Night Calm`, `Upbeat & Sunny`, `Focus Instrumental`, `Deep Cuts`), with the same pictures. One tap plays, and there are no filters in the car. They are chosen on the phone from measured energy and pace, loudness, genres and play history, so they also work offline. `Focus Instrumental` appears when the library has music in genres without vocals.
 - **Radio:** Quick-launch unified Start Radio stations powered by the online server engine or synced local neighbor graph and SQLite metadata when offline.

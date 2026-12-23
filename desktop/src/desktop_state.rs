@@ -21,7 +21,7 @@ use client_core::models::{
     RemoteCatalogTrack, SoulbeetAuth, SyncReport, TrackListQuery,
 };
 use client_core::{
-    EndlessSettings, EndlessSync, ShareDirection, ShareHistoryPage, ShareRecipient, ShareTracksRequest,
+    EndlessSettings, EndlessSync, OpenedLibrary, ShareDirection, ShareHistoryPage, ShareRecipient, ShareTracksRequest,
     ShareTracksResponse, SoulbeetCore, TransferEvent, TransferSnapshot,
 };
 use directories::ProjectDirs;
@@ -49,9 +49,9 @@ use shared::transfers::misses_in_library;
 use tokio::sync::{broadcast, mpsc, watch};
 use ui::{
     classify_guard_mode, classify_local_playlist_category, discovery_days_remaining,
-    percent_encode_param, withdraw_removals, AcquireStageBadge, Decisions, DrawerTab, GuardModalMode,
-    PendingDropItem, PendingDropQueue, PlaybackFailure, PlaybackStatus, PlayerCommand,
-    PlayerContext, PlayerState, PlayerTrack, Removal, RepeatMode, ShareModalTarget,
+    percent_encode_param, song_ids, withdraw_removals, AcquireStageBadge, Decisions, DrawerTab, GuardModalMode,
+    LibrarySection, PendingDropItem, PendingDropQueue, PlaybackFailure, PlaybackStatus,
+    PlayerCommand, PlayerContext, PlayerState, PlayerTrack, Removal, RepeatMode, ShareModalTarget,
     SidebarPlaylistItem, SignInFailure, SongDecision, SongRemovals, StudioNavSection,
 };
 use uuid::Uuid;
@@ -70,8 +70,10 @@ use crate::media_controls::{
 use crate::mini_player::open_mini_player_window;
 use crate::views::ActivityTab;
 
+mod account;
 mod collections;
 mod decisions;
+mod hearts;
 mod history;
 pub(crate) mod lyrics;
 mod other_device;
@@ -321,6 +323,12 @@ pub struct DesktopConfig {
     pub endless_include_discovery: bool,
     #[serde(default)]
     pub locale: Option<String>,
+    /// What the session above opened, see [`client_core::OpenedLibrary`].
+    #[serde(default)]
+    library: Option<OpenedLibrary>,
+    /// What the server calls the account of the session above.
+    #[serde(default)]
+    account_key: Option<String>,
 }
 
 fn default_device_id() -> String {
@@ -381,6 +389,8 @@ impl Default for DesktopConfig {
             endless_trigger_remaining: default_endless_trigger_remaining(),
             endless_include_discovery: false,
             locale: None,
+            library: None,
+            account_key: None,
         }
     }
 }
@@ -1262,7 +1272,7 @@ pub async fn load_local_top_genres(core: &SoulbeetCore) -> Vec<String> {
     .unwrap_or_default()
 }
 
-const HOME_STARRED_PREVIEW: i64 = 10;
+pub const HOME_STARRED_PREVIEW: i64 = 10;
 
 pub enum StarredPlay {
     All,
@@ -1270,15 +1280,14 @@ pub enum StarredPlay {
     Track(String),
 }
 
-pub async fn load_library_starred_tracks(core: &SoulbeetCore) -> Vec<PlayerTrack> {
+pub async fn load_library_starred_tracks(core: &SoulbeetCore) -> CoreResult<Vec<PlayerTrack>> {
+    let songs = core.list_starred_tracks().await?;
     let cached_ids = load_cached_track_ids(core).await;
     let disc_map = load_pending_discovery_map(core).await;
-    core.list_starred_tracks()
-        .await
-        .unwrap_or_default()
+    Ok(songs
         .iter()
         .map(|t| local_track_to_player_track(t, &cached_ids, &disc_map))
-        .collect()
+        .collect())
 }
 
 pub async fn load_home_snapshot(core: &SoulbeetCore, offline_only: bool) -> HomeSnapshot {
@@ -1571,6 +1580,19 @@ async fn songs_of_album(
         .map(|t| local_track_to_player_track(t, &cached_ids, &disc_map))
         .collect();
     (songs, ui::numbers_of_files(&files))
+}
+
+pub async fn load_tracks_by_ids(core: &SoulbeetCore, ids: &[String]) -> Vec<PlayerTrack> {
+    let rows = core.get_tracks_by_ids(ids).await.unwrap_or_default();
+    let disc_map = load_pending_discovery_map(core).await;
+    let cached_ids = core
+        .auto_browse()
+        .offline_track_set_for(ids.iter().map(String::as_str))
+        .await
+        .unwrap_or_default();
+    rows.iter()
+        .map(|t| local_track_to_player_track(t, &cached_ids, &disc_map))
+        .collect()
 }
 
 pub async fn load_tracks_for_playlist(core: &SoulbeetCore, playlist_id: &str) -> Vec<PlayerTrack> {
@@ -2286,6 +2308,9 @@ pub enum RemoteAlbumDownloadState {
     Failed(String),
 }
 
+/// How long signing out may wait for the server.
+const SIGN_OUT_SEND: Duration = Duration::from_secs(5);
+
 // Setup and the shell unmount each other. Account work belongs to their shared provider.
 #[derive(Default)]
 struct AccountTasks {
@@ -2653,16 +2678,6 @@ pub enum StorageSave {
     Failed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DesktopLibraryTab {
-    Playlists,
-    Tracks,
-    Albums,
-    Artists,
-    Starred,
-    Care,
-}
-
 /// Shared Dioxus context controlling the entire Desktop Studio app.
 #[derive(Clone, Copy)]
 pub struct DesktopStudio {
@@ -2676,7 +2691,7 @@ pub struct DesktopStudio {
     pub http_client: Signal<reqwest::Client>,
     pub active_section: Signal<StudioNavSection>,
     pub activity_tab: Signal<ActivityTab>,
-    pub requested_library_tab: Signal<Option<DesktopLibraryTab>>,
+    pub requested_library_tab: Signal<Option<LibrarySection>>,
     pub discover_panel: Signal<ui::DiscoverSubPanel>,
     pub vibe_initial_filter: Signal<Option<shared::vibe::VibeFilter>>,
     pub vibe_editing_mix: Signal<Option<shared::recommendation::ContextualMixDefinition>>,
@@ -2734,6 +2749,10 @@ pub struct DesktopStudio {
     pub sound_profile_req_id: Signal<Arc<AtomicU64>>,
     pub notices: ui::Notices,
     pub library_revision: Signal<u64>,
+    /// How many of these a heart alone was the reason for.
+    heart_bumps: Signal<u64>,
+    pub pressed_hearts: Signal<hearts::PressedHearts>,
+    pub refreshing_favorites: Signal<bool>,
     pub mpv_cmd_tx: Signal<Option<mpsc::Sender<MpvCommand>>>,
     pub mpv_error: Signal<Option<String>>,
     pub load_gen: Signal<Arc<AtomicU64>>,
@@ -3104,11 +3123,26 @@ impl DesktopStudio {
         self.active_section.set(StudioNavSection::Library);
     }
 
-    pub fn open_starred_library(&mut self) {
-        self.open_library_tab(DesktopLibraryTab::Starred);
+    /// Without the songs that were just kept or dropped here.
+    pub fn undecided(
+        &self,
+        picks: Vec<(PlayerTrack, Option<String>)>,
+    ) -> Vec<(PlayerTrack, Option<String>)> {
+        let leaving = self.pending_drops.read();
+        picks
+            .into_iter()
+            .filter(|(track, _)| {
+                let ids = song_ids(track.discovery_track_id.as_deref(), &track.id);
+                !leaving.waits(&PendingDropItem::from(track)) && !self.decisions.leaves_picks(&ids)
+            })
+            .collect()
     }
 
-    pub fn open_library_tab(&mut self, tab: DesktopLibraryTab) {
+    pub fn open_starred_library(&mut self) {
+        self.open_library_tab(LibrarySection::Starred);
+    }
+
+    pub fn open_library_tab(&mut self, tab: LibrarySection) {
         self.selected_playlist_id.set(None);
         self.selected_album_id.set(None);
         self.selected_artist_id.set(None);
@@ -3475,7 +3509,7 @@ impl DesktopStudio {
     ) {
         let playable = filter_tracks_for_offline_play(tracks, player.offline_only());
         if playable.is_empty() {
-            self.notices.show(t.home_no_playable_playlist_toast(t.library_tab_starred()));
+            self.notices.show(t.home_no_playable_playlist_toast(t.library_favorites()));
             return;
         }
         match action {
@@ -5260,6 +5294,7 @@ impl DesktopStudio {
                 }
 
                 if became_connected {
+                    studio.drain_outbox_bg();
                     if matches!(*studio.endless_sync.peek(), EndlessSync::Failed | EndlessSync::Unavailable) {
                         studio.retry_endless_settings(player);
                     }
@@ -5452,8 +5487,9 @@ impl DesktopStudio {
                         gen_arc_sync.load(Ordering::SeqCst) == my_gen
                             && !core_sync.is_offline_only()
                     };
-                    let status = studio_sync.sync_status;
-                    if silent_sync::sync_silently(&core_sync, status, current).await {
+                    let config = studio_sync.config.peek().clone();
+                    let (account, status) = (studio_sync.bootstrap, studio_sync.sync_status);
+                    if silent_sync::sync_silently(&core_sync, &config, account, status, current).await {
                         studio_sync.adopt_history(&core_sync);
                         studio_sync.sync_locale_from_core(&core_sync, Some(player));
                         studio_sync.refresh_cache_and_playlists().await;
@@ -5593,12 +5629,17 @@ impl DesktopStudio {
                                     studio.refresh_discovery_history();
                                     continue;
                                 }
-                                if let Some(ref patch) = curation_patch {
+                                if let Some(mut patch) = curation_patch {
+                                    if patch.starred.is_some()
+                                        && hearts::is_older(&core, &patch.song_id).await
+                                    {
+                                        patch.starred = None;
+                                    }
                                     apply_desktop_remote_curation_patch(
                                         &mut studio,
                                         player,
                                         &core,
-                                        patch,
+                                        &patch,
                                     );
                                 }
                                 applied_revisions.set(domain, rev);
@@ -6017,6 +6058,10 @@ impl DesktopStudio {
 
     async fn finish_curation(&mut self, core: &Arc<SoulbeetCore>) {
         self.bump_library();
+        self.send_curation(core).await;
+    }
+
+    async fn send_curation(&mut self, core: &Arc<SoulbeetCore>) {
         self.refresh_outbox_counts().await;
         if !self.is_current_core(core) {
             return;
@@ -6892,19 +6937,7 @@ impl DesktopStudio {
         let Some(core) = self.core.peek().clone() else {
             return;
         };
-        let pending = core.outbox().pending_count().await.unwrap_or(0);
-        let dead = core
-            .outbox()
-            .dead_lettered()
-            .await
-            .map(|v| v.len())
-            .unwrap_or(0);
-        if !self.is_current_core(&core) {
-            return;
-        }
-        let mut st = self.sync_status.write();
-        st.pending_outbox_count = pending;
-        st.dead_letter_count = dead;
+        hearts::count_changes(&core, self.sync_status, || self.is_current_core(&core)).await;
     }
 
     pub async fn refresh_cache_and_playlists(&mut self) {
@@ -6939,12 +6972,8 @@ impl DesktopStudio {
         let cfg = self.config.peek().clone();
         let mut studio = *self;
         AccountTasks::run(self.account_tasks, async move {
-            if let Ok(Some(boot)) = verify_desktop_config(&cfg).await {
-                if let Some(nav) = &boot.navidrome {
-                    core.set_navidrome_credentials(bootstrap_credentials(nav)).await;
-                }
-                studio.bootstrap.set(Some(boot));
-            }
+            let current = || studio.is_current_core(&core);
+            silent_sync::ask_about_account(&core, &cfg, studio.bootstrap, current).await;
             studio.drain_preview_history(core.clone());
             let drain = core.drain_outbox().await;
             if let Err(err) = drain {
@@ -7000,7 +7029,7 @@ impl DesktopStudio {
         self.drain_preview_history(core.clone());
         let mut studio = *self;
         spawn(async move {
-            let _ = core.drain_outbox().await;
+            let _ = core.send_waiting().await;
             studio.refresh_outbox_counts().await;
         });
     }
@@ -8112,10 +8141,13 @@ impl DesktopStudio {
     /// paused into `libmpv` at the exact saved position so pressing Play immediately resumes!
     pub fn connect_with_config(
         &mut self,
-        next_config: DesktopConfig,
+        mut next_config: DesktopConfig,
         initial_bootstrap: Option<ClientBootstrap>,
         player: PlayerContext,
     ) {
+        if let Some(told) = &initial_bootstrap {
+            next_config = next_config.signed_in(told);
+        }
         if let Err(err) = next_config.save_to_disk() {
             tracing::warn!("Could not save the sign-in: {err}");
             self.local_files_failed.set(true);
@@ -8147,8 +8179,15 @@ impl DesktopStudio {
         self.playlist_mutating.set(false);
         self.sync_status.set(SyncUiStatus::default());
         AccountTasks::run(self.account_tasks, async move {
-            match SoulbeetCore::init(client_cfg).await {
-                Ok(core) => {
+            match next_config.open_library(client_cfg).await {
+                Ok((core, library)) => {
+                    if next_config.library.as_ref() != Some(&library) {
+                        let mut cfg = studio.config.write();
+                        cfg.library = Some(library);
+                        if let Err(err) = cfg.save_to_disk() {
+                            tracing::warn!("Could not note which library is open: {err}");
+                        }
+                    }
                     let core = Arc::new(core);
                     studio.pin_downloads.peek().cancel(None);
                     studio.collections.clear();
@@ -8269,9 +8308,8 @@ impl DesktopStudio {
         self.notices.clear();
         self.endless_sync.set(EndlessSync::Unavailable);
         self.endless_settings_gen.peek().fetch_add(1, Ordering::SeqCst);
-        // What can still be undone must not enter the shared outbox during a switch of accounts.
-        withdraw_removals(self.undo);
-        self.undo.withdraw_group(UNDO_OFFLINE);
+        // What still waits for Undo goes to the changes of the account that signs out.
+        self.undo.leave();
         self.pending_drops.set(PendingDropQueue::default());
         self.decisions.end_all();
         self.acquiring_tracks.write().clear();
@@ -8296,6 +8334,10 @@ impl DesktopStudio {
         let old_core = self.core.peek().clone();
         AccountTasks::finish(self.account_tasks, async move {
             if let Some(core) = old_core {
+                // The last chance with this session. The rest waits until the account is back.
+                if !core.is_offline_only() {
+                    let _ = tokio::time::timeout(SIGN_OUT_SEND, core.send_waiting()).await;
+                }
                 core.set_soulbeet_auth(None).await;
                 if let Err(err) = core.clear_locale_state().await {
                     tracing::warn!("Failed to clear locale state on disconnect: {err}");
@@ -8333,6 +8375,8 @@ impl DesktopStudio {
         cfg.auth_token = None;
         cfg.navidrome = None;
         cfg.locale = None;
+        cfg.library = None;
+        cfg.account_key = None;
         let _ = cfg.save_to_disk();
         self.config.set(cfg);
         if let Some(mut ctx) = self.locale_ctx {
@@ -8352,6 +8396,15 @@ impl DesktopStudio {
         self.selected_playlist_id.set(None);
         self.selected_album_id.set(None);
         self.selected_artist_id.set(None);
+        self.pressed_hearts.set(Default::default());
+        self.refreshing_favorites.set(false);
+        self.inspected_track.set(None);
+        self.active_drawer.set(None);
+        self.guard_modal_track.set(None);
+        self.guard_preview.set(None);
+        self.search_seed_query.set(String::new());
+        self.vibe_initial_filter.set(None);
+        self.vibe_editing_mix.set(None);
         self.collections.clear();
         self.share_modal.set(None);
         self.share_submitting.set(false);
@@ -9822,7 +9875,7 @@ fn use_studio(
     let local_files_failed = use_signal(|| false);
     let http_client = use_signal(build_desktop_http_client);
     let active_section = use_signal(|| StudioNavSection::Home);
-    let requested_library_tab = use_signal(|| None::<DesktopLibraryTab>);
+    let requested_library_tab = use_signal(|| None::<LibrarySection>);
     let selected_playlist_id = use_signal(|| None::<String>);
     let selected_album_id = use_signal(|| None::<String>);
     let selected_artist_id = use_signal(|| None::<String>);
@@ -9871,6 +9924,9 @@ fn use_studio(
     let guard_loading = use_signal(|| false);
     let notices = ui::use_notices();
     let library_revision = use_signal(|| 0u64);
+    let heart_bumps = use_signal(|| 0u64);
+    let pressed_hearts = use_signal(hearts::PressedHearts::default);
+    let refreshing_favorites = use_signal(|| false);
     let mpv_cmd_tx = use_signal(|| None::<mpsc::Sender<MpvCommand>>);
     let mpv_error = use_signal(|| None::<String>);
     let load_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
@@ -9999,6 +10055,9 @@ fn use_studio(
         sound_profile_req_id,
         notices,
         library_revision,
+        heart_bumps,
+        pressed_hearts,
+        refreshing_favorites,
         mpv_cmd_tx,
         mpv_error,
         load_gen,
@@ -10201,6 +10260,13 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     use_effect(move || {
         let _ = (studio.library_revision)();
         studio.resolve_play_origin(player_ctx);
+    });
+
+    use_effect(move || {
+        // Written after every attempt to send the queued changes.
+        if studio.sync_status.read().dead_letter_count > 0 {
+            studio.show_refused_changes(player_ctx);
+        }
     });
 
     use_effect(move || {
@@ -12974,7 +13040,7 @@ pub(crate) mod tests {
             .unwrap();
         }
 
-        let library_starred = load_library_starred_tracks(&core).await;
+        let library_starred = load_library_starred_tracks(&core).await.unwrap();
         assert_eq!(library_starred.len(), 30);
         assert_eq!(library_starred.first().unwrap().id, "star-29");
         assert_eq!(library_starred.last().unwrap().id, "star-00");

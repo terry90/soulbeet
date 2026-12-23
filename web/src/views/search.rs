@@ -30,13 +30,13 @@ use soulbeet_i18n::{use_i18n, Translator};
 #[cfg(test)]
 use soulbeet_i18n::Locale;
 use ui::{
-    friendly_error, use_pick_notice, use_player, use_system_health, AcquireStageBadge,
+    friendly_error, use_favorite_rows, use_pick_notice, use_player, use_system_health, AcquireStageBadge,
     AlbumEditionsPickerModal, ArtFallbackKind, AutoDownloadSignal, CoverImage, DecisionSong, DownloadIcon,
     DownloadOptions, DownloadRowState, FallbackToast, FallbackToastData, IconCheck,
     IconChevronLeft, IconDisc3, IconDownload, IconLoader, IconMusic, IconPlay, IconRefreshCw,
     IconSearch, IconSlidersHorizontal, IconSparkles, IconWifiOff, IconX, PickMessage,
-    PickNoticeCard, PlayerTrack, SearchPrefill, SearchReset, SignPill, SongDecision, StudioMenuButton,
-    StudioMenuItem, SystemStatus, TrackIndex, TrackRow, TrackRowState,
+    PickNoticeCard, PlayerTrack, SearchPrefill, SearchReset, SignPill, SongDecision, SongRowsLoading,
+    StudioMenuButton, StudioMenuItem, SystemStatus, TrackIndex, TrackRow, TrackRowState, SONG_ROWS,
 };
 
 use crate::auth::use_auth;
@@ -1703,6 +1703,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         .cloned()
         .collect();
     let starred = studio.use_starred_tracks();
+    let favorite_rows = use_favorite_rows("search-favorites", &starred[..starred.len().min(6)]);
     let detail_snapshot = active_detail.read().clone();
 
     // The bar of the page is as low as the view goes.
@@ -2686,28 +2687,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
 
                                 section { class: "space-y-2",
                                     div { class: "h-4 w-32 rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none" }
-                                    div { class: "space-y-1.5",
-                                        for (idx, (title_w, sub_w)) in [
-                                            ("w-2/5", "w-1/4"),
-                                            ("w-1/2", "w-1/3"),
-                                            ("w-1/3", "w-1/4"),
-                                            ("w-2/5", "w-1/3"),
-                                        ]
-                                        .into_iter()
-                                        .enumerate()
-                                        {
-                                            div {
-                                                key: "srch-skel-star-{idx}",
-                                                class: "flex items-center gap-3 px-2.5 py-2 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle",
-                                                div { class: "w-10 h-10 rounded-[6px] bg-white/[0.06] animate-pulse motion-reduce:animate-none shrink-0" }
-                                                div { class: "min-w-0 flex-1 space-y-1.5",
-                                                    div { class: "h-3.5 {title_w} rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none" }
-                                                    div { class: "h-3 {sub_w} rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none" }
-                                                }
-                                                div { class: "h-3 w-10 rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none shrink-0" }
-                                            }
-                                        }
-                                    }
+                                    SongRowsLoading { count: 4 }
                                 }
                             }
                         } else {
@@ -2758,7 +2738,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                     h2 { class: "text-[16px] font-semibold text-beet-text-primary",
                                         "{t.search_recently_starred()}"
                                     }
-                                    div { class: "space-y-1", role: "list",
+                                    div { id: "search-favorites", class: SONG_ROWS, role: "list", aria_label: t.search_recently_starred(),
                                         for (idx, track) in starred.iter().take(6).enumerate() {
                                             {
                                                 let queue = starred.clone();
@@ -2769,10 +2749,12 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                 let t_decide = track.clone();
                                                 let t_rate = track.clone();
                                                 let t_inspect = track.clone();
+                                                let rows = favorite_rows.clone();
                                                 let row_state = TrackRowState::of(track, offline_only);
                                                 rsx! {
                                                     TrackRow {
                                                         key: "srch-star-{track.id}",
+                                                        class: rows.class(&track.id),
                                                         title: track.title.clone(),
                                                         artist: track.artist.clone(),
                                                         album: track.album.clone(),
@@ -2792,7 +2774,10 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                         },
                                                         on_artist_click: move |artist| studio.navigate_to_artist(nav, artist),
                                                         on_album_click: move |album| studio.navigate_to_album(nav, album),
-                                                        on_star: move |next| studio.decide(auth, player, t_star.clone(), SongDecision::Favorite(next)),
+                                                        on_star: move |next| {
+                                                            rows.press(&t_star.id);
+                                                            studio.star_among_favorites(auth, player, t_star.clone(), next);
+                                                        },
                                                         song: DecisionSong::from(track),
                                                         on_decide: move |decision| studio.decide(auth, player, t_decide.clone(), decision),
                                                         on_rate: move |r| studio.rate_track(auth, player, t_rate.clone(), r),
@@ -2926,7 +2911,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                             p { class: "tabular-nums-mono text-[11px] uppercase tracking-wider text-beet-text-tertiary",
                                                 "{t.library_tracks()}"
                                             }
-                                            div { class: "space-y-1", role: "list", aria_label: t.search_library_matches_aria(),
+                                            div { class: SONG_ROWS, role: "list", aria_label: t.search_library_matches_aria(),
                                                 for dt in matching_triage.iter() {
                                                     {
                                                         let t_play = dt.clone();

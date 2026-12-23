@@ -5,6 +5,8 @@ mod chevron;
 mod choice_list;
 mod disclosure;
 mod list_message;
+mod moved;
+mod own_width;
 mod press_place;
 mod row_action;
 #[cfg(test)]
@@ -23,6 +25,8 @@ pub(crate) use disclosure::ToggleDriver;
 pub use disclosure::{use_open_handler, Disclosure, DisclosureLook};
 pub(crate) use list_message::ListRoom;
 pub use list_message::{ListHint, ListMessage};
+pub(crate) use moved::{use_moved, HELD};
+pub(crate) use own_width::own_width;
 pub use press_place::{use_press_place, PressPlace};
 pub use row_action::{RowAction, RowActionVariant};
 #[cfg(test)]

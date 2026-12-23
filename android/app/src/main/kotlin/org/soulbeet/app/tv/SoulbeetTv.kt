@@ -237,8 +237,10 @@ private fun TvSession(viewModel: MainViewModel, state: AppUiState, remote: TvHan
                 onNext = viewModel::skipNext,
             )
             else -> saved.SaveableStateProvider("browse") {
-                val library = remember(state.playlists, state.contextualMixes) {
-                    tvLibrary(state.playlists, state.contextualMixes)
+                val favorites = stringResource(R.string.android_library_cat_starred)
+                    .takeIf { state.starredTracks.isNotEmpty() }
+                val library = remember(state.playlists, state.contextualMixes, favorites) {
+                    tvLibrary(state.playlists, state.contextualMixes, favorites)
                 }
                 TvHome(
                     state = state,

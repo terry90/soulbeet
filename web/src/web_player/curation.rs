@@ -79,7 +79,7 @@ impl WebStudioContext {
     }
 
     /// The song plays on a device that cannot be reached. Then nothing is decided about it.
-    fn says_device_is_away(mut self, player: PlayerContext, track: &PlayerTrack) -> bool {
+    pub(super) fn says_device_is_away(mut self, player: PlayerContext, track: &PlayerTrack) -> bool {
         let Some(device) = player.waits_for_device_of(track) else {
             return false;
         };
@@ -145,7 +145,7 @@ impl WebStudioContext {
     }
 
     /// The song is a library song now, everywhere it is shown.
-    fn show_kept(
+    pub(super) fn show_kept(
         &mut self,
         player: PlayerContext,
         track: &PlayerTrack,
@@ -166,76 +166,11 @@ impl WebStudioContext {
         }
         let kept_id = ids.first().map_or("", String::as_str);
         if favorite {
-            self.sync_starred_list(track, kept_id, true, None);
+            self.hearts.write().changed_elsewhere();
+            self.place_in_favorites(track, kept_id, true, 0);
         }
         self.finalize_inspected_promoted_discovery(kept_id, &track.id, pick);
         self.prune_triage_entry(kept_id, pick);
-    }
-
-    fn star_track(
-        &mut self,
-        auth: Auth,
-        player: PlayerContext,
-        track: PlayerTrack,
-        starred: bool,
-    ) {
-        let song_id = track.id.clone();
-        if song_id.is_empty() {
-            return;
-        }
-        let mut studio = *self;
-        let req = StarTrackRequest {
-            song_id: song_id.clone(),
-            starred,
-            discovery_track_id: track.discovery_track_id.clone(),
-        };
-        player
-            .state_signal()
-            .write()
-            .apply_curation_update(&song_id, Some(starred), None, false);
-        studio.record_curation_override_with_discovery(&song_id, Some(starred), None, None);
-
-        let user = auth.peek_user_id();
-        spawn_forever(async move {
-            let sent = auth.call(api::curation_star(req)).await;
-            if auth.peek_user_id() != user || studio.decisions.is_gone() {
-                return;
-            }
-            match sent {
-                Ok(res) if res.promoted_discovery => {
-                    studio.show_kept(player, &track, &res.song_id, true);
-                }
-                Ok(res) => {
-                    let starred = res.starred.unwrap_or(starred);
-                    for id in song_ids(Some(&res.song_id), &song_id) {
-                        player
-                            .state_signal()
-                            .write()
-                            .apply_curation_update(&id, Some(starred), None, false);
-                        studio.record_curation_override_with_discovery(&id, Some(starred), None, None);
-                    }
-                    studio.sync_starred_list(&track, &song_id, starred, None);
-                    if starred {
-                        studio.decisions.say(current_translator().player_favorited());
-                    }
-                }
-                Err(e) => {
-                    player
-                        .state_signal()
-                        .write()
-                        .apply_curation_update(&song_id, Some(!starred), None, false);
-                    studio.record_curation_override_with_discovery(
-                        &song_id,
-                        Some(!starred),
-                        None,
-                        None,
-                    );
-                    let t = current_translator();
-                    let reason = friendly_error(&e);
-                    studio.show_toast(t.player_favorite_failed(&track.title, &reason));
-                }
-            }
-        });
     }
 
     pub fn rate_track(
@@ -308,22 +243,26 @@ impl WebStudioContext {
                         song_id.clone()
                     };
                     let final_rating = res.rating.unwrap_or(clamped_rating).min(5);
+                    // An open press on the heart is newer than this answer.
+                    let starred = res
+                        .starred
+                        .filter(|_| studio.hearts.peek().get(&effective_id).is_none());
                     if !effective_id.is_empty() {
                         player.state_signal().write().apply_curation_update(
                             &effective_id,
-                            res.starred,
+                            starred,
                             Some(final_rating),
                             false,
                         );
                         studio.record_curation_override(
                             &effective_id,
-                            res.starred,
+                            starred,
                             Some(final_rating),
                         );
                         let mut stars = studio.starred_tracks.write();
                         if let Some(slot) = stars.iter_mut().find(|t| t.id == effective_id) {
                             slot.rating = final_rating;
-                            if let Some(s) = res.starred {
+                            if let Some(s) = starred {
                                 slot.starred = s;
                             }
                         }
@@ -370,40 +309,7 @@ impl WebStudioContext {
         });
     }
 
-    fn sync_starred_list(
-        &mut self,
-        track: &PlayerTrack,
-        effective_id: &str,
-        starred: bool,
-        rating: Option<u8>,
-    ) {
-        if effective_id.is_empty() {
-            return;
-        }
-        let mut list = self.starred_tracks.write();
-        if starred {
-            if let Some(existing) = list.iter_mut().find(|t| t.id == effective_id) {
-                existing.starred = true;
-                if let Some(r) = rating {
-                    existing.rating = r.min(5);
-                }
-            } else {
-                let mut added = track.clone();
-                added.id = effective_id.to_string();
-                added.starred = true;
-                added.is_discovery = false;
-                added.discovery_track_id = None;
-                if let Some(r) = rating {
-                    added.rating = r.min(5);
-                }
-                list.insert(0, added);
-            }
-        } else {
-            list.retain(|t| t.id != effective_id);
-        }
-    }
-
-    fn prune_triage_entry(&mut self, song_id: &str, discovery_track_id: Option<&str>) {
+    pub(super) fn prune_triage_entry(&mut self, song_id: &str, discovery_track_id: Option<&str>) {
         self.triage_tracks.write().retain(|t| {
             let match_song = !song_id.is_empty() && t.song_id.as_deref() == Some(song_id);
             let match_disc = discovery_track_id

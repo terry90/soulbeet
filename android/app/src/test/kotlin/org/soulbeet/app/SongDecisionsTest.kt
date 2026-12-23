@@ -24,6 +24,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
 import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.core.FfiOutboxRow
+import org.soulbeet.core.HeartRefusal
+import org.soulbeet.core.RefusedHeart
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.SongDecisionLock.Companion.NEXT_SONG_LOCK_MS
 import org.soulbeet.media.SoulbeetMediaRepository
@@ -158,17 +160,32 @@ class SongDecisionsTest {
         screen.core.refusedMutations = listOf(
             FfiOutboxRow(1L, "key", "star", "song-a", "{}", 0L, 1L, "gone", 0L, true),
         )
-        screen.vm.giveBackRefusedKeeps()
+        screen.vm.showRefusedChanges(screen.core)
         assertTrue(screen.playback.isPendingDiscovery)
         assertFalse(screen.playback.isStarred)
         assertTrue(checkNotNull(screen.notice).isError)
         assertTrue(screen.notice?.message.orEmpty().contains("Paper Lanterns"))
 
-        screen.vm.giveBackRefusedKeeps()
+        screen.vm.showRefusedChanges(screen.core)
         passes(NEXT_SONG_LOCK_MS)
         screen.vm.decisions.decide(pick, SongDecision.KEEP)
         runCurrent()
         assertEquals("it can be decided again", 2, screen.core.enqueuedMutations.size)
+    }
+
+    @Test
+    fun aRefusedHeartOfADiscoverySongIsToldOnce() = runTest(testDispatcher) {
+        val screen = playing(pick)
+        screen.vm.decisions.decide(pick, SongDecision.FAVORITE_AND_KEEP)
+        advanceUntilIdle()
+        screen.core.refusedMutations = listOf(
+            FfiOutboxRow(1L, "key", "star", "song-a", "{}", 0L, 1L, "gone", 0L, true),
+        )
+        screen.core.refusedHearts = listOf(RefusedHeart("song-a", "Paper Lanterns", true, HeartRefusal.REFUSED))
+        screen.vm.showRefusedChanges(screen.core)
+        assertTrue(screen.playback.isPendingDiscovery)
+        assertFalse(screen.playback.isStarred)
+        assertEquals(1, screen.notice?.message.orEmpty().split("Paper Lanterns").size - 1)
     }
 
     @Test

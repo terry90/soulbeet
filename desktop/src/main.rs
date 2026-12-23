@@ -44,7 +44,7 @@ use crate::assets::StudioAssets;
 use crate::audio_mpv::ensure_c_numeric_locale;
 use crate::desktop_state::{
     fail_closed_guard_preview, play_inspected, use_desktop_studio, DesktopConfig,
-    DesktopLibraryTab, DesktopStudioProvider, PlaylistAddition,
+    DesktopStudioProvider, PlaylistAddition,
 };
 use crate::views::settings::{settings_commands, SettingsTarget};
 use crate::views::{
@@ -531,7 +531,7 @@ fn DesktopShell() -> Element {
                             StudioNavSection::Home => rsx! { HomeView {} },
                             StudioNavSection::Discover => rsx! { DiscoverView {} },
                             StudioNavSection::Search => rsx! { SearchView {} },
-                            StudioNavSection::Library => rsx! { LibraryView {} },
+                            StudioNavSection::Library => rsx! { LibraryView { settings: settings_target } },
                             StudioNavSection::Activity => rsx! { ActivityView {} },
                             StudioNavSection::Settings => rsx! { SettingsView { target: settings_target } },
                         }
@@ -818,7 +818,7 @@ fn DesktopShell() -> Element {
                         }
                         "nav.search" => studio.active_section.set(StudioNavSection::Search),
                         "nav.library" => studio.active_section.set(StudioNavSection::Library),
-                        "nav.library_care" => studio.open_library_tab(DesktopLibraryTab::Care),
+                        "nav.library_care" => studio.open_library_tab(ui::LibrarySection::Care),
                         "nav.activity" => studio.open_activity(ActivityTab::Transfers),
                         "nav.settings" => {
                             settings_target.set(None);

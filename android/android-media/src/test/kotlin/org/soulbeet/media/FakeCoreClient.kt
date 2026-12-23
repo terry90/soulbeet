@@ -361,6 +361,14 @@ open class FakeCoreClient : CoreClient {
     override suspend fun listArtists(): List<FfiArtist> = artistsById.values.toList()
     override suspend fun listPinnedTargets(): List<FfiPinState> = emptyList()
     override suspend fun listStarredTracks(): List<FfiTrack> = tracksById.values.filter { it.starred }
+    override suspend fun libraryInsights(): org.soulbeet.core.FfiLibraryInsights = throw UnsupportedOperationException()
+    override suspend fun hasSynced(): Boolean = true
+    override suspend fun hasMusicServer(): Boolean = true
+    override suspend fun takeRefusedHearts(): List<org.soulbeet.core.RefusedHeart> = emptyList()
+    override suspend fun takeRefusedDeletions(): List<org.soulbeet.core.RefusedDeletion> = emptyList()
+    override suspend fun takeHeartOffWithUndo(songId: String) = Unit
+    override suspend fun sendHeart(songId: String) = Unit
+    override suspend fun isHeartAhead(songId: String): Boolean = false
     override suspend fun listTracksByAlbum(albumId: String): List<FfiTrack> =
         tracksById.values.filter { it.albumId == albumId }
     override suspend fun listTracksByPlaylist(playlistId: String): List<FfiTrack> = emptyList()

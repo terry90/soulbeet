@@ -33,6 +33,8 @@ use crate::navidrome_web::{SubsonicAlbumSummary, SubsonicPlaylistSummary};
 use crate::views::active_translator;
 
 use super::connect::save_device_name;
+use super::favorites::FavoritesState;
+use super::hearts::Hearts;
 #[cfg(target_arch = "wasm32")]
 use super::mix_context::LIVE_WEATHER_LOCATION_KEY;
 use super::mix_context::{local_browser_hour, local_browser_weekday};
@@ -101,6 +103,10 @@ pub struct WebStudioContext {
     pub selected_playlist_id: Signal<Option<String>>,
     pub recent_albums: Signal<Vec<SubsonicAlbumSummary>>,
     pub starred_tracks: Signal<Vec<PlayerTrack>>,
+    pub favorites: Signal<FavoritesState>,
+    pub favorites_request: Signal<u64>,
+    /// Presses on hearts that the server has not settled yet.
+    pub hearts: Signal<Hearts>,
     pub triage_tracks: Signal<Vec<DiscoveryTrack>>,
     /// A failed first fetch must not classify every track as owned.
     pub triage_loaded_for: Signal<Option<String>>,
@@ -199,13 +205,16 @@ pub(super) fn spawn_with_state<T: 'static>(
 }
 
 impl WebStudioContext {
+    /// The favorites as every list shows and plays them, without what waits for Undo.
     pub fn use_starred_tracks(self) -> Rc<[PlayerTrack]> {
         use_memo(move || {
             let deleted = self.deleted_song_ids.read();
+            let leaving = self.pending_drops.read();
             self.starred_tracks
                 .read()
                 .iter()
                 .filter(|t| !deleted.contains(&t.id))
+                .filter(|t| !is_player_track_hidden_by_pending_drop(&leaving, t))
                 .cloned()
                 .map(|mut track| {
                     self.apply_curation_overrides(&mut track);
@@ -552,6 +561,8 @@ impl WebStudioContext {
         self.playlists.set(Vec::new());
         self.recent_albums.set(Vec::new());
         self.starred_tracks.set(Vec::new());
+        self.favorites.set(FavoritesState::default());
+        self.hearts.set(Hearts::default());
         self.pending_drops.set(PendingDropQueue::default());
         self.decisions.end_all();
         self.triage_tracks.set(Vec::new());
@@ -606,6 +617,8 @@ impl WebStudioContext {
         if song_id.is_empty() {
             return false;
         }
+        // An open press on the heart is newer. This may be the echo of the one before.
+        let starred = patch.starred.filter(|_| self.hearts.peek().get(song_id).is_none());
         let is_discovery = if patch.kept == Some(true) || patch.dropped == Some(true) {
             Some(false)
         } else {
@@ -613,7 +626,7 @@ impl WebStudioContext {
         };
         self.record_curation_override_with_discovery(
             song_id,
-            patch.starred,
+            starred,
             patch.rating,
             is_discovery,
         );
@@ -639,7 +652,7 @@ impl WebStudioContext {
                     if t.id != song_id {
                         return;
                     }
-                    if let Some(s) = patch.starred {
+                    if let Some(s) = starred {
                         t.starred = s;
                     }
                     if let Some(r) = patch.rating {
@@ -671,7 +684,7 @@ impl WebStudioContext {
         }
 
         // Prune immediately from starred list if unstarred or dropped.
-        if (patch.starred == Some(false) || patch.dropped == Some(true))
+        if (starred == Some(false) || patch.dropped == Some(true))
             && self.starred_tracks.peek().iter().any(|t| t.id == song_id)
         {
             self.starred_tracks.write().retain(|t| t.id != song_id);
