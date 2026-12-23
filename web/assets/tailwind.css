@@ -7675,11 +7675,13 @@ body {
   color: var(--beet-leaf-ink);
 }
 .beet-notice-label {
+  overflow-wrap: anywhere;
+}
+.beet-notice-check + .beet-notice-label {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  overflow-wrap: anywhere;
 }
 .beet-undo-page {
   position: relative;

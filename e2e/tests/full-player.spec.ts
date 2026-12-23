@@ -357,7 +357,7 @@ for (const [width, locale] of [[320, 'en'], [390, 'en'], [390, 'ru'], [1440, 'ru
 test.describe('in German', () => {
   test.use({ locale: 'de', viewport: { width: 390, height: 844 } });
 
-  test('a refusal speaks the language of the listener', async ({ context, page }) => {
+  test('a refusal speaks the language of the listener and is shown to its end', async ({ context, page }) => {
     const text = words('de');
     const said = (key: string) => page.getByText(
       text[key]!.replace('{title}', 'Paper Lanterns').replace('{error}', text['errors.try_again']!));
@@ -366,6 +366,7 @@ test.describe('in German', () => {
     server.refuses = true;
     await places(sheet).nth(2).click();
     await expect(said('player.keep_failed')).toBeVisible();
+    expect(await said('player.keep_failed').evaluate((node) => node.scrollHeight - node.clientHeight)).toBeLessThanOrEqual(1);
     server.refuses = false;
     await page.waitForTimeout(700);
     await places(sheet).nth(2).click();

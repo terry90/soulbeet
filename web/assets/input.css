@@ -741,12 +741,14 @@ body {
     color: var(--beet-leaf-ink);
 }
 
-.beet-notice-label {
+.beet-notice-label { overflow-wrap: anywhere; }
+
+/* What went wrong is shown whole, its end says what to do. */
+.beet-notice-check + .beet-notice-label {
     display: -webkit-box;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
-    overflow-wrap: anywhere;
 }
 
 /* The notice with Undo, 16px above whatever is lowest and fixed. It stands in the column of the
