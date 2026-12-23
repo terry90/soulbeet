@@ -1928,6 +1928,7 @@ impl WebStudioContext {
                 music_choice,
                 already_owned,
             }) => {
+                self.song_returned(&song_id);
                 let track = self.acquired_track(&request, song_id, codec);
                 self.acquired_songs.write().insert(key, track.clone());
                 // Music that was chosen in the meantime goes on.
@@ -1946,6 +1947,7 @@ impl WebStudioContext {
                 already_owned,
             }) => {
                 if let Some(song_id) = song_id {
+                    self.song_returned(&song_id);
                     let track = self.acquired_track(&request, song_id, codec);
                     self.acquired_songs.write().insert(key, track);
                 }

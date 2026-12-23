@@ -483,6 +483,10 @@ pub fn WebStudioProvider(children: Element) -> Element {
             spawn(studio.settle_waiting_removals(auth, player_ctx));
         }
     });
+    use_effect(move || {
+        studio.library_rev.read();
+        spawn(studio.find_returned(auth));
+    });
     // Media keys and the lock screen start music like the buttons of the page do.
     #[cfg(feature = "web")]
     {
@@ -718,11 +722,11 @@ pub fn WebStudioProvider(children: Element) -> Element {
                 let _ = engine.take_pending_restore();
                 player_host::clear_web_audio(engine);
             }
+            studio.leave_removals(auth, &listener.peek());
             undo.withdraw_all();
             listener.set(current_uid.clone().unwrap_or_default());
             ratings.forget_all();
             dispatcher.call(PlayerCommand::ClearQueue);
-            studio.leave_removals(auth, &listener.peek());
             let mut s = studio;
             s.reset_session_slices();
             let next = boot_gen.peek().wrapping_add(1);

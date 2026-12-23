@@ -1,7 +1,8 @@
-// A deletion that got no answer.
+// A deletion that got no answer, and deleted songs that come back.
 
 import { expect, type Page, test } from '@playwright/test';
 import { deleteSong, openLibrary, row } from '../helpers/library.js';
+import { answerUpdates } from '../helpers/updates.js';
 
 const said = (page: Page) => page.locator('#soulbeet-notice');
 
@@ -33,4 +34,24 @@ test('a song that is still there after a lost answer stays hidden until the serv
   await expect(page.getByText('“Song 2” wasn’t deleted')).toBeVisible({ timeout: 12_000 });
   await expect(row(page, 'Song 2')).toHaveCount(1);
   expect(library.calls, 'it is never sent again').toHaveLength(1);
+});
+
+test('a deleted song shows again as soon as it is back in the library', async ({ context, page }) => {
+  const updates = await answerUpdates(page);
+  updates.list([]);
+  const library = await openLibrary(context, page);
+  await page.goto('/album/night');
+  await deleteSong(page, 'Song 2');
+  await expect.poll(() => library.gone.has('s2'), { timeout: 9_000 }).toBe(true);
+  let rev = 1_000;
+  const changed = () => updates.send({ DomainChanged: { domain: 'library', rev: ++rev } });
+  changed();
+  await page.waitForTimeout(1_500);
+  await expect(row(page, 'Song 1')).toHaveCount(1);
+  await expect(row(page, 'Song 2')).toHaveCount(0);
+
+  // Another device has downloaded it.
+  library.gone.delete('s2');
+  changed();
+  await expect(row(page, 'Song 2')).toHaveCount(1);
 });

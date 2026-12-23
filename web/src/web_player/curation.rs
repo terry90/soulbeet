@@ -919,6 +919,45 @@ impl WebStudioContext {
         self.notify_mix_drop_committed(song_id, None);
     }
 
+    /// Shows the song again everywhere. Navidrome gives a file that comes back its old ID.
+    pub(super) fn song_returned(&mut self, song_id: &str) {
+        if self.deleted_song_ids.peek().iter().any(|id| id == song_id) {
+            self.deleted_song_ids.write().retain(|id| id != song_id);
+        }
+    }
+
+    /// The Library has changed. What was deleted here can be in it again, from wherever it came.
+    pub(super) async fn find_returned(mut self, auth: Auth) {
+        let change = *self.library_rev.peek();
+        let songs = self.deleted_song_ids.peek().clone();
+        for song_id in songs.iter().rev() {
+            if self.pending_drops.peek().is_hidden(song_id) {
+                continue;
+            }
+            let there = server_still_has(auth, song_id).await;
+            if *self.library_rev.peek() != change {
+                return;
+            }
+            // It can have been deleted again meanwhile.
+            if there == Some(true) && !self.pending_drops.peek().is_hidden(song_id) {
+                self.song_returned(song_id);
+            }
+        }
+        let albums = self.deleted_album_ids.peek().clone();
+        for album_id in albums.iter().rev() {
+            let found = auth.call(api::curation_album_guard_preview(album_id.clone())).await;
+            if *self.library_rev.peek() != change {
+                return;
+            }
+            let there = found.is_ok_and(|album| {
+                album.deletable_tracks + album.pending_discovery_tracks + album.protected_tracks > 0
+            });
+            if there {
+                self.deleted_album_ids.write().retain(|id| id != album_id);
+            }
+        }
+    }
+
     pub fn mark_song_deleted(&mut self, song_id: &str) {
         if song_id.is_empty() {
             return;
