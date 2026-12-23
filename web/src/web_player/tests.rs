@@ -1302,12 +1302,9 @@ fn claim_active_suppression_and_playback_updated_prevent_snap_back() {
     };
 
     // 1. User clicks ClaimActive while desktop-1 is active -> suppress auto-remote for desktop-1.
-    let suppressed = resolve_claim_active_suppression(
-        &[desktop_active.clone(), web_idle.clone()],
-        "web-1",
-        Some("desktop-1"),
-    );
-    assert_eq!(suppressed.as_deref(), Some("desktop-1"));
+    let mut left = ui::LeftDevices::default();
+    left.leave(&[desktop_active.clone(), web_idle.clone()], "web-1", Some("desktop-1"));
+    assert!(left.has("desktop-1"));
 
     // 2. In-flight PlaybackUpdated from desktop-1 before DeviceList confirms ClaimActive:
     //    blocked by suppression!
@@ -1317,7 +1314,7 @@ fn claim_active_suppression_and_playback_updated_prevent_snap_back() {
         &desktop_active,
         &playing_snap,
         false,
-        suppressed.as_deref(),
+        &left,
     ));
 
     // 3. Server sends DeviceList confirming active_device_id == web-1 -> active_remote is None
@@ -1326,14 +1323,10 @@ fn claim_active_suppression_and_playback_updated_prevent_snap_back() {
     desktop_inactive.is_active = false;
     let mut web_active = web_idle.clone();
     web_active.is_active = true;
-    assert!(
-        resolve_active_remote_device(
-            &[desktop_inactive.clone(), web_active],
-            Some("web-1"),
-            "web-1"
-        )
-        .is_none()
-    );
+    let confirmed = [desktop_inactive.clone(), web_active];
+    assert!(resolve_active_remote_device(&confirmed, Some("web-1"), "web-1").is_none());
+    left.hear(&confirmed);
+    assert_eq!(left, ui::LeftDevices::default());
 
     // 4. Late in-flight PlaybackUpdated { is_playing: true } from non-active desktop-1
     //    (awaiting pause ack) even after suppression cleared -> blocked because !dev.is_active!
@@ -1343,7 +1336,7 @@ fn claim_active_suppression_and_playback_updated_prevent_snap_back() {
         &desktop_inactive,
         &playing_snap,
         false,
-        None,
+        &left,
     ));
 
     // 5. Genuine active remote device playing without suppression -> auto-enters Remote Control Mode.
@@ -1353,7 +1346,7 @@ fn claim_active_suppression_and_playback_updated_prevent_snap_back() {
         &desktop_active,
         &playing_snap,
         false,
-        None,
+        &left,
     ));
 }
 

@@ -429,7 +429,10 @@ impl WebStudioContext {
 
     /// For a library song the delete guard asks first.
     fn ask_to_remove(&mut self, auth: Auth, track: PlayerTrack) {
-        if track.id.is_empty() || self.pending_drops.peek().waits(&PendingDropItem::from(&track)) {
+        if track.id.is_empty()
+            || self.decisions.is_locked()
+            || self.pending_drops.peek().waits(&PendingDropItem::from(&track))
+        {
             return;
         }
         let mut studio = *self;

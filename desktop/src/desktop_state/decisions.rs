@@ -190,7 +190,10 @@ impl DesktopStudio {
 
     /// For a library song the delete guard asks first, and allows nothing while it still loads.
     fn ask_to_remove(&mut self, track: PlayerTrack) {
-        if track.id.is_empty() || self.pending_drops.peek().waits(&PendingDropItem::from(&track)) {
+        if track.id.is_empty()
+            || self.decisions.is_locked()
+            || self.pending_drops.peek().waits(&PendingDropItem::from(&track))
+        {
             return;
         }
         let checking = self.settings_translator().guard_inspecting_protection();

@@ -231,6 +231,42 @@ struct Shown {
     turn: u32,
 }
 
+/// The song a press on a group of buttons began on. Another one can come into their places before
+/// the press ends.
+#[derive(Clone, Copy)]
+pub(super) struct PressedOn {
+    song: CopyValue<Option<DecisionSong>>,
+    decisions: Option<Decisions>,
+}
+
+pub(super) fn use_pressed_on() -> PressedOn {
+    use_hook(|| PressedOn { song: CopyValue::new(None), decisions: try_consume_context() })
+}
+
+impl PressedOn {
+    pub(super) fn begins(mut self, song: &DecisionSong) {
+        self.song.set(Some(song.clone()));
+    }
+
+    /// A key that is held down is one press.
+    pub(super) fn begins_by_key(self, evt: &KeyboardEvent, song: &DecisionSong) {
+        if evt.key() != Key::Enter && evt.key() != Key::Character(" ".into()) {
+            return;
+        }
+        if evt.is_auto_repeating() {
+            evt.prevent_default();
+        } else {
+            self.begins(song);
+        }
+    }
+
+    /// The press ends on the song that stands there now, and no other one has just come.
+    pub(super) fn counts_for(mut self, song: &DecisionSong) -> bool {
+        self.song.take().is_none_or(|began| began.is(&song.ids))
+            && !self.decisions.is_some_and(Decisions::is_locked)
+    }
+}
+
 #[component]
 pub fn DiscoveryDecision(
     /// The song this place shows. A press that began on another one does nothing.
@@ -316,7 +352,7 @@ fn DecisionButtons(
 ) -> Element {
     let t = use_i18n();
     let decisions = use_hook(try_consume_context::<Decisions>);
-    let mut pressed_on = use_hook(|| CopyValue::new(None::<DecisionSong>));
+    let pressed_on = use_pressed_on();
     let mut last_press = use_hook(|| CopyValue::new([0u64; 3]));
     let mut mounted = use_hook(|| CopyValue::new([None::<Rc<MountedData>>, None, None]));
     // The place with the focus, and when the focus went.
@@ -353,14 +389,13 @@ fn DecisionButtons(
     let press = use_callback({
         let song = song.clone();
         move |(at, face, off): (usize, Face, bool)| {
-            let began_on = pressed_on.take();
+            let counts = pressed_on.counts_for(&song);
             let now = monotonic_ms();
             let before = std::mem::replace(&mut last_press.write()[at], now);
             let Some(decision) = face.decision().filter(|_| !off) else {
                 return;
             };
-            if began_on.is_some_and(|began| !began.is(&song.ids))
-                || decisions.is_some_and(Decisions::is_locked)
+            if !counts
                 || (decision == SongDecision::Radio && now.saturating_sub(before) < SAME_PLACE_MS)
             {
                 return;
@@ -396,19 +431,9 @@ fn DecisionButtons(
             },
             onpointerdown: {
                 let song = song.clone();
-                move |_| pressed_on.set(Some(song.clone()))
+                move |_| pressed_on.begins(&song)
             },
-            onkeydown: move |evt: KeyboardEvent| {
-                let presses = evt.key() == Key::Enter || evt.key() == Key::Character(" ".into());
-                if presses {
-                    // A key that is held down is one press.
-                    if evt.is_auto_repeating() {
-                        evt.prevent_default();
-                    } else {
-                        pressed_on.set(Some(song.clone()));
-                    }
-                }
-            },
+            onkeydown: move |evt: KeyboardEvent| pressed_on.begins_by_key(&evt, &song),
             for (at, (face, says)) in faces.into_iter().zip(place_words).enumerate() {
                 if let Some(face) = face {
                     {

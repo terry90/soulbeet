@@ -1855,13 +1855,13 @@ pub fn should_auto_enter_remote_control(
     active_device_id: Option<&str>,
     local_device_id: &str,
     local_is_active: bool,
-    dismissed_for: Option<&str>,
+    left: &ui::LeftDevices,
 ) -> Option<String> {
     if local_is_active {
         return None;
     }
     let remote_id = active_device_id?;
-    if remote_id == local_device_id || dismissed_for == Some(remote_id) {
+    if remote_id == local_device_id || left.has(remote_id) {
         return None;
     }
     let remote_has_session = devices.iter().any(|dev| {
@@ -2548,8 +2548,10 @@ pub struct DesktopStudio {
     pub saved_local_player: Signal<Option<SavedLocalPlayerState>>,
     pub remote_queue_offset: Signal<usize>,
     told_curation: Signal<ToldCuration>,
-    pub auto_control_dismissed_for: Signal<Option<String>>,
-    pub last_seen_active_device_id: Signal<Option<String>>,
+    left_devices: Signal<ui::LeftDevices>,
+    /// The controlled device as it was before it left the list.
+    last_seen_device: Signal<Option<ConnectDevice>>,
+    taken_music: Signal<Option<ui::TakenMusic>>,
     pub guard_modal_track: Signal<Option<PlayerTrack>>,
     pub guard_preview: Signal<Option<DeleteGuardPreview>>,
     pub guard_loading: Signal<bool>,
@@ -3661,7 +3663,7 @@ impl DesktopStudio {
         }
         let controlled_target = self.controlled_device_id.peek().clone();
         if let Some(target_id) = controlled_target {
-            self.handle_remote_player_command(player, target_id, cmd);
+            self.press_while_controlling(player, target_id, cmd);
             return;
         }
         self.apply_local_player_command(player, cmd);
@@ -3702,17 +3704,6 @@ impl DesktopStudio {
             .or_else(|| player.state_signal().peek().remote_device_name.clone())
             .unwrap_or_else(|| "remote device".to_string());
         let now_ms = Utc::now().timestamp_millis();
-
-        if let PlayerCommand::RemoveTrackFromQueue(ref id) = cmd {
-            if player.state_signal().peek().copies_of(id).is_empty() {
-                return;
-            }
-        }
-        if cmd.goes_to_device() && !self.reaches_device(&target_id) {
-            let t = self.settings_translator();
-            self.notices.show(t.player_connect_not_reached(&remote_name));
-            return;
-        }
 
         match cmd {
             PlayerCommand::PlayTrack(track) => {
@@ -4912,8 +4903,8 @@ impl DesktopStudio {
             self.transfers_supervisor_running
                 .peek()
                 .store(false, Ordering::SeqCst);
-            self.auto_control_dismissed_for.set(None);
-            self.last_seen_active_device_id.set(None);
+            self.left_devices.write().clear();
+            self.taken_music.set(None);
             if self.controlled_device_id.peek().is_some() {
                 self.exit_remote_control_mode(player, true);
             }
@@ -5030,25 +5021,14 @@ impl DesktopStudio {
                 if player.state_signal().peek().active_device_name != active_name {
                     player.state_signal().write().active_device_name = active_name;
                 }
+                studio.keep_last_seen();
                 if !connect_devices_visibly_equal(&studio.connect_devices.peek(), &next_devices) {
                     studio.connect_devices.set(next_devices.clone());
                 }
 
-                // Clear manual dismissal if active_device_id changed to another device, cleared,
-                // or confirmed this desktop device as active.
+                studio.left_devices.write().hear(&next_devices);
+                studio.stop_taken_music(player, &core, my_gen);
                 let local_device_id = studio.config.peek().device_id.clone();
-                let prev_active_id = studio.last_seen_active_device_id.peek().clone();
-                if active_id != prev_active_id {
-                    if studio.auto_control_dismissed_for.peek().as_deref() != active_id.as_deref() {
-                        studio.auto_control_dismissed_for.set(None);
-                    }
-                    studio.last_seen_active_device_id.set(active_id.clone());
-                }
-                if active_id.as_deref() == Some(local_device_id.as_str())
-                    && studio.auto_control_dismissed_for.peek().is_some()
-                {
-                    studio.auto_control_dismissed_for.set(None);
-                }
 
                 // Reconcile Remote Control Mode with the live Connect device list.
                 let current_controlled = studio.controlled_device_id.peek().clone();
@@ -5061,14 +5041,14 @@ impl DesktopStudio {
                     }
                 } else {
                     let local_is_active = player.state_signal().peek().status.is_active();
-                    let dismissed = studio.auto_control_dismissed_for.peek().clone();
-                    if let Some(remote_active_id) = should_auto_enter_remote_control(
+                    let entered = should_auto_enter_remote_control(
                         &next_devices,
                         active_id.as_deref(),
                         &local_device_id,
                         local_is_active,
-                        dismissed.as_deref(),
-                    ) {
+                        &studio.left_devices.peek(),
+                    );
+                    if let Some(remote_active_id) = entered {
                         studio.enter_remote_control_mode(
                             player,
                             remote_active_id,
@@ -5126,7 +5106,15 @@ impl DesktopStudio {
                     }
                     ev_res = event_rx.recv() => {
                         match ev_res {
-                            Ok(ConnectServerEventDto::Command { command, .. }) => {
+                            Ok(ConnectServerEventDto::Command { from_device_id, command }) => {
+                                if matches!(command, ConnectCommandDto::Pause)
+                                    && ui::TakenMusic::holds_pause_of(
+                                        &mut studio.taken_music.write(),
+                                        &from_device_id,
+                                    )
+                                {
+                                    continue;
+                                }
                                 apply_connect_command(
                                     studio,
                                     player,
@@ -7443,6 +7431,7 @@ impl DesktopStudio {
         let Some(target_dev) = devices.iter().find(|d| d.device_id == target_device_id) else {
             return;
         };
+        self.decisions.player_changed();
         // Cancel any in-flight incoming Connect command hydration so it cannot clobber
         // Remote Control Mode once the user enters or switches controlled devices.
         self.connect_cmd_gen.peek().fetch_add(1, Ordering::SeqCst);
@@ -7480,6 +7469,7 @@ impl DesktopStudio {
     }
 
     pub fn exit_remote_control_mode(&mut self, mut player: PlayerContext, restore_local: bool) {
+        self.decisions.player_changed();
         self.controlled_device_id.set(None);
         self.remote_queue_offset.set(0);
         let saved = self.saved_local_player.write().take();
@@ -7519,33 +7509,10 @@ impl DesktopStudio {
 
     pub fn set_controlled_device(&mut self, player: PlayerContext, target: Option<String>) {
         let local_id = self.config.peek().device_id.clone();
-        match target {
-            None => {
-                let active_remote = self
-                    .connect_devices
-                    .peek()
-                    .iter()
-                    .find(|d| d.is_active && d.device_id != local_id)
-                    .map(|d| d.device_id.clone());
-                self.auto_control_dismissed_for.set(active_remote);
-                if self.controlled_device_id.peek().is_some() {
-                    self.exit_remote_control_mode(player, true);
-                }
-            }
-            Some(target_id) if target_id == local_id => {
-                let active_remote = self
-                    .connect_devices
-                    .peek()
-                    .iter()
-                    .find(|d| d.is_active && d.device_id != local_id)
-                    .map(|d| d.device_id.clone());
-                self.auto_control_dismissed_for.set(active_remote);
-                if self.controlled_device_id.peek().is_some() {
-                    self.exit_remote_control_mode(player, true);
-                }
-            }
+        match target.filter(|id| *id != local_id) {
+            None => self.leave_control(player),
             Some(target_id) => {
-                self.auto_control_dismissed_for.set(None);
+                self.left_devices.write().clear();
                 let devices = self.connect_devices.peek().clone();
                 if let Some(dev) = devices.iter().find(|d| d.device_id == target_id) {
                     let dev_name = dev.name.clone();
@@ -7672,21 +7639,12 @@ impl DesktopStudio {
     }
 
     pub fn claim_connect_active(&mut self, player: PlayerContext) {
-        let local_id = self.config.peek().device_id.clone();
-        let active_remote = self
-            .connect_devices
-            .peek()
-            .iter()
-            .find(|d| d.is_active && d.device_id != local_id)
-            .map(|d| d.device_id.clone())
-            .or_else(|| self.controlled_device_id.peek().clone());
-        // Dismiss auto-entry for the currently active remote device until DeviceList confirms
-        // `active_device_id == local_id`, preventing in-flight frames from snapping Desktop back
-        // into Remote Control Mode.
-        self.auto_control_dismissed_for.set(active_remote);
-        if self.controlled_device_id.peek().is_some() {
-            self.exit_remote_control_mode(player, true);
+        if player.state_signal().peek().remote_away {
+            self.bring_last_seen_here(player);
+            return;
         }
+        // In-flight frames of the active device must not take control again.
+        self.leave_control(player);
         let Some(core) = self.core.peek().clone() else {
             return;
         };
@@ -7770,7 +7728,7 @@ impl DesktopStudio {
             }
             found_name
         };
-        self.auto_control_dismissed_for.set(None);
+        self.left_devices.write().clear();
         let devices_now = self.connect_devices.peek().clone();
         self.enter_remote_control_mode(player, target_device_id.clone(), &devices_now);
 
@@ -8032,8 +7990,9 @@ impl DesktopStudio {
         self.controlled_device_id.set(None);
         self.saved_local_player.set(None);
         self.remote_queue_offset.set(0);
-        self.auto_control_dismissed_for.set(None);
-        self.last_seen_active_device_id.set(None);
+        self.left_devices.write().clear();
+        self.last_seen_device.set(None);
+        self.taken_music.set(None);
         {
             let mut st_sig = player.state_signal();
             let mut w = st_sig.write();
@@ -9091,7 +9050,7 @@ fn dispatch_connect_edits(
         return;
     }
     if studio.controlled_device_id.peek().is_some() {
-        studio.auto_control_dismissed_for.set(None);
+        studio.left_devices.write().clear();
         studio.exit_remote_control_mode(player, true);
     }
     for cmd in edits {
@@ -9252,7 +9211,7 @@ fn apply_connect_command(
                     return;
                 }
                 if cur_controlled.is_some() {
-                    studio.auto_control_dismissed_for.set(None);
+                    studio.left_devices.write().clear();
                     studio.exit_remote_control_mode(player, true);
                 }
                 studio.apply_local_player_command(player, PlayerCommand::ReplaceUpcoming { tracks });
@@ -9293,7 +9252,7 @@ fn apply_connect_command(
                     return;
                 }
                 if cur_controlled.is_some() {
-                    studio.auto_control_dismissed_for.set(None);
+                    studio.left_devices.write().clear();
                     studio.exit_remote_control_mode(player, false);
                 }
                 let current = queue.get(idx).cloned();
@@ -9383,7 +9342,7 @@ fn apply_connect_command(
                     return;
                 }
                 if cur_controlled.is_some() {
-                    studio.auto_control_dismissed_for.set(None);
+                    studio.left_devices.write().clear();
                     studio.exit_remote_control_mode(player, false);
                 }
                 if snapshot.is_pending_discovery {
@@ -9466,7 +9425,7 @@ fn apply_connect_command(
         }
         other_sync_cmd => {
             if studio.controlled_device_id.peek().is_some() {
-                studio.auto_control_dismissed_for.set(None);
+                studio.left_devices.write().clear();
                 studio.exit_remote_control_mode(player, true);
             }
             match other_sync_cmd {
@@ -9643,8 +9602,9 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let saved_local_player = use_signal(|| None::<SavedLocalPlayerState>);
     let remote_queue_offset = use_signal(|| 0usize);
     let told_curation = use_signal(ToldCuration::default);
-    let auto_control_dismissed_for = use_signal(|| None::<String>);
-    let last_seen_active_device_id = use_signal(|| None::<String>);
+    let left_devices = use_signal(ui::LeftDevices::default);
+    let last_seen_device = use_signal(|| None::<ConnectDevice>);
+    let taken_music = use_signal(|| None::<ui::TakenMusic>);
     let guard_modal_track = use_signal(|| None::<PlayerTrack>);
     let guard_preview = use_signal(|| None::<DeleteGuardPreview>);
     let guard_loading = use_signal(|| false);
@@ -9827,8 +9787,9 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         saved_local_player,
         remote_queue_offset,
         told_curation,
-        auto_control_dismissed_for,
-        last_seen_active_device_id,
+        left_devices,
+        last_seen_device,
+        taken_music,
         guard_modal_track,
         guard_preview,
         guard_loading,
@@ -11116,7 +11077,7 @@ mod tests {
                 Some("web-1"),
                 "desk-1",
                 false,
-                None,
+                &Default::default(),
             ),
             None
         );
@@ -11131,7 +11092,7 @@ mod tests {
                 Some("web-1"),
                 "desk-1",
                 false,
-                None,
+                &Default::default(),
             ),
             None
         );
@@ -11145,19 +11106,21 @@ mod tests {
                 Some("web-1"),
                 "desk-1",
                 false,
-                None,
+                &Default::default(),
             ),
             Some("web-1".to_string())
         );
 
         // Respects dismissal (e.g. during ClaimActive) and active local playback.
+        let mut left = ui::LeftDevices::default();
+        left.leave(&[], "desk-1", Some("web-1"));
         assert_eq!(
             should_auto_enter_remote_control(
                 std::slice::from_ref(&paused_loaded),
                 Some("web-1"),
                 "desk-1",
                 false,
-                Some("web-1"),
+                &left,
             ),
             None
         );
@@ -11167,7 +11130,7 @@ mod tests {
                 Some("web-1"),
                 "desk-1",
                 true,
-                None,
+                &Default::default(),
             ),
             None
         );

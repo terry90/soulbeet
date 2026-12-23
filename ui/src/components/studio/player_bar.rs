@@ -17,7 +17,7 @@ use crate::{
     SongDecision, StarStrip, StarStripSize,
 };
 
-use super::discovery_decision::DecisionRuler;
+use super::discovery_decision::{use_pressed_on, DecisionRuler};
 use super::now_playing::NowPlayingSheet;
 use super::playback_failure::{
     PlayButton, PlaybackActionPill, PlaybackFailureAnnouncer, PlaybackNoticeLine,
@@ -575,6 +575,44 @@ pub(super) fn ConnectEqBars() -> Element {
     }
 }
 
+/// The two ways back to this device while another one is controlled.
+#[component]
+fn BackHereButtons(
+    /// A device is controlled.
+    leaves: bool,
+    /// The music is not here.
+    plays_here: bool,
+    on_control_device: Option<EventHandler<Option<String>>>,
+    on_claim_active_device: Option<EventHandler<()>>,
+    on_close: EventHandler<()>,
+) -> Element {
+    let t = use_i18n();
+    rsx! {
+        if let Some(control) = on_control_device.filter(|_| leaves) {
+            button {
+                r#type: "button",
+                class: "h-7 px-2 rounded-full border border-beet-border-strong bg-beet-surface text-[11px] font-medium text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer transition-colors",
+                onclick: move |_| {
+                    control.call(None);
+                    on_close.call(());
+                },
+                "{t.player_local()}"
+            }
+        }
+        if let Some(claim) = on_claim_active_device.filter(|_| plays_here) {
+            button {
+                r#type: "button",
+                class: "h-7 px-2.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[11px] font-semibold hover:brightness-105 cursor-pointer transition-[filter]",
+                onclick: move |_| {
+                    claim.call(());
+                    on_close.call(());
+                },
+                "{t.player_play_here()}"
+            }
+        }
+    }
+}
+
 /// Shared Connect device switcher body used inside both the desktop popover and the mobile sheet.
 #[component]
 fn ConnectDeviceListBody(
@@ -625,6 +663,17 @@ fn ConnectDeviceListBody(
                 } else {
                     p { class: "text-[12px] text-beet-text-tertiary py-2",
                         "{t.player_connect_connecting()}"
+                    }
+                }
+                if has_remote_controlled {
+                    div { class: "flex items-center justify-end gap-1",
+                        BackHereButtons {
+                            leaves: true,
+                            plays_here: true,
+                            on_control_device,
+                            on_claim_active_device,
+                            on_close,
+                        }
                     }
                 }
             } else {
@@ -767,42 +816,14 @@ fn ConnectDeviceListBody(
                                                     }
                                                 }
                                                 div { class: "flex items-center gap-1 shrink-0",
-                                                    if has_remote_controlled {
-                                                        if let Some(cb) = &on_control_device {
-                                                            {
-                                                                let cb = *cb;
-                                                                rsx! {
-                                                                    button {
-                                                                        r#type: "button",
-                                                                        class: "h-7 px-2 rounded-full border border-beet-border-strong bg-beet-surface text-[11px] font-medium text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer transition-colors",
-                                                                        onclick: move |_| {
-                                                                            cb.call(None);
-                                                                            on_close.call(());
-                                                                        },
-                                                                        "{t.player_local()}"
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
+                                                    BackHereButtons {
+                                                        leaves: has_remote_controlled,
+                                                        plays_here: !dev.is_active || has_remote_controlled,
+                                                        on_control_device,
+                                                        on_claim_active_device,
+                                                        on_close,
                                                     }
-                                                    if !dev.is_active || has_remote_controlled {
-                                                        if let Some(cb) = &on_claim_active_device {
-                                                            {
-                                                                let cb = *cb;
-                                                                rsx! {
-                                                                    button {
-                                                                        r#type: "button",
-                                                                        class: "h-7 px-2.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[11px] font-semibold hover:brightness-105 cursor-pointer transition-[filter]",
-                                                                        onclick: move |_| {
-                                                                            cb.call(());
-                                                                            on_close.call(());
-                                                                        },
-                                                                        "{t.player_play_here()}"
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                    } else {
+                                                    if dev.is_active && !has_remote_controlled {
                                                         span { class: "tabular-nums-mono text-[10px] font-semibold text-beet-leaf-text px-1.5 py-0.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/30",
                                                             "{t.player_connect_active_badge()}"
                                                         }
@@ -983,6 +1004,7 @@ pub fn StudioPlayerBar(
         }
     }
     let mut failed_art = use_signal(|| None::<String>);
+    let pressed_on = use_pressed_on();
 
     let current = state.current_track.clone();
     let has_track = current.is_some();
@@ -1338,7 +1360,16 @@ pub fn StudioPlayerBar(
             // ================================================================
             div { class: "hidden sm:flex items-center justify-between gap-2 w-full md:contents",
             // LEFT (30-32%): Artwork, Title/Artist, compact Discovery pill, Context-Aware Curation
-            div { class: "flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1 md:w-[30%] lg:w-[32%] md:flex-none",
+            div {
+                class: "flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1 md:w-[30%] lg:w-[32%] md:flex-none",
+                onpointerdown: {
+                    let song = current.as_ref().map(DecisionSong::from).unwrap_or_default();
+                    move |_| pressed_on.begins(&song)
+                },
+                onkeydown: {
+                    let song = current.as_ref().map(DecisionSong::from).unwrap_or_default();
+                    move |evt: KeyboardEvent| pressed_on.begins_by_key(&evt, &song)
+                },
                 // Cover Art (44px on tablet, 52px on desktop)
                 button {
                     r#type: "button",
@@ -1381,11 +1412,25 @@ pub fn StudioPlayerBar(
                 // Track Meta
                 if let Some(track) = current.clone() {
                     {
-                        let track_keep = track.clone();
-                        let track_drop = track.clone();
-                        let track_star = track.clone();
-                        let track_rate_inline = track.clone();
-                        let track_radio = track.clone();
+                        let song = DecisionSong::from(&track);
+                        let rate = {
+                            let (track, song) = (track.clone(), song.clone());
+                            move |rating| {
+                                if pressed_on.counts_for(&song) {
+                                    on_rate.call((track.clone(), rating));
+                                }
+                            }
+                        };
+                        let decide = {
+                            let track = track.clone();
+                            move |decision| {
+                                if pressed_on.counts_for(&song) {
+                                    on_decide.call((track.clone(), decision));
+                                }
+                            }
+                        };
+                        let (drop, keep, favorite) = (decide.clone(), decide.clone(), decide.clone());
+                        let (radio, remove) = (decide.clone(), decide);
                         let artist_for_click = track.artist.clone();
                         let track_share = track.clone();
                         let is_starred = track.starred;
@@ -1458,7 +1503,7 @@ pub fn StudioPlayerBar(
                                                     allow_clear: true,
                                                     aria_label: t.player_rate_track(&track.title),
                                                     on_rate: move |r| {
-                                                        on_rate.call((track_rate_inline.clone(), r));
+                                                        rate(r);
                                                         rating_popover_open.set(false);
                                                     },
                                                 }
@@ -1549,7 +1594,7 @@ pub fn StudioPlayerBar(
                                         aria_label: "{t.player_drop_discovery_aria()}",
                                         aria_disabled: off.then_some("true"),
                                         class: "aria-disabled:opacity-40 aria-disabled:pointer-events-none w-8 h-8 rounded-full inline-flex items-center justify-center bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-beet-text-primary cursor-pointer transition-colors",
-                                        onclick: move |_| on_decide.call((track_drop.clone(), SongDecision::Drop)),
+                                        onclick: move |_| drop(SongDecision::Drop),
                                         IconThumbsDown { size: 14 }
                                     }
                                     button {
@@ -1558,7 +1603,7 @@ pub fn StudioPlayerBar(
                                         aria_label: "{t.player_keep_discovery_aria()}",
                                         aria_disabled: off.then_some("true"),
                                         class: "aria-disabled:opacity-40 aria-disabled:pointer-events-none w-8 h-8 2xl:w-auto 2xl:px-3 rounded-full inline-flex items-center justify-center gap-1.5 bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold hover:brightness-105 cursor-pointer transition-[filter]",
-                                        onclick: move |_| on_decide.call((track_keep.clone(), SongDecision::Keep)),
+                                        onclick: move |_| keep(SongDecision::Keep),
                                         IconCheck { size: 14 }
                                         span { class: "hidden 2xl:inline", "{t.player_keep()}" }
                                     }
@@ -1574,7 +1619,7 @@ pub fn StudioPlayerBar(
                                         } else {
                                             "aria-disabled:opacity-40 aria-disabled:pointer-events-none w-8 h-8 rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-accent-text hover:bg-beet-surface-high cursor-pointer transition-colors"
                                         },
-                                        onclick: move |_| on_decide.call((track_star.clone(), SongDecision::Favorite(!is_starred))),
+                                        onclick: move |_| favorite(SongDecision::Favorite(!is_starred)),
                                         IconHeart { size: 16, filled: is_starred }
                                     }
                                     button {
@@ -1582,7 +1627,7 @@ pub fn StudioPlayerBar(
                                         title: "{t.player_start_track_radio_shortcut()}",
                                         aria_label: "{t.player_start_track_radio()}",
                                         class: "hidden xl:inline-flex w-8 h-8 rounded-[8px] items-center justify-center text-beet-text-tertiary hover:text-beet-accent-text hover:bg-beet-surface-high cursor-pointer transition-colors",
-                                        onclick: move |_| on_decide.call((track_radio.clone(), SongDecision::Radio)),
+                                        onclick: move |_| radio(SongDecision::Radio),
                                         IconRadio { size: 15 }
                                     }
                                     if !track.is_discovery && !track.id.is_empty() {
@@ -1602,7 +1647,7 @@ pub fn StudioPlayerBar(
                                         title: "{t.player_remove_from_library_shortcut()}",
                                         aria_label: "{t.player_remove_track_from_library_aria()}",
                                         class: "hidden 2xl:inline-flex w-8 h-8 rounded-[8px] items-center justify-center text-beet-text-tertiary hover:text-beet-crimson-text hover:bg-beet-crimson-surface cursor-pointer transition-colors",
-                                        onclick: move |_| on_decide.call((track_drop.clone(), SongDecision::Remove)),
+                                        onclick: move |_| remove(SongDecision::Remove),
                                         IconTrash2 { size: 15 }
                                     }
                                 }
@@ -1934,7 +1979,12 @@ fn drawer_toggle_class(active: bool, display: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
+    use dioxus::core::ElementId;
+
     use super::*;
+    use crate::components::simple::testing;
 
     #[test]
     fn compute_hover_pct_clamps_and_handles_invalid_inputs() {
@@ -2086,6 +2136,150 @@ mod tests {
         );
         dom.rebuild_in_place();
         dioxus_ssr::render(&dom)
+    }
+
+    type Asked = Rc<RefCell<Vec<(String, SongDecision)>>>;
+
+    /// The bar with a song that waits in Discovery. A test changes it.
+    struct Bar {
+        dom: VirtualDom,
+        buttons: Vec<ElementId>,
+        asked: Asked,
+        state: Signal<crate::PlayerState>,
+        decisions: crate::Decisions,
+    }
+
+    fn pick(id: &str) -> PlayerTrack {
+        PlayerTrack { id: id.into(), is_discovery: true, ..Default::default() }
+    }
+
+    impl Bar {
+        fn new() -> Self {
+            type Handles = Rc<RefCell<Option<(Signal<crate::PlayerState>, crate::Decisions)>>>;
+            let (asked, handles) = (Asked::default(), Handles::default());
+            let mut dom = VirtualDom::new_with_props(
+                |(asked, handles): (Asked, Handles)| {
+                    let state = use_signal(|| {
+                        let mut state = crate::PlayerState::default();
+                        state.current_track = Some(pick("a"));
+                        state
+                    });
+                    let (pos, dur) = (use_signal(|| 0.0), use_signal(|| 0.0));
+                    let offline = crate::use_offline_only_memo(state);
+                    let decisions = crate::use_decisions_provider();
+                    crate::use_undo_host();
+                    use_context_provider(|| {
+                        crate::PlayerContext::new(state, pos, dur, offline, Callback::new(|_| {}))
+                    });
+                    use_hook(|| *handles.borrow_mut() = Some((state, decisions)));
+                    rsx! {
+                        StudioPlayerBar {
+                            active_drawer_tab: None,
+                            on_toggle_drawer: |_| {},
+                            on_decide: move |(track, decision): (PlayerTrack, SongDecision)| {
+                                asked.borrow_mut().push((track.id, decision));
+                            },
+                            on_rate: |_| {},
+                        }
+                    }
+                },
+                (asked.clone(), handles.clone()),
+            );
+            let buttons = testing::listeners(&mut dom, "click");
+            testing::settle(&mut dom);
+            let (state, decisions) = handles.take().unwrap();
+            Self { dom, buttons, asked, state, decisions }
+        }
+
+        fn shows(&mut self, id: &str) {
+            let mut state = self.state;
+            self.dom.in_scope(ScopeId::ROOT, || state.write().current_track = Some(pick(id)));
+            testing::settle(&mut self.dom);
+        }
+
+        fn click(&mut self, at: usize) -> Vec<(String, SongDecision)> {
+            testing::click(&mut self.dom, self.buttons[at]);
+            self.asked.take()
+        }
+    }
+
+    /// The bar of a phone and the wide one.
+    #[test]
+    fn a_press_counts_for_the_song_it_began_on_and_not_while_another_player_has_just_come() {
+        let count = Bar::new().buttons.len();
+        let drops: Vec<usize> = (0..count)
+            .filter(|at| Bar::new().click(*at).iter().any(|(_, asked)| *asked == SongDecision::Drop))
+            .collect();
+        assert_eq!(drops.len(), 2);
+        for at in drops {
+            let mut bar = Bar::new();
+            testing::finger_down(&mut bar.dom, bar.buttons[at]);
+            bar.shows("b");
+            assert_eq!(bar.click(at), []);
+            testing::finger_down(&mut bar.dom, bar.buttons[at]);
+            assert_eq!(bar.click(at), [("b".to_string(), SongDecision::Drop)]);
+
+            let decisions = bar.decisions;
+            bar.dom.in_scope(ScopeId::ROOT, || decisions.player_changed());
+            assert_eq!(bar.click(at), []);
+        }
+    }
+
+    /// Without a connection the list is empty, and control goes on.
+    #[test]
+    fn the_device_window_always_has_a_way_back_while_a_device_is_controlled() {
+        type Pressed = Rc<RefCell<Vec<&'static str>>>;
+        let open = |status: ConnectHubStatus, controlled: Option<&str>| {
+            let pressed = Pressed::default();
+            let mut dom = VirtualDom::new_with_props(
+                |(status, controlled, pressed): (ConnectHubStatus, Option<String>, Pressed)| {
+                    let state = use_signal(crate::PlayerState::default);
+                    let (pos, dur) = (use_signal(|| 0.0), use_signal(|| 0.0));
+                    let offline = crate::use_offline_only_memo(state);
+                    crate::use_undo_host();
+                    use_context_provider(|| {
+                        crate::PlayerContext::new(state, pos, dur, offline, Callback::new(|_| {}))
+                    });
+                    let play_here = pressed.clone();
+                    rsx! {
+                        StudioPlayerBar {
+                            active_drawer_tab: None,
+                            on_toggle_drawer: |_| {},
+                            on_decide: |_| {},
+                            on_rate: |_| {},
+                            initial_connect_open: true,
+                            connect_status: status,
+                            controlled_device_id: controlled,
+                            on_control_device: move |to: Option<String>| {
+                                pressed.borrow_mut().push(if to.is_none() { "local" } else { "another" });
+                            },
+                            on_claim_active_device: move |()| play_here.borrow_mut().push("play here"),
+                        }
+                    }
+                },
+                (status, controlled.map(str::to_string), pressed.clone()),
+            );
+            let buttons = testing::listeners(&mut dom, "click");
+            (dom, buttons, pressed)
+        };
+        for status in [ConnectHubStatus::Connecting, ConnectHubStatus::Unavailable] {
+            let (_, buttons, _) = open(status, Some("tv"));
+            let ways: Vec<&str> = (0..buttons.len())
+                .flat_map(|at| {
+                    let (mut dom, buttons, pressed) = open(status, Some("tv"));
+                    testing::click(&mut dom, buttons[at]);
+                    let ways = pressed.take();
+                    if !ways.is_empty() {
+                        assert!(!dioxus_ssr::render(&dom).contains(r#"role="dialog""#), "the window closes");
+                    }
+                    ways
+                })
+                .collect();
+            assert_eq!(ways, ["local", "play here", "local", "play here"], "the window and the sheet of a phone");
+
+            let (dom, ..) = open(status, None);
+            assert!(!dioxus_ssr::render(&dom).contains(">Local</button>"), "nothing to leave");
+        }
     }
 
     /// Another device shows the song it plays until it has carried out the Drop.

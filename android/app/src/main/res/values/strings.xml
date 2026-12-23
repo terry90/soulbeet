@@ -1073,6 +1073,7 @@
         <item quantity="one">Removed %1$d song</item>
         <item quantity="other">Removed %1$d songs</item>
     </plurals>
+    <string name="player_connect_back_here">You’re back on this device.</string>
     <string name="player_connect_lost">%1$s disconnected. You’re back on this device.</string>
     <string name="player_connect_not_reached">Couldn’t reach %1$s. Nothing was changed.</string>
     <string name="player_connect_reconnecting">Reconnecting to %1$s…</string>

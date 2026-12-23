@@ -1,14 +1,17 @@
 //! Songs that play on another device while this app controls it.
 
-use std::sync::Arc;
+use std::sync::{atomic::Ordering, Arc};
 
 use client_core::models::ConnectCommandDto;
 use client_core::SoulbeetCore;
 use dioxus::prelude::*;
 use shared::client::PlaybackSnapshot;
-use ui::{DeviceBreak, OtherDevice, PlayerCommand, PlayerContext, PlayerState, PlayerTrack, Removal};
+use ui::{
+    AfterReturn, DeviceBreak, OtherDevice, PlayerCommand, PlayerContext, PlayerState, PlayerTrack, Reach,
+    RemotePress, Removal, TakenMusic,
+};
 
-use super::DesktopStudio;
+use super::{apply_connect_command, shared_snapshot_to_core, DesktopStudio};
 
 /// What the controlled device last said about the favorite and the rating of its current song.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -80,6 +83,102 @@ impl DesktopStudio {
         true
     }
 
+    /// The listener is back in this app, or the device did not return. It is remembered, so that
+    /// it does not take this app back by itself.
+    pub(super) fn leave_control(&mut self, player: PlayerContext) {
+        self.left_devices.write().leave(
+            &self.connect_devices.peek(),
+            &self.config.peek().device_id,
+            self.controlled_device_id.peek().as_deref(),
+        );
+        if self.controlled_device_id.peek().is_some() {
+            self.exit_remote_control_mode(player, true);
+        }
+    }
+
+    pub(super) fn press_while_controlling(
+        &mut self,
+        player: PlayerContext,
+        device_id: String,
+        command: PlayerCommand,
+    ) {
+        let pressed = {
+            let state = player.state_signal();
+            let shown = state.peek();
+            let reach = Reach::of(&self.connect_devices.peek(), &device_id, shown.remote_away);
+            command.pressed(reach, &shown)
+        };
+        match pressed {
+            RemotePress::Send(command) => self.handle_remote_player_command(player, device_id, command),
+            RemotePress::PlayHere(command) => {
+                self.leave_control(player);
+                self.apply_local_player_command(player, command);
+            }
+            RemotePress::NotReached => {
+                let device = player.state_signal().peek().remote_device_name.clone();
+                let t = self.settings_translator();
+                self.notices.show(t.player_connect_not_reached(device.unwrap_or_default()));
+            }
+        }
+    }
+
+    /// What the controlled device said last, before it leaves the list.
+    pub(super) fn keep_last_seen(&mut self) {
+        let device = self.controlled_device_id.peek().as_ref().and_then(|id| {
+            let devices = self.connect_devices.peek();
+            devices.iter().find(|d| d.device_id == *id && d.snapshot.is_some()).cloned()
+        });
+        if device.is_some() {
+            self.last_seen_device.set(device);
+        }
+    }
+
+    /// Brings here what a device that is away played last. The server would hand over the music of
+    /// a third device and stop that one.
+    pub(super) fn bring_last_seen_here(&mut self, player: PlayerContext) {
+        let controlled = self.controlled_device_id.peek().clone();
+        let place = *player.position_signal().peek();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let device = self.last_seen_device.peek().clone().filter(|d| Some(&d.device_id) == controlled.as_ref());
+        self.leave_control(player);
+        let music = device.as_ref().and_then(|device| ui::last_seen_music(device, place, now_ms));
+        let (Some(core), Some(device), Some(music)) = (self.core.peek().clone(), device, music) else {
+            let t = self.settings_translator();
+            self.notices.show(t.player_connect_back_here().to_string());
+            return;
+        };
+        self.taken_music.set(Some(TakenMusic::from_device(&device.device_id, &music)));
+        let connection = self.connect_gen.peek().load(Ordering::SeqCst);
+        apply_connect_command(
+            *self,
+            player,
+            core,
+            connection,
+            ConnectCommandDto::TransferPlayback {
+                from_device_id: device.device_id,
+                snapshot: shared_snapshot_to_core(&music),
+            },
+        );
+    }
+
+    /// The device whose music was brought here is back: only one of the two goes on.
+    pub(super) fn stop_taken_music(&mut self, player: PlayerContext, core: &Arc<SoulbeetCore>, connection: u64) {
+        if self.taken_music.peek().is_none() {
+            return;
+        }
+        let here = player.state_signal().peek().current_track.as_ref().map(|track| track.id.clone());
+        let after = TakenMusic::hear(&mut self.taken_music.write(), &self.connect_devices.peek(), here.as_deref());
+        match after {
+            Some(AfterReturn::PauseThere(device_id)) => {
+                self.send_remote_connect_command(device_id, ConnectCommandDto::Pause);
+            }
+            Some(AfterReturn::PauseHere) => {
+                apply_connect_command(*self, player, core.clone(), connection, ConnectCommandDto::Pause);
+            }
+            None => {}
+        }
+    }
+
     /// Control stays with the chosen device while it is away, and ends if it does not come back.
     pub(super) fn wait_for_controlled_device(
         &mut self,
@@ -93,8 +192,7 @@ impl DesktopStudio {
         } else if device_break.missing(ui::monotonic_ms()) {
             let device = state.peek().remote_device_name.clone().unwrap_or_default();
             device_break.reset();
-            // Another device is the active one by now. Play has to start here all the same.
-            self.set_controlled_device(player, None);
+            self.leave_control(player);
             let t = self.settings_translator();
             self.notices.show(t.player_connect_lost(&device));
             return;

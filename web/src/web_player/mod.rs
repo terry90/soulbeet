@@ -86,7 +86,10 @@ struct PlaybackSignals {
 #[derive(Clone, Copy)]
 struct ConnectSignals {
     pub controlled_device_id: Signal<Option<String>>,
-    pub suppressed_auto_remote_id: Signal<Option<String>>,
+    pub left_devices: Signal<ui::LeftDevices>,
+    /// The controlled device as it was before it left the list.
+    pub last_seen_device: Signal<Option<ConnectDevice>>,
+    pub taken_music: Signal<Option<ui::TakenMusic>>,
     pub remote_queue_window_offset: Signal<usize>,
     pub local_backup: Signal<Option<LocalPlaybackBackup>>,
     #[cfg_attr(not(feature = "web"), allow(dead_code))]
@@ -152,7 +155,9 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let mut controlled_device_id = use_signal(|| None::<String>);
     let connect_outbound = use_signal(|| None::<UnboundedSender<ConnectClientMessage>>);
     let connect_ui_action = use_signal(|| None::<Callback<ConnectUiAction>>);
-    let suppressed_auto_remote_id = use_signal(|| None::<String>);
+    let mut left_devices = use_signal(ui::LeftDevices::default);
+    let mut last_seen_device = use_signal(|| None::<ConnectDevice>);
+    let mut taken_music = use_signal(|| None::<ui::TakenMusic>);
     let remote_queue_window_offset = use_signal(|| 0usize);
     let mut local_backup = use_signal(|| None::<LocalPlaybackBackup>);
     let remote_vol_debounce_gen = use_signal(|| 0u64);
@@ -382,7 +387,9 @@ pub fn WebStudioProvider(children: Element) -> Element {
     };
     let connect = ConnectSignals {
         controlled_device_id,
-        suppressed_auto_remote_id,
+        left_devices,
+        last_seen_device,
+        taken_music,
         remote_queue_window_offset,
         local_backup,
         remote_vol_debounce_gen,
@@ -409,9 +416,14 @@ pub fn WebStudioProvider(children: Element) -> Element {
     #[cfg(feature = "web")]
     let audio_for_cmd = Rc::clone(&audio_handle);
     let dispatcher = use_callback(move |cmd: PlayerCommand| {
-        if let Some(target_id) = connect.controlled_device_id.peek().clone() {
-            connect::dispatch_remote_player_command(studio, playback, connect, target_id, cmd);
-        } else {
+        let controlled = connect.controlled_device_id.peek().clone();
+        let here = match controlled {
+            Some(target_id) => {
+                connect::press_while_controlling(studio, playback, connect, target_id, cmd)
+            }
+            None => Some(cmd),
+        };
+        if let Some(cmd) = here {
             player_host::dispatch_local_player_command(
                 #[cfg(feature = "web")]
                 auth,
@@ -707,6 +719,9 @@ pub fn WebStudioProvider(children: Element) -> Element {
             last_user_id.set(current_uid.clone());
             controlled_device_id.set(None);
             local_backup.set(None);
+            left_devices.write().clear();
+            last_seen_device.set(None);
+            taken_music.set(None);
             #[cfg(feature = "web")]
             if let Some(engine) = audio_for_user_switch.as_ref() {
                 let _ = engine.take_pending_restore();

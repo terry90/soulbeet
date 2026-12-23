@@ -71,6 +71,7 @@
   "player.connect_reconnecting": "Reconnexion à {device}…",
   "player.connect_not_reached": "Impossible de joindre {device}. Rien n’a changé.",
   "player.connect_lost": "{device} s’est déconnecté. Retour à cet appareil.",
+  "player.connect_back_here": "Retour à cet appareil.",
   "player.keep": "Garder",
   "player.drop": "Ignorer",
   "player.favorite_and_keep": "Favori et garder",
