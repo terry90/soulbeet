@@ -127,7 +127,7 @@ fun YourSoundView(
         }
 
         when {
-            (isOfflineOnly || vibeState.portraitOffline) && portrait == null -> {
+            isOfflineOnly && portrait == null -> {
                 OfflineMessage(stringResource(R.string.android_sound_offline_body), offline, onGoOnline)
             }
 
