@@ -258,7 +258,14 @@ fn what_is_old_can_be_looked_at_but_nothing_is_changed() {
     assert!(said.contains(&"Last update · 1,500 of 3,000"), "{said:?}");
     // Why stands beside the title of the page, and on what is held back.
     assert!(!said.contains(&"Reconnecting…"), "{said:?}");
-    assert!(html.contains("title=\"Reconnecting…\""), "{html}");
+    let held: Vec<_> = html
+        .split('<')
+        .filter(|tag| tag.contains("aria-disabled=true") || tag.contains("aria-disabled=\"true\""))
+        .collect();
+    assert!(!held.is_empty(), "{html}");
+    for button in held {
+        assert!(button.contains("title=\"Reconnecting…\""), "{button}");
+    }
 }
 
 #[test]
@@ -752,7 +759,11 @@ fn an_answer_of_a_proxy_leaves_open_what_became_of_a_song() {
     use dioxus::prelude::ServerFnError;
     let told = |code| {
         let message = "<html>Bad gateway</html>".to_string();
-        library_import_refusal(&ServerFnError::ServerError { message, code, details: None })
+        library_import_refusal(&ServerFnError::ServerError {
+            message,
+            code,
+            details: None,
+        })
     };
     let bare = |code| {
         let error = RequestError::Status("<html>".into(), code);
