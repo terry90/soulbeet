@@ -139,6 +139,9 @@ fn SheetClose() -> Element {
 /// The dots that open a menu. Whoever has to know whether it is open passes `open`.
 #[component]
 pub fn StudioMenuButton(
+    /// For whoever gives the focus back to the dots.
+    #[props(default)]
+    id: Option<&'static str>,
     label: String,
     class: String,
     #[props(default = 18)] size: u32,
@@ -162,6 +165,7 @@ pub fn StudioMenuButton(
     rsx! {
         div { class: "shrink-0 inline-flex",
             button {
+                id,
                 r#type: "button",
                 disabled,
                 aria_haspopup: "menu",

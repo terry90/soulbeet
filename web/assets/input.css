@@ -3,6 +3,13 @@
 @source "../../ui/src/**/*.{rs,html,css}";
 @source "../../desktop/src/**/*.{rs,html,css}";
 
+/* Too low for a dialog with a scrolling list of its own. A phone standing upright is not. */
+@custom-variant low-window {
+    @media (max-height: 560px), (max-height: 660px) and (min-width: 640px) {
+        @slot;
+    }
+}
+
 /* ==========================================================================
    Soulbeet: Refined Midnight Studio Design Tokens (CSS / Tailwind v4)
    WCAG 2.1 AA+ verified across all surface tiers.

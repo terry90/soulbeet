@@ -7,9 +7,10 @@ use shared::library_care::{
 };
 use soulbeet_i18n::{use_i18n, Translator};
 
+use super::CareApi;
 use crate::{
-    friendly_error, use_auth, IconCheck, IconLoader, IconPencil, IconRefreshCw, IconShieldAlert,
-    IconSparkles, Modal,
+    friendly_error, use_auth, ChangingWords, IconCheck, IconLoader, IconPencil, IconRefreshCw,
+    IconShieldAlert, IconSparkles, Modal,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,9 +57,7 @@ fn join_non_empty(parts: &[&str]) -> String {
         .join(" · ")
 }
 
-/// Interactive modal for safely editing tags or matching a track/album against MusicBrainz.
-/// Always supports dry-run preview before writing, respects CoW shared-file safety, and gates
-/// file relocation cleanly on `can_relocate`.
+/// [`TrackRetagDialog`] on the website, for the signed-in listener.
 #[component]
 pub fn TrackRetagModal(
     song_id: String,
@@ -66,6 +65,22 @@ pub fn TrackRetagModal(
     #[props(default)] on_saved: Option<EventHandler<TrackRetagResponse>>,
 ) -> Element {
     let auth = use_auth();
+    let server = use_hook(|| CareApi::new(auth));
+    rsx! {
+        TrackRetagDialog { server, song_id, on_close, on_saved }
+    }
+}
+
+/// Interactive modal for safely editing tags or matching a track/album against MusicBrainz.
+/// Always supports dry-run preview before writing, respects CoW shared-file safety, and gates
+/// file relocation cleanly on `can_relocate`.
+#[component]
+pub fn TrackRetagDialog(
+    server: CareApi,
+    song_id: String,
+    on_close: EventHandler<()>,
+    #[props(default)] on_saved: Option<EventHandler<TrackRetagResponse>>,
+) -> Element {
     let t = use_i18n();
     let song_id_for_load = song_id.clone();
 
@@ -93,6 +108,7 @@ pub fn TrackRetagModal(
     let mut action_error = use_signal(|| None::<String>);
     let mut success_notice = use_signal(|| None::<String>);
 
+    let asks = server.clone();
     use_effect(use_reactive(&song_id_for_load, move |sid| {
         loading.set(true);
         load_error.set(None);
@@ -100,8 +116,9 @@ pub fn TrackRetagModal(
         selected_candidate.set(None);
         action_error.set(None);
         success_notice.set(None);
+        let answer = asks.inspect(sid);
         spawn(async move {
-            match auth.call(api::library_care_inspect_track(sid)).await {
+            match answer.await {
                 Ok(view) => {
                     title.set(view.title.clone());
                     artist.set(view.artist.clone());
@@ -178,7 +195,10 @@ pub fn TrackRetagModal(
         Ok(edits)
     };
 
-    let mut run_retag = move |dry_run: bool| {
+    let run_retag = use_callback(move |dry_run: bool| {
+        if *submitting.peek() {
+            return;
+        }
         let Some(view) = inspect.read().clone() else {
             return;
         };
@@ -220,8 +240,9 @@ pub fn TrackRetagModal(
         };
 
         submitting.set(true);
+        let answer = server.retag(req);
         spawn(async move {
-            match auth.call(api::library_care_retag(req)).await {
+            match answer.await {
                 Ok(resp) => {
                     if dry_run {
                         preview_response.set(Some(resp));
@@ -253,7 +274,7 @@ pub fn TrackRetagModal(
             }
             submitting.set(false);
         });
-    };
+    });
 
     let current_inspect = inspect();
     let editable = current_inspect
@@ -293,18 +314,23 @@ pub fn TrackRetagModal(
                 div { class: "flex flex-wrap items-center justify-between gap-2 w-full",
                     button {
                         r#type: "button",
-                        disabled: submitting(),
-                        class: "min-h-[44px] sm:min-h-0 sm:h-9 px-3.5 rounded-[8px] text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-50 cursor-pointer transition-colors",
-                        onclick: move |_| on_close.call(()),
+                        aria_disabled: submitting(),
+                        class: "min-h-[44px] sm:min-h-0 sm:h-9 px-3.5 rounded-[8px] text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high aria-disabled:opacity-50 cursor-pointer transition-colors",
+                        onclick: move |_| {
+                            if !submitting() {
+                                on_close.call(());
+                            }
+                        },
                         "{t.modal_close()}"
                     }
                     if editable {
                         div { class: "flex flex-wrap items-center gap-2 ml-auto",
                             button {
                                 r#type: "button",
-                                disabled: submitting(),
-                                class: "inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-0 sm:h-9 px-3.5 rounded-[8px] bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-[13px] font-medium text-beet-text-primary disabled:opacity-50 cursor-pointer transition-colors",
-                                onclick: move |_| run_retag(true),
+                                aria_busy: submitting(),
+                                aria_disabled: submitting(),
+                                class: "inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-0 sm:h-9 px-3.5 rounded-[8px] bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-[13px] font-medium text-beet-text-primary cursor-pointer transition-colors",
+                                onclick: move |_| run_retag.call(true),
                                 if submitting() {
                                     IconLoader { size: 13 }
                                 } else {
@@ -320,15 +346,15 @@ pub fn TrackRetagModal(
                             }
                             button {
                                 r#type: "button",
-                                disabled: submitting(),
-                                class: "inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-0 sm:h-9 px-4 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[13px] font-semibold disabled:opacity-50 cursor-pointer transition-[filter]",
-                                onclick: move |_| run_retag(false),
-                                if submitting() {
-                                    IconLoader { size: 13 }
-                                    span { "{t.modal_saving()}" }
-                                } else {
-                                    IconCheck { size: 14 }
-                                    span { "{t.care_retag_apply()}" }
+                                aria_busy: submitting(),
+                                aria_disabled: submitting(),
+                                class: "inline-flex items-center min-h-[44px] sm:min-h-0 sm:h-9 px-4 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[13px] font-semibold cursor-pointer transition-[filter]",
+                                onclick: move |_| run_retag.call(false),
+                                ChangingWords {
+                                    words: vec![t.care_retag_apply().to_string()],
+                                    working: t.modal_saving(),
+                                    showing: if submitting() { t.modal_saving() } else { t.care_retag_apply() },
+                                    icon: rsx! { IconCheck { size: 16 } },
                                 }
                             }
                         }

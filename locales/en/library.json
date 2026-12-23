@@ -592,61 +592,160 @@
   "playlists.no_playable_queue": "No playable library tracks in queue to save.",
   "care.title": "Library Care",
   "care.tab_short": "Care",
-  "care.subtitle": "Keep your artwork, synced lyrics, tags, and audio quality clean with safe defaults.",
   "care.filter_folder_aria": "Filter by library folder",
   "care.all_my_folders": "All my folders",
   "care.scanning": "Scanning...",
-  "care.run_health_scan": "Run Health Scan",
-  "care.readiness_banner": "Some library features need attention. Check Service status.",
-  "care.open_readiness": "Open service status",
-  "care.metric_missing_art": "Missing Cover Art",
-  "care.metric_missing_lyrics": "Missing Lyrics",
-  "care.metric_duplicates": "Duplicate Groups",
-  "care.metric_low_bitrate": "Low-Bitrate Tracks",
-  "care.metric_split_unindexed": "Split & Unindexed",
-  "care.metric_unmatched": "Unmatched Details",
-  "care.backfill_title": "Artwork & Synced Lyrics Backfill",
-  "care.backfill_desc": "Fill in missing album covers and synced lyrics gently in the background without moving files or changing ratings.",
-  "care.previewing": "Previewing...",
+  "care.scan_again": "Scan again",
+  "care.missing_title": "Missing artwork & lyrics",
+  "care.covers": "Album covers",
+  "care.lyrics": "Lyrics",
+  "care.n_songs": {
+    "one": "{count} song",
+    "other": "{count} songs"
+  },
+  "care.n_groups": {
+    "one": "{count} group",
+    "other": "{count} groups"
+  },
+  "care.n_issues": {
+    "one": "{count} issue",
+    "other": "{count} issues"
+  },
+  "care.add_hint": "Soulbeet looks online and adds only what’s missing.",
+  "care.add_hint_limit": "Soulbeet checks up to {max} songs at a time and adds only what’s missing.",
+  "care.find_add": "Find & add",
+  "care.find_add_covers": "Find & add covers",
+  "care.find_add_lyrics": "Find & add lyrics",
+  "care.stop": "Stop",
+  "care.stopping": "Stopping...",
+  "care.see_songs": "See songs",
+  "care.adding_both": "Adding covers & lyrics",
+  "care.adding_covers": "Adding covers",
+  "care.adding_lyrics": "Adding lyrics",
+  "care.replacing_both": "Replacing covers & lyrics",
+  "care.replacing_covers": "Replacing covers",
+  "care.replacing_lyrics": "Replacing lyrics",
+  "care.songs_checked": {
+    "one": "{done} of {count} song checked",
+    "other": "{done} of {count} songs checked"
+  },
+  "care.files_checked": {
+    "one": "{done} of {count} file checked",
+    "other": "{done} of {count} files checked"
+  },
+  "care.updating_library": "Updating your library...",
+  "care.n_covers": {
+    "one": "{count} cover",
+    "other": "{count} covers"
+  },
+  "care.n_lyrics": {
+    "one": "lyrics for {count} song",
+    "other": "lyrics for {count} songs"
+  },
+  "care.covers_for": {
+    "one": "a cover for {count} album",
+    "other": "covers for {count} albums"
+  },
+  "care.lyrics_for": {
+    "one": "lyrics for {count} song",
+    "other": "lyrics for {count} songs"
+  },
+  "care.added_covers": {
+    "one": "Added {count} cover",
+    "other": "Added {count} covers"
+  },
+  "care.added_lyrics": {
+    "one": "Added lyrics for {count} song",
+    "other": "Added lyrics for {count} songs"
+  },
+  "care.added_both": "Added {covers} and {lyrics}",
+  "care.added_none": "No new covers or lyrics",
+  "care.replaced_covers": {
+    "one": "Replaced {count} cover",
+    "other": "Replaced {count} covers"
+  },
+  "care.replaced_lyrics": {
+    "one": "Replaced lyrics for {count} song",
+    "other": "Replaced lyrics for {count} songs"
+  },
+  "care.replaced_both": "Replaced {covers} and {lyrics}",
+  "care.replaced_none": "No files were replaced",
+  "care.not_found_one": "We couldn’t find {what}.",
+  "care.not_found_both": "We couldn’t find {covers} or {lyrics}.",
+  "care.n_left": {
+    "one": "{count} song is left to check.",
+    "other": "{count} songs are left to check."
+  },
+  "care.n_failed": {
+    "one": "{count} song couldn’t be checked. Try again.",
+    "other": "{count} songs couldn’t be checked. Try again."
+  },
+  "care.run_stopped": "Stopped early. What was done so far stays.",
+  "care.run_failed": "This was interrupted. What was done so far stays.",
+  "care.complete": "Covers & lyrics are complete",
+  "care.check_failed": "Couldn’t check your library.",
+  "care.check_failed_title": "Couldn’t check your library",
+  "care.not_checked": "Couldn’t check",
+  "care.server_too_old": "Update Soulbeet on your server to use Library Care here.",
+  "care.already_running": "Covers and lyrics are already being updated.",
+  "care.folder_unreadable": "This folder can’t be read right now.",
+  "care.needs_server": "Connect to your Soulbeet server to use Library Care.",
+  "care.replace_title": "Replace existing files",
+  "care.replace_hint": "Review the files first. Replacing a file overwrites your current copy.",
+  "care.review_files": "Review files",
+  "care.review_covers": "Review covers",
+  "care.review_lyrics": "Review lyrics",
+  "care.replace_checking": "Looking for your covers and lyrics...",
+  "care.replace_pick": "Choose the files to replace. Soulbeet looks online and overwrites your copy only if it finds one that is at least as good.",
+  "care.replace_nothing": "There are no files to replace here yet. Find and add what’s missing first.",
+  "care.replace_changed": "Your files changed or this list got too old. Nothing was replaced. Look through the new list.",
+  "care.replace_unsupported": "Update Soulbeet on your server to replace covers and lyrics. Nothing was changed.",
+  "care.replace": "Replace",
+  "care.replace_n_covers": {
+    "one": "Replace {count} cover",
+    "other": "Replace {count} covers"
+  },
+  "care.replace_n_lyrics": {
+    "one": "Replace lyrics for {count} song",
+    "other": "Replace lyrics for {count} songs"
+  },
+  "care.replace_n_files": {
+    "one": "Replace {count} file",
+    "other": "Replace {count} files"
+  },
+  "care.replace_kept_n": {
+    "one": "{count} file changed after your review and was kept.",
+    "other": "{count} files changed after your review and were kept."
+  },
+  "care.replace_failed_n": {
+    "one": "{count} file couldn’t be replaced and was kept.",
+    "other": "{count} files couldn’t be replaced and were kept."
+  },
+  "care.replace_better_n": {
+    "one": "No better version was found for {count} file.",
+    "other": "No better version was found for {count} files."
+  },
+  "care.replace_storage_n": {
+    "one": "{count} file can’t be replaced safely on its storage, so it isn’t listed.",
+    "other": "{count} files can’t be replaced safely on their storage, so they aren’t listed."
+  },
+  "care.replace_storage_none": "Your files can’t be replaced safely on this storage. Nothing was changed.",
+  "care.other_issues": "Other library issues",
+  "care.files_title": "Album & file issues",
+  "care.first_of": "Showing the first {shown} of {total}.",
+  "care.files_range": "{from} to {to} of {total}",
+  "care.next_files": "Show the next files",
+  "care.first_files": "Back to the first files",
   "care.preview_changes": "Preview Changes",
   "care.starting": "Starting…",
-  "care.fill_missing_btn": "Fill Missing Art & Lyrics",
-  "care.choose_art_or_lyrics": "Choose Cover Art, Synced Lyrics, or both.",
-  "care.started_backfill_toast": "Started filling missing cover art and lyrics.",
-  "care.cover_art_missing": "Cover Art ({count} missing)",
-  "care.synced_lyrics_missing": "Synced Lyrics ({count} missing)",
-  "care.replace_existing": "Replace existing art or lyrics",
-  "care.backfill_working": "Working gently in background",
-  "care.backfill_refreshing": "Refreshing music library",
-  "care.backfill_complete": "Backfill complete",
-  "care.backfill_cancelled": "Backfill cancelled",
-  "care.backfill_stopped": "Backfill stopped early",
-  "care.backfill_art_added": "{count} cover art added",
-  "care.backfill_lyrics_added": "{count} lyrics added",
-  "care.backfill_not_found": "{count} not found",
-  "care.backfill_errors": {
-    "one": "{count} error",
-    "other": "{count} errors"
-  },
-  "care.dry_run_preview": "Dry-Run Preview ({previewed} of {total} sampled)",
-  "care.art_ready": "{count} art ready",
-  "care.lyrics_ready": "{count} lyrics ready",
-  "care.nothing_to_add": "Nothing to add for the current selection.",
-  "care.art_prefix": "Art: {label}",
-  "care.lyrics_prefix": "Lyrics: {label}",
-  "care.status_already_complete": "Already complete",
-  "care.status_ready_add": "Ready to add",
-  "care.status_added": "Added",
   "care.status_not_found": "Not found",
   "care.status_skipped": "Skipped",
-  "care.status_could_not_fetch": "Could not fetch",
-  "care.duplicates_title": "Duplicate Songs",
+  "care.duplicates_title": "Duplicate songs",
   "care.duplicates_desc": "Select up to {max} lower-quality copies of the same recordings. Review other versions individually.",
   "care.select_lower_quality": "Select Lower-Quality Copies",
   "care.checking_protection": "Checking protection...",
   "care.review_remove_n": "Review & Remove ({count})",
   "care.scanning_duplicates": "Scanning for duplicate songs...",
-  "care.no_duplicates_title": "No duplicate songs found",
   "care.no_duplicates_body": "Every song in your scanned library folders has a single clean copy.",
   "care.different_recordings": "Different recordings",
   "care.check_versions": "Check these versions",
@@ -673,6 +772,14 @@
     "one": "Remove {count} Copy",
     "other": "Remove {count} Copies"
   },
+  "care.batch_removed_n": {
+    "one": "{count} copy was removed.",
+    "other": "{count} copies were removed."
+  },
+  "care.batch_kept_n": {
+    "one": "{count} copy was kept.",
+    "other": "{count} copies were kept."
+  },
   "care.batch_will_remove_header": "Will Remove",
   "care.batch_protected_header": "Protected",
   "care.batch_space_saved": "Space Saved",
@@ -683,7 +790,7 @@
     "one": "In {count} of your playlists",
     "other": "In {count} of your playlists"
   },
-  "care.low_bitrate_title": "Low-Bitrate & Lossy Songs",
+  "care.low_bitrate_title": "Low audio quality",
   "care.low_bitrate_desc": "Queue safe lossless FLAC upgrades in the background. Tracks without a reported bitrate are excluded.",
   "care.view_upgrade_queue": "View Upgrade Queue",
   "care.filter_under_256": "Under 256 kbps",
@@ -691,7 +798,6 @@
   "care.filter_all_lossy": "All Lossy",
   "care.checking_formats": "Checking audio formats...",
   "care.no_low_bitrate_title": "No low-bitrate songs match this filter",
-  "care.no_low_bitrate_body": "Your library quality looks great here.",
   "care.queueing": "Queueing...",
   "care.upgrade_to_flac": "Upgrade to FLAC",
   "care.fix_match_first": "Fix match first",
@@ -715,7 +821,7 @@
   "care.all_indexed": "All scanned files are cleanly indexed.",
   "care.not_indexed": "Not indexed",
   "care.file_missing": "File missing",
-  "care.unmatched_title": "Unmatched Track Details",
+  "care.unmatched_title": "Unmatched songs",
   "care.unmatched_desc": "Tracks that have not been matched to an official release yet. Matching them unlocks cleaner artwork, lyrics, and safe lossless upgrades.",
   "care.all_verified": "Every scanned track has verified details",
   "care.fix_match": "Fix Match",

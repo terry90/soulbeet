@@ -38,6 +38,7 @@ use crate::desktop_state::{
 };
 use crate::local_album::{play_local_album, LocalAlbumCard, LocalAlbumDetail};
 use crate::offline_button::OfflineButton;
+use crate::views::library_care::LibraryCareView;
 use crate::views::library_songs::{use_library_songs, LibrarySongsPanel};
 
 const TRACKS_PAGE_SIZE: usize = 100;
@@ -267,6 +268,7 @@ pub fn LibraryView() -> Element {
                         (LibraryTab::Albums, "albums", t.library_albums()),
                         (LibraryTab::Artists, "artists", t.library_artists()),
                         (LibraryTab::Starred, "starred", t.library_tab_starred()),
+                        (LibraryTab::Care, "care", t.care_tab_short()),
                     ] {
                         {
                             let active = active_tab() == tab;
@@ -1338,6 +1340,9 @@ pub fn LibraryView() -> Element {
                 },
                 LibraryTab::Tracks => rsx! {
                     LibrarySongsPanel { list: tracks }
+                },
+                LibraryTab::Care => rsx! {
+                    LibraryCareView { offline: offline_only }
                 },
                 LibraryTab::Starred => {
                     let starred_opt = starred_res.read().clone().flatten().map(|starred| {

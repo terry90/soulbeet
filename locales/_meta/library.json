@@ -235,7 +235,12 @@
     ]
   },
   "playlists.url_placeholder": {
-    "protected_terms": ["Spotify", "YouTube Music", "Deezer", "ListenBrainz"],
+    "protected_terms": [
+      "Spotify",
+      "YouTube Music",
+      "Deezer",
+      "ListenBrainz"
+    ],
     "android": "app"
   },
   "playlists.public_desc": {
@@ -611,6 +616,103 @@
     "slot": "filter_tab",
     "max_chars": 16
   },
+  "care.find_add": {
+    "slot": "button",
+    "max_chars": 24
+  },
+  "care.find_add_covers": {
+    "slot": "button",
+    "max_chars": 34
+  },
+  "care.find_add_lyrics": {
+    "slot": "button",
+    "max_chars": 34
+  },
+  "care.stop": {
+    "slot": "button",
+    "max_chars": 14
+  },
+  "care.see_songs": {
+    "slot": "button",
+    "max_chars": 18
+  },
+  "care.missing_title": {
+    "slot": "section_title",
+    "max_chars": 34
+  },
+  "care.scan_again": {
+    "slot": "button",
+    "max_chars": 20,
+    "context": "Scans the library again"
+  },
+  "care.covers_for": {
+    "context": "Part of the sentences care.not_found_one and care.not_found_both"
+  },
+  "care.lyrics_for": {
+    "context": "Part of the sentences care.not_found_one and care.not_found_both"
+  },
+  "care.n_covers": {
+    "context": "Part of the titles care.added_both and care.replaced_both, which have two short lines on a narrow phone"
+  },
+  "care.n_lyrics": {
+    "context": "Part of the titles care.added_both and care.replaced_both, which have two short lines on a narrow phone"
+  },
+  "care.add_hint": {
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "care.add_hint_limit": {
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "care.server_too_old": {
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "care.already_running": {
+    "context": "Why a run for covers and lyrics was refused"
+  },
+  "care.batch_removed_n": {
+    "context": "Shown briefly after duplicate copies were deleted, alone or before care.batch_kept_n"
+  },
+  "care.batch_kept_n": {
+    "context": "Shown briefly after duplicate copies were reviewed for deletion: those that stay"
+  },
+  "care.replace_better_n": {
+    "context": "After replacing: the files that were kept because nothing better was found"
+  },
+  "care.replace_storage_n": {
+    "context": "In the list of files to replace: their storage could lose a file while it is replaced"
+  },
+  "care.files_range": {
+    "context": "Which part of a long list is shown, such as 1 to 2000 of 6900"
+  },
+  "care.next_files": {
+    "slot": "button",
+    "max_chars": 34
+  },
+  "care.first_files": {
+    "slot": "button",
+    "max_chars": 34
+  },
+  "care.needs_server": {
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "care.replace_pick": {
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "care.replace_unsupported": {
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
   "care.low_bitrate_desc": {
     "protected_terms": [
       "FLAC"
@@ -637,7 +739,9 @@
     ]
   },
   "care.retag_mb_hint": {
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "dashboard.empty_body": {
     "protected_terms": [
@@ -831,7 +935,9 @@
   },
   "downloads.refused_link": {
     "context": "After an import with a link to an artist, or to a release where a recording is needed",
-    "protected_terms": ["MusicBrainz"],
+    "protected_terms": [
+      "MusicBrainz"
+    ],
     "android": "app"
   },
   "downloads.refused_input": {
@@ -964,7 +1070,9 @@
     "android": "app"
   },
   "downloads.discard_unsupported": {
-    "protected_terms": ["Soulbeet"],
+    "protected_terms": [
+      "Soulbeet"
+    ],
     "android": "app"
   },
   "downloads.discard_unconfirmed": {
@@ -983,7 +1091,9 @@
   },
   "downloads.picker_musicbrainz": {
     "slot": "filter_tab",
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "downloads.picker_edit_tags": {
     "slot": "filter_tab",
@@ -994,16 +1104,24 @@
     "context": "Localized names of the fields that differ from the downloaded file"
   },
   "downloads.picker_mb_recording": {
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "downloads.picker_mb_release": {
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "downloads.picker_album_stamp_tags": {
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "downloads.picker_track_stamp_tags": {
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "search.open_settings": {
     "slot": "button",
@@ -1260,10 +1378,14 @@
     "android": "app"
   },
   "search.deeper_mb_active": {
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "search.deeper_mb_btn": {
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "search.loading_editions": {
     "android": "app"
@@ -1272,10 +1394,14 @@
     "android": "app"
   },
   "search.no_editions_body": {
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "search.desktop_niche_btn": {
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "activity.subtitle": {
     "protected_terms": [
@@ -1299,10 +1425,14 @@
     "max_chars": 16
   },
   "activity.reason_no_mb_match": {
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "activity.reason_invalid_mb": {
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "activity.no_playlist_imports": {
     "protected_terms": [

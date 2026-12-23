@@ -1190,6 +1190,28 @@ pub fn IconListPlus(#[props(default = 18)] size: u32, #[props(default)] class: S
     }
 }
 
+/// Three bars of different height, as of a sound.
+#[component]
+pub fn IconAudioBars(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            path { d: "M5 9.5v5" }
+            path { d: "M12 5v14" }
+            path { d: "M19 8v8" }
+        }
+    }
+}
+
 #[component]
 pub fn IconVolume1(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
     rsx! {

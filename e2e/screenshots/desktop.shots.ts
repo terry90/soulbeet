@@ -105,13 +105,12 @@ test('desktop v1.0 Studio showcase screenshots', async ({ page }) => {
   await expect(page.getByText('Your Taste DNA')).toBeVisible();
   await save(page, 'dashboard');
 
-  // 6. library-care.png: Library -> Care Studio (6 health cards + Backfill preview).
+  // 6. library-care.png: Library -> Care (what is missing, and the other issues).
   await page.getByRole('tab', { name: 'Care', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Library Care', exact: true })).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByText('Missing Cover Art')).toBeVisible();
-  await expect(page.getByText('Duplicate Groups')).toBeVisible();
-  await page.getByRole('button', { name: 'Preview Changes' }).click();
-  await expect(page.getByText('Snowline Telemetry')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole('heading', { name: 'Missing artwork & lyrics' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Duplicate songs/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Find & add', exact: true })).toBeEnabled();
   await save(page, 'library-care');
 
   // 7. search.png: Unified Search showing Catalog cover art & Acquire & Play.
