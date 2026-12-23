@@ -418,9 +418,50 @@ async fn maybe_enqueue_archival_for_library_song(
     }
 }
 
-/// Builds the `CurationResult` for a promoted (or already-promoted) discovery track without
-/// modifying its Navidrome star rating.
+/// Keeping a pick is the later wish: it takes one star back, for which a rating sync could
+/// delete the song that was just kept. True when the song has no rating any more.
+async fn take_back_one_star(
+    db: &sqlx::SqlitePool,
+    navi: &dyn CurationNavidrome,
+    ctx: &UserCtx,
+    song: &SubsonicSong,
+    starred: bool,
+) -> bool {
+    if song.user_rating != Some(1) {
+        return false;
+    }
+    if let Err(e) = navi.set_rating(ctx, &song.id, 0).await {
+        warn!("Could not take one star back from the kept '{}': {}", song.title, e.message);
+        return false;
+    }
+    listenbrainz_feedback::spawn_publish_transition(
+        db.clone(),
+        &ctx.user_id,
+        song.music_brainz_id.as_deref(),
+        starred,
+        song.user_rating,
+        starred,
+        None,
+    );
+    crate::events::notify_user(
+        &ctx.id(),
+        &[shared::events::StateDomain::Curation],
+        Some(shared::events::CurationPatch {
+            song_id: song.id.clone(),
+            starred: None,
+            rating: Some(0),
+            dropped: None,
+            kept: None,
+        }),
+        Some(song.id.clone()),
+    );
+    true
+}
+
+/// Builds the `CurationResult` for a promoted (or already-promoted) discovery track. Its Navidrome
+/// rating stays as it is, except for one star (take_back_one_star).
 async fn kept_discovery_result(
+    db: &sqlx::SqlitePool,
     navi: &dyn CurationNavidrome,
     ctx: &UserCtx,
     req_song_id: &str,
@@ -434,6 +475,9 @@ async fn kept_discovery_result(
         if let Ok(Some(song)) = navi.get_song(ctx, &song_id).await {
             fetched_starred = Some(song.starred.is_some());
             current_rating = song.user_rating.filter(|r| *r > 0);
+            if take_back_one_star(db, navi, ctx, &song, song.starred.is_some()).await {
+                current_rating = None;
+            }
         }
     }
 
@@ -504,7 +548,8 @@ pub(crate) async fn guard_preview_in(
     }
 }
 
-/// Keeps/promotes a track without altering its Navidrome star rating.
+/// Keeps/promotes a track without altering its Navidrome star rating, except that a kept pick
+/// loses one star.
 /// Pending Discovery tracks are moved into the permanent library; duplicate calls on an
 /// already-promoted (or currently promoting) discovery track succeed idempotently.
 pub(crate) async fn keep_track_in(
@@ -532,6 +577,7 @@ pub(crate) async fn keep_track_in(
             {
                 Ok((promoted, _, archival_queued)) => {
                     let result = kept_discovery_result(
+                        guard.db,
                         navi,
                         ctx,
                         &req.song_id,
@@ -569,6 +615,7 @@ pub(crate) async fn keep_track_in(
                                 DiscoveryStatus::Promoted | DiscoveryStatus::Promoting
                             ) {
                                 return Ok(kept_discovery_result(
+                                    guard.db,
                                     navi,
                                     ctx,
                                     &req.song_id,
@@ -589,7 +636,7 @@ pub(crate) async fn keep_track_in(
                 DiscoveryStatus::Promoted | DiscoveryStatus::Promoting
             ) {
                 return Ok(
-                    kept_discovery_result(navi, ctx, &req.song_id, &track, false).await,
+                    kept_discovery_result(guard.db, navi, ctx, &req.song_id, &track, false).await,
                 );
             }
             return Err(track_not_pending());
@@ -715,7 +762,7 @@ pub(crate) async fn star_track_in(
     );
 
     let mut promoted_discovery = false;
-    let applied_rating = song.user_rating.filter(|r| *r > 0);
+    let mut applied_rating = song.user_rating.filter(|r| *r > 0);
     let mut archival_upgrade_queued = false;
 
     if let Some(lookup) = discovery_lookup {
@@ -736,6 +783,9 @@ pub(crate) async fn star_track_in(
                     Ok((_, _, queued)) => {
                         promoted_discovery = true;
                         archival_upgrade_queued = queued;
+                        if take_back_one_star(guard.db, navi, ctx, &song, true).await {
+                            applied_rating = None;
+                        }
                     }
                     Err(not_done) => {
                         let failure = not_done.into_failure();
@@ -1919,6 +1969,7 @@ mod tests {
     async fn starring_a_pending_discovery_track_auto_promotes_it() {
         let lib = Library::new().await;
         let staged = insert_pending_discovery(&lib, "dt-1", "s1", "Marrow Choir/01.flac").await;
+        lib.fake.rates("alice", "s1", 2);
         let music_root = lib.root.join("music");
         let guard = Guard::new(&lib.db, &*lib.fake, Some(&music_root));
         let navi = FakeCurationNavi::new(lib.fake.clone());
@@ -1945,8 +1996,8 @@ mod tests {
         assert_eq!(res.action, CurationAction::Starred);
         assert!(res.promoted_discovery);
         assert_eq!(res.starred, Some(true));
-        // Starring must NOT artificially stamp 3 stars; it preserves the existing rating (1 in Library::new).
-        assert_eq!(res.rating, Some(1));
+        // Starring must NOT artificially stamp 3 stars; it preserves the existing rating.
+        assert_eq!(res.rating, Some(2));
         assert!(navi.ratings_written.lock().unwrap().is_empty());
         assert!(!res.deleted_from_disk);
         assert_eq!(effects_inner.imported.lock().unwrap().len(), 1);
@@ -2297,6 +2348,47 @@ mod tests {
         .unwrap();
         assert_eq!(cleared.rating, None);
         assert_eq!(cleared.starred, Some(true));
+    }
+
+    #[tokio::test]
+    async fn a_kept_pick_comes_into_the_library_without_its_one_star() {
+        for heart in [false, true] {
+            let lib = Library::new().await;
+            insert_pending_discovery(&lib, "dt-one", "s1", "Marrow Choir/one.flac").await;
+            lib.song("s4", "alice/A/lib.flac", b"audio");
+            lib.fake.rates("alice", "s4", 1);
+            let music_root = lib.root.join("music");
+            let guard = Guard::new(&lib.db, &*lib.fake, Some(&music_root));
+            let navi = FakeCurationNavi::new(lib.fake.clone());
+            let effects: Arc<dyn DiscoveryEffects> = Arc::new(StubDiscoveryEffects::default());
+            let (queue, alice) = (test_queue(), test_ctx("alice"));
+            for (song, pick) in [("s1", Some("dt-one")), ("s4", None)] {
+                let (song_id, discovery_track_id) = (song.to_string(), pick.map(String::from));
+                let kept = if heart {
+                    let req = StarTrackRequest {
+                        song_id,
+                        starred: true,
+                        discovery_track_id,
+                    };
+                    star_track_in(&guard, &navi, &effects, &queue, &alice, &req).await
+                } else {
+                    let req = KeepTrackRequest {
+                        song_id,
+                        discovery_track_id,
+                        target_folder_id: None,
+                    };
+                    keep_track_in(&guard, &navi, &effects, &queue, &alice, &req).await
+                };
+                let kept = kept.unwrap();
+                assert_eq!(kept.promoted_discovery, pick.is_some());
+                assert_eq!(kept.rating, pick.is_none().then_some(1), "{song} {heart}");
+            }
+            // A song of the library keeps the star it was given.
+            assert_eq!(
+                *navi.ratings_written.lock().unwrap(),
+                [("alice".to_string(), "s1".to_string(), 0)]
+            );
+        }
     }
 
     #[tokio::test]
