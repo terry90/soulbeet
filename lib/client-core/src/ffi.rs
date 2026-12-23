@@ -5246,6 +5246,16 @@ impl SoulbeetCoreHandle {
         .await
     }
 
+    /// Whether the server refused to remove this song. It then comes back with the next sync, and
+    /// a retry of the failed changes cannot remove it any more.
+    pub async fn take_refused_removal(&self, song_id: String) -> Result<bool, FfiError> {
+        let core = self.core.clone();
+        self.run_async_uninterruptible(async move {
+            core.take_refused_removal(&song_id).await.map_err(FfiError::from)
+        })
+        .await
+    }
+
     pub async fn retry_dead_letters(&self) -> Result<u64, FfiError> {
         let core = self.core.clone();
         self.run_async_uninterruptible(async move {
@@ -5268,6 +5278,16 @@ impl SoulbeetCoreHandle {
             .await?;
         self.emit_event(CoreEvent::OutboxDrained(report.clone()));
         Ok(report)
+    }
+
+    /// Tries everything once more before the session ends, whenever its next turn would have been.
+    pub async fn drain_outbox_last(&self) -> Result<(), FfiError> {
+        let core = self.core.clone();
+        self.run_async_cooperative(|cancel| async move {
+            core.drain_outbox_last(&cancel).await.map_err(FfiError::from)?;
+            Ok(())
+        })
+        .await
     }
 
     // --- Unified Search & Android Auto ---

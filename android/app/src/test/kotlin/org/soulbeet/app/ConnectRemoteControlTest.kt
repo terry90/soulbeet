@@ -1,6 +1,7 @@
 package org.soulbeet.app
 
 import androidx.media3.common.Player
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -1563,8 +1564,9 @@ class ConnectRemoteControlTest {
         var getTracksByIdsCalls: Int = 0
         val transferredSnapshots = mutableListOf<Pair<String, FfiPlaybackSnapshot>>()
         val sentCommands = mutableListOf<Pair<String, FfiConnectCommand>>()
-        val deletedTrackIds = mutableListOf<String>()
-        val enqueuedMutations = mutableListOf<FfiOutboxMutation>()
+        // Two removals can be sent at the same moment.
+        val deletedTrackIds = CopyOnWriteArrayList<String>()
+        val enqueuedMutations = CopyOnWriteArrayList<FfiOutboxMutation>()
         var activeLocaleValue: String = "en"
         var localePreferenceValue: String? = null
         var localeDirty: Boolean = false
@@ -1622,6 +1624,8 @@ class ConnectRemoteControlTest {
         override fun coverArtLocalPathSync(coverArtId: String): String? = null
         var refusedMutations: List<FfiOutboxRow> = emptyList()
         override suspend fun deadLetterOutbox(): List<FfiOutboxRow> = refusedMutations
+        override suspend fun takeRefusedRemoval(songId: String): Boolean = false
+        override suspend fun drainOutboxLast() = Unit
         override suspend fun deleteAlbumLocal(albumId: String): Boolean = false
         override suspend fun deletePlaylistLocal(playlistId: String): Boolean = false
         override suspend fun deleteTracksLocal(songIds: List<String>): ULong {

@@ -103,9 +103,11 @@ impl DesktopStudio {
             // The server may know more, for example that the song is gone.
             let config = studio.config.peek().clone();
             let current = || studio.is_current_core(&core);
-            if sync_silently(&core, &config, studio.bootstrap, studio.sync_status, current).await {
-                studio.bump_library();
-            }
+            let mut shown = studio;
+            let show = async { shown.bump_library() };
+            let tell = studio.tell_lost_removals(&core);
+            let (account, status) = (studio.bootstrap, studio.sync_status);
+            sync_silently(&core, &config, account, status, current, show, tell).await;
         });
     }
 

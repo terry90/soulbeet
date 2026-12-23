@@ -26,7 +26,6 @@
   "modal.retrying": "Erneuter Versuch...",
   "modal.applying": "Wird angewendet...",
   "modal.dismiss": "Ausblenden",
-  "modal.dismiss_notification": "Benachrichtigung ausblenden",
   "modal.undo": "Rückgängig",
   "undo.dropped": "„{title}“ verworfen",
   "undo.dropped_aria": "Rückgängig: „{title}“ verworfen",
@@ -43,6 +42,17 @@
   },
   "undo.hide_failed": "Nicht ausgeblendet. {error} ({title})",
   "undo.drop_waiting": "„{title}“ wird verworfen, sobald dein Server wieder antwortet.",
+  "undo.not_dropped": "„{title}“ wurde nicht verworfen",
+  "undo.not_deleted": "„{title}“ wurde nicht gelöscht",
+  "undo.not_hidden": "„{title}“ wurde nicht ausgeblendet",
+  "undo.not_removed": {
+    "one": "{count} Titel wurde nicht entfernt",
+    "other": "{count} Titel wurden nicht entfernt"
+  },
+  "undo.changes_not_saved": {
+    "one": "{count} Änderung wurde nicht gespeichert",
+    "other": "{count} Änderungen wurden nicht gespeichert"
+  },
   "modal.ok": "OK",
   "modal.select_all": "Alle auswählen",
   "modal.deselect_all": "Auswahl aufheben",
@@ -307,6 +317,7 @@
   "shortcuts.rate": "Aktuellen Titel mit 1 bis 5 Sternen bewerten",
   "shortcuts.keep": "Aktuellen Entdecken-Vorschlag behalten",
   "shortcuts.drop_remove": "Aktuellen Titel verwerfen oder entfernen",
+  "shortcuts.undo": "Rückgängig, solange es angeboten wird",
   "shortcuts.track_radio": "Titel-Radio vom aktuellen Titel starten",
   "shortcuts.toggle_queue": "Warteschlange ein- oder ausblenden",
   "shortcuts.toggle_lyrics": "Synchronisierte Liedtexte ein- oder ausblenden",

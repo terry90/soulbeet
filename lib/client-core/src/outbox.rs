@@ -531,6 +531,69 @@ impl MutationOutbox {
         Ok(seq)
     }
 
+    pub(crate) async fn send_now(&self, mutation: &OutboxMutation) -> CoreResult<()> {
+        self.dispatch(&Uuid::new_v4().to_string(), mutation)
+            .await
+            .map_err(|err| match err {
+                DispatchError::AwaitingCredentials => {
+                    CoreError::NotConfigured("navidrome credentials")
+                }
+                DispatchError::Unreached { err, .. }
+                | DispatchError::Later { err, .. }
+                | DispatchError::Retryable { err, .. }
+                | DispatchError::Permanent(err) => err,
+            })
+    }
+
+    /// Gives up every Drop and deletion. Their songs come back with the next sync. Returns the songs
+    /// the server has not judged yet.
+    pub(crate) async fn discard_removals(&self) -> CoreResult<Vec<String>> {
+        let mut tx = self.pool.begin().await?;
+        let given_up: Vec<(String, bool)> = sqlx::query_as(
+            "DELETE FROM mutation_outbox WHERE kind = 'drop' RETURNING song_id, dead_letter",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        let waited: Vec<String> = given_up
+            .into_iter()
+            .filter(|(_, dead_letter)| !dead_letter)
+            .map(|(song_id, _)| song_id)
+            .collect();
+        readmit_songs_tx(&mut tx, &waited).await?;
+        tx.commit().await?;
+        Ok(waited)
+    }
+
+    /// The last try before the session ends. Nothing waits for its next turn any more.
+    pub(crate) async fn drain_last(&self, cancelled: &AtomicBool) -> CoreResult<DrainReport> {
+        let mut drain = self.drain_lock.lock().await;
+        drain.credentials_retry_at = None;
+        sqlx::query("UPDATE mutation_outbox SET next_retry_at = 0 WHERE dead_letter = 0")
+            .execute(&self.pool)
+            .await?;
+        drop(drain);
+        self.drain_cancellable(cancelled).await
+    }
+
+    /// Whether the server refused to remove this song. It then comes back with the next sync, and
+    /// a retry of the failed changes cannot remove it any more.
+    pub(crate) async fn take_refused_removal(&self, song_id: &str) -> CoreResult<bool> {
+        let mut tx = self.pool.begin().await?;
+        let refused = sqlx::query(
+            "DELETE FROM mutation_outbox WHERE kind = 'drop' AND dead_letter = 1 AND song_id = ? AND song_id != ''",
+        )
+        .bind(song_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+            > 0;
+        if refused {
+            readmit_songs_tx(&mut tx, &[song_id.to_string()]).await?;
+        }
+        tx.commit().await?;
+        Ok(refused)
+    }
+
     pub async fn pending(&self) -> CoreResult<Vec<OutboxRow>> {
         let rows = sqlx::query_as::<_, OutboxRow>(
             "SELECT * FROM mutation_outbox WHERE dead_letter = 0 ORDER BY seq ASC",

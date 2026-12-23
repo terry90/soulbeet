@@ -88,6 +88,10 @@ fn shortcut_groups(t: Translator, palette_key: PaletteKey) -> [ShortcutGroup; 4]
                     description: t.shortcuts_drop_remove(),
                 },
                 ShortcutRow {
+                    keys: vec!["Ctrl", "Z"],
+                    description: t.shortcuts_undo(),
+                },
+                ShortcutRow {
                     keys: vec!["R"],
                     description: t.shortcuts_track_radio(),
                 },

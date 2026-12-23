@@ -1102,7 +1102,7 @@
     <string name="errors_code_index_not_found_after_scan">Импортированные треки не появились в Navidrome после сканирования.</string>
     <string name="errors_code_invalid_input">Некорректные данные.</string>
     <string name="errors_code_navidrome_auth_failed">Navidrome отклонил сохранённые учётные данные.</string>
-    <string name="errors_code_navidrome_circuit_open">Подключение к Navidrome временно приостановлено после повторных ошибок.</string>
+    <string name="errors_code_navidrome_circuit_open">Navidrome временно на паузе из-за сбоев связи.</string>
     <string name="errors_code_navidrome_not_linked">Сначала подключите аккаунт Navidrome.</string>
     <string name="errors_code_navidrome_refused">Navidrome отклонил запрос.</string>
     <string name="errors_code_navidrome_unreachable">Не удалось подключиться к Navidrome.</string>
@@ -1114,6 +1114,7 @@
     <string name="errors_code_slskd_too_old">Версия slskd устарела. Обновите slskd.</string>
     <string name="errors_code_unknown_handle">Указанная ссылка не найдена.</string>
     <string name="errors_invalid_credentials">Неверное имя пользователя или пароль</string>
+    <string name="errors_permission_denied">У вас нет прав для этого действия.</string>
     <string name="errors_server_unreachable">Не удалось подключиться к серверу. Проверьте соединение.</string>
     <string name="errors_session_expired">Сессия истекла. Войдите снова.</string>
     <string name="errors_sso_failed">Ошибка единого входа. Попробуйте ещё раз или войдите с паролем.</string>
@@ -1275,12 +1276,14 @@
     <string name="player_move_down">Ниже</string>
     <string name="player_move_song">Переместить %1$s</string>
     <string name="player_move_up">Выше</string>
+    <string name="player_now_playing">Сейчас играет</string>
     <string name="player_on_device_badge">На %1$s</string>
     <string name="player_playing_from">Сейчас играет из</string>
     <string name="player_queue_empty_hint">Включите трек, чтобы начать новую очередь.</string>
     <string name="player_queue_empty_remote_hint">Включите любой трек, альбом или микс, чтобы слушать на %1$s.</string>
     <string name="player_queue_empty_remote_title">Очередь на %1$s пуста</string>
     <string name="player_queue_empty_title">Очередь пуста</string>
+    <string name="player_queue_place">%1$s из %2$d</string>
     <string name="player_radio">Радио</string>
     <string name="player_refresh_songs">Подобрать другие</string>
     <string name="player_remove">Удалить</string>
@@ -1701,6 +1704,12 @@
     <string name="track_row_paused_number_aria">На паузе трек %1$s: %2$s (%3$s)</string>
     <string name="track_row_play_number_aria">Включить трек %1$s: %2$s (%3$s)</string>
     <string name="undo_back_in_discover">Трек «%1$s» снова в Обзоре</string>
+    <plurals name="undo_changes_not_saved">
+        <item quantity="one">%1$d изменение не сохранено</item>
+        <item quantity="few">%1$d изменения не сохранены</item>
+        <item quantity="many">%1$d изменений не сохранено</item>
+        <item quantity="other">%1$d изменения не сохранено</item>
+    </plurals>
     <string name="undo_delete_failed">Не удалено. %1$s (%2$s)</string>
     <plurals name="undo_deletes_failed">
         <item quantity="one">Не удалось удалить %1$d трек: %2$s</item>
@@ -1711,6 +1720,15 @@
     <string name="undo_deleting">Удаление «%1$s» из медиатеки</string>
     <string name="undo_dropped">Трек «%1$s» убран</string>
     <string name="undo_hiding">Скрытие «%1$s» из ваших миксов</string>
+    <string name="undo_not_deleted">Трек «%1$s» не удалён</string>
+    <string name="undo_not_dropped">Трек «%1$s» не убран</string>
+    <string name="undo_not_hidden">Трек «%1$s» не скрыт</string>
+    <plurals name="undo_not_removed">
+        <item quantity="one">%1$d трек не убран</item>
+        <item quantity="few">%1$d трека не убраны</item>
+        <item quantity="many">%1$d треков не убраны</item>
+        <item quantity="other">%1$d трека не убраны</item>
+    </plurals>
     <string name="undo_restored">Трек «%1$s» возвращён</string>
     <string name="undo_unfavorited">Убрано из избранного: %1$s</string>
     <string name="vibe_energy_and_up">%1$s и выше</string>

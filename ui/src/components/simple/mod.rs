@@ -31,8 +31,8 @@ pub use press_place::{use_press_place, PressPlace};
 pub use row_action::{RowAction, RowActionVariant};
 #[cfg(test)]
 pub(crate) use testing::{
-    change, click, click_and_find, element_with, focus_in, give_focus, listeners, opening_tag,
-    press, press_escape, resize, seen, settle, settle_and_find, submit_form,
+    change, click, click_and_find, element_with, elements_with, focus_in, give_focus, listeners,
+    opening_tag, press, press_escape, resize, seen, settle, settle_and_find, submit_form,
 };
 pub use text_input::{submitted_text, Autofill, FieldKind, FieldLook, TextInput, FIELD_CLASS};
 pub use text_tabs::{tab_after_key, TextTabs};

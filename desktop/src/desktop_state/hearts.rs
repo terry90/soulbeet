@@ -313,15 +313,11 @@ impl DesktopStudio {
                     studio.send_curation(&core).await;
                 }
             },
-            move || {
+            move || async move {
                 let (core, song) = left;
-                tokio::task::block_in_place(|| {
-                    tokio::runtime::Handle::current().block_on(async {
-                        if let Err(err) = core.send_heart(&song).await {
-                            tracing::warn!("A favorite is sent a little later: {err}");
-                        }
-                    })
-                });
+                if let Err(err) = core.send_heart(&song).await {
+                    tracing::warn!("A favorite is sent a little later: {err}");
+                }
             },
         );
     }
@@ -339,46 +335,63 @@ impl DesktopStudio {
         self.push_mini_snapshot(player);
     }
 
-    /// The queue of changes has put the songs back already, this shows it and says why.
     pub(super) fn show_refused_changes(&self, player: PlayerContext) {
         let Some(core) = self.core.peek().clone() else {
             return;
         };
-        let mut studio = *self;
-        spawn(async move {
-            let current = || studio.is_current_core(&core);
-            let taken = take_refused(&core, studio.sync_status, current).await;
-            let (hearts, deletions) = match taken {
-                Ok(refused) => refused,
-                Err(err) => {
-                    tracing::warn!("Could not read which changes were refused: {err}");
-                    return;
-                }
-            };
-            // A song that its heart was to keep waits for a decision again.
-            let picks = match hearts.is_empty() {
-                true => Vec::new(),
-                false => load_pending_discovery_tracks(&core, false).await,
-            };
-            if !studio.is_current_core(&core) {
+        let studio = *self;
+        spawn(async move { studio.tell_refused_changes(&core, player).await });
+    }
+
+    /// The queue of changes has put the songs back already, this shows it and says why. Whoever
+    /// asks, each refused change is told once.
+    pub(super) async fn tell_refused_changes(
+        mut self,
+        core: &Arc<SoulbeetCore>,
+        player: PlayerContext,
+    ) {
+        let telling = self.telling.peek().clone();
+        let _alone = telling.lock().await;
+        let account = self.account();
+        let taken = take_refused(core, self.sync_status, || self.is_current_core(core)).await;
+        let (hearts, deletions) = match taken {
+            Ok(refused) => refused,
+            Err(err) => {
+                tracing::warn!("Could not read which changes were refused: {err}");
                 return;
             }
-            for heart in &hearts {
-                studio.pressed_hearts.write().forget(&heart.song_id);
-                match picks.iter().find(|(pick, _)| pick.id == heart.song_id) {
-                    Some((pick, _)) => studio.give_back(player, pick),
-                    None => studio.show_heart(player, &heart.song_id, !heart.starred),
-                }
+        };
+        // A song that its heart was to keep waits for a decision again.
+        let picks = match hearts.is_empty() {
+            true => Vec::new(),
+            false => load_pending_discovery_tracks(core, false).await,
+        };
+        if !self.is_current_core(core) {
+            return;
+        }
+        for heart in &hearts {
+            self.pressed_hearts.write().forget(&heart.song_id);
+            match picks.iter().find(|(pick, _)| pick.id == heart.song_id) {
+                Some((pick, _)) => self.give_back(player, pick),
+                None => self.show_heart(player, &heart.song_id, !heart.starred),
             }
-            let back: Vec<HeartBack> = hearts.iter().map(back).collect();
-            let t = studio.settings_translator();
-            let told = [undeleted_text(t, &deletions), hearts_back_text(t, &back)];
-            let told: Vec<String> = told.into_iter().flatten().collect();
-            if !told.is_empty() {
-                studio.notices.show(told.join(" "));
-                studio.bump_library();
+        }
+        for song in &deletions {
+            self.removal_file.peek().forget_deletion(&account, &song.song_id);
+            let cut = self.taken_out.write().remove(&song.song_id);
+            if let Some(cut) = cut {
+                player.restore_to_queue(cut);
+                self.push_mini_snapshot(player);
             }
-        });
+        }
+        let back: Vec<HeartBack> = hearts.iter().map(back).collect();
+        let t = self.settings_translator();
+        let told = [undeleted_text(t, &deletions), hearts_back_text(t, &back)];
+        let told: Vec<String> = told.into_iter().flatten().collect();
+        if !told.is_empty() {
+            self.notices.show(told.join(" "));
+            self.bump_library();
+        }
     }
 
     /// Asks the server again. The line above the list says how that went.
@@ -395,12 +408,15 @@ impl DesktopStudio {
             let current = || studio.is_current_core(&core) && !core.is_offline_only();
             let config = studio.config.peek().clone();
             let (account, status) = (studio.bootstrap, studio.sync_status);
-            let ready = sync_silently(&core, &config, account, status, current).await;
+            let mut shown = studio;
+            let show = async {
+                shown.refreshing_favorites.set(false);
+                shown.refresh_cache_and_playlists().await;
+                shown.bump_library();
+            };
+            let tell = studio.tell_lost_removals(&core);
+            sync_silently(&core, &config, account, status, current, show, tell).await;
             studio.refreshing_favorites.set(false);
-            if ready {
-                studio.refresh_cache_and_playlists().await;
-                studio.bump_library();
-            }
         });
     }
 }

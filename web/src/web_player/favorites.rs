@@ -297,6 +297,7 @@ impl WebStudioContext {
                 {
                     crate::beacon::send("/api/curation/star", &request);
                 }
+                async {}
             },
         );
     }

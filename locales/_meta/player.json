@@ -79,7 +79,8 @@
   "player.now_playing": {
     "slot": "panel_title",
     "max_chars": 24,
-    "context": "Heading for the active playback view"
+    "context": "Heading for the active playback view",
+    "android": "app"
   },
   "player.now_playing_upper": {
     "slot": "compact_pill",
@@ -483,6 +484,12 @@
     "slot": "accessibility",
     "max_chars": 80,
     "context": "Spoken when a song in the queue got a new place",
+    "android": "app"
+  },
+  "player.queue_place": {
+    "slot": "status_subtitle",
+    "max_chars": 24,
+    "context": "Under the artist in the dialog that moves a song: its place among the songs of the queue",
     "android": "app"
   },
   "player.endless_label": {

@@ -26,7 +26,6 @@
   "modal.retrying": "Повтор...",
   "modal.applying": "Применение...",
   "modal.dismiss": "Скрыть",
-  "modal.dismiss_notification": "Закрыть уведомление",
   "modal.undo": "Отменить",
   "undo.dropped": "Трек «{title}» убран",
   "undo.dropped_aria": "Отменить: трек «{title}» убран",
@@ -45,6 +44,21 @@
   },
   "undo.hide_failed": "Не скрыто. {error} ({title})",
   "undo.drop_waiting": "«{title}» будет убран, когда сервер снова ответит.",
+  "undo.not_dropped": "Трек «{title}» не убран",
+  "undo.not_deleted": "Трек «{title}» не удалён",
+  "undo.not_hidden": "Трек «{title}» не скрыт",
+  "undo.not_removed": {
+    "one": "{count} трек не убран",
+    "few": "{count} трека не убраны",
+    "many": "{count} треков не убраны",
+    "other": "{count} трека не убраны"
+  },
+  "undo.changes_not_saved": {
+    "one": "{count} изменение не сохранено",
+    "few": "{count} изменения не сохранены",
+    "many": "{count} изменений не сохранено",
+    "other": "{count} изменения не сохранено"
+  },
   "modal.ok": "ОК",
   "modal.select_all": "Выбрать все",
   "modal.deselect_all": "Снять выбор",
@@ -325,6 +339,7 @@
   "shortcuts.rate": "Оценить текущий трек от 1 до 5 звезд",
   "shortcuts.keep": "Сохранить текущий рекомендованный трек",
   "shortcuts.drop_remove": "Убрать или удалить текущий трек",
+  "shortcuts.undo": "Отменить, пока это доступно",
   "shortcuts.track_radio": "Запустить радио по текущему треку",
   "shortcuts.toggle_queue": "Показать или скрыть очередь",
   "shortcuts.toggle_lyrics": "Показать или скрыть синхронный текст",

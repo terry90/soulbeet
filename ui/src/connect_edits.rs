@@ -29,7 +29,7 @@ impl ConnectQueueEdits {
     fn take_cuts(&mut self, song_id: &str, copies: usize) -> Vec<QueueCut> {
         let mut taken = Vec::new();
         for i in (0..self.cuts.len()).rev() {
-            if taken.len() < copies && self.cuts[i].first().is_some_and(|song| song.id == song_id) {
+            if taken.len() < copies && self.cuts[i].is_of(song_id) {
                 taken.extend(self.cuts.remove(i));
             }
         }

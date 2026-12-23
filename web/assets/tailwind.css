@@ -900,6 +900,9 @@
   .-ml-2 {
     margin-left: calc(var(--spacing) * -2);
   }
+  .-ml-5 {
+    margin-left: calc(var(--spacing) * -5);
+  }
   .-ml-\[4px\] {
     margin-left: calc(4px * -1);
   }
@@ -1845,6 +1848,9 @@
   .max-w-lg {
     max-width: var(--container-lg);
   }
+  .max-w-max {
+    max-width: max-content;
+  }
   .max-w-md {
     max-width: var(--container-md);
   }
@@ -1949,6 +1955,12 @@
   }
   .flex-1 {
     flex: 1;
+  }
+  .flex-\[1_1_7em\] {
+    flex: 1 1 7em;
+  }
+  .flex-\[1_1_8ch\] {
+    flex: 1 1 8ch;
   }
   .flex-\[1_1_9\.5rem\] {
     flex: 1 1 9.5rem;
@@ -3822,6 +3834,9 @@
   .pr-\[14px\] {
     padding-right: 14px;
   }
+  .pr-\[15px\] {
+    padding-right: 15px;
+  }
   .pr-\[40px\] {
     padding-right: 40px;
   }
@@ -3912,9 +3927,6 @@
   .pb-\[48px\] {
     padding-bottom: 48px;
   }
-  .pb-\[88px\] {
-    padding-bottom: 88px;
-  }
   .pb-\[calc\(1rem\+env\(safe-area-inset-bottom\,0px\)\)\] {
     padding-bottom: calc(1rem + env(safe-area-inset-bottom,0px));
   }
@@ -3996,6 +4008,9 @@
   .pl-\[5px\] {
     padding-left: 5px;
   }
+  .pl-\[9px\] {
+    padding-left: 9px;
+  }
   .pl-\[10px\] {
     padding-left: 10px;
   }
@@ -4052,6 +4067,9 @@
   }
   .align-\[calc\(0\.35em-8px\)\] {
     vertical-align: calc(0.35em - 8px);
+  }
+  .align-bottom {
+    vertical-align: bottom;
   }
   .align-top {
     vertical-align: top;

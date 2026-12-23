@@ -1459,7 +1459,7 @@ pub(super) fn dispatch_remote_player_command(
         | PlayerCommand::RefreshEndless
         | PlayerCommand::PromoteToManual(_)
         | PlayerCommand::ClearUpNext
-        | PlayerCommand::ReleaseEndless
+        | PlayerCommand::ReleaseEndless(_)
         | PlayerCommand::SetEndlessLoading(_) => {}
         // It left the queue of this browser before another device was controlled.
         cmd @ PlayerCommand::RestoreToQueue(_) => {

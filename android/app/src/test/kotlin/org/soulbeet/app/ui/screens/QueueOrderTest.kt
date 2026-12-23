@@ -43,6 +43,46 @@ class QueueOrderTest {
         assertEquals(1..3, shuffled.range("A"))
     }
 
+    @Test
+    fun aDialogFollowsTheRowItWasOpenedFor() {
+        val twice = sections(listOf("Lantern", "Frame", "Wisteria", "Frame"), playing = 0)
+        val second = AskedSong("frame", at = 3, fromEndless = false)
+        assertEquals("frame#2", second.rowIn(twice)?.key)
+        // Until the player has moved it, the row is still at its old place.
+        val moving = second.movedTo(3, 2)
+        assertEquals(3, moving.rowIn(twice)?.at)
+        val moved = sections(listOf("Lantern", "Frame", "Frame", "Wisteria"), playing = 0)
+        assertEquals(2, moving.rowIn(moved)?.at)
+        assertNull(moving.rowIn(sections(listOf("Lantern", "Frame", "Wisteria"), playing = 0)))
+    }
+
+    @Test
+    fun aMinusRestsOnlyWhenAnotherSongPlaysAndNoneHasLeft() {
+        var now = 1_000L
+        val rests = QueueRests { now }
+        rests.follow(playingAt = 1, count = 6)
+        assertTrue("the queue has only just opened", rests.takesMinus())
+        rests.follow(playingAt = 1, count = 5)
+        rests.follow(playingAt = 0, count = 4)
+        assertTrue("removing songs one after the other is no reason to wait", rests.takesMinus())
+        rests.follow(playingAt = 1, count = 4)
+        assertFalse(rests.takesMinus())
+        now += 500
+        assertTrue(rests.takesMinus())
+    }
+
+    @Test
+    fun theSwitchRestsAfterEveryPressOnAMinus() {
+        var now = 1_000L
+        val rests = QueueRests { now }
+        assertTrue(rests.takesSwitch())
+        rests.takesMinus()
+        now += 499
+        assertFalse(rests.takesSwitch())
+        now += 1
+        assertTrue(rests.takesSwitch())
+    }
+
     private val rows = (3..6).map { RowBounds(at = it, top = (it - 3) * 64, height = 64) }
 
     @Test
@@ -75,9 +115,10 @@ class QueueOrderTest {
         assertTrue(fit(242).namesSongs)
         // First the gap before Done, then the word after the number.
         assertTrue(fit(239).run { namesSongs && gapToDone == 8.dp })
-        assertTrue(fit(230).run { !namesSongs && gapToDone == 12.dp && !wraps(editing = true) })
-        assertTrue(fit(196).run { gapToDone == 8.dp && !wraps(editing = true) })
-        assertTrue(fit(180).wraps(editing = true))
-        assertFalse(fit(180).wraps(editing = false))
+        assertTrue(fit(230).run { !namesSongs && gapToDone == 12.dp && !wraps })
+        assertTrue(fit(196).run { gapToDone == 8.dp && !wraps })
+        assertTrue(fit(180).wraps)
+        // Saving as an icon needs more room than a short Clear up next.
+        assertTrue(fit(170, clear = 40).wraps)
     }
 }

@@ -26,7 +26,6 @@
   "modal.retrying": "Reintentando...",
   "modal.applying": "Aplicando...",
   "modal.dismiss": "Descartar",
-  "modal.dismiss_notification": "Descartar notificación",
   "modal.undo": "Deshacer",
   "undo.dropped": "Se descartó «{title}»",
   "undo.dropped_aria": "Deshacer: se descartó «{title}»",
@@ -43,6 +42,17 @@
   },
   "undo.hide_failed": "No se ha ocultado. {error} ({title})",
   "undo.drop_waiting": "«{title}» se descartará cuando tu servidor vuelva a responder.",
+  "undo.not_dropped": "No se descartó «{title}»",
+  "undo.not_deleted": "No se eliminó «{title}»",
+  "undo.not_hidden": "No se ocultó «{title}»",
+  "undo.not_removed": {
+    "one": "No se quitó {count} canción",
+    "other": "No se quitaron {count} canciones"
+  },
+  "undo.changes_not_saved": {
+    "one": "No se guardó {count} cambio",
+    "other": "No se guardaron {count} cambios"
+  },
   "modal.ok": "OK",
   "modal.select_all": "Seleccionar todo",
   "modal.deselect_all": "Deseleccionar todo",
@@ -307,6 +317,7 @@
   "shortcuts.rate": "Valorar canción actual de 1 a 5 estrellas",
   "shortcuts.keep": "Guardar sugerencia actual de Descubrir",
   "shortcuts.drop_remove": "Descartar o eliminar canción actual",
+  "shortcuts.undo": "Deshacer, mientras se ofrezca",
   "shortcuts.track_radio": "Iniciar radio desde la canción actual",
   "shortcuts.toggle_queue": "Mostrar u ocultar la cola",
   "shortcuts.toggle_lyrics": "Mostrar u ocultar letras sincronizadas",

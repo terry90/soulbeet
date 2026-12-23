@@ -2,6 +2,7 @@ package org.soulbeet.app
 
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
+import java.io.IOException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -43,6 +44,7 @@ class QueueUndoViewModelTest {
     private fun TestScope.playing(state: AppUiState) {
         runCurrent()
         vm.updateUiStateForTest { state.copy(config = it.config) }
+        cuts.queue = state.playback.queueTrackIds
     }
 
     private val notice get() = vm.uiState.value.undoNotice
@@ -68,7 +70,8 @@ class QueueUndoViewModelTest {
     fun olderRemovalsWaitBehindTheNewestOne() = runTest(dispatcher) {
         playing(queueState(listOf("Lantern", "Frame", "Wisteria"), playing = 0))
         vm.removeQueueItemAt(1)
-        vm.removeQueueItemAt(2)
+        playing(queueState(listOf("Lantern", "Wisteria"), playing = 0))
+        vm.removeQueueItemAt(1)
         runCurrent()
         val newest = checkNotNull(notice)
         assertEquals(UndoMessage.Text(R.string.player_removed_song, "Wisteria"), newest.message)
@@ -76,6 +79,19 @@ class QueueUndoViewModelTest {
         runCurrent()
         assertEquals(UndoMessage.Text(R.string.player_removed_song, "Frame"), notice?.message)
         assertTrue(cuts.forgotten.isEmpty())
+    }
+
+    @Test
+    fun aSecondTapBeforeTheListFollowsSaysNothing() = runTest(dispatcher) {
+        playing(queueState(listOf("Lantern", "Frame", "Wisteria"), playing = 0))
+        vm.removeQueueItemAt(1)
+        vm.removeQueueItemAt(1)
+        vm.removeQueueItemAt(2)
+        runCurrent()
+        assertEquals(listOf(1 to "frame"), cuts.entries)
+        vm.undo(checkNotNull(notice).key)
+        runCurrent()
+        assertNull("nothing else left the queue", notice)
     }
 
     @Test
@@ -117,7 +133,7 @@ class QueueUndoViewModelTest {
             )
         }
         val asked = mutableListOf<Pair<String, List<String>>>()
-        var answer = Result.failure<String>(IllegalStateException("No answer"))
+        var answer = Result.failure<String>(IOException("Failed to connect to /10.1.2.3:9765"))
         vm.createPlaylistRequest = { _, name, ids -> asked += name to ids; answer }
 
         vm.startSavingQueue()
@@ -127,7 +143,7 @@ class QueueUndoViewModelTest {
         vm.saveQueue("Evening")
         runCurrent()
         assertEquals(listOf("Evening" to listOf("wisteria", "lantern", "frame")), asked)
-        assertEquals("No answer", vm.uiState.value.saveQueue?.error)
+        assertEquals(R.string.errors_server_unreachable, vm.uiState.value.saveQueue?.error)
         assertEquals(false, vm.uiState.value.saveQueue?.saving)
 
         answer = Result.success("Evening")

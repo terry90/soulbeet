@@ -91,6 +91,9 @@ class FavoritesTest {
             sent += "drain"
             return stub.drainOutbox()
         }
+        override suspend fun drainOutboxLast() {
+            sent += "last drain"
+        }
         override suspend fun isHeartAhead(songId: String) = songId in ahead
         override suspend fun connectSendCommand(targetDeviceId: String, command: FfiConnectCommand) {
             if (command is FfiConnectCommand.LoadQueue) commands += command
@@ -350,9 +353,10 @@ class FavoritesTest {
         vm.takeOffFavorites(songs[1])
         runCurrent()
         vm.disconnectSession()
-        runCurrent()
-        assertEquals(listOf("b waits", "b off", "drain"), core.sent)
         vm.disconnectSessionJob?.join()
+        assertEquals("b waits", core.sent.first())
+        assertEquals(setOf("b off", "last drain"), core.sent.drop(1).toSet())
+        assertEquals(3, core.sent.size)
     }
 
     @Test

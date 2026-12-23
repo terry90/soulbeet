@@ -96,6 +96,13 @@ impl Notices {
         self.post(Message::Status(text));
     }
 
+    /// News nobody waits for. It never replaces a message that is still on screen.
+    pub fn mention(self, text: String) {
+        if self.slot.peek().1.is_none() {
+            self.show(text);
+        }
+    }
+
     pub fn confirm(self, text: String) {
         self.post(Message::Confirmation(text));
     }
@@ -324,6 +331,17 @@ mod tests {
         });
         assert!(html.contains("Added to queue"));
         assert_eq!(html.matches("beet-notice-check").count(), 1);
+    }
+
+    #[tokio::test]
+    async fn news_nobody_waits_for_never_replaces_a_message() {
+        let html = shown_after(|notices| {
+            notices.mention("Synced".into());
+            assert_eq!(notices.slot.peek().1, Some(Message::Status("Synced".into())));
+            notices.show("Not deleted".into());
+            notices.mention("Synced".into());
+        });
+        assert!(html.contains("Not deleted"));
     }
 
     #[test]

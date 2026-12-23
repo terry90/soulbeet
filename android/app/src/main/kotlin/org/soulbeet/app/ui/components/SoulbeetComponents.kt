@@ -1127,21 +1127,24 @@ internal fun SheetList(
     rowSpacing: Dp = 8.dp,
     contentKey: Any? = Unit,
     undoNotice: UndoNotice? = null,
-    onUndo: (key: String) -> Unit = {},
+    onUndo: ((key: String) -> Unit)? = null,
     content: LazyListScope.() -> Unit,
 ) {
     SheetContent {
         // Keep the position across refreshes, but start a different album or playlist at its heading.
         val listState = key(contentKey) { rememberLazyListState() }
-        Box {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(rowSpacing),
-                content = content,
-            )
-            UndoNoticeBar(undoNotice, onUndo, Modifier.align(Alignment.BottomCenter).padding(16.dp))
+        val undoRoom = rememberUndoRoom(least = 88.dp)
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(
+                start = 16.dp, end = 16.dp, bottom = if (onUndo == null) 24.dp else undoRoom.height,
+            ),
+            verticalArrangement = Arrangement.spacedBy(rowSpacing),
+            content = content,
+        )
+        if (onUndo != null) {
+            UndoNoticeBar(undoNotice, onUndo, Modifier.overEnd().fitsInto(undoRoom).padding(16.dp))
         }
     }
 }

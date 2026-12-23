@@ -544,6 +544,7 @@ mod tests {
             notice: UndoNotice {
                 key: "remove:s0".into(),
                 message: format!("Dropped “{title}”"),
+                name: title.into(),
                 deadline_ms: ui::monotonic_ms() + 4_000,
             },
             title: title.into(),

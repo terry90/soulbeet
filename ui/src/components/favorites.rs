@@ -344,17 +344,18 @@ pub fn heart_undo_key(song: &str) -> String {
 
 /// Gives five seconds to put the heart of `song` on again. One of `undone`, `commit` and `leave`
 /// runs, once.
-pub fn offer_heart_back<F: Future<Output = ()> + 'static>(
+pub fn offer_heart_back<F: Future<Output = ()> + 'static, E: Future<Output = ()> + 'static>(
     undo: UndoHost,
     song: &str,
     title: &str,
     undone: impl FnOnce() + 'static,
     commit: impl FnOnce() -> F + 'static,
-    leave: impl FnOnce() + 'static,
+    leave: impl FnOnce() -> E + 'static,
 ) {
     let notice = current_translator().undo_unfavorited(title);
     undo.offer(
         UndoOffer::new(heart_undo_key(song), notice)
+            .naming(title)
             .group(UNDO_HEARTS)
             .on_undo(undone)
             .on_commit(commit)
@@ -788,7 +789,7 @@ mod tests {
                     "Dead Air",
                     move || undone.borrow_mut().push("undone".into()),
                     move || async move { sent.borrow_mut().push("sent".into()) },
-                    move || left.borrow_mut().push("left".into()),
+                    move || async move { left.borrow_mut().push("left".into()) },
                 );
             };
             offer("s1");
@@ -800,7 +801,7 @@ mod tests {
             assert!(host.is_open("heart:s2"));
             sleep_ms(200).await;
             offer("s3");
-            host.leave();
+            host.leave().await;
             offer("s4");
             crate::withdraw_removals(host);
             sleep_ms(6_000).await;

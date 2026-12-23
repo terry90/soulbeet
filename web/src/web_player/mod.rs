@@ -16,7 +16,7 @@ mod studio_context;
 mod sync_ws;
 mod triage;
 mod types;
-mod waiting_drops;
+mod waiting_removals;
 
 #[cfg(test)]
 mod tests;
@@ -445,12 +445,15 @@ pub fn WebStudioProvider(children: Element) -> Element {
 
     favorites::use_favorites(auth, studio, player_ctx);
     ui::use_queue_undo_host(player_ctx, undo);
+    let mut listener = use_hook(|| CopyValue::new(auth.peek_user_id().unwrap_or_default()));
     #[cfg(feature = "web")]
-    crate::beacon::use_page_leave(move || undo.leave());
+    crate::beacon::use_page_leave(move || studio.leave_removals(&listener.peek()));
+    // Also when the session ends without signing out.
+    use_drop(move || studio.leave_removals(&listener.peek()));
     // The socket is up again as soon as the server can be reached.
     use_effect(move || {
         if ws_connected() && auth.user_id().is_some() {
-            spawn(studio.send_waiting_drops(auth, player_ctx));
+            spawn(studio.settle_waiting_removals(auth, player_ctx));
         }
     });
     // Media keys and the lock screen start music like the buttons of the page do.
@@ -715,7 +718,8 @@ pub fn WebStudioProvider(children: Element) -> Element {
                 let _ = engine.take_pending_restore();
                 player_host::clear_web_audio(engine);
             }
-            ui::withdraw_removals(undo);
+            undo.withdraw_all();
+            listener.set(current_uid.clone().unwrap_or_default());
             dispatcher.call(PlayerCommand::ClearQueue);
             let mut s = studio;
             s.reset_session_slices();

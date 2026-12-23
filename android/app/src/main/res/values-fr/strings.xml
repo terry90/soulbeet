@@ -1058,6 +1058,7 @@
     <string name="errors_code_slskd_too_old">Votre version de slskd est trop ancienne. Veuillez mettre à jour slskd.</string>
     <string name="errors_code_unknown_handle">La référence demandée est inconnue.</string>
     <string name="errors_invalid_credentials">Nom d\'utilisateur ou mot de passe incorrect</string>
+    <string name="errors_permission_denied">Vous n\'avez pas l\'autorisation pour cette action.</string>
     <string name="errors_server_unreachable">Impossible de joindre le serveur. Vérifiez votre connexion.</string>
     <string name="errors_session_expired">Session expirée. Veuillez vous reconnecter.</string>
     <string name="errors_sso_failed">Échec de la connexion unique. Réessayez ou utilisez votre mot de passe.</string>
@@ -1165,8 +1166,8 @@
     <string name="player_available_offline">Disponible hors ligne</string>
     <string name="player_clear_up_next">Vider la suite</string>
     <plurals name="player_cleared_songs">
-        <item quantity="one">%1$d titre retiré</item>
-        <item quantity="other">%1$d titres retirés</item>
+        <item quantity="one">%1$d titre retiré de la suite</item>
+        <item quantity="other">%1$d titres retirés de la suite</item>
     </plurals>
     <string name="player_connect_lost">%1$s s’est déconnecté. Retour à cet appareil.</string>
     <string name="player_connect_not_reached">Impossible de joindre %1$s. Rien n’a changé.</string>
@@ -1205,12 +1206,14 @@
     <string name="player_move_down">Descendre</string>
     <string name="player_move_song">Déplacer %1$s</string>
     <string name="player_move_up">Monter</string>
+    <string name="player_now_playing">En cours</string>
     <string name="player_on_device_badge">Sur %1$s</string>
     <string name="player_playing_from">Lecture depuis</string>
     <string name="player_queue_empty_hint">Lancez un titre pour démarrer une nouvelle file.</string>
     <string name="player_queue_empty_remote_hint">Lancez un titre, un album ou un mix pour écouter sur %1$s.</string>
     <string name="player_queue_empty_remote_title">La file d\'attente sur %1$s est vide</string>
     <string name="player_queue_empty_title">La file d\'attente est vide</string>
+    <string name="player_queue_place">%1$s sur %2$d</string>
     <string name="player_radio">Radio</string>
     <string name="player_refresh_songs">Changer les titres</string>
     <string name="player_remove">Retirer</string>
@@ -1555,6 +1558,10 @@
     <string name="track_row_paused_number_aria">En pause : piste %1$s, %2$s de %3$s</string>
     <string name="track_row_play_number_aria">Lire la piste %1$s, %2$s de %3$s</string>
     <string name="undo_back_in_discover">« %1$s » est de retour dans Découvrir</string>
+    <plurals name="undo_changes_not_saved">
+        <item quantity="one">%1$d modification n’a pas été enregistrée</item>
+        <item quantity="other">%1$d modifications n’ont pas été enregistrées</item>
+    </plurals>
     <string name="undo_delete_failed">Non supprimé. %1$s (%2$s)</string>
     <plurals name="undo_deletes_failed">
         <item quantity="one">Impossible de supprimer %1$d titre : %2$s</item>
@@ -1563,6 +1570,13 @@
     <string name="undo_deleting">Suppression de « %1$s » de la bibliothèque</string>
     <string name="undo_dropped">« %1$s » ignoré</string>
     <string name="undo_hiding">Masquage de « %1$s » de vos mix</string>
+    <string name="undo_not_deleted">« %1$s » n’a pas été supprimé</string>
+    <string name="undo_not_dropped">« %1$s » n’a pas été ignoré</string>
+    <string name="undo_not_hidden">« %1$s » n’a pas été masqué</string>
+    <plurals name="undo_not_removed">
+        <item quantity="one">%1$d titre n’a pas été retiré</item>
+        <item quantity="other">%1$d titres n’ont pas été retirés</item>
+    </plurals>
     <string name="undo_restored">« %1$s » rétabli</string>
     <string name="undo_unfavorited">Retiré des favoris : %1$s</string>
     <string name="vibe_energy_and_up">%1$s et plus</string>

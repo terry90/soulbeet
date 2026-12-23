@@ -1058,6 +1058,7 @@
     <string name="errors_code_slskd_too_old">Deine slskd-Version ist zu alt. Bitte aktualisiere slskd.</string>
     <string name="errors_code_unknown_handle">Die angeforderte Referenz ist unbekannt.</string>
     <string name="errors_invalid_credentials">Ungültiger Benutzername oder falsches Passwort</string>
+    <string name="errors_permission_denied">Du hast keine Berechtigung für diese Aktion.</string>
     <string name="errors_server_unreachable">Der Server ist nicht erreichbar. Prüfe deine Verbindung.</string>
     <string name="errors_session_expired">Sitzung abgelaufen. Bitte melde dich erneut an.</string>
     <string name="errors_sso_failed">Single Sign-On hat nicht geklappt. Versuch es erneut oder mit Passwort.</string>
@@ -1205,12 +1206,14 @@
     <string name="player_move_down">Nach unten</string>
     <string name="player_move_song">%1$s verschieben</string>
     <string name="player_move_up">Nach oben</string>
+    <string name="player_now_playing">Aktuelle Wiedergabe</string>
     <string name="player_on_device_badge">Auf %1$s</string>
     <string name="player_playing_from">Wiedergabe aus</string>
     <string name="player_queue_empty_hint">Spiele einen Titel, um eine neue Warteschlange zu starten.</string>
     <string name="player_queue_empty_remote_hint">Spiele einen Titel, ein Album oder einen Mix für die Wiedergabe auf %1$s.</string>
     <string name="player_queue_empty_remote_title">Warteschlange auf %1$s ist leer</string>
     <string name="player_queue_empty_title">Warteschlange ist leer</string>
+    <string name="player_queue_place">%1$s von %2$d</string>
     <string name="player_radio">Radio</string>
     <string name="player_refresh_songs">Neue Titel suchen</string>
     <string name="player_remove">Entfernen</string>
@@ -1555,6 +1558,10 @@
     <string name="track_row_paused_number_aria">Pausiert: Titel %1$s, %2$s von %3$s</string>
     <string name="track_row_play_number_aria">Titel %1$s abspielen: %2$s von %3$s</string>
     <string name="undo_back_in_discover">„%1$s“ ist wieder unter Entdecken</string>
+    <plurals name="undo_changes_not_saved">
+        <item quantity="one">%1$d Änderung wurde nicht gespeichert</item>
+        <item quantity="other">%1$d Änderungen wurden nicht gespeichert</item>
+    </plurals>
     <string name="undo_delete_failed">Nicht gelöscht. %1$s (%2$s)</string>
     <plurals name="undo_deletes_failed">
         <item quantity="one">%1$d Titel konnte nicht gelöscht werden: %2$s</item>
@@ -1563,6 +1570,13 @@
     <string name="undo_deleting">„%1$s“ wird aus der Mediathek gelöscht</string>
     <string name="undo_dropped">„%1$s“ verworfen</string>
     <string name="undo_hiding">„%1$s“ wird aus deinen Mixen ausgeblendet</string>
+    <string name="undo_not_deleted">„%1$s“ wurde nicht gelöscht</string>
+    <string name="undo_not_dropped">„%1$s“ wurde nicht verworfen</string>
+    <string name="undo_not_hidden">„%1$s“ wurde nicht ausgeblendet</string>
+    <plurals name="undo_not_removed">
+        <item quantity="one">%1$d Titel wurde nicht entfernt</item>
+        <item quantity="other">%1$d Titel wurden nicht entfernt</item>
+    </plurals>
     <string name="undo_restored">„%1$s“ wiederhergestellt</string>
     <string name="undo_unfavorited">Favorit entfernt: %1$s</string>
     <string name="vibe_energy_and_up">Ab %1$s</string>

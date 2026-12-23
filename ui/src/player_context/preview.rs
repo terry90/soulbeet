@@ -88,7 +88,7 @@ impl PlayerState {
     /// Endless adds nothing while a queue can still come back: a cleared one, or the one behind New
     /// picks, which would never return if songs followed the last pick.
     pub fn endless_waits(&self) -> bool {
-        self.endless_held || self.running_preview().is_some_and(Preview::is_waiting)
+        self.endless_held() || self.running_preview().is_some_and(Preview::is_waiting)
     }
 
     fn begin_preview(&mut self, behind: Preview) {

@@ -11,7 +11,7 @@ use crate::{
     GuardModalMode, IconDiscover, IconInfo, IconListMusic, IconListPlus,
     IconLoader, IconPencil, IconPlay, IconRadio, IconRefreshCw, IconShare2, IconShieldAlert,
     IconShieldCheck, IconTrash2, IconX, PlayerTrack, SongDecision, StarStrip,
-    StarStripSize, TextTabs, TrackSoundProfileSection,
+    StarStripSize, TextTabs, TrackSoundProfileSection, UndoNotices, UndoPlace,
 };
 
 use super::queue_panel::QueuePanel;
@@ -191,6 +191,7 @@ pub fn StudioRightDrawer(
                 }
                 button {
                     r#type: "button",
+                    "data-drawer-close": "true",
                     aria_label: "{i18n.player_close_drawer()}",
                     title: "{i18n.player_close_drawer()}",
                     class: "group relative z-10 self-center size-[44px] -mr-[16px] shrink-0 inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary cursor-pointer",
@@ -201,7 +202,8 @@ pub fn StudioRightDrawer(
                 }
             }
 
-            div {
+            div { class: "relative flex-1 min-h-0 flex flex-col",
+              div {
                 id: "{tab.id()}-panel",
                 role: "tabpanel",
                 aria_labelledby: "{tab.id()}-tab",
@@ -265,6 +267,8 @@ pub fn StudioRightDrawer(
                         }
                     },
                 }
+              }
+              UndoNotices { place: UndoPlace::Drawer, class: "absolute z-20 inset-x-[16px] bottom-[16px]" }
             }
         }
     }
@@ -709,6 +713,7 @@ mod tests {
             let state = use_signal(PlayerState::default);
             let pos = use_signal(|| 0.0f64);
             let dur = use_signal(|| 0.0f64);
+            crate::use_undo_host();
             rsx! {
                 PlayerProvider {
                     state,
@@ -754,6 +759,7 @@ mod tests {
             });
             let pos = use_signal(|| 0.0f64);
             let dur = use_signal(|| 180.0f64);
+            crate::use_undo_host();
             rsx! {
                 PlayerProvider {
                     state,
@@ -795,6 +801,7 @@ mod tests {
             });
             let pos = use_signal(|| 0.0f64);
             let dur = use_signal(|| 180.0f64);
+            crate::use_undo_host();
             rsx! {
                 PlayerProvider {
                     state,

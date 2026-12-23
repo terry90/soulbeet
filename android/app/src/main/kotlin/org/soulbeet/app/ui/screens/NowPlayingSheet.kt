@@ -699,7 +699,7 @@ fun NowPlayingSheet(
                 if (!landscape) header()
                 if (!scrollRemoteControls) remoteDeviceRow()
                 UndoNoticeBar(
-                    notice = state.undoNotice.takeUnless { state.showQueueSheet },
+                    undoNotice = state.undoNotice,
                     onUndo = queueActions.onUndo,
                     modifier = Modifier.overContent(top = 4.dp),
                 )

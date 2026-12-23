@@ -1012,7 +1012,7 @@ class MediaControllerBridge(
             val index = rowToRemove(active, row, songId)
             if (index !in 0 until active.mediaItemCount) return@withControllerOrQueue
             val id = AutoBrowseTree.resolveTrackId(active.getMediaItemAt(index))
-            cutEntry(takenByOthers.add(id, forget = ::forget), index, id)
+            cutEntry(takenByOthers.add(id, forget = ::forget), index, id) {}
         }
     }
 
@@ -1041,15 +1041,15 @@ class MediaControllerBridge(
 
     override val openCuts: StateFlow<Set<String>> = SoulbeetMediaRepository.shared.queueCuts
 
-    override fun cutEntry(key: String, index: Int, trackId: String) =
-        cutQueue(key, trackId, takesCurrent = { it.currentMediaItemIndex == index }) {
+    override fun cutEntry(key: String, index: Int, trackId: String, onTaken: () -> Unit) =
+        cutQueue(key, trackId, takesCurrent = { it.currentMediaItemIndex == index }, onTaken) {
             putInt(AutoCustomActions.EXTRA_INDEX, index)
         }
 
     override fun cutCopies(key: String, trackId: String) =
         cutQueue(key, trackId, takesCurrent = { currentTrackIdOf(it) == trackId })
 
-    override fun cutUpNext(key: String) = cutQueue(key, trackId = "", takesCurrent = { false }) {
+    override fun cutUpNext(key: String, onTaken: () -> Unit) = cutQueue(key, trackId = "", { false }, onTaken) {
         putBoolean(AutoCustomActions.EXTRA_CUT_UP_NEXT, true)
     }
 
@@ -1062,6 +1062,7 @@ class MediaControllerBridge(
         key: String,
         trackId: String,
         takesCurrent: (MediaController) -> Boolean,
+        onTaken: () -> Unit = {},
         extras: Bundle.() -> Unit = {},
     ) = chooseMusic { active ->
         if (takesCurrent(active)) {
@@ -1073,7 +1074,15 @@ class MediaControllerBridge(
             putString(AutoBrowseTree.EXTRA_TRACK_ID, trackId)
             extras()
         }
-        active.sendCustomCommand(AutoCustomActions.COMMAND_CUT_QUEUE, args)
+        val answer = active.sendCustomCommand(AutoCustomActions.COMMAND_CUT_QUEUE, args)
+        answer.addListener(
+            {
+                val taken = runCatching { answer.get().resultCode }.getOrNull() == SessionResult.RESULT_SUCCESS
+                // Another queue may have taken over since.
+                if (taken && key in openCuts.value) onTaken()
+            },
+            ContextCompat.getMainExecutor(context),
+        )
         _snapshotTriggerFlow.tryEmit(Unit)
     }
 

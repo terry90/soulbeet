@@ -2130,6 +2130,104 @@ async fn failed_rating_schedules_only_the_head_of_the_song_queue_until_it_succee
     assert_eq!(*state.curation_log.lock().await, ["rate:s1:4", "star:s1:true"]);
 }
 
+/// A library with the songs `s1` to `s3`.
+async fn synced_core(dir: &TempDir, state: &Arc<StubState>) -> SoulbeetCore {
+    state.new_album_enabled.store(true, Ordering::SeqCst);
+    let base_url = start_stub_server(state.clone()).await;
+    let core = SoulbeetCore::init(test_config(dir, Some(base_url), 10_000_000))
+        .await
+        .unwrap();
+    core.sync_now(true).await.unwrap();
+    assert!(get_track(core.pool(), "s3").await.unwrap().is_some());
+    core
+}
+
+fn removal_of(song_id: &str, confirm_delete: bool) -> OutboxMutation {
+    OutboxMutation::Drop {
+        song_id: song_id.to_string(),
+        discovery_track_id: None,
+        confirm_delete,
+    }
+}
+
+fn favorite(song_id: &str) -> OutboxMutation {
+    OutboxMutation::Star {
+        song_id: song_id.to_string(),
+        starred: true,
+        discovery_track_id: None,
+    }
+}
+
+#[tokio::test]
+async fn a_refused_drop_brings_the_song_back_and_is_never_sent_again() {
+    let state = Arc::new(StubState::default());
+    state.fail_drop_409_permanent.store(true, Ordering::SeqCst);
+    let dir = TempDir::new().unwrap();
+    let core = synced_core(&dir, &state).await;
+
+    core.enqueue_mutation(removal_of("s3", false)).await.unwrap();
+    assert!(!core.take_refused_removal("s3").await.unwrap(), "it was not sent yet");
+    core.drain_outbox().await.unwrap();
+    core.sync_now(false).await.unwrap();
+    assert!(get_track(core.pool(), "s3").await.unwrap().is_none());
+
+    assert!(core.take_refused_removal("s3").await.unwrap());
+    assert!(!core.take_refused_removal("s3").await.unwrap());
+    core.sync_now(false).await.unwrap();
+    assert!(get_track(core.pool(), "s3").await.unwrap().is_some());
+
+    state.fail_drop_409_permanent.store(false, Ordering::SeqCst);
+    assert_eq!(core.retry_dead_letters().await.unwrap(), 0);
+    core.drain_outbox().await.unwrap();
+    assert!(state.curation_log.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn signing_out_gives_up_only_drops_and_deletions() {
+    let state = Arc::new(StubState::default());
+    let dir = TempDir::new().unwrap();
+    let core = synced_core(&dir, &state).await;
+
+    core.enqueue_mutation(removal_of("s3", true)).await.unwrap();
+    core.enqueue_mutation(favorite("s1")).await.unwrap();
+    assert_eq!(core.discard_removals().await.unwrap(), ["s3"]);
+    let left = core.pending_outbox().await.unwrap();
+    assert_eq!(left.iter().map(|row| row.kind.as_str()).collect::<Vec<_>>(), ["star"]);
+    core.drain_outbox().await.unwrap();
+    assert_eq!(*state.curation_log.lock().await, ["star:s1:true"]);
+    core.sync_now(false).await.unwrap();
+    assert!(get_track(core.pool(), "s3").await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn the_last_try_before_signing_out_waits_for_nothing() {
+    let state = Arc::new(StubState::default());
+    let dir = TempDir::new().unwrap();
+    let core = synced_core(&dir, &state).await;
+
+    state.fail_star_409_retryable.store(true, Ordering::SeqCst);
+    core.enqueue_mutation(favorite("s1")).await.unwrap();
+    core.drain_outbox().await.unwrap();
+    state.fail_star_409_retryable.store(false, Ordering::SeqCst);
+    assert_eq!(core.drain_outbox().await.unwrap().remaining, 1, "its next turn is later");
+    assert_eq!(core.drain_outbox_last(&AtomicBool::new(false)).await.unwrap().remaining, 0);
+    assert_eq!(*state.curation_log.lock().await, ["star:s1:true"]);
+}
+
+#[tokio::test]
+async fn a_removal_sent_past_the_outbox_leaves_nothing_there() {
+    let state = Arc::new(StubState::default());
+    let dir = TempDir::new().unwrap();
+    let core = synced_core(&dir, &state).await;
+
+    core.send_mutation_now(&removal_of("s3", true)).await.unwrap();
+    assert_eq!(*state.curation_log.lock().await, vec!["drop:s3".to_string()]);
+    state.fail_drop_409_permanent.store(true, Ordering::SeqCst);
+    assert!(core.send_mutation_now(&removal_of("s2", true)).await.is_err());
+    let left = core.outbox_summary().await.unwrap();
+    assert_eq!((left.pending_count, left.dead_letter_count), (0, 0));
+}
+
 #[tokio::test]
 async fn a_drop_of_a_song_that_was_kept_meanwhile_leaves_it_in_the_library() {
     let state = Arc::new(StubState::default());

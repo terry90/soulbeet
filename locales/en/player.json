@@ -174,11 +174,12 @@
   "player.clear_up_next": "Clear up next",
   "player.removed_song": "Removed {title}",
   "player.cleared_songs": {
-    "one": "Removed {count} song",
-    "other": "Removed {count} songs"
+    "one": "Cleared {count} song",
+    "other": "Cleared {count} songs"
   },
   "player.move_song": "Move {title}",
   "player.song_place": "{title}, {position} of {count}",
+  "player.queue_place": "{position} of {count}",
   "player.endless_label": "Endless",
   "player.refresh_songs": "Refresh songs",
   "player.endless_toggle_aria": "Keep playing when the queue ends",

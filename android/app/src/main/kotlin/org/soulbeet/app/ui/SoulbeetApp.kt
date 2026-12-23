@@ -628,7 +628,7 @@ private fun MainStudioShell(
             }
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
                 UndoNoticeBar(
-                    notice = state.undoNotice.takeUnless { state.showNowPlayingSheet },
+                    undoNotice = state.undoNotice,
                     onUndo = viewModel::undo,
                     modifier = Modifier.undoNoticePlace(contentPadding),
                 )
@@ -878,6 +878,7 @@ private fun MainStudioShell(
             onDismissNotice = viewModel::dismissNotice,
             playlistMutationInFlight = state.playlistMutationInFlight,
             deletingPlaylistId = state.deletingPlaylistId,
+            onUndo = viewModel::undo,
             artAuthority = viewModel.artAuthority,
             onDismiss = viewModel::closeContainerDetail,
             onPlayAll = {
@@ -960,7 +961,6 @@ private fun MainStudioShell(
             onRemoveOfflineCopy = {
                 detail.pinTarget?.let { target -> viewModel.removeOfflineCopy(target, detail.title) }
             },
-            onUndo = viewModel::undo,
             onAddAllToQueue = { viewModel.enqueueTracksLast(detail.tracks, sourceLabel = detail.title) },
             onAddAllToPlaylist = {
                 viewModel.addSongsToPlaylist(detail.title, detail.artist, detail.tracks.map { it.id })

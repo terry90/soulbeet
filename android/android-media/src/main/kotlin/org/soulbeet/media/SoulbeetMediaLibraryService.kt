@@ -1489,12 +1489,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     private val queueCommandMutex = Mutex()
 
     /** What Undo can still bring back, by key. Emptied when another queue takes over. */
-    private val queueCuts = LinkedHashMap<String, KeptCut>()
+    private val queueCuts = OpenQueueCuts()
     private var isCuttingQueue = false
     private val behindPicks = QueueBehindPicks()
-    private var shuffleDeal = 0L
-    private var endlessEdition = 0L
-    private var endlessHold: EndlessHold? = null
     private var endlessJob: Job? = null
     private var endlessEnabled: Boolean = true
     private var endlessFeel: FfiEndlessFeel = FfiEndlessFeel.BALANCED
@@ -2641,7 +2638,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                     if (pendingPin != null && currentPlayer.shuffleModeEnabled && !isApplyingCustomShuffleOrder) {
                         val pinnedIdx = pendingPin.startIndex.coerceIn(0, currentPlayer.mediaItemCount - 1)
                         val endlessIndices = collectEndlessRawIndices(currentPlayer)
-                        shuffleDeal++
+                        queueCuts.onShuffled()
                         val order = ShuffleOrderHelper.buildFreshShuffleOrder(
                             count = currentPlayer.mediaItemCount,
                             currentIndex = pinnedIdx,
@@ -2683,7 +2680,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             ) {
                 val curIdx = currentPlayer.currentMediaItemIndex.coerceIn(0, currentPlayer.mediaItemCount - 1)
                 val endlessIndices = collectEndlessRawIndices(currentPlayer)
-                shuffleDeal++
+                queueCuts.onShuffled()
                 val order = ShuffleOrderHelper.buildFreshShuffleOrder(
                     count = currentPlayer.mediaItemCount,
                     currentIndex = curIdx,
@@ -3927,24 +3924,13 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         }
     }
 
-    private class KeptCut(val cut: QueueCut, val shuffleDeal: Long?, val endlessEdition: Long)
-
-    /** Keeps Endless from filling a cleared queue while it can still be brought back. */
-    private class EndlessHold(val key: String, val untilMs: Long)
-
     private fun isQueueCutAction(action: String): Boolean =
         action == AutoCustomActions.ACTION_CUT_QUEUE ||
             action == AutoCustomActions.ACTION_RESTORE_QUEUE_CUT ||
             action == AutoCustomActions.ACTION_FORGET_QUEUE_CUT
 
-    private fun isEndlessHeld(): Boolean = endlessHold.let { it != null && SystemClock.elapsedRealtime() < it.untilMs }
-
-    private fun currentShuffleDeal(currentPlayer: Player): Long? =
-        shuffleDeal.takeIf { currentPlayer.shuffleModeEnabled }
-
     private fun dropQueueCuts() {
         queueCuts.clear()
-        endlessHold = null
         repository.updateQueueCuts(emptySet())
     }
 
@@ -3952,55 +3938,33 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         val currentPlayer = player ?: return SessionResult(SessionError.ERROR_INVALID_STATE)
         val key = args.getString(AutoCustomActions.EXTRA_CUT_KEY)
             ?: return SessionResult(SessionError.ERROR_BAD_VALUE)
-        val trackId = args.getString(AutoBrowseTree.EXTRA_TRACK_ID).orEmpty()
-        if (endlessHold?.key == key) endlessHold = null
-        when (action) {
-            AutoCustomActions.ACTION_CUT_QUEUE -> cutQueue(
-                currentPlayer,
-                key,
-                when {
-                    args.getBoolean(AutoCustomActions.EXTRA_CUT_UP_NEXT) -> QueuePick.UpNext
-                    args.containsKey(AutoCustomActions.EXTRA_INDEX) ->
-                        QueuePick.Entry(args.getInt(AutoCustomActions.EXTRA_INDEX), trackId)
-                    else -> QueuePick.Copies(trackId)
-                },
-            )
-            AutoCustomActions.ACTION_RESTORE_QUEUE_CUT -> {
-                val kept = queueCuts.remove(key)
-                    ?: return SessionResult(SessionError.ERROR_INVALID_STATE)
-                changeQueue(currentPlayer) {
-                    QueueCutter.restore(
-                        player = currentPlayer,
-                        cut = kept.cut,
-                        keepEndless = endlessEnabled && kept.endlessEdition == endlessEdition,
-                        sameShuffle = kept.shuffleDeal != null &&
-                            kept.shuffleDeal == currentShuffleDeal(currentPlayer),
-                    ) { order -> applyCustomShuffleOrder(currentPlayer, order) }
+        val done = when (action) {
+            AutoCustomActions.ACTION_CUT_QUEUE -> cutQueue(currentPlayer, key, QueuePick.from(args))
+            AutoCustomActions.ACTION_RESTORE_QUEUE_CUT -> changeQueue(currentPlayer) {
+                queueCuts.restore(currentPlayer, key, endlessEnabled) { order ->
+                    applyCustomShuffleOrder(currentPlayer, order)
                 }
             }
-            else -> queueCuts.remove(key)
+            else -> {
+                queueCuts.forget(key)
+                true
+            }
         }
-        repository.updateQueueCuts(queueCuts.keys.toSet())
+        repository.updateQueueCuts(queueCuts.keys)
         maybeTriggerEndlessRefill(
             currentPlayer = currentPlayer,
             autoResumeIfEnded = currentPlayer.playbackState == Player.STATE_ENDED && currentPlayer.playWhenReady,
         )
-        return SessionResult(SessionResult.RESULT_SUCCESS)
+        return SessionResult(if (done) SessionResult.RESULT_SUCCESS else SessionError.ERROR_INVALID_STATE)
     }
 
-    private fun cutQueue(currentPlayer: ExoPlayer, key: String, pick: QueuePick) {
-        val indices = QueueCutter.indicesOf(currentPlayer, pick)
-        if (indices.isEmpty()) return
-        if (pick == QueuePick.UpNext) {
-            cancelEndlessJob()
-            endlessHold = EndlessHold(key, SystemClock.elapsedRealtime() + ENDLESS_HOLD_MS)
-        }
-        val deal = currentShuffleDeal(currentPlayer)
-        val cut = changeQueue(currentPlayer) { QueueCutter.cut(currentPlayer, indices) } ?: return
+    private fun cutQueue(currentPlayer: ExoPlayer, key: String, pick: QueuePick): Boolean {
+        if (!changeQueue(currentPlayer) { queueCuts.cut(currentPlayer, key, pick) }) return false
+        if (pick == QueuePick.UpNext) cancelEndlessJob()
         if (currentPlayer.mediaItemCount == 0) repository.clearActiveTrack()
-        queueCuts[key] = KeptCut(cut, deal, endlessEdition)
         if (pick is QueuePick.Copies) behindPicks.forget(pick.trackId)
         if (behindPicks.hasEnded(currentPlayer)) bringBackQueueBehindPicks(currentPlayer)
+        return true
     }
 
     /** New picks start, or the one that plays was tapped again. */
@@ -4072,8 +4036,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     }
 
     private fun stripUnplayedEndlessItems(currentPlayer: ExoPlayer) {
-        endlessEdition++
-        endlessHold = null
+        queueCuts.onEndlessStripped()
         val indicesToRemove = EndlessQueueHelper.collectUnplayedEndlessIndicesDescending(currentPlayer)
         if (indicesToRemove.isEmpty()) return
         isMutatingEndlessTail = true
@@ -4236,7 +4199,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     ) {
         if (!endlessEnabled) return
         // Endless would go on after the last pick, and the queue would never come back.
-        if (isEndlessHeld() || behindPicks.isWaiting(currentPlayer)) return
+        if (queueCuts.holdsEndless || behindPicks.isWaiting(currentPlayer)) return
         if (installingPhoneQueue) return
         if (untouchedPhoneQueue != null && !currentPlayer.isPlaying && !forceBypassCooldown) return
         if (currentPlayer.repeatMode != Player.REPEAT_MODE_OFF) return
@@ -4556,8 +4519,6 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         const val ACTION_RESTORE_PHONE_QUEUE: String = "org.soulbeet.media.RESTORE_PHONE_QUEUE"
         const val ACTION_SEEK_NON_SEEKABLE_STREAM: String = "org.soulbeet.media.SEEK_NON_SEEKABLE_STREAM"
         const val EXTRA_SEEK_TARGET_MS: String = "target_ms"
-        /** Longer than Undo lasts, in case the app never says that it is over. */
-        private const val ENDLESS_HOLD_MS: Long = 10_000L
         private const val BACK_BUFFER_DURATION_MS: Int = 30_000
         private const val UNIFIED_RADIO_LIMIT: UInt = 20u
         private const val PROGRESS_POLL_INTERVAL_MS: Long = 1_000L

@@ -1564,6 +1564,7 @@ dependencies = [
  "dioxus-html",
  "dioxus-ssr",
  "directories",
+ "futures",
  "gtk",
  "libc",
  "libmpv2",

@@ -921,6 +921,25 @@ impl SoulbeetCore {
         self.outbox.enqueue_with_key(mutation, idempotency_key).await
     }
 
+    /// Sends a mutation past the outbox. If it fails nothing is kept and nothing changed here.
+    pub async fn send_mutation_now(&self, mutation: &OutboxMutation) -> CoreResult<()> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline("offline only".into()));
+        }
+        self.outbox.send_now(mutation).await
+    }
+
+    /// Gives up the Drops and deletions that wait when the session ends. Returns their songs.
+    pub async fn discard_removals(&self) -> CoreResult<Vec<String>> {
+        self.outbox.discard_removals().await
+    }
+
+    /// Whether the server refused to remove this song. It then comes back with the next sync, and
+    /// a retry of the failed changes cannot remove it any more.
+    pub async fn take_refused_removal(&self, song_id: &str) -> CoreResult<bool> {
+        self.outbox.take_refused_removal(song_id).await
+    }
+
     pub async fn outbox_summary(&self) -> CoreResult<OutboxSummary> {
         self.outbox.summary().await
     }
@@ -971,6 +990,11 @@ impl SoulbeetCore {
 
     pub async fn drain_outbox(&self) -> CoreResult<DrainReport> {
         self.outbox.drain().await
+    }
+
+    /// Tries everything once more before the session ends, whenever its next turn would have been.
+    pub async fn drain_outbox_last(&self, cancelled: &AtomicBool) -> CoreResult<DrainReport> {
+        self.outbox.drain_last(cancelled).await
     }
 
     pub async fn drain_outbox_cancellable(

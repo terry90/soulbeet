@@ -396,6 +396,7 @@ mod tests {
     #[test]
     fn a_failed_song_names_its_cause_and_offers_what_helps() {
         use PlaybackFailure::*;
+        const EMPTY: &str = r#"<div aria-hidden="true"></div><div class="relative"></div></div>"#;
         for (failure, line, button) in [
             (Load, "Couldn&#39;t load this song", Some("Retry Wisteria")),
             (Offline, "You&#39;re offline", Some("Retry Wisteria")),
@@ -412,7 +413,7 @@ mod tests {
             let said = html
                 .split("role=\"status\"")
                 .skip(1)
-                .filter(|rest| !rest.split_once('>').unwrap().1.starts_with("</"));
+                .filter(|rest| !rest.split_once('>').unwrap().1.starts_with(EMPTY));
             assert_eq!(said.count(), 1, "said once: {html}");
             match button {
                 Some(name) => {

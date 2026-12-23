@@ -26,7 +26,6 @@
   "modal.retrying": "Nouvelle tentative...",
   "modal.applying": "Application...",
   "modal.dismiss": "Fermer",
-  "modal.dismiss_notification": "Fermer la notification",
   "modal.undo": "Annuler",
   "undo.dropped": "« {title} » ignoré",
   "undo.dropped_aria": "Annuler : « {title} » ignoré",
@@ -43,6 +42,17 @@
   },
   "undo.hide_failed": "Non masqué. {error} ({title})",
   "undo.drop_waiting": "« {title} » sera ignoré dès que votre serveur répondra.",
+  "undo.not_dropped": "« {title} » n’a pas été ignoré",
+  "undo.not_deleted": "« {title} » n’a pas été supprimé",
+  "undo.not_hidden": "« {title} » n’a pas été masqué",
+  "undo.not_removed": {
+    "one": "{count} titre n’a pas été retiré",
+    "other": "{count} titres n’ont pas été retirés"
+  },
+  "undo.changes_not_saved": {
+    "one": "{count} modification n’a pas été enregistrée",
+    "other": "{count} modifications n’ont pas été enregistrées"
+  },
   "modal.ok": "OK",
   "modal.select_all": "Tout sélectionner",
   "modal.deselect_all": "Tout désélectionner",
@@ -307,6 +317,7 @@
   "shortcuts.rate": "Noter le titre de 1 à 5 étoiles",
   "shortcuts.keep": "Conserver la suggestion actuelle",
   "shortcuts.drop_remove": "Retirer ou supprimer le titre actuel",
+  "shortcuts.undo": "Annuler, tant que c’est proposé",
   "shortcuts.track_radio": "Lancer la radio depuis le titre actuel",
   "shortcuts.toggle_queue": "Afficher / masquer la file d'attente",
   "shortcuts.toggle_lyrics": "Afficher / masquer les paroles synchronisées",
