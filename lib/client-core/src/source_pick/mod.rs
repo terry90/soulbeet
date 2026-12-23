@@ -424,7 +424,7 @@ impl Controller {
     fn look(self: &Arc<Self>) {
         let (now, session) = (self.now(), &self.session);
         let is_seen = session.is_any_in_sight();
-        let (is_news, asked) = {
+        let (is_news, questions) = {
             let mut looks = locked(&session.looks);
             let mut record = locked(&session.record);
             let mut transfers = locked(&self.transfers);
@@ -452,22 +452,25 @@ impl Controller {
                 page.listener.on_changed();
             }
         }
-        for asked in asked {
-            self.ask_what_became_of(asked);
+        if !questions.is_empty() {
+            self.ask_what_became_of(questions);
         }
     }
 
-    fn ask_what_became_of(self: &Arc<Self>, asked: Unanswered) {
+    /// One after the other: there is a question for each search something was sent from.
+    fn ask_what_became_of(self: &Arc<Self>, questions: Vec<Unanswered>) {
         let (this, server) = (Arc::downgrade(self), self.server.clone());
         self.runtime.spawn(async move {
             let Some(server) = server else { return };
-            let Ok(states) = server.sent(&asked.search_id, &asked.files).await else {
-                return;
-            };
-            let Some(this) = this.upgrade() else { return };
-            let now = this.now();
-            let is_news = locked(&this.session.record).told(&asked, &states, now);
-            this.on_news(is_news);
+            for asked in questions {
+                let Ok(states) = server.sent(&asked.search_id, &asked.files).await else {
+                    continue;
+                };
+                let Some(this) = this.upgrade() else { return };
+                let now = this.now();
+                let is_news = locked(&this.session.record).told(&asked, &states, now);
+                this.on_news(is_news);
+            }
         });
     }
 

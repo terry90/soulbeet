@@ -259,18 +259,22 @@ impl PickSession {
                 self.on_news(is_news);
             }
         }
-        let asked = record.write().ask(now);
-        for asked in asked {
-            let this = *self;
-            self.run.call(Box::pin(async move {
+        let questions = record.write().ask(now);
+        if questions.is_empty() {
+            return;
+        }
+        let this = *self;
+        self.run.call(Box::pin(async move {
+            // One after the other: there is one for each search something was sent from.
+            for asked in questions {
                 let Some(states) = this.server.sent.call(asked.clone()).await else {
-                    return;
+                    continue;
                 };
                 let mut record = this.record;
                 let is_news = record.write().told(&asked, &states, clock());
                 this.on_news(is_news);
-            }));
-        }
+            }
+        }));
     }
 
     /// The record was changed, if there was news.

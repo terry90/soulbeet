@@ -40,6 +40,7 @@ thread_local! {
     /// What the server says of files whose answer was lost, and how often it was asked.
     static FATE: RefCell<Option<Vec<SentFileState>>> = const { RefCell::new(None) };
     static FATE_ASKED: Cell<usize> = const { Cell::new(0) };
+    static HOLD_FATE: Cell<bool> = const { Cell::new(false) };
     /// How often Transfers changed, and how often it was read.
     static CHANGES: Cell<u64> = const { Cell::new(0) };
     static READ: Cell<usize> = const { Cell::new(0) };
@@ -151,6 +152,7 @@ fn server() -> PickServer {
         sent: use_callback(|_: Unanswered| -> Pending<_> {
             Box::pin(async {
                 FATE_ASKED.set(FATE_ASKED.get() + 1);
+                wait_until(|| (!HOLD_FATE.get()).then_some(())).await;
                 FATE.with(|fate| fate.borrow().clone())
             })
         }),
@@ -172,6 +174,7 @@ fn page(stays: bool) -> VirtualDom {
     HOLD_SEARCHES.set(false);
     FATE.with(|fate| *fate.borrow_mut() = None);
     FATE_ASKED.set(0);
+    HOLD_FATE.set(false);
     AHEAD_MS.set(0);
     let mut dom = VirtualDom::new_with_props(
         |stays: bool| {
@@ -972,6 +975,29 @@ async fn a_page_that_was_never_open_offers_a_song_that_failed_since() {
     let boxes = (view.cards.iter().flat_map(|card| &card.songs))
         .filter(|song| song.state == SongState::Box { ticked: false });
     assert_eq!(boxes.count(), all);
+}
+
+#[tokio::test]
+async fn the_questions_of_several_searches_go_out_one_after_the_other() {
+    let mut dom = page(false);
+    open_album(&mut dom, "Driftwood Codes");
+    with_pick(&mut dom, |pick| {
+        pick.toggle_song(RUST_AND_SALT);
+        pick.toggle_song("archive::driftwood-codes/Tidal Memory.flac::driftwood-codes");
+        pick.download();
+    });
+    assert_eq!(sent().len(), 2);
+    answer(&mut dom, Ok(vec![EnqueueStatus::Enqueued]));
+    answer(&mut dom, Ok(vec![EnqueueStatus::Enqueued]));
+    FATE.with(|fate| *fate.borrow_mut() = Some(vec![offline()]));
+    HOLD_FATE.set(true);
+    AHEAD_MS.set(60_000);
+    open_album(&mut dom, "Another Album");
+    assert_eq!((boxes(&dom), FATE_ASKED.get()), (1, 1));
+    HOLD_FATE.set(false);
+    wake();
+    crate::settle(&mut dom);
+    assert_eq!((boxes(&dom), FATE_ASKED.get()), (3, 2));
 }
 
 #[tokio::test]
