@@ -1563,15 +1563,36 @@ pub(crate) async fn fetch_artwork_and_lyrics_with_options(
     })
 }
 
-/// How finely lyrics are timed: 0 not at all, 1 by line, 2 by word.
-pub(super) fn timing(text: &str) -> u8 {
-    let by_word = (text.split('<').skip(1))
-        .filter_map(|rest| rest.split_once('>'))
-        .any(|(tag, _)| parse_lrc_timestamp_ms(tag).is_some());
-    match parse_lrc(text, true, None, None).synced {
-        false => 0,
-        true => 1 + u8::from(by_word),
-    }
+/// The text of a file by its byte order mark, as Navidrome reads lyrics. None: it is not text, or
+/// not text that can be read here.
+pub(super) fn text_of(bytes: &[u8]) -> Option<String> {
+    let utf16 = |bytes: &[u8], unit: fn([u8; 2]) -> u16| {
+        let pairs = bytes.chunks_exact(2);
+        let whole = pairs.remainder().is_empty();
+        let units: Vec<u16> = pairs.map(|pair| unit([pair[0], pair[1]])).collect();
+        String::from_utf16(&units).ok().filter(|_| whole)
+    };
+    let text = match bytes {
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        [0xEF, 0xBB, 0xBF, rest @ ..] | rest => std::str::from_utf8(rest).ok().map(str::to_string),
+    };
+    text.filter(|text| !text.contains('\0'))
+}
+
+/// How many time stamps lyrics have for lines and for words. Navidrome reads more forms than
+/// `parse_lrc`, such as `[hh:mm:ss.xx]` and `[mm:ss,xx]`, and all of them count.
+pub(super) fn timed(text: &str) -> [usize; 2] {
+    let is_time = |tag: &str| {
+        tag.starts_with(|c: char| c.is_ascii_digit())
+            && tag.contains(':')
+            && !tag.contains(char::is_alphabetic)
+    };
+    [('[', ']'), ('<', '>')].map(|(open, close)| {
+        (text.split(open).skip(1))
+            .filter(|rest| rest.split_once(close).is_some_and(|(tag, _)| is_time(tag)))
+            .count()
+    })
 }
 
 /// Writes `bytes` to `target` only while nothing has that name, else ErrorKind::AlreadyExists.
@@ -1911,14 +1932,44 @@ mod tests {
     }
 
     #[test]
-    fn lyrics_are_timed_by_line_by_word_or_not_at_all() {
-        for (text, timed) in [
-            ("Hello world", 0),
-            ("[ar: Someone]\nHello <3 world", 0),
-            ("[00:01.00] Hello world", 1),
-            ("[00:01.00] <00:01.00> Hello <00:01.50> world", 2),
+    fn the_times_of_lines_and_words_are_counted() {
+        for (text, counts) in [
+            ("Hello world", [0, 0]),
+            (
+                "[ar: Someone]\n[offset:500]\n[Chorus: 2x]\nHello <3 world",
+                [0, 0],
+            ),
+            ("[00:01.00]\nHello\n[00:02]world", [2, 0]),
+            (
+                "[01:00:01.00] Hello\n[00:02,00] world\n[00:03 00] again",
+                [3, 0],
+            ),
+            ("[00:01.00][00:09.00] Hello\n[00:02.00] world", [3, 0]),
+            ("[00:01.00] <00:01.00> Hello <00:01.50> world", [1, 2]),
         ] {
-            assert_eq!(timing(text), timed, "{text}");
+            assert_eq!(timed(text), counts, "{text}");
+        }
+    }
+
+    #[test]
+    fn text_is_read_by_its_byte_order_mark() {
+        let (little, big) = (
+            |text: &str| text.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+            |text: &str| text.encode_utf16().flat_map(u16::to_be_bytes).collect(),
+        );
+        let join = |mark: &[u8], text: Vec<u8>| [mark, &text].concat();
+        for (bytes, text) in [
+            (b"Gr\xc3\xbc\xc3\x9fe".to_vec(), Some("Grüße")),
+            (b"\xef\xbb\xbfWords".to_vec(), Some("Words")),
+            (join(b"\xff\xfe", little("Grüße 🎵")), Some("Grüße 🎵")),
+            (join(b"\xfe\xff", big("Grüße 🎵")), Some("Grüße 🎵")),
+            (Vec::new(), Some("")),
+            (b"Gr\xfc\xdfe".to_vec(), None),
+            (b"\xff\xfeW\0o".to_vec(), None),
+            (b"\xff\xfe\x00\xd8".to_vec(), None),
+            (little("Words"), None),
+        ] {
+            assert_eq!(text_of(&bytes).as_deref(), text, "{bytes:?}");
         }
     }
 

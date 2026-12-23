@@ -1934,9 +1934,11 @@ mod tests {
     #[tokio::test]
     async fn a_poorer_version_never_takes_the_place_of_a_better_one() {
         let shelf = Shelf::new("rp-poorer").await;
-        let (large, timed) = (picture(40), b"[00:01.00] Old words");
+        let utf16 = "\u{feff}[00:01.00] Old words".encode_utf16();
+        let timed: Vec<u8> = utf16.flat_map(u16::to_le_bytes).collect();
+        let large = picture(40);
         shelf.put("A/cover.jpg", &large);
-        shelf.put("A/x.lrc", timed);
+        shelf.put("A/x.lrc", &timed);
         let review = all_of(&shelf.review().await);
         let poorer = Finds {
             art: Ok(Some(picture(20))),

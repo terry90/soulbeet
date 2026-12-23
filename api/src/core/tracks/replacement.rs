@@ -15,10 +15,11 @@ use shared::library_care::{
     CareAsset, ReplacementFile, ReplacementReview, ReplacementReviewRequest, MAX_REPLACEMENT_REVIEW,
 };
 use soulbeet::navidrome::models::NativeSong;
+use tokio::sync::Semaphore;
 use tracing::{info, warn};
 
 use super::audit::resolve_song_path;
-use super::extras::{look_up_cover, look_up_lyrics, timing, ExtrasFetcher, FetchedArt};
+use super::extras::{look_up_cover, look_up_lyrics, text_of, timed, ExtrasFetcher, FetchedArt};
 use super::{find_sidecars, is_under_discovery_root};
 use crate::auth::{UserCtx, UserId};
 use crate::core::database_failure;
@@ -146,9 +147,30 @@ pub(crate) async fn reviewed_picture(
             .find(|f| f.shown.file_id == file_id && f.shown.asset == CareAsset::Artwork)?;
         (file.path.clone(), file.identity)
     };
-    tokio::task::spawn_blocking(move || small_picture(read_if_same(&path, identity)?))
+    let read = move || read_if_same(&path, identity);
+    in_turn(&PICTURE_PLACES, read, small_picture).await
+}
+
+/// A picture takes many times the memory of its file while it is made small.
+static PICTURE_PLACES: Semaphore = Semaphore::const_new(3);
+
+/// Reads and shrinks one picture once there is a place. A request that is given up stops at the
+/// next wait, and its place is free when the work that runs has ended.
+async fn in_turn<T: Send + 'static>(
+    places: &'static Semaphore,
+    read: impl FnOnce() -> Option<Vec<u8>> + Send + 'static,
+    shrink: impl FnOnce(Vec<u8>) -> Option<T> + Send + 'static,
+) -> Option<T> {
+    let place = places.acquire().await.ok()?;
+    let (place, bytes) = tokio::task::spawn_blocking(move || (place, read()))
         .await
-        .ok()?
+        .ok()?;
+    let bytes = bytes?;
+    let shrink = move || {
+        let _place = place;
+        shrink(bytes)
+    };
+    tokio::task::spawn_blocking(shrink).await.ok()?
 }
 
 /// A small copy of a picture, or the picture itself when it cannot be read here.
@@ -760,7 +782,7 @@ pub(crate) async fn replace_one(
 }
 
 /// Whether `new` may take the place of `old`: a picture with at least as many pixels, or lyrics
-/// timed at least as finely, and not the same again.
+/// with a time for at least half as many lines and words, and not the same again.
 fn is_better(asset: CareAsset, new: &[u8], old: &[u8]) -> bool {
     match asset {
         CareAsset::Artwork => {
@@ -771,17 +793,22 @@ fn is_better(asset: CareAsset, new: &[u8], old: &[u8]) -> bool {
                 }
         }
         CareAsset::Lyrics => {
-            let (new, old) = (String::from_utf8_lossy(new), String::from_utf8_lossy(old));
+            let (Some(new), Some(old)) = (text_of(new), text_of(old)) else {
+                return false;
+            };
             let (new, old) = (new.trim(), old.trim());
-            !new.is_empty() && new != old && timing(new) >= timing(old)
+            !new.is_empty()
+                && new != old
+                && (timed(new).iter().zip(timed(old))).all(|(new, old)| 2 * new >= old)
         }
     }
 }
 
-/// The pixels of a picture, 0 for something else. None: a picture whose size cannot be read here.
+/// The pixels of a picture, 0 for an empty file or text such as a saved error page. None: anything
+/// else, which may be a picture whose size cannot be read here.
 fn pixels(bytes: &[u8]) -> Option<u64> {
     let size = match image::guess_format(bytes) {
-        Err(_) => (0, 0),
+        Err(_) => text_of(bytes).map(|_| (0, 0))?,
         Ok(image::ImageFormat::Gif) => {
             let side = |at| {
                 bytes
@@ -799,6 +826,8 @@ fn pixels(bytes: &[u8]) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
     use super::*;
     use crate::core::delete_guard::test_support::Library;
     use crate::core::test_ctx;
@@ -848,6 +877,18 @@ mod tests {
         gif.extend([30, 0, 30, 0, 0, 0, 0]);
         let (plain, timed) = (&b"Hello"[..], &b"[00:01.00] Hello"[..]);
         let by_word = &b"[00:01.00] <00:01.00> Hello"[..];
+        let utf16 = |mark: u16, unit: fn(u16) -> [u8; 2], text: &str| {
+            let units = std::iter::once(mark).chain(text.encode_utf16());
+            units.flat_map(unit).collect::<Vec<u8>>()
+        };
+        let timed_le = utf16(0xFEFF, u16::to_le_bytes, "[00:01.00] Grüße");
+        let timed_be = utf16(0xFEFF, u16::to_be_bytes, "[00:01.00] Grüße");
+        let plain_le = utf16(0xFEFF, u16::to_le_bytes, "Grüße");
+        let lines = |n: usize| -> Vec<u8> {
+            let line = |i| format!("[00:{i:02}.00] Line {i}\n").into_bytes();
+            (0..n).flat_map(line).collect()
+        };
+        let words = |n: usize| format!("[00:01.00]{}", " <00:01.00> word".repeat(n)).into_bytes();
         for (asset, new, old, better) in [
             (CareAsset::Artwork, &large[..], &small[..], true),
             (CareAsset::Artwork, &small, &large, false),
@@ -857,7 +898,11 @@ mod tests {
             (CareAsset::Artwork, &small, &gif, false),
             (CareAsset::Artwork, &small, b"no picture", true),
             (CareAsset::Artwork, b"no picture", &small, false),
+            (CareAsset::Artwork, &small, b"", true),
             (CareAsset::Artwork, &large, b"BM of unknown size", false),
+            (CareAsset::Artwork, &large, b"\0\0\0\x18ftypheic", false),
+            (CareAsset::Artwork, &large, b"\xff\x0a a JPEG XL", false),
+            (CareAsset::Artwork, b"\0\0\0\x18ftypheic", &small, false),
             (CareAsset::Lyrics, timed, plain, true),
             (CareAsset::Lyrics, plain, timed, false),
             (CareAsset::Lyrics, timed, by_word, false),
@@ -865,10 +910,70 @@ mod tests {
             (CareAsset::Lyrics, b"[00:02.00] Hello", timed, true),
             (CareAsset::Lyrics, b"Hello\n", plain, false),
             (CareAsset::Lyrics, b"", plain, false),
+            (CareAsset::Lyrics, plain, &timed_le, false),
+            (CareAsset::Lyrics, plain, &timed_be, false),
+            (CareAsset::Lyrics, plain, b"[01:00:01.00] Hello", false),
+            (CareAsset::Lyrics, plain, b"[00:01,00] Hello", false),
+            (CareAsset::Lyrics, plain, b"[00:01.00]\nHello", false),
+            (CareAsset::Lyrics, b"[00:02.00] Hello", &timed_le, true),
+            (CareAsset::Lyrics, timed, &plain_le, true),
+            (CareAsset::Lyrics, timed, b"Gr\xfc\xdfe", false),
+            (CareAsset::Lyrics, timed, &lines(3), false),
+            (CareAsset::Lyrics, &lines(4), &lines(9), false),
+            (CareAsset::Lyrics, &lines(5), &lines(10), true),
+            (CareAsset::Lyrics, by_word, &words(3), false),
+            (CareAsset::Lyrics, &words(2), &words(4), true),
         ] {
             let (n, o) = (new.len(), old.len());
             assert_eq!(is_better(asset, new, old), better, "{asset:?} {n} {o}");
         }
+    }
+
+    #[tokio::test]
+    async fn only_a_few_pictures_are_worked_on_at_one_time() {
+        static PLACES: Semaphore = Semaphore::const_new(2);
+        static WORKING: AtomicUsize = AtomicUsize::new(0);
+        static MOST: AtomicUsize = AtomicUsize::new(0);
+        let read = || {
+            MOST.fetch_max(1 + WORKING.fetch_add(1, SeqCst), SeqCst);
+            std::thread::sleep(Duration::from_millis(5));
+            Some(Vec::new())
+        };
+        let shrink = |_| {
+            std::thread::sleep(Duration::from_millis(5));
+            WORKING.fetch_sub(1, SeqCst);
+            Some(())
+        };
+        let all = (0..8).map(|_| in_turn(&PLACES, read, shrink));
+        let done = futures::future::join_all(all).await;
+        assert_eq!(done, [Some(()); 8]);
+        assert_eq!(MOST.load(SeqCst), 2);
+        assert!(in_turn(&PLACES, || None, shrink).await.is_none());
+        assert_eq!(PLACES.available_permits(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_picture_nobody_waits_for_is_not_decoded() {
+        static PLACES: Semaphore = Semaphore::const_new(1);
+        static READ: AtomicUsize = AtomicUsize::new(0);
+        static SHRUNK: AtomicUsize = AtomicUsize::new(0);
+        let read = || {
+            READ.fetch_add(1, SeqCst);
+            std::thread::sleep(Duration::from_millis(60));
+            Some(Vec::new())
+        };
+        let shrink = |_| Some(SHRUNK.fetch_add(1, SeqCst));
+        let given_up = |ms| {
+            let request = in_turn(&PLACES, read, shrink);
+            async move { tokio::time::timeout(Duration::from_millis(ms), request).await }
+        };
+        // One leaves while its file is read, the other while it waits for the place.
+        let (first, second) = tokio::join!(given_up(20), given_up(30));
+        assert!(first.is_err() && second.is_err());
+        assert_eq!(PLACES.available_permits(), 0, "the file is still read");
+        assert!(in_turn(&PLACES, || None, shrink).await.is_none());
+        assert_eq!((READ.load(SeqCst), SHRUNK.load(SeqCst)), (1, 0));
+        assert_eq!(PLACES.available_permits(), 1);
     }
 
     #[test]
