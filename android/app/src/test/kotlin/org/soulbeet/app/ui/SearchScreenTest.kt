@@ -32,7 +32,6 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
@@ -360,7 +359,7 @@ class SearchScreenTest {
     @Test
     fun theBadgeIsGoldOnlyWhenSomethingWaitsForAnAnswer() {
         show()
-        compose.onNodeWithContentDescription("More: 1 transfer needs attention, Notifications (2 unread)").assertExists()
+        compose.onNodeWithContentDescription("More: Server transfers: 1 needing attention, Notifications: 2 unread").assertExists()
         compose.saveScreen("search-empty")
     }
 
@@ -390,7 +389,7 @@ class SearchScreenTest {
     @Test
     fun offlineOnlyLeavesTheLibraryAndMovesNothingAboveIt() {
         query = "tidal"
-        state = state.copy(searchResults = found(local = listOf(owned("s-1", "Tidal Memory"))))
+        state = state.copy(searchResults = found(local = listOf(owned("s-1", "Tidal Memory"))), offlineTrackIds = setOf("s-1"))
         show()
         val heading = compose.onNodeWithText("In your library")
         val before = listOf(field.box(), heading.box())
@@ -447,7 +446,7 @@ class SearchScreenTest {
         assertTrue("$button", button.right <= px(320.dp))
         compose.onNodeWithContentDescription(app.getString(R.string.android_common_more_options_item_cd, tidal.title)).performClick()
         compose.onNodeWithText(app.getString(R.string.downloads_problem_source_offline)).assertIsDisplayed()
-        compose.onNodeWithText(app.getString(R.string.search_pick_a_source)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(app.getString(R.string.search_pick_a_source)).assertIsDisplayed()
         compose.saveScreen("search-320-$tag-options")
         compose.onNodeWithText(app.getString(R.string.search_pick_a_source)).performClick()
         assertEquals(listOf("sources Tidal Memory"), opened)

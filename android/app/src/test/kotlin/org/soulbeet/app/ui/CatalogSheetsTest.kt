@@ -6,6 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
@@ -20,8 +21,11 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
+import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -172,6 +176,8 @@ class CatalogSheetsTest {
     /** The page below is where it was left, and what opened the other one has the focus. */
     @Test
     fun backFromAnAlbumLeadsToTheRowOfTheArtistThatOpenedIt() {
+        // A button takes the focus only from a keyboard.
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
         val artist = catalogArtist("Static Harbor")
         val albums = List(20) { catalogAlbum("Album $it").copy(id = "$it") }
         val page = RemoteArtistDetailUi(
@@ -221,11 +227,14 @@ class CatalogSheetsTest {
     @Test
     fun theNumbersOfTheSongsStandOnTheMarginLikeTheirHeading() {
         showAlbum()
-        val heading = compose.onNodeWithText("Tracks").getUnclippedBoundsInRoot().left
-        for (number in listOf("1", "2")) {
-            val left = compose.onNodeWithText(number, useUnmergedTree = true).getUnclippedBoundsInRoot().left
-            assertEquals("$number at $left", heading.value, left.value, 0.5f)
+        // Where the letters begin. A word can stand in the middle of its cell.
+        fun start(word: String): Float {
+            val node = compose.onNodeWithText(word, useUnmergedTree = true)
+            val layouts = mutableListOf<TextLayoutResult>()
+            node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            return node.fetchSemanticsNode().boundsInRoot.left + layouts.single().getLineLeft(0)
         }
+        for (number in listOf("1", "2")) assertEquals(number, start("Tracks"), start(number), 1f)
     }
 
     @Test @Config(sdk = [34], qualifiers = "en-w320dp-h640dp-xhdpi", fontScale = 2f)

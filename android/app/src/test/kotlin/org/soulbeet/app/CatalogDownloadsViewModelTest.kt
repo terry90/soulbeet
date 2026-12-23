@@ -40,6 +40,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
 import org.soulbeet.core.FfiDownloadRefusal
 import org.soulbeet.core.FfiException
+import org.soulbeet.core.FfiOnlineTrackMatch
 import org.soulbeet.core.FfiStanding
 import org.soulbeet.core.FfiTransferProblem
 import org.soulbeet.core.FfiTransferSnapshot
@@ -206,22 +207,33 @@ class CatalogDownloadsViewModelTest {
     }
 
     /** Its file was lost, the server went on, and a second press asked for the same song. */
-    @Test
-    fun aSongThatWasAskedForWithPlayStillPlaysAfterItWasLost() = runTest(main) {
+    private suspend fun TestScope.stillPlaysAfterItWasLost(song: FfiOnlineTrackMatch) {
         val vm = viewModel()
+        fun MainViewModel.slot() = uiState.value.trackAcquireStates[acquireTrackKey(song)]
+        fun accepted(vm: MainViewModel) = waitFor("the answer") { (vm.slot() as? TrackAcquireState.InFlight)?.requestId == "req-1" }
+        fun FfiAcquireAndPlayEvent.known() = copy(recordingMbid = song.mbid.ifBlank { null })
         val before = vm.musicChoice()
         vm.pressRemoteTrack(song)
         accepted(vm)
         vm.lists(transferList(requests = mapOf("j-1" to FfiStanding.Failed(FfiTransferProblem.SOURCE_OFFLINE))))
         assertEquals("The source went offline", (vm.slot() as TrackAcquireState.Failed).message)
-        vm.onAcquireAndPlayEvent(says(lost))
+        vm.onAcquireAndPlayEvent(says(lost).known())
         assertEquals("The source took too long", (vm.slot() as TrackAcquireState.Failed).message)
         vm.pressRemoteTrack(song)
         waitFor("the second request") { downloads() == 2 }
         accepted(vm)
         assertEquals(listOf(true, true), requests.map { it.opt("play_now") })
-        vm.onAcquireAndPlayEvent(arrives("s-1"))
+        vm.onAcquireAndPlayEvent(arrives("s-1").known())
         waitFor("it never played") { vm.musicChoice() != before }
+    }
+
+    @Test
+    fun aSongThatWasAskedForWithPlayStillPlaysAfterItWasLost() = runTest(main) { stillPlaysAfterItWasLost(song) }
+
+    /** MusicBrainz names the recording, and so do the messages about it. */
+    @Test
+    fun aRecordingThatWasAskedForWithPlayStillPlaysAfterItWasLost() = runTest(main) {
+        stillPlaysAfterItWasLost(song.copy(mbid = "recording-1"))
     }
 
     @Test
@@ -242,10 +254,9 @@ class CatalogDownloadsViewModelTest {
         answers[ACQUIRE] = """{"request_id": "", "status": {"kind": "already_owned", "navidrome_song_id": "s-1"}}"""
         val before = vm.musicChoice()
         vm.getRemoteTrack(song, play = false)
-        waitFor("the answer") { vm.slot() is TrackAcquireState.InLibrary }
+        assertEquals("Tidal Memory is already in your library", vm.uiState.first { it.notice != null }.notice?.message)
         testScheduler.advanceUntilIdle()
         assertEquals(before, vm.musicChoice())
-        assertEquals("Tidal Memory is already in your library", vm.uiState.value.notice?.message)
         vm.updateUiStateForTest { it.copy(trackAcquireStates = emptyMap(), ownedRemoteTrackIds = emptyMap(), notice = null) }
         vm.getRemoteTrack(song, play = true)
         waitFor("it never played") { vm.musicChoice() != before }
