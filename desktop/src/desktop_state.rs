@@ -319,6 +319,9 @@ pub struct DesktopConfig {
     /// What the session above opened, see [`client_core::OpenedLibrary`].
     #[serde(default)]
     library: Option<OpenedLibrary>,
+    /// What the server calls the account of the session above.
+    #[serde(default)]
+    account_key: Option<String>,
 }
 
 fn default_device_id() -> String {
@@ -380,6 +383,7 @@ impl Default for DesktopConfig {
             endless_include_discovery: false,
             locale: None,
             library: None,
+            account_key: None,
         }
     }
 }
@@ -8210,10 +8214,13 @@ impl DesktopStudio {
     /// paused into `libmpv` at the exact saved position so pressing Play immediately resumes!
     pub fn connect_with_config(
         &mut self,
-        next_config: DesktopConfig,
+        mut next_config: DesktopConfig,
         initial_bootstrap: Option<ClientBootstrap>,
         player: PlayerContext,
     ) {
+        if let Some(told) = &initial_bootstrap {
+            next_config = next_config.signed_in(told);
+        }
         if let Err(err) = next_config.save_to_disk() {
             tracing::warn!("Could not save the sign-in: {err}");
             self.local_files_failed.set(true);
@@ -8223,7 +8230,6 @@ impl DesktopStudio {
         self.load_gen.peek().fetch_add(1, Ordering::SeqCst);
         self.reset_discovery_history();
         self.config.set(next_config.clone());
-        let account = next_config.account();
         let mut client_cfg = next_config.to_client_config();
         if let Some(nav) = initial_bootstrap
             .as_ref()
@@ -8232,7 +8238,6 @@ impl DesktopStudio {
             client_cfg.navidrome = Some(bootstrap_credentials(nav));
         }
         let initial_boot_locale = initial_bootstrap.as_ref().and_then(|b| b.locale.clone());
-        let on_server = initial_bootstrap.as_ref().and_then(|b| b.account_key.clone());
         let has_initial_bootstrap = initial_bootstrap.is_some();
         if initial_bootstrap.is_some() {
             self.bootstrap.set(initial_bootstrap);
@@ -8246,10 +8251,9 @@ impl DesktopStudio {
         self.account_tasks.peek().invalidate();
         self.sync_status.set(SyncUiStatus::default());
         AccountTasks::run(self.account_tasks, async move {
-            let opened = next_config.library.as_ref();
-            match SoulbeetCore::init_for(client_cfg, &account, on_server.as_deref(), opened).await {
+            match next_config.open_library(client_cfg).await {
                 Ok((core, library)) => {
-                    if opened != Some(&library) {
+                    if next_config.library.as_ref() != Some(&library) {
                         let mut cfg = studio.config.write();
                         cfg.library = Some(library);
                         if let Err(err) = cfg.save_to_disk() {
@@ -8443,6 +8447,7 @@ impl DesktopStudio {
         cfg.navidrome = None;
         cfg.locale = None;
         cfg.library = None;
+        cfg.account_key = None;
         let _ = cfg.save_to_disk();
         self.config.set(cfg);
         if let Some(mut ctx) = self.locale_ctx {

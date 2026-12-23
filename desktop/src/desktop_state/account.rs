@@ -1,7 +1,10 @@
 //! Whose library, favorites and waiting changes this device shows.
 
 use base64::prelude::{Engine, BASE64_URL_SAFE_NO_PAD};
-use client_core::models::SoulbeetAuth;
+use client_core::error::CoreResult;
+use client_core::models::{ClientConfig, SoulbeetAuth};
+use client_core::{OpenedLibrary, SoulbeetCore};
+use shared::client::ClientBootstrap;
 
 use super::DesktopConfig;
 
@@ -20,7 +23,7 @@ fn server(url: &str) -> String {
 
 impl DesktopConfig {
     /// Names the account that is signed in by the address of its server. Where the server says who
-    /// it is, that decides, see [`client_core::SoulbeetCore::init_for`].
+    /// it is, that decides, see [`SoulbeetCore::init_for`].
     pub(super) fn account(&self) -> String {
         let soulbeet = (self.soulbeet_base_url.as_deref()).filter(|url| !url.trim().is_empty());
         if let (Some(url), Some(auth)) = (soulbeet, self.soulbeet_auth()) {
@@ -31,13 +34,29 @@ impl DesktopConfig {
             format!("music {} {}", server(&music.base_url), music.username.trim().to_lowercase())
         })
     }
+
+    /// A new session, with what the server calls its account. Both are saved together, so that a
+    /// start after a sign-in that was cut short opens the same library.
+    pub(super) fn signed_in(mut self, told: &ClientBootstrap) -> Self {
+        self.account_key = told.account_key.clone();
+        self.library = None;
+        self
+    }
+
+    pub(super) async fn open_library(
+        &self,
+        client: ClientConfig,
+    ) -> CoreResult<(SoulbeetCore, OpenedLibrary)> {
+        let on_server = self.account_key.as_deref();
+        SoulbeetCore::init_for(client, &self.account(), on_server, self.library.as_ref()).await
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::desktop_state::DesktopAuthKind;
-    use client_core::models::NavidromeCredentials;
+    use client_core::models::{NavidromeCredentials, OutboxMutation};
 
     fn session(user: &str, id: &str) -> String {
         let claims = format!(r#"{{"sub":"{user}","ver":1,"jti":"{id}","iat":1,"exp":2}}"#);
@@ -75,6 +94,68 @@ mod tests {
         let unknown = ["one", "two"]
             .map(|token| signed_in("https://music.example", token, DesktopAuthKind::Bearer));
         assert_ne!(unknown[0], unknown[1], "a session nobody can read is never shared");
+    }
+
+    fn told(account_key: Option<&str>) -> ClientBootstrap {
+        serde_json::from_value(serde_json::json!({
+            "user_id": "1", "username": "listener", "is_admin": false, "navidrome": null,
+            "capabilities": shared::client::ServerCapabilities::default(), "promote_threshold": 3,
+            "auto_delete_enabled": false, "discovery_enabled": false, "account_key": account_key,
+        }))
+        .unwrap()
+    }
+
+    /// As the next start reads it from the disk.
+    fn saved(config: &DesktopConfig) -> DesktopConfig {
+        serde_json::from_str(&serde_json::to_string(config).unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_that_was_cut_short_opens_the_same_library_at_every_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let session_at = |url: &str, user: &str| DesktopConfig {
+            soulbeet_base_url: Some(url.into()),
+            auth_token: Some(session(user, "1")),
+            db_path: Some(dir.path().join("client.db")),
+            cache_dir: Some(dir.path().join("audio")),
+            cover_art_dir: Some(dir.path().join("covers")),
+            ..Default::default()
+        };
+        let mut at_home = session_at("http://192.0.2.1:9765", "anna").signed_in(&told(Some("anna's")));
+        let (core, library) = at_home.open_library(at_home.to_client_config()).await.unwrap();
+        at_home.library = Some(library);
+        core.enqueue_mutation(OutboxMutation::Star {
+            song_id: "s1".into(),
+            starred: true,
+            discovery_track_id: None,
+        })
+        .await
+        .unwrap();
+        drop(core);
+
+        // The app ends before it could note the library of the new session.
+        let sign_in = |user: &str, key: Option<&str>| {
+            saved(&DesktopConfig {
+                library: at_home.library.clone(),
+                account_key: at_home.account_key.clone(),
+                ..session_at("https://music.example", user)
+            }
+            .signed_in(&told(key)))
+        };
+        let mut anna = sign_in("anna", Some("anna's"));
+        for start in 0..3 {
+            let (core, library) = anna.open_library(anna.to_client_config()).await.unwrap();
+            assert_eq!(core.pending_outbox().await.unwrap().len(), 1, "start {start}");
+            if start > 0 {
+                anna.library = Some(library);
+                anna = saved(&anna);
+            }
+        }
+        for key in [Some("ben's"), None] {
+            let ben = sign_in("ben", key);
+            let (core, _) = ben.open_library(ben.to_client_config()).await.unwrap();
+            assert!(core.pending_outbox().await.unwrap().is_empty(), "{key:?}");
+        }
     }
 
     #[test]

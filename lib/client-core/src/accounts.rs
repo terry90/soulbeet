@@ -166,11 +166,12 @@ async fn by_address(config: &ClientConfig, key: &str) -> CoreResult<Option<Strin
 /// The library of the account that the server calls `on_server`, whatever address it had when it
 /// was used last. Of several the one that would be missed, and of several of these the one of this
 /// address, so that each can be opened somewhere, then one with changes that wait. Else the last one
-/// used.
+/// used. The one that the session has open already stays, see `again`.
 async fn by_server(
     config: &ClientConfig,
     key: &str,
     on_server: &str,
+    again: Option<&OpenedLibrary>,
 ) -> CoreResult<Option<String>> {
     let mut libraries = Vec::new();
     for folder in folders(config).await? {
@@ -190,8 +191,9 @@ async fn by_server(
             None => is_of_address(of),
         })
         .max_by_key(|of| {
+            let is_open = again.is_some_and(|again| again.folder == of.folder);
             let is_needed = of.has_changes || of.has_pins;
-            (is_needed, is_needed && is_of_address(of), of.has_changes, of.used_at)
+            (is_open, is_needed, is_needed && is_of_address(of), of.has_changes, of.used_at)
         });
     if let Some(own) = own {
         return Ok(own.folder.clone());
@@ -207,8 +209,9 @@ impl SoulbeetCore {
     /// Like [`SoulbeetCore::init`], with the library of the account and of nobody else.
     ///
     /// `account` has to name the address of the server too, because every server starts with the
-    /// same first user. `on_server` is the name the server gave at the sign-in, if it did. Without
-    /// one the account opens again what `opened` says.
+    /// same first user. `on_server` is the name the server gave at the sign-in, if it did, and has
+    /// to come with every later start of the session. `opened` is what this returned for the session
+    /// before, and nothing at a sign-in.
     pub async fn init_for(
         config: ClientConfig,
         account: &str,
@@ -218,7 +221,7 @@ impl SoulbeetCore {
         let account = key(account);
         let again = opened.filter(|opened| opened.account == account);
         let folder = match (on_server, again) {
-            (Some(on_server), _) => by_server(&config, &account, on_server).await?,
+            (Some(on_server), again) => by_server(&config, &account, on_server, again).await?,
             (None, Some(again)) if folders(&config).await?.contains(&again.folder) => {
                 again.folder.clone()
             }

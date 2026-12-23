@@ -367,6 +367,35 @@ async fn of_two_libraries_that_would_be_missed_each_address_opens_its_own() {
 }
 
 #[tokio::test]
+async fn a_later_start_keeps_the_library_the_session_has_open() {
+    let state = Arc::new(StubState::default());
+    start_stub_server(state.clone()).await;
+    let dir = TempDir::new().unwrap();
+    library_of_beta_5(&dir).await;
+    open(&state, &dir, AT_HOME, Some(KEY_OF_ANNA), None).await;
+    let at_domain = sign_in(&state, &dir, AT_DOMAIN).await;
+    press(&at_domain, "s9").await;
+    sqlx::query("UPDATE sync_cursor SET updated_at = updated_at + 100")
+        .execute(at_domain.pool())
+        .await
+        .unwrap();
+    drop(at_domain);
+    let (anna, opened) = open(&state, &dir, AT_DOMAIN, Some(KEY_OF_ANNA), None).await;
+    let store = anna.local_paths().0.to_owned();
+    anna.drain_outbox().await.unwrap();
+    assert_eq!(*state.curation_log.lock().await, ["star:s9:true"]);
+    drop(anna);
+
+    // Something waits only in the other one now.
+    let opened = saved(opened);
+    let (anna, _) = open(&state, &dir, AT_DOMAIN, Some(KEY_OF_ANNA), Some(&opened)).await;
+    assert_eq!(anna.local_paths().0, store);
+    drop(anna);
+    let (anna, _) = open(&state, &dir, AT_DOMAIN, Some(KEY_OF_ANNA), None).await;
+    assert_eq!(anna.pending_outbox().await.unwrap()[0].song_id, "s1", "a new sign-in");
+}
+
+#[tokio::test]
 async fn a_play_waits_until_the_library_is_known_at_another_address() {
     let state = Arc::new(StubState::default());
     let nothing_new = Router::new().route("/api/discovery/pending", get(|| async { Json(json!([])) }));
