@@ -1313,12 +1313,13 @@ async fn handle_ws_socket(
                     .send(Message::Binary(serde_json::to_vec(&event).unwrap().into()))
                     .await;
             }
-            ConnectClientMessageDto::TransferTo { snapshot, .. } => {
+            ConnectClientMessageDto::TransferTo { snapshot, move_id, .. } => {
                 let event = ConnectServerEventDto::Command {
                     from_device_id: "desktop-1".to_string(),
                     command: ConnectCommandDto::TransferPlayback {
                         from_device_id: "desktop-1".to_string(),
                         snapshot,
+                        move_id,
                     },
                 };
                 let _ = socket
@@ -2958,6 +2959,7 @@ async fn connect_ws_sends_query_params_decodes_binary_frames_prunes_snapshots_an
         endless: false,
         suffix: None,
         content_type: None,
+        receipt: None,
     };
 
     // Populate snapshot for android-1 via UpdateState -> PlaybackUpdated
@@ -2978,7 +2980,7 @@ async fn connect_ws_sends_query_params_decodes_binary_frames_prunes_snapshots_an
 
     // Handoff command over Binary frame
     core.connect_client()
-        .transfer_playback_to("android-1".to_string(), snapshot)
+        .transfer_playback_to("android-1".to_string(), snapshot, Some("m1".to_string()))
         .await
         .unwrap();
     let handoff = tokio::time::timeout(Duration::from_secs(3), rx.recv())
@@ -2987,10 +2989,11 @@ async fn connect_ws_sends_query_params_decodes_binary_frames_prunes_snapshots_an
         .unwrap();
     match handoff {
         ConnectServerEventDto::Command {
-            command: ConnectCommandDto::TransferPlayback { from_device_id, .. },
+            command: ConnectCommandDto::TransferPlayback { from_device_id, move_id, .. },
             ..
         } => {
             assert_eq!(from_device_id, "desktop-1");
+            assert_eq!(move_id.as_deref(), Some("m1"));
         }
         other => panic!("expected TransferPlayback command, got {other:?}"),
     }

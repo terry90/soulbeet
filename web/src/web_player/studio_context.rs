@@ -41,8 +41,8 @@ use super::triage::{triage_press, TriagePress};
 use super::types::{
     acquire_key, count_acquire_needs_attention, count_active_acquires,
     discovery_track_days_remaining, is_player_track_hidden_by_pending_drop, pick_ids,
-    AcquireTrackState, ConnectUiAction, GuardModalState, ManualChoiceModalState,
-    PlaylistModalState, TrackCurationOverride,
+    AcquireTrackState, GuardModalState, ManualChoiceModalState, PlaylistModalState,
+    TrackCurationOverride,
 };
 
 /// Shared reactive Studio state & actions provided to every view inside the authenticated shell.
@@ -62,7 +62,8 @@ pub struct WebStudioContext {
     pub local_device_name: Signal<String>,
     pub controlled_device_id: Signal<Option<String>>,
     pub connect_outbound: Signal<Option<UnboundedSender<ConnectClientMessage>>>,
-    pub connect_ui_action: Signal<Option<Callback<ConnectUiAction>>>,
+    pub connect_ui_action: Signal<Option<Callback<ui::DeviceAct>>>,
+    pub device_moves: ui::DeviceMoves,
     pub downloads: Signal<HashMap<String, DownloadProgress>>,
     pub downloads_drawer_open: Signal<bool>,
     pub downloads_toggle_ref: Signal<Option<Rc<MountedData>>>,
@@ -1040,7 +1041,7 @@ impl WebStudioContext {
     }
 
     /// Sends without a word on the screen.
-    fn pass_on(&self, msg: ConnectClientMessage) -> bool {
+    pub(super) fn pass_on(&self, msg: ConnectClientMessage) -> bool {
         self.connect_outbound.peek().as_ref().is_some_and(|tx| tx.unbounded_send(msg).is_ok())
     }
 
@@ -1056,21 +1057,10 @@ impl WebStudioContext {
             })
     }
 
-    pub fn control_device(&self, target_id: Option<String>) {
+    /// A press about the devices, from the player or the command palette.
+    pub fn act_on_device(&self, act: ui::DeviceAct) {
         if let Some(cb) = *self.connect_ui_action.peek() {
-            cb.call(ConnectUiAction::ControlDevice(target_id));
-        }
-    }
-
-    pub fn claim_active_device(&self) {
-        if let Some(cb) = *self.connect_ui_action.peek() {
-            cb.call(ConnectUiAction::ClaimActive);
-        }
-    }
-
-    pub fn transfer_to_device(&self, target_id: String) {
-        if let Some(cb) = *self.connect_ui_action.peek() {
-            cb.call(ConnectUiAction::TransferTo(target_id));
+            cb.call(act);
         }
     }
 
@@ -1091,7 +1081,7 @@ impl WebStudioContext {
         self.send_connect(ConnectClientMessage::RenameDevice {
             name: trimmed.clone(),
         });
-        self.show_toast(format!("Renamed device to {trimmed}"));
+        self.show_toast(ui::current_translator().player_devices_renamed(&trimmed));
     }
 
     pub fn toggle_drawer(&mut self, tab: DrawerTab) {
@@ -1591,7 +1581,7 @@ impl WebStudioContext {
 
     pub fn start_radio(&mut self, auth: Auth, player: PlayerContext, track: PlayerTrack) {
         if player.offline_only() {
-            self.show_toast("Offline Only mode is active: Seed Radio requires a network connection.");
+            self.show_toast(active_translator().modal_offline_refused());
             return;
         }
         player.music_chosen();
@@ -1713,7 +1703,7 @@ impl WebStudioContext {
 
     pub fn play_contextual_mix(&mut self, auth: Auth, player: PlayerContext, slug: String) {
         if player.offline_only() {
-            self.show_toast("Offline Only mode is active: contextual mixes require a network connection.");
+            self.show_toast(active_translator().modal_offline_refused());
             return;
         }
         let mut studio = *self;
@@ -1799,7 +1789,7 @@ impl WebStudioContext {
 
     fn submit_acquire(&mut self, auth: Auth, player: PlayerContext, state: AcquireTrackState) {
         if player.offline_only() {
-            self.show_toast("Turn off Offline Only to download this track.");
+            self.show_toast(active_translator().modal_offline_refused());
             return;
         }
         let songs = ListedSongs::of(self.downloads.peek().values());

@@ -2,7 +2,9 @@
 
 use std::{any::Any, rc::Rc};
 
-use dioxus::core::{AttributeValue, ElementId, Mutation};
+use dioxus::core::{
+    AttributeValue, DynamicNode, ElementId, Mutation, TemplateAttribute, TemplateNode, VNode,
+};
 use dioxus::html::{
     geometry::PixelsSize, Code, Location, PlatformEventData, SerializedFocusData,
     SerializedFormData, SerializedFormObject, SerializedKeyboardData, SerializedMouseData,
@@ -22,6 +24,47 @@ pub(crate) fn listeners(dom: &mut VirtualDom, name: &str) -> Vec<ElementId> {
             _ => None,
         })
         .collect()
+}
+
+/// The elements that listen for `name` now, in the order of the page. A page is built from back to
+/// front, so `listeners` only has this order for a list of equal parts.
+pub(crate) fn listening_now(dom: &VirtualDom, name: &str) -> Vec<ElementId> {
+    fn node(dom: &VirtualDom, vnode: &VNode, part: &TemplateNode, name: &str, found: &mut Vec<ElementId>) {
+        match part {
+            TemplateNode::Element { attrs, children, .. } => {
+                for attr in attrs.iter() {
+                    let TemplateAttribute::Dynamic { id } = attr else {
+                        continue;
+                    };
+                    let listens = |attr: &Attribute| {
+                        attr.name == name && matches!(attr.value, AttributeValue::Listener(_))
+                    };
+                    if vnode.dynamic_attrs[*id].iter().any(listens) {
+                        found.extend(vnode.mounted_dynamic_attribute(*id, dom));
+                    }
+                }
+                children.iter().for_each(|child| node(dom, vnode, child, name, found));
+            }
+            TemplateNode::Dynamic { id } => match &vnode.dynamic_nodes[*id] {
+                DynamicNode::Component(component) => {
+                    if let Some(scope) = component.mounted_scope(*id, vnode, dom) {
+                        page(dom, scope.root_node(), name, found);
+                    }
+                }
+                DynamicNode::Fragment(parts) => {
+                    parts.iter().for_each(|part| page(dom, part, name, found));
+                }
+                DynamicNode::Text(_) | DynamicNode::Placeholder(_) => {}
+            },
+            TemplateNode::Text { .. } => {}
+        }
+    }
+    fn page(dom: &VirtualDom, vnode: &VNode, name: &str, found: &mut Vec<ElementId>) {
+        (vnode.template.roots.iter()).for_each(|root| node(dom, vnode, root, name, found));
+    }
+    let mut found = Vec::new();
+    page(dom, dom.base_scope().root_node(), &format!("on{name}"), &mut found);
+    found
 }
 
 /// Runs what is pending until nothing is left to do.

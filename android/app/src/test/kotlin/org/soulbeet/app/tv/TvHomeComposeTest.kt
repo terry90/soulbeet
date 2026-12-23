@@ -31,6 +31,7 @@ import org.soulbeet.app.PlaybackOrigin
 import org.soulbeet.app.buildPlaybackSnapshotFromState
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.core.FfiConnectRepeatMode
+import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.media.MediaPlaybackUiState
 
 @RunWith(RobolectricTestRunner::class)
@@ -154,6 +155,19 @@ class TvHomeComposeTest {
         compose.runOnIdle { mixes.value = listOf(TvCard("fresh", "Fresh Picks", null, "weekly_radar")) }
         press("Fresh Picks", Key.DirectionCenter)
         compose.runOnIdle { assertEquals(listOf("retry", "fresh"), actions) }
+    }
+
+    @Test
+    fun theCardSaysWhereItPlaysAndWhatTheButtonReplaces() {
+        remote.value = phone.copy(deviceName = "Kitchen", platform = FfiDevicePlatform.DESKTOP)
+        playback.value = track.copy(currentTrackId = "own", title = "Quiet Antenna", isPlaying = false)
+        showHome()
+        compose.onNodeWithText("Playing on Kitchen").assertIsDisplayed()
+        compose.onNodeWithText("Replaces Quiet Antenna and its queue.").assertIsDisplayed()
+        val button = compose.onNodeWithText("Play on this TV").getUnclippedBoundsInRoot()
+        compose.runOnIdle { playback.value = MediaPlaybackUiState() }
+        compose.onNodeWithText("Replaces", substring = true).assertDoesNotExist()
+        assertEquals(button, compose.onNodeWithText("Play on this TV").getUnclippedBoundsInRoot())
     }
 
     @Test

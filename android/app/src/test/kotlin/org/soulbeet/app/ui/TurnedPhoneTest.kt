@@ -46,6 +46,7 @@ import org.soulbeet.app.FakeSourcePick
 import org.soulbeet.app.Inbox
 import org.soulbeet.app.LibraryCategory
 import org.soulbeet.app.MainActivity
+import org.soulbeet.app.MoveQuestion
 import org.soulbeet.app.MainViewModel
 import org.soulbeet.app.MatchPickerUiState
 import org.soulbeet.app.MixDetailUi
@@ -77,6 +78,7 @@ import org.soulbeet.app.data.LinkDeviceView
 import org.soulbeet.app.data.LinkPhase
 import org.soulbeet.app.data.ListenerProtectionUi
 import org.soulbeet.app.data.NotSaved
+import org.soulbeet.app.data.OfflineQuestion
 import org.soulbeet.app.data.PairingCode
 import org.soulbeet.app.data.ParsedPairingUri
 import org.soulbeet.app.data.PlaylistReviewUi
@@ -95,6 +97,7 @@ import org.soulbeet.app.driftwoodCodes
 import org.soulbeet.app.pickView
 import org.soulbeet.app.queueState
 import org.soulbeet.app.queueTrack
+import org.soulbeet.app.remoteSnapshot
 import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiDevicePlatform
@@ -412,8 +415,21 @@ internal class TurnedPhoneTest(private val opened: Opened, private val text: Flo
                         connectState = FfiConnectState(true, listOf(phone, web), web.deviceId, emptyMap()),
                     )
                 }
-                tap("Rename")
+                tap("Rename this device")
                 type()
+            },
+            Opened("the question which music plays there") {
+                val held = remoteSnapshot(listOf("their"))
+                val kitchen = FfiConnectDevice("web", "Kitchen", FfiDevicePlatform.WEB, true, 1L, held)
+                signedIn {
+                    playing().copy(
+                        config = config.copy(deviceId = "phone", deviceName = "Pixel"), showConnectSheet = true,
+                        connectState = FfiConnectState(true, listOf(kitchen), kitchen.deviceId, emptyMap()),
+                    )
+                }
+                model.connectController.moves.askWhich(MoveQuestion(kitchen.deviceId, held))
+                compose.waitForIdle()
+                stays("What should play there?")
             },
             Opened("the details of a download") {
                 signedIn { transferring() }
@@ -434,6 +450,20 @@ internal class TurnedPhoneTest(private val opened: Opened, private val text: Flo
                     )
                 }
                 stays("Delete 20 files")
+            },
+            Opened("the question before Offline only") {
+                signedIn {
+                    copy(
+                        offlineQuestion = OfflineQuestion(
+                            device = "Kitchen",
+                            requested = true,
+                            unanswered = false,
+                            copying = true,
+                            inPlace = false,
+                        ),
+                    )
+                }
+                stays("Turn on Offline only?")
             },
             Opened("the search of the settings") {
                 signedIn { copy(showSettingsSheet = true) }

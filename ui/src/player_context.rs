@@ -266,6 +266,15 @@ impl PlayerCommand {
 /// How often the listener chose what plays, on this device or on the one it controls.
 static MUSIC_CHOICES: GlobalSignal<u64> = Signal::global(|| 0);
 
+/// Changes with every choice of the listener.
+pub(crate) fn music_choices() -> u64 {
+    MUSIC_CHOICES()
+}
+
+pub(crate) fn peek_music_choices() -> u64 {
+    *MUSIC_CHOICES.peek()
+}
+
 static DEVICE_MUSIC: GlobalSignal<DeviceMusic> = Signal::global(DeviceMusic::default);
 
 /// Every report of the device under control passes here. Music that somebody starts on that device
@@ -2644,11 +2653,6 @@ impl PlayerContext {
 
     pub fn set_offline_only(&self, enabled: bool) {
         self.dispatch(PlayerCommand::SetOfflineOnly(enabled));
-    }
-
-    pub fn toggle_offline_only(&self) {
-        let next = !self.state.peek().offline_only;
-        self.set_offline_only(next);
     }
 
     pub fn replay_gain_mode(&self) -> ReplayGainMode {
@@ -5030,8 +5034,8 @@ mod tests {
         assert_eq!(probe.renders.get(), 2);
         assert_eq!(*probe.effect_values.borrow(), vec![false, true]);
 
-        // Toggling back off flips PlayerState, and the derived memo wakes subscribers again.
-        dom.in_scope(ScopeId::ROOT, || player.toggle_offline_only());
+        // Turning it off flips PlayerState, and the derived memo wakes subscribers again.
+        dom.in_scope(ScopeId::ROOT, || player.set_offline_only(false));
         flush_dom(&mut dom);
         assert_eq!(probe.renders.get(), 3);
         assert_eq!(*probe.effect_values.borrow(), vec![false, true, false]);

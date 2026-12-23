@@ -115,7 +115,7 @@ class PlaybackRecoveryViewModelTest {
 
     @Test
     fun goingOnlinePlaysTheSongThatWaited() = withPausedSong { vm ->
-        vm.toggleOfflineOnly()
+        vm.setOfflineOnly(true)
         waitFor("Offline Only") { repository.playbackState.value.offlineOnly && vm.uiState.value.config.offlineOnly }
         vm.fail(PlaybackFailure.OFFLINE_ONLY)
         vm.recoverPlayback(FailureAction.GO_ONLINE)

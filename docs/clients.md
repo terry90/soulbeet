@@ -38,7 +38,7 @@ The message takes the place of the artist name, and one button takes the place o
 | **Couldn't load this song** | The server answered, but the song did not arrive or cannot be played. | **Retry** |
 | **You're offline** | This device has no connection. | **Retry** |
 | **Server not answering** | Navidrome, or the proxy in front of it, does not answer. | **Retry** |
-| **Not saved here** | **Offline Only** is on and the song has no saved copy. | **Go online** turns **Offline Only** off and plays the song. |
+| **Not saved here** | **Offline only** is on and the song has no saved copy. | **Go online** turns **Offline only** off and plays the song. |
 | **No server connected** | No account is linked, or its sign-in ran out. | **Open Settings** |
 | **Removed from library** | Navidrome no longer has the song. | None |
 | **Not in your library yet** | The song is still on its way. | None |
@@ -53,7 +53,7 @@ On Home, choose Play beside an album, playlist or mix you listened to recently. 
 
 Home shows up to six collections. Soulbeet saves a position after the first few seconds, about every 15 seconds during playback, and when you pause or change songs. A song in its final seconds advances to the next one, or back to the beginning if the collection has ended. After a playlist changes, Soulbeet looks up the song by its ID before seeking. Older album plays from your library may appear without a saved time.
 
-Open Home on another player signed in to the same Soulbeet account to pick up a saved position. This needs a server and players that support Jump Back In. Desktop and Android keep positions locally while offline and send changes when you reconnect. In Offline Only, the shelf shows items with a downloaded song. Discovery previews and songs added automatically by Endless do not create bookmarks.
+Open Home on another player signed in to the same Soulbeet account to pick up a saved position. This needs a server and players that support Jump Back In. Desktop and Android keep positions locally while offline and send changes when you reconnect. With **Offline only** on, the shelf shows items with a downloaded song. Discovery previews and songs added automatically by Endless do not create bookmarks.
 
 ## Settings across devices
 
@@ -171,13 +171,19 @@ Moving an Endless song up among your own keeps it in the queue when you refresh 
 
 ### Soulbeet Connect
 
-Soulbeet Connect provides live multi-device presence and playback handoff over WebSocket (`WS /api/ws/connect?device_id=<id>&name=<name>&platform=<platform>`). Each signed-in Web, Desktop, or Android client announces its device and publishes `PlaybackSnapshot` updates so you can transfer the active track, queue (`Up Next` and `Endless` provenance), Endless state, and playback position between devices from the Connect picker in the player bar. Connect 2.0 remote control also supports `SetEndless` to toggle Endless mode on a remote device.
+Soulbeet Connect provides live multi-device presence and playback handoff over WebSocket (`WS /api/ws/connect?device_id=<id>&name=<name>&platform=<platform>`). Each signed-in Web, Desktop, or Android client announces its device and publishes `PlaybackSnapshot` updates so you can transfer the active track, queue (`Up Next` and `Endless` provenance), Endless state, and playback position between devices from **Devices** in the player. Connect 2.0 remote control also supports `SetEndless` to toggle Endless mode on a remote device.
 
 On Android, reopening the app brings back the phone's queue and your place in the song. If Android stopped the player, the queue comes back paused. The phone automatically controls another device only when its own queue is empty and the other device is playing.
 
-- Choose **Control** to use your phone as a remote. Your phone's queue stays in place. When you have a song or queue to send, **Transfer** appears beside **Control** or just below it if space is tight.
-- Tap the phone's name or **Use local** to return to that queue. The other player keeps playing until you start playback on your phone.
-- **Play here** and **Play on this phone** bring the active device's queue to your phone, replacing the phone's queue. **Transfer** sends the current queue to another device.
+**Devices** shows where the music is and every other place to listen:
+
+- Tap a device to move the music there, with its queue and your place in the song. Tap the browser, computer or phone you are using to bring it back. A paused song stays paused.
+- If the device has music of its own, Soulbeet asks which of the two should play. Nothing is replaced by a single tap.
+- To use another device as it is, open its three dots and choose **Control without moving music**. The three dots of the device you are using have **Stop controlling**, and its own queue is still there.
+- While the music moves, it is paused where it was, and the player says **Moving to** with the name of the device. It says **Playing on** only once that device really plays the song. If no answer comes within ten seconds, the song stays paused where it was, and you choose **Play here** or **Try again**. Nothing starts by itself. An answer that comes later still counts, unless you chose something else meanwhile.
+- Two devices with the same name get a number. The pencil renames the device you are using.
+
+Older apps and servers can take part. They do not confirm a move, so the player waits until the song shows up on the other device.
 
 While you control another device, on every client:
 
@@ -248,9 +254,15 @@ The desktop client (`desktop/`) is a native offline-first studio player built wi
 
 In Search, click a library album title to see its tracks without changing the queue. The play button on the cover starts playback. Select the artist to explore more releases. Going back restores your search and lets an album download continue.
 
-In **Offline Only** mode, album and artist playback skips missing or incomplete downloads. If a track is missing, reconnect and finish downloading it. The lyrics panel follows the current song when you seek or change position on a connected device.
+Desktop and Android have **Offline only** at the top of **Library**. While it is on, the app plays only the music saved on this device and leaves the server alone. If another device is being controlled, or a song, album or share is still on its way from the server, the app says what happens to it and asks before it turns the mode on. A lost connection never turns the mode on or off.
 
-After you reconnect, **Activity > Offline changes** in the desktop app shows the changes still waiting to sync. While the player waits for your Navidrome sign-in details, it keeps your listening history queued without using up its retries. Turning **Offline Only** back on pauses further submissions.
+While the mode is on, **Offline only** and **Go online** stand beside each other: in the header on Android, above your account in the side bar on desktop, and in the top bar when the window is too narrow for the side bar. On a narrow phone an icon or one round button stands for them. **Go online** shows **Connecting...** until the server answers, and **Back online** once it has. Without an answer the mode is off all the same, and the usual message about the connection says the rest.
+
+If nothing is saved on the device, **Library** says so. If the download folder on Android was moved or access to it was taken away, **Library** asks you to choose it again.
+
+With **Offline only** on, album and artist playback skips missing or incomplete downloads. If a track is missing, reconnect and finish downloading it. The lyrics panel follows the current song when you seek or change position on a connected device.
+
+After you reconnect, **Activity > Offline changes** in the desktop app shows the changes still waiting to sync. While the player waits for your Navidrome sign-in details, it keeps your listening history queued without using up its retries. Turning **Offline only** back on pauses further submissions.
 
 When Discovery is off for your account, **Discover** explains why **Refresh Discovery** is unavailable. Reconnect to a compatible Soulbeet server and turn on **Settings > Discovery > Discovery mixes**.
 
@@ -311,7 +323,7 @@ Prebuilt Linux AppImage (`soulbeet-<tag>-linux-x86_64.AppImage`), Linux Flatpak 
 
 The Android client (`android/`, `minSdk = 26`, `targetSdk = 36`) is a multi-module Gradle project wrapping the same Rust `client-core` engine.
 
-The Android mini-player and the tabs share a panel that takes its color from the cover. On short landscape screens they sit side by side so you can still browse your library while controlling another player. The mini-player and Now Playing show the same device name and icon. The icon turns mint during playback. Tap the name to switch players. Pausing keeps the song and your place visible. When this phone has no song loaded, only the tabs remain. When you control another player, its name stays visible even when idle.
+The Android mini-player and the tabs share a panel that takes its color from the cover. On short landscape screens they sit side by side so you can still browse your library while controlling another player. While the music is on another device, one line above the mini-player and in Now Playing says **Playing on** or **Paused on** with the name of the device. Tap it to open **Devices**. Pausing keeps the song and your place visible. When this phone has no song loaded, only the tabs remain. When you control another player, its name stays visible even when idle.
 
 Swipe left across the song to skip ahead or right to go back. The whole row lights up as you swipe. Lift your finger to finish the gesture. Tap the cover or title to open Now Playing. With a mouse, each button lights up on its own when you point to it.
 
@@ -343,7 +355,7 @@ On first play, Navidrome can send audio before it knows the byte length. Android
 - **Album-grouped Artist Detail & Shuffle:** Artist views group releases into clickable albums alongside top tracks and one-tap **Shuffle**.
 - **Service-hosted Sleep Timer:** Set a countdown or **End of Track** from Now Playing; `SleepTimerController` runs inside the media service with a gentle volume fade-out before pausing so it stays accurate even when the screen is off.
 - **Lockscreen & Quick Settings media controls:** Context-aware 2-slot notification actions adapt automatically: the first button is **Keep** for a pending Discovery track and the heart for a library track. The second follows **Android Auto shortcut** in Settings, also in the car. With **1★ & Skip** it is **Drop** for a Discovery track and **1★ & Skip** for a library track. With **Track Radio** it is **Skip** for a Discovery track and **Track Radio** for a library track. A Drop from there has no Undo.
-- **4x2 Glance Home Screen Widget:** Control playback, view current track artwork and metadata, and jump straight into Now Playing from your launcher. While the phone controls another device, the widget shows and controls the song that plays there, and the notification hides the buttons for the song that is paused on the phone.
+- **4x2 Glance Home Screen Widget:** Control playback, view current track artwork and metadata, and jump straight into Now Playing from your launcher. While the phone controls another device, the widget, the notification and the lock screen show and control the song that plays there, and name the device. The volume keys change the volume of that device.
 
 ### Playback quality, offline sync and credential storage
 
@@ -359,7 +371,7 @@ Install the same Android APK on Android TV or Google TV. Open Soulbeet from the 
 
 Use the arrow keys to browse playlists and mixes. Press **OK** to play one. In **Now Playing**, use Previous, Play or Pause, and Next. Press **Back** to return to the same selection while the music continues. Select **Now Playing** or the playing card to reopen the player without restarting the music.
 
-If another device on your account is playing, choose **Play on this TV** to bring its queue and position to the TV. To pick an individual song, search, seek or change the queue, open **Devices** on your phone and choose **Control** for the TV. The TV plays the audio. You can still start a playlist or mix with the remote when the phone is away.
+If another device on your account is playing, choose **Play on this TV** to bring its queue and position to the TV. To pick an individual song, search, seek or change the queue, open **Devices** on your phone and choose **Control without moving music** in the three dots of the TV. The TV plays the audio. You can still start a playlist or mix with the remote when the phone is away.
 
 New TV installs leave automatic downloads off. To disconnect a shared TV, move up to the device name on the browse screen and confirm that you want to disconnect. You can then pair a different account or server.
 

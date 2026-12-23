@@ -127,7 +127,6 @@ class NowPlayingDecisionTest {
                         onDismissQueue = {},
                         queueActions = QueueActions(),
                         onOpenConnect = {},
-                        onClaimActiveDevice = {},
                         onSetRemoteVolume = {},
                         onToggleRemoteMute = {},
                     )
@@ -221,7 +220,7 @@ class NowPlayingDecisionTest {
         show { it.copy(connectState = FfiConnectState(false, emptyList(), null, emptyMap()), awayDevice = tv) }
         save("now-remote-away")
         assertEquals(before, places())
-        compose.onNodeWithContentDescription("Reconnecting to Living room…").assertIsDisplayed()
+        compose.onNodeWithText("Reconnecting to Living room…").assertIsDisplayed()
         compose.onNodeWithContentDescription("Rate 3 stars").assertIsNotEnabled()
         compose.onNodeWithContentDescription("Next track").assertIsNotEnabled()
         (0..2).forEach { place(it).performClick() }

@@ -9,14 +9,17 @@ use shared::client::{ConnectDevice, DevicePlatform};
 use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
-    format_duration, sleep_ms, use_player, DecisionSong, FailureAction, IconCar, IconCheck,
-    IconDiscover, IconInfo, IconLaptop, IconMonitor, IconMusic, IconPencil, IconPictureInPicture2,
-    IconPlay, IconRepeat, IconRepeatOne, IconShuffle, IconSkipBack, IconSkipForward,
-    IconSmartphone, IconStar, IconVolume1, IconVolume2, IconVolumeX, IconX, PlaybackNotice,
-    PlayerTrack, PlayingBars, RepeatMode, SongDecision, StarStrip, StarStripSize,
+    format_duration, sleep_ms, use_device_moves, use_player, DecisionSong, DeviceAct, DeviceMoves,
+    FailureAction, IconCar, IconDiscover, IconInfo, IconLaptop, IconMonitor, IconMusic,
+    IconPictureInPicture2, IconPlay, IconRepeat, IconRepeatOne, IconShuffle, IconSkipBack,
+    IconSkipForward, IconSmartphone, IconStar, IconVolume1, IconVolume2, IconVolumeX,
+    PlaybackNotice, PlayerTrack, PlayingBars, RepeatMode, SongDecision, StarStrip, StarStripSize,
 };
 
+use super::device_words::{DeviceNames, Elsewhere, Shown, ThisDevice};
+use super::devices::DevicesSheet;
 use super::discovery_decision::DecisionRuler;
+use super::music_strip::MusicStrip;
 use super::now_playing::NowPlayingSheet;
 use super::palette_key::{use_palette_key, PaletteKey};
 use super::playback_failure::{
@@ -675,337 +678,18 @@ pub fn DevicePlatformIcon(
     }
 }
 
-/// Subtle 3-bar equalizer pulse shown when a Connect device is actively playing.
+/// Three bars for a Connect device. `still` keeps them in their place while it does not play.
 #[component]
-pub fn ConnectEqBars(#[props(default = "h-3")] height: &'static str) -> Element {
-    rsx! { PlayingBars { bar: "w-[2px]", class: "gap-[2px] {height}" } }
-}
-
-/// Shared Connect device switcher body used inside both the desktop popover and the mobile sheet.
-#[component]
-fn ConnectDeviceListBody(
-    connect_devices: Vec<ConnectDevice>,
-    connect_status: ConnectHubStatus,
-    local_device_id: String,
-    controlled_device_id: Option<String>,
-    can_transfer: bool,
-    on_claim_active_device: Option<EventHandler<()>>,
-    on_transfer_to_device: Option<EventHandler<String>>,
-    on_control_device: Option<EventHandler<Option<String>>>,
-    on_rename_device: Option<EventHandler<String>>,
-    on_close: EventHandler<()>,
+pub fn ConnectEqBars(
+    #[props(default = "h-3")] height: &'static str,
+    #[props(default)] still: bool,
 ) -> Element {
-    let t = use_i18n();
-    let mut editing_self = use_signal(|| false);
-    let mut draft_name = use_signal(String::new);
-
-    let has_remote_controlled = controlled_device_id.is_some();
-
-    rsx! {
-        div { class: "space-y-2.5",
-            div { class: "flex items-center justify-between gap-2",
-                span { class: "text-[12px] font-semibold text-beet-text-primary",
-                    "{t.player_connect_brand()}"
-                }
-                if connect_status == ConnectHubStatus::Unavailable && connect_devices.is_empty() {
-                    span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-gold",
-                        "{t.player_connect_offline_badge()}"
-                    }
-                } else {
-                    span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-leaf-text",
-                        "{t.player_connect_online_count(connect_devices.len())}"
-                    }
-                }
-            }
-
-            if connect_devices.is_empty() {
-                if connect_status == ConnectHubStatus::Unavailable {
-                    div { class: "rounded-[8px] bg-beet-gold-surface border border-beet-gold/30 px-2.5 py-2 space-y-1",
-                        p { class: "text-[12px] font-medium text-beet-gold",
-                            "{t.player_connect_unavailable_title()}"
-                        }
-                        p { class: "text-[11px] leading-relaxed text-beet-text-secondary",
-                            "{t.player_connect_unavailable_hint()}"
-                        }
-                    }
-                } else {
-                    p { class: "text-[12px] text-beet-text-tertiary py-2",
-                        "{t.player_connect_connecting()}"
-                    }
-                }
-            } else {
-                div { class: "space-y-1.5 max-h-[60vh] sm:max-h-72 overflow-y-auto studio-scrollbar",
-                    for dev in connect_devices.iter() {
-                        {
-                            let is_self = dev.device_id == local_device_id;
-                            let is_controlled = !is_self
-                                && controlled_device_id.as_deref() == Some(dev.device_id.as_str());
-                            let target_id = dev.device_id.clone();
-                            let target_id_transfer = dev.device_id.clone();
-                            let dev_name_for_edit = dev.name.clone();
-                            let platform = dev.platform;
-                            let dev_playing = dev.snapshot.as_ref().is_some_and(|s| s.is_playing);
-                            let track_subtitle = dev.snapshot.as_ref().and_then(|s| {
-                                let title = s.title.as_deref().map(str::trim).filter(|t| !t.is_empty())?;
-                                let artist = s.artist.as_deref().map(str::trim).filter(|a| !a.is_empty());
-                                Some(match artist {
-                                    Some(a) => format!("{title} · {a}"),
-                                    None => title.to_string(),
-                                })
-                            });
-                            let row_class = if is_controlled {
-                                "w-full rounded-[10px] bg-beet-leaf-surface border border-beet-leaf-solid/45 px-2.5 py-2 transition-colors"
-                            } else if dev.is_active {
-                                "w-full rounded-[10px] bg-beet-leaf-surface/60 border border-beet-leaf-solid/25 hover:border-beet-leaf-solid/45 px-2.5 py-2 transition-colors"
-                            } else {
-                                "w-full rounded-[10px] bg-beet-surface/50 hover:bg-beet-surface-highest border border-transparent px-2.5 py-2 transition-colors"
-                            };
-                            let icon_class = if is_controlled || dev.is_active {
-                                "text-beet-leaf-text shrink-0".to_string()
-                            } else {
-                                "text-beet-text-secondary shrink-0".to_string()
-                            };
-
-                            if is_self {
-                                rsx! {
-                                    div {
-                                        key: "{dev.device_id}",
-                                        class: "{row_class}",
-                                        if editing_self() {
-                                            div {
-                                                class: "flex items-center gap-1.5",
-                                                onclick: move |evt: MouseEvent| evt.stop_propagation(),
-                                                input {
-                                                    r#type: "text",
-                                                    aria_label: "{t.player_connect_rename_aria()}",
-                                                    maxlength: "128",
-                                                    autofocus: true,
-                                                    value: "{draft_name}",
-                                                    class: "flex-1 min-w-0 h-8 px-2 rounded-[6px] bg-beet-sunken border border-beet-border-strong text-[12px] text-beet-text-primary focus:outline-none focus:border-beet-leaf-solid",
-                                                    oninput: move |evt| draft_name.set(evt.value()),
-                                                    onkeydown: move |evt: KeyboardEvent| {
-                                                        evt.stop_propagation();
-                                                        if evt.key() == Key::Enter {
-                                                            evt.prevent_default();
-                                                            let trimmed = draft_name.peek().trim().to_string();
-                                                            if !trimmed.is_empty() {
-                                                                if let Some(cb) = &on_rename_device {
-                                                                    cb.call(trimmed);
-                                                                }
-                                                            }
-                                                            editing_self.set(false);
-                                                        } else if evt.key() == Key::Escape {
-                                                            evt.prevent_default();
-                                                            editing_self.set(false);
-                                                        }
-                                                    },
-                                                }
-                                                button {
-                                                    r#type: "button",
-                                                    aria_label: "{t.player_connect_save_name_aria()}",
-                                                    title: "{t.settings_save()}",
-                                                    class: "w-7 h-7 rounded-[6px] inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 cursor-pointer shrink-0",
-                                                    onclick: move |_| {
-                                                        let trimmed = draft_name.peek().trim().to_string();
-                                                        if !trimmed.is_empty() {
-                                                            if let Some(cb) = &on_rename_device {
-                                                                cb.call(trimmed);
-                                                            }
-                                                        }
-                                                        editing_self.set(false);
-                                                    },
-                                                    IconCheck { size: 13 }
-                                                }
-                                                button {
-                                                    r#type: "button",
-                                                    aria_label: "{t.player_connect_cancel_rename_aria()}",
-                                                    title: "{t.settings_cancel()}",
-                                                    class: "w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface cursor-pointer shrink-0",
-                                                    onclick: move |_| editing_self.set(false),
-                                                    IconX { size: 13 }
-                                                }
-                                            }
-                                        } else {
-                                            div { class: "flex items-center justify-between gap-2",
-                                                div { class: "flex items-center gap-2 min-w-0 flex-1",
-                                                    DevicePlatformIcon { platform, size: 15, class: icon_class }
-                                                    div { class: "min-w-0 flex-1",
-                                                        div { class: "flex items-center gap-1 min-w-0",
-                                                            p { class: "text-[13px] font-medium text-beet-text-primary truncate",
-                                                                "{dev.name}"
-                                                            }
-                                                            span { class: "text-[11px] text-beet-text-tertiary shrink-0",
-                                                                "{t.player_connect_this_device()}"
-                                                            }
-                                                            if on_rename_device.is_some() {
-                                                                button {
-                                                                    r#type: "button",
-                                                                    aria_label: "{t.player_connect_rename_aria()}",
-                                                                    title: "{t.player_connect_rename_title()}",
-                                                                    class: "w-6 h-6 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer transition-colors shrink-0",
-                                                                    onclick: move |evt: MouseEvent| {
-                                                                        evt.stop_propagation();
-                                                                        draft_name.set(dev_name_for_edit.clone());
-                                                                        editing_self.set(true);
-                                                                    },
-                                                                    IconPencil { size: 11 }
-                                                                }
-                                                            }
-                                                        }
-                                                        if let Some(ref sub) = track_subtitle {
-                                                            div { class: "flex items-center gap-1.5 min-w-0 mt-0.5",
-                                                                if dev_playing {
-                                                                    ConnectEqBars {}
-                                                                }
-                                                                p { class: "text-[11px] text-beet-text-tertiary truncate",
-                                                                    "{sub}"
-                                                                }
-                                                                span {
-                                                                    class: if dev_playing {
-                                                                        "text-[10px] font-medium text-beet-leaf-text shrink-0"
-                                                                    } else {
-                                                                        "text-[10px] text-beet-text-disabled shrink-0"
-                                                                    },
-                                                                    if dev_playing { "{t.player_connect_playing()}" } else { "{t.player_connect_paused()}" }
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                                div { class: "flex items-center gap-1 shrink-0",
-                                                    if has_remote_controlled {
-                                                        if let Some(cb) = &on_control_device {
-                                                            {
-                                                                let cb = *cb;
-                                                                rsx! {
-                                                                    button {
-                                                                        r#type: "button",
-                                                                        class: "h-7 px-2 rounded-full border border-beet-border-strong bg-beet-surface text-[11px] font-medium text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer transition-colors",
-                                                                        onclick: move |_| {
-                                                                            cb.call(None);
-                                                                            on_close.call(());
-                                                                        },
-                                                                        "{t.player_local()}"
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                    if !dev.is_active || has_remote_controlled {
-                                                        if let Some(cb) = &on_claim_active_device {
-                                                            {
-                                                                let cb = *cb;
-                                                                rsx! {
-                                                                    button {
-                                                                        r#type: "button",
-                                                                        class: "h-7 px-2.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[11px] font-semibold hover:brightness-105 cursor-pointer transition-[filter]",
-                                                                        onclick: move |_| {
-                                                                            cb.call(());
-                                                                            on_close.call(());
-                                                                        },
-                                                                        "{t.player_play_here()}"
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                    } else {
-                                                        span { class: "tabular-nums-mono text-[10px] font-semibold text-beet-leaf-text px-1.5 py-0.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/30",
-                                                            "{t.player_connect_active_badge()}"
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            } else {
-                                rsx! {
-                                    div {
-                                        key: "{dev.device_id}",
-                                        class: "{row_class} flex items-center justify-between gap-2",
-                                        button {
-                                            r#type: "button",
-                                            class: "flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer",
-                                            onclick: move |_| {
-                                                if let Some(cb) = &on_control_device {
-                                                    cb.call(Some(target_id.clone()));
-                                                } else if let Some(cb) = &on_transfer_to_device {
-                                                    cb.call(target_id.clone());
-                                                }
-                                                on_close.call(());
-                                            },
-                                            DevicePlatformIcon { platform, size: 15, class: icon_class }
-                                            div { class: "min-w-0 flex-1",
-                                                div { class: "flex items-center gap-1.5 min-w-0",
-                                                    p { class: "text-[13px] font-medium text-beet-text-primary truncate",
-                                                        "{dev.name}"
-                                                    }
-                                                    if dev_playing {
-                                                        ConnectEqBars {}
-                                                    }
-                                                }
-                                                if let Some(ref sub) = track_subtitle {
-                                                    div { class: "flex items-center gap-1.5 min-w-0 mt-0.5",
-                                                        p { class: "text-[11px] text-beet-text-tertiary truncate",
-                                                            "{sub}"
-                                                        }
-                                                        span {
-                                                            class: if dev_playing {
-                                                                "text-[10px] font-medium text-beet-leaf-text shrink-0"
-                                                            } else {
-                                                                "text-[10px] text-beet-text-disabled shrink-0"
-                                                            },
-                                                            if dev_playing { "{t.player_connect_playing()}" } else { "{t.player_connect_paused()}" }
-                                                        }
-                                                    }
-                                                } else {
-                                                    p { class: "text-[11px] text-beet-text-disabled truncate mt-0.5",
-                                                        "{t.player_connect_tap_control()}"
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        div { class: "flex items-center gap-1.5 shrink-0",
-                                            if is_controlled {
-                                                span { class: "tabular-nums-mono text-[10px] font-semibold text-beet-leaf-text px-1.5 py-0.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/35",
-                                                    "{t.player_connect_controlling_badge()}"
-                                                }
-                                            } else if dev.is_active {
-                                                span { class: "tabular-nums-mono text-[10px] font-semibold text-beet-leaf-text px-1.5 py-0.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/25",
-                                                    "{t.player_connect_active_badge()}"
-                                                }
-                                            }
-                                            if !is_controlled && can_transfer {
-                                                if let Some(cb) = &on_transfer_to_device {
-                                                    {
-                                                        let cb = *cb;
-                                                        rsx! {
-                                                            button {
-                                                                r#type: "button",
-                                                                title: "{t.player_connect_transfer_to(&dev.name)}",
-                                                                aria_label: "{t.player_connect_transfer_to(&dev.name)}",
-                                                                class: "h-7 px-2.5 rounded-full border border-beet-border-strong bg-beet-surface text-[11px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer transition-colors",
-                                                                onclick: move |evt: MouseEvent| {
-                                                                    evt.stop_propagation();
-                                                                    cb.call(target_id_transfer.clone());
-                                                                    on_close.call(());
-                                                                },
-                                                                "{t.player_connect_transfer()}"
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+    let bar = if still {
+        "w-[2px] [animation-play-state:paused]"
+    } else {
+        "w-[2px]"
+    };
+    rsx! { PlayingBars { bar, class: "gap-[2px] {height}" } }
 }
 
 /// Persistent 84px studio bottom player bar shared across Web and Desktop.
@@ -1034,8 +718,14 @@ pub fn StudioPlayerBar(
     #[props(default)]
     lyrics: Option<Element>,
     #[props(default)] lyrics_open: Option<Signal<bool>>,
-    #[props(default)] on_claim_active_device: Option<EventHandler<()>>,
-    #[props(default)] on_transfer_to_device: Option<EventHandler<String>>,
+    #[props(default)] this_device: ThisDevice,
+    /// The name of this device, also when nothing can be reached.
+    #[props(default)]
+    own_device_name: String,
+    #[props(default)] moves: Option<DeviceMoves>,
+    #[props(default)] on_device: EventHandler<DeviceAct>,
+    #[props(default)] on_open_status: Option<EventHandler<()>>,
+    #[props(default)] on_go_online: Option<EventHandler<()>>,
     #[props(default)] mini_player_open: bool,
     #[props(default)] on_toggle_mini_player: Option<EventHandler<()>>,
     #[props(default)] on_inspect_current: Option<EventHandler<()>>,
@@ -1047,7 +737,6 @@ pub fn StudioPlayerBar(
     /// Opens Devices from outside the bar.
     #[props(default)] devices_open: Option<Signal<bool>>,
     #[props(default)] controlled_device_id: Option<String>,
-    #[props(default)] on_control_device: Option<EventHandler<Option<String>>>,
     #[props(default)] on_rename_device: Option<EventHandler<String>>,
     #[props(default)] on_open_settings: EventHandler<()>,
 ) -> Element {
@@ -1070,6 +759,8 @@ pub fn StudioPlayerBar(
     });
     let own_connect_open = use_signal(move || initial_connect_open);
     let mut connect_open = devices_open.unwrap_or(own_connect_open);
+    let own_moves = use_device_moves();
+    let moves = moves.unwrap_or(own_moves);
     let mut now_playing_open = use_signal(move || initial_mobile_sheet_open);
     let own_lyrics_open = use_signal(|| false);
     let mut rating_popover_open = use_signal(|| false);
@@ -1142,6 +833,27 @@ pub fn StudioPlayerBar(
 
     let is_remote_mode = remote_banner_info.is_some();
     let away = state.remote_away;
+    let names = DeviceNames::new(&moves.known(), &connect_devices, &local_device_id);
+    let elsewhere = remote_banner_info.as_ref().map(|(name, platform, playing)| {
+        let id = effective_controlled_id.clone().unwrap_or_default();
+        Elsewhere { name: names.of(&id, name), id, platform: *platform, playing: *playing, away }
+    });
+    let place = Shown {
+        this: this_device,
+        own_name: &own_device_name,
+        names: &names,
+        elsewhere: elsewhere.as_ref(),
+        open: moves.open().as_ref(),
+        has_music: has_track || !state.queue.is_empty(),
+        playing: state.status.is_active(),
+    }
+    .place(t, &connect_devices);
+    // Also for a device that was chosen in the command palette.
+    use_effect(move || {
+        if moves.question().is_some() && !*connect_open.peek() {
+            connect_open.set(true);
+        }
+    });
     let off = current.as_ref().is_some_and(|track| is_off(player, track));
     let notice = state.playback_notice().filter(|_| !is_remote_mode);
     let song_tools = !notice.is_some_and(PlaybackNotice::hides_song_tools);
@@ -1196,7 +908,6 @@ pub fn StudioPlayerBar(
             .filter(|_| !is_remote_mode && effective_controlled_id.is_none())
             .map(|enabled| enabled && !short_song()),
     );
-    let can_transfer = has_track || !state.queue.is_empty();
 
     let open_inspector = move || {
         if let Some(cb) = &on_inspect_current {
@@ -1214,54 +925,17 @@ pub fn StudioPlayerBar(
 
             PlaybackFailureAnnouncer { notice, song: song_title.clone() }
 
-            // Integrated Remote Control Mint Banner along the top of StudioPlayerBar
-            if let Some((ref rname, rplatform, rplaying)) = remote_banner_info {
-                div {
-                    role: "status",
-                    aria_live: "polite",
-                    class: "w-full bg-beet-leaf-surface border-b border-beet-leaf-solid/30 text-beet-leaf-text pl-[calc(0.75rem+env(safe-area-inset-left,0px))] pr-[calc(0.75rem+env(safe-area-inset-right,0px))] sm:pl-[calc(20px+env(safe-area-inset-left,0px))] sm:pr-[calc(20px+env(safe-area-inset-right,0px))] py-1 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2 gap-y-1 text-[12px]",
-                    div { class: "flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1",
-                        DevicePlatformIcon {
-                            platform: rplatform,
-                            size: 14,
-                            class: "text-beet-leaf-text shrink-0".to_string(),
-                        }
-                        if rplaying && !away {
-                            ConnectEqBars {}
-                        }
-                        span { class: "font-medium min-w-0 truncate",
-                            if away {
-                                "{t.player_connect_reconnecting(rname)}"
-                            } else if rplaying {
-                                "{t.player_listening_on(rname)}"
-                            } else {
-                                "{t.player_controlling(rname)}"
-                            }
-                        }
-                    }
-                    div { class: "flex items-center gap-1 sm:gap-1.5 shrink-0 max-w-full",
-                        if let Some(claim_cb) = on_claim_active_device {
-                            button {
-                                r#type: "button",
-                                class: "h-6 px-2 sm:px-2.5 max-w-[140px] sm:max-w-none truncate rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[11px] font-semibold hover:brightness-105 cursor-pointer transition-[filter]",
-                                onclick: move |_| claim_cb.call(()),
-                                "{t.player_play_here()}"
-                            }
-                        }
-                        if let Some(ctrl_cb) = on_control_device {
-                            button {
-                                r#type: "button",
-                                class: "h-6 px-2 sm:px-2.5 max-w-[110px] sm:max-w-none truncate rounded-full border border-beet-leaf-solid/40 bg-beet-surface/70 text-beet-leaf-text text-[11px] font-medium hover:bg-beet-surface-high cursor-pointer transition-colors",
-                                onclick: move |_| ctrl_cb.call(None),
-                                "{t.player_local()}"
-                            }
-                        }
-                    }
-                }
+            p { class: "sr-only", role: "status", aria_live: "polite", "{place.alone.as_deref().unwrap_or_default()}" }
+            MusicStrip {
+                place: place.clone(),
+                open: connect_open(),
+                class: "min-h-[44px] sm:min-h-[36px] border-b pl-[calc(14px+env(safe-area-inset-left,0px))] pr-[calc(14px+env(safe-area-inset-right,0px))] sm:pl-[calc(20px+env(safe-area-inset-left,0px))] sm:pr-[calc(20px+env(safe-area-inset-right,0px))]",
+                on_open: move |()| connect_open.set(true),
             }
 
             // Main Player Bar Container
             div {
+                "data-player-row": "",
                 class: "relative pl-[calc(14px+env(safe-area-inset-left,0px))] pr-[calc(14px+env(safe-area-inset-right,0px))] sm:pl-[calc(20px+env(safe-area-inset-left,0px))] sm:pr-[calc(20px+env(safe-area-inset-right,0px))] py-[10px] sm:pt-2 sm:pb-2.5 md:py-0 md:h-[84px] lg:h-[calc(84px+env(safe-area-inset-bottom,0px))] lg:pb-[env(safe-area-inset-bottom,0px)] flex flex-col gap-1.5 md:items-center {COLUMNS} {given_up().song_class()}",
                 onresize: move |e: Event<ResizeData>| {
                     e.stop_propagation();
@@ -1340,6 +1014,8 @@ pub fn StudioPlayerBar(
                 div { class: "flex items-center gap-[8px] shrink-0",
                     button {
                         r#type: "button",
+                        aria_haspopup: "dialog",
+                        "data-devices-button": "",
                         aria_expanded: if connect_open() { "true" } else { "false" },
                         aria_label: "{t.player_connect_devices_aria()}",
                         title: "{t.player_connect_devices_title()}",
@@ -1352,7 +1028,7 @@ pub fn StudioPlayerBar(
                         },
                         // On a narrow phone the message needs this place too.
                         class: if notice.is_some() { "max-[410px]:invisible" },
-                        onclick: move |_| connect_open.toggle(),
+                        onclick: move |_| connect_open.set(true),
                         if let Some((_, rplatform, _)) = remote_banner_info {
                             DevicePlatformIcon { platform: rplatform, size: 18 }
                         } else {
@@ -1799,72 +1475,34 @@ pub fn StudioPlayerBar(
                     on_toggle: on_toggle_drawer,
                 }
 
-                // Connect Device Switcher
-                div { class: "relative",
-                    button {
-                        r#type: "button",
-                        aria_expanded: if connect_open() { "true" } else { "false" },
-                        aria_label: "{t.player_connect_devices_aria()}",
-                        title: if connect_status == ConnectHubStatus::Unavailable && connect_devices.is_empty() {
-                            t.player_connect_offline_title()
-                        } else {
-                            t.player_connect_devices_title()
-                        },
-                        class: if connect_status == ConnectHubStatus::Unavailable && connect_devices.is_empty() {
-                            "relative w-[32px] h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-gold hover:bg-beet-surface-high cursor-pointer transition-colors"
-                        } else if is_remote_mode || connect_open() || other_device_count > 0 {
-                            "relative w-[32px] h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-leaf-text hover:bg-beet-surface-high cursor-pointer transition-colors"
-                        } else {
-                            "relative w-[32px] h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer transition-colors"
-                        },
-                        onclick: move |_| connect_open.toggle(),
-                        onkeydown: move |evt: KeyboardEvent| {
-                            if evt.key() == Key::Escape && connect_open() {
-                                evt.prevent_default();
-                                connect_open.set(false);
-                            }
-                        },
-                        if let Some((_, rplatform, _)) = remote_banner_info {
-                            DevicePlatformIcon { platform: rplatform, size: 16 }
-                        } else {
-                            IconLaptop { size: 16 }
-                        }
-                        if is_remote_mode || other_device_count > 0 {
-                            span { class: "absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-beet-leaf-glow" }
-                        } else if connect_status == ConnectHubStatus::Unavailable && connect_devices.is_empty() {
-                            span { class: "absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-beet-gold" }
-                        }
+                button {
+                    r#type: "button",
+                    aria_haspopup: "dialog",
+                    "data-devices-button": "",
+                    aria_expanded: if connect_open() { "true" } else { "false" },
+                    aria_label: "{t.player_connect_devices_aria()}",
+                    title: if connect_status == ConnectHubStatus::Unavailable && connect_devices.is_empty() {
+                        t.player_connect_offline_title()
+                    } else {
+                        t.player_connect_devices_title()
+                    },
+                    class: if connect_status == ConnectHubStatus::Unavailable && connect_devices.is_empty() {
+                        "relative w-[32px] h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-gold hover:bg-beet-surface-high cursor-pointer transition-colors"
+                    } else if is_remote_mode || connect_open() || other_device_count > 0 {
+                        "relative w-[32px] h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-leaf-text hover:bg-beet-surface-high cursor-pointer transition-colors"
+                    } else {
+                        "relative w-[32px] h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer transition-colors"
+                    },
+                    onclick: move |_| connect_open.set(true),
+                    if let Some((_, rplatform, _)) = remote_banner_info {
+                        DevicePlatformIcon { platform: rplatform, size: 16 }
+                    } else {
+                        IconLaptop { size: 16 }
                     }
-
-                    if connect_open() {
-                        div {
-                            class: "hidden sm:block fixed inset-0 z-40",
-                            onclick: move |_| connect_open.set(false),
-                        }
-                        div {
-                            role: "dialog",
-                            aria_label: "{t.player_connect_devices_aria()}",
-                            tabindex: "-1",
-                            onkeydown: move |evt: KeyboardEvent| {
-                                if evt.key() == Key::Escape {
-                                    evt.prevent_default();
-                                    connect_open.set(false);
-                                }
-                            },
-                            class: "hidden sm:block absolute bottom-11 right-0 z-50 w-80 rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-3",
-                            ConnectDeviceListBody {
-                                connect_devices: connect_devices.clone(),
-                                connect_status,
-                                local_device_id: local_device_id.clone(),
-                                controlled_device_id: effective_controlled_id.clone(),
-                                can_transfer,
-                                on_claim_active_device,
-                                on_transfer_to_device,
-                                on_control_device,
-                                on_rename_device,
-                                on_close: move |_| connect_open.set(false),
-                            }
-                        }
+                    if is_remote_mode || other_device_count > 0 {
+                        span { class: "absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-beet-leaf-glow" }
+                    } else if connect_status == ConnectHubStatus::Unavailable && connect_devices.is_empty() {
+                        span { class: "absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-beet-gold" }
                     }
                 }
 
@@ -1900,7 +1538,9 @@ pub fn StudioPlayerBar(
         // Beside <footer>, so that it lies over the navigation of a phone.
         if now_playing_open() {
             NowPlayingSheet {
-                remote: remote_banner_info.clone(),
+                remote: remote_banner_info.as_ref().map(|(_, platform, _)| *platform),
+                place: place.clone(),
+                devices_open: connect_open(),
                 other_devices: is_remote_mode || other_device_count > 0,
                 preview_hint,
                 on_decide,
@@ -1913,8 +1553,6 @@ pub fn StudioPlayerBar(
                 },
                 on_artist_click,
                 on_album_click,
-                on_claim_active_device,
-                on_control_device,
                 on_open_connect: move |()| connect_open.set(true),
                 on_toggle_drawer,
                 on_action: recover,
@@ -1927,44 +1565,20 @@ pub fn StudioPlayerBar(
         }
         DecisionRuler {}
 
-        // ================================================================
-        // MOBILE CONNECT DEVICE SHEET (< sm)
-        // Rendered outside <footer> at z-[60] so it overlays both the shell
-        // and the expanded Now Playing sheet cleanly on mobile browsers.
-        // ================================================================
         if connect_open() {
-            div {
-                class: "sm:hidden fixed inset-0 z-[60] flex items-end justify-center",
-                div {
-                    class: "fixed inset-0 bg-beet-scrim",
-                    onclick: move |_| connect_open.set(false),
-                }
-                div {
-                    role: "dialog",
-                    aria_modal: "true",
-                    aria_label: "{t.player_connect_devices_aria()}",
-                    tabindex: "-1",
-                    onkeydown: move |evt: KeyboardEvent| {
-                        if evt.key() == Key::Escape {
-                            evt.prevent_default();
-                            connect_open.set(false);
-                        }
-                    },
-                    class: "relative z-10 w-full rounded-t-[16px] bg-beet-surface-high border-t border-beet-border-default shadow-2xl p-4 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] space-y-3",
-                    div { class: "w-10 h-1 rounded-full bg-beet-border-strong mx-auto", aria_hidden: "true" }
-                    ConnectDeviceListBody {
-                        connect_devices: connect_devices.clone(),
-                        connect_status,
-                        local_device_id: local_device_id.clone(),
-                        controlled_device_id: effective_controlled_id.clone(),
-                        can_transfer,
-                        on_claim_active_device,
-                        on_transfer_to_device,
-                        on_control_device,
-                        on_rename_device,
-                        on_close: move |_| connect_open.set(false),
-                    }
-                }
+            DevicesSheet {
+                this: this_device,
+                devices: connect_devices.clone(),
+                status: connect_status,
+                local_device_id: local_device_id.clone(),
+                own_name: own_device_name.clone(),
+                elsewhere,
+                moves,
+                on_act: on_device,
+                on_rename: on_rename_device,
+                on_open_status,
+                on_go_online,
+                on_close: move |()| connect_open.set(false),
             }
         }
     }
@@ -2290,186 +1904,99 @@ mod tests {
         );
     }
 
-    fn render_connect_popup(status: ConnectHubStatus) -> String {
-        #[derive(Clone, PartialEq)]
-        struct Harness {
-            status: ConnectHubStatus,
-        }
+    #[derive(Clone, PartialEq)]
+    struct OnKitchen {
+        is_playing: bool,
+        away: bool,
+        sheet: bool,
+        devices: bool,
+    }
+
+    /// A browser that controls the phone in the kitchen.
+    fn render_on_kitchen(shown: OnKitchen) -> String {
         let mut dom = VirtualDom::new_with_props(
-            |h: Harness| {
-                let state = use_signal(crate::PlayerState::default);
-                let pos = use_signal(|| 0.0f64);
-                let dur = use_signal(|| 0.0f64);
+            |shown: OnKitchen| {
+                let state = use_signal(|| {
+                    let mut s = crate::PlayerState::default();
+                    s.current_track = Some(PlayerTrack {
+                        id: "s1".into(),
+                        title: "Signal Path".into(),
+                        artist: "Analog Wave".into(),
+                        ..Default::default()
+                    });
+                    s.status = if shown.is_playing {
+                        crate::PlaybackStatus::Playing
+                    } else {
+                        crate::PlaybackStatus::Paused
+                    };
+                    s.remote_device_id = Some("k".into());
+                    s.remote_device_name = Some("Kitchen".into());
+                    s.remote_device_platform = Some(DevicePlatform::Android);
+                    s.remote_away = shown.away;
+                    s
+                });
+                let pos = use_signal(|| 30.0f64);
+                let dur = use_signal(|| 180.0f64);
                 let offline = crate::use_offline_only_memo(state);
                 let dispatcher = Callback::new(|_| {});
+                crate::use_undo_host();
                 use_context_provider(|| {
                     crate::PlayerContext::new(state, pos, dur, offline, dispatcher)
                 });
-
                 rsx! {
                     StudioPlayerBar {
                         active_drawer_tab: None,
                         on_toggle_drawer: |_| {},
-                        connect_status: h.status,
+                        connect_status: ConnectHubStatus::Connected,
+                        local_device_id: "here",
+                        controlled_device_id: "k".to_string(),
                         on_decide: |_| {},
                         on_rate: |_| {},
-                        initial_connect_open: true,
+                        initial_mobile_sheet_open: shown.sheet,
+                        initial_connect_open: shown.devices,
                     }
                 }
             },
-            Harness { status },
+            shown,
         );
         dom.rebuild_in_place();
         dioxus_ssr::render(&dom)
     }
 
     #[test]
-    fn connect_popup_shows_connecting_state_initially() {
-        let html = render_connect_popup(ConnectHubStatus::Connecting);
-        assert!(html.contains("0 ONLINE"), "{html}");
-        assert!(html.contains("Connecting to multi-device hub"), "{html}");
-        assert!(!html.contains("OFFLINE"), "{html}");
-    }
-
-    #[test]
-    fn connect_popup_points_to_service_status_when_unavailable() {
-        let html = render_connect_popup(ConnectHubStatus::Unavailable);
-        assert!(html.contains("OFFLINE"), "{html}");
-        assert!(html.contains("Could not connect for multi-device playback. Retrying..."), "{html}");
-        assert!(html.contains("Service status in Settings &#62; Account"), "{html}");
-    }
-
-    #[test]
-    fn remote_control_banner_and_upgraded_connect_popover_render_cleanly() {
-        use shared::client::{ConnectRepeatMode, PlaybackSnapshot};
-
-        #[derive(Clone, PartialEq)]
-        struct Harness {
-            controlled_id: Option<String>,
-            is_playing: bool,
+    fn the_strip_says_where_the_music_is_and_opens_devices() {
+        let plays = OnKitchen { is_playing: true, away: false, sheet: false, devices: false };
+        for (shown, words, still) in [
+            (plays.clone(), "Playing on Kitchen", false),
+            (OnKitchen { is_playing: false, ..plays.clone() }, "Paused on Kitchen", true),
+            (OnKitchen { away: true, ..plays.clone() }, "Reconnecting to Kitchen…", true),
+        ] {
+            let html = render_on_kitchen(shown.clone());
+            assert_eq!(html.matches("data-music-strip").count(), 1, "{html}");
+            let strip = html.split_once("data-music-strip").unwrap().1.split_once("</button>").unwrap().0;
+            assert!(strip.contains(&format!(">{words}<")), "{strip}");
+            assert!(strip.contains(r#"aria-haspopup="dialog" aria-expanded="false""#), "{strip}");
+            assert_eq!(strip.matches("beet-eq-bar").count(), 3, "the words never jump: {strip}");
+            assert_eq!(strip.contains("animation-play-state:paused"), still, "{strip}");
+            // A screen reader hears it as well.
+            assert!(html.contains(&format!(r#"aria-live="polite">{words}</p>"#)), "{html}");
+            // The full player of a phone says it in the band over the cover.
+            let sheet = render_on_kitchen(OnKitchen { sheet: true, ..shown });
+            assert_eq!(sheet.matches("data-music-strip").count(), 2, "{sheet}");
         }
+        let track = PlayerTrack { id: "t1".into(), title: "Own".into(), ..Default::default() };
+        let own = render_player_bar(track, true, None);
+        assert!(!own.contains("data-music-strip"), "its own music needs no words: {own}");
+    }
 
-        let render = |controlled_id: Option<String>, is_playing: bool| -> String {
-            let mut dom = VirtualDom::new_with_props(
-                |h: Harness| {
-                    let state = use_signal(move || {
-                        let mut s = crate::PlayerState::default();
-                        s.current_track = Some(PlayerTrack {
-                            id: "s1".into(),
-                            title: "Signal Path".into(),
-                            artist: "Analog Wave".into(),
-                            ..Default::default()
-                        });
-                        s.status = if h.is_playing {
-                            crate::PlaybackStatus::Playing
-                        } else {
-                            crate::PlaybackStatus::Paused
-                        };
-                        s
-                    });
-                    let pos = use_signal(|| 30.0f64);
-                    let dur = use_signal(|| 180.0f64);
-                    let offline = crate::use_offline_only_memo(state);
-                    let dispatcher = Callback::new(|_| {});
-                    use_context_provider(|| {
-                        crate::PlayerContext::new(state, pos, dur, offline, dispatcher)
-                    });
-
-                    let devices = vec![
-                        ConnectDevice {
-                            device_id: "web-1".into(),
-                            name: "Chrome on Linux".into(),
-                            platform: DevicePlatform::Web,
-                            is_active: false,
-                            last_seen_unix: 100,
-                            snapshot: None,
-                        },
-                        ConnectDevice {
-                            device_id: "desktop-1".into(),
-                            name: "Studio Mac".into(),
-                            platform: DevicePlatform::Desktop,
-                            is_active: true,
-                            last_seen_unix: 100,
-                            snapshot: Some(PlaybackSnapshot {
-                                active_play: None,
-                                song_id: Some("s1".into()),
-                                title: Some("Signal Path".into()),
-                                artist: Some("Analog Wave".into()),
-                                album: None,
-                                cover_art_id: None,
-                                is_playing: h.is_playing,
-                                position_ms: 30_000,
-                                duration_ms: 180_000,
-                                queue_song_ids: vec!["s1".into()],
-                                queue_endless: Vec::new(),
-                                queue_index: 0,
-                                queue_window_start: 0,
-                                volume: 0.9,
-                                is_pending_discovery: false,
-                                starred: None,
-                                rating: None,
-                                updated_at_unix: 100,
-                                updated_at_ms: 100_000,
-                                shuffle: false,
-                                repeat_mode: ConnectRepeatMode::Off,
-                                muted: false,
-                                queue_tracks: Vec::new(),
-                                queue_tracks_offset: 0,
-                                endless: true,
-                                suffix: None,
-                                content_type: None,
-                            }),
-                        },
-                        ConnectDevice {
-                            device_id: "android-1".into(),
-                            name: "Pixel 9".into(),
-                            platform: DevicePlatform::Android,
-                            is_active: false,
-                            last_seen_unix: 100,
-                            snapshot: None,
-                        },
-                    ];
-
-                    rsx! {
-                        StudioPlayerBar {
-                            active_drawer_tab: None,
-                            on_toggle_drawer: |_| {},
-                            connect_devices: devices,
-                            connect_status: ConnectHubStatus::Connected,
-                            local_device_id: "web-1".to_string(),
-                            controlled_device_id: h.controlled_id.clone(),
-                            on_decide: |_| {},
-                            on_rate: |_| {},
-                            on_claim_active_device: |_| {},
-                            on_transfer_to_device: |_| {},
-                            on_control_device: |_| {},
-                            on_rename_device: |_| {},
-                            initial_connect_open: true,
-                        }
-                    }
-                },
-                Harness {
-                    controlled_id,
-                    is_playing,
-                },
-            );
-            dom.rebuild_in_place();
-            dioxus_ssr::render(&dom)
-        };
-
-        let playing_html = render(Some("desktop-1".into()), true);
-        assert!(playing_html.contains("Listening on Studio Mac"), "{playing_html}");
-        assert!(playing_html.contains("Play here"), "{playing_html}");
-        assert!(playing_html.contains("Local"), "{playing_html}");
-        assert!(playing_html.contains("CONTROLLING"), "{playing_html}");
-        assert!(playing_html.contains("Signal Path · Analog Wave"), "{playing_html}");
-        assert!(playing_html.contains("Rename this device"), "{playing_html}");
-        assert!(playing_html.contains("Transfer playback to Pixel 9"), "{playing_html}");
-        assert!(playing_html.contains("3 ONLINE"), "{playing_html}");
-
-        let paused_html = render(Some("desktop-1".into()), false);
-        assert!(paused_html.contains("Controlling Studio Mac"), "{paused_html}");
-        assert!(paused_html.contains("Paused"), "{paused_html}");
+    #[test]
+    fn devices_lies_over_the_player_and_not_inside_it() {
+        let open = OnKitchen { is_playing: true, away: false, sheet: true, devices: true };
+        let html = render_on_kitchen(open);
+        let dialog = html.find("<dialog id=\"soulbeet-devices\"").expect("one place for every width");
+        assert!(dialog > html.find("</footer>").unwrap(), "{html}");
+        assert_eq!(html.matches("<dialog").count(), 1, "{html}");
+        assert!(html[dialog..].contains(r#"data-device="here""#), "there is always a way back: {html}");
     }
 
     #[test]
@@ -2565,8 +2092,6 @@ mod tests {
                                 on_toggle_drawer: |_| {},
                                 on_decide: |_| {},
                                 on_rate: |_| {},
-                                on_claim_active_device: |_| {},
-                                on_control_device: |_| {},
                                 preview_can_count: Some(true),
                                 initial_mobile_sheet_open: true,
                             }
@@ -2581,8 +2106,7 @@ mod tests {
 
         let fr = render_in(Locale::Fr);
         assert!(fr.contains(Translator(Locale::Fr).discover_preview_tooltip()), "{fr}");
-        assert!(fr.contains("Écoute sur Studio Mac"), "{fr}");
-        assert!(fr.contains("Lire ici"), "{fr}");
+        assert!(fr.contains("Lecture sur Studio Mac"), "{fr}");
         assert!(fr.contains(">Garder<"), "{fr}");
         assert!(fr.contains(">Ignorer<"), "{fr}");
         assert!(fr.contains(">Paroles<"), "{fr}");
@@ -2591,7 +2115,6 @@ mod tests {
 
         let de = render_in(Locale::De);
         assert!(de.contains("Wiedergabe auf Studio Mac"), "{de}");
-        assert!(de.contains("Hier abspielen"), "{de}");
         assert!(de.contains(">Behalten<"), "{de}");
         assert!(de.contains(">Verwerfen<"), "{de}");
         assert!(de.contains(">Texte<"), "{de}");

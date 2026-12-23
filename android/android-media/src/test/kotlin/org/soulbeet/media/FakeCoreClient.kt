@@ -284,7 +284,7 @@ open class FakeCoreClient : CoreClient {
     override suspend fun connectRenameDevice(name: String) = Unit
     override suspend fun connectSendCommand(targetDeviceId: String, command: FfiConnectCommand) = Unit
     override suspend fun connectState(): FfiConnectState = throw UnsupportedOperationException()
-    override suspend fun connectTransferPlaybackTo(targetDeviceId: String, snapshot: FfiPlaybackSnapshot) = Unit
+    override suspend fun connectTransferPlaybackTo(targetDeviceId: String, snapshot: FfiPlaybackSnapshot, moveId: String?) = Unit
     override suspend fun connectTransfersWs() = Unit
     override suspend fun connectUpdateState(snapshot: FfiPlaybackSnapshot) = Unit
     override suspend fun connectWs(heartbeatIntervalSecs: ULong) = Unit

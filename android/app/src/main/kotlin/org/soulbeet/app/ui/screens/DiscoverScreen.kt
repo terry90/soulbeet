@@ -103,6 +103,7 @@ import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.data.HourWindowUi
 import org.soulbeet.app.data.LivingMixFilterTab
 import org.soulbeet.app.data.NotSaved
+import org.soulbeet.app.data.OfflineShown
 import org.soulbeet.app.data.RisingArtistPortraitUi
 import org.soulbeet.app.data.SaveVibeMixRequestUi
 import org.soulbeet.app.data.UserCultureProfileUi
@@ -117,6 +118,7 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.DailyMixSleeveCard
+import org.soulbeet.app.ui.components.GoOnlineWords
 import org.soulbeet.app.ui.components.MixSleeveBackdrop
 import org.soulbeet.app.ui.components.MixSleeveCard
 import org.soulbeet.app.ui.components.MixSleeveLayout
@@ -170,6 +172,7 @@ fun DiscoverScreen(
     liveWeatherLocationEnabled: Boolean,
     onToggleLiveWeatherLocation: (Boolean) -> Unit,
     onShowMessage: (String) -> Unit,
+    onGoOnline: () -> Unit = {},
     vibeState: VibeStudioUiState = VibeStudioUiState(),
     onSelectDiscoverMode: (DiscoverStudioMode) -> Unit = {},
     onApplyMoodPreset: (VibePresetUi) -> Unit = {},
@@ -205,6 +208,7 @@ fun DiscoverScreen(
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
+    val isOffline = state.offlineShown != OfflineShown.ONLINE
     val context = LocalContext.current
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
@@ -330,11 +334,14 @@ fun DiscoverScreen(
 
                     Surface(
                         onClick = onRefreshDiscover,
-                        enabled = !state.isRefreshingDiscovery,
+                        enabled = !state.isRefreshingDiscovery && !isOffline,
                         color = colors.surface,
                         shape = CircleShape,
                         border = BorderStroke(1.dp, colors.borderDefault),
-                        modifier = Modifier.size(48.dp),
+                        // The room stays, so that nothing beside it moves.
+                        modifier = Modifier
+                            .size(48.dp)
+                            .then(if (isOffline) Modifier.alpha(0f).clearAndSetSemantics {} else Modifier),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             if (state.isRefreshingDiscovery) {
@@ -416,7 +423,8 @@ fun DiscoverScreen(
             item(key = "discover_living_mixes") {
                 LivingMixesView(
                     vibeState = vibeState,
-                    isOfflineOnly = state.config.offlineOnly,
+                    offline = state.offlineShown,
+                    onGoOnline = onGoOnline,
                     isAdmin = state.isAdmin,
                     onSelectFilterTab = onSelectLivingMixFilterTab,
                     onNewMix = { onSelectDiscoverMode(DiscoverStudioMode.PLAY_A_MOOD) },
@@ -438,7 +446,8 @@ fun DiscoverScreen(
             item(key = "discover_your_sound") {
                 YourSoundView(
                     vibeState = vibeState,
-                    isOfflineOnly = state.config.offlineOnly,
+                    offline = state.offlineShown,
+                    onGoOnline = onGoOnline,
                     artAuthority = artAuthority,
                     onOpenPlayAMood = { onSelectDiscoverMode(DiscoverStudioMode.PLAY_A_MOOD) },
                     onJumpToEra = onJumpYourSoundEra,
@@ -671,7 +680,8 @@ fun DiscoverScreen(
         TasteAndWeatherDialog(
             profile = state.cultureProfile,
             hasLoadedCultureProfile = state.hasLoadedCultureProfile,
-            isOfflineOnly = state.config.offlineOnly,
+            offline = state.offlineShown,
+            onGoOnline = onGoOnline,
             liveWeatherLocationEnabled = liveWeatherLocationEnabled,
             onToggleLiveWeatherLocation = { enabled ->
                 if (!enabled) {
@@ -1929,7 +1939,8 @@ private fun PreviewTracksErrorCard(
 private fun TasteAndWeatherDialog(
     profile: UserCultureProfileUi?,
     hasLoadedCultureProfile: Boolean,
-    isOfflineOnly: Boolean,
+    offline: OfflineShown,
+    onGoOnline: () -> Unit,
     liveWeatherLocationEnabled: Boolean,
     onToggleLiveWeatherLocation: (Boolean) -> Unit,
     onRetry: () -> Unit,
@@ -1952,6 +1963,14 @@ private fun TasteAndWeatherDialog(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     when {
+                        offline != OfflineShown.ONLINE -> {
+                            Text(
+                                text = stringResource(R.string.android_discover_taste_offline),
+                                style = type.bodySm,
+                                color = colors.textSecondary,
+                            )
+                            GoOnlineWords(offline, onGoOnline)
+                        }
                         !hasLoadedCultureProfile -> {
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1968,13 +1987,6 @@ private fun TasteAndWeatherDialog(
                                     color = colors.textSecondary,
                                 )
                             }
-                        }
-                        isOfflineOnly -> {
-                            Text(
-                                text = stringResource(R.string.android_discover_taste_offline),
-                                style = type.bodySm,
-                                color = colors.textSecondary,
-                            )
                         }
                         else -> {
                             Text(

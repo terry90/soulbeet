@@ -29,6 +29,7 @@ import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiCurationPatch
 import org.soulbeet.core.FfiDevicePlatform
+import org.soulbeet.core.FfiMoveReceipt
 import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.media.MediaPlaybackUiState
@@ -128,6 +129,23 @@ class TvConnectTest {
     }
 
     @Test
+    fun aTvConfirmsMusicThatWasSentToItLikeEveryOtherDevice() = withTv { controller ->
+        val listener = requireNotNull(stub.capturedEventListener)
+        listener.onConnectStateChanged(online)
+        val move = FfiConnectEvent.Command("web", FfiConnectCommand.TransferPlayback("web", snapshot, "m1"))
+        listener.onConnectEvent(move)
+        listener.onConnectEvent(move)
+        runCurrent()
+        assertEquals(1, bridge.playQueueCalls.size)
+        controller.pushPlaybackSnapshotNow()
+        assertEquals(FfiMoveReceipt("m1", false), published.last().receipt)
+        repository.updateActiveTrack("song", "Song", "", "", null, 100_000, listOf("song"), 0, false, false, 0, false, null)
+        repository.updatePlaybackStatus(true, false, 0, 100_000, playWhenReady = true)
+        controller.pushPlaybackSnapshotNow()
+        assertEquals(FfiMoveReceipt("m1", true), published.last().receipt)
+    }
+
+    @Test
     fun explicitClaimChecksTheSourceOnceAndReportsTheDeviceAfterLoadingItsQueue() = withTv { controller ->
         val tv = requireNotNull(controller.tvConnect)
         val events = mutableListOf<TvConnectEvent>()
@@ -153,7 +171,7 @@ class TvConnectTest {
         assertEquals(1, claims)
         assertTrue(claim.isActive)
         assertTrue(events.isEmpty())
-        listener.onConnectEvent(FfiConnectEvent.Command("web", FfiConnectCommand.TransferPlayback("web", snapshot)))
+        listener.onConnectEvent(FfiConnectEvent.Command("web", FfiConnectCommand.TransferPlayback("web", snapshot, moveId = null)))
         runCurrent()
         assertTrue(claim.isCompleted)
         assertEquals("song", bridge.playQueueCalls.single().tracks.single().id)
@@ -236,7 +254,7 @@ class TvConnectTest {
 
     @Test
     fun idleExitCancelsIncomingTransfer() =
-        leaveWhileLoading(FfiConnectCommand.TransferPlayback("web", snapshot))
+        leaveWhileLoading(FfiConnectCommand.TransferPlayback("web", snapshot, moveId = null))
 
     @Test
     fun readyToPlayOnlyKeepsAnActiveBufferSeekOrRefillConnectedInBackground() = withTv { controller ->

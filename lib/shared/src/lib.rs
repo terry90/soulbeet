@@ -4,6 +4,7 @@ pub mod backends;
 pub mod bpm;
 pub mod changelog;
 pub mod client;
+pub mod device_move;
 pub mod download;
 pub mod endless;
 pub mod events;

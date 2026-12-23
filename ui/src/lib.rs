@@ -15,6 +15,8 @@ pub use settings_context::*;
 
 mod connect_edits;
 pub use connect_edits::*;
+mod device_moves;
+pub use device_moves::*;
 mod remote_break;
 pub use remote_break::*;
 

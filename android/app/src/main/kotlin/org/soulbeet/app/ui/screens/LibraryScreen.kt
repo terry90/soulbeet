@@ -1,7 +1,7 @@
 package org.soulbeet.app.ui.screens
 
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -31,7 +30,6 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
-import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PlayArrow
@@ -55,8 +53,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -150,7 +146,7 @@ fun LibraryScreen(
     state: AppUiState,
     artAuthority: String,
     bottomContentPadding: PaddingValues,
-    onToggleOfflineOnly: () -> Unit,
+    onSetOffline: (Boolean) -> Unit,
     onSelectCategory: (LibraryCategory) -> Unit,
     onOpenPlaylist: (FfiPlaylist) -> Unit,
     onOpenAlbum: (FfiAlbum) -> Unit,
@@ -182,17 +178,12 @@ fun LibraryScreen(
     onPlayShuffledStarredTracks: (sourceLabel: String) -> Unit = {},
     onOpenMix: (ContextualMixUi) -> Unit = {},
     onTriggerSync: () -> Unit = {},
+    onChooseFolder: (Uri) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val focusManager = LocalFocusManager.current
-    val cacheStats = state.cacheStats
-    val usedBytes = cacheStats?.totalAudioBytes?.toLong() ?: 0L
-    val maxBytes = state.config.cacheMaxAudioBytes
-        ?: cacheStats?.maxAudioBytes?.toLong()
-        ?: (4L * 1024L * 1024L * 1024L)
-    val budgetFrac = FormattingUtils.cacheBudgetFraction(usedBytes, maxBytes)
     val isLibraryReady = state.hasLoadedLibrarySnapshot && !state.isCompletingInitialSync
     val newPlaylist = "new playlist ${state.config.account}"
     var showCreatePlaylistDialog by rememberSaveable(newPlaylist, key = newPlaylist) { mutableStateOf(false) }
@@ -237,112 +228,8 @@ fun LibraryScreen(
         contentPadding = listPadding,
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // 1. Pinned Offline Only Switch + Cache Disk Budget Meter
-        item(key = "offline_budget_card") {
-            val offlineGold = colors.gold
-            val offlineGoldBorder = colors.gold.copy(alpha = 0.45f)
-            val offlineGoldInk = colors.leafInk
-            Surface(
-                color = colors.surface,
-                shape = SoulbeetShapes.lg,
-                border = BorderStroke(
-                    1.dp,
-                    if (state.config.offlineOnly) offlineGoldBorder else colors.borderSubtle,
-                ),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.CloudOff,
-                                contentDescription = null,
-                                tint = if (state.config.offlineOnly) offlineGold else colors.textMuted,
-                            )
-                            Column {
-                                Text(
-                                    text = stringResource(R.string.android_common_offline_only_mode),
-                                    style = type.body,
-                                    color = colors.textPrimary,
-                                )
-                                Text(
-                                    text = stringResource(
-                                        if (state.config.offlineOnly) {
-                                            R.string.android_library_playing_cached_only
-                                        } else {
-                                            R.string.android_library_streaming_plus_cache
-                                        },
-                                    ),
-                                    style = type.bodySm,
-                                    color = colors.textSecondary,
-                                )
-                            }
-                        }
-                        Switch(
-                            checked = state.config.offlineOnly,
-                            onCheckedChange = { onToggleOfflineOnly() },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = offlineGoldInk,
-                                checkedTrackColor = offlineGold,
-                                uncheckedThumbColor = colors.textMuted,
-                                uncheckedTrackColor = colors.surfaceHigh,
-                            ),
-                        )
-                    }
-
-                    // Cache Disk Budget Meter
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            val cachedCount = (cacheStats?.cachedTrackCount ?: 0UL).toInt()
-                            val cachedTracksUpper = pluralStringResource(
-                                R.plurals.android_plural_tracks_upper,
-                                cachedCount,
-                                cachedCount,
-                            )
-                            Text(
-                                text = stringResource(R.string.android_library_offline_cache_header, cachedTracksUpper),
-                                style = type.monoXs,
-                                color = colors.textMuted,
-                            )
-                            Text(
-                                text = FormattingUtils.formatCacheBudget(usedBytes, maxBytes),
-                                style = type.monoXs,
-                                color = colors.leafText,
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(SoulbeetShapes.full)
-                                .background(colors.surfaceHigh),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(budgetFrac.coerceAtLeast(if (usedBytes > 0L) 0.02f else 0f))
-                                    .height(6.dp)
-                                    .background(colors.leafSolid),
-                            )
-                        }
-                    }
-                }
-            }
-        }
+        // 1. The switch for Offline only and the storage
+        item(key = "offline_budget_card") { OfflineCard(state, onSetOffline) }
 
         // 2. Category Filter Chips
         item(key = "library_categories") {
@@ -372,6 +259,11 @@ fun LibraryScreen(
                     }
                 }
             }
+        }
+
+        if (state.nothingToPlayOffline) {
+            item(key = "nothing_saved") { NothingSaved(state, onGoOnline = { onSetOffline(false) }, onChooseFolder) }
+            return@LazyColumn
         }
 
         // 3. Category Contents

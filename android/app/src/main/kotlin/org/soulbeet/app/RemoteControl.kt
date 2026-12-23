@@ -6,6 +6,7 @@ import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiCurationPatch
 import org.soulbeet.core.FfiDiscoveryTrack
+import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.SoulbeetMediaRepository
@@ -57,11 +58,14 @@ internal fun AppUiState.withLibraryAnswer(
  */
 internal fun AppUiState.removalsThere(songIds: List<String>): List<FfiConnectCommand> {
     val shown = controlledSnapshot?.takeIf { awayDevice == null } ?: return emptyList()
-    return songIds.distinct()
-        .flatMap { id -> findAllRemoteQueueIndicesForTrackId(shown, id).map { it to id } }
+    return shown.removalsOf(*songIds.toTypedArray())
+}
+
+internal fun FfiPlaybackSnapshot.removalsOf(vararg songIds: String): List<FfiConnectCommand> =
+    songIds.distinct()
+        .flatMap { id -> findAllRemoteQueueIndicesForTrackId(this, id).map { it to id } }
         .sortedByDescending { (index, _) -> index }
         .map { (index, id) -> FfiConnectCommand.RemoveFromQueue(index, id) }
-}
 
 /**
  * So many [copies] of a song were taken out of the queue of another device. [sent] says whether the
@@ -77,6 +81,10 @@ internal fun AppUiState.waitsForDeviceOf(ids: Set<String>): Boolean {
 
 internal fun FfiConnectState?.shows(deviceId: String?): Boolean =
     this != null && connected && devices.any { it.deviceId == deviceId }
+
+/** What the device last said that it plays. Null for one that has not said anything yet. */
+internal fun FfiConnectState.snapshotOf(deviceId: String): FfiPlaybackSnapshot? =
+    snapshots[deviceId] ?: devices.firstOrNull { it.deviceId == deviceId }?.snapshot
 
 /** What the screen shows of the device now, for the time it cannot be reached. */
 internal fun AppUiState.lastSeen(deviceId: String?): FfiConnectDevice? =

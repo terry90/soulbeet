@@ -23,7 +23,7 @@
     <string name="player_failed_offline">You\'re offline</string>
     <string name="player_failed_offline_detail">This device has no connection.</string>
     <string name="player_failed_offline_only">Not saved here</string>
-    <string name="player_failed_offline_only_detail">Offline Only is on and this song isn\'t saved on this device.</string>
+    <string name="player_failed_offline_only_detail">Offline only is on and this song isn\'t saved on this device.</string>
     <string name="player_failed_server">Server not answering</string>
     <string name="player_failed_server_detail">Your music server isn\'t answering.</string>
     <string name="player_go_online">Go online</string>

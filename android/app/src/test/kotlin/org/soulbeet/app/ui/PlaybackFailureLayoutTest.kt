@@ -145,7 +145,7 @@ class PlaybackFailureLayoutTest {
             onAddToPlaylist = {}, onShareTrack = {}, onClickPlayingFrom = {},
             onClickTitleOrAlbum = {}, onClickArtist = { presses += "artist" }, onToggleLyrics = {}, onFetchLyrics = {},
             onOpenQueue = {}, onDismissQueue = {}, queueActions = QueueActions(), onOpenConnect = {},
-            onClaimActiveDevice = {}, onSetRemoteVolume = {}, onToggleRemoteMute = {},
+            onSetRemoteVolume = {}, onToggleRemoteMute = {},
         )
     }
 

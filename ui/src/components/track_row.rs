@@ -7,9 +7,9 @@ use super::album_row::{use_row_presses, AlbumHeart, AlbumRow, ALBUM_ROW_BUTTON};
 use crate::components::search::{InLibraryMark, ShowTransfersButton, SignPill};
 use crate::{
     use_close_menu, AlbumFacts, DecisionSize, DecisionSong, DiscoveryDecision, IconAlertCircle,
-    IconChevronDown, IconChevronUp, IconClock, IconDisc3, IconHeart, IconInfo, IconListMusic,
-    IconListPlus, IconLoader, IconMusic, IconPlay, IconPlus, IconRefreshCw, IconShare2,
-    IconSlidersHorizontal, IconStar, IconTrash2, IconUser, IconWifiOff, MenuTone, PlayerTrack,
+    IconChevronDown, IconChevronUp, IconClock, IconCloudOff, IconDisc3, IconHeart, IconInfo,
+    IconListMusic, IconListPlus, IconLoader, IconMusic, IconPlay, IconPlus, IconRefreshCw,
+    IconShare2, IconSlidersHorizontal, IconStar, IconTrash2, IconUser, MenuTone, PlayerTrack,
     SongDecision, StarStrip, StarStripSize, StudioMenuButton, StudioMenuDivider, StudioMenuItem,
     WaitingSongs,
 };
@@ -306,7 +306,8 @@ pub fn TrackIndex(
 pub fn PlayingBars(bar: &'static str, #[props(into)] class: String) -> Element {
     rsx! {
         span { class: "inline-flex items-end shrink-0 {class}", aria_hidden: "true",
-            for delay in [0, 180, 360] {
+            // Below zero, so that bars which never moved have three heights as well.
+            for delay in [0, -180, -360] {
                 span {
                     key: "{delay}",
                     class: "{bar} h-full rounded-full bg-beet-leaf-glow beet-eq-bar",
@@ -970,7 +971,7 @@ pub fn TrackRow(
                     TrackRowState::OfflineUnavailable => {
                         rsx! {
                             span { class: "inline-flex items-center gap-1 text-[11px] tabular-nums-mono text-beet-text-disabled",
-                                IconWifiOff { size: 13 }
+                                IconCloudOff { size: 13 }
                                 span { class: "hidden sm:inline", "{t.track_row_not_cached_short()}" }
                             }
                         }

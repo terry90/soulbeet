@@ -57,6 +57,9 @@ import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import org.soulbeet.app.MainActivity
 import org.soulbeet.app.R
+import org.soulbeet.app.playsThere
+import org.soulbeet.app.shortName
+import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.app.theme.BeetCrimson
 import org.soulbeet.app.theme.BeetLeafSurface
 import org.soulbeet.media.FailureAction
@@ -65,12 +68,16 @@ import org.soulbeet.media.PlaybackNotice
 import org.soulbeet.media.R as MediaR
 import kotlin.math.ceil
 
-/** The margins, and Next with the gap before it. */
+/** The margins, the cover with its gap, and Next with the gap before it. */
 private const val WIDGET_EDGES_DP = 20
+private const val WIDGET_COVER_DP = 58
 private const val WIDGET_NEXT_DP = 46
 
 /** The buttons with the gap above and the edge below them. */
 private const val WIDGET_ROW_DP = 54
+
+/** The icon and the edges of the device, and the gap before it. */
+private const val WIDGET_DEVICE_DP = 42
 
 private val WidgetBgSurface = Color(0xFF1C0D2E)
 private val WidgetArtBg = Color(0xFF26133D)
@@ -133,20 +140,20 @@ class SoulbeetGlanceWidgetReceiver : GlanceAppWidgetReceiver() {
     }
 }
 
+/** Opens the player, or the app when nothing plays. */
+internal fun openPlayerIntent(context: Context, hasSong: Boolean) = Intent(context, MainActivity::class.java).apply {
+    action = Intent.ACTION_VIEW
+    data = Uri.parse(if (hasSong) "soulbeet://now-playing" else "soulbeet://")
+    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+}
+
 @Composable
 internal fun SoulbeetWidgetContent(
     context: Context,
     snapshot: WidgetPlaybackSnapshot,
     widthDp: Int,
 ) {
-    val openAppIntent = Intent(context, MainActivity::class.java).apply {
-        action = Intent.ACTION_VIEW
-        data = Uri.parse(
-            if (snapshot.trackId.isNotBlank()) "soulbeet://now-playing" else "soulbeet://",
-        )
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-    }
-    val openAction = actionStartActivity(openAppIntent)
+    val openAction = actionStartActivity(openPlayerIntent(context, hasSong = snapshot.trackId.isNotBlank()))
     val signedOut = !snapshot.isSignedIn && snapshot.trackId.isBlank()
 
     Box(
@@ -210,6 +217,8 @@ internal fun SoulbeetWidgetContent(
             val notice = snapshot.notice
             val displaySubtitle = if (notice != null) {
                 context.getString(notice.label)
+            } else if (snapshot.deviceName.isNotBlank() && snapshot.deviceAway) {
+                context.resources.playsThere(shortName(snapshot.deviceName), playing = false, away = true)
             } else if (hasTrack) {
                 snapshot.artist.ifBlank { context.getString(R.string.android_widget_your_library) }
             } else {
@@ -270,7 +279,9 @@ internal fun SoulbeetWidgetContent(
                                 maxLines = 1,
                                 modifier = GlanceModifier.defaultWeight(),
                             )
-                            if (snapshot.sleepTimerBadge.isNotBlank()) {
+                            if (snapshot.deviceName.isNotBlank()) {
+                                WidgetDevice(context, snapshot, (widthDp - WIDGET_EDGES_DP - WIDGET_COVER_DP) / 2)
+                            } else if (snapshot.sleepTimerBadge.isNotBlank()) {
                                 Spacer(GlanceModifier.width(6.dp))
                                 Box(
                                     modifier = GlanceModifier
@@ -348,6 +359,50 @@ internal fun SoulbeetWidgetContent(
             }
         }
     }
+}
+
+/**
+ * The device that plays the song, beside the title: the line below stays free for the artist and for
+ * what went wrong, and nothing moves between them.
+ */
+@Composable
+private fun WidgetDevice(context: Context, snapshot: WidgetPlaybackSnapshot, roomDp: Int) {
+    val whole = context.resources.playsThere(snapshot.deviceName, snapshot.isPlaying, snapshot.deviceAway)
+    val icon = when (snapshot.devicePlatform) {
+        FfiDevicePlatform.DESKTOP -> R.drawable.ic_device_computer
+        FfiDevicePlatform.WEB -> R.drawable.ic_device_browser
+        FfiDevicePlatform.ANDROID -> R.drawable.ic_device_phone
+        FfiDevicePlatform.ANDROID_AUTO -> R.drawable.ic_device_car
+    }
+    val name = fitted(context, snapshot.deviceName, roomDp - WIDGET_DEVICE_DP, 12f)
+    Spacer(GlanceModifier.width(8.dp))
+    Row(
+        modifier = GlanceModifier
+            .cornerRadius(99.dp)
+            .background(ColorProvider(WidgetLeafSurface))
+            .padding(horizontal = 8.dp, vertical = 2.dp)
+            .semantics { contentDescription = whole },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Image(provider = ImageProvider(icon), contentDescription = null, modifier = GlanceModifier.size(14.dp))
+        Spacer(GlanceModifier.width(4.dp))
+        Text(
+            text = name,
+            style = TextStyle(color = ColorProvider(WidgetLeafText), fontSize = 12.sp, fontWeight = FontWeight.Medium),
+            maxLines = 1,
+        )
+    }
+}
+
+/** The widget cannot cut a text by itself without taking the room of the title. */
+internal fun fitted(context: Context, text: String, roomDp: Int, sizeSp: Float): String {
+    val clean = text.trim()
+    if (textWidthDp(context, clean, sizeSp) <= roomDp) return clean
+    var end = clean.length
+    while (end > 1 && textWidthDp(context, clean.take(end).trimEnd() + "…", sizeSp) > roomDp) {
+        end = clean.offsetByCodePoints(end, -1)
+    }
+    return clean.take(end).trimEnd() + "…"
 }
 
 /** The word of the one button, or null where two circles stand: beside Drop there is no room for a word. */

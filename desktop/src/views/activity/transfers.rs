@@ -8,8 +8,9 @@ use dioxus::prelude::*;
 use shared::download::{ImportChoice, JobDiagnostics, MatchCandidate, MatchChoices};
 use ui::{
     use_hosted_list, use_i18n, use_player, AcquireHandlers, DiscardAnswer, DiscardRequests,
-    HostedList, HostedTransfers, IconCheck, MatchesShown, PickerNotice, TransferRequests,
-    TransfersDrawer, TransfersEmptyState, Translator,
+    HostedList, HostedTransfers, IconCheck, MatchesShown, OfflineMessage, PickerNotice,
+    TransferRequests, TransfersDrawer, TransfersEmptyState, Translator, SECTION_TITLE,
+    TRANSFERS_TITLE,
 };
 
 use crate::desktop_state::use_desktop_studio;
@@ -20,7 +21,8 @@ struct DesktopTransfers {
     empty: Element,
 }
 
-fn use_desktop_transfers() -> DesktopTransfers {
+/// `heading` is the id of the one over the list.
+fn use_desktop_transfers(heading: &'static str) -> DesktopTransfers {
     let t = use_i18n();
     let studio = use_desktop_studio();
     let player = use_player();
@@ -77,20 +79,22 @@ fn use_desktop_transfers() -> DesktopTransfers {
         })),
     };
     let list = use_hosted_list(cards, vec![], AcquireHandlers::default(), requests);
-    let missing = if !studio.has_soulbeet_server() {
-        Some(t.settings_desktop_activity_connect_transfers_hint())
-    } else if player.offline_only() {
-        Some(t.settings_desktop_activity_offline_transfers_hint())
-    } else {
-        None
-    };
-    let empty = match missing {
-        Some(hint) => rsx! {
+    let empty = if !studio.has_soulbeet_server() {
+        rsx! {
             div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-[20px] text-[13px] text-beet-text-secondary",
-                "{hint}"
+                "{t.settings_desktop_activity_connect_transfers_hint()}"
             }
-        },
-        None => rsx! { TransfersEmptyState { hint: t.downloads_empty_inline_hint() } },
+        }
+    } else if player.offline_only() {
+        rsx! {
+            OfflineMessage {
+                line: t.settings_desktop_activity_offline_transfers_hint(),
+                on_go_online: move |()| player.set_offline_only(false),
+                then_focus: heading,
+            }
+        }
+    } else {
+        rsx! { TransfersEmptyState { hint: t.downloads_empty_inline_hint() } }
     };
     DesktopTransfers { list, empty }
 }
@@ -98,7 +102,7 @@ fn use_desktop_transfers() -> DesktopTransfers {
 #[component]
 pub(super) fn ServerTransfers() -> Element {
     let t = use_i18n();
-    let DesktopTransfers { list, empty } = use_desktop_transfers();
+    let DesktopTransfers { list, empty } = use_desktop_transfers(SECTION_TITLE);
     rsx! {
         section { aria_label: t.activity_tab_transfers(),
             HostedTransfers { hosted: list, empty }
@@ -113,7 +117,7 @@ pub fn DesktopTransfersDrawer(
     return_focus_to: ReadSignal<Option<Rc<MountedData>>>,
     on_open_activity: EventHandler,
 ) -> Element {
-    let DesktopTransfers { list, empty } = use_desktop_transfers();
+    let DesktopTransfers { list, empty } = use_desktop_transfers(TRANSFERS_TITLE);
     rsx! {
         TransfersDrawer { is_open, return_focus_to, on_open_activity, hosted: list, empty }
     }

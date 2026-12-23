@@ -856,6 +856,12 @@
     "max_chars": 64,
     "context": "Listener settings"
   },
+  "settings.navidrome_creds.connecting": {
+    "slot": "button",
+    "max_chars": 24,
+    "context": "Word for a connection that is being made, also in the place of Offline only until the server answers",
+    "android": "app"
+  },
   "settings.advanced.reset_device": {
     "slot": "setting_description",
     "max_chars": 64,

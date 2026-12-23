@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -28,6 +29,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -39,6 +41,7 @@ import kotlinx.coroutines.plus
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.soulbeet.app.data.AccountPairingServer
 import org.soulbeet.app.data.AcquireAndPlayOutcome
@@ -77,6 +80,10 @@ import org.soulbeet.app.data.UndoHost
 import org.soulbeet.app.data.UndoMessage
 import org.soulbeet.app.data.UndoNotice
 import org.soulbeet.app.data.UndoOffer
+import org.soulbeet.app.data.OfflineChange
+import org.soulbeet.app.data.OfflineMode
+import org.soulbeet.app.data.OfflineQuestion
+import org.soulbeet.app.data.OfflineShown
 import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.ResolvedShareUrlUi
 import org.soulbeet.app.data.RisingArtistPortraitUi
@@ -116,6 +123,7 @@ import org.soulbeet.app.tv.TvHandoff
 import org.soulbeet.app.widget.SoulbeetWidgetUpdater
 import org.soulbeet.app.ui.components.isActiveMixSlug
 import org.soulbeet.app.ui.components.normalizeMixSlug
+import org.soulbeet.app.tv.tvPlaybackActive
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.app.ui.screens.PlaylistImportActions
 import org.soulbeet.app.ui.screens.isCleartextNonPrivateUrl
@@ -200,6 +208,7 @@ import org.soulbeet.media.PlaybackNotice
 import org.soulbeet.media.R as MediaR
 import org.soulbeet.media.SoulbeetMediaRepository
 import org.soulbeet.media.DiscoveryPlayWorker
+import org.soulbeet.media.ElsewhereAct
 import org.soulbeet.media.SoulbeetWorkScheduler
 import org.soulbeet.media.endlessFeelToKey
 import org.soulbeet.media.isPlayableOffline
@@ -825,6 +834,8 @@ data class AppUiState(
     val controlledDeviceId: String? = null,
     /** The controlled device as it was last seen, while it cannot be reached. */
     val awayDevice: FfiConnectDevice? = null,
+    /** The devices in the order in which the phone met them, for names that two of them have. */
+    val knownDevices: List<String> = emptyList(),
     val remoteTrackDetails: FfiTrack? = null,
     val remoteDiscoveryInfo: FfiDiscoveryTrack? = null,
     val remoteQueueTracks: List<FfiTrack> = emptyList(),
@@ -877,7 +888,20 @@ data class AppUiState(
     val shareNotificationsEnabled: Boolean = true,
     val shareNotificationPreferenceLoaded: Boolean = false,
     val notice: UiNotice? = null,
+    val offlineChange: OfflineChange? = null,
+    val offlineQuestion: OfflineQuestion? = null,
+    /** The folder with the saved music was moved, or Soulbeet may not read it any more. */
+    val downloadFolderLost: Boolean = false,
 ) {
+    val offlineShown: OfflineShown
+        get() = when {
+            offlineChange?.goingOnline == true -> OfflineShown.GOING_ONLINE
+            config.offlineOnly -> OfflineShown.ON
+            else -> OfflineShown.ONLINE
+        }
+    val nothingToPlayOffline: Boolean
+        get() = offlineShown != OfflineShown.ONLINE && hasLoadedLibrarySnapshot && !isCompletingInitialSync &&
+            offlineTrackIds.isEmpty()
     val snackbarMessage: String? get() = notice?.message
     val isAdmin: Boolean get() = config.isAdmin
     val controlledDevice: FfiConnectDevice?
@@ -889,7 +913,7 @@ data class AppUiState(
             if (awayDevice != null) return awayDevice.snapshot
             val id = controlledDeviceId ?: return null
             val st = connectState?.takeIf { it.connected } ?: return null
-            return st.snapshots[id] ?: st.devices.firstOrNull { it.deviceId == id }?.snapshot
+            return st.snapshotOf(id)
         }
     val isRemoteControlling: Boolean
         get() = controlledDevice != null
@@ -1232,7 +1256,7 @@ class MainViewModel @JvmOverloads constructor(
     private val ownsMediaAndConnect: Boolean = soulbeetApp == null
     private val mediaBridge: MediaControllerBridge =
         soulbeetApp?.mediaBridge ?: MediaControllerBridge(appContext)
-    private val connectController: SoulbeetConnectController =
+    internal val connectController: SoulbeetConnectController =
         soulbeetApp?.connectController ?: SoulbeetConnectController(
             appContext = appContext,
             appScope = appScope,
@@ -1334,6 +1358,7 @@ class MainViewModel @JvmOverloads constructor(
     private fun otherMusicPlays() {
         libraryTracks.dropQueue()
         musicChoices.incrementAndGet()
+        connectController.moves.forget()
     }
 
     /** Compare two of them around a wait: once they differ, the listener has moved on meanwhile. */
@@ -1408,7 +1433,6 @@ class MainViewModel @JvmOverloads constructor(
     private var steerJob: Job? = null
     private val steerJobGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var cultureUpdateJob: Job? = null
-    private var offlineToggleJob: Job? = null
     private var lastDiscoveryConfigKey: DiscoveryConfigKey? = null
     private var mixDetailJob: Job? = null
     private val mixDetailGen = java.util.concurrent.atomic.AtomicLong(0L)
@@ -1493,6 +1517,28 @@ class MainViewModel @JvmOverloads constructor(
         coreProvider = { SoulbeetCoreProvider.getOrNull() },
         text = ::savedLanguageString,
         onRefused = { reason -> showNotice(reason, isError = true) },
+    )
+
+    internal val offlineMode = OfflineMode(
+        scope = viewModelScope,
+        readState = { _uiState.value },
+        updateState = { transform -> _uiState.update(transform) },
+        moving = { connectController.moves.open.value },
+        save = { setOfflineOnlyPrefAction(it) },
+        applied = ::followOfflineOnly,
+        reach = ::serverAnswers,
+        onAnswer = { answered ->
+            showNotice(
+                savedLanguageString(if (answered) R.string.modal_offline_back_online else R.string.errors_server_unreachable),
+                isError = !answered,
+            )
+        },
+        onSaveFailed = { showNotice(savedLanguageString(R.string.modal_offline_not_saved), isError = true) },
+    )
+
+    /** Why something that only the server can do is refused. */
+    private fun needsServer(cfg: PersistedAppConfig): String = savedLanguageString(
+        if (cfg.offlineOnly) R.string.modal_offline_refused else MediaR.string.player_failed_no_server,
     )
 
     private fun savedLanguageString(id: Int, vararg args: Any): String =
@@ -1656,15 +1702,24 @@ class MainViewModel @JvmOverloads constructor(
             }
         }
 
-        // The widget shows and controls the same device as the player of the app.
+        // Widget and notification show and control the same device as the player of the app.
         viewModelScope.launch {
-            _uiState.map { if (it.isRemoteControlling) it.effectivePlayback.copy(positionMs = 0L) else null }
+            _uiState.map { shown ->
+                shown.elsewhere?.let { device ->
+                    val named = device.copy(name = shown.deviceNames().of(device.id, device.name))
+                    Triple(named, shown.effectivePlayback.copy(positionMs = 0L), shown.effectiveRemoteVolume)
+                }
+            }
                 .distinctUntilChanged()
                 .collect { there ->
-                    ControlledPlayer.show(
-                        there?.let { ControlledPlayer(it, ::togglePlayPause, ::skipNext, decisions::decide) },
-                    )
+                    connectController.controlled.showOnScreen(there?.let { (device, playback, volume) -> playerOf(device, playback, volume) })
                 }
+        }
+        viewModelScope.launch {
+            connectController.controlled.words.filterNotNull().collect { words ->
+                connectController.controlled.wordsShown()
+                showNotice(words, isError = true)
+            }
         }
 
         // Mirror local playback position when not in Remote Control Mode.
@@ -1680,6 +1735,11 @@ class MainViewModel @JvmOverloads constructor(
         viewModelScope.launch {
             connectController.connectState.collect { st ->
                 onConnectStateUpdated(st)
+            }
+        }
+        viewModelScope.launch {
+            connectController.moves.confirmed.collect { to ->
+                setControlledDeviceInternal(to.deviceId, clearDismissed = true)
             }
         }
         viewModelScope.launch {
@@ -2008,8 +2068,7 @@ class MainViewModel @JvmOverloads constructor(
         undoHost.withdrawGroup(UNDO_OFFLINE)
         undoHost.flush()
         linkDeviceController.close()
-        SoulbeetMediaRepository.shared.setRemoteControlling(false)
-        ControlledPlayer.show(null)
+        connectController.controlled.goOnWithoutScreen()
         if (mediaBridge.onMusicChosen === musicChosen) mediaBridge.onMusicChosen = null
         if (SoulbeetMediaRepository.shared.onMusicChosen === musicChosen) {
             SoulbeetMediaRepository.shared.onMusicChosen = null
@@ -2283,8 +2342,7 @@ class MainViewModel @JvmOverloads constructor(
             runCatching { core.setWeatherCoordinates(null, null) }
         }
         disconnectSessionJob = viewModelScope.launch {
-            offlineToggleJob?.cancel()
-            offlineToggleJob = null
+            offlineMode.reset()
             localSearchJob?.cancel()
             localSearchGen.incrementAndGet()
             remoteSearchJob?.cancel()
@@ -2391,6 +2449,7 @@ class MainViewModel @JvmOverloads constructor(
                     showConnectSheet = false,
                     controlledDeviceId = null,
                     awayDevice = null,
+                    knownDevices = emptyList(),
                     remoteTrackDetails = null,
                     remoteDiscoveryInfo = null,
                     remoteQueueTracks = emptyList(),
@@ -2518,6 +2577,7 @@ class MainViewModel @JvmOverloads constructor(
 
     fun selectTab(tab: AppTab) {
         if (tab == AppTab.HOME) refreshResume()
+        offlineMode.forgetFailure()
         _uiState.update { it.copy(selectedTab = tab) }
         val snap = _uiState.value
         if (tab == AppTab.DISCOVER &&
@@ -2537,11 +2597,11 @@ class MainViewModel @JvmOverloads constructor(
         refreshRemoteDiscoveryData(cfg)
     }
 
-    fun toggleOfflineOnly(): Job {
+    /** The one way to turn Offline only on or off, see [OfflineMode]. */
+    fun setOfflineOnly(on: Boolean, inPlace: Boolean = false): Job = offlineMode.set(on, inPlace)
+
+    private suspend fun followOfflineOnly(next: Boolean) {
         musicChosen()
-        val next = !_uiState.value.config.offlineOnly
-        val previousJob = offlineToggleJob
-        previousJob?.cancel()
         if (next) {
             remoteSearchJob?.cancel()
             remoteSearchGen.incrementAndGet()
@@ -2602,7 +2662,7 @@ class MainViewModel @JvmOverloads constructor(
                 contextualMixes = nextMixes,
                 selectedMixDetail = syncSelectedMixDetail(state.selectedMixDetail, nextMixes),
                 hasLoadedDiscoveryMeta = if (next) true else state.hasLoadedDiscoveryMeta,
-                hasLoadedCultureProfile = if (next) true else state.hasLoadedCultureProfile,
+                hasLoadedCultureProfile = next || state.cultureProfile != null,
                 isRefreshingDiscovery = if (next) false else state.isRefreshingDiscovery,
                 steeringInFlight = if (next) false else state.steeringInFlight,
                 connectState = if (next) null else state.connectState,
@@ -2628,56 +2688,64 @@ class MainViewModel @JvmOverloads constructor(
                 sharedBatch = if (next) state.sharedBatch.copy(indexingPollActive = false) else state.sharedBatch,
             )
         }
-        return viewModelScope.launch {
-            previousJob?.join()
-            ensureActive()
-            setOfflineOnlyPrefAction(next)
-            val core = coreClientProvider()
-            core?.setOfflineOnly(next)
-            SoulbeetMediaRepository.shared.setOfflineOnly(next)
+        val core = coreClientProvider()
+        core?.setOfflineOnly(next)
+        SoulbeetMediaRepository.shared.setOfflineOnly(next)
 
-            if (next) {
-                runCatching { cancelShareNotificationWorkAction() }
-                // The core ends the connection of the transfers itself and keeps what it cannot ask for again.
-                withContext(ioDispatcher) { runCatching { core?.disconnectWs() } }
+        if (next) {
+            runCatching { cancelShareNotificationWorkAction() }
+            // The core ends the connection of the transfers itself and keeps what it cannot ask for again.
+            withContext(ioDispatcher) { runCatching { core?.disconnectWs() } }
+        } else {
+            val notificationsEnabled = withContext(ioDispatcher) {
+                runCatching { shareNotificationStateStore.isNotificationsEnabled() }.getOrDefault(false)
+            }
+            if (notificationsEnabled && _uiState.value.config.isConfigured) {
+                runCatching { scheduleShareNotificationWorkAction() }
             } else {
-                val notificationsEnabled = withContext(ioDispatcher) {
-                    runCatching { shareNotificationStateStore.isNotificationsEnabled() }.getOrDefault(false)
-                }
-                if (notificationsEnabled && _uiState.value.config.isConfigured) {
-                    runCatching { scheduleShareNotificationWorkAction() }
-                } else {
-                    runCatching { cancelShareNotificationWorkAction() }
-                }
-                if (core != null) {
-                    refreshEndlessSettingsFromCore(core, replay = true)
-                    connectWsIfOnline(core)
-                    DiscoveryPlayWorker.recover(appContext, core)
-                    runCatching { SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(appContext) }
-                    runCatching { startKeptDownloadsAction() }
-                    scheduleCoreDomainSync(delayMs = 500L)
-                    shareInbox.reload()
-                    shareController.onReturnOnline()
-                }
+                runCatching { cancelShareNotificationWorkAction() }
             }
+            if (core != null) {
+                refreshEndlessSettingsFromCore(core, replay = true)
+                connectWsIfOnline(core)
+                DiscoveryPlayWorker.recover(appContext, core)
+                runCatching { SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(appContext) }
+                runCatching { startKeptDownloadsAction() }
+                scheduleCoreDomainSync(delayMs = 500L)
+                shareInbox.reload()
+                shareController.onReturnOnline()
+            }
+        }
 
-            if (!next) refreshResume()
-            if (next) discoveryMixEditor.invalidate()
-            if (_uiState.value.showSettingsSheet) refreshDiscoveryHistory()
-            val shouldReloadTracks = _uiState.value.libraryCategory == LibraryCategory.TRACKS ||
-                _uiState.value.libraryTracks.isNotEmpty()
-            refreshLibrarySnapshot(refreshTracks = !shouldReloadTracks)
-            if (shouldReloadTracks) {
-                libraryTracks.reload()
-            }
-            val activeQuery = _uiState.value.searchQuery.trim()
-            if (activeQuery.isNotEmpty()) {
-                launchSplitSearch(query = activeQuery, localDelayMs = 0L, remoteDelayMs = 0L, isOfflineOnly = next)
-            }
-            if (!next || !warnIfDownloadFolderUnavailable()) {
-                showNotice(if (next) "Offline Only mode active" else "Back online")
-            }
-        }.also { offlineToggleJob = it }
+        if (!next) refreshResume()
+        if (next) discoveryMixEditor.invalidate()
+        if (_uiState.value.showSettingsSheet) refreshDiscoveryHistory()
+        val shouldReloadTracks = _uiState.value.libraryCategory == LibraryCategory.TRACKS ||
+            _uiState.value.libraryTracks.isNotEmpty()
+        refreshLibrarySnapshot(refreshTracks = !shouldReloadTracks)
+        if (shouldReloadTracks) {
+            libraryTracks.reload()
+        }
+        val activeQuery = _uiState.value.searchQuery.trim()
+        if (activeQuery.isNotEmpty()) {
+            launchSplitSearch(query = activeQuery, localDelayMs = 0L, remoteDelayMs = 0L, isOfflineOnly = next)
+        }
+        if (next) checkDownloadFolder()
+    }
+
+    /** Null when nothing can be said about the connection, such as without a Soulbeet server. */
+    private suspend fun serverAnswers(): Boolean? {
+        val core = coreClientProvider() ?: return null
+        return try {
+            withTimeout(SERVER_ANSWER_MS) { core.fetchBootstrap() }?.let { true }
+        } catch (_: TimeoutCancellationException) {
+            false
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // It answered, and signing in again has a place of its own.
+            if (e is FfiException.ServerHttp && e.status.toInt() in 400..499) null else false
+        }
     }
 
     fun toggleOledMode(enabled: Boolean) {
@@ -2975,14 +3043,17 @@ class MainViewModel @JvmOverloads constructor(
         editEndless { it.copy(includeDiscovery = includeDiscovery) }
     }
 
-    private suspend fun warnIfDownloadFolderUnavailable(): Boolean {
-        val saved = _uiState.value.config.downloadTreeUri ?: return false
-        val available = withContext(ioDispatcher) {
+    private suspend fun checkDownloadFolder() {
+        val saved = _uiState.value.config.downloadTreeUri
+        val lost = saved != null && !withContext(ioDispatcher) {
             DeviceAudioStorage.canWrite(appContext.contentResolver, Uri.parse(saved))
         }
-        if (available || saved != _uiState.value.config.downloadTreeUri) return false
-        showNotice("Can’t reach your downloads. Choose the folder again in Settings.", isError = true)
-        return true
+        if (saved != _uiState.value.config.downloadTreeUri) return
+        _uiState.update { it.copy(downloadFolderLost = lost) }
+        val saidInLibrary = _uiState.value.run { selectedTab == AppTab.LIBRARY && nothingToPlayOffline }
+        if (lost && !saidInLibrary) {
+            showNotice(savedLanguageString(R.string.modal_offline_folder_notice), isError = true)
+        }
     }
 
     fun setDownloadFolder(tree: Uri?) {
@@ -2992,10 +3063,15 @@ class MainViewModel @JvmOverloads constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                showNotice("Choose a folder on this device and allow Soulbeet to save music there.", isError = true)
+                showNotice(savedLanguageString(R.string.android_settings_folder_refused), isError = true)
                 return@launch
             }
-            showNotice(if (tree == null) "New downloads will stay in Soulbeet" else "Download folder saved")
+            _uiState.update { it.copy(downloadFolderLost = false) }
+            showNotice(
+                savedLanguageString(
+                    if (tree == null) R.string.android_settings_folder_default else R.string.android_settings_folder_saved,
+                ),
+            )
             // Re-selecting a folder restores access even when the preference itself didn't change.
             refreshLibrarySnapshot()
             coreClientProvider()?.let { resumePausedDownloads(it) }
@@ -4120,6 +4196,7 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     fun setShowConnectSheet(show: Boolean) {
+        if (!show) closeMoveQuestion()
         _uiState.update { it.copy(showConnectSheet = show) }
         if (show) {
             reconnectConnect(force = false)
@@ -4132,7 +4209,7 @@ class MainViewModel @JvmOverloads constructor(
         reconnectConnect(force = false)
         val cfg = _uiState.value.config
         if (cfg.offlineOnly && cfg.downloadTreeUri != null && !_uiState.value.showSettingsSheet) {
-            viewModelScope.launch { warnIfDownloadFolderUnavailable() }
+            viewModelScope.launch { checkDownloadFolder() }
         }
         if (!cfg.isConfigured || cfg.offlineOnly) return
         val nowMs = System.currentTimeMillis()
@@ -4315,7 +4392,7 @@ class MainViewModel @JvmOverloads constructor(
         val cfg = _uiState.value.config
         if (!cfg.isConfigured) return
         if (cfg.offlineOnly) {
-            showNotice("Disable Offline Only to refresh Discover")
+            showNotice(needsServer(cfg))
             return
         }
         discoverRefreshJob?.cancel()
@@ -5630,10 +5707,10 @@ class MainViewModel @JvmOverloads constructor(
         when (action) {
             FailureAction.RETRY -> mediaBridge.play()
             FailureAction.GO_ONLINE -> {
-                if (_uiState.value.config.offlineOnly) toggleOfflineOnly()
+                setOfflineOnly(false)
                 viewModelScope.launch {
-                    SoulbeetMediaRepository.shared.playbackState.first { !it.offlineOnly }
-                    if (waits()) mediaBridge.play()
+                    _uiState.first { it.offlineChange?.saving != true }
+                    if (!SoulbeetMediaRepository.shared.playbackState.value.offlineOnly && waits()) mediaBridge.play()
                 }
             }
             FailureAction.OPEN_SETTINGS -> {
@@ -6055,7 +6132,7 @@ class MainViewModel @JvmOverloads constructor(
         if (mix.isPreparing && mix.trackCount == 0) {
             return Result.success(emptyList())
         }
-        return Result.failure(IllegalStateException("Connect online or pin ${mix.title} to inspect tracks"))
+        return Result.failure(IllegalStateException(savedLanguageString(R.string.android_mix_needs_server)))
     }
 
     /**
@@ -6607,7 +6684,7 @@ class MainViewModel @JvmOverloads constructor(
             )
 
             val preview = if (cfg.offlineOnly || !cfg.isConfigured) {
-                fallback(R.string.android_sound_offline_title)
+                fallback(if (cfg.offlineOnly) R.string.modal_offline_refused else MediaR.string.player_failed_no_server)
             } else {
                 apiClient.fetchGuardPreview(cfg, songId, title, artist).getOrElse {
                     fallback(R.string.android_guard_check_failed)
@@ -6634,7 +6711,7 @@ class MainViewModel @JvmOverloads constructor(
     fun requestAlbumDeletion(albumId: String, albumName: String, artistName: String) {
         val cfg = _uiState.value.config
         if (cfg.offlineOnly || !cfg.isConfigured) {
-            showNotice(LocalizedContext.wrapSaved(appContext).getString(R.string.discover_offline_only_active), isError = true)
+            showNotice(needsServer(cfg), isError = true)
             return
         }
         albumGuardPreviewJob?.cancel()
@@ -6669,7 +6746,7 @@ class MainViewModel @JvmOverloads constructor(
         }
         val cfg = _uiState.value.config
         if (cfg.offlineOnly || !cfg.isConfigured) {
-            showNotice(LocalizedContext.wrapSaved(appContext).getString(R.string.discover_offline_only_active), isError = true)
+            showNotice(needsServer(cfg), isError = true)
             return
         }
         val albumId = preview.albumId
@@ -6996,7 +7073,7 @@ class MainViewModel @JvmOverloads constructor(
     fun steerSeasonalPack(slug: String, steering: CultureSteeringOption) {
         val cfg = _uiState.value.config
         if (cfg.offlineOnly || !cfg.isConfigured) {
-            showNotice("Connect online to steer seasonal culture ratio")
+            showNotice(needsServer(cfg))
             return
         }
         val mySessionGen = sessionGen.get()
@@ -7126,7 +7203,7 @@ class MainViewModel @JvmOverloads constructor(
     ) {
         val cfg = _uiState.value.config
         if (cfg.offlineOnly || !cfg.isConfigured) {
-            showNotice("Connect online to edit Taste & Weather")
+            showNotice(needsServer(cfg))
             return
         }
         val mySessionGen = sessionGen.get()
@@ -9047,7 +9124,7 @@ class MainViewModel @JvmOverloads constructor(
         }
         val cfg = _uiState.value.config
         if (cfg.offlineOnly || !cfg.isConfigured) {
-            showNotice("Connect online to create a playlist", isError = true)
+            showNotice(needsServer(cfg), isError = true)
             return
         }
         if (!tryAcquirePlaylistMutation()) return
@@ -9130,7 +9207,7 @@ class MainViewModel @JvmOverloads constructor(
         }
         val cfg = _uiState.value.config
         if (cfg.offlineOnly || !cfg.isConfigured) {
-            showNotice("Connect online to edit playlists", isError = true)
+            showNotice(needsServer(cfg), isError = true)
             return
         }
         if (!tryAcquirePlaylistMutation()) return
@@ -9186,7 +9263,7 @@ class MainViewModel @JvmOverloads constructor(
     fun deletePlaylist(playlistId: String, playlistName: String): Boolean {
         val cfg = _uiState.value.config
         if (cfg.offlineOnly || !cfg.isConfigured) {
-            showNotice("Connect online to delete playlists", isError = true)
+            showNotice(needsServer(cfg), isError = true)
             return false
         }
         if (!tryAcquirePlaylistMutation()) return false
@@ -9260,7 +9337,7 @@ class MainViewModel @JvmOverloads constructor(
             return
         }
         if (cfg.offlineOnly || !cfg.isConfigured) {
-            showNotice("Connect online to add tracks to playlists", isError = true)
+            showNotice(needsServer(cfg), isError = true)
             return
         }
         if (!tryAcquirePlaylistMutation()) return
@@ -9292,7 +9369,7 @@ class MainViewModel @JvmOverloads constructor(
     fun removeTrackFromPlaylist(playlistId: String, track: FfiTrack) {
         val cfg = _uiState.value.config
         if (cfg.offlineOnly || !cfg.isConfigured) {
-            showNotice("Connect online to edit playlist tracks", isError = true)
+            showNotice(needsServer(cfg), isError = true)
             return
         }
         if (!tryAcquirePlaylistMutation()) return
@@ -9455,14 +9532,11 @@ class MainViewModel @JvmOverloads constructor(
             switchToLocalControl()
             return
         }
-        val device = _uiState.value.connectState?.devices?.firstOrNull { it.deviceId == deviceId }
-        if (device == null) return
+        if (_uiState.value.connectState?.devices.orEmpty().none { it.deviceId == deviceId }) return
         if (_uiState.value.playback.isPlaying || _uiState.value.playback.playWhenReady) {
             mediaBridge.pause()
         }
         setControlledDeviceInternal(deviceId, clearDismissed = true)
-        _uiState.update { it.copy(showConnectSheet = false) }
-        showNotice("Controlling ${device.name}")
     }
 
     /**
@@ -9473,7 +9547,6 @@ class MainViewModel @JvmOverloads constructor(
             ?.takeIf { it != _uiState.value.config.deviceId }
         userDismissedRemoteAutoForDeviceId = activeRemoteId ?: _controlledDeviceId.value
         setControlledDeviceInternal(null, clearDismissed = false)
-        _uiState.update { it.copy(showConnectSheet = false) }
     }
 
     internal fun playOnTv(handoff: TvHandoff) {
@@ -9483,106 +9556,115 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
-    /**
-     * Claims active playback on this phone (pausing any other active device and transferring its
-     * queue here) and switches controls back to local mode.
-     */
-    fun claimActiveConnectDevice() {
-        val activeRemoteId = _uiState.value.connectState?.activeDeviceId
-            ?.takeIf { it != _uiState.value.config.deviceId }
-        userDismissedRemoteAutoForDeviceId = activeRemoteId ?: _controlledDeviceId.value
-        setControlledDeviceInternal(null, clearDismissed = false)
-        _uiState.update { it.copy(showConnectSheet = false) }
-        viewModelScope.launch(Dispatchers.IO) {
-            val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
-            runCatching { core.connectClaimActive() }
-                .onSuccess {
-                    withContext(Dispatchers.Main) {
-                        showNotice("Playing on this phone")
-                    }
-                }
-                .onFailure { err ->
-                    withContext(Dispatchers.Main) {
-                        showNotice(err.localizedMessage ?: "Could not claim playback", isError = true)
-                    }
-                }
-        }
+    private val musicMover = MusicMover(
+        scope = viewModelScope,
+        dispatcher = { ioDispatcher },
+        core = { coreClientProvider() },
+        moves = connectController.moves,
+        phone = PhoneMoving(),
+    )
+
+    /** The move that is still open, for the screens. */
+    val deviceMove: StateFlow<DeviceMove?> = connectController.moves.open
+
+    /** The device with music of its own that the listener has tapped. */
+    val moveQuestion: StateFlow<MoveQuestion?> = connectController.moves.question
+
+    fun closeMoveQuestion() = connectController.moves.askWhich(null)
+
+    /** Moves what the phone shows to [targetDeviceId], its own music or that of the controlled device. */
+    fun transferPlaybackToDevice(targetDeviceId: String, replaces: String? = null) {
+        // The listener decides about the music there now, so the list alone ends no control.
+        automaticRemote = false
+        musicMover.moveTo(targetDeviceId, replaces)
     }
 
-    /**
-     * Transfers playback atomically to [targetDeviceId] and enters Remote Control Mode for
-     * [targetDeviceId]. When already in Remote Control Mode, transfers the controlled remote
-     * device's interpolated snapshot instead of stale local ExoPlayer state; when transferring
-     * from local phone playback, pauses local ExoPlayer only after the transfer send succeeds.
-     */
-    fun transferPlaybackToDevice(targetDeviceId: String) {
-        val state = _uiState.value
-        val selfId = state.config.deviceId
-        if (targetDeviceId.isBlank() || targetDeviceId == selfId) {
-            claimActiveConnectDevice()
-            return
+    fun moveMusicAgain() = musicMover.moveAgain()
+
+    fun keepMusicHere() = musicMover.stay()
+
+    /** The device and its buttons for everything outside the screens. */
+    private fun playerOf(device: Elsewhere, playback: MediaPlaybackUiState, volume: Float) = ControlledPlayer(
+        deviceId = device.id,
+        playback = playback.copy(sourceLabel = device.name),
+        togglePlayPause = { togglePlayPause() },
+        next = { skipNext() },
+        decide = { song, decision -> decisions.decide(song, decision) },
+        platform = device.platform,
+        away = device.away,
+        live = ControlledPlayer.Live(volume, { playbackPositionMs.value }) { act ->
+            when (act) {
+                is ElsewhereAct.Play -> sendRemoteCommand(act.command())
+                ElsewhereAct.Previous -> skipPrevious()
+                is ElsewhereAct.SeekTo -> seekTo(act.positionMs)
+                is ElsewhereAct.Volume -> setRemoteVolume(act.volume)
+            }
+        },
+    )
+
+    private inner class PhoneMoving : MovingPhone {
+        override val deviceId get() = _uiState.value.config.deviceId
+        override val controlledId get() = _controlledDeviceId.value
+        override val controlledName get() = _uiState.value.run { controlledDevice?.name ?: awayDevice?.name }
+        override val connectState get() = _uiState.value.connectState
+        override val isOffline get() = _uiState.value.config.offlineOnly
+        override val isPlayingHere get() = mediaRepository.playbackState.value.tvPlaybackActive
+
+        override fun musicNow(): FfiPlaybackSnapshot {
+            val state = _uiState.value
+            return resolveTransferPlaybackSource(
+                isRemoteControlling = state.isRemoteControlling,
+                controlledSnapshot = state.controlledSnapshot,
+                receivedAtWallMs = remoteSnapshotReceivedWallMs,
+                optimisticRemoteSeek = optimisticRemoteSeek,
+                buildLocalSnapshot = { connectController.buildLocalPlaybackSnapshot() },
+            )
         }
-        if (state.isRemoteControlling && state.controlledDeviceId == targetDeviceId) {
-            _uiState.update { it.copy(showConnectSheet = false) }
-            return
+
+        override fun ownMusic() = connectController.buildLocalPlaybackSnapshot()
+
+        override suspend fun pauseHere(): Boolean {
+            mediaBridge.pause()
+            return withTimeoutOrNull(1_000L) {
+                mediaRepository.playbackState.first { !it.tvPlaybackActive }
+            } != null
         }
-        musicChosen()
-        val targetName = state.connectState?.devices
-            ?.firstOrNull { it.deviceId == targetDeviceId }?.name ?: "remote device"
-        val source = resolveTransferPlaybackSource(
-            isRemoteControlling = state.isRemoteControlling,
-            controlledSnapshot = state.controlledSnapshot,
-            receivedAtWallMs = remoteSnapshotReceivedWallMs,
-            optimisticRemoteSeek = optimisticRemoteSeek,
-            buildLocalSnapshot = {
-                val localPb = state.playback
-                val localPosMs = resolveLocalPlaybackPositionMs(
-                    bridgeConnected = mediaBridge.isConnected.value,
-                    bridgePositionMs = mediaBridge.playbackPositionMs.value,
-                    repositoryPositionMs = localPb.positionMs,
-                )
-                connectController.buildLocalPlaybackSnapshot(localPb, localPosMs)
-            },
-        )
-        viewModelScope.launch(Dispatchers.IO) {
-            val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
-            val transferring = source.snapshot.activePlay?.playId?.takeIf { source.fromLocalPlayback }
-            val transfer = try {
-                val frozen = transferring?.let {
-                    withContext(Dispatchers.Main) { mediaRepository.freezeTransfer(it, true) }
-                }
-                executeConnectTransfer(
-                    core = core,
-                    targetDeviceId = targetDeviceId,
-                    source = if (frozen == null) source else source.copy(
-                        snapshot = source.snapshot.copy(activePlay = frozen),
-                    ),
-                    pauseLocalPlayback = {
-                        withContext(Dispatchers.Main) {
-                            mediaBridge.pause()
-                        }
-                    },
-                    onConnectStateRefreshed = { st ->
-                        connectController.updateCachedConnectState(st)
-                    },
-                )
+
+        override suspend fun handOver(send: suspend (FfiPlaybackSnapshot) -> Unit) {
+            val music = connectController.buildLocalPlaybackSnapshot()
+            val playId = music.activePlay?.playId ?: return send(music)
+            try {
+                val counted = mediaRepository.freezeTransfer(playId, true)
+                send(if (counted == null) music else music.copy(activePlay = counted))
             } finally {
-                if (transferring != null) withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
-                    mediaRepository.freezeTransfer(transferring, false)
-                }
-            }
-            transfer.onSuccess {
-                withContext(Dispatchers.Main) {
-                    setControlledDeviceInternal(targetDeviceId, clearDismissed = true)
-                    _uiState.update { it.copy(showConnectSheet = false) }
-                    showNotice("Playing on $targetName")
-                }
-            }.onFailure { err ->
-                withContext(Dispatchers.Main) {
-                    showNotice(err.localizedMessage ?: "Transfer failed", isError = true)
-                }
+                mediaRepository.freezeTransfer(playId, false)
             }
         }
+
+        override fun musicChosen() = this@MainViewModel.musicChosen()
+
+        override fun playHere() = mediaBridge.play()
+
+        override fun playThere(device: MoveEnd) {
+            val sent = remoteCommands.send(device.deviceId, listOf(FfiConnectCommand.Play))
+            viewModelScope.launch { if (!sent.await()) showNotReached(device.name) }
+        }
+
+        override fun control(deviceId: String) = setControlledDeviceInternal(deviceId, clearDismissed = true)
+
+        override fun letGo() = switchToLocalControl()
+
+        override fun keepOut(deviceId: String?) {
+            userDismissedRemoteAutoForDeviceId = deviceId
+        }
+
+        override fun takeMusic(fromDeviceId: String, music: FfiPlaybackSnapshot) {
+            setControlledDeviceInternal(null, clearDismissed = false)
+            val command = FfiConnectCommand.TransferPlayback(fromDeviceId, music, moveId = null)
+            connectController.enqueueConnectCommand(command, fromDeviceId)
+        }
+
+        override fun saysNotReached(deviceName: String) = showNotReached(deviceName)
     }
 
     /**
@@ -9592,7 +9674,7 @@ class MainViewModel @JvmOverloads constructor(
     fun renameConnectDevice(newName: String) {
         val trimmed = newName.trim()
         if (trimmed.isEmpty()) {
-            showNotice("Device name cannot be empty", isError = true)
+            showNotice(savedLanguageString(R.string.player_devices_name_empty), isError = true)
             return
         }
         viewModelScope.launch {
@@ -9609,7 +9691,7 @@ class MainViewModel @JvmOverloads constructor(
                     }
                 }
             }
-            showNotice("Renamed device to \"$savedName\"")
+            showNotice(savedLanguageString(R.string.player_devices_renamed, savedName))
         }
     }
 
@@ -9623,9 +9705,12 @@ class MainViewModel @JvmOverloads constructor(
     private fun showNotReached(deviceName: String) =
         showNotice(savedLanguageString(R.string.player_connect_not_reached, deviceName), isError = true)
 
+    private fun nameOfDevice(deviceId: String): String = _uiState.value.run {
+        connectState?.devices.orEmpty().firstOrNull { it.deviceId == deviceId }?.name ?: controlledDevice?.name.orEmpty()
+    }
+
     private fun sendRemoteCommand(
         command: FfiConnectCommand,
-        successNotice: String? = null,
         targetOverride: String? = null,
     ): Boolean {
         val targetId = targetOverride ?: _controlledDeviceId.value ?: return false
@@ -9645,15 +9730,14 @@ class MainViewModel @JvmOverloads constructor(
             -> musicChosen()
             else -> Unit
         }
-        val deviceName = _uiState.value.connectState?.devices
-            ?.firstOrNull { it.deviceId == targetId }?.name ?: "remote device"
+        val deviceName = nameOfDevice(targetId)
         val sent = remoteCommands.send(targetId, listOf(command))
         viewModelScope.launch {
             if (!sent.await()) return@launch showNotReached(deviceName)
             when (command) {
                 is FfiConnectCommand.EnqueueNext -> confirmQueueAction(command.songIds.size, playNext = true)
                 is FfiConnectCommand.EnqueueLast -> confirmQueueAction(command.songIds.size, playNext = false)
-                else -> successNotice?.let { showNotice(it.replace("{device}", deviceName)) }
+                else -> Unit
             }
         }
         return true
@@ -9673,8 +9757,7 @@ class MainViewModel @JvmOverloads constructor(
         // An album or a playlist was chosen when it was pressed, before its songs were looked up.
         if (targetOverride == null) musicChosen()
         val safeIdx = startIndex.coerceIn(0, songIds.lastIndex)
-        val deviceName = _uiState.value.connectState?.devices
-            ?.firstOrNull { it.deviceId == targetId }?.name ?: "remote device"
+        val deviceName = nameOfDevice(targetId)
         val loadCommand = FfiConnectCommand.LoadQueue(
             songIds = songIds,
             startIndex = safeIdx.toUInt(),
@@ -9683,7 +9766,7 @@ class MainViewModel @JvmOverloads constructor(
         )
         val sent = remoteCommands.send(targetId, listOfNotNull(shuffle?.let(FfiConnectCommand::SetShuffle), loadCommand))
         viewModelScope.launch {
-            if (sent.await()) showNotice("Playing on $deviceName") else showNotReached(deviceName)
+            if (!sent.await()) showNotReached(deviceName)
         }
         return true
     }
@@ -9723,9 +9806,7 @@ class MainViewModel @JvmOverloads constructor(
         val nextSnap = if (away != null) {
             away.snapshot
         } else {
-            nextControlled?.let { id ->
-                state?.snapshots?.get(id) ?: state?.devices?.firstOrNull { it.deviceId == id }?.snapshot
-            }
+            nextControlled?.let { state?.snapshotOf(it) }
         }
         val snapKey = nextSnap?.let {
             "${nextControlled}:${it.songId}:${it.isPlaying}:${it.positionMs}:${it.updatedAtMs}:${it.updatedAtUnix}:${it.endless}"
@@ -9762,6 +9843,7 @@ class MainViewModel @JvmOverloads constructor(
                 connectState = state,
                 controlledDeviceId = nextControlled,
                 awayDevice = away,
+                knownDevices = cur.knownDevices + state?.devices.orEmpty().map { it.deviceId }.filterNot(cur.knownDevices::contains),
                 isConnectingConnectWs = if (state?.connected == true) false else cur.isConnectingConnectWs,
                 optimisticRemoteVolume = if (clearOptimistic) null else cur.optimisticRemoteVolume,
                 optimisticRemoteMuted = if (clearOptimistic) null else cur.optimisticRemoteMuted,
@@ -9811,6 +9893,7 @@ class MainViewModel @JvmOverloads constructor(
 
     private fun setControlledDeviceInternal(deviceId: String?, clearDismissed: Boolean) {
         automaticRemote = false
+        connectController.moves.forget()
         waitForMissingDevice(missing = false)
         if (clearDismissed) {
             userDismissedRemoteAutoForDeviceId = null
@@ -11400,6 +11483,7 @@ class MainViewModel @JvmOverloads constructor(
         private const val UNDO_DELETIONS = "deletions"
         private const val UNDO_OFFLINE = "offline"
         private const val MAX_KNOWN_QUEUE_TRACKS = 4_000
+        private const val SERVER_ANSWER_MS = 10_000L
         private const val CONFIRMATION_DURATION_MS = 1_800L
         private const val INFO_NOTICE_DURATION_MS = 3_000L
         private const val ERROR_NOTICE_DURATION_MS = 4_500L
@@ -11762,11 +11846,6 @@ internal fun resolveRemoteControlTarget(
 internal fun FfiPlaybackSnapshot.hasTransferableContent(): Boolean =
     !songId.isNullOrBlank() || queueSongIds.isNotEmpty() || queueTracks.isNotEmpty()
 
-internal data class ResolvedTransferSource(
-    val snapshot: FfiPlaybackSnapshot,
-    val fromLocalPlayback: Boolean,
-)
-
 /**
  * Resolves the authoritative snapshot to transfer to another Connect device.
  * When in Remote Control Mode with an active remote snapshot, interpolates the controlled device's
@@ -11780,7 +11859,7 @@ internal fun resolveTransferPlaybackSource(
     optimisticRemoteSeek: Pair<Long, Long>?,
     nowMs: Long = System.currentTimeMillis(),
     buildLocalSnapshot: () -> FfiPlaybackSnapshot,
-): ResolvedTransferSource {
+): FfiPlaybackSnapshot {
     if (isRemoteControlling && controlledSnapshot != null && controlledSnapshot.hasTransferableContent()) {
         val interpolatedPosMs = if (optimisticRemoteSeek != null && nowMs - optimisticRemoteSeek.second < 1_500L) {
             if (controlledSnapshot.isPlaying) {
@@ -11798,42 +11877,13 @@ internal fun resolveTransferPlaybackSource(
                 receivedAtWallMs = receivedAtWallMs,
             )
         }.coerceAtLeast(0L)
-        return ResolvedTransferSource(
-            snapshot = controlledSnapshot.copy(
-                positionMs = interpolatedPosMs.toULong(),
-                updatedAtMs = nowMs,
-                updatedAtUnix = nowMs / 1_000L,
-            ),
-            fromLocalPlayback = false,
+        return controlledSnapshot.copy(
+            positionMs = interpolatedPosMs.toULong(),
+            updatedAtMs = nowMs,
+            updatedAtUnix = nowMs / 1_000L,
         )
     }
-    return ResolvedTransferSource(
-        snapshot = buildLocalSnapshot(),
-        fromLocalPlayback = true,
-    )
-}
-
-/**
- * Executes a Connect playback transfer and pauses local ExoPlayer ONLY after the transfer succeeds
- * AND only when transferring from local phone playback.
- */
-internal suspend fun executeConnectTransfer(
-    core: CoreClient,
-    targetDeviceId: String,
-    source: ResolvedTransferSource,
-    pauseLocalPlayback: suspend () -> Unit,
-    onConnectStateRefreshed: (FfiConnectState) -> Unit,
-): Result<Unit> {
-    val result = runCatching {
-        core.connectTransferPlaybackTo(targetDeviceId, source.snapshot)
-    }
-    if (result.isSuccess) {
-        if (source.fromLocalPlayback) {
-            pauseLocalPlayback()
-        }
-        runCatching { core.connectState() }.getOrNull()?.let(onConnectStateRefreshed)
-    }
-    return result
+    return buildLocalSnapshot()
 }
 
 internal data class RemoteHydrationKey(

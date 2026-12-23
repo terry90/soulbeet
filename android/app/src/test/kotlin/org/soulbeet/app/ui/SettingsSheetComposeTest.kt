@@ -210,7 +210,7 @@ class SettingsSheetComposeTest {
         showSettings(writes, PersistedAppConfig(username = "alice", offlineOnly = true))
         openAccount()
         composeRule.onNodeWithText("Link a Device").performScrollTo().assertIsNotEnabled()
-        composeRule.onNodeWithText("Turn off Offline Only to make changes to your account.").assertExists()
+        composeRule.onNodeWithText("Go online to make changes to your account.").assertExists()
         composeRule.runOnIdle { assertTrue(writes.isEmpty()) }
     }
 

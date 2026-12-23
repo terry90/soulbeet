@@ -1,0 +1,1027 @@
+package org.soulbeet.app.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import org.soulbeet.app.AppUiState
+import org.soulbeet.app.DeviceMove
+import org.soulbeet.app.DeviceNames
+import org.soulbeet.app.Elsewhere
+import org.soulbeet.app.MoveQuestion
+import org.soulbeet.app.MusicPlace
+import org.soulbeet.app.MusicThere
+import org.soulbeet.app.PlaceMark
+import org.soulbeet.app.R
+import org.soulbeet.app.data.OfflineShown
+import org.soulbeet.app.elsewhere
+import org.soulbeet.app.givesWay
+import org.soulbeet.app.inOrderOfArrival
+import org.soulbeet.app.movesTo
+import org.soulbeet.app.musicPlace
+import org.soulbeet.app.musicThere
+import org.soulbeet.app.playsHere
+import org.soulbeet.app.playsOn
+import org.soulbeet.app.playsThere
+import org.soulbeet.app.shortName
+import org.soulbeet.app.snapshotOf
+import org.soulbeet.app.theme.LocalSoulbeetColors
+import org.soulbeet.app.theme.LocalSoulbeetTypography
+import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.DotsMenu
+import org.soulbeet.app.ui.components.FloatingNotice
+import org.soulbeet.app.ui.components.GoOnlineWords
+import org.soulbeet.app.ui.components.MenuEntry
+import org.soulbeet.app.ui.components.PressPlace
+import org.soulbeet.app.ui.components.SeamLightBar
+import org.soulbeet.app.ui.components.SheetContent
+import org.soulbeet.app.ui.components.TrackArtwork
+import org.soulbeet.app.ui.components.devicePlatformIcon
+import org.soulbeet.app.ui.components.requestFocusIfPresent
+import org.soulbeet.app.ui.leavesItsPlaceEmpty
+import org.soulbeet.core.FfiConnectDevice
+import org.soulbeet.core.FfiDevicePlatform
+import org.soulbeet.core.FfiPlaybackSnapshot
+
+/** Title, card and close button start and end here. */
+private val Outer = 16.dp
+
+/** Everything in the card and in the rows, from the outer line. The border of the card is in it. */
+private val Inner = 15.dp
+private val Tile = 44.dp
+
+/** A name and two lines about it, so that a longer word moves no row. Lines grow with their letters. */
+private val rowHeight: Dp
+    @Composable get() = with(LocalDensity.current) {
+        maxOf(64.dp, 15.sp.toDp() * (20f / 15) + 13.sp.toDp() * (18f / 13) * 2 + 8.dp)
+    }
+
+/** Large letters need a line more before a word is lost. */
+private val sentenceLines: Int
+    @Composable get() = if (LocalDensity.current.fontScale > 1.3f) 3 else 2
+
+/** What the listener can do with the devices. */
+internal class DeviceActions(
+    val moveTo: (deviceId: String, replaces: String?) -> Unit,
+    /** Null takes the controls back. */
+    val control: (deviceId: String?) -> Unit,
+    val closeQuestion: () -> Unit,
+    val tryAgain: () -> Unit,
+    val stay: () -> Unit,
+    val rename: (String) -> Unit,
+    val reconnect: () -> Unit,
+    val goOnline: () -> Unit,
+)
+
+/** A device in the list. A row keeps its place until Devices closes. */
+private data class DeviceRow(
+    val id: String,
+    /** With a number if another device has the same name. */
+    val name: String,
+    val own: Boolean,
+    val platform: FfiDevicePlatform,
+    /** False when it left while the list was open. */
+    val there: Boolean,
+    val music: MusicThere,
+    val coverArtId: String?,
+)
+
+/**
+ * The rows since Devices opened. This phone lies in it as well, and what plays the music is in the
+ * card instead: when the music goes to a device, the way back takes the place of its row.
+ */
+private class DevicePlaces {
+    private var order = emptyList<FfiConnectDevice>()
+    private var inCard = ""
+
+    fun update(known: List<String>, online: List<FfiConnectDevice>, here: FfiConnectDevice, playsNow: String) {
+        val first = order.isEmpty()
+        val now = inOrderOfArrival(known, online).filter { it.deviceId != here.deviceId }
+        val kept = order.ifEmpty { listOf(here) }
+        order = kept.map { old -> (now + here).firstOrNull { it.deviceId == old.deviceId } ?: old } +
+            now.filter { new -> kept.none { it.deviceId == new.deviceId } }
+        if (inCard != playsNow && !first) {
+            val before = order.indexOfFirst { it.deviceId == inCard }
+            val after = order.indexOfFirst { it.deviceId == playsNow }
+            if (before >= 0 && after >= 0) {
+                order = order.toMutableList().apply { this[before] = order[after]; this[after] = order[before] }
+            }
+        }
+        inCard = playsNow
+    }
+
+    fun all(): List<FfiConnectDevice> = order
+
+    fun rows(): List<FfiConnectDevice> = order.filter { it.deviceId != inCard }
+}
+
+/** Where the music is, and a tap away every other place to listen. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun DevicesSheet(
+    state: AppUiState,
+    move: DeviceMove?,
+    question: MoveQuestion?,
+    artAuthority: String,
+    actions: DeviceActions,
+    onDismiss: () -> Unit,
+    onDismissNotice: () -> Unit,
+) {
+    val colors = LocalSoulbeetColors.current
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = colors.surfaceHigh,
+        contentColor = colors.textPrimary,
+        scrimColor = colors.scrim,
+    ) {
+        FloatingNotice(state.notice, onDismissNotice)
+        PlayerSheetSystemBars()
+        SheetContent { DevicesContent(state, move, question, artAuthority, actions, onDismiss) }
+    }
+}
+
+@Composable
+internal fun DevicesContent(
+    state: AppUiState,
+    move: DeviceMove?,
+    question: MoveQuestion?,
+    artAuthority: String,
+    actions: DeviceActions,
+    onDismiss: () -> Unit,
+) {
+    val colors = LocalSoulbeetColors.current
+    val res = LocalContext.current.resources
+    val config = state.config
+    val connect = state.connectState?.takeIf { it.connected && !config.offlineOnly }
+    val online = connect?.devices.orEmpty()
+    val shown = state.effectivePlayback
+    val movingSong = shown.currentTrackId ?: shown.queueTrackIds.firstOrNull()
+    val hasMusic = movingSong != null
+
+    val places = remember { DevicePlaces() }
+    val here = FfiConnectDevice(config.deviceId, config.deviceName, FfiDevicePlatform.ANDROID, false, 0L, null)
+    places.update(state.knownDevices, online, here, state.elsewhere?.id ?: config.deviceId)
+    val names = DeviceNames(state.knownDevices, places.all(), config.deviceId)
+    val elsewhere = state.elsewhere?.let { it.copy(name = names.of(it.id, it.name)) }
+    val rows = places.rows().map { device ->
+        val own = device.deviceId == config.deviceId
+        val held = connect?.snapshotOf(device.deviceId)
+        DeviceRow(
+            id = device.deviceId,
+            name = names.of(device.deviceId, device.name),
+            own = own,
+            platform = device.platform,
+            there = own || online.any { it.deviceId == device.deviceId },
+            music = if (own) state.ownMusicThere(movingSong) else held.musicThere(movingSong),
+            coverArtId = if (own) state.playback.coverArtId else held?.coverArtId,
+        )
+    }
+    val place = state.musicPlace(res, move, names)
+    val none = when {
+        online.any { it.deviceId != config.deviceId } -> null
+        state.offlineShown != OfflineShown.ONLINE -> NoDevices.OFFLINE
+        connect != null -> NoDevices.NONE
+        state.isConnectingConnectWs || state.connectState?.connected == true -> NoDevices.LOOKING
+        else -> NoDevices.UNREACHABLE
+    }
+    val words = QuestionWords(shown.title.takeIf { it.isNotBlank() }, shown.coverArtId, elsewhere, artAuthority)
+    // The room of the list is decided once, so that title and card stay where they are.
+    val atFirst = remember { AtFirst(rows, none, words) }
+    val waits = move?.takeUnless { it.isMoving }
+    val goesTo = move?.takeIf { it.isMoving }?.let { it.to?.deviceId ?: config.deviceId }
+    // Kept here, the card and the list have other places when the phone is turned.
+    var draft by rememberSaveable { mutableStateOf<String?>(null) }
+    val renaming = Renaming(
+        draft = draft,
+        open = { draft = config.deviceName },
+        type = { draft = it.take(128) },
+        save = { draft?.trim()?.let(actions.rename); draft = null },
+        cancel = { draft = null },
+    )
+
+    val window = LocalConfiguration.current
+    // On a screen this low everything scrolls together, or the list would have no room.
+    val low = window.screenHeightDp < 480 * window.fontScale
+    val card = @Composable {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(SoulbeetShapes.md)
+                .background(colors.surface)
+                .border(1.dp, colors.borderSubtle, SoulbeetShapes.md),
+        ) {
+            Box {
+                if (hasMusic) SongInCard(shown.title, shown.artist, shown.coverArtId, artAuthority)
+                SeamLightBar(active = place.moving)
+            }
+            PlaceRow(
+                place = place,
+                canSay = everyPlace(res, config.deviceName, atFirst.names),
+                // Its own name stands there only while the music is here.
+                canRename = place.alone == null,
+                renaming = renaming,
+                typing = renaming.draft != null && elsewhere == null,
+            )
+        }
+    }
+    val beside = low && window.screenWidthDp >= 600
+    val list: @Composable (room: Modifier) -> Unit = { room ->
+        // Beside the card the message about missing devices needs the whole height.
+        if (!beside || none == null || waits != null) Box(Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
+            val label = stringResource(
+                if (hasMusic) R.string.player_devices_move_to else R.string.player_devices_control_another,
+            )
+            Text(
+                text = label,
+                style = text(14, 20, FontWeight.SemiBold),
+                color = colors.textSecondary,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = Inner, end = Inner, top = 8.dp, bottom = 8.dp)
+                    .leavesItsPlaceEmpty(waits != null)
+                    .semantics { heading() },
+            )
+            // Their room, whatever stands on them.
+            listOf(null, atFirst.names.maxByOrNull { it.length }).distinct().forEach { from ->
+                WaitsForListener(from, true, actions, Modifier.leavesItsPlaceEmpty(true))
+            }
+            if (waits != null) {
+                val canTry = waits.to == null || online.any { it.deviceId == waits.to.deviceId }
+                WaitsForListener(waits.from?.let(names::short), canTry, actions)
+            }
+        }
+        Box(room.fillMaxWidth()) {
+            ListRoom(atFirst)
+            Column(if (low) Modifier.fillMaxWidth() else Modifier.matchParentSize().verticalScroll(rememberScrollState())) {
+                rows.forEachIndexed { index, row ->
+                    val asked = question?.takeIf { it.deviceId == row.id && hasMusic && row.there }
+                    val after = rows.getOrNull(index - 1)
+                    DeviceRowView(
+                        row = row,
+                        line = index > 0 && asked == null && question?.deviceId != after?.id,
+                        hasMusic = hasMusic,
+                        ownName = config.deviceName,
+                        question = asked,
+                        words = words,
+                        arrives = goesTo == row.id,
+                        disabled = goesTo != null,
+                        renaming = renaming,
+                        actions = actions,
+                    )
+                }
+                if (none != null) NoDevicesRow(none, elsewhere == null && shown.isPlaying, state.offlineShown, actions.reconnect, actions.goOnline)
+            }
+        }
+    }
+    Column(Modifier.fillMaxWidth().padding(horizontal = Outer)) {
+        Header(onDismiss)
+        Spacer(Modifier.height(8.dp))
+        if (beside) {
+            Row(Modifier.weight(1f, fill = false), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { card() }
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { list(Modifier) }
+            }
+        } else {
+            val both = Modifier.weight(1f, fill = false)
+            Column(if (low) both.verticalScroll(rememberScrollState()) else both) {
+                card()
+                list(if (low) Modifier else Modifier.weight(1f, fill = false))
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+    }
+}
+
+/** What Devices showed when it opened. */
+private class AtFirst(val rows: List<DeviceRow>, val none: NoDevices?, val words: QuestionWords) {
+    /** The other devices. */
+    val names = (rows.filterNot { it.own }.map { it.name } + listOfNotNull(words.elsewhere?.name)).map(::shortName)
+}
+
+private fun AppUiState.ownMusicThere(movingSong: String?): MusicThere {
+    val song = playback.currentTrackId ?: playback.queueTrackIds.firstOrNull()
+    return when (song) {
+        null -> MusicThere.Nothing
+        movingSong -> MusicThere.Same(playback.isPlaying)
+        else -> MusicThere.Own(playback.title.takeIf { it.isNotBlank() }, playback.isPlaying)
+    }
+}
+
+@Composable
+private fun text(size: Number, line: Number, weight: FontWeight = FontWeight.Normal): TextStyle =
+    LocalSoulbeetTypography.current.bodySm.copy(
+        fontSize = size.toFloat().sp, lineHeight = line.toFloat().sp, fontWeight = weight,
+    )
+
+@Composable
+private fun Header(onDismiss: () -> Unit) {
+    val colors = LocalSoulbeetColors.current
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = stringResource(R.string.player_devices_title),
+            style = LocalSoulbeetTypography.current.titleMd.copy(
+                fontSize = 20.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold,
+            ),
+            color = colors.textPrimary,
+            modifier = Modifier.weight(1f).semantics { heading() },
+        )
+        // The cross ends on the outer line, its button reaches over it.
+        IconButton(onClick = onDismiss, modifier = Modifier.offset(x = 17.dp).size(48.dp)) {
+            Icon(
+                Icons.Outlined.Close,
+                contentDescription = stringResource(R.string.android_common_close),
+                tint = colors.textSecondary,
+                modifier = Modifier.size(24.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SongInCard(title: String, artist: String, coverArtId: String?, artAuthority: String) {
+    val colors = LocalSoulbeetColors.current
+    Column {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = Inner, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TrackArtwork(
+                coverArtId, artAuthority, title, 60.dp,
+                Modifier.clearAndSetSemantics {}, shape = SoulbeetShapes.sm,
+            )
+            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                Text(
+                    title, style = text(17, 24, FontWeight.SemiBold), color = colors.textPrimary,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    artist, style = text(13, 18), color = colors.textSecondary,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        HorizontalDivider(color = colors.borderSubtle, modifier = Modifier.padding(horizontal = Inner))
+    }
+}
+
+/** One thing the card can say. [narrow] leaves the place of the pencil free. */
+private data class PlaceSaid(val line: String, val detail: String, val narrow: Boolean = false)
+
+/** Everything the card can say about the devices that were there when it opened. */
+private fun everyPlace(
+    res: android.content.res.Resources,
+    ownName: String,
+    others: List<String>,
+): List<PlaceSaid> {
+    val longest = others.maxByOrNull { it.length }.orEmpty()
+    val controls = res.getString(R.string.player_devices_control_from_here)
+    return listOf(true, false).map { PlaceSaid(res.playsHere(it), ownName, narrow = true) } + others.flatMap { name ->
+        val noAnswer = res.getString(R.string.player_devices_no_answer, name)
+        listOf(
+            PlaceSaid(res.playsOn(name, playing = true), controls),
+            PlaceSaid(res.playsOn(name, playing = false), controls),
+            PlaceSaid(
+                res.playsThere(name, playing = false, away = true), res.getString(R.string.player_devices_tries_again),
+            ),
+            PlaceSaid(res.movesTo(name), res.getString(R.string.player_devices_paused_moment)),
+            PlaceSaid(res.movesTo(name), res.getString(R.string.player_devices_stays_paused)),
+            PlaceSaid(res.movesTo(name), res.getString(R.string.player_devices_paused_moment_on, longest)),
+            PlaceSaid(
+                res.getString(R.string.player_devices_moving_here),
+                res.getString(R.string.player_devices_paused_moment_on, name),
+            ),
+            PlaceSaid(noAnswer, res.getString(R.string.player_devices_paused_at_this_phone, "00:00")),
+            PlaceSaid(noAnswer, res.getString(R.string.player_devices_paused_on_at, longest, "00:00")),
+            PlaceSaid(noAnswer, res.playsOn(name, playing = true)),
+            PlaceSaid(noAnswer, res.playsOn(name, playing = false)),
+        )
+    }
+}
+
+@Composable
+private fun PlaceRow(
+    place: MusicPlace,
+    canSay: List<PlaceSaid>,
+    canRename: Boolean,
+    renaming: Renaming,
+    typing: Boolean,
+) {
+    val colors = LocalSoulbeetColors.current
+    val mark = place.mark
+    val (tone, surface) = when (mark) {
+        is PlaceMark.Device -> colors.leafText to colors.leafSurface
+        PlaceMark.Warning -> colors.gold to colors.goldSurface
+        PlaceMark.Quiet -> colors.textSecondary to colors.surfaceHighest
+    }
+    Box(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = rowHeight).padding(start = Inner, end = Inner, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DeviceTile(
+                icon = when (mark) {
+                    is PlaceMark.Device -> devicePlatformIcon(mark.platform)
+                    PlaceMark.Warning -> Icons.Outlined.WarningAmber
+                    PlaceMark.Quiet -> devicePlatformIcon(FfiDevicePlatform.ANDROID)
+                },
+                tint = tone,
+                surface = surface,
+            )
+            Spacer(Modifier.width(12.dp))
+            if (typing) {
+                RenameField(renaming, Modifier.weight(1f))
+            } else {
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    canSay.filter { it.line != place.line || it.detail != place.detail }.forEach { PlaceWords(it, bars = true, hidden = true) }
+                    PlaceWords(
+                        PlaceSaid(place.line, place.detail, canRename),
+                        bars = mark != PlaceMark.Quiet,
+                        tone = if (mark == PlaceMark.Quiet) colors.textPrimary else tone,
+                        playing = mark is PlaceMark.Device && mark.playing,
+                        modifier = Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
+            }
+        }
+        if (canRename && !typing) {
+            IconButton(onClick = renaming.open, modifier = Modifier.align(Alignment.CenterEnd).size(48.dp)) {
+                Icon(
+                    Icons.Outlined.Edit,
+                    contentDescription = stringResource(R.string.player_connect_rename_aria),
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlaceWords(
+    said: PlaceSaid,
+    bars: Boolean,
+    modifier: Modifier = Modifier,
+    tone: Color = Color.Unspecified,
+    playing: Boolean = false,
+    hidden: Boolean = false,
+) {
+    val colors = LocalSoulbeetColors.current
+    Column(
+        (if (hidden) Modifier.leavesItsPlaceEmpty(true) else modifier)
+            .padding(end = if (said.narrow) 36.dp else 0.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (bars) {
+                PlayingBars(tone, still = !playing)
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(
+                said.line, style = text(14, 20, FontWeight.SemiBold), color = tone,
+                maxLines = sentenceLines, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            said.detail, style = text(13, 18), color = colors.textSecondary,
+            maxLines = sentenceLines, overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun DeviceTile(icon: ImageVector, tint: Color, surface: Color) {
+    Box(
+        Modifier.size(Tile).clip(SoulbeetShapes.md).background(surface),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+    }
+}
+
+/** The name of this phone while it is typed. [draft] is null while nobody does. */
+private class Renaming(
+    val draft: String?,
+    val open: () -> Unit,
+    val type: (String) -> Unit,
+    val save: () -> Unit,
+    val cancel: () -> Unit,
+)
+
+/** Takes the place of the words. */
+@Composable
+private fun RenameField(renaming: Renaming, modifier: Modifier = Modifier) {
+    val colors = LocalSoulbeetColors.current
+    // Back leaves the name first and Devices after that.
+    BackHandler(onBack = renaming.cancel)
+    val draft = renaming.draft.orEmpty()
+    val empty = draft.isBlank()
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocusIfPresent() }
+    val label = stringResource(R.string.player_connect_rename_aria)
+    Row(modifier.offset(x = Inner), verticalAlignment = Alignment.CenterVertically) {
+        BasicTextField(
+            value = draft,
+            onValueChange = renaming.type,
+            singleLine = true,
+            textStyle = text(15, 20, FontWeight.Medium).copy(color = colors.textPrimary),
+            cursorBrush = SolidColor(colors.leafGlow),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { if (!empty) renaming.save() }),
+            modifier = Modifier.weight(1f).focusRequester(focus).semantics { contentDescription = label },
+            decorationBox = { field ->
+                Box(
+                    Modifier
+                        .heightIn(min = 44.dp)
+                        .border(1.dp, if (empty) colors.crimsonText else colors.borderDefault, SoulbeetShapes.sm)
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (draft.isEmpty()) {
+                        Text(
+                            stringResource(R.string.player_devices_name_empty),
+                            style = text(13, 18), color = colors.textSecondary, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    field()
+                }
+            },
+        )
+        IconButton(onClick = renaming.save, enabled = !empty, modifier = Modifier.size(48.dp)) {
+            Icon(
+                Icons.Outlined.Check, stringResource(R.string.player_connect_save_name_aria),
+                Modifier.size(20.dp).alpha(if (empty) 0.5f else 1f), tint = colors.leafText,
+            )
+        }
+        IconButton(onClick = renaming.cancel, modifier = Modifier.offset(x = (-8).dp).size(48.dp)) {
+            Icon(
+                Icons.Outlined.Close, stringResource(R.string.player_connect_cancel_rename_aria),
+                Modifier.size(20.dp), tint = colors.textSecondary,
+            )
+        }
+    }
+}
+
+/** Nobody answered. The buttons lie where the label of the list was, so nothing below them moves. */
+@Composable
+private fun BoxScope.WaitsForListener(
+    from: String?,
+    canTry: Boolean,
+    actions: DeviceActions,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSoulbeetColors.current
+    val stay = from?.let { stringResource(R.string.player_devices_play_on, it) } ?: stringResource(R.string.player_play_here)
+    val again = stringResource(R.string.player_devices_try_again)
+    Row(
+        modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(top = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        WideButton(stay, colors.leafSolid, colors.leafInk, Modifier.weight(1f), Icons.Filled.PlayArrow, onClick = actions.stay)
+        if (canTry) {
+            val line = BorderStroke(1.dp, colors.borderDefault)
+            WideButton(again, colors.surface, colors.textPrimary, Modifier.weight(1f), border = line, onClick = actions.tryAgain)
+        } else {
+            Spacer(Modifier.weight(1f))
+        }
+    }
+}
+
+/** The icon is the first to go when the words need the room. */
+@Composable
+private fun WideButton(
+    words: String,
+    surface: Color,
+    ink: Color,
+    modifier: Modifier,
+    icon: ImageVector? = null,
+    border: BorderStroke? = null,
+    onClick: () -> Unit,
+) {
+    Surface(onClick, modifier.heightIn(min = 48.dp), shape = SoulbeetShapes.full, color = surface, border = border) {
+        Box(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
+            IconIfItFits(icon, ink) {
+                Text(
+                    words, style = text(14 * it, 20 * it, FontWeight.SemiBold), color = ink,
+                    textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/** [words] get the size at which their longest word fits into one line. */
+@Composable
+private fun IconIfItFits(icon: ImageVector?, tint: Color, words: @Composable (size: Float) -> Unit) {
+    SubcomposeLayout { constraints ->
+        val gap = 6.dp.roundToPx()
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val whole = subcompose(0) { words(1f) }.single()
+        val longest = whole.minIntrinsicWidth(loose.maxHeight)
+        val text = if (longest <= loose.maxWidth) whole else subcompose(1) { words(loose.maxWidth.toFloat() / longest * 0.98f) }.single()
+        val sign = icon?.let {
+            subcompose(2) { Icon(it, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp)) }.single()
+        }
+        val fits = sign != null &&
+            whole.maxIntrinsicWidth(loose.maxHeight) + gap + 18.dp.roundToPx() <= constraints.maxWidth
+        val placedText = text.measure(loose)
+        val placedSign = if (fits) sign?.measure(loose) else null
+        val start = placedSign?.let { it.width + gap } ?: 0
+        val height = maxOf(placedText.height, placedSign?.height ?: 0)
+        layout(start + placedText.width, height) {
+            placedSign?.placeRelative(0, (height - placedSign.height) / 2)
+            placedText.placeRelative(start, (height - placedText.height) / 2)
+        }
+    }
+}
+
+@Composable
+private fun stateLine(row: DeviceRow, ownName: String, song: String?): String {
+    val music = row.music
+    val (playing, title) = when (music) {
+        MusicThere.Nothing -> false to null
+        is MusicThere.Same -> music.playing to song
+        is MusicThere.Own -> music.playing to music.title
+    }
+    return when {
+        row.own -> ownName
+        !row.there -> stringResource(R.string.player_devices_gone)
+        music == MusicThere.Nothing -> stringResource(R.string.player_devices_nothing)
+        else -> {
+            val state = stringResource(if (playing) R.string.player_connect_playing else R.string.player_connect_paused)
+            listOfNotNull(state, title).joinToString(" · ")
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DeviceRowView(
+    row: DeviceRow,
+    line: Boolean,
+    hasMusic: Boolean,
+    ownName: String,
+    question: MoveQuestion?,
+    words: QuestionWords,
+    arrives: Boolean,
+    disabled: Boolean,
+    renaming: Renaming,
+    actions: DeviceActions,
+) {
+    val colors = LocalSoulbeetColors.current
+    val press = remember { PressPlace() }
+    val open = question != null
+    val asks = hasMusic && row.there && row.music is MusicThere.Own
+    val name = if (row.own) stringResource(R.string.player_devices_this_phone) else row.name
+    val state = when {
+        open && row.own -> stringResource(R.string.player_devices_what_here)
+        open -> stringResource(R.string.player_devices_what_there)
+        else -> stateLine(row, ownName, words.song)
+    }
+    val intoView = remember { BringIntoViewRequester() }
+    LaunchedEffect(open) { if (open) intoView.bringIntoView() }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .bringIntoViewRequester(intoView)
+            .then(
+                if (open) {
+                    Modifier.background(colors.surface, SoulbeetShapes.md).border(1.dp, colors.borderDefault, SoulbeetShapes.md)
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
+        Box(Modifier.fillMaxWidth()) {
+            if (line) HorizontalDivider(color = colors.borderSubtle, modifier = Modifier.padding(horizontal = Inner))
+            if (row.own && renaming.draft != null) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = rowHeight).padding(horizontal = Inner),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    DeviceTile(devicePlatformIcon(row.platform), colors.textPrimary, colors.surfaceHighest)
+                    Spacer(Modifier.width(12.dp))
+                    RenameField(renaming, Modifier.weight(1f))
+                }
+                return@Box
+            }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(SoulbeetShapes.md)
+                    .clickable(enabled = row.there && !disabled, role = Role.Button) {
+                        when {
+                            !press.press() -> Unit
+                            open -> actions.closeQuestion()
+                            else -> actions.moveTo(row.id, null)
+                        }
+                    }
+                    .alpha(if (!row.there || (disabled && !arrives)) 0.45f else 1f)
+                    .heightIn(min = rowHeight)
+                    .padding(start = Inner, end = 36.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                DeviceTile(devicePlatformIcon(row.platform), colors.textPrimary, colors.surfaceHighest)
+                Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                    Text(
+                        name, style = text(15, 20, FontWeight.SemiBold), color = colors.textPrimary,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        state, style = text(13, 18), color = colors.textSecondary,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Box(Modifier.align(Alignment.CenterEnd)) {
+                when {
+                    arrives -> CircularProgressIndicator(
+                        color = colors.leafText, strokeWidth = 2.dp,
+                        modifier = Modifier.padding(end = Inner).size(20.dp),
+                    )
+                    asks || open -> Icon(
+                        if (open) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = colors.textSecondary,
+                        modifier = Modifier.padding(end = 10.dp).size(20.dp).alpha(if (disabled) 0.45f else 1f),
+                    )
+                    row.there && (hasMusic || row.own) -> RowMenu(row, name, words, !disabled, renaming.open, actions)
+                }
+            }
+        }
+        if (question != null) WhichMusic(row, question.held, words, actions)
+    }
+}
+
+@Composable
+private fun RowMenu(
+    row: DeviceRow,
+    name: String,
+    words: QuestionWords,
+    enabled: Boolean,
+    onRenameOpen: () -> Unit,
+    actions: DeviceActions,
+) {
+    DotsMenu(
+        label = stringResource(R.string.player_devices_more, name),
+        title = name,
+        enabled = enabled,
+        dotsToEnd = Inner,
+        modifier = Modifier.alpha(if (enabled) 1f else 0.45f),
+    ) {
+        if (row.own) {
+            words.elsewhere?.let {
+                val stop = stringResource(R.string.player_devices_stop_controlling, shortName(it.name))
+                MenuEntry(Icons.Outlined.Close, stop, onClick = { actions.control(null) })
+            }
+            MenuEntry(Icons.Outlined.Edit, stringResource(R.string.player_devices_rename_this_phone), onClick = onRenameOpen)
+        } else {
+            val only = stringResource(R.string.player_devices_control_only)
+            MenuEntry(Icons.Outlined.Tune, only, onClick = { actions.control(row.id) })
+        }
+    }
+}
+
+/** What the question says about the music that moves. */
+private data class QuestionWords(
+    val song: String?,
+    val coverArtId: String?,
+    val elsewhere: Elsewhere?,
+    val artAuthority: String,
+)
+
+/** Which music should play on a device that has its own. */
+@Composable
+private fun WhichMusic(
+    row: DeviceRow,
+    held: FfiPlaybackSnapshot,
+    words: QuestionWords,
+    actions: DeviceActions,
+) {
+    val title = (held.musicThere(null) as? MusicThere.Own)?.title
+    WhichMusic(
+        row, title, held.coverArtId, words,
+        onMove = { actions.moveTo(row.id, held.givesWay()) },
+        onStay = { actions.control(row.id.takeUnless { _ -> row.own }) },
+    )
+}
+
+@Composable
+private fun WhichMusic(
+    row: DeviceRow,
+    title: String?,
+    coverArtId: String?,
+    words: QuestionWords,
+    onMove: () -> Unit,
+    onStay: () -> Unit,
+) {
+    val from = words.elsewhere?.let { shortName(it.name) }
+    val name = shortName(row.name)
+    val ownQueue = stringResource(R.string.player_devices_own_queue)
+    val replaces = title?.let { stringResource(R.string.player_devices_replaces, it) }
+        ?: stringResource(R.string.player_devices_replaces_queue)
+    val moves = when {
+        from == null -> stringResource(R.string.player_devices_leaves_this_phone)
+        row.own -> stringResource(R.string.player_devices_comes_from, from)
+        else -> stringResource(R.string.player_devices_leaves, from)
+    }
+    val stays = when {
+        row.own -> listOfNotNull(
+            stringResource(R.string.player_devices_already_here),
+            words.elsewhere?.takeIf { it.playing && !it.away }?.let {
+                stringResource(R.string.player_devices_keeps_playing, shortName(it.name))
+            },
+        )
+        else -> listOf(
+            stringResource(R.string.player_devices_already_there),
+            stringResource(
+                if (from != null) R.string.player_devices_you_control else R.string.player_devices_pauses_this_phone, name,
+            ),
+        )
+    }
+    Column(
+        Modifier.fillMaxWidth().padding(start = Inner, end = Inner, bottom = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Choice(words.coverArtId, words.artAuthority, words.song ?: ownQueue, "$moves $replaces", onMove)
+        Choice(coverArtId, words.artAuthority, title ?: ownQueue, stays.joinToString(" "), onStay)
+    }
+}
+
+@Composable
+private fun Choice(coverArtId: String?, artAuthority: String, title: String, words: String, onClick: () -> Unit) {
+    val colors = LocalSoulbeetColors.current
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(SoulbeetShapes.md)
+            .background(colors.surfaceHighest.copy(alpha = 0.7f))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TrackArtwork(coverArtId, artAuthority, title, 48.dp, Modifier.clearAndSetSemantics {}, shape = SoulbeetShapes.sm)
+        Column(Modifier.weight(1f).padding(start = 12.dp)) {
+            Text(
+                title, style = text(15, 20, FontWeight.SemiBold), color = colors.textPrimary,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            Text(words, style = text(13, 18), color = colors.textSecondary)
+        }
+    }
+}
+
+/** What stands in the place of the rows when no other device is there. */
+private enum class NoDevices { LOOKING, UNREACHABLE, OFFLINE, NONE }
+
+@Composable
+private fun NoDevicesRow(
+    none: NoDevices,
+    musicStays: Boolean,
+    offline: OfflineShown = OfflineShown.ON,
+    onReconnect: () -> Unit = {},
+    onGoOnline: () -> Unit = {},
+) {
+    val colors = LocalSoulbeetColors.current
+    val (title, hint) = when (none) {
+        NoDevices.LOOKING -> R.string.player_devices_looking to null
+        NoDevices.OFFLINE -> R.string.player_devices_offline to R.string.player_devices_offline_hint
+        NoDevices.NONE -> R.string.player_devices_none to R.string.player_devices_none_hint
+        NoDevices.UNREACHABLE -> R.string.player_devices_unreachable to
+            if (musicStays) R.string.player_devices_music_stays else R.string.player_devices_tries_again
+    }
+    val bad = none == NoDevices.UNREACHABLE
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = rowHeight).padding(horizontal = Inner, vertical = 10.dp),
+        verticalAlignment = if (hint == null) Alignment.CenterVertically else Alignment.Top,
+    ) {
+        if (none == NoDevices.LOOKING) {
+            Box(Modifier.size(Tile).clip(SoulbeetShapes.md).background(colors.surfaceHighest), Alignment.Center) {
+                CircularProgressIndicator(color = colors.leafText, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+            }
+        } else {
+            DeviceTile(
+                when (none) {
+                    NoDevices.UNREACHABLE -> Icons.Outlined.WarningAmber
+                    NoDevices.OFFLINE -> Icons.Outlined.CloudOff
+                    else -> devicePlatformIcon(FfiDevicePlatform.ANDROID)
+                },
+                if (bad) colors.gold else colors.textSecondary,
+                if (bad) colors.goldSurface else colors.surfaceHighest,
+            )
+        }
+        Column(Modifier.weight(1f).padding(start = 12.dp)) {
+            Text(stringResource(title), style = text(15, 20, FontWeight.SemiBold), color = colors.textPrimary)
+            hint?.let { Text(stringResource(it), style = text(13, 18), color = colors.textSecondary) }
+            if (none == NoDevices.OFFLINE) GoOnlineWords(offline, onGoOnline)
+            if (bad) {
+                Box(
+                    Modifier
+                        .offset(x = (-8).dp)
+                        .clip(SoulbeetShapes.sm)
+                        .clickable(role = Role.Button, onClick = onReconnect)
+                        .heightIn(min = 48.dp)
+                        .padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Text(
+                        stringResource(R.string.android_transfers_reconnect),
+                        style = text(13, 18, FontWeight.SemiBold), color = colors.leafText,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Only gives the list its height: two rows, or what was there when it opened with room for a question. */
+@Composable
+private fun ListRoom(atFirst: AtFirst) {
+    Column(Modifier.fillMaxWidth().heightIn(min = rowHeight * 2).leavesItsPlaceEmpty(true)) {
+        Spacer(Modifier.height(rowHeight * atFirst.rows.size))
+        atFirst.none?.let { NoDevicesRow(it, musicStays = true) }
+        Box {
+            atFirst.rows.forEach { row ->
+                val music = row.music as? MusicThere.Own ?: return@forEach
+                WhichMusic(row, music.title, null, atFirst.words, onMove = {}, onStay = {})
+            }
+        }
+    }
+}

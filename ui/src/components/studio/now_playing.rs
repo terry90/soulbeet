@@ -13,8 +13,10 @@ use crate::{
 };
 
 use super::cover_image::{ArtFallbackKind, CoverImage};
+use super::device_words::MusicPlace;
+use super::music_strip::MusicStrip;
 use super::playback_failure::{PlayButton, PlaybackNoticeLine};
-use super::player_bar::{repeat_aria_label, ConnectEqBars, DevicePlatformIcon, PlayerScrubber};
+use super::player_bar::{repeat_aria_label, DevicePlatformIcon, PlayerScrubber};
 use super::{
     is_off, DecisionSize, DiscoveryDecision, DrawerTab, StudioMenuButton, StudioMenuItem,
 };
@@ -30,8 +32,10 @@ fn discovery_line(t: Translator, days_remaining: Option<u32>) -> String {
 
 #[component]
 pub(super) fn NowPlayingSheet(
-    /// The device that plays: name, kind and whether it plays now.
-    remote: Option<(String, DevicePlatform, bool)>,
+    /// The kind of the device that plays for this one.
+    remote: Option<DevicePlatform>,
+    place: MusicPlace,
+    devices_open: bool,
     other_devices: bool,
     preview_hint: String,
     on_decide: EventHandler<(PlayerTrack, SongDecision)>,
@@ -41,8 +45,6 @@ pub(super) fn NowPlayingSheet(
     on_inspect: Callback<()>,
     on_artist_click: Option<EventHandler<String>>,
     on_album_click: Option<EventHandler<String>>,
-    on_claim_active_device: Option<EventHandler<()>>,
-    on_control_device: Option<EventHandler<Option<String>>>,
     on_open_connect: EventHandler<()>,
     on_toggle_drawer: EventHandler<DrawerTab>,
     on_action: EventHandler<FailureAction>,
@@ -93,6 +95,7 @@ pub(super) fn NowPlayingSheet(
     let has_lyrics = lyrics.is_some();
     let shows_lyrics = has_lyrics && lyrics_open() && has_track;
     let away = state.remote_away;
+    let strip = place.alone.is_some();
     let off = current.as_ref().is_some_and(|track| is_off(player, track));
 
     rsx! {
@@ -139,17 +142,32 @@ pub(super) fn NowPlayingSheet(
                 }
             }
 
-            if let Some((name, platform, playing)) = remote.clone() {
-                PlaysThere { name, platform, playing, away, on_claim_active_device, on_control_device }
-            }
-
-            div { class: "relative z-10 shrink-0",
-                UndoNotices { place: UndoPlace::NowPlaying, class: "absolute inset-x-[20px] top-[4px]" }
+            // It lies in the free band over the cover. Beside or without a cover it needs its own.
+            div {
+                class: "relative z-10 shrink-0",
+                class: if strip { "h-0 landscape:h-[48px] [@media(max-height:460px)]:portrait:h-[48px]" },
+                MusicStrip {
+                    place,
+                    open: devices_open,
+                    class: "absolute inset-x-[20px] top-[4px] !w-auto min-h-[44px] px-[13px] rounded-[12px] border",
+                    on_open: on_open_connect,
+                }
+                UndoNotices {
+                    place: UndoPlace::NowPlaying,
+                    class: if strip { "absolute inset-x-[20px] top-[52px]" } else { "absolute inset-x-[20px] top-[4px]" },
+                }
             }
 
             // On its side the phone shows the cover beside the rest.
             div { class: "flex-1 min-h-0 w-full max-w-md landscape:max-w-none mx-auto px-[20px] pb-[8px] flex flex-col landscape:flex-row landscape:gap-[20px]",
                 div { class: "flex-1 min-h-[88px] landscape:min-h-0 min-w-0 flex flex-col items-center justify-center gap-[12px] py-[8px] [@media(max-height:460px)]:portrait:hidden",
+                    // The cover only gives way to the strip when the band is too low for it.
+                    if strip {
+                        div {
+                            class: "min-h-[40px] landscape:hidden -mb-[12px]",
+                            class: if shows_lyrics { "shrink-0" } else { "flex-1" },
+                        }
+                    }
                     if shows_lyrics {
                         div { class: "flex-1 min-h-0 w-full overflow-y-auto overflow-x-clip studio-scrollbar", {lyrics.clone()} }
                     } else {
@@ -181,6 +199,9 @@ pub(super) fn NowPlayingSheet(
                                 }
                             }
                         }
+                    }
+                    if strip && !shows_lyrics {
+                        div { class: "flex-1 min-h-0 landscape:hidden -mt-[12px]" }
                     }
                 }
 
@@ -283,7 +304,7 @@ pub(super) fn NowPlayingSheet(
                             class: utility_button(remote.is_some()),
                             onclick: move |_| on_open_connect.call(()),
                             span { class: "relative inline-flex",
-                                if let Some((_, platform, _)) = remote {
+                                if let Some(platform) = remote {
                                     DevicePlatformIcon { platform, size: 18 }
                                 } else {
                                     IconLaptop { size: 18 }
@@ -497,57 +518,6 @@ fn More(
                         on_close.call(());
                         on_album.call(album.clone());
                     },
-                }
-            }
-        }
-    }
-}
-
-/// The strip that names the device while another one plays.
-#[component]
-fn PlaysThere(
-    name: String,
-    platform: DevicePlatform,
-    playing: bool,
-    away: bool,
-    on_claim_active_device: Option<EventHandler<()>>,
-    on_control_device: Option<EventHandler<Option<String>>>,
-) -> Element {
-    let t = use_i18n();
-    rsx! {
-        div {
-            class: "mx-[20px] mt-[4px] px-[12px] py-[6px] rounded-[10px] bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text flex flex-wrap items-center justify-between gap-x-[8px] gap-y-[4px] text-[12px] shrink-0",
-            div { class: "flex items-center gap-[6px] min-w-0 flex-1",
-                DevicePlatformIcon { platform, size: 14, class: "text-beet-leaf-text shrink-0" }
-                if playing && !away {
-                    ConnectEqBars {}
-                }
-                span { class: "font-medium min-w-0 truncate",
-                    if away {
-                        "{t.player_connect_reconnecting(&name)}"
-                    } else if playing {
-                        "{t.player_listening_on(&name)}"
-                    } else {
-                        "{t.player_controlling(&name)}"
-                    }
-                }
-            }
-            div { class: "flex items-center gap-[4px] shrink-0 max-w-full",
-                if let Some(claim) = on_claim_active_device {
-                    button {
-                        r#type: "button",
-                        class: "h-[28px] px-[8px] max-w-[140px] truncate rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[11px] font-semibold cursor-pointer",
-                        onclick: move |_| claim.call(()),
-                        "{t.player_play_here()}"
-                    }
-                }
-                if let Some(control) = on_control_device {
-                    button {
-                        r#type: "button",
-                        class: "h-[28px] px-[8px] max-w-[110px] truncate rounded-full border border-beet-leaf-solid/40 bg-beet-surface/70 text-beet-leaf-text text-[11px] font-medium cursor-pointer",
-                        onclick: move |_| control.call(None),
-                        "{t.player_local()}"
-                    }
                 }
             }
         }

@@ -2048,7 +2048,7 @@ mod tests {
     #[test]
     fn empty_albums_message_guides_user_when_recent_is_empty() {
         assert!(empty_albums_message(true, true, AlbumListSort::AlphabeticalByName)
-            .contains("Offline Only"));
+            .contains("Offline only"));
         assert!(empty_albums_message(false, false, AlbumListSort::AlphabeticalByName)
             .contains("Connect Navidrome"));
         assert!(empty_albums_message(true, false, AlbumListSort::Recent).contains("A-Z"));
@@ -2072,8 +2072,8 @@ mod tests {
         let t = Translator::new(Locale::En);
         assert!(empty_playlists_message_localized(t, true, false).contains("No playlists yet"));
         assert!(empty_playlists_message_localized(t, false, false).contains("Connect Navidrome"));
-        assert!(empty_playlists_message_localized(t, true, true).contains("Offline Only"));
-        assert!(empty_playlists_message_localized(t, false, true).contains("Offline Only"));
+        assert!(empty_playlists_message_localized(t, true, true).contains("Offline only"));
+        assert!(empty_playlists_message_localized(t, false, true).contains("Offline only"));
 
         assert!(empty_artists_message_localized(t, false, false).contains("Connect Navidrome"));
         assert!(empty_artists_message_localized(t, true, false).contains("No artists found"));

@@ -464,6 +464,9 @@ pub fn Downloads(props: DownloadsProps) -> Element {
     }
 }
 
+/// The id of the heading of [`TransfersDrawer`].
+pub const TRANSFERS_TITLE: &str = "transfers-title";
+
 /// The Transfers list over the page, from the right.
 #[component]
 pub fn TransfersDrawer(
@@ -541,7 +544,10 @@ pub fn TransfersDrawer(
           // Header
           div { class: "px-[16px] py-[12px] border-b border-beet-border-subtle flex justify-between items-center gap-[12px] shrink-0",
             div { class: "min-w-0",
-              h2 { class: "text-[17px] font-semibold tracking-tight text-beet-text-primary leading-snug",
+              h2 {
+                id: TRANSFERS_TITLE,
+                tabindex: "-1",
+                class: "text-[17px] font-semibold tracking-tight text-beet-text-primary leading-snug outline-none",
                 "{t.activity_tab_transfers()}"
               }
             }

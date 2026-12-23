@@ -1,0 +1,375 @@
+use std::cell::RefCell;
+
+use dioxus::html::{PlatformEventData, SerializedCancelData};
+use shared::device_move::MoveEnd;
+
+use super::*;
+use crate::components::simple::testing;
+use crate::{monotonic_ms, use_device_moves, PlaybackStatus, PlayerContext, PlayerState, PlayerTrack};
+
+fn holds(song: &str, title: &str, playing: bool) -> PlaybackSnapshot {
+    serde_json::from_value(serde_json::json!({
+        "song_id": song, "title": title, "is_playing": playing, "position_ms": 104_000,
+        "duration_ms": 252_000, "queue_song_ids": [song], "queue_index": 0, "volume": 0.5,
+        "updated_at_unix": 1
+    }))
+    .unwrap()
+}
+
+fn device(id: &str, name: &str, snapshot: Option<PlaybackSnapshot>) -> ConnectDevice {
+    ConnectDevice {
+        device_id: id.into(),
+        name: name.into(),
+        platform: DevicePlatform::Android,
+        is_active: false,
+        last_seen_unix: 0,
+        snapshot,
+    }
+}
+
+fn kitchen(playing: bool, away: bool) -> Elsewhere {
+    let (id, name) = ("k".into(), "Kitchen".into());
+    Elsewhere { id, name, platform: DevicePlatform::Android, playing, away }
+}
+
+#[derive(Clone, PartialEq)]
+struct Case {
+    song: bool,
+    playing: bool,
+    devices: Vec<ConnectDevice>,
+    status: ConnectHubStatus,
+    offline: bool,
+    elsewhere: Option<Elsewhere>,
+    question: Option<MoveQuestion>,
+    /// Where the music was sent to, and whether its time to answer is over.
+    sent: Option<(&'static str, bool)>,
+}
+
+impl Default for Case {
+    fn default() -> Self {
+        let devices = vec![
+            device("k", "Kitchen", None),
+            device("here", "Studio tab", None),
+            device("l", "Living room", Some(holds("s9", "Night Bus", false))),
+            device("b", "Bedroom", Some(holds("s1", "Signal Path", false))),
+        ];
+        Self {
+            song: true,
+            playing: true,
+            devices,
+            status: ConnectHubStatus::Connected,
+            offline: false,
+            elsewhere: None,
+            question: None,
+            sent: None,
+        }
+    }
+}
+
+thread_local! {
+    static DONE: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static SHOWN: RefCell<Option<Signal<Case>>> = const { RefCell::new(None) };
+}
+
+fn note(what: String) {
+    DONE.with_borrow_mut(|done| done.push(what));
+}
+
+fn app(first: Case) -> Element {
+    let case = use_signal(|| first);
+    use_hook(|| SHOWN.set(Some(case)));
+    let shown = case();
+    let state = use_signal(|| {
+        let mut state = PlayerState::default();
+        state.current_track = shown.song.then(|| PlayerTrack {
+            id: "s1".into(),
+            title: "Signal Path".into(),
+            artist: "Analog Wave".into(),
+            ..Default::default()
+        });
+        state.offline_only = shown.offline;
+        state.status = if shown.playing { PlaybackStatus::Playing } else { PlaybackStatus::Paused };
+        state
+    });
+    let (position, duration) = (use_signal(|| 0.0), use_signal(|| 0.0));
+    let offline = use_memo(|| false);
+    let player = PlayerContext::new(state, position, duration, offline, Callback::new(|_| {}));
+    use_context_provider(|| player);
+    let moves = use_device_moves();
+    use_hook(|| {
+        if let Some((to, over)) = shown.sent {
+            let end = |id: &str| MoveEnd { device_id: id.into(), name: "Kitchen".into() };
+            let (from, to) = match to {
+                "here" => (Some(end("k")), None),
+                to => (None, Some(end(to))),
+            };
+            let music = holds("s1", "Signal Path", true);
+            moves.ask(DeviceMove::new("m1".into(), from, to, &music, monotonic_ms()));
+            if over {
+                moves.unanswered("m1");
+            }
+        }
+        if let Some(question) = shown.question.clone() {
+            moves.ask_which(Some(question));
+        }
+    });
+    rsx! {
+        DevicesSheet {
+            this: ThisDevice::Browser,
+            devices: shown.devices,
+            status: shown.status,
+            local_device_id: "here",
+            own_name: "Studio tab",
+            elsewhere: shown.elsewhere,
+            moves,
+            on_act: move |act| {
+                if let DeviceAct::MoveTo { device_id, .. } = &act {
+                    let held = holds("s9", "Night Bus", false);
+                    moves.ask_which(Some(MoveQuestion { device_id: device_id.clone(), held }));
+                }
+                note(format!("{act:?}"));
+            },
+            on_rename: move |name| note(format!("rename {name}")),
+            on_open_status: move |()| note("status".into()),
+            on_go_online: move |()| note("go online".into()),
+            on_close: move |()| note("close".into()),
+        }
+    }
+}
+
+struct Sheet {
+    dom: VirtualDom,
+}
+
+impl Sheet {
+    fn new(case: Case) -> Self {
+        DONE.set(Vec::new());
+        let mut dom = VirtualDom::new_with_props(app, case);
+        dom.rebuild_in_place();
+        Self { dom }
+    }
+
+    /// The page without the sentences that only keep room in the card.
+    fn html(&self) -> String {
+        let html = dioxus_ssr::render(&self.dom);
+        let mut parts = html.split(r#"<div class="col-start-1 row-start-1 min-w-0 invisible"#);
+        let shown = parts.next().unwrap_or_default().to_string();
+        parts.fold(shown, |shown, part| shown + part.split_once("</div>").map_or("", |(_, rest)| rest))
+    }
+
+    /// Presses the first button after `place` in the page.
+    fn press_after(&mut self, place: &str) {
+        self.press(place, 0);
+    }
+
+    /// Presses the button that has `words` in it.
+    fn press_on(&mut self, words: &str) {
+        self.press(words, 1);
+    }
+
+    fn press(&mut self, place: &str, before: usize) {
+        let html = self.html();
+        let at = html.find(place).unwrap_or_else(|| panic!("{place} in {html}"));
+        self.press_nth(html[..at].matches("<button").count() - before);
+    }
+
+    fn press_nth(&mut self, button: usize) {
+        // The page around the panel and the panel itself listen as well.
+        let target = testing::listening_now(&self.dom, "click")[button + 2];
+        testing::click(&mut self.dom, target);
+    }
+
+    fn escape(&mut self) {
+        dioxus::html::set_event_converter(Box::new(dioxus::html::SerializedHtmlEventConverter));
+        let data = PlatformEventData::new(Box::new(SerializedCancelData {}));
+        let event = Event::new(Rc::new(data) as Rc<dyn std::any::Any>, true);
+        let dialog = testing::listening_now(&self.dom, "cancel")[0];
+        self.dom.runtime().handle_event("cancel", event.clone(), dialog);
+        testing::settle(&mut self.dom);
+        assert!(!event.default_action_enabled(), "the browser closes nothing by itself");
+    }
+
+    fn show(&mut self, change: impl FnOnce(&mut Case)) {
+        let mut case = SHOWN.with_borrow(|shown| shown.unwrap());
+        self.dom.in_scope(ScopeId::ROOT, || change(&mut case.write()));
+        testing::settle(&mut self.dom);
+    }
+
+    /// The rows without what only keeps room.
+    fn rows(&self) -> Vec<(String, String)> {
+        let html = self.html();
+        html.split("data-device=\"")
+            .skip(1)
+            .map(|row| {
+                let id = row.split('"').next().unwrap().to_string();
+                (id, row.split("</li>").next().unwrap().to_string())
+            })
+            .collect()
+    }
+
+    fn ids(&self) -> Vec<String> {
+        self.rows().into_iter().map(|(id, _)| id).collect()
+    }
+}
+
+fn done() -> Vec<String> {
+    DONE.take()
+}
+
+#[test]
+fn every_other_device_is_one_tap_away_and_says_what_it_holds() {
+    let sheet = Sheet::new(Case::default());
+    let html = sheet.html();
+    assert!(html.contains("Move the music to"), "{html}");
+    assert_eq!(sheet.ids(), ["k", "l", "b"], "this device is in the card and not in the list");
+    let rows = sheet.rows();
+    assert!(rows[0].1.contains("Nothing playing"), "{}", rows[0].1);
+    assert!(rows[1].1.contains("Paused · Night Bus"), "{}", rows[1].1);
+    assert!(rows[2].1.contains("Paused · Signal Path"), "{}", rows[2].1);
+    // Only a device with music of its own asks, and it says so before.
+    assert!(!rows[0].1.contains("aria-expanded=\"false\" class=\"w-full"), "{}", rows[0].1);
+    assert!(rows[1].1.contains(r#"aria-expanded="false""#), "{}", rows[1].1);
+    let empty = Sheet::new(Case { song: false, playing: false, ..Case::default() });
+    let html = empty.html();
+    assert!(html.contains("Control another device") && html.contains("Nothing playing here"), "{html}");
+}
+
+#[test]
+fn a_double_tap_moves_the_music_once() {
+    let mut sheet = Sheet::new(Case::default());
+    sheet.press_after(r#"data-device="k""#);
+    sheet.press_after(r#"data-device="k""#);
+    assert_eq!(done(), [format!("{:?}", DeviceAct::move_to("k"))]);
+}
+
+#[test]
+fn a_device_with_its_own_music_asks_which_one_should_play() {
+    let held = holds("s9", "Night Bus", false);
+    let question = Some(MoveQuestion { device_id: "l".into(), held: held.clone() });
+    let row = |sheet: &Sheet| sheet.rows()[1].1.clone();
+    let mut sheet = Sheet::new(Case { question: question.clone(), ..Case::default() });
+    let html = row(&sheet);
+    assert!(html.contains("What should play there?"), "{html}");
+    assert!(html.contains("Moves there from this browser. Replaces Night Bus and its queue."), "{html}");
+    assert!(html.contains("Already there."), "{html}");
+    let choices = html.split_once("-question").expect("the question is open").1;
+    assert_eq!(choices.matches("<button").count(), 2);
+
+    sheet.press_after(r#"-question""#);
+    let agreed = DeviceAct::MoveTo { device_id: "l".into(), replaces: Some(gives_way(&held)) };
+    assert_eq!(done(), [format!("{agreed:?}")]);
+
+    let mut sheet = Sheet::new(Case { question: question.clone(), ..Case::default() });
+    let html = sheet.html();
+    let shown = html.find("data-open").expect("the question is open");
+    let there = html[shown..].find("Already there.").unwrap() + shown;
+    sheet.press_nth(html[..there].matches("<button").count() - 1);
+    assert_eq!(done(), [format!("{:?}", DeviceAct::Control(Some("l".into())))]);
+
+    let mut sheet = Sheet::new(Case { question, ..Case::default() });
+    sheet.press_after(r#"data-device="l""#);
+    assert!(done().is_empty(), "a second tap on the row takes the question back");
+    assert!(!row(&sheet).contains("What should play there?"));
+}
+
+#[test]
+fn the_way_back_takes_the_place_of_the_device_that_plays() {
+    let mut sheet = Sheet::new(Case::default());
+    sheet.show(|case| case.elsewhere = Some(kitchen(true, false)));
+    assert_eq!(sheet.ids(), ["here", "l", "b"]);
+    let html = sheet.html();
+    assert!(html.contains("Playing on Kitchen"), "{html}");
+    assert!(sheet.rows()[0].1.contains("This browser"), "{html}");
+    sheet.show(|case| case.elsewhere = None);
+    assert_eq!(sheet.ids(), ["k", "l", "b"]);
+    // Opened while another device plays, this device comes first.
+    let sheet = Sheet::new(Case { elsewhere: Some(kitchen(true, false)), ..Case::default() });
+    assert_eq!(sheet.ids(), ["here", "l", "b"]);
+}
+
+#[test]
+fn there_is_always_a_way_back_also_without_a_connection() {
+    for (status, says) in [
+        (ConnectHubStatus::Unavailable, "Devices can’t be reached"),
+        (ConnectHubStatus::Connecting, "Looking for devices…"),
+        (ConnectHubStatus::Connected, "No other device is online"),
+    ] {
+        let elsewhere = Some(kitchen(true, true));
+        let mut sheet = Sheet::new(Case { elsewhere, status, devices: Vec::new(), ..Case::default() });
+        let html = sheet.html();
+        assert!(html.contains(says), "{html}");
+        assert!(html.contains("Reconnecting"), "{html}");
+        assert_eq!(sheet.ids(), ["here"]);
+        sheet.press_after(r#"data-device="here""#);
+        assert_eq!(done(), [format!("{:?}", DeviceAct::move_to("here"))]);
+    }
+    let mut sheet = Sheet::new(Case {
+        devices: Vec::new(),
+        status: ConnectHubStatus::Unavailable,
+        ..Case::default()
+    });
+    assert!(sheet.html().contains("Your music keeps playing here."));
+    assert!(sheet.ids().is_empty());
+    sheet.press_on("Service status");
+    assert_eq!(done(), ["status"]);
+    let mut sheet = Sheet::new(Case { devices: Vec::new(), offline: true, ..Case::default() });
+    let html = sheet.html();
+    assert!(html.contains("Offline only") && !html.contains("Service status"), "{html}");
+    sheet.press_on("Go online</button>");
+    assert_eq!(done(), ["go online"]);
+}
+
+#[test]
+fn a_row_of_a_device_that_leaves_stays_and_does_nothing() {
+    let mut sheet = Sheet::new(Case::default());
+    sheet.show(|case| case.devices.retain(|device| device.device_id != "k"));
+    assert_eq!(sheet.ids(), ["k", "l", "b"], "nothing below it moves");
+    assert!(sheet.rows()[0].1.contains("No longer online"));
+    sheet.press_after(r#"data-device="k""#);
+    assert!(done().is_empty());
+}
+
+#[tokio::test]
+async fn while_the_music_is_on_its_way_no_other_device_can_be_chosen() {
+    let mut sheet = Sheet::new(Case { sent: Some(("k", false)), ..Case::default() });
+    let html = sheet.html();
+    assert!(html.contains("Moving to Kitchen…") && html.contains("beet-seam-light"), "{html}");
+    let rows = sheet.rows();
+    assert!(rows[0].1.contains(r#"aria-busy="true""#), "{}", rows[0].1);
+    assert!(rows.iter().all(|(_, row)| row.contains(r#"aria-disabled="true""#)));
+    sheet.press_after(r#"data-device="l""#);
+    assert!(done().is_empty());
+}
+
+#[tokio::test]
+async fn without_an_answer_the_listener_decides_where_it_plays() {
+    let open = |to| Case { sent: Some((to, true)), ..Case::default() };
+    let sheet = Sheet::new(open("k"));
+    let html = sheet.html();
+    assert!(html.contains("Kitchen did not answer"), "{html}");
+    assert!(html.contains("Paused on this browser at 01:44"), "{html}");
+    let press = |to: &'static str, words: &str| {
+        let mut sheet = Sheet::new(open(to));
+        sheet.press_on(words);
+        done()
+    };
+    assert_eq!(press("k", ">Play here<"), [format!("{:?}", DeviceAct::Stay)]);
+    assert_eq!(press("k", ">Try again<"), [format!("{:?}", DeviceAct::Again)]);
+    // It cannot be asked again while it is gone.
+    let gone = Sheet::new(open("cellar")).html();
+    assert!(gone.contains(">Play here<") && !gone.contains(">Try again<"), "{gone}");
+    let back = Sheet::new(Case { elsewhere: Some(kitchen(false, false)), ..open("here") }).html();
+    assert!(back.contains(">Play on Kitchen<"), "{back}");
+}
+
+#[test]
+fn escape_ends_the_renaming_first_and_then_closes_devices_alone() {
+    let mut sheet = Sheet::new(Case::default());
+    sheet.press_on("Rename this device");
+    assert!(sheet.html().contains("<input"), "{}", sheet.html());
+    sheet.escape();
+    assert!(done().is_empty(), "Devices stays open");
+    assert!(!sheet.html().contains("<input"));
+    sheet.escape();
+    assert_eq!(done(), ["close"]);
+}

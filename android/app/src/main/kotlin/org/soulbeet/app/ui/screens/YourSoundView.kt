@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
-import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -36,6 +35,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.R
 import org.soulbeet.app.data.FavoriteEraPortraitUi
+import org.soulbeet.app.data.OfflineShown
 import org.soulbeet.app.data.RhythmStatUi
 import org.soulbeet.app.data.RisingArtistPortraitUi
 import org.soulbeet.app.data.VibeStudioUiState
@@ -44,6 +44,7 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.ArtworkFallbackKind
+import org.soulbeet.app.ui.components.OfflineMessage
 import org.soulbeet.app.ui.components.TrackArtwork
 import java.text.NumberFormat
 import java.util.Locale
@@ -52,7 +53,8 @@ import java.util.Locale
 @Composable
 fun YourSoundView(
     vibeState: VibeStudioUiState,
-    isOfflineOnly: Boolean,
+    offline: OfflineShown,
+    onGoOnline: () -> Unit,
     artAuthority: String,
     onOpenPlayAMood: () -> Unit,
     onJumpToEra: (FavoriteEraPortraitUi) -> Unit,
@@ -61,6 +63,7 @@ fun YourSoundView(
     onRetryLoad: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val isOfflineOnly = offline != OfflineShown.ONLINE
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val portrait = vibeState.portrait
@@ -125,37 +128,7 @@ fun YourSoundView(
 
         when {
             (isOfflineOnly || vibeState.portraitOffline) && portrait == null -> {
-                Surface(
-                    color = colors.surface,
-                    shape = SoulbeetShapes.md,
-                    border = BorderStroke(1.dp, colors.borderSubtle),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(20.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.CloudOff,
-                            contentDescription = null,
-                            tint = colors.textMuted,
-                            modifier = Modifier.size(28.dp),
-                        )
-                        Text(
-                            text = stringResource(R.string.android_sound_offline_title),
-                            style = type.body.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.textPrimary,
-                        )
-                        Text(
-                            text = stringResource(R.string.android_sound_offline_body),
-                            style = type.bodySm,
-                            color = colors.textSecondary,
-                        )
-                    }
-                }
+                OfflineMessage(stringResource(R.string.android_sound_offline_body), offline, onGoOnline)
             }
 
             vibeState.portraitLoading && portrait == null -> {

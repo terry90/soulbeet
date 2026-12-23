@@ -66,6 +66,8 @@ fn DiscoveryHeader(
                     disabled: is_generating || syncing || offline_only || discovery_off,
                     aria_describedby: if discovery_off { Some("discovery-disabled") } else { None },
                     class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter]",
+                    // The room stays, so that nothing beside it moves.
+                    class: if offline_only { "invisible" },
                     onclick: move |_| on_refresh.call(()),
                     IconRefreshCw {
                         size: 14,
@@ -1048,6 +1050,7 @@ fn DesktopLivingMixesView() -> Element {
             is_admin,
             current_user_id,
             offline_mode: offline_only,
+            on_go_online: move |()| player.set_offline_only(false),
             toggling_slug: toggling_slug(),
             mutating: mutating(),
             mutation_error: mutation_error(),
@@ -1111,6 +1114,7 @@ fn DesktopYourSoundView() -> Element {
             loading,
             error,
             offline_mode: offline_only,
+            on_go_online: move |()| player.set_offline_only(false),
             cover_mode: CoverArtMode::Desktop,
             on_retry: move |_| refresh_tick += 1,
             on_open_play_a_mood: move |filter| {

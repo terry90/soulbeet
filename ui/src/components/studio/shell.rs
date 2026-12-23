@@ -1,5 +1,5 @@
 //! Adaptive 3-pane Studio Shell chrome: Left Sidebar Rail (240px on `lg+`),
-//! Responsive Mobile Bottom Navigation (`< lg`), and Sticky Top Bar (`Ctrl+K`, Offline Pill).
+//! Responsive Mobile Bottom Navigation (`< lg`), and Sticky Top Bar (`Ctrl+K`, Offline only).
 
 use dioxus::prelude::*;
 use shared::playlist_mix::playlist_mix;
@@ -9,8 +9,10 @@ use soulbeet_i18n::{use_i18n, Translator};
 use crate::{
     IconActivity, IconBell, IconDiscover, IconHome, IconLibrary, IconListMusic,
     IconLogOut, IconPlus, IconRadio, IconSearch, IconSettings, IconSparkles, Logo,
-    OfflineTogglePill,
+    OfflineShown,
 };
+
+use crate::components::offline_pair::{OfflineBox, OfflineSlot, SECTION_TITLE};
 
 use super::format_mix_title;
 use super::palette_key::{use_palette_key, PaletteKey, PaletteKeys};
@@ -229,9 +231,8 @@ fn localize_prep_badge(raw: Option<&str>, t: Translator) -> String {
 pub fn StudioSidebar(
     active: StudioNavSection,
     on_navigate: EventHandler<StudioNavSection>,
-    offline_only: bool,
-    on_toggle_offline: EventHandler<bool>,
-    #[props(default)] show_offline_toggle: bool,
+    #[props(default)] offline: OfflineShown,
+    #[props(default)] on_go_online: Option<EventHandler<()>>,
     #[props(default)] active_transfers_count: usize,
     #[props(default)] needs_attention_count: usize,
     #[props(default)] pinned_seasonal: Option<ContextualMixSummary>,
@@ -360,19 +361,7 @@ pub fn StudioSidebar(
                 }
             }
 
-            // Offline Mode Pill (Desktop only, where local offline storage exists)
-            if show_offline_toggle {
-                div { class: "px-3 pb-3 border-b border-beet-border-subtle shrink-0",
-                    OfflineTogglePill {
-                        offline_only,
-                        on_toggle: move |next| on_toggle_offline.call(next),
-                        compact: true,
-                        class: "w-full justify-center".to_string(),
-                    }
-                }
-            } else {
-                div { class: "border-b border-beet-border-subtle shrink-0" }
-            }
+            div { class: "border-b border-beet-border-subtle shrink-0" }
 
             // Pinned Seasonal Pack + Scrollable Mixes & Playlists
             div { class: "flex-1 overflow-y-auto studio-scrollbar px-3 py-3 space-y-4",
@@ -622,6 +611,8 @@ pub fn StudioSidebar(
                 }
             }
 
+            OfflineBox { shown: offline, on_go_online }
+
             // Account Footer
             div { class: "p-3 border-t border-beet-border-subtle flex items-center justify-between gap-2 shrink-0",
                 div { class: "min-w-0 flex-1",
@@ -656,13 +647,13 @@ pub fn StudioSidebar(
 }
 
 /// Sticky Center-Stage Top Bar with clickable `Ctrl+K` Command Palette trigger,
-/// global `OfflineTogglePill`, live Activity & Attention badge, and mobile Settings / Sign Out access.
+/// Offline only, live Activity & Attention badge, and mobile Settings / Sign Out access.
 #[component]
 pub fn StudioTopBar(
     active: StudioNavSection,
-    offline_only: bool,
-    on_toggle_offline: EventHandler<bool>,
-    #[props(default)] show_offline_toggle: bool,
+    /// For an app that has Offline only.
+    #[props(default)] offline: Option<OfflineShown>,
+    #[props(default)] on_go_online: Option<EventHandler<()>>,
     on_open_palette: EventHandler<()>,
     on_open_downloads: EventHandler<()>,
     #[props(default)] on_downloads_toggle_mounted: Option<EventHandler<std::rc::Rc<MountedData>>>,
@@ -688,7 +679,10 @@ pub fn StudioTopBar(
                 div { class: "lg:hidden w-[32px] h-[32px] shrink-0 flex items-center justify-center",
                     Logo { size: 32, class: "w-[32px] h-[32px] shrink-0 block".to_string() }
                 }
-                span { class: "hidden sm:block min-w-0 truncate text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary",
+                span {
+                    id: offline.is_some().then_some(SECTION_TITLE),
+                    tabindex: offline.is_some().then_some("-1"),
+                    class: "hidden sm:block min-w-0 truncate text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary outline-none",
                     "{active.label(t)}"
                 }
             }
@@ -700,6 +694,8 @@ pub fn StudioTopBar(
                     aria_label: "{t.nav_open_command_palette()}",
                     title: "{palette_name}",
                     class: "flex-1 min-w-0 max-w-md min-h-[44px] h-[44px] lg:min-h-[36px] lg:h-[36px] pl-[10px] pr-[5px] md:pl-[12px] md:pr-[7px] rounded-[8px] bg-beet-surface border border-beet-border-default hover:border-beet-border-strong text-beet-text-tertiary hover:text-beet-text-secondary flex items-center justify-between gap-2 overflow-hidden transition-colors cursor-pointer",
+                    // It takes the room first, and the slot beside it what is left.
+                    class: if offline.is_some() { "max-lg:grow-[1000]" },
                     onclick: move |_| on_open_palette.call(()),
                     // On a phone a word without room falls to a second line, and only the icon is seen.
                     span { class: "flex max-md:flex-wrap items-center gap-x-[6px] md:gap-x-[8px] h-[20px] min-w-0 overflow-hidden text-[13px] leading-[20px]",
@@ -715,7 +711,11 @@ pub fn StudioTopBar(
                 div { class: "flex-1" }
             }
 
-            // Right: Compact Command Palette (on /search), Offline Toggle, Active Transfers, Notifications, Mobile Settings & Sign Out
+            if let Some(shown) = offline {
+                OfflineSlot { shown, on_go_online }
+            }
+
+            // Right: Compact Command Palette (on /search), Active Transfers, Notifications, Mobile Settings & Sign Out
             div { class: "flex items-center gap-[8px] shrink-0",
                 if hide_search_bar {
                     button {
@@ -728,17 +728,6 @@ pub fn StudioTopBar(
                         span { class: "hidden lg:inline-flex", PaletteKeys {} }
                     }
                 }
-                if show_offline_toggle {
-                    div { class: "lg:hidden shrink-0",
-                        OfflineTogglePill {
-                            offline_only,
-                            on_toggle: move |next| on_toggle_offline.call(next),
-                            compact: true,
-                            height_class: Some("min-h-[44px] h-[44px]".to_string()),
-                        }
-                    }
-                }
-
                 button {
                     r#type: "button",
                     aria_label: "{t.nav_active_transfers_drawer()}",
@@ -1021,8 +1010,6 @@ mod tests {
                 StudioSidebar {
                     active: StudioNavSection::Home,
                     on_navigate: |_| {},
-                    offline_only: false,
-                    on_toggle_offline: |_| {},
                     playlists: vec![
                         SidebarPlaylistItem {
                             id: "m1".into(),
@@ -1074,14 +1061,49 @@ mod tests {
     }
 
     #[test]
+    fn offline_only_stands_above_the_account_and_the_web_has_no_room_for_it() {
+        let html = |offline: Option<OfflineShown>| {
+            let mut dom = VirtualDom::new_with_props(
+                |offline: Option<OfflineShown>| rsx! {
+                    StudioSidebar {
+                        active: StudioNavSection::Home,
+                        on_navigate: |_| {},
+                        offline: offline.unwrap_or_default(),
+                        username: "Listener",
+                        on_logout: |_| {},
+                    }
+                    StudioTopBar {
+                        active: StudioNavSection::Home,
+                        offline,
+                        on_open_palette: |_| {},
+                        on_open_downloads: |_| {},
+                    }
+                },
+                offline,
+            );
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom)
+        };
+        let on = html(Some(OfflineShown::On));
+        let (list, account) = (on.find("Connect Navidrome"), on.find("Listener"));
+        let words = on.find("Offline only");
+        assert!(list < words && words < account, "{on}");
+        assert_eq!(on.matches("Offline only</p>").count(), 2, "{on}");
+        assert!(on.contains(SECTION_TITLE), "{on}");
+
+        let web = html(None);
+        for gone in ["Go online", "Offline only", "grow-[1000]", SECTION_TITLE] {
+            assert!(!web.contains(gone), "{gone}: {web}");
+        }
+    }
+
+    #[test]
     fn sidebar_with_only_pinned_seasonal_does_not_show_connect_navidrome_prompt() {
         let mut dom = VirtualDom::new(|| {
             rsx! {
                 StudioSidebar {
                     active: StudioNavSection::Home,
                     on_navigate: |_| {},
-                    offline_only: false,
-                    on_toggle_offline: |_| {},
                     pinned_seasonal: Some(sample_mix("pl-seasonal", ContextualMixKind::Seasonal)),
                     playlists: vec![SidebarPlaylistItem {
                         id: "pl-seasonal".into(),
@@ -1112,8 +1134,6 @@ mod tests {
                 StudioSidebar {
                     active: StudioNavSection::Home,
                     on_navigate: |_| {},
-                    offline_only: false,
-                    on_toggle_offline: |_| {},
                     navidrome_connected: true,
                     on_logout: |_| {},
                 }
@@ -1166,16 +1186,12 @@ mod tests {
                     StudioSidebar {
                         active: StudioNavSection::Home,
                         on_navigate: |_| {},
-                        offline_only: false,
-                        on_toggle_offline: |_| {},
                         active_transfers_count: 1,
                         needs_attention_count: 2,
                         on_logout: |_| {},
                     }
                     StudioTopBar {
                         active: StudioNavSection::Home,
-                        offline_only: false,
-                        on_toggle_offline: |_| {},
                         on_open_palette: |_| {},
                         on_open_downloads: |_| {},
                         on_open_settings: Some(EventHandler::new(|_| {})),
@@ -1202,8 +1218,6 @@ mod tests {
                 StudioSidebar {
                     active: StudioNavSection::Home,
                     on_navigate: |_| {},
-                    offline_only: false,
-                    on_toggle_offline: |_| {},
                     playlists_loading: true,
                     playlists: vec![SidebarPlaylistItem {
                         id: "unclassified-mix".into(),
@@ -1249,8 +1263,6 @@ mod tests {
                     StudioSidebar {
                         active: StudioNavSection::Home,
                         on_navigate: |_| {},
-                        offline_only: false,
-                        on_toggle_offline: |_| {},
                         pinned_seasonal: Some(seasonal),
                         playlists: vec![
                             SidebarPlaylistItem {
@@ -1318,8 +1330,6 @@ mod tests {
                     StudioSidebar {
                         active: StudioNavSection::Home,
                         on_navigate: |_| {},
-                        offline_only: false,
-                        on_toggle_offline: |_| {},
                         pinned_seasonal: Some(seasonal),
                         on_logout: |_| {},
                     }
@@ -1347,8 +1357,6 @@ mod tests {
                             StudioSidebar {
                                 active: StudioNavSection::Home,
                                 on_navigate: |_| {},
-                                offline_only: false,
-                                on_toggle_offline: |_| {},
                                 playlists: vec![SidebarPlaylistItem {
                                     id: "m1".into(),
                                     name: "Comfort Zone".into(),

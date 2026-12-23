@@ -14,9 +14,12 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -122,7 +125,7 @@ class StarredLibraryScreenComposeTest {
                         state = state,
                         artAuthority = "org.soulbeet.app.art",
                         bottomContentPadding = PaddingValues(0.dp),
-                        onToggleOfflineOnly = {},
+                        onSetOffline = {},
                         onSelectCategory = {},
                         onOpenPlaylist = {},
                         onOpenAlbum = {},
@@ -206,7 +209,7 @@ class StarredLibraryScreenComposeTest {
                             state = state,
                             artAuthority = "org.soulbeet.app.art",
                             bottomContentPadding = PaddingValues(0.dp),
-                            onToggleOfflineOnly = {},
+                            onSetOffline = {},
                             onSelectCategory = {},
                             onOpenPlaylist = {},
                             onOpenAlbum = {},
@@ -231,7 +234,7 @@ class StarredLibraryScreenComposeTest {
             }
         }
 
-        compose.waitForIdle()
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Zufall"))
         compose.onNodeWithText("Alle abspielen").assertIsDisplayed()
         compose.onNodeWithText("Zufall").assertIsDisplayed()
         captureIfRequested(rootView, "android-library-starred-de-large")

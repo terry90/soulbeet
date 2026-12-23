@@ -23,7 +23,7 @@
     <string name="player_failed_offline">Sin conexión</string>
     <string name="player_failed_offline_detail">Este dispositivo no tiene conexión.</string>
     <string name="player_failed_offline_only">No guardada aquí</string>
-    <string name="player_failed_offline_only_detail">El modo sin conexión está activado y esta canción no está guardada en este dispositivo.</string>
+    <string name="player_failed_offline_only_detail">Solo sin conexión está activado y esta canción no está guardada en este dispositivo.</string>
     <string name="player_failed_server">Servidor inaccesible</string>
     <string name="player_failed_server_detail">Tu servidor de música no responde.</string>
     <string name="player_go_online">Conectarse</string>

@@ -467,7 +467,7 @@ class ShareNotificationsViewModelTest {
         }
 
         // Go offline -> cancels periodic share notification worker
-        vm.toggleOfflineOnly().join()
+        vm.setOfflineOnly(true).join()
         advanceUntilIdle()
         assertTrue(vm.uiState.value.config.offlineOnly)
         assertEquals(1, cancelCount)
@@ -475,7 +475,7 @@ class ShareNotificationsViewModelTest {
 
         // Disable share notifications while offline, then go back online -> must NOT reschedule
         store.setNotificationsEnabled(false)
-        vm.toggleOfflineOnly().join()
+        vm.setOfflineOnly(false).join()
         advanceUntilIdle()
         assertFalse(vm.uiState.value.config.offlineOnly)
         assertEquals(0, scheduleCount)
@@ -483,12 +483,12 @@ class ShareNotificationsViewModelTest {
 
         // Enable notifications, toggle offline then online -> reschedules cleanly
         store.setNotificationsEnabled(true)
-        vm.toggleOfflineOnly().join()
+        vm.setOfflineOnly(true).join()
         advanceUntilIdle()
         assertTrue(vm.uiState.value.config.offlineOnly)
         assertEquals(3, cancelCount)
 
-        vm.toggleOfflineOnly().join()
+        vm.setOfflineOnly(false).join()
         advanceUntilIdle()
         assertFalse(vm.uiState.value.config.offlineOnly)
         assertEquals(1, scheduleCount)

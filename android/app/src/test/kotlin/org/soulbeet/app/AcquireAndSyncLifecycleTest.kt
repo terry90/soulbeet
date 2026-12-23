@@ -928,7 +928,7 @@ class AcquireAndSyncLifecycleTest {
         vm.openDownloadOptions(sampleOnlineAlbum())
         assertNotNull(vm.sourcePicks.shown.value)
 
-        vm.toggleOfflineOnly().join()
+        vm.setOfflineOnly(true).join()
         try {
             advanceUntilIdle()
             assertNull(vm.sourcePicks.shown.value)

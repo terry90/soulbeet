@@ -74,6 +74,7 @@ import org.soulbeet.app.InboxTrouble
 import org.soulbeet.app.InboxWrite
 import org.soulbeet.app.LiveShares
 import org.soulbeet.app.R
+import org.soulbeet.app.data.OfflineShown
 import org.soulbeet.app.sharedSong
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.SoulbeetTheme
@@ -399,7 +400,7 @@ class NotificationsSheetTest {
             Page {
                 solid = LocalSoulbeetColors.current.accentSolid.toArgb()
                 leaf = LocalSoulbeetColors.current.leafSolid.toArgb()
-                SoulbeetTopAppBar("Home", false, 2, 0, 0, false, false, {}, {}, {}, {}, {})
+                SoulbeetTopAppBar("Home", OfflineShown.ONLINE, 2, 0, 0, false, false, {}, {}, {}, {}, {})
             }
         }
         compose.saveScreen("bell")
