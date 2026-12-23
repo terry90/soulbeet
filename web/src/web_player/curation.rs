@@ -430,7 +430,10 @@ impl WebStudioContext {
 
     /// For a library song the delete guard asks first.
     fn ask_to_remove(&mut self, auth: Auth, track: PlayerTrack) {
-        if track.id.is_empty() || self.pending_drops.peek().waits(&PendingDropItem::from(&track)) {
+        if track.id.is_empty()
+            || self.decisions.is_locked()
+            || self.pending_drops.peek().waits(&PendingDropItem::from(&track))
+        {
             return;
         }
         let mut studio = *self;
@@ -661,6 +664,10 @@ impl WebStudioContext {
             return;
         };
         self.guard_modal.set(None);
+        // The device can have gone since the question was asked.
+        if self.says_device_is_away(player, &track) {
+            return;
+        }
         let removal = match classify_guard_mode(&preview) {
             GuardModalMode::HardBlocked => return,
             GuardModalMode::ListenerProtected => Removal::Hide,

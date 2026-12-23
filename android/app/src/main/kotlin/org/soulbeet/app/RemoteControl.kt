@@ -6,6 +6,7 @@ import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiCurationPatch
 import org.soulbeet.core.FfiDiscoveryTrack
+import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.SoulbeetMediaRepository
@@ -13,14 +14,14 @@ import org.soulbeet.media.SoulbeetMediaRepository
 /** How long a controlled device may be gone while this phone is connected. */
 internal const val DEVICE_RETURNS_WITHIN_MS = 60_000L
 
-/**
- * Nothing can be decided about the song: the device it plays on is away, or it was dropped and that
- * device shows it until it has heard of it.
- */
-internal fun AppUiState.isDecisionOff(song: DecisionSong): Boolean =
-    droppedThere?.let { it in song.ids } == true ||
-        removals.any { waiting -> waiting.ids.any { it in song.ids } } ||
-        waitsForDeviceOf(song.ids)
+/** The songs nothing can be decided about now. */
+internal val AppUiState.decisionsOff: DecisionsOff
+    get() = DecisionsOff(
+        leaving = removals.flatMapTo(HashSet()) { it.ids } + setOfNotNull(droppedThere),
+        away = awayDevice?.snapshot?.songIds.orEmpty(),
+    )
+
+internal fun AppUiState.isDecisionOff(song: DecisionSong): Boolean = decisionsOff.of(song) != null
 
 /** The controlled device still shows a song that is dropped for good. */
 internal fun AppUiState.afterDrop(songId: String): AppUiState =
@@ -57,11 +58,14 @@ internal fun AppUiState.withLibraryAnswer(
  */
 internal fun AppUiState.removalsThere(songIds: List<String>): List<FfiConnectCommand> {
     val shown = controlledSnapshot?.takeIf { awayDevice == null } ?: return emptyList()
-    return songIds.distinct()
-        .flatMap { id -> findAllRemoteQueueIndicesForTrackId(shown, id).map { it to id } }
+    return shown.removalsOf(*songIds.toTypedArray())
+}
+
+internal fun FfiPlaybackSnapshot.removalsOf(vararg songIds: String): List<FfiConnectCommand> =
+    songIds.distinct()
+        .flatMap { id -> findAllRemoteQueueIndicesForTrackId(this, id).map { it to id } }
         .sortedByDescending { (index, _) -> index }
         .map { (index, id) -> FfiConnectCommand.RemoveFromQueue(index, id) }
-}
 
 /**
  * So many [copies] of a song were taken out of the queue of another device. [sent] says whether the
@@ -70,17 +74,21 @@ internal fun AppUiState.removalsThere(songIds: List<String>): List<FfiConnectCom
 internal class TakenThere(val device: FfiConnectDevice, val copies: Int, val sent: Deferred<Boolean>)
 
 /** The song stands in the queue of a device that cannot be reached. */
-internal fun AppUiState.waitsForDeviceOf(ids: Set<String>): Boolean {
-    val shown = awayDevice?.snapshot ?: return false
-    return shown.songId in ids || shown.queueSongIds.any { it in ids } || shown.queueTracks.any { it.songId in ids }
-}
+internal fun AppUiState.waitsForDeviceOf(ids: Set<String>): Boolean = ids.any { it in decisionsOff.away }
+
+private val FfiPlaybackSnapshot.songIds: Set<String>
+    get() = setOfNotNull(songId) + queueSongIds + queueTracks.map { it.songId }
 
 internal fun FfiConnectState?.shows(deviceId: String?): Boolean =
     this != null && connected && devices.any { it.deviceId == deviceId }
 
-/** What the screen shows of the device now, for the time it cannot be reached. */
-internal fun AppUiState.lastSeen(deviceId: String?): FfiConnectDevice? =
-    controlledDevice?.takeIf { it.deviceId == deviceId }?.copy(snapshot = controlledSnapshot)
+/** What the device last said that it plays. Null for one that has not said anything yet. */
+internal fun FfiConnectState.snapshotOf(deviceId: String): FfiPlaybackSnapshot? =
+    snapshots[deviceId] ?: devices.firstOrNull { it.deviceId == deviceId }?.snapshot
+
+/** The device in the list, with what it last said that it plays. */
+internal fun FfiConnectState.deviceNow(deviceId: String): FfiConnectDevice? =
+    devices.takeIf { connected }?.firstOrNull { it.deviceId == deviceId }?.copy(snapshot = snapshotOf(deviceId))
 
 /** The song that is loaded here was decided about on another device. */
 internal fun SoulbeetMediaRepository.applyCuration(patch: FfiCurationPatch) {

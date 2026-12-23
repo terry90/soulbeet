@@ -1598,7 +1598,12 @@ class ConnectRemoteControlTest {
         override fun clearEventListener() { capturedEventListener = null }
         override suspend fun clearNavidromeCredentials() = Unit
         override fun clearTransferListener() = Unit
-        override suspend fun connectClaimActive() = Unit
+        var claims = 0
+        var onClaim: suspend () -> Unit = {}
+        override suspend fun connectClaimActive() {
+            claims++
+            onClaim()
+        }
         override suspend fun connectRenameDevice(name: String) = Unit
         var onSendCommand: suspend (FfiConnectCommand) -> Unit = {}
         override suspend fun connectSendCommand(targetDeviceId: String, command: FfiConnectCommand) {

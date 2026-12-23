@@ -3,9 +3,9 @@
 use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 
-use super::{DrawerTab, MenuTone, StudioMenuButton, StudioMenuDivider, StudioMenuItem};
+use super::{DecisionOff, DrawerTab, MenuTone, StudioMenuButton, StudioMenuDivider, StudioMenuItem};
 use crate::{
-    use_player, DecisionSong, Decisions, FailureAction, IconHeart, IconInfo, IconListMusic,
+    use_player, DecisionSong, Decisions, IconHeart, IconInfo, IconListMusic,
     IconListPlus, IconMic2, IconRadio, IconShare2, IconTrash2, PlayerTrack, SongDecision,
 };
 
@@ -177,7 +177,7 @@ pub(super) fn SongMenu(
     track: PlayerTrack,
     open: Signal<bool>,
     given_up: GivenUp,
-    off: bool,
+    off: Option<DecisionOff>,
     on_decide: EventHandler<SongDecision>,
     on_share: Option<EventHandler<PlayerTrack>>,
     on_add_to_playlist: Option<EventHandler<PlayerTrack>>,
@@ -206,13 +206,15 @@ pub(super) fn SongMenu(
                 StudioMenuItem {
                     icon: rsx! { IconHeart { size: 16 } },
                     label: t.player_favorite_and_keep(),
-                    disabled: off || being_kept,
+                    disabled: being_kept,
+                    says_why: off.is_some(),
                     on_pick: move |()| on_decide.call(SongDecision::FavoriteAndKeep),
                 }
             }
             StudioMenuItem {
                 icon: rsx! { IconRadio { size: 16 } },
                 label: t.player_start_track_radio(),
+                says_why: off.is_some(),
                 on_pick: move |()| on_decide.call(SongDecision::Radio),
             }
             if let Some(add) = on_add_to_playlist.filter(|_| in_library) {
@@ -242,6 +244,7 @@ pub(super) fn SongMenu(
                     icon: rsx! { IconTrash2 { size: 16 } },
                     label: t.player_delete_from_library(),
                     tone: MenuTone::Danger,
+                    says_why: off.is_some(),
                     on_pick: move |()| on_decide.call(SongDecision::Remove),
                 }
             }
@@ -253,7 +256,7 @@ pub(super) fn SongMenu(
 mod tests {
     use super::*;
     use crate::components::simple::{click, element_with, listeners, resize, settle};
-    use crate::PlaybackStatus;
+    use crate::{PlaybackFailure, PlaybackStatus};
 
     /// Queue and Lyrics with their words, from the shortest language to the longest.
     const WORDS: [f64; 3] = [132.0, 159.0, 170.0];
@@ -350,7 +353,7 @@ mod tests {
     struct Now {
         offline_only: bool,
         being_kept: bool,
-        off: bool,
+        off: Option<DecisionOff>,
     }
 
     fn menu(track: PlayerTrack, given_up: GivenUp, now: Now) -> String {
@@ -450,12 +453,12 @@ mod tests {
         assert_eq!(entries(&html), 1, "{html}");
         assert!(!html.contains("Delete from Library"), "{html}");
         // The third button has no room in the bar any more.
-        for off in [false, true] {
+        for (off, faded) in [(None, 0), (Some(DecisionOff::Away), 2)] {
             let now = Now { off, ..Now::default() };
             let html = menu(new.clone(), GivenUp::ThirdChoice, now);
             assert_eq!(entries(&html), 2, "{html}");
             assert!(html.contains("Favorite &#38;\u{a0}keep"), "{html}");
-            assert_eq!(html.matches("disabled=true").count(), usize::from(off), "{html}");
+            assert_eq!(html.matches("aria-disabled=true").count(), faded, "{html}");
         }
         let html = menu(own, GivenUp::Inspector, Now::default());
         assert!(html.contains("Track Inspector"), "{html}");

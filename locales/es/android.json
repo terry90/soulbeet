@@ -228,6 +228,7 @@
   "android_widget_tap_play_resume": "Toca Reproducir para continuar",
   "android_widget_star": "Favorito",
   "android_widget_starred": "En favoritos",
+  "android_widget_not_reached": "El dispositivo no responde",
   "android_notif_channel_shared_music": "Música compartida",
   "android_notif_channel_shared_music_desc": "Avisos cuando alguien de tu hogar comparte música contigo",
   "android_notif_tap_view_shared": "Toca para ver la música compartida",

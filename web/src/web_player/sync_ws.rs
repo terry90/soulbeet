@@ -35,7 +35,7 @@ use super::music_server;
 use super::studio_context::WebStudioContext;
 use super::types::AcquireTrackState;
 #[cfg(feature = "web")]
-use super::{ConnectSignals, PlaybackSignals};
+use super::PlaybackSignals;
 
 /// Side effects run only after releasing the acquisition and device signal borrows.
 #[derive(Debug)]
@@ -213,12 +213,10 @@ pub(super) fn use_downloads_and_state_sync_ws(
     auth: Auth,
     studio: WebStudioContext,
     playback: PlaybackSignals,
-    connect: ConnectSignals,
     player_ctx: PlayerContext,
     auto_download_signal: Signal<Option<shared::download::AutoDownloadEvent>>,
 ) {
     let player_state = playback.player_state;
-    let mut local_backup = connect.local_backup;
     let downloads = studio.downloads;
     let downloads_loaded = studio.downloads_loaded;
     let outdated = studio.outdated;
@@ -620,25 +618,16 @@ pub(super) fn use_downloads_and_state_sync_ws(
                         return;
                     }
                     if let Some(ref patch) = curation_patch {
-                        let removed_upcoming =
-                            s.apply_remote_curation_patch(player_state, patch);
-                        if patch.dropped == Some(true) {
-                            let sid = patch.song_id.trim();
-                            if !sid.is_empty() {
-                                let is_remote =
-                                    player_state.peek().remote_device_id.is_some();
-                                if is_remote {
-                                    if let Some(ref mut backup) = *local_backup.write() {
-                                        backup.state.remove_upcoming_track_from_queue(
-                                            sid,
-                                            &mut backup.position_secs,
-                                            &mut backup.duration_secs,
-                                        );
-                                    }
-                                } else if removed_upcoming {
-                                    player_ctx.remove_upcoming_track_from_queue(sid);
-                                }
-                            }
+                        s.apply_remote_curation_patch(player_state, patch);
+                        // The rows of a controlled device wait for the device itself, and the
+                        // player that waits here catches up when control ends.
+                        let leaves = {
+                            let st = player_state.peek();
+                            let here = patch.dropped == Some(true) && st.remote_device_id.is_none();
+                            here.then(|| st.without_dropped(patch.song_id.trim())).flatten()
+                        };
+                        if let Some(command) = leaves {
+                            player_ctx.dispatch(command);
                         }
                     }
                     s.applied_revisions.write().set(domain, rev);

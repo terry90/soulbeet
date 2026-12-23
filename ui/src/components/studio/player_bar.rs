@@ -16,7 +16,7 @@ use crate::{
     PlayerTrack, PlayingBars, RepeatMode, SongDecision, StarStrip, StarStripSize,
 };
 
-use super::discovery_decision::DecisionRuler;
+use super::discovery_decision::{use_pressed_on, DecisionRuler};
 use super::now_playing::NowPlayingSheet;
 use super::palette_key::{use_palette_key, PaletteKey};
 use super::playback_failure::{
@@ -24,7 +24,7 @@ use super::playback_failure::{
     DOUBLE_CLICK_MS,
 };
 use super::wide_bar::{BarRuler, DrawerButtons, GivenUp, SongMenu, CHOICES, COLUMNS};
-use super::{is_off, DecisionSize, DiscoveryDecision, DrawerTab};
+use super::{use_decision_off, DecisionOff, DecisionSize, DiscoveryDecision, DrawerTab};
 
 pub(super) fn repeat_aria_label(mode: RepeatMode, t: Translator) -> &'static str {
     match mode {
@@ -682,6 +682,44 @@ pub fn ConnectEqBars(#[props(default = "h-3")] height: &'static str) -> Element 
     rsx! { PlayingBars { bar: "w-[2px]", class: "gap-[2px] {height}" } }
 }
 
+/// The two ways back to this device while another one is controlled.
+#[component]
+fn BackHereButtons(
+    /// A device is controlled.
+    leaves: bool,
+    /// The music is not here.
+    plays_here: bool,
+    on_control_device: Option<EventHandler<Option<String>>>,
+    on_claim_active_device: Option<EventHandler<()>>,
+    on_close: EventHandler<()>,
+) -> Element {
+    let t = use_i18n();
+    rsx! {
+        if let Some(control) = on_control_device.filter(|_| leaves) {
+            button {
+                r#type: "button",
+                class: "h-7 px-2 rounded-full border border-beet-border-strong bg-beet-surface text-[11px] font-medium text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer transition-colors",
+                onclick: move |_| {
+                    control.call(None);
+                    on_close.call(());
+                },
+                "{t.player_local()}"
+            }
+        }
+        if let Some(claim) = on_claim_active_device.filter(|_| plays_here) {
+            button {
+                r#type: "button",
+                class: "h-7 px-2.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[11px] font-semibold hover:brightness-105 cursor-pointer transition-[filter]",
+                onclick: move |_| {
+                    claim.call(());
+                    on_close.call(());
+                },
+                "{t.player_play_here()}"
+            }
+        }
+    }
+}
+
 /// Shared Connect device switcher body used inside both the desktop popover and the mobile sheet.
 #[component]
 fn ConnectDeviceListBody(
@@ -732,6 +770,17 @@ fn ConnectDeviceListBody(
                 } else {
                     p { class: "text-[12px] text-beet-text-tertiary py-2",
                         "{t.player_connect_connecting()}"
+                    }
+                }
+                if has_remote_controlled {
+                    div { class: "flex items-center justify-end gap-1",
+                        BackHereButtons {
+                            leaves: true,
+                            plays_here: true,
+                            on_control_device,
+                            on_claim_active_device,
+                            on_close,
+                        }
                     }
                 }
             } else {
@@ -874,42 +923,14 @@ fn ConnectDeviceListBody(
                                                     }
                                                 }
                                                 div { class: "flex items-center gap-1 shrink-0",
-                                                    if has_remote_controlled {
-                                                        if let Some(cb) = &on_control_device {
-                                                            {
-                                                                let cb = *cb;
-                                                                rsx! {
-                                                                    button {
-                                                                        r#type: "button",
-                                                                        class: "h-7 px-2 rounded-full border border-beet-border-strong bg-beet-surface text-[11px] font-medium text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer transition-colors",
-                                                                        onclick: move |_| {
-                                                                            cb.call(None);
-                                                                            on_close.call(());
-                                                                        },
-                                                                        "{t.player_local()}"
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
+                                                    BackHereButtons {
+                                                        leaves: has_remote_controlled,
+                                                        plays_here: !dev.is_active || has_remote_controlled,
+                                                        on_control_device,
+                                                        on_claim_active_device,
+                                                        on_close,
                                                     }
-                                                    if !dev.is_active || has_remote_controlled {
-                                                        if let Some(cb) = &on_claim_active_device {
-                                                            {
-                                                                let cb = *cb;
-                                                                rsx! {
-                                                                    button {
-                                                                        r#type: "button",
-                                                                        class: "h-7 px-2.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[11px] font-semibold hover:brightness-105 cursor-pointer transition-[filter]",
-                                                                        onclick: move |_| {
-                                                                            cb.call(());
-                                                                            on_close.call(());
-                                                                        },
-                                                                        "{t.player_play_here()}"
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                    } else {
+                                                    if dev.is_active && !has_remote_controlled {
                                                         span { class: "tabular-nums-mono text-[10px] font-semibold text-beet-leaf-text px-1.5 py-0.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/30",
                                                             "{t.player_connect_active_badge()}"
                                                         }
@@ -1094,6 +1115,7 @@ pub fn StudioPlayerBar(
         }
     }
     let mut failed_art = use_signal(|| None::<String>);
+    let pressed_on = use_pressed_on();
 
     let current = state.current_track.clone();
     let has_track = current.is_some();
@@ -1143,7 +1165,7 @@ pub fn StudioPlayerBar(
 
     let is_remote_mode = remote_banner_info.is_some();
     let away = state.remote_away;
-    let off = current.as_ref().is_some_and(|track| is_off(player, track));
+    let off = use_decision_off(current.as_ref().map(|track| DecisionSong::from(track).ids).unwrap_or_default());
     let notice = state.playback_notice().filter(|_| !is_remote_mode);
     let song_tools = !notice.is_some_and(PlaybackNotice::hides_song_tools);
     let action_beside_song = notice.is_some_and(PlaybackNotice::has_action);
@@ -1398,7 +1420,6 @@ pub fn StudioPlayerBar(
                                 size: DecisionSize::Finger,
                                 keeps_room: true,
                                 shortcuts: true,
-                                off,
                                 on_decide: move |decision| on_decide.call((track.clone(), decision)),
                             }
                         } else {
@@ -1413,6 +1434,7 @@ pub fn StudioPlayerBar(
                         icon: 18,
                         tooltip: t.player_play_pause_title(),
                         disabled: !has_track && state.queue.is_empty(),
+                        away,
                         class: "size-[44px] shrink-0 rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter,transform]",
                         on_toggle: move |_| player.toggle_play_pause(),
                         on_action: recover,
@@ -1496,7 +1518,16 @@ pub fn StudioPlayerBar(
             // ================================================================
             div { class: "hidden sm:flex items-center justify-between gap-2 w-full md:contents",
             // LEFT: Artwork, Title/Artist, decision or heart, rating and the song menu
-            div { class: "flex items-center gap-[12px] min-w-0 flex-1",
+            div {
+                class: "flex items-center gap-[12px] min-w-0 flex-1",
+                onpointerdown: {
+                    let song = current.as_ref().map(DecisionSong::from).unwrap_or_default();
+                    move |_| pressed_on.begins(&song)
+                },
+                onkeydown: {
+                    let song = current.as_ref().map(DecisionSong::from).unwrap_or_default();
+                    move |evt: KeyboardEvent| pressed_on.begins_by_key(&evt, &song)
+                },
                 // Cover Art (44px on tablet, 52px on desktop)
                 button {
                     r#type: "button",
@@ -1539,7 +1570,21 @@ pub fn StudioPlayerBar(
                 // Track Meta
                 if let Some(track) = current.clone() {
                     {
-                        let track_rate_inline = track.clone();
+                        let song = DecisionSong::from(&track);
+                        let rate = {
+                            let (track, song) = (track.clone(), song.clone());
+                            move |rating| {
+                                if pressed_on.counts_for(&song) && DecisionOff::takes_a_press(off) {
+                                    on_rate.call((track.clone(), rating));
+                                }
+                            }
+                        };
+                        let ask_to_rate = rate.clone();
+                        let decide_in_menu = move |decision| {
+                            if pressed_on.counts_for(&song) && DecisionOff::takes_a_press(off) {
+                                decide.call(decision);
+                            }
+                        };
                         let artist_for_click = track.artist.clone();
                         let rating_open = rating_popover_open();
 
@@ -1660,6 +1705,7 @@ pub fn StudioPlayerBar(
                                                 t.player_rate_track(&track.title)
                                             },
                                             aria_expanded: if rating_open { "true" } else { "false" },
+                                            aria_disabled: off.map(|_| "true"),
                                             title: if track.rating > 0 {
                                                 t.player_rated_tooltip(track.rating)
                                             } else {
@@ -1670,9 +1716,14 @@ pub fn StudioPlayerBar(
                                             } else {
                                                 "inline-flex items-center justify-center w-[28px] h-[28px] rounded-[6px] border border-transparent hover:border-beet-border-default hover:bg-beet-surface-high text-beet-text-tertiary hover:text-beet-gold cursor-pointer transition-colors"
                                             },
-                                            onclick: move |evt| {
+                                            class: "aria-disabled:opacity-40 aria-disabled:cursor-default",
+                                            onclick: move |evt: MouseEvent| {
                                                 evt.stop_propagation();
-                                                rating_popover_open.toggle();
+                                                if off.is_some() {
+                                                    ask_to_rate(track.rating);
+                                                } else {
+                                                    rating_popover_open.toggle();
+                                                }
                                             },
                                             IconStar { size: 12, filled: track.rating > 0 }
                                             if track.rating > 0 {
@@ -1695,11 +1746,11 @@ pub fn StudioPlayerBar(
                                                 StarStrip {
                                                     rating: track.rating,
                                                     size: StarStripSize::Compact,
-                                                    disabled: off,
+                                                    off,
                                                     allow_clear: true,
                                                     aria_label: t.player_rate_track(&track.title),
                                                     on_rate: move |r| {
-                                                        on_rate.call((track_rate_inline.clone(), r));
+                                                        rate(r);
                                                         rating_popover_open.set(false);
                                                     },
                                                 }
@@ -1711,7 +1762,7 @@ pub fn StudioPlayerBar(
                                         open: song_menu_open,
                                         given_up: given_up(),
                                         off,
-                                        on_decide: decide,
+                                        on_decide: decide_in_menu,
                                         on_share,
                                         on_add_to_playlist,
                                         on_inspect: move |()| open_inspector(),
@@ -1757,7 +1808,8 @@ pub fn StudioPlayerBar(
                         aria_label: "{t.player_previous_track()}",
                         title: "{t.player_previous_shortcut()}",
                         disabled: !has_track,
-                        class: "w-[36px] h-[36px] md:w-[32px] md:h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
+                        aria_disabled: away.then_some("true"),
+                        class: "aria-disabled:opacity-40 aria-disabled:cursor-default w-[36px] h-[36px] md:w-[32px] md:h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
                         onclick: move |_| player.previous(),
                         IconSkipBack { size: 16 }
                     }
@@ -1771,6 +1823,7 @@ pub fn StudioPlayerBar(
                         icon: 17,
                         tooltip: t.player_play_pause_shortcut(),
                         disabled: !has_track && state.queue.is_empty(),
+                        away,
                         class: if action_beside_song {
                             "w-[40px] h-[40px] rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 cursor-pointer transition-[filter,transform] lg:invisible"
                         } else {
@@ -1792,8 +1845,9 @@ pub fn StudioPlayerBar(
                         r#type: "button",
                         aria_label: "{t.player_next_track()}",
                         title: "{t.player_next_shortcut()}",
-                        disabled: !has_track || away,
-                        class: "w-[36px] h-[36px] md:w-[32px] md:h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
+                        disabled: !has_track,
+                        aria_disabled: away.then_some("true"),
+                        class: "aria-disabled:opacity-40 aria-disabled:cursor-default w-[36px] h-[36px] md:w-[32px] md:h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
                         onclick: move |_| player.next(),
                         IconSkipForward { size: 16 }
                     }
@@ -2010,7 +2064,12 @@ pub fn StudioPlayerBar(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
+    use dioxus::core::ElementId;
+
     use super::*;
+    use crate::components::simple::testing;
 
     #[test]
     fn compute_hover_pct_clamps_and_handles_invalid_inputs() {
@@ -2124,17 +2183,16 @@ mod tests {
         dioxus_ssr::render(&dom)
     }
 
+    type Heard = Rc<RefCell<Vec<String>>>;
+
     /// The bar and the full player while a TV plays a song that waits in Discovery.
-    fn render_controlled(away: bool, dropped: &'static str) -> String {
+    fn controlled(away: bool, dropped: &'static str) -> (VirtualDom, Vec<ElementId>, Heard) {
+        let heard = Heard::default();
         let mut dom = VirtualDom::new_with_props(
-            |(away, dropped): (bool, &'static str)| {
+            |(away, dropped, heard): (bool, &'static str, Heard)| {
                 let state = use_signal(|| {
                     let mut s = crate::PlayerState::default();
-                    s.current_track = Some(PlayerTrack {
-                        id: "song".into(),
-                        is_discovery: true,
-                        ..Default::default()
-                    });
+                    s.current_track = Some(pick("song"));
                     s.remote_device_id = Some("tv".into());
                     s.remote_device_name = Some("Living room".into());
                     s.remote_away = away;
@@ -2152,23 +2210,177 @@ mod tests {
                     };
                     waiting.write().hide(item, crate::Removal::Drop)
                 });
+                let (decided, rated) = (heard.clone(), heard.clone());
                 use_context_provider(|| {
-                    crate::PlayerContext::new(state, pos, dur, offline, Callback::new(|_| {}))
+                    let sent = Callback::new(move |cmd: crate::PlayerCommand| {
+                        heard.borrow_mut().push(format!("{cmd:?}"));
+                    });
+                    crate::PlayerContext::new(state, pos, dur, offline, sent)
                 });
                 rsx! {
                     StudioPlayerBar {
                         active_drawer_tab: None,
                         on_toggle_drawer: |_| {},
-                        on_decide: |_| {},
-                        on_rate: |_| {},
+                        on_decide: move |(_, decision): (PlayerTrack, SongDecision)| {
+                            decided.borrow_mut().push(format!("{decision:?}"));
+                        },
+                        on_rate: move |(_, stars): (PlayerTrack, u8)| rated.borrow_mut().push(format!("{stars} stars")),
                         initial_mobile_sheet_open: true,
                     }
                 }
             },
-            (away, dropped),
+            (away, dropped, heard.clone()),
         );
-        dom.rebuild_in_place();
-        dioxus_ssr::render(&dom)
+        let buttons = testing::listeners(&mut dom, "click");
+        (dom, buttons, heard)
+    }
+
+    fn render_controlled(away: bool, dropped: &'static str) -> String {
+        dioxus_ssr::render(&controlled(away, dropped).0)
+    }
+
+    type Asked = Rc<RefCell<Vec<(String, SongDecision)>>>;
+
+    /// The bar with a song that waits in Discovery. A test changes it.
+    struct Bar {
+        dom: VirtualDom,
+        buttons: Vec<ElementId>,
+        asked: Asked,
+        state: Signal<crate::PlayerState>,
+        decisions: crate::Decisions,
+    }
+
+    fn pick(id: &str) -> PlayerTrack {
+        PlayerTrack { id: id.into(), is_discovery: true, ..Default::default() }
+    }
+
+    impl Bar {
+        fn new() -> Self {
+            type Handles = Rc<RefCell<Option<(Signal<crate::PlayerState>, crate::Decisions)>>>;
+            let (asked, handles) = (Asked::default(), Handles::default());
+            let mut dom = VirtualDom::new_with_props(
+                |(asked, handles): (Asked, Handles)| {
+                    let state = use_signal(|| {
+                        let mut state = crate::PlayerState::default();
+                        state.current_track = Some(pick("a"));
+                        state
+                    });
+                    let (pos, dur) = (use_signal(|| 0.0), use_signal(|| 0.0));
+                    let offline = crate::use_offline_only_memo(state);
+                    let decisions = crate::use_decisions_provider();
+                    crate::use_undo_host();
+                    use_context_provider(|| {
+                        crate::PlayerContext::new(state, pos, dur, offline, Callback::new(|_| {}))
+                    });
+                    use_hook(|| *handles.borrow_mut() = Some((state, decisions)));
+                    rsx! {
+                        StudioPlayerBar {
+                            active_drawer_tab: None,
+                            on_toggle_drawer: |_| {},
+                            on_decide: move |(track, decision): (PlayerTrack, SongDecision)| {
+                                asked.borrow_mut().push((track.id, decision));
+                            },
+                            on_rate: |_| {},
+                        }
+                    }
+                },
+                (asked.clone(), handles.clone()),
+            );
+            let buttons = testing::listeners(&mut dom, "click");
+            testing::settle(&mut dom);
+            let (state, decisions) = handles.take().unwrap();
+            Self { dom, buttons, asked, state, decisions }
+        }
+
+        fn shows(&mut self, id: &str) {
+            let mut state = self.state;
+            self.dom.in_scope(ScopeId::ROOT, || state.write().current_track = Some(pick(id)));
+            testing::settle(&mut self.dom);
+        }
+
+        fn click(&mut self, at: usize) -> Vec<(String, SongDecision)> {
+            testing::click(&mut self.dom, self.buttons[at]);
+            self.asked.take()
+        }
+    }
+
+    /// The bar of a phone and the wide one.
+    #[test]
+    fn a_press_counts_for_the_song_it_began_on_and_not_while_another_player_has_just_come() {
+        let count = Bar::new().buttons.len();
+        let drops: Vec<usize> = (0..count)
+            .filter(|at| Bar::new().click(*at).iter().any(|(_, asked)| *asked == SongDecision::Drop))
+            .collect();
+        assert_eq!(drops.len(), 2);
+        for at in drops {
+            let mut bar = Bar::new();
+            testing::finger_down(&mut bar.dom, bar.buttons[at]);
+            bar.shows("b");
+            assert_eq!(bar.click(at), []);
+            testing::finger_down(&mut bar.dom, bar.buttons[at]);
+            assert_eq!(bar.click(at), [("b".to_string(), SongDecision::Drop)]);
+
+            let decisions = bar.decisions;
+            bar.dom.in_scope(ScopeId::ROOT, || decisions.player_changed());
+            assert_eq!(bar.click(at), []);
+        }
+    }
+
+    /// Without a connection the list is empty, and control goes on.
+    #[test]
+    fn the_device_window_always_has_a_way_back_while_a_device_is_controlled() {
+        type Pressed = Rc<RefCell<Vec<&'static str>>>;
+        let open = |status: ConnectHubStatus, controlled: Option<&str>| {
+            let pressed = Pressed::default();
+            let mut dom = VirtualDom::new_with_props(
+                |(status, controlled, pressed): (ConnectHubStatus, Option<String>, Pressed)| {
+                    let state = use_signal(crate::PlayerState::default);
+                    let (pos, dur) = (use_signal(|| 0.0), use_signal(|| 0.0));
+                    let offline = crate::use_offline_only_memo(state);
+                    crate::use_undo_host();
+                    use_context_provider(|| {
+                        crate::PlayerContext::new(state, pos, dur, offline, Callback::new(|_| {}))
+                    });
+                    let play_here = pressed.clone();
+                    rsx! {
+                        StudioPlayerBar {
+                            active_drawer_tab: None,
+                            on_toggle_drawer: |_| {},
+                            on_decide: |_| {},
+                            on_rate: |_| {},
+                            initial_connect_open: true,
+                            connect_status: status,
+                            controlled_device_id: controlled,
+                            on_control_device: move |to: Option<String>| {
+                                pressed.borrow_mut().push(if to.is_none() { "local" } else { "another" });
+                            },
+                            on_claim_active_device: move |()| play_here.borrow_mut().push("play here"),
+                        }
+                    }
+                },
+                (status, controlled.map(str::to_string), pressed.clone()),
+            );
+            let buttons = testing::listeners(&mut dom, "click");
+            (dom, buttons, pressed)
+        };
+        for status in [ConnectHubStatus::Connecting, ConnectHubStatus::Unavailable] {
+            let (_, buttons, _) = open(status, Some("tv"));
+            let ways: Vec<&str> = (0..buttons.len())
+                .flat_map(|at| {
+                    let (mut dom, buttons, pressed) = open(status, Some("tv"));
+                    testing::click(&mut dom, buttons[at]);
+                    let ways = pressed.take();
+                    if !ways.is_empty() {
+                        assert!(!dioxus_ssr::render(&dom).contains(r#"role="dialog""#), "the window closes");
+                    }
+                    ways
+                })
+                .collect();
+            assert_eq!(ways, ["local", "play here", "local", "play here"], "the window and the sheet of a phone");
+
+            let (dom, ..) = open(status, None);
+            assert!(!dioxus_ssr::render(&dom).contains(">Local</button>"), "nothing to leave");
+        }
     }
 
     /// Another device shows the song it plays until it has carried out the Drop.
@@ -2187,34 +2399,67 @@ mod tests {
 
     #[test]
     fn while_the_controlled_device_is_away_every_button_stays_in_its_place_and_is_off() {
-        let tags = |html: &str| {
-            let mut tags: Vec<String> = html
-                .split("<button")
+        /// The names of the buttons in the order of the page, and whether they are off.
+        fn buttons(html: &str) -> Vec<(String, bool)> {
+            html.split("<button")
                 .skip(1)
-                .map(|rest| rest.split_once('>').unwrap().0.to_string())
-                .collect();
-            tags.sort();
-            tags
-        };
-        let is_off = |tag: &str| tag.contains("aria-disabled=\"true\"") || tag.contains("disabled=true");
-        let label = |tag: &str| tag.split("aria-label=\"").nth(1).and_then(|r| r.split('"').next()).map(str::to_string);
+                .map(|button| {
+                    let (tag, inside) = button.split_once('>').unwrap();
+                    assert!(!tag.contains(" disabled=true"), "it would lose the focus: {tag}");
+                    let name = match tag.split_once("aria-label=\"") {
+                        Some((_, rest)) => rest.split_once('"').unwrap().0,
+                        None => inside.split_once("</button>").unwrap().0,
+                    };
+                    (name.to_string(), tag.contains("aria-disabled=\"true\""))
+                })
+                .collect()
+        }
         let (here, away) = (render_controlled(false, "-"), render_controlled(true, "-"));
-
-        let labels = |html: &str| tags(html).iter().filter_map(|tag| label(tag)).collect::<Vec<_>>().len();
-        assert_eq!(tags(&here).len(), tags(&away).len(), "no button comes or goes");
-        assert_eq!(labels(&here), labels(&away));
-
         assert!(!here.contains("Reconnecting to"));
         assert!(away.contains("Reconnecting to Living room…"));
-        for word in ["Drop", "Keep", "Next track", "Rate 3"] {
-            let named = |html: &str| -> Vec<String> {
-                tags(html).into_iter().filter(|tag| label(tag).is_some_and(|l| l.contains(word))).collect()
-            };
-            let (before, now) = (named(&here), named(&away));
-            assert!(!now.is_empty(), "{word} is shown");
-            assert_eq!(before.len(), now.len(), "{word}");
-            assert!(before.iter().all(|tag| !is_off(tag)), "{word}: {before:?}");
-            assert!(now.iter().all(|tag| is_off(tag)), "{word}: {now:?}");
+
+        let (before, now) = (buttons(&here), buttons(&away));
+        let names = |buttons: &[(String, bool)]| {
+            buttons.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(names(&before), names(&now));
+        assert_eq!(before.iter().filter(|(_, off)| *off).count(), 0, "{before:?}");
+        let mut off: Vec<_> = now.into_iter().filter_map(|(name, off)| off.then_some(name)).collect();
+        off.sort();
+        off.dedup();
+        let fades = |word: &str| off.iter().any(|name| name.contains(word));
+        for word in ["Drop", "keep", "Keep", "Rate", "3", "Previous", "Play", "Next"] {
+            assert!(fades(word), "{word}: {off:?}");
+        }
+        for word in ["Lyrics", "Queue", "Devices", "Local", "Volume", "Mute"] {
+            assert!(!fades(word), "{word}: {off:?}");
+        }
+    }
+
+    #[test]
+    fn a_press_is_answered_while_the_device_is_away_and_not_for_a_song_that_leaves() {
+        let presses = |away: bool, dropped: &'static str| -> Vec<String> {
+            (0..controlled(away, dropped).1.len())
+                .flat_map(|at| {
+                    let (mut dom, buttons, heard) = controlled(away, dropped);
+                    testing::click(&mut dom, buttons[at]);
+                    heard.take()
+                })
+                .collect()
+        };
+        let here = presses(false, "-");
+        for (word, times) in [("Drop", 3), ("Keep", 3), ("Previous", 2), ("TogglePlayPause", 3), ("Next", 2), ("3 stars", 1)] {
+            assert_eq!(here.iter().filter(|heard| *heard == word).count(), times, "{word}: {here:?}");
+        }
+        // The star of the wide bar opens its five stars only while they can be chosen.
+        let mut away = presses(true, "-");
+        let star = away.iter().position(|heard| heard == "0 stars").expect("the star answers");
+        away.remove(star);
+        assert_eq!(away, here);
+
+        let leaving = presses(false, "song");
+        for word in ["Drop", "Keep", "FavoriteAndKeep", "3 stars", "0 stars"] {
+            assert!(!leaving.iter().any(|heard| heard == word), "{word}: {leaving:?}");
         }
     }
 

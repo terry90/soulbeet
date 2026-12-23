@@ -228,6 +228,7 @@
   "android_widget_tap_play_resume": "Touchez Lecture pour reprendre",
   "android_widget_star": "Favori",
   "android_widget_starred": "En favori",
+  "android_widget_not_reached": "Appareil injoignable",
   "android_notif_channel_shared_music": "Musique partagée",
   "android_notif_channel_shared_music_desc": "Alertes lorsqu'un proche partage de la musique avec vous",
   "android_notif_tap_view_shared": "Touchez pour voir la musique partagée",

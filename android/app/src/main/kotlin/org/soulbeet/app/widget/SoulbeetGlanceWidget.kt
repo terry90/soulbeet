@@ -138,20 +138,20 @@ class SoulbeetGlanceWidgetReceiver : GlanceAppWidgetReceiver() {
     }
 }
 
+/** Opens the player, or the app when nothing plays. */
+internal fun openPlayerIntent(context: Context, hasSong: Boolean) = Intent(context, MainActivity::class.java).apply {
+    action = Intent.ACTION_VIEW
+    data = Uri.parse(if (hasSong) "soulbeet://now-playing" else "soulbeet://")
+    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+}
+
 @Composable
 internal fun SoulbeetWidgetContent(
     context: Context,
     snapshot: WidgetPlaybackSnapshot,
     widthDp: Int,
 ) {
-    val openAppIntent = Intent(context, MainActivity::class.java).apply {
-        action = Intent.ACTION_VIEW
-        data = Uri.parse(
-            if (snapshot.trackId.isNotBlank()) "soulbeet://now-playing" else "soulbeet://",
-        )
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-    }
-    val openAction = actionStartActivity(openAppIntent)
+    val openAction = actionStartActivity(openPlayerIntent(context, hasSong = snapshot.trackId.isNotBlank()))
     val signedOut = !snapshot.isSignedIn && snapshot.trackId.isBlank()
 
     Box(
@@ -213,7 +213,9 @@ internal fun SoulbeetWidgetContent(
                 context.getString(R.string.android_widget_ready_to_play)
             }
             val notice = snapshot.notice
-            val displaySubtitle = if (notice != null) {
+            val displaySubtitle = if (snapshot.notReached) {
+                context.getString(R.string.android_widget_not_reached)
+            } else if (notice != null) {
                 context.getString(notice.label)
             } else if (hasTrack) {
                 snapshot.artist.ifBlank { context.getString(R.string.android_widget_your_library) }
@@ -300,13 +302,22 @@ internal fun SoulbeetWidgetContent(
                             text = displaySubtitle,
                             style = TextStyle(
                                 color = ColorProvider(
-                                    if (notice is PlaybackNotice.Failed) WidgetCrimsonText else WidgetTextSecondary,
+                                    if (snapshot.notReached || notice is PlaybackNotice.Failed) {
+                                        WidgetCrimsonText
+                                    } else {
+                                        WidgetTextSecondary
+                                    },
                                 ),
                                 fontSize = 12.sp,
                             ),
                             maxLines = 1,
                             modifier = GlanceModifier.semantics {
-                                contentDescription = notice?.let { context.getString(it.detail) } ?: displaySubtitle
+                                contentDescription = when {
+                                    snapshot.notReached && snapshot.deviceName.isNotBlank() ->
+                                        context.getString(R.string.player_connect_not_reached, snapshot.deviceName)
+                                    snapshot.notReached || notice == null -> displaySubtitle
+                                    else -> context.getString(notice.detail)
+                                }
                             },
                         )
                     }

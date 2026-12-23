@@ -228,6 +228,7 @@
   "android_widget_tap_play_resume": "Tippe auf Abspielen zum Fortsetzen",
   "android_widget_star": "Favorit",
   "android_widget_starred": "Favorit",
+  "android_widget_not_reached": "Gerät nicht erreichbar",
   "android_notif_channel_shared_music": "Geteilte Musik",
   "android_notif_channel_shared_music_desc": "Hinweise, wenn Haushaltsmitglieder Musik mit dir teilen",
   "android_notif_tap_view_shared": "Tippen, um geteilte Musik anzusehen",

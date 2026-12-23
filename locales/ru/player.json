@@ -78,6 +78,7 @@
   "player.connect_reconnecting": "{device}: переподключение…",
   "player.connect_not_reached": "{device} не отвечает. Ничего не изменено.",
   "player.connect_lost": "Связь с {device} потеряна. Управление снова здесь.",
+  "player.connect_back_here": "Управление снова здесь.",
   "player.keep": "Оставить",
   "player.drop": "Убрать",
   "player.favorite_and_keep": "В избранное и оставить",

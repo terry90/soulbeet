@@ -428,6 +428,8 @@ mod tests {
         let offline_only = ui::use_offline_only_memo(state);
         let collections = super::super::collections::use_collections();
         let undo = ui::use_undo_host();
+        let decisions = ui::use_decisions_provider();
+        let taken_music = ui::use_taken_music(state);
         let slot = use_context::<Slot>();
         use_hook(move || {
             let (mpv, commands) = mpsc::channel(64);
@@ -438,12 +440,12 @@ mod tests {
                 selected_artist_id share_modal share_submitting
                 playlist_mutating search_seed_query active_drawer inspected_track cmdk_open
                 mini_player_open mini_window mini_gen telemetry sync_status cache_stats playlists
-                contextual_mixes discovery_progress in_flight_triage optimistic_kept
+                contextual_mixes discovery_progress devices_open
                 discovery_generating discovery_progress_label discovery_progress_pct
                 discovery_refresh_error discovery_poll_gen acquiring_tracks
                 active_acquire_requests pending_acquire_events downloading_albums
                 transfers_snapshot connect_devices controlled_device_id saved_local_player
-                remote_queue_offset auto_control_dismissed_for last_seen_active_device_id
+                remote_queue_offset told_curation left_devices last_seen_device
                 guard_modal_track guard_preview guard_loading inspector_sound_profile
                 inspector_sound_profile_song_id inspector_sound_profile_loading
                 inspector_sound_profile_error inspector_sound_profile_offline
@@ -462,6 +464,8 @@ mod tests {
                 pending_drops: Signal::new(ui::PendingDropQueue::default()),
                 collections: collections,
                 undo: undo,
+                decisions: decisions,
+                taken_music: taken_music,
                 connect_status: Signal::new(ui::ConnectHubStatus::Connecting),
                 notices: notices,
                 mpv_cmd_tx: Signal::new(Some(mpv)),

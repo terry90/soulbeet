@@ -5,6 +5,7 @@ import androidx.glance.GlanceId
 import androidx.glance.action.ActionParameters
 import androidx.glance.action.actionParametersOf
 import androidx.glance.appwidget.action.ActionCallback
+import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import java.time.Duration
@@ -29,6 +30,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
+import org.soulbeet.app.data.DeleteGuardPreviewUi
 import org.soulbeet.app.widget.SoulbeetWidgetUpdater
 import org.soulbeet.app.widget.WidgetContextAction
 import org.soulbeet.app.widget.WidgetNextAction
@@ -37,7 +39,6 @@ import org.soulbeet.app.widget.WidgetPlaybackSnapshot
 import org.soulbeet.app.widget.WidgetSong
 import org.soulbeet.core.FfiConnectCommand
 import org.soulbeet.core.FfiConnectDevice
-import org.soulbeet.core.FfiConnectQueueItem
 import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiCurationPatch
@@ -48,6 +49,7 @@ import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.SongDecisionLock.Companion.NEXT_SONG_LOCK_MS
+import org.soulbeet.media.SoulbeetMediaRepository
 
 /** Drop, Keep, the favorite, the stars and Undo while this phone controls a TV. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -78,30 +80,7 @@ class RemoteDecisionTest {
     }
 
     private fun snapshot(queue: List<String>, at: Int = 0, pending: Boolean = true, playing: Boolean = true) =
-        FfiPlaybackSnapshot(
-            songId = queue.getOrNull(at),
-            title = queue.getOrNull(at),
-            artist = "Artist",
-            album = "Album",
-            coverArtId = null,
-            isPlaying = playing,
-            positionMs = 10_000uL,
-            durationMs = 180_000uL,
-            queueSongIds = queue,
-            queueEndless = emptyList(),
-            queueIndex = at.toUInt(),
-            queueWindowStart = 0u,
-            volume = 0.8f,
-            isPendingDiscovery = pending,
-            updatedAtUnix = 1_000L,
-            updatedAtMs = 1_000_000L,
-            shuffle = false,
-            repeatMode = FfiConnectRepeatMode.OFF,
-            muted = false,
-            queueTracks = queue.map { FfiConnectQueueItem(it, it, "Artist", "Album", null, 180_000uL) },
-            queueTracksOffset = 0u,
-            endless = false,
-        )
+        remoteSnapshot(queue, at, pending, playing)
 
     private fun device(id: String, name: String, shown: FfiPlaybackSnapshot?) =
         FfiConnectDevice(id, name, FfiDevicePlatform.ANDROID, id == "tv", 1_000L, shown)
@@ -119,6 +98,7 @@ class RemoteDecisionTest {
     private fun controlTv(shown: FfiPlaybackSnapshot) {
         tvShows(shown)
         vm.selectRemoteDeviceToControl("tv")
+        ShadowSystemClock.advanceBy(Duration.ofMillis(NEXT_SONG_LOCK_MS))
         assertTrue(vm.uiState.value.isRemoteControlling)
     }
 
@@ -256,7 +236,7 @@ class RemoteDecisionTest {
         )
 
         vm.switchToLocalControl()
-        runCurrent()
+        passes(NEXT_SONG_LOCK_MS)
         vm.updateUiStateForTest { it.copy(playback = MediaPlaybackUiState(currentTrackId = "a")) }
         press(SongDecision.FAVORITE)
         runCurrent()
@@ -420,6 +400,64 @@ class RemoteDecisionTest {
         press(SongDecision.DROP)
         runCurrent()
         assertEquals(listOf("tv" to FfiConnectCommand.RemoveFromQueue(0u, "a")), sent)
+    }
+
+    @Test
+    fun theTvStaysOnTheScreenWhenTheBreakIsSeenBeforeItIsHeard() = controlling {
+        controlTv(snapshot(listOf("a")))
+        vm.updateUiStateForTest { it.copy(connectState = offline) }
+        vm.onConnectStateUpdated(offline)
+        assertEquals("Living room", vm.uiState.value.awayDevice?.name)
+        assertEquals("a", song.trackId)
+    }
+
+    @Test
+    fun aTvThatIsBackIsStillAwayUntilItSaysWhatItPlays() = controlling {
+        controlTv(snapshot(listOf("a", "b")))
+        val pc = device("pc", "Studio", null)
+        vm.onConnectStateUpdated(online(pc))
+        val before = vm.uiState.value
+        passes(DEVICE_RETURNS_WITHIN_MS - 1)
+
+        val silent = online(device("tv", "Living room", null), pc)
+        vm.onConnectStateUpdated(silent)
+        passes(SILENT_DEVICE_COUNTS_AFTER_MS - 1)
+        val meanwhile = vm.uiState.value
+        assertEquals("the same song stays", before.effectivePlayback, meanwhile.effectivePlayback)
+        assertEquals("Living room", meanwhile.awayDevice?.name)
+        assertTrue(meanwhile.isDecisionOff(song))
+        assertTrue("it is in the list, so control does not end", meanwhile.isRemoteControlling)
+
+        tvShows(snapshot(listOf("a", "b")))
+        assertEquals(null, vm.uiState.value.awayDevice)
+        assertFalse(vm.uiState.value.isDecisionOff(song))
+
+        // One that never played has nothing to say, and is no device that is away.
+        vm.selectRemoteDeviceToControl("pc")
+        vm.onConnectStateUpdated(silent)
+        assertEquals(null, vm.uiState.value.awayDevice)
+        assertEquals("pc", vm.uiState.value.controlledDevice?.deviceId)
+    }
+
+    @Test
+    fun aDeletionAskedAboutBeforeTheBreakIsNotConfirmedDuringIt() = controlling {
+        val asked = DeleteGuardPreviewUi(
+            songId = "a", trackTitle = "a", trackArtist = "Artist", isPendingDiscovery = false,
+            discoveryTrackId = null, canDelete = true, soleOwner = true, otherListeners = emptyList(),
+            ownPlaylists = emptyList(), blockReason = null,
+        )
+        val shown = snapshot(listOf("a", "b"), pending = false)
+        controlTv(shown)
+        vm.onConnectStateUpdated(offline)
+        vm.confirmGuardedRemoval(asked)
+        runCurrent()
+        assertEquals("Couldn’t reach Living room. Nothing was changed.", notice?.message)
+        assertEquals(emptyList<Any>(), vm.uiState.value.removals)
+
+        tvShows(shown)
+        vm.confirmGuardedRemoval(asked)
+        assertEquals(listOf("a"), vm.uiState.value.removals.map { it.trackId })
+        assertEquals(emptyList<FfiOutboxMutation>(), core.enqueuedMutations)
     }
 
     @Test
@@ -646,6 +684,21 @@ class RemoteDecisionTest {
         passes(NEXT_SONG_LOCK_MS)
         assertTrue("nothing goes to a device that is away", sent.isEmpty())
         assertEquals(1, core.enqueuedMutations.size)
+    }
+
+    @Test
+    fun theWidgetGoesOnWithTheTvWhenTheAppIsClosed() = controlling {
+        controlTv(snapshot(listOf("a", "b")))
+        runCurrent()
+        ViewModelStore().apply { put("screen", vm) }.clear()
+        runCurrent()
+        assertEquals("a", ControlledPlayer.current.value?.playback?.currentTrackId)
+        assertTrue(SoulbeetMediaRepository.shared.playbackState.value.isRemoteControlling)
+
+        vm = models.own(MainViewModel(app))
+        runCurrent()
+        assertNull("the new screen says what it controls", ControlledPlayer.current.value)
+        assertFalse(SoulbeetMediaRepository.shared.playbackState.value.isRemoteControlling)
     }
 
     @Test

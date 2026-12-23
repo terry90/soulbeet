@@ -131,6 +131,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.soulbeet.app.AlbumDeletionUi
 import org.soulbeet.app.PinDownloadProgress
+import org.soulbeet.app.DecisionOff
 import org.soulbeet.app.DecisionSong
 import org.soulbeet.app.LocalSongDecisions
 import org.soulbeet.app.R
@@ -921,11 +922,11 @@ fun StarStrip(
     onRate: (Int) -> Unit,
     modifier: Modifier = Modifier,
     buttonSize: Dp = 48.dp,
-    enabled: Boolean = true,
+    off: DecisionOff? = null,
 ) {
     val colors = LocalSoulbeetColors.current
     Row(
-        modifier = modifier.alpha(if (enabled) 1f else SWITCHED_OFF_ALPHA),
+        modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -933,8 +934,8 @@ fun StarStrip(
             val filled = star <= rating
             IconButton(
                 onClick = { onRate(if (star == rating) 0 else star) },
-                enabled = enabled,
-                modifier = Modifier.size(buttonSize),
+                enabled = off != DecisionOff.LEAVING,
+                modifier = Modifier.size(buttonSize).switchedOff(off != null),
             ) {
                 Icon(
                     imageVector = if (filled) Icons.Filled.Star else Icons.Outlined.StarOutline,

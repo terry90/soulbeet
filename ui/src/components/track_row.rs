@@ -6,12 +6,12 @@ use soulbeet_i18n::{use_i18n, Locale, Translator};
 use super::album_row::{use_row_presses, AlbumHeart, AlbumRow, ALBUM_ROW_BUTTON};
 use crate::components::search::{InLibraryMark, ShowTransfersButton, SignPill};
 use crate::{
-    use_close_menu, AlbumFacts, DecisionSize, DecisionSong, DiscoveryDecision, IconAlertCircle,
-    IconChevronDown, IconChevronUp, IconClock, IconDisc3, IconHeart, IconInfo, IconListMusic,
-    IconListPlus, IconLoader, IconMusic, IconPlay, IconPlus, IconRefreshCw, IconShare2,
-    IconSlidersHorizontal, IconStar, IconTrash2, IconUser, IconWifiOff, MenuTone, PlayerTrack,
-    SongDecision, StarStrip, StarStripSize, StudioMenuButton, StudioMenuDivider, StudioMenuItem,
-    WaitingSongs,
+    use_close_menu, use_decision_off, AlbumFacts, DecisionOff, DecisionSize, DecisionSong,
+    DiscoveryDecision, IconAlertCircle, IconChevronDown, IconChevronUp, IconClock, IconDisc3,
+    IconHeart, IconInfo, IconListMusic, IconListPlus, IconLoader, IconMusic, IconPlay, IconPlus,
+    IconRefreshCw, IconShare2, IconSlidersHorizontal, IconStar, IconTrash2, IconUser, IconWifiOff,
+    MenuTone, PlayerTrack, SongDecision, StarStrip, StarStripSize, StudioMenuButton,
+    StudioMenuDivider, StudioMenuItem, WaitingSongs,
 };
 
 /// What a song says that is not in the library, beside its tone.
@@ -332,7 +332,7 @@ pub fn TrackRow(
     #[props(default)] state: TrackRowState,
     #[props(default)] track_number: Option<u32>,
     #[props(default)] on_play: Option<EventHandler<()>>,
-    /// The song of a row that can wait for a decision, and what its buttons ask for.
+    /// The song of the row, and what its buttons ask for while it waits for a decision.
     #[props(default)]
     song: Option<DecisionSong>,
     #[props(default)] on_decide: Option<EventHandler<SongDecision>>,
@@ -370,6 +370,7 @@ pub fn TrackRow(
     let menu_open = use_signal(|| false);
     let presses = use_row_presses();
     let mut picked = use_hook(|| CopyValue::new(None::<Vec<String>>));
+    let off = use_decision_off(song.as_ref().map(|song| song.ids.clone()).unwrap_or_default());
     if matches!(state, TrackRowState::PendingDiscovery { .. }) {
         picked.set(song.as_ref().map(|song| song.ids.clone()));
     }
@@ -537,6 +538,7 @@ pub fn TrackRow(
                     RateInMenu {
                         label: t.player_rate_track(&title),
                         rating: current_rating,
+                        off,
                         on_rate,
                     }
                 }),
@@ -625,7 +627,12 @@ pub fn TrackRow(
                             icon: rsx! { IconTrash2 { size: 16 } },
                             label: t.player_delete_from_library(),
                             tone: MenuTone::Danger,
-                            on_pick: move |()| drop_cb.call(()),
+                            says_why: off.is_some(),
+                            on_pick: move |()| {
+                                if DecisionOff::takes_a_press(off) {
+                                    drop_cb.call(());
+                                }
+                            },
                         }
                     }
                 }
@@ -670,7 +677,7 @@ pub fn TrackRow(
                         // Its circles end where the heart icons of the other songs do.
                         DiscoveryDecision { song, size: DecisionSize::Row, on_decide, class: "mr-[8px]" }
                     },
-                    None => rsx! { AlbumHeart { title, state, on_star, presses } },
+                    None => rsx! { AlbumHeart { title, state, off, on_star, presses } },
                 },
                 menu,
             }
@@ -883,6 +890,8 @@ pub fn TrackRow(
                                         t.track_row_favorite_track_aria(&title)
                                     },
                                     title: if is_starred { t.player_unfavorite_track() } else { t.player_favorite_track() },
+                                    aria_disabled: off.map(|_| "true"),
+                                    class: "aria-disabled:opacity-40 aria-disabled:cursor-default",
                                     class: if is_starred {
                                         "min-w-[36px] min-h-[36px] w-[36px] h-[36px] sm:min-w-[32px] sm:min-h-[32px] sm:w-[32px] sm:h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-accent-text hover:bg-beet-accent-surface transition-colors duration-150 cursor-pointer"
                                     } else {
@@ -890,7 +899,9 @@ pub fn TrackRow(
                                     },
                                     onclick: move |evt| {
                                         evt.stop_propagation();
-                                        star_cb.call(!is_starred);
+                                        if DecisionOff::takes_a_press(off) {
+                                            star_cb.call(!is_starred);
+                                        }
                                     },
                                     IconHeart { size: 16, filled: is_starred }
                                 }
@@ -1000,7 +1011,12 @@ pub fn TrackRow(
 
 /// The rating of a song, above the entries of its menu.
 #[component]
-fn RateInMenu(label: String, rating: u8, on_rate: EventHandler<u8>) -> Element {
+fn RateInMenu(
+    label: String,
+    rating: u8,
+    off: Option<DecisionOff>,
+    on_rate: EventHandler<u8>,
+) -> Element {
     let t = use_i18n();
     let close = use_close_menu();
     rsx! {
@@ -1016,6 +1032,7 @@ fn RateInMenu(label: String, rating: u8, on_rate: EventHandler<u8>) -> Element {
                 size: StarStripSize::Compact,
                 // The last star, not its target, ends where the line does.
                 class: "-mr-[calc((1.5rem-12px)/2)] [@media(hover:none)]:-mr-[calc((2.25rem-12px)/2)]",
+                off,
                 on_rate: move |next| {
                     close.call(());
                     on_rate.call(next);
@@ -1342,6 +1359,99 @@ mod tests {
         for (discovery, decides) in [(true, false), (false, true), (false, false)] {
             let html = render(Row { discovery, decides });
             assert!(!html.contains("data-decision"), "{html}");
+        }
+    }
+
+    /// The rows of a list while the TV that plays "there" cannot be reached.
+    #[test]
+    fn the_buttons_of_a_song_are_off_in_every_list_while_its_device_is_away() {
+        let render = |id: &'static str, discovery: bool, away: bool| {
+            let mut dom = VirtualDom::new_with_props(
+                |(id, discovery, away): (&'static str, bool, bool)| {
+                    let state = use_signal(|| {
+                        let mut state = crate::PlayerState::default();
+                        let track = PlayerTrack { id: "there".into(), ..Default::default() };
+                        state.hydrate_restored_session(vec![track], 0, crate::PlaybackStatus::Playing);
+                        state.remote_device_id = Some("tv".into());
+                        state.remote_away = away;
+                        state
+                    });
+                    let (pos, dur) = (use_signal(|| 0.0), use_signal(|| 0.0));
+                    let offline = crate::use_offline_only_memo(state);
+                    use_context_provider(|| {
+                        crate::PlayerContext::new(state, pos, dur, offline, Callback::new(|_| {}))
+                    });
+                    let track = PlayerTrack { id: id.into(), is_discovery: discovery, ..Default::default() };
+                    rsx! {
+                        TrackRow {
+                            title: "Paper Cranes",
+                            artist: "Vela Norte",
+                            state: TrackRowState::of(&track, false),
+                            song: DecisionSong::from(&track),
+                            on_decide: |_| {},
+                            on_star: |_| {},
+                        }
+                    }
+                },
+                (id, discovery, away),
+            );
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom).matches("aria-disabled=\"true\"").count()
+        };
+        for (id, discovery, away, off) in [
+            ("there", true, true, 3),
+            ("there", false, true, 1),
+            ("there", true, false, 0),
+            ("there", false, false, 0),
+            ("another", true, true, 0),
+            ("another", false, true, 0),
+        ] {
+            assert_eq!(render(id, discovery, away), off, "{id} discovery {discovery} away {away}");
+        }
+    }
+
+    #[test]
+    fn deleting_from_the_row_menu_is_off_while_the_device_of_the_song_is_away() {
+        use crate::components::simple::{click, click_and_find, listeners};
+        thread_local! {
+            static PRESSED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        }
+        for (away, off) in [(true, 1), (false, 0)] {
+            PRESSED.set(0);
+            let mut dom = VirtualDom::new_with_props(
+                |away: bool| {
+                    let track = PlayerTrack { id: "there".into(), ..Default::default() };
+                    let playing = track.clone();
+                    let state = use_signal(|| {
+                        let mut state = crate::PlayerState::default();
+                        state.hydrate_restored_session(vec![playing], 0, crate::PlaybackStatus::Playing);
+                        state.remote_device_id = Some("tv".into());
+                        state.remote_away = away;
+                        state
+                    });
+                    let (pos, dur) = (use_signal(|| 0.0), use_signal(|| 0.0));
+                    let offline = crate::use_offline_only_memo(state);
+                    use_context_provider(|| {
+                        crate::PlayerContext::new(state, pos, dur, offline, Callback::new(|_| {}))
+                    });
+                    rsx! {
+                        TrackRow {
+                            title: "Paper Cranes",
+                            artist: "Vela Norte",
+                            state: TrackRowState::of(&track, false),
+                            song: DecisionSong::from(&track),
+                            on_drop: |_| PRESSED.set(PRESSED.get() + 1),
+                        }
+                    }
+                },
+                away,
+            );
+            let dots = *listeners(&mut dom, "click").last().unwrap();
+            let entries = click_and_find(&mut dom, dots, "click");
+            let html = dioxus_ssr::render(&dom);
+            assert_eq!(html.matches("aria-disabled=\"true\"").count(), off, "{html}");
+            click(&mut dom, *entries.last().unwrap());
+            assert_eq!(PRESSED.get(), 1, "the answer says why nothing is deleted");
         }
     }
 

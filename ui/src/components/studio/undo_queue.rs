@@ -82,25 +82,41 @@ impl PendingDropItem {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PendingDropQueue(Vec<(PendingDropItem, Removal)>);
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PendingDropQueue(Vec<Waiting>);
+
+#[derive(Debug, Clone, PartialEq)]
+struct Waiting {
+    item: PendingDropItem,
+    removal: Removal,
+    /// Where it stood in the queue here, if it was dropped on another device and then left this one.
+    place: Option<QueueCut>,
+}
 
 impl PendingDropQueue {
     pub fn hide(&mut self, item: PendingDropItem, removal: Removal) {
         if !self.waits(&item) {
-            self.0.push((item, removal));
+            self.0.push(Waiting { item, removal, place: None });
         }
     }
 
-    pub fn show(&mut self, item: &PendingDropItem) {
-        self.0.retain(|(other, _)| other != item);
+    /// Gives back the place that [`Self::keep_place`] has remembered.
+    pub fn show(&mut self, item: &PendingDropItem) -> Option<QueueCut> {
+        let at = self.0.iter().position(|other| other.item == *item)?;
+        self.0.remove(at).place
+    }
+
+    pub fn keep_place(&mut self, id: &str, place: QueueCut) {
+        if let Some(waiting) = self.0.iter_mut().find(|other| other.item.ids().any(|own| own == id)) {
+            waiting.place = Some(place);
+        }
     }
 
     /// The newest Drop that can still be taken back, also while the notice of another action lies
     /// in front of it, and the title of its song.
     pub fn open_drop(&self, undo: UndoHost) -> Option<(UndoNotice, &str)> {
-        let mut drops = self.0.iter().rev().filter(|(_, removal)| *removal == Removal::Drop);
-        drops.find_map(|(item, _)| Some((undo.peek(&item.undo_key())?, item.title.as_str())))
+        let mut drops = self.0.iter().rev().filter(|other| other.removal == Removal::Drop);
+        drops.find_map(|other| Some((undo.peek(&other.item.undo_key())?, other.item.title.as_str())))
     }
 
     /// The song, by either ID, can still be brought back or is on its way.
@@ -113,13 +129,13 @@ impl PendingDropQueue {
         let item = PendingDropItem::from(track);
         self.0
             .iter()
-            .filter(|(_, removal)| *removal != Removal::Hide)
-            .any(|(other, _)| other.ids().any(|id| item.ids().any(|own| own == id)))
+            .filter(|other| other.removal != Removal::Hide)
+            .any(|other| other.item.ids().any(|id| item.ids().any(|own| own == id)))
     }
 
     /// The hidden song with this library or Discovery ID.
     pub fn find(&self, id: &str) -> Option<&PendingDropItem> {
-        self.0.iter().map(|(item, _)| item).find(|item| item.ids().any(|own| own == id))
+        self.0.iter().map(|other| &other.item).find(|item| item.ids().any(|own| own == id))
     }
 
     pub fn is_hidden(&self, id: &str) -> bool {
@@ -127,7 +143,7 @@ impl PendingDropQueue {
     }
 
     pub fn hidden_ids(&self) -> impl Iterator<Item = &str> {
-        self.0.iter().flat_map(|(item, _)| item.ids())
+        self.0.iter().flat_map(|other| other.item.ids())
     }
 }
 
@@ -137,17 +153,34 @@ pub fn use_pending_drops() -> Signal<PendingDropQueue> {
     use_context_provider(|| waiting)
 }
 
-/// The song was dropped or deleted and its device plays on until it has heard of it. Reading it
-/// subscribes the component.
-fn is_leaving(track: &PlayerTrack) -> bool {
-    try_consume_context::<Signal<PendingDropQueue>>()
-        .is_some_and(|waiting| waiting.read().waits(&PendingDropItem::from(track)))
+/// Why nothing can be decided about a song now. Its buttons stay in their places and keep the
+/// focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecisionOff {
+    /// It was dropped or deleted, and its device plays on until it has heard of it.
+    Leaving,
+    /// Its device cannot be reached. A press is handed on all the same: the answer says so.
+    Away,
 }
 
-/// Nothing can be decided about the song of the player: it is leaving, or its device cannot be
-/// reached.
-pub(super) fn is_off(player: PlayerContext, track: &PlayerTrack) -> bool {
-    player.state_signal().read().remote_away || is_leaving(track)
+impl DecisionOff {
+    /// `off` as the buttons get it.
+    pub fn takes_a_press(off: Option<Self>) -> bool {
+        off != Some(Self::Leaving)
+    }
+}
+
+/// For a song with these ids, in the player or in any list.
+pub fn use_decision_off(ids: Vec<String>) -> Option<DecisionOff> {
+    let player = use_hook(try_consume_context::<PlayerContext>);
+    let waiting = use_hook(try_consume_context::<Signal<PendingDropQueue>>);
+    let off = use_memo(use_reactive((&ids,), move |(ids,)| {
+        if waiting.is_some_and(|waiting| ids.iter().any(|id| waiting.read().is_hidden(id))) {
+            return Some(DecisionOff::Leaving);
+        }
+        player?.state_signal().read().waits_for_device_of(&ids).then_some(DecisionOff::Away)
+    }));
+    off()
 }
 
 /// The device another client controls, as far as one of its songs is concerned.
@@ -211,14 +244,14 @@ impl SongRemovals {
         let (back, left) = (item.clone(), cut.clone());
         let offer = UndoOffer::new(item.undo_key(), removal.notice(t, &item.title))
             .on_undo(move || {
-                self.waiting.write().show(&back);
+                let place = self.waiting.write().show(&back);
                 if there.as_ref().is_some_and(|device| self.player.remote_device_id().as_ref() == Some(&device.id)) {
                     self.player.music_chosen();
                 }
                 // While another device is controlled, the queue here is kept out of sight.
                 let elsewhere = self.player.state_signal().peek().remote_device_id.is_some();
                 let in_queue =
-                    cut.is_some_and(|cut| self.player.restore_to_queue(cut).is_some() || elsewhere);
+                    cut.or(place).is_some_and(|cut| self.player.restore_to_queue(cut).is_some() || elsewhere);
                 undone(in_queue, there);
             })
             .on_commit(move || commit(left))

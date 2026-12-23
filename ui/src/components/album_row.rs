@@ -3,7 +3,7 @@ use soulbeet_i18n::use_i18n;
 
 use super::album_facts::{Fact, FactGap, RowChoices};
 use crate::{
-    format_duration, format_urgent_discovery_expiry_localized, AlbumFacts, Decisions, IconClock,
+    format_duration, format_urgent_discovery_expiry_localized, AlbumFacts, DecisionOff, Decisions, IconClock,
     IconCloudOff, IconHeart, IconPause, IconStar, PlayingBars, TrackIndex, TrackRowState,
     WaitingSongs,
 };
@@ -277,6 +277,7 @@ pub(super) fn AlbumRow(
 pub(super) fn AlbumHeart(
     title: String,
     state: TrackRowState,
+    off: Option<DecisionOff>,
     on_star: Option<EventHandler<bool>>,
     presses: RowPresses,
 ) -> Element {
@@ -290,14 +291,16 @@ pub(super) fn AlbumHeart(
             aria_pressed: if starred { "true" } else { "false" },
             aria_label: if starred { t.track_row_unfavorite_track_aria(&title) } else { t.track_row_favorite_track_aria(&title) },
             title: if starred { t.player_unfavorite_track() } else { t.player_favorite_track() },
+            aria_disabled: off.map(|_| "true"),
             class: "{ALBUM_ROW_BUTTON} inline-flex items-center justify-center transition-colors duration-150 cursor-pointer",
+            class: "aria-disabled:opacity-40 aria-disabled:cursor-default",
             class: if starred {
                 "text-beet-accent-text hover:bg-beet-accent-surface"
             } else {
                 "text-beet-text-tertiary hover:text-beet-accent-text hover:bg-beet-surface-high"
             },
             onclick: move |_| {
-                if presses.count() {
+                if presses.count() && DecisionOff::takes_a_press(off) {
                     on_star.call(!starred);
                 }
             },

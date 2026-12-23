@@ -253,6 +253,35 @@ class EndlessQueueTest {
     }
 
     @Test
+    fun aSongDroppedElsewhereLeavesAPausedQueueAndTheNextOneWaitsInItsPlace() {
+        val cases = mapOf(
+            listOf("a", "gone", "b", "gone") to listOf("a", "b"),
+            listOf("b", "gone") to listOf("b"),
+            listOf("gone") to emptyList(),
+        )
+        for ((ids, left) in cases) {
+            val queue = ids.mapTo(mutableListOf()) {
+                AutoBrowseTree.mapTrack(FakeCoreClient.sampleTrack(it), "org.soulbeet.art", isEndless = false)
+            }
+            var currentIndex = ids.indexOf("gone")
+            var started = false
+            val player = mutableFakePlayer(
+                queue = queue,
+                getCurrentIndex = { currentIndex },
+                setCurrentIndex = { currentIndex = it },
+                onPause = {},
+                onSeekNext = {},
+                onPlay = { started = true },
+                playing = false,
+            )
+            assertEquals(ids.count { it == "gone" }, AutoBrowseTree.removeUpcomingTrackFromQueue(player, "gone"))
+            assertEquals(left, queue.map { AutoBrowseTree.resolveTrackId(it) })
+            if (ids.last() == "gone" && ids.size == 4) assertEquals("b", AutoBrowseTree.resolveTrackId(queue[currentIndex]))
+            assertFalse("it stays paused", started)
+        }
+    }
+
+    @Test
     fun removeTrackFromQueueRemovesAllOccurrencesAndAdvancesCurrent() {
         val queue = mutableListOf(
             AutoBrowseTree.mapTrack(FakeCoreClient.sampleTrack("a"), "org.soulbeet.art", isEndless = false),
@@ -339,6 +368,8 @@ class EndlessQueueTest {
         setCurrentIndex: (Int) -> Unit,
         onPause: () -> Unit,
         onSeekNext: () -> Unit,
+        onPlay: () -> Unit = {},
+        playing: Boolean = true,
     ): Player = Proxy.newProxyInstance(
         Player::class.java.classLoader,
         arrayOf(Player::class.java),
@@ -358,8 +389,8 @@ class EndlessQueueTest {
                 val cur = getCurrentIndex()
                 if (cur + 1 < queue.size) cur + 1 else C.INDEX_UNSET
             }
-            "getPlayWhenReady" -> true
-            "isPlaying" -> true
+            "getPlayWhenReady" -> playing
+            "isPlaying" -> playing
             "getPlaybackState" -> Player.STATE_READY
             "seekToNextMediaItem" -> {
                 onSeekNext()
@@ -372,7 +403,7 @@ class EndlessQueueTest {
                 }
                 Unit
             }
-            "play" -> Unit
+            "play" -> onPlay()
             "prepare" -> Unit
             "pause" -> {
                 onPause()

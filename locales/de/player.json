@@ -72,6 +72,7 @@
   "player.connect_reconnecting": "{device} wird wieder verbunden…",
   "player.connect_not_reached": "{device} ist nicht erreichbar. Nichts geändert.",
   "player.connect_lost": "{device} ist getrennt. Du steuerst wieder dieses Gerät.",
+  "player.connect_back_here": "Du steuerst wieder dieses Gerät.",
   "player.keep": "Behalten",
   "player.drop": "Verwerfen",
   "player.favorite_and_keep": "Favorit & behalten",

@@ -174,7 +174,7 @@ fn use_undo_key(on_undo: impl Fn() + 'static) {
 }
 
 const WINDOW_BUTTON: &str = "w-6 h-6 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary focus-visible:shadow-[inset_0_0_0_2px_var(--beet-leaf-solid)] cursor-pointer transition-colors";
-const SKIP_BUTTON: &str = "w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high focus-visible:shadow-[inset_0_0_0_2px_var(--beet-leaf-solid)] disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors";
+const SKIP_BUTTON: &str = "aria-disabled:opacity-40 aria-disabled:cursor-default w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high focus-visible:shadow-[inset_0_0_0_2px_var(--beet-leaf-solid)] disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors";
 
 /// The first part of a quality like `FLAC · 16/44.1`, where a Discovery song has little room.
 fn short_quality(badge: &str) -> &str {
@@ -300,6 +300,7 @@ fn MiniPlayerView(
                                 r#type: "button",
                                 aria_label: "{t.player_previous_track()}",
                                 disabled: idle,
+                                aria_disabled: snap.away.then_some("true"),
                                 class: SKIP_BUTTON,
                                 onclick: move |_| on_action.call(MiniPlayerAction::Previous),
                                 IconSkipBack { size: 14 }
@@ -310,6 +311,7 @@ fn MiniPlayerView(
                                 song: current.as_ref().map(|t| t.title.clone()).unwrap_or_default(),
                                 icon: 14,
                                 disabled: idle,
+                                away: snap.away,
                                 class: "w-8 h-8 rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter,transform]",
                                 on_toggle: move |_| on_action.call(MiniPlayerAction::TogglePlayPause),
                                 on_action: move |action| on_action.call(MiniPlayerAction::Recover(action)),
@@ -318,7 +320,8 @@ fn MiniPlayerView(
                             button {
                                 r#type: "button",
                                 aria_label: "{t.player_next_track()}",
-                                disabled: idle || snap.away,
+                                disabled: idle,
+                                aria_disabled: snap.away.then_some("true"),
                                 class: SKIP_BUTTON,
                                 onclick: move |_| on_action.call(MiniPlayerAction::Next),
                                 IconSkipForward { size: 14 }
@@ -568,8 +571,8 @@ mod tests {
             playing(false, "FLAC · 16/44.1"),
             on_kitchen(playing(false, "FLAC")),
             on_kitchen(playing(true, "FLAC")),
-            MiniPlayerSnapshot { off: true, ..on_kitchen(playing(true, "FLAC")) },
-            MiniPlayerSnapshot { off: true, away: true, ..on_kitchen(playing(true, "FLAC")) },
+            MiniPlayerSnapshot { off: Some(ui::DecisionOff::Leaving), ..on_kitchen(playing(true, "FLAC")) },
+            MiniPlayerSnapshot { off: Some(ui::DecisionOff::Away), away: true, ..on_kitchen(playing(true, "FLAC")) },
             failed,
             loading,
             MiniPlayerSnapshot::default(),
@@ -650,7 +653,7 @@ mod tests {
         assert_eq!(*shown.sent.borrow(), expected);
 
         let leaving = Shown {
-            snap: MiniPlayerSnapshot { off: true, ..shown.snap },
+            snap: MiniPlayerSnapshot { off: Some(ui::DecisionOff::Leaving), ..shown.snap },
             ..Default::default()
         };
         press(&leaving, "click", "Drop");
@@ -676,7 +679,7 @@ mod tests {
         assert_eq!(*shown.drags.borrow(), 0);
 
         let away = Shown {
-            snap: MiniPlayerSnapshot { off: true, away: true, ..shown.snap.clone() },
+            snap: MiniPlayerSnapshot { off: Some(ui::DecisionOff::Away), away: true, ..shown.snap.clone() },
             ..Default::default()
         };
         let page = html(&away.snap);

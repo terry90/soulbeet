@@ -20,6 +20,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertContentDescriptionEquals
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -48,6 +49,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowSystemClock
 import org.soulbeet.app.DecisionSong
+import org.soulbeet.app.DecisionsOff
+import org.soulbeet.app.LocalDecisionsOff
 import org.soulbeet.app.LocalSongDecisions
 import org.soulbeet.app.SongDecisions
 import org.soulbeet.app.theme.SoulbeetTheme
@@ -70,6 +73,7 @@ class DiscoveryCurationRowTest {
     private var locale by mutableStateOf("en")
     private var scale by mutableFloatStateOf(1f)
     private var width by mutableStateOf(350.dp)
+    private var off by mutableStateOf(DecisionsOff())
 
     private fun show(size: DecisionSize, keepsRoom: Boolean = false) {
         decisions = SongDecisions { about, decision ->
@@ -82,6 +86,7 @@ class DiscoveryCurationRowTest {
                 LocalConfiguration provides context.resources.configuration,
                 LocalDensity provides Density(LocalDensity.current.density, scale),
                 LocalSongDecisions provides decisions,
+                LocalDecisionsOff provides off,
             ) {
                 SoulbeetTheme {
                     Box(Modifier.padding(20.dp).then(if (size == DecisionSize.WORDS) Modifier.width(width) else Modifier)) {
@@ -137,6 +142,24 @@ class DiscoveryCurationRowTest {
         passes(600)
         press(2)
         compose.runOnIdle { assertEquals("RADIO song-a", asked.last()) }
+    }
+
+    /** Rows and the card on Discover only name their song. */
+    @Test
+    fun aSongOfADeviceThatIsAwayIsOffInEveryListAndAnswersAPress() {
+        show(DecisionSize.CIRCLES)
+        press(0)
+        for ((songs, answers) in listOf(DecisionsOff(away = setOf("song-a")) to 1, DecisionsOff(leaving = setOf("pick-a")) to 0)) {
+            compose.runOnIdle { asked.clear(); off = songs }
+            place(0).assertIsNotEnabled()
+            place(2).assertIsNotEnabled()
+            press(0)
+            compose.runOnIdle { assertEquals("$songs", answers, asked.size) }
+        }
+        compose.runOnIdle { song = next }
+        place(0).assertIsEnabled()
+        press(0)
+        compose.runOnIdle { assertEquals(listOf("DROP song-b"), asked) }
     }
 
     @Test

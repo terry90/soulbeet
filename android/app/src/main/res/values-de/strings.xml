@@ -846,6 +846,7 @@
     <string name="android_tv_sign_in">Auf diesem TV anmelden</string>
     <string name="android_tv_transfer_failed">Übertragung fehlgeschlagen. Prüfe das andere Gerät und versuche es erneut.</string>
     <string name="android_tv_transferred_from">Übertragen von %1$s</string>
+    <string name="android_widget_not_reached">Gerät nicht erreichbar</string>
     <string name="android_widget_ready_to_play">Bereit zum Abspielen</string>
     <string name="android_widget_sign_in_sub">Tippen, um deine Mediathek zu verbinden</string>
     <string name="android_widget_sign_in_title">Bei Soulbeet anmelden</string>
@@ -1120,6 +1121,7 @@
         <item quantity="one">%1$d Titel entfernt</item>
         <item quantity="other">%1$d Titel entfernt</item>
     </plurals>
+    <string name="player_connect_back_here">Du steuerst wieder dieses Gerät.</string>
     <string name="player_connect_lost">%1$s ist getrennt. Du steuerst wieder dieses Gerät.</string>
     <string name="player_connect_not_reached">%1$s ist nicht erreichbar. Nichts geändert.</string>
     <string name="player_connect_reconnecting">%1$s wird wieder verbunden…</string>

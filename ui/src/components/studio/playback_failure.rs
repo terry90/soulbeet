@@ -185,6 +185,9 @@ pub fn PlayButton(
     #[props(into)] class: String,
     #[props(default)] tooltip: Option<&'static str>,
     #[props(default)] disabled: bool,
+    /// The controlled device cannot be reached. A press is handed on, and the answer says so.
+    #[props(default)]
+    away: bool,
     on_toggle: EventHandler<()>,
     on_action: EventHandler<FailureAction>,
     #[props(default)] onmounted: EventHandler<MountedEvent>,
@@ -216,10 +219,11 @@ pub fn PlayButton(
             r#type: "button",
             aria_label: "{name}",
             aria_busy: retrying.then_some("true"),
-            aria_disabled: stuck.then_some("true"),
+            aria_disabled: (stuck || away).then_some("true"),
             title,
             disabled,
             class: if stuck { "{class} opacity-50 pointer-events-none" } else { "{class}" },
+            class: if away { "opacity-40 aria-disabled:cursor-default" },
             onmounted: move |evt| onmounted.call(evt),
             onfocus: move |evt| onfocus.call(evt),
             onblur: move |evt| onblur.call(evt),

@@ -50,6 +50,8 @@ data class WidgetPlaybackSnapshot(
     val notice: PlaybackNotice? = null,
     /** The device under control that plays the song. Empty for this phone. */
     val deviceName: String = "",
+    /** The last press did not reach that device. */
+    val notReached: Boolean = false,
 )
 
 object SoulbeetWidgetPrefs {
@@ -66,6 +68,7 @@ object SoulbeetWidgetPrefs {
     val KEY_SLEEP_TIMER_BADGE: Preferences.Key<String> = stringPreferencesKey("widget_sleep_timer_badge")
     val KEY_NOTICE: Preferences.Key<String> = stringPreferencesKey("widget_notice")
     val KEY_DEVICE_NAME: Preferences.Key<String> = stringPreferencesKey("widget_device_name")
+    val KEY_NOT_REACHED: Preferences.Key<Boolean> = booleanPreferencesKey("widget_not_reached")
 
     private const val TRYING = "trying"
     private const val RETRYING = "retrying"
@@ -97,6 +100,7 @@ object SoulbeetWidgetPrefs {
         sleepTimerBadge = prefs[KEY_SLEEP_TIMER_BADGE].orEmpty(),
         notice = notice(prefs[KEY_NOTICE]),
         deviceName = prefs[KEY_DEVICE_NAME].orEmpty(),
+        notReached = prefs[KEY_NOT_REACHED] ?: false,
     )
 }
 
@@ -115,6 +119,7 @@ object SoulbeetWidgetUpdater {
         state: MediaPlaybackUiState,
         isSignedIn: Boolean,
         coverArtPath: String = "",
+        notReached: Boolean = false,
     ): WidgetPlaybackSnapshot {
         val sleepBadge = when (state.sleepTimer.mode) {
             SleepTimerMode.OFF -> ""
@@ -138,6 +143,7 @@ object SoulbeetWidgetUpdater {
             sleepTimerBadge = sleepBadge,
             notice = state.notice,
             deviceName = state.sourceLabel.orEmpty().takeIf { state.isRemoteControlling }.orEmpty(),
+            notReached = notReached,
         )
     }
 
@@ -155,9 +161,12 @@ object SoulbeetWidgetUpdater {
                 offersDrop = incoming.offersDrop,
                 sleepTimerBadge = "",
                 notice = null,
+                notReached = incoming.notReached,
             )
         }
-        return incoming
+        // A new process looks the cover up later.
+        val sameCover = incoming.trackId == existing.trackId && incoming.coverArtId == existing.coverArtId
+        return if (sameCover && incoming.coverArtPath.isBlank()) incoming.copy(coverArtPath = existing.coverArtPath) else incoming
     }
 
     fun startObserving(
@@ -173,9 +182,10 @@ object SoulbeetWidgetUpdater {
                 isConfiguredFlow.distinctUntilChanged(),
                 repository.playbackState,
                 ControlledPlayer.current,
-            ) { isSignedIn, here, there ->
+                ControlledPlayer.notReached,
+            ) { isSignedIn, here, there, notReached ->
                 shownPlayback(here, there)?.let {
-                    mapPlaybackState(state = it, isSignedIn = isSignedIn, coverArtPath = coverPath(it, isSignedIn))
+                    mapPlaybackState(it, isSignedIn, coverPath(it, isSignedIn), notReached)
                 }
             }
                 .filterNotNull()
@@ -222,6 +232,7 @@ object SoulbeetWidgetUpdater {
             state = state,
             isSignedIn = isSignedIn,
             coverArtPath = coverPath(state, isSignedIn),
+            notReached = ControlledPlayer.notReached.value,
         )
         pushSnapshot(
             context = appContext,
@@ -273,6 +284,7 @@ object SoulbeetWidgetUpdater {
                                 this[SoulbeetWidgetPrefs.KEY_SLEEP_TIMER_BADGE] = effective.sleepTimerBadge
                                 this[SoulbeetWidgetPrefs.KEY_NOTICE] = SoulbeetWidgetPrefs.noticeKey(effective.notice)
                                 this[SoulbeetWidgetPrefs.KEY_DEVICE_NAME] = effective.deviceName
+                                this[SoulbeetWidgetPrefs.KEY_NOT_REACHED] = effective.notReached
                             }
                         }
                     }

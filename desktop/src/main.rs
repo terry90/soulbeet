@@ -571,7 +571,7 @@ fn DesktopShell() -> Element {
                     },
                     on_decide: move |(track, decision)| studio.decide(player, track, decision),
                     on_rate: move |(track, rating)| studio.rate_track(player, track, rating),
-                    on_start_radio: move |track| studio.start_local_radio(player, track),
+                    on_start_radio: move |track| studio.decide(player, track, SongDecision::Radio),
                     on_share: move |track| studio.open_share_track(&track),
                     on_play_inspected: Some(EventHandler::new(move |track| {
                         play_inspected(studio.notices, player, track);

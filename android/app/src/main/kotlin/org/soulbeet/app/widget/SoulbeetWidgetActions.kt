@@ -26,6 +26,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.soulbeet.app.ControlledPlayer
 import org.soulbeet.app.DecisionSong
 import org.soulbeet.app.SongDecision
+import org.soulbeet.app.SoulbeetApplication
 import org.soulbeet.app.ui.components.DOUBLE_PRESS_MS
 import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.corebindings.SoulbeetCoreProvider
@@ -58,11 +59,36 @@ private suspend fun withWidgetMediaController(
     }
 }
 
-/** Presses a button of the device under control. False when this phone plays for itself. */
-private suspend fun pressedThere(press: ControlledPlayer.() -> Unit): Boolean {
-    val there = ControlledPlayer.current.value ?: return false
-    withContext(Dispatchers.Main) { there.press() }
-    return true
+private suspend fun shownBy(context: Context, glanceId: GlanceId): WidgetPlaybackSnapshot? = runCatching {
+    SoulbeetWidgetPrefs.readSnapshot(getAppWidgetState(context, PreferencesGlanceStateDefinition, glanceId))
+}.getOrNull()
+
+/**
+ * Presses a button of the device under control. False only when the widget shows a song of this phone:
+ * nothing starts here for a song of another device, also when control has just ended.
+ */
+private suspend fun pressedThere(
+    context: Context,
+    glanceId: GlanceId,
+    press: suspend ControlledPlayer.() -> Unit,
+): Boolean {
+    val there = ControlledPlayer.current.value
+    if (there != null) {
+        withContext(Dispatchers.Main) { there.press() }
+        return true
+    }
+    val name = shownBy(context, glanceId)?.deviceName.orEmpty()
+    if (name.isNotBlank()) openNotReached(context, name) else ControlledPlayer.showNotReached(false)
+    return name.isNotBlank()
+}
+
+/** Nobody knows the device of the widget any more. The app opens and says that nothing was changed. */
+private suspend fun openNotReached(context: Context, deviceName: String) {
+    val app = context.applicationContext as? SoulbeetApplication
+    if (app != null) return app.connectController.controlled.openNotReached(deviceName)
+    ControlledPlayer.showNotReached(true)
+    SoulbeetWidgetUpdater.pushCurrentStateOnce(context)
+    context.startActivity(openPlayerIntent(context, hasSong = true))
 }
 
 class WidgetPlayPauseAction : ActionCallback {
@@ -72,7 +98,7 @@ class WidgetPlayPauseAction : ActionCallback {
         glanceId: GlanceId,
         parameters: ActionParameters,
     ) {
-        if (pressedThere { togglePlayPause() }) return
+        if (pressedThere(context, glanceId) { togglePlayPause() }) return
         val handled = withWidgetMediaController(context) { controller ->
             if (controller.isPlaying || controller.playWhenReady) {
                 controller.pause()
@@ -93,6 +119,8 @@ class WidgetRetryAction : ActionCallback {
         glanceId: GlanceId,
         parameters: ActionParameters,
     ) {
+        // Only a song of this phone can be tried again.
+        if (pressedThere(context, glanceId) {}) return
         val again = SystemClock.uptimeMillis() - pressedAtMs < DOUBLE_PRESS_MS
         val handled = withWidgetMediaController(context) { controller ->
             if (!controller.playWhenReady) {
@@ -141,7 +169,7 @@ class WidgetNextAction : ActionCallback {
         glanceId: GlanceId,
         parameters: ActionParameters,
     ) {
-        if (pressedThere { next() }) return
+        if (pressedThere(context, glanceId) { next() }) return
         withWidgetMediaController(context) { controller ->
             val nextIdx = controller.nextMediaItemIndex
             if (nextIdx != C.INDEX_UNSET) {
@@ -224,13 +252,18 @@ private suspend fun decideFromWidget(
     after: (WidgetPlaybackSnapshot) -> WidgetPlaybackSnapshot,
 ) {
     if (songId.isBlank()) return
-    val decidedThere = pressedThere {
-        val song = playback.takeIf { it.currentTrackId == songId && stillAsShown(it) } ?: return@pressedThere
-        decide(DecisionSong.of(song), decision)
+    ControlledPlayer.current.value?.let { there ->
+        val song = there.playback.takeIf { it.currentTrackId == songId && stillAsShown(it) } ?: return
+        return withContext(Dispatchers.Main) { there.decide(DecisionSong.of(song), decision) }
     }
-    if (decidedThere) return
+    val shown = shownBy(context, glanceId)
+    val deviceName = shown?.deviceName.orEmpty()
+    val playedHere = deviceName.isBlank()
+    // A song that is dropped has to leave the queue of the device as well.
+    if (!playedHere && decision == SongDecision.DROP) return openNotReached(context, deviceName)
     val live = SoulbeetMediaRepository.shared.playbackState.value
-    if (!live.currentTrackId.isNullOrBlank()) {
+    if (playedHere) ControlledPlayer.showNotReached(false)
+    if (playedHere && !live.currentTrackId.isNullOrBlank()) {
         if (live.currentTrackId != songId || !stillAsShown(live)) return
         val handled = withWidgetMediaController(context) { controller ->
             runCatching {
@@ -241,9 +274,7 @@ private suspend fun decideFromWidget(
         if (handled) return
     }
 
-    val shown = runCatching {
-        SoulbeetWidgetPrefs.readSnapshot(getAppWidgetState(context, PreferencesGlanceStateDefinition, glanceId))
-    }.getOrNull()?.takeIf { it.trackId == songId } ?: return
+    if (shown?.trackId != songId) return
     val written = withContext(Dispatchers.IO) {
         val core = SoulbeetCoreProvider.awaitOrNull() ?: return@withContext false
         val discoveryId = if (shown.isPendingDiscovery) {
@@ -255,9 +286,14 @@ private suspend fun decideFromWidget(
         val change = mutation(discoveryId) ?: return@withContext false
         runCatching { core.enqueueMutation(change) }.isSuccess
     }
-    if (!written) return
+    if (!written) {
+        if (!playedHere) openNotReached(context, deviceName)
+        return
+    }
     runCatching {
         SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(context.applicationContext ?: context)
     }
-    SoulbeetWidgetUpdater.pushSnapshot(context = context, snapshot = after(shown), preserveTrackIfEmpty = false)
+    ControlledPlayer.showNotReached(false)
+    val decided = after(shown).copy(notReached = false)
+    SoulbeetWidgetUpdater.pushSnapshot(context = context, snapshot = decided, preserveTrackIfEmpty = false)
 }

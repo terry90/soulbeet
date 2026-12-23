@@ -16,7 +16,7 @@ use super::cover_image::{ArtFallbackKind, CoverImage};
 use super::playback_failure::{PlayButton, PlaybackNoticeLine};
 use super::player_bar::{repeat_aria_label, ConnectEqBars, DevicePlatformIcon, PlayerScrubber};
 use super::{
-    is_off, DecisionSize, DiscoveryDecision, DrawerTab, StudioMenuButton, StudioMenuItem,
+    use_decision_off, DecisionSize, DiscoveryDecision, DrawerTab, StudioMenuButton, StudioMenuItem,
 };
 
 /// "Discovery · 9d left", as far as the time is known.
@@ -93,7 +93,7 @@ pub(super) fn NowPlayingSheet(
     let has_lyrics = lyrics.is_some();
     let shows_lyrics = has_lyrics && lyrics_open() && has_track;
     let away = state.remote_away;
-    let off = current.as_ref().is_some_and(|track| is_off(player, track));
+    let off = use_decision_off(current.as_ref().map(|track| DecisionSong::from(track).ids).unwrap_or_default());
 
     rsx! {
         div {
@@ -208,7 +208,6 @@ pub(super) fn NowPlayingSheet(
                                 DiscoveryDecision {
                                     song,
                                     size: DecisionSize::Page,
-                                    off,
                                     on_decide: {
                                         let track = track.clone();
                                         move |decision| on_decide.call((track.clone(), decision))
@@ -219,7 +218,7 @@ pub(super) fn NowPlayingSheet(
                                 StarStrip {
                                     rating: track.rating,
                                     size: StarStripSize::Finger,
-                                    disabled: off,
+                                    off,
                                     aria_label: t.player_rate_track_generic().to_string(),
                                     on_rate: move |rating| on_rate.call((track.clone(), rating)),
                                 }
@@ -241,6 +240,7 @@ pub(super) fn NowPlayingSheet(
                             r#type: "button",
                             aria_label: "{t.player_previous_track()}",
                             disabled: !has_track,
+                            aria_disabled: away.then_some("true"),
                             class: STEP_BUTTON,
                             onclick: move |_| player.previous(),
                             IconSkipBack { size: 24 }
@@ -251,6 +251,7 @@ pub(super) fn NowPlayingSheet(
                             song: current.as_ref().map(|track| track.title.clone()).unwrap_or_default(),
                             icon: 26,
                             disabled: !has_track && state.queue.is_empty(),
+                            away,
                             class: "size-[64px] shrink-0 rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink shadow-xl hover:brightness-105 active:scale-95 disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition-[filter,transform]",
                             on_toggle: move |_| player.toggle_play_pause(),
                             on_action,
@@ -258,7 +259,8 @@ pub(super) fn NowPlayingSheet(
                         button {
                             r#type: "button",
                             aria_label: "{t.player_next_track()}",
-                            disabled: !has_track || away,
+                            disabled: !has_track,
+                            aria_disabled: away.then_some("true"),
                             class: STEP_BUTTON,
                             onclick: move |_| player.next(),
                             IconSkipForward { size: 24 }
@@ -329,7 +331,7 @@ pub(super) fn NowPlayingSheet(
     }
 }
 
-const STEP_BUTTON: &str = "size-[48px] shrink-0 rounded-full inline-flex items-center justify-center text-beet-text-primary hover:bg-beet-surface disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition-colors";
+const STEP_BUTTON: &str = "aria-disabled:opacity-40 aria-disabled:cursor-default size-[48px] shrink-0 rounded-full inline-flex items-center justify-center text-beet-text-primary hover:bg-beet-surface disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition-colors";
 
 fn side_button(on: bool) -> String {
     let look = if on {
