@@ -47,11 +47,11 @@ test('a broken config is visible and refuses downloads', async ({ context, page 
   const banner = page.getByRole('link', { name: 'Check service status' }).locator('..');
   await expect(banner.getByText(BROKEN, { exact: true })).toBeVisible();
 
-  // One tap: the download icon fails with the reason as its tooltip.
+  // One tap: the button says the reason, also as its tooltip.
   await performSearch(page, maritime.title, 'TRACK');
   const row = page.locator('li').filter({ hasText: maritime.title }).first();
   await downloadTrackRow(row);
-  await expect(row.getByRole('button', { name: 'Download', exact: true })).toHaveAttribute('title', BROKEN);
+  await expect(row.getByRole('button', { name: `${BROKEN}. Download`, exact: true })).toHaveAttribute('title', BROKEN);
 
   // A hand-picked source: the queue request is refused and the reason shown.
   await searchTrackSources(row);
