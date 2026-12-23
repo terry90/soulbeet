@@ -7159,18 +7159,8 @@ class MainViewModel @JvmOverloads constructor(
         return true
     }
 
-    private fun showHeartInPlayer(trackId: String, starred: Boolean) {
-        val playback = _uiState.value.playback
-        if (playback.currentTrackId != trackId) return
-        playback.toTrackActionContext()?.let { ctx ->
-            SoulbeetMediaRepository.shared.updateTrackContext(
-                ctx.copy(
-                    isStarred = starred,
-                    isPendingDiscovery = if (starred) false else ctx.isPendingDiscovery,
-                ),
-            )
-        }
-    }
+    private fun showHeartInPlayer(trackId: String, starred: Boolean) =
+        showOnPlayer(trackId, isPending = !starred && _uiState.value.playback.isPendingDiscovery, isStarred = starred)
 
     private fun showHeartFailed(title: String, starred: Boolean, reason: Int) {
         val context = LocalizedContext.wrapSaved(appContext)
@@ -11521,7 +11511,7 @@ class MainViewModel @JvmOverloads constructor(
 
     private suspend fun refreshOutboxAndCacheStats() {
         val core = coreClientProvider() ?: return
-        withContext(Dispatchers.IO) {
+        withContext(ioDispatcher) {
             val cacheStats = runCatching { core.cacheStats() }.getOrNull()
             val outbox = runCatching { core.outboxSummary() }.getOrNull()
             _uiState.update { it.copy(cacheStats = cacheStats, outboxSummary = outbox) }
