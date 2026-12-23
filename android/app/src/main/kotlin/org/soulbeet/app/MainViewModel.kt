@@ -360,7 +360,10 @@ sealed interface TrackAcquireState {
 }
 
 /** The row that asked for a song, and the job of its request, which an older server does not name. */
-private data class AskedSong(val key: String, val jobId: String?)
+private class AskedSong(val key: String, val jobId: String?) {
+    /** Runs while a live list has nothing of the song. */
+    var givesUp: Job? = null
+}
 
 /** Every [AlbumDownloadState.InFlight.stageLabel], with one share for all. */
 internal val albumStageLabels = listOf(
@@ -7602,6 +7605,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 state
                             }
                         }
+                        // The next list comes only when something on it changes.
+                        _uiState.value.transferSnapshot?.let { reconcileAcquisitionsFromTransferSnapshot(it) }
                         showNotice("Getting \"${match.title}\"…")
                     }
 
@@ -7974,6 +7979,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun isAnswerOpen(state: TrackAcquireState.InFlight): Boolean =
         state.requestId?.let { askedSongs[it]?.jobId } != null
 
+    /** Frees the row of a request in the end, should nobody tell what became of it. */
+    private fun giveUpInTheEnd(requestId: String, asked: AskedSong, isOutOfSight: Boolean) {
+        if (!isOutOfSight) {
+            asked.givesUp?.cancel()
+        } else if (asked.givesUp?.isActive != true) {
+            asked.givesUp = viewModelScope.launch {
+                delay(ORPHAN_INFLIGHT_MAX_TIMEOUT_MS)
+                val row = _uiState.value.trackAcquireStates[asked.key] as? TrackAcquireState.InFlight
+                if (row?.requestId != requestId || !askedSongs.remove(requestId, asked)) return@launch
+                _uiState.update { it.copy(trackAcquireStates = it.trackAcquireStates - asked.key) }
+                scheduleCoreDomainSync(delayMs = 200L)
+            }
+        }
+    }
+
     internal fun reconcileAcquisitionsFromTransferSnapshot(
         snapshot: FfiTransferSnapshot,
         nowMs: Long = System.currentTimeMillis(),
@@ -8011,6 +8031,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         normArtist.isNotEmpty() && normTitle.isNotEmpty() &&
                         normalizeOwnershipToken(item.artist) == normArtist &&
                         normalizeOwnershipToken(item.title) == normTitle)
+            }
+            value.requestId?.let { id ->
+                val asked = askedSongs[id]?.takeIf { it.jobId != null } ?: return@let
+                giveUpInTheEnd(id, asked, isOutOfSight = isLive && matchedItems.none { it.isActive })
             }
             if (matchedItems.isEmpty()) {
                 if (isLive && !isAnswerOpen(value)) {

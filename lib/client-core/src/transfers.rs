@@ -160,6 +160,13 @@ impl TransfersInner {
         *self = Self::default();
     }
 
+    /// The server refused the account. Its songs are asked for once it is let in again.
+    fn refused(&mut self) {
+        let last = std::mem::take(self);
+        self.account = last.account;
+        self.followed = last.followed;
+    }
+
     fn put(&mut self, row: DownloadProgress) {
         if row.in_flight() {
             self.reported_imported.remove(&row.item);

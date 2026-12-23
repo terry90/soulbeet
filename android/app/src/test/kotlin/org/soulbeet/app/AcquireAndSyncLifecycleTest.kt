@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -1036,6 +1037,68 @@ class AcquireAndSyncLifecycleTest {
         val failed = TrackAcquireState.Failed("Timed out waiting for a source. Try again.")
         val early = press(FfiAcquireAndPlayStage.Unconfirmed) { tell(timedOut) }
         assertEquals(listOf(null, false, failed), early.take(3))
+    }
+
+    @Test
+    fun aRowIsFreeAgainOnceALiveListHadNothingOfItForAQuarterOfAnHour() = runTest(testDispatcher) {
+        val followed = mutableListOf<String>()
+        val core = object : CoreClient by ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap()) {
+            override suspend fun followRequest(requestId: String, jobId: String, artist: String, title: String) {
+                followed += requestId
+            }
+        }
+        val vm = MainViewModel(ApplicationProvider.getApplicationContext<Application>())
+        vm.coreClientProvider = { core }
+        vm.ioDispatcher = testDispatcher
+        var requests = 0
+        vm.apiClient = serverThatStarts { requests }
+        val song = sampleOnlineTrack()
+        val key = acquireTrackKey(song)
+        val live = FfiTransferSnapshot(
+            connected = true, freshness = FfiFreshness.LIVE, items = emptyList(), groups = emptyList(),
+            history = emptyList(), activeCount = 0u, needsAttentionCount = 0u,
+        )
+        fun press() {
+            requests += 1
+            vm.signIn()
+            vm.updateUiStateForTest { it.copy(transferSnapshot = live) }
+            vm.acquireAndPlayTrack(song)
+            repeat(1_000) {
+                runCurrent()
+                if ("req-$requests" !in followed) Thread.sleep(5)
+            }
+        }
+        fun request() = (vm.uiState.value.trackAcquireStates[key] as? TrackAcquireState.InFlight)?.requestId
+        fun pass(ms: Long) {
+            advanceTimeBy(ms)
+            runCurrent()
+        }
+        val quarter = 15 * 60_000L
+        press()
+        pass(quarter - 1_000)
+        assertEquals("req-1", request())
+
+        // Without a live list nobody can know, and after a break the core asks again.
+        vm.reconcileAcquisitionsFromTransferSnapshot(live.copy(freshness = FfiFreshness.STALE))
+        pass(quarter)
+        assertEquals("req-1", request())
+        vm.reconcileAcquisitionsFromTransferSnapshot(live)
+        pass(quarter - 1_000)
+        assertEquals("req-1", request())
+        val moving = makeItem("job-1", state = FfiTransferState.DOWNLOADING, progress = 41.0, isActive = true)
+        vm.reconcileAcquisitionsFromTransferSnapshot(live.copy(items = listOf(moving)))
+        pass(2 * quarter)
+        assertEquals("a long download", "req-1", request())
+
+        // It is gone from a list that says nothing more.
+        vm.reconcileAcquisitionsFromTransferSnapshot(live)
+        pass(quarter - 1_000)
+        assertEquals("req-1", request())
+        pass(1_001)
+        assertFalse(key in vm.uiState.value.trackAcquireStates)
+
+        press()
+        assertEquals("the song can be asked for again", "req-2", request())
     }
 
     @Test

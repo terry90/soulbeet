@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use futures::{SinkExt, StreamExt};
 use shared::download::DownloadEvent;
+use shared::freshness::Freshness;
 use tokio::net::TcpStream;
 use tokio::sync::{broadcast, oneshot, watch, RwLock};
 use tokio::task::JoinHandle;
@@ -137,7 +138,8 @@ impl Feed {
     }
 
     pub(super) async fn is_of(&self, account: &Option<SoulbeetAuth>) -> bool {
-        self.inner.read().await.account == *account
+        let list = self.inner.read().await;
+        list.account == *account && list.watch.at(self.now()) != Freshness::Off
     }
 
     /// Changes the list as a message of the connection `gen` says, and tells what is new in the
@@ -363,7 +365,7 @@ async fn supervise(
             ) => {
                 tracing::warn!("Transfers WS rejected with HTTP 401/403; stopping reconnect loop");
                 tell(Err(refused));
-                Supervisor::clear(feed, gen).await;
+                feed.change_as(gen, |inner, _| inner.refused()).await;
                 feed.attempts_end();
                 return;
             }
@@ -554,7 +556,6 @@ mod tests {
     };
     use shared::events::DomainRevisions;
     use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
-    use shared::freshness::Freshness;
     use tokio::sync::mpsc;
 
     use super::*;
@@ -1334,6 +1335,44 @@ mod tests {
         say(&mut second, list(&[])).await;
         assert_eq!(told(&mut news).await, ("failed".into(), "failed"));
         assert_eq!(server.take_asked(), ["failed"]);
+    }
+
+    /// Ends the connection, and refuses the account when it dials again.
+    async fn is_refused(server: &Server, client: &TransfersClient, socket: WebSocket) {
+        server.refuses.store(401, Ordering::SeqCst);
+        drop(socket);
+        client.retry_now().await;
+        assert_eq!(becomes(client, Freshness::Off).await, []);
+        server.refuses.store(0, Ordering::SeqCst);
+    }
+
+    #[tokio::test]
+    async fn the_songs_of_an_account_are_still_asked_for_after_it_was_refused() {
+        let mut server = Server::new().await;
+        let client = client_of(&server);
+        client.connect().await.unwrap();
+        let mut news = client.subscribe_events();
+        let mut socket = server.socket().await;
+        say(&mut socket, list(&[("a.flac", 41.0)])).await;
+        becomes(&client, Freshness::Live).await;
+        client.follow(request("done")).await;
+        is_refused(&server, &client, socket).await;
+        client.connect().await.unwrap();
+        let mut socket = server.socket().await;
+        say(&mut socket, list(&[])).await;
+        assert_eq!(told(&mut news).await, ("done".into(), "in the library"));
+        assert_eq!(server.take_asked(), ["done"]);
+
+        // Another account asks for its own songs only.
+        client.follow(request("failed")).await;
+        is_refused(&server, &client, socket).await;
+        *client.soulbeet_auth.write().await = signed_in("second");
+        client.connect().await.unwrap();
+        client.follow(request("cancelled")).await;
+        let mut socket = server.socket().await;
+        say(&mut socket, list(&[])).await;
+        assert_eq!(told(&mut news).await, ("cancelled".into(), "failed"));
+        assert_eq!(server.take_asked(), ["cancelled"]);
     }
 
     #[tokio::test]
