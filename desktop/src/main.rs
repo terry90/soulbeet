@@ -678,6 +678,7 @@ fn DesktopShell() -> Element {
                     studio.open_album_by_name(album);
                 })),
                 connect_devices,
+                devices_open: studio.devices_open,
                 connect_status: (studio.connect_status)(),
                 local_device_id: cfg.device_id.clone(),
                 controlled_device_id: controlled_device_id.clone(),

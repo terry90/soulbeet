@@ -1293,9 +1293,10 @@ impl WebStudioContext {
             TriagePress::NotReady => {
                 self.has_song_to_play(selected);
             }
+            TriagePress::Toggle if player.is_playing() && player.leave_preview() => {}
             TriagePress::Toggle => player.toggle_play_pause(),
-            TriagePress::Queue(start) => player.play_queue(queue, start),
-            TriagePress::Alone => player.play_track(selected.clone()),
+            TriagePress::Queue(start) => player.preview(|| player.play_queue(queue, start)),
+            TriagePress::Alone => player.preview(|| player.play_track(selected.clone())),
         }
     }
 

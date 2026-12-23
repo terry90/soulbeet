@@ -106,6 +106,9 @@ object AutoBrowseTree {
     const val EXTRA_COVER_ART_ID: String = "org.soulbeet.media.extra.COVER_ART_ID"
     const val EXTRA_NODE_KIND: String = "org.soulbeet.media.extra.NODE_KIND"
     const val EXTRA_SOURCE_LABEL: String = "org.soulbeet.media.extra.SOURCE_LABEL"
+
+    /** The source of a queue of New picks. */
+    const val NEW_PICKS_LABEL: String = "Discovery Triage"
     const val EXTRA_PARENT_BROWSE_ID: String = "org.soulbeet.media.extra.PARENT_BROWSE_ID"
     const val EXTRA_SLEEVE_SLUG: String = "org.soulbeet.media.extra.SLEEVE_SLUG"
     const val EXTRA_RAW_ALBUM_NAME: String = "org.soulbeet.media.extra.RAW_ALBUM_NAME"

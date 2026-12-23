@@ -111,7 +111,11 @@ impl UndoStack {
     }
 
     pub fn is_open(&self, key: &str) -> bool {
-        self.0.iter().any(|(notice, _)| notice.key == key)
+        self.find(key).is_some()
+    }
+
+    pub fn find(&self, key: &str) -> Option<&UndoNotice> {
+        self.0.iter().map(|(notice, _)| notice).find(|notice| notice.key == key)
     }
 
     fn drain_where(
@@ -354,6 +358,11 @@ impl UndoHost {
 
     pub fn is_open(self, key: &str) -> bool {
         self.stack.read().is_open(key)
+    }
+
+    /// An open action behind the newest one too, for another window. Does not subscribe.
+    pub fn peek(self, key: &str) -> Option<UndoNotice> {
+        self.stack.peek().find(key).cloned()
     }
 
     /// The place in front, where the notice is shown.

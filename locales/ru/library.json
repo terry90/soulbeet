@@ -29,6 +29,7 @@
   "modal.dismiss_notification": "Закрыть уведомление",
   "modal.undo": "Отменить",
   "undo.dropped": "Трек «{title}» убран",
+  "undo.dropped_aria": "Отменить: трек «{title}» убран",
   "undo.deleting": "Удаление «{title}» из медиатеки",
   "undo.hiding": "Скрытие «{title}» из ваших миксов",
   "undo.restored": "Трек «{title}» возвращён",

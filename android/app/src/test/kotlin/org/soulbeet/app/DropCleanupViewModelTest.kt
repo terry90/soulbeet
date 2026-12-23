@@ -347,6 +347,21 @@ class DropCleanupViewModelTest {
         assertEquals(3, core.enqueuedMutations.size)
     }
 
+    @Test
+    fun undoSaysWhereTheSongIsWhenItsQueueIsGone() = runTest(testDispatcher) {
+        val (vm, _) = newViewModel()
+        val cuts = FakeQueueCuts()
+        vm.queueCuts = cuts
+        vm.dropDiscoveryTrackWithUndo("a", "Quiet Antenna", "d1")
+        vm.undo("removal:a")
+        assertEquals("Restored “Quiet Antenna”", vm.uiState.value.notice?.message)
+
+        vm.dropDiscoveryTrackWithUndo("a", "Quiet Antenna", "d1")
+        cuts.openCuts.value = emptySet()
+        vm.undo("removal:a")
+        assertEquals("“Quiet Antenna” is back in Discover", vm.uiState.value.notice?.message)
+    }
+
     /** Waits until [count] songs were sent. A commit starts on a real thread, outside the test scheduler. */
     private fun TestScope.songsSent(core: ConnectRemoteControlTest.StubCoreClient, count: Int): List<String> {
         val end = System.nanoTime() + 5_000_000_000

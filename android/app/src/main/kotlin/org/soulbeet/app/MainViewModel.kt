@@ -5598,9 +5598,9 @@ class MainViewModel @JvmOverloads constructor(
             }
             val startIndex = allDeck.indexOfFirst { it.id == selected.id }
             if (startIndex >= 0) {
-                playQueue(tracks = allDeck, startIndex = startIndex, sourceLabel = "Discovery Triage")
+                playQueue(tracks = allDeck, startIndex = startIndex, sourceLabel = AutoBrowseTree.NEW_PICKS_LABEL)
             } else {
-                playTrack(selected, sourceLabel = "Discovery Triage")
+                playTrack(selected, sourceLabel = AutoBrowseTree.NEW_PICKS_LABEL)
             }
             return
         }
@@ -5612,10 +5612,10 @@ class MainViewModel @JvmOverloads constructor(
         }
         if (currentState.playback.currentTrackId == selected.id) {
             if (currentState.playback.isPlaying) {
-                mediaBridge.togglePlayPause()
+                mediaBridge.leavePicks()
                 return
             }
-            if (currentState.playback.sourceLabel == "Discovery Triage" &&
+            if (currentState.playback.sourceLabel == AutoBrowseTree.NEW_PICKS_LABEL &&
                 (currentState.queueTracks.size > 1 || playableDeck.size <= 1)
             ) {
                 mediaBridge.togglePlayPause()
@@ -5626,19 +5626,19 @@ class MainViewModel @JvmOverloads constructor(
             if (currentState.config.offlineOnly) {
                 showNotice("No songs in this list are downloaded yet.")
             } else {
-                playTrack(selected, sourceLabel = "Discovery Triage")
+                playTrack(selected, sourceLabel = AutoBrowseTree.NEW_PICKS_LABEL)
             }
             return
         }
         val startIndex = playableDeck.indexOfFirst { it.id == selected.id }
         if (startIndex < 0) {
-            playTrack(selected, sourceLabel = "Discovery Triage")
+            playTrack(selected, sourceLabel = AutoBrowseTree.NEW_PICKS_LABEL)
             return
         }
         playQueue(
             tracks = playableDeck,
             startIndex = startIndex,
-            sourceLabel = "Discovery Triage",
+            sourceLabel = AutoBrowseTree.NEW_PICKS_LABEL,
         )
     }
 
