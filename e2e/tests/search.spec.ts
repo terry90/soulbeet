@@ -702,7 +702,7 @@ test.describe('on a phone', () => {
       'Search MusicBrainz',
       'Transfers',
       'Notifications',
-      'Command palette',
+      'Command Palette',
       'Settings',
     ]) {
       await expect(page.getByRole('menuitem', { name: new RegExp(`^${name}`) })).toBeVisible();

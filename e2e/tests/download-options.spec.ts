@@ -480,7 +480,7 @@ const words = (locale: string): Record<string, string> =>
 /** Opens the sources of the album from the menu of its row, which speaks `locale`. */
 async function openSourcesIn(page: Page, locale: string): Promise<void> {
   const say = words(locale);
-  const row = page.locator('li').filter({ hasText: glassAtlas.title }).first();
+  const row = page.getByRole('listitem').filter({ hasText: glassAtlas.title }).first();
   const dots = say['search.more_options_for']!.replace('{title}', glassAtlas.title);
   await row.getByRole('button', { name: dots }).click({ timeout: 45_000 });
   await row.getByRole('menuitem', { name: say['search.pick_a_source']! }).click();
@@ -870,8 +870,37 @@ test('an answer after signing out leaves the app awake', async ({ context, page 
   await page.getByPlaceholder('Enter username').fill('someone');
   await page.getByPlaceholder('Enter password').fill('wrong');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  await expect(page.getByText('Invalid username or password')).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveText('Invalid username or password');
   expect(failures).toEqual([]);
+});
+
+test('the sources of a direct search stay where they are when it ends', async ({ context, page }) => {
+  await freshSession(context, page, 'options-direct-place');
+  const { until, open } = gate();
+  await answerSearch(
+    page,
+    new Map([
+      ['archive', { score: 0.7 }],
+      ['slskd', { score: 0.5, until }],
+    ]),
+  );
+  await openSoulseekSearch(page);
+  await page.getByRole('button', { name: /^Direct search/ }).click();
+  const field = page.locator('#search-query');
+  await field.fill(glassAtlas.title);
+  await field.press('Enter');
+  const count = page.locator('#download-options-count');
+  await expect(page.getByTestId('source')).toHaveCount(1);
+  await expect(count).toContainText('Searching');
+  const place = async () => {
+    const [line, source] = [count, page.getByTestId('source').first()];
+    return [await line.boundingBox(), (await source.boundingBox())!.y];
+  };
+  const before = await place();
+  open();
+  await expect(page.getByTestId('source')).toHaveCount(2);
+  await expect(count).not.toContainText('Searching');
+  expect(await place()).toEqual(before);
 });
 
 test('the message of a direct search stands above the player', async ({ context, page }) => {

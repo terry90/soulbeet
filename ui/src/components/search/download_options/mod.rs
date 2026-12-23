@@ -264,7 +264,7 @@ pub fn DownloadOptions(
                 }
                 // Below the sources, so that none of them moves when a search ends.
                 if is_other && view.searching {
-                    Searching {}
+                    div { class: "min-h-[28px] flex items-center", Searching {} }
                 } else if is_other && !view.unavailable.is_empty() {
                     Unavailable { services: view.unavailable.clone(), wide: is_wide, held, on_again }
                 }
@@ -330,7 +330,7 @@ fn Head(
 fn Searching() -> Element {
     let t = use_i18n();
     rsx! {
-        span { class: "min-h-[28px] flex items-center gap-[8px] text-[13px] leading-[20px] text-beet-text-secondary",
+        span { class: "min-h-[20px] flex items-center gap-[8px] text-[13px] leading-[20px] text-beet-text-secondary",
             IconLoader { size: 16 }
             "{t.search_searching_sources()}"
         }

@@ -83,13 +83,16 @@ pub(super) fn on_song(key: &str) {
     focus_on(find, "null");
 }
 
-/// Not every browser gives a pressed button the focus.
+/// Not every browser gives a pressed button the focus. An entry goes away with its menu, so the
+/// button of the menu stands for it.
 pub(super) fn watch_presses() {
     document::eval(&format!(
         "if ({PRESSED} === undefined) {{ \
             {PRESSED} = null; \
             document.addEventListener('click', (press) => {{ \
-                {PRESSED} = press.target.closest?.('button') ?? null; \
+                const at = press.target.closest?.('button') ?? null; \
+                const opened = '[aria-haspopup=menu][aria-expanded=true]'; \
+                {PRESSED} = at?.closest('[role=menu]') ? document.querySelector(opened) : at; \
             }}, true); \
         }}"
     ));
