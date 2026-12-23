@@ -141,6 +141,7 @@ import org.soulbeet.app.ui.components.PlaybackSeekBar
 import org.soulbeet.app.ui.components.devicePlatformIcon
 import org.soulbeet.app.ui.components.reachingOut
 import org.soulbeet.app.ui.components.FloatingNotice
+import org.soulbeet.app.ui.components.OfflineDot
 import org.soulbeet.app.ui.components.SoulbeetSliderThumb
 import org.soulbeet.app.ui.components.SoulbeetSliderTrack
 import org.soulbeet.app.ui.components.StarStrip
@@ -382,6 +383,8 @@ fun NowPlayingSheet(
     val activeTrackId = pb.currentTrackId
     val trackDetails = state.effectiveTrackDetails?.takeIf { activeTrackId != null && it.id == activeTrackId }
     val discoveryInfo = state.effectiveDiscoveryInfo?.takeIf { activeTrackId != null && it.songId == activeTrackId }
+
+    val onThisDevice = pb.isOfflineCached || activeTrackId != null && activeTrackId in state.offlineTrackIds
 
     // A remote snapshot does not report the other player's output format.
     val codecBadge = if (isRemote) {
@@ -629,20 +632,27 @@ fun NowPlayingSheet(
                         DotsMenu(
                             label = stringResource(R.string.android_common_more_options_item_cd, pb.title),
                             title = pb.title,
-                            subtitle = pb.artist,
+                            subtitle = listOf(
+                                pb.artist,
+                                stringResource(if (onThisDevice) R.string.player_on_this_device else R.string.player_not_on_this_device),
+                            ).filter { it.isNotBlank() }.joinToString(" · "),
+                            named = true,
                             dotsToEnd = 17.dp,
                         ) {
+                            // A song that still waits can be neither in a playlist nor shared.
+                            if (!pb.isPendingDiscovery) {
+                                MenuEntry(Icons.AutoMirrored.Rounded.PlaylistAdd, stringResource(R.string.android_common_add_to_playlist), onAddToPlaylist)
+                                MenuEntry(Icons.Rounded.Share, stringResource(R.string.android_comp_share_household), onShareTrack)
+                            }
                             onOpenTrackSoundProfile?.let {
                                 MenuEntry(Icons.Rounded.GraphicEq, stringResource(R.string.android_track_sound_title), { it(signalChainText) })
                             }
-                            MenuEntry(Icons.AutoMirrored.Rounded.PlaylistAdd, stringResource(R.string.android_common_add_to_playlist), onAddToPlaylist)
                             if (pb.album.isNotBlank()) {
                                 MenuEntry(Icons.Rounded.Album, stringResource(R.string.android_comp_go_to_album), onClickTitleOrAlbum)
                             }
                             if (pb.artist.isNotBlank()) {
                                 MenuEntry(Icons.Rounded.Person, stringResource(R.string.android_comp_go_to_artist), onClickArtist)
                             }
-                            MenuEntry(Icons.Rounded.Share, stringResource(R.string.android_comp_share_household), onShareTrack)
                         }
                     }
                 }
@@ -833,18 +843,25 @@ fun NowPlayingSheet(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                         horizontalAlignment = if (detailsUnderCover) Alignment.CenterHorizontally else Alignment.Start,
                     ) {
-                        Text(
-                            text = pb.title.ifBlank {
-                                stringResource(if (activeTrackId == null) R.string.android_player_nothing_playing else R.string.android_common_untitled_track)
-                            },
-                            style = if (shortPlayer) type.titleMd else type.titleLg,
-                            color = colors.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .clip(SoulbeetShapes.xs)
-                                .clickable(enabled = pb.currentTrackId != null, onClick = onClickTitleOrAlbum),
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = pb.title.ifBlank {
+                                    stringResource(if (activeTrackId == null) R.string.android_player_nothing_playing else R.string.android_common_untitled_track)
+                                },
+                                style = if (shortPlayer) type.titleMd else type.titleLg,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .clip(SoulbeetShapes.xs)
+                                    .clickable(enabled = pb.currentTrackId != null, onClick = onClickTitleOrAlbum),
+                            )
+                            if (onThisDevice) OfflineDot()
+                        }
                         val artistStyle = if (shortPlayer) type.bodySm else type.body
                         PlaybackNoticeLine(
                             notice = pb.notice,
@@ -884,7 +901,6 @@ fun NowPlayingSheet(
                                             .clickable(enabled = activeTrackId != null && pb.notice == null, onClick = onClickTitleOrAlbum),
                                     )
                                 }
-                                if (pb.isOfflineCached && !artBesideTitle) CachedBadge()
                             }
                         }
                         if (hasDiscoveryLine && artBesideTitle) discoveryTag(Modifier.padding(vertical = 2.dp))
@@ -911,8 +927,6 @@ fun NowPlayingSheet(
                         bufferedPositionMs = if (isRemote) 0L else pb.bufferedPositionMs,
                         isBuffering = !isRemote && (pb.isBuffering || pb.isSeekPending),
                         codecBadge = codecBadge,
-                        // Beside the cover the names need the whole line.
-                        showCached = pb.isOfflineCached && artBesideTitle,
                         onToggleCodecInfo = {
                             if (onOpenTrackSoundProfile != null) {
                                 showCodecInfo = false
@@ -1435,21 +1449,6 @@ private fun RemoteVolumeControlRow(
 }
 
 @Composable
-private fun CachedBadge() {
-    val colors = LocalSoulbeetColors.current
-    Surface(color = colors.leafSurface, shape = SoulbeetShapes.full) {
-        Text(
-            text = stringResource(R.string.android_player_cached_upper),
-            style = LocalSoulbeetTypography.current.monoXs,
-            color = colors.leafText,
-            maxLines = 1,
-            softWrap = false,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-        )
-    }
-}
-
-@Composable
 private fun NowPlayingScrubberSection(
     trackId: String?,
     deviceId: String?,
@@ -1458,7 +1457,6 @@ private fun NowPlayingScrubberSection(
     bufferedPositionMs: Long,
     isBuffering: Boolean,
     codecBadge: String,
-    showCached: Boolean,
     onToggleCodecInfo: () -> Unit,
     onSeekTo: (Long) -> Unit,
 ) {
@@ -1521,7 +1519,6 @@ private fun NowPlayingScrubberSection(
                         )
                     }
                 }
-                if (showCached) CachedBadge()
             }
             Text(
                 text = FormattingUtils.formatDurationMs(durationMs),
