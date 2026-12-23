@@ -300,7 +300,7 @@ mod tests {
     use std::path::PathBuf;
     use std::rc::Rc;
     use std::sync::atomic::AtomicBool;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
 
     use client_core::models::{
         CachePolicy, ClientConfig, ConnectCommandDto, DevicePlatform, NavidromeCredentials,
@@ -309,7 +309,7 @@ mod tests {
     use shared::client::{ClientBootstrap, ConnectDevice, ServerCapabilities};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::{mpsc, watch};
-    use ui::PlayerTrack;
+    use ui::{PendingDropItem, PlayerTrack, Removal};
 
     use super::super::{apply_connect_command, build_connect_snapshot_from_state};
     use super::*;
@@ -702,6 +702,8 @@ mod tests {
     #[derive(Default)]
     struct Music {
         up: AtomicBool,
+        /// The last song that was asked for.
+        song: Mutex<String>,
         /// Songs and the question where the music is wait for their answer.
         held: AtomicBool,
         asked: AtomicBool,
@@ -722,6 +724,10 @@ mod tests {
                     let head = String::from_utf8_lossy(&head).to_lowercase();
                     let where_is_it = head.contains("/api/client/bootstrap");
                     if head.contains("stream") || where_is_it {
+                        if let Some((_, id)) = head.split_once("&id=").or(head.split_once("?id=")) {
+                            let id = id.split(['&', ' ']).next().unwrap_or_default();
+                            *music.song.lock().unwrap() = id.to_string();
+                        }
                         music.asked.store(true, Ordering::SeqCst);
                         while music.held.load(Ordering::SeqCst) {
                             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1175,6 +1181,38 @@ mod tests {
         assert!(rig.loads(SOON).await.is_empty(), "it waits for Play");
         rig.press(PlayerCommand::TogglePlayPause);
         assert_eq!(rig.next_load().await, PLAYS, "from its beginning");
+    }
+
+    #[tokio::test]
+    async fn play_is_the_song_that_stands_here_after_the_one_before_it_was_dropped_elsewhere() {
+        // Another device says that the song is gone, or this app waits for Undo.
+        for undo_is_open in [false, true] {
+            let mut sound = Sound::new(true).await;
+            sound.rig.press(last_time());
+            sound.until_asked().await;
+            sound.run(SOON, |_| false).await;
+            assert!(sound.rig.dom.in_scope(ScopeId::APP, || sound.rig.studio.has_live_source()));
+            sound.rig.control(Some(true));
+            sound.rig.act(|studio, _| {
+                if undo_is_open {
+                    let dropped = PendingDropItem::from(&song("a"));
+                    studio.pending_drops.write().hide(dropped, Removal::Drop);
+                } else {
+                    studio.take_out_of_saved_player("a");
+                }
+            });
+            sound.rig.act(|studio, player| studio.set_controlled_device(player, None));
+            sound.run(SOON, |_| false).await;
+            assert!(!sound.audible, "it waits for Play");
+            assert_eq!(sound.rig.state().current_track.unwrap().id, "b");
+            sound.rig.press(PlayerCommand::TogglePlayPause);
+            let end = std::time::Instant::now() + A_WHILE;
+            while !sound.audible {
+                assert!(std::time::Instant::now() < end, "Play is not heard");
+                sound.run(Duration::from_millis(20), |_| false).await;
+            }
+            assert_eq!(*sound.music.song.lock().unwrap(), "b", "undo is open: {undo_is_open}");
+        }
     }
 
     #[tokio::test]
