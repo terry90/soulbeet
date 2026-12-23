@@ -43,10 +43,16 @@ class SongDecisionsTest {
     private val next = DecisionSong("song-b", "Moth Lantern", "Hollow Pines", "pick-b", isDiscovery = true)
 
     @Before
-    fun setUp() = Dispatchers.setMain(testDispatcher)
+    fun setUp() {
+        Dispatchers.setMain(testDispatcher)
+        SoulbeetApplication.setForegroundForTesting(true)
+    }
 
     @After
-    fun tearDown() = Dispatchers.resetMain()
+    fun tearDown() {
+        SoulbeetApplication.setForegroundForTesting(false)
+        Dispatchers.resetMain()
+    }
 
     @Test
     fun oneDecisionAtATimeAndNoneRightAfterAnother() {
@@ -163,8 +169,12 @@ class SongDecisionsTest {
         )
     }
 
-    private fun refused(song: DecisionSong, waitsAgain: Boolean = true, starred: Boolean? = null) =
-        FfiRefusedDecision(song.trackId, song.discoveryTrackId, song.title, song.artist, waitsAgain, starred)
+    private fun refused(
+        song: DecisionSong,
+        kept: Boolean = true,
+        waitsAgain: Boolean = true,
+        starred: Boolean? = null,
+    ) = FfiRefusedDecision(song.trackId, song.discoveryTrackId, song.title, song.artist, kept, waitsAgain, starred)
 
     @Test
     fun whatTheServerRefusesWaitsForItsDecisionAgain() = runTest(testDispatcher) {
@@ -212,10 +222,66 @@ class SongDecisionsTest {
         screen.vm.decisions.decide(own, SongDecision.FAVORITE)
         advanceUntilIdle()
         assertTrue(screen.playback.isStarred)
-        screen.core.refused = listOf(refused(own, waitsAgain = false, starred = false))
+        screen.core.refused = listOf(refused(own, kept = false, waitsAgain = false, starred = false))
         screen.vm.giveBackRefused()
         assertFalse(screen.playback.isStarred || screen.playback.isPendingDiscovery)
         assertTrue(screen.notice?.message.orEmpty().contains("favorite"))
+    }
+
+    @Test
+    fun aRefusedKeepOfASongThatIsGoneIsNoRefusedHeart() = runTest(testDispatcher) {
+        for (starred in listOf(null, false)) {
+            val screen = playing(pick)
+            screen.core.refused = listOf(refused(pick, waitsAgain = false, starred = starred))
+            screen.vm.giveBackRefused()
+            assertEquals(
+                "Couldn’t keep “Paper Lanterns”: Something went wrong. Try again.",
+                screen.notice?.message,
+            )
+        }
+    }
+
+    @Test
+    fun aRefusalWaitsUntilTheAppIsSeen() = runTest(testDispatcher) {
+        SoulbeetApplication.setForegroundForTesting(false)
+        val screen = playing(pick)
+        screen.core.refused = listOf(refused(pick))
+        screen.vm.giveBackRefused()
+        assertNull(screen.notice)
+        assertEquals("nobody was told", 1, screen.core.refused.size)
+
+        SoulbeetApplication.setForegroundForTesting(true)
+        runCurrent()
+        assertTrue(screen.notice?.message.orEmpty().contains("Paper Lanterns"))
+    }
+
+    @Test
+    fun theLyricsOfTheNextSongWaitUntilTheAppIsSeen() = runTest(testDispatcher) {
+        val screen = playing(pick)
+        val player = SoulbeetMediaRepository.shared
+        fun starts(song: DecisionSong) {
+            player.updateActiveTrack(
+                trackId = song.trackId, title = song.title, artist = song.artist, album = "", coverArtId = null,
+                durationMs = 200_000L, queueTrackIds = listOf(song.trackId), currentIndex = 0,
+                isPendingDiscovery = true, isStarred = false, userRating = 0, isOfflineCached = false,
+                sourceLabel = null,
+            )
+            runCurrent()
+        }
+        try {
+            starts(pick)
+            screen.vm.setShowLyricsPanel(true)
+            SoulbeetApplication.setForegroundForTesting(false)
+            starts(next)
+            assertEquals("song-b", screen.playback.currentTrackId)
+            assertNull("nobody asked for them", screen.vm.uiState.value.lyricsError)
+
+            SoulbeetApplication.setForegroundForTesting(true)
+            runCurrent()
+            assertEquals("Go online to fetch synced lyrics", screen.vm.uiState.value.lyricsError)
+        } finally {
+            player.reset()
+        }
     }
 
     @Test

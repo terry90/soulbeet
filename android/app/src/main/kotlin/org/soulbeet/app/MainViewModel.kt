@@ -1512,7 +1512,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         queueChanged = queueChanged,
                     )
                 } else {
-                    _uiState.update { state -> state.copy(playback = pb) }
+                    // Kept or loved on the lock screen, in the car or in the widget.
+                    val decided = !pb.isPendingDiscovery &&
+                        (prev.isPendingDiscovery || pb.isStarred != prev.isStarred)
+                    _uiState.update { state ->
+                        val patched = if (decided) {
+                            patchTrackAcrossUiState(
+                                state = state, songId = pb.currentTrackId.orEmpty(),
+                                starred = pb.isStarred, rating = null, kept = true, dropped = false,
+                            )
+                        } else {
+                            state
+                        }
+                        patched.copy(playback = pb)
+                    }
                 }
             }
         }
@@ -1627,6 +1640,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (existingRevs != null) {
             lastServerEpoch = existingRevs.serverEpoch
             appliedRevisions = existingRevs.revisions
+        }
+        viewModelScope.launch {
+            SoulbeetApplication.isAppInForeground.collect { seen ->
+                if (!seen) return@collect
+                // What was left for somebody to see.
+                val state = _uiState.value
+                if (state.showLyricsPanel && !state.lyricsFetched) setShowLyricsPanel(true)
+                giveBackRefused()
+            }
         }
         viewModelScope.launch {
             connectController.events.collect { event ->
@@ -6412,8 +6434,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * The core took back what the server will not take, however long ago it was sent. The player, the
      * card and the lists follow, with one message. A heart or stars from a later moment stay.
+     * It is told once, so it waits until somebody sees the app.
      */
     internal suspend fun giveBackRefused() {
+        if (!SoulbeetApplication.isAppInForeground.value) return
         val core = coreClientProvider() ?: return
         val refused = withContext(ioDispatcher) {
             runCatching { core.takeRefusedDecisions() }.getOrDefault(emptyList())
@@ -6444,7 +6468,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val one = refused.singleOrNull()
         val message = when {
             one == null -> words.getString(R.string.player_decisions_failed)
-            one.waitsAgain -> words.getString(R.string.player_keep_failed, one.title, words.getString(R.string.errors_try_again))
+            one.kept -> words.getString(R.string.player_keep_failed, one.title, words.getString(R.string.errors_try_again))
             else -> words.getString(R.string.player_favorite_failed, one.title, words.getString(R.string.errors_try_again))
         }
         showNotice(message, isError = true)
@@ -9768,6 +9792,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         lyricsJob?.cancel()
         lyricsJob = null
         val shouldRefetch = _uiState.value.showLyricsPanel &&
+            SoulbeetApplication.isAppInForeground.value &&
             _uiState.value.effectivePlayback.currentTrackId != null
         _uiState.update {
             it.copy(
@@ -10186,6 +10211,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val core = coreClientProvider() ?: return
         val gen = librarySnapshotGen.incrementAndGet()
         val hidden = hiddenTriageIds.value
+        val shownBefore = mediaRepository.playbackState.value.toTrackActionContext()
 
         withContext(ioDispatcher) {
             val playlists = runCatching { core.listPlaylists() }.getOrDefault(emptyList())
@@ -10426,7 +10452,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             // 4. Reload active local playback track details, discovery info, and queue tracks.
             val activeLocalTrackId = trackSnap.playback.currentTrackId?.takeIf { it.isNotBlank() }
-            val shownBefore = mediaRepository.playbackState.value.toTrackActionContext()
             val freshCurrentTrack: FfiTrack? = activeLocalTrackId?.let { id ->
                 runCatching { core.getTrack(id) }.getOrNull()
             }
@@ -11042,7 +11067,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         var shouldFetchLyrics = false
         _uiState.update { state ->
-            val willFetchLyrics = trackChanged && state.showLyricsPanel
+            val willFetchLyrics = trackChanged && state.showLyricsPanel && SoulbeetApplication.isAppInForeground.value
             shouldFetchLyrics = willFetchLyrics
             val canFetchLyricsOnline = state.config.isConfigured && !state.config.offlineOnly
             // A song that moved, left or came back is known. Show the new order at once.

@@ -510,6 +510,8 @@ pub struct RefusedDecision {
     pub discovery_track_id: Option<String>,
     pub title: String,
     pub artist: String,
+    /// It was kept, with a heart or without. Otherwise only its heart was changed.
+    pub kept: bool,
     /// It waits in Discovery again.
     pub waits_again: bool,
     /// The heart it has again. `None` if the decision did not change it, or if it was changed since.

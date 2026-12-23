@@ -199,6 +199,7 @@ impl MutationOutbox {
         }
 
         let seq = res.last_insert_rowid();
+        refusals::decided_again(&mut tx, &mutation).await?;
 
         // Apply immediate optimistic local update inside the same transaction.
         let mut drop_cleanup: Option<(bool, Vec<String>)> = None;
@@ -567,9 +568,8 @@ impl MutationOutbox {
                         song_id = %row.song_id,
                         "dead-lettering corrupt outbox payload: {err}"
                     );
-                    let attempts = row.attempts.saturating_add(1).max(1);
                     let error = format!("corrupt payload JSON: {err}");
-                    refusals::refuse(&self.pool, &row, attempts, &error).await?;
+                    refusals::refuse(&self.pool, &row, &error).await?;
                     report.failed += 1;
                     continue;
                 }
@@ -665,7 +665,8 @@ impl MutationOutbox {
                             attempts,
                             "dead-lettering outbox mutation after max retry attempts: {err}"
                         );
-                        refusals::refuse(&self.pool, &row, attempts, &err.to_string()).await?;
+                        // Nobody said no, so what the listener decided still counts here.
+                        refusals::fail(&self.pool, &row, &err.to_string()).await?;
                         report.failed += 1;
                         continue;
                     }
@@ -701,8 +702,11 @@ impl MutationOutbox {
                         kind = %row.kind,
                         "dead-lettering permanent outbox mutation failure: {err}"
                     );
-                    let attempts = row.attempts.saturating_add(1).max(1);
-                    refusals::refuse(&self.pool, &row, attempts, &err.to_string()).await?;
+                    if is_refusal(&err) {
+                        refusals::refuse(&self.pool, &row, &err.to_string()).await?;
+                    } else {
+                        refusals::fail(&self.pool, &row, &err.to_string()).await?;
+                    }
                     report.failed += 1;
                 }
             }
@@ -921,6 +925,16 @@ pub(crate) fn parse_retry_after_header(headers: &HeaderMap) -> Option<i64> {
     None
 }
 
+fn retry_advice(failure: &serde_json::Value) -> Option<String> {
+    failure
+        .pointer("/details/retry_advice")
+        .or_else(|| failure.pointer("/details/retry"))
+        .or_else(|| failure.get("retry_advice"))
+        .or_else(|| failure.get("retry"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_ascii_lowercase())
+}
+
 /// Classifies Soulbeet HTTP error responses, including HTTP 409 `Failure` envelopes whose
 /// `details.retry_advice` / `details.retry` dictates retryability.
 fn classify_http_failure(
@@ -930,13 +944,7 @@ fn classify_http_failure(
 ) -> DispatchError {
     if status == 409 {
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(&body) {
-            let advice = val
-                .pointer("/details/retry_advice")
-                .or_else(|| val.pointer("/details/retry"))
-                .or_else(|| val.get("retry_advice"))
-                .or_else(|| val.get("retry"))
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_ascii_lowercase());
+            let advice = retry_advice(&val);
             let retry_after_secs = val
                 .pointer("/details/retry_after_seconds")
                 .or_else(|| val.get("retry_after_seconds"))
@@ -962,6 +970,19 @@ fn classify_http_failure(
     }
 
     DispatchError::Permanent(CoreError::ServerHttp { status, body })
+}
+
+/// Whether the server said no to this song. The page of a proxy, a Navidrome account that has to
+/// be linked again or an app that is too old says nothing about it.
+fn is_refusal(err: &CoreError) -> bool {
+    match err {
+        CoreError::ServerHttp { status: 409, body } => {
+            let failure = serde_json::from_str(body).unwrap_or_default();
+            retry_advice(&failure).as_deref() != Some("needs_user")
+        }
+        CoreError::Subsonic { code, .. } => matches!(code, 50 | 70),
+        _ => false,
+    }
 }
 
 fn classify_subsonic_error(err: CoreError) -> DispatchError {

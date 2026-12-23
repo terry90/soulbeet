@@ -27,6 +27,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -43,6 +44,7 @@ import org.soulbeet.app.widget.WidgetPlaybackSnapshot
 import org.soulbeet.app.widget.WidgetSong
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiDrainReport
+import org.soulbeet.core.FfiDownloadOutcome
 import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.core.FfiPersistedPlaybackSession
 import org.soulbeet.core.FfiRefusedDecision
@@ -69,6 +71,21 @@ class LockScreenDecisionTest {
         /** Reading a song takes until this is done. The answer is what stood there before. */
         @Volatile
         var slow: CompletableDeferred<Unit>? = null
+
+        /** A refresh of the lists, which has read what waits, stops here until this is done. */
+        @Volatile
+        var slowRefresh: CompletableDeferred<Unit>? = null
+
+        @Volatile
+        var refreshWaits = false
+
+        override suspend fun listOfflineTracks(): List<FfiDownloadOutcome> {
+            slowRefresh?.let {
+                refreshWaits = true
+                it.await()
+            }
+            return stub.listOfflineTracks()
+        }
 
         override suspend fun getTrack(trackId: String): FfiTrack? = songs[trackId].also { slow?.await() }
 
@@ -115,7 +132,10 @@ class LockScreenDecisionTest {
 
     private companion object {
         fun refusal(song: FfiTrack) =
-            FfiRefusedDecision(song.id, "pick-${song.id}", song.title, song.artistName, waitsAgain = true, starred = null)
+            FfiRefusedDecision(
+                song.id, "pick-${song.id}", song.title, song.artistName,
+                kept = true, waitsAgain = true, starred = null,
+            )
     }
 
     private class Phone(val vm: MainViewModel, val core: Core, val lockScreen: MediaController) {
@@ -173,6 +193,7 @@ class LockScreenDecisionTest {
         if (refusedBefore) core.stub.refused = listOf(refusal(core.songs.getValue("song")))
         val store = ViewModelStore()
         repository.reset()
+        SoulbeetApplication.setForegroundForTesting(true)
         SoulbeetCoreProvider.install(core)
         val service = Robolectric.buildService(SoulbeetMediaLibraryService::class.java).create()
         var lockScreen: MediaController? = null
@@ -196,6 +217,7 @@ class LockScreenDecisionTest {
             service.destroy()
             SoulbeetCoreProvider.clear()
             repository.reset()
+            SoulbeetApplication.setForegroundForTesting(false)
             if (signedIn) runBlocking { account.clearSession() }
         }
     }
@@ -279,6 +301,32 @@ class LockScreenDecisionTest {
         }
 
     @Test
+    fun aSongKeptOnTheLockScreenCanBeSharedInTheApp() = playing(isDiscovery = true, signedIn = true) {
+        shows("Keep", "Drop")
+        waitFor("the details") { vm.uiState.value.currentTrackDetails?.isDiscovery == true }
+        assertEquals(SessionResult.RESULT_SUCCESS, press(lockScreen.customLayout[0]))
+        waitFor("the app follows") { !song.isDiscovery }
+        vm.openShareTrack(checkNotNull(vm.uiState.value.currentTrackDetails))
+        assertNotNull(vm.uiState.value.shareSheet)
+        assertEquals(setOf("next"), vm.uiState.value.triageDeck.map { it.discovery.songId }.toSet())
+    }
+
+    @Test
+    fun aRefreshThatBeganBeforeTheKeepDoesNotTakeItBack() = playing(isDiscovery = true, signedIn = true) {
+        shows("Keep", "Drop")
+        val slow = CompletableDeferred<Unit>()
+        core.slowRefresh = slow
+        core.synced()
+        waitFor("the refresh") { core.refreshWaits }
+        assertEquals(SessionResult.RESULT_SUCCESS, press(lockScreen.customLayout[0]))
+        waitFor("the heart") { buttons.first() == "Add to favorites" }
+        core.slowRefresh = null
+        slow.complete(Unit)
+        shows("Add to favorites", "1★ & Skip")
+        assertFalse(song.isDiscovery)
+    }
+
+    @Test
     fun aSecondTapOnKeepIsNoHeart() = playing(isDiscovery = true) {
         shows("Keep", "Drop")
         assertEquals(SessionResult.RESULT_SUCCESS, press(lockScreen.customLayout[0]))
@@ -313,12 +361,13 @@ class LockScreenDecisionTest {
             }
             waitFor("the press") { pressed.isCompleted }
         }
-        SoulbeetWidgetUpdater.drawn(own, pick)
+        SoulbeetWidgetUpdater.drawn(own)
+        SoulbeetWidgetUpdater.drawn(pick)
         pressDrop()
         assertEquals("the heart stood there", emptyList<FfiOutboxMutation>(), core.sent)
 
         settle()
-        SoulbeetWidgetUpdater.drawn(pick, pick.copy(isPlaying = true))
+        SoulbeetWidgetUpdater.drawn(pick.copy(isPlaying = true))
         pressDrop()
         assertEquals(listOf<FfiOutboxMutation>(FfiOutboxMutation.Drop("song", "pick-song", false)), core.sent)
     }

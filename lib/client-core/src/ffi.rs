@@ -1058,6 +1058,8 @@ pub struct FfiRefusedDecision {
     pub discovery_track_id: Option<String>,
     pub title: String,
     pub artist: String,
+    /// It was kept, with a heart or without. Otherwise only its heart was changed.
+    pub kept: bool,
     /// It waits in Discovery again.
     pub waits_again: bool,
     /// The heart it has again, if the decision had changed it.
@@ -1071,6 +1073,7 @@ impl From<RefusedDecision> for FfiRefusedDecision {
             discovery_track_id: v.discovery_track_id,
             title: v.title,
             artist: v.artist,
+            kept: v.kept,
             waits_again: v.waits_again,
             starred: v.starred,
         }

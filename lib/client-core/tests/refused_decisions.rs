@@ -6,17 +6,23 @@ use axum::http::{StatusCode, Uri};
 use axum::Router;
 use client_core::db::{get_track, upsert_discovery_track, upsert_track};
 use client_core::models::{
-    CachePolicy, ClientConfig, DevicePlatform, LocalDiscoveryTrack, OutboxMutation, SoulbeetAuth,
+    CachePolicy, ClientConfig, DevicePlatform, LocalDiscoveryTrack, NavidromeCredentials,
+    OutboxMutation, SoulbeetAuth,
 };
 use client_core::SoulbeetCore;
 use serde_json::json;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 
-/// Answers every change with the next status, and with 200 when none is left.
+/// Status and body.
+type Answer = (u16, String);
+
+const TAKEN: &str = r#"{ "subsonic-response": { "status": "ok" } }"#;
+
+/// Answers every change with the next answer, and takes it when none is left.
 #[derive(Default)]
 struct Server {
-    answers: Mutex<VecDeque<u16>>,
+    answers: Mutex<VecDeque<Answer>>,
     asked: Mutex<Vec<String>>,
 }
 
@@ -33,12 +39,18 @@ const EXPIRES: &str = "2030-01-08T00:00:00Z";
 
 impl Device {
     async fn new() -> Self {
+        Self::with(true).await
+    }
+
+    /// Asks Soulbeet, or Navidrome when there is no Soulbeet.
+    async fn with(soulbeet: bool) -> Self {
         let server = Arc::new(Server::default());
         let app = Router::new()
             .fallback(|State(server): State<Arc<Server>>, uri: Uri| async move {
                 server.asked.lock().unwrap().push(uri.path().to_string());
-                let status = server.answers.lock().unwrap().pop_front().unwrap_or(200);
-                StatusCode::from_u16(status).unwrap()
+                let next = server.answers.lock().unwrap().pop_front();
+                let (status, body) = next.unwrap_or((200, TAKEN.into()));
+                (StatusCode::from_u16(status).unwrap(), body)
             })
             .with_state(server.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -50,9 +62,16 @@ impl Device {
             db_path: dir.path().join("client.db"),
             cache_dir: dir.path().join("audio"),
             cover_art_dir: dir.path().join("covers"),
-            soulbeet_base_url: Some(url),
+            soulbeet_base_url: soulbeet.then(|| url.clone()),
             soulbeet_auth: Some(SoulbeetAuth::SessionCookie("test-token".into())),
-            navidrome: None,
+            navidrome: (!soulbeet).then(|| NavidromeCredentials {
+                base_url: url,
+                username: "listener".into(),
+                subsonic_salt: "salt".into(),
+                subsonic_token: "token".into(),
+                api_version: "1.16.1".into(),
+                client_name: "test".into(),
+            }),
             device_id: "phone".into(),
             device_name: "Phone".into(),
             platform: DevicePlatform::Desktop,
@@ -110,6 +129,10 @@ impl Device {
 
     /// Sends everything that waits, whatever its next try is.
     async fn send(&self, answers: &[u16]) {
+        self.send_with(answers.iter().map(|status| (*status, TAKEN.into()))).await;
+    }
+
+    async fn send_with(&self, answers: impl IntoIterator<Item = Answer>) {
         self.server.answers.lock().unwrap().extend(answers);
         sqlx::query("UPDATE mutation_outbox SET next_retry_at = 0")
             .execute(self.core.pool())
@@ -134,8 +157,8 @@ impl Device {
         (waits, song.starred, song.starred_at)
     }
 
-    /// What the app is told: does the song wait again, and which heart does it have again?
-    async fn told(&self) -> Vec<(bool, Option<bool>)> {
+    /// What the app is told: was it a Keep, does the song wait again, which heart has it again?
+    async fn told(&self) -> Vec<(bool, bool, Option<bool>)> {
         let refused = self.core.take_refused_decisions().await.unwrap();
         for one in &refused {
             assert_eq!(
@@ -143,11 +166,39 @@ impl Device {
                 (SONG, "Moth Lantern", "Paper Birds")
             );
         }
-        refused.iter().map(|one| (one.waits_again, one.starred)).collect()
+        refused.iter().map(|one| (one.kept, one.waits_again, one.starred)).collect()
     }
 
     fn asked(&self) -> usize {
         self.server.asked.lock().unwrap().len()
+    }
+
+    /// The paths that are asked since the last look.
+    fn sent(&self) -> Vec<String> {
+        std::mem::take(&mut self.server.asked.lock().unwrap())
+    }
+
+    async fn failed_changes(&self) -> usize {
+        self.core.outbox_summary().await.unwrap().dead_letter_count
+    }
+
+    /// The listener presses Retry, and the server takes everything.
+    async fn retry(&self) -> Vec<String> {
+        self.sent();
+        self.server.answers.lock().unwrap().clear();
+        self.core.retry_dead_letters().await.unwrap();
+        self.send(&[]).await;
+        assert_eq!(self.core.pending_outbox().await.unwrap(), []);
+        assert_eq!(self.failed_changes().await, 0);
+        self.sent()
+    }
+
+    /// As a sync leaves it when the server has the song no more.
+    async fn song_is_gone(&self) {
+        sqlx::raw_sql("DELETE FROM discovery_tracks; DELETE FROM tracks;")
+            .execute(self.core.pool())
+            .await
+            .unwrap();
     }
 }
 
@@ -156,6 +207,22 @@ fn keep() -> OutboxMutation {
         song_id: SONG.into(),
         discovery_track_id: Some(PICK.into()),
         target_folder_id: None,
+    }
+}
+
+fn rate(rating: u8) -> OutboxMutation {
+    OutboxMutation::Rate {
+        song_id: SONG.into(),
+        rating,
+        discovery_track_id: Some(PICK.into()),
+    }
+}
+
+fn drop_it() -> OutboxMutation {
+    OutboxMutation::Drop {
+        song_id: SONG.into(),
+        discovery_track_id: Some(PICK.into()),
+        confirm_delete: false,
     }
 }
 
@@ -181,7 +248,7 @@ async fn a_keep_that_is_refused_later_waits_again_and_is_told_once() {
     assert_eq!(device.song().await, (true, false, None));
 
     device.restart().await;
-    assert_eq!(device.told().await, [(true, None)]);
+    assert_eq!(device.told().await, [(true, true, None)]);
     assert_eq!(device.told().await, []);
 
     let asked = device.asked();
@@ -196,18 +263,12 @@ async fn a_refused_favorite_gives_its_heart_back_and_leaves_the_stars() {
     let device = Device::new().await;
     device.decide(favorite(true)).await;
     assert!(device.song().await.1);
-    device
-        .decide(OutboxMutation::Rate {
-            song_id: SONG.into(),
-            rating: 4,
-            discovery_track_id: Some(PICK.into()),
-        })
-        .await;
+    device.decide(rate(4)).await;
     device.send(&[409]).await;
     assert_eq!(device.song().await, (true, false, None));
     let song = get_track(device.core.pool(), SONG).await.unwrap().unwrap();
     assert_eq!(song.user_rating, 4);
-    assert_eq!(device.told().await, [(true, Some(false))]);
+    assert_eq!(device.told().await, [(true, true, Some(false))]);
 }
 
 #[tokio::test]
@@ -218,7 +279,7 @@ async fn a_refused_heart_of_an_own_song_gets_its_old_place_among_the_favorites()
     assert_eq!(device.song().await, (false, false, None));
     device.send(&[409]).await;
     assert_eq!(device.song().await, (false, true, Some(77)));
-    assert_eq!(device.told().await, [(false, Some(true))]);
+    assert_eq!(device.told().await, [(false, false, Some(true))]);
 }
 
 #[tokio::test]
@@ -238,18 +299,12 @@ async fn a_later_decision_wins_over_a_refused_one() {
     device.decide(favorite(true)).await;
     device.send(&[409, 409]).await;
     assert_eq!(device.song().await, (true, false, None));
-    assert_eq!(device.told().await, [(true, Some(false))]);
+    assert_eq!(device.told().await, [(true, true, Some(false))]);
 
     // Dropped since.
     let device = Device::new().await;
     device.decide(keep()).await;
-    device
-        .decide(OutboxMutation::Drop {
-            song_id: SONG.into(),
-            discovery_track_id: Some(PICK.into()),
-            confirm_delete: false,
-        })
-        .await;
+    device.decide(drop_it()).await;
     device.send(&[409, 200]).await;
     assert_eq!(device.status().await.0, "removed");
     assert_eq!(device.told().await, []);
@@ -262,6 +317,175 @@ async fn a_later_decision_wins_over_a_refused_one() {
     device.send(&[409, 200]).await;
     let (_, starred, starred_at) = device.song().await;
     assert!(starred && starred_at > Some(77));
+    assert_eq!(device.told().await, []);
+}
+
+#[tokio::test]
+async fn stars_and_a_drop_that_are_refused_behind_a_keep_can_be_sent_again() {
+    let device = Device::new().await;
+    device.decide(keep()).await;
+    device.decide(rate(4)).await;
+    device.send(&[409, 409]).await;
+    assert_eq!(device.song().await, (true, false, None));
+    assert_eq!(device.failed_changes().await, 1, "the stars");
+    assert_eq!(device.told().await, [(true, true, None)]);
+    assert_eq!(device.retry().await, ["/api/curation/rate"]);
+
+    let device = Device::new().await;
+    device.decide(favorite(true)).await;
+    device.decide(drop_it()).await;
+    device.send(&[409, 409]).await;
+    assert_eq!(device.status().await.0, "removed");
+    assert_eq!(device.failed_changes().await, 1, "the drop");
+    assert_eq!(device.told().await, [], "dropped since");
+    assert_eq!(device.retry().await, ["/api/curation/drop"]);
+}
+
+#[tokio::test]
+async fn a_server_that_is_away_takes_nothing_back() {
+    // Down, signed out, and the sign-in page or the "not found" of a proxy in front of it.
+    for status in [502, 401, 403, 302, 404] {
+        let device = Device::new().await;
+        device.decide(favorite(true)).await;
+        for _ in 0..20 {
+            device.send(&[status]).await;
+        }
+        let (waits, starred, _) = device.song().await;
+        assert_eq!((waits, starred), (false, true), "{status}");
+        assert_eq!(device.told().await, [], "{status}");
+        assert_eq!(device.failed_changes().await, 1, "{status}");
+
+        assert_eq!(device.retry().await, ["/api/curation/star"], "{status}");
+        let (waits, starred, _) = device.song().await;
+        assert_eq!((waits, starred), (false, true), "{status}");
+        assert_eq!(device.told().await, [], "{status}");
+    }
+}
+
+/// A 409 of Soulbeet with what it advises. Older servers advise nothing.
+fn conflict(advice: Option<&str>) -> Answer {
+    let details = advice.map(|retry| {
+        json!({ "code": "navidrome_refused", "stage": "library_check", "message": "No", "retry": retry })
+    });
+    (409, json!({ "message": "No", "code": 409, "details": details }).to_string())
+}
+
+fn navidrome_error(code: i64) -> Answer {
+    let error = json!({ "code": code, "message": "No" });
+    let body = json!({ "subsonic-response": { "status": "failed", "error": error } });
+    (200, body.to_string())
+}
+
+#[tokio::test]
+async fn an_answer_that_says_nothing_about_the_song_takes_nothing_back() {
+    // The password of Navidrome changed, Navidrome is away, the app or the server is too old.
+    for (soulbeet, answer) in [
+        (true, conflict(Some("needs_user"))),
+        (true, conflict(Some("same_source_later"))),
+        (false, navidrome_error(10)),
+        (false, navidrome_error(20)),
+        (false, navidrome_error(30)),
+    ] {
+        let device = Device::with(soulbeet).await;
+        device.decide(favorite(true)).await;
+        for _ in 0..20 {
+            device.send_with([answer.clone()]).await;
+        }
+        let (waits, starred, _) = device.song().await;
+        assert_eq!((waits, starred), (false, true), "{answer:?}");
+        assert_eq!(device.told().await, [], "{answer:?}");
+        assert_eq!(device.failed_changes().await, 1, "{answer:?}");
+
+        assert_eq!(device.retry().await.len(), 1, "{answer:?}");
+        let (waits, starred, _) = device.song().await;
+        assert_eq!((waits, starred), (false, true), "{answer:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_that_refuses_the_song_gives_it_back() {
+    for (soulbeet, answer) in [
+        (true, conflict(Some("not_retryable"))),
+        (true, conflict(None)),
+        (false, navidrome_error(50)),
+        (false, navidrome_error(70)),
+    ] {
+        let device = Device::with(soulbeet).await;
+        device.decide(favorite(true)).await;
+        device.send_with([answer.clone()]).await;
+        assert_eq!(device.song().await, (true, false, None), "{answer:?}");
+        assert_eq!(device.told().await, [(true, true, Some(false))], "{answer:?}");
+        assert_eq!(device.failed_changes().await, 0, "{answer:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_of_a_song_that_a_sync_removed_is_told_with_its_title() {
+    let gone_after = |decision: OutboxMutation, told: (bool, bool, Option<bool>)| async move {
+        let device = Device::new().await;
+        device.decide(decision).await;
+        device.send(&[409]).await;
+        device.song_is_gone().await;
+        assert_eq!(device.told().await, [told]);
+        assert_eq!(device.told().await, []);
+    };
+    gone_after(keep(), (true, false, None)).await;
+    gone_after(favorite(true), (true, false, Some(false))).await;
+
+    // Removed while the decision still waited.
+    let device = Device::new().await;
+    device.decide(keep()).await;
+    device.song_is_gone().await;
+    device.send(&[409]).await;
+    assert_eq!(device.told().await, [(true, false, None)]);
+
+    // Only stars came since. They say nothing about the Keep.
+    let device = Device::new().await;
+    device.decide(keep()).await;
+    device.send(&[409]).await;
+    device.decide(rate(2)).await;
+    device.song_is_gone().await;
+    assert_eq!(device.told().await, [(true, false, None)]);
+}
+
+#[tokio::test]
+async fn a_song_that_is_refused_twice_is_told_once() {
+    let device = Device::new().await;
+    for _ in 0..2 {
+        device.decide(keep()).await;
+        device.send(&[409]).await;
+    }
+    assert_eq!(device.song().await, (true, false, None));
+    assert_eq!(device.told().await, [(true, true, None)]);
+
+    let device = Device::new().await;
+    device.decide(favorite(true)).await;
+    device.decide(keep()).await;
+    device.send(&[409, 409]).await;
+    assert_eq!(device.song().await, (true, false, None));
+    assert_eq!(device.told().await, [(true, true, Some(false))]);
+}
+
+#[tokio::test]
+async fn a_song_that_is_dropped_before_the_app_asks_is_not_told() {
+    let device = Device::new().await;
+    device.decide(favorite(true)).await;
+    device.send(&[409]).await;
+    device.decide(drop_it()).await;
+    device.send(&[200]).await;
+    assert_eq!(device.told().await, []);
+
+    // Dropped while the Keep was a failed change, which is then sent again.
+    let device = Device::new().await;
+    device.decide(keep()).await;
+    for _ in 0..20 {
+        device.send(&[502]).await;
+    }
+    device.decide(drop_it()).await;
+    device.send(&[200]).await;
+    device.core.retry_dead_letters().await.unwrap();
+    device.send(&[409]).await;
+    assert_eq!(device.status().await.0, "removed");
     assert_eq!(device.told().await, []);
 }
 
