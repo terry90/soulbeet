@@ -3,7 +3,7 @@ package org.soulbeet.app.ui.components
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -55,21 +55,21 @@ internal class PagePresses(scope: CoroutineScope) {
     /** Nothing was pressed in the half second before the press that is down now. */
     var quietBefore = false
         private set
-    var heard by mutableStateOf(false)
+    var count by mutableIntStateOf(0)
         private set
     val quiet get() = rest.over
 
     val listener = Modifier.onPresses(
         down = {
             quietBefore = rest.over
-            heard = true
+            count++
             rest.stop()
         },
         up = rest::restart,
     )
 
     fun pressed() {
-        heard = true
+        count++
         rest.restart()
     }
 }

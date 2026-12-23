@@ -27,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -92,12 +93,15 @@ internal fun OneStarSetting(
     val colors = LocalSoulbeetColors.current
     val known = ui.enabled
     val focus = remember { FocusRequester() }
+    // The link of the notice can lead here from this page too, or back to it. Then both start anew.
     // Turning the phone does not bring the focus back here.
-    var focused by rememberSaveable { mutableStateOf(false) }
+    var focused by key(highlight) { rememberSaveable { mutableStateOf(false) } }
     // The frame has done its work with the first press, or once the focus has moved on.
-    var marked by rememberSaveable(highlight) { mutableStateOf(highlight) }
+    var marked by key(highlight) { rememberSaveable { mutableStateOf(highlight) } }
     var hadFocus by remember { mutableStateOf(false) }
-    LaunchedEffect(presses.heard) { if (presses.heard) marked = false }
+    // The press on that link came before.
+    val before = remember(highlight) { presses.count }
+    LaunchedEffect(presses.count) { if (presses.count != before) marked = false }
     // A sheet that is still opening has no focus to give.
     val ready = marked && known != null && LocalWindowInfo.current.isWindowFocused
     LaunchedEffect(ready) {

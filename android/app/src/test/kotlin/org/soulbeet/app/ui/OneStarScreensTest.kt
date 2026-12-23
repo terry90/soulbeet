@@ -369,11 +369,54 @@ class OneStarScreensTest {
             .performSemanticsAction(SemanticsActions.RequestFocus)
     }
 
+    @Test
+    fun theLinkMarksTheSwitchFromAnotherPage() = theLinkMarksTheSwitch {
+        compose.onNodeWithText(text(R.string.settings_tab_general)).performClick()
+    }
+
+    @Test
+    fun theLinkMarksTheSwitchOnThePageThatIsOpen() = theLinkMarksTheSwitch {
+        compose.onNodeWithText(text(R.string.settings_tab_library)).performClick()
+    }
+
+    @Test
+    fun theLinkMarksTheSwitchOnAPageThatWasOpenBefore() = theLinkMarksTheSwitch {
+        compose.onNodeWithText(text(R.string.settings_tab_library)).performClick()
+        compose.onNodeWithContentDescription(text(R.string.android_search_back_to_name, text(R.string.android_settings_title)))
+            .performClick()
+        compose.onNodeWithText(text(R.string.settings_tab_general)).performClick()
+    }
+
+    private fun theLinkMarksTheSwitch(from: () -> Unit) {
+        state = state.copy(
+            settingsAtOneStar = false,
+            oneStar = OneStarUi(enabled = false),
+            undoNotice = notice("Moth Lantern"),
+        )
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        compose.setContent {
+            CompositionLocalProvider(LocalOpenOneStarDeletion provides { state = state.copy(settingsAtOneStar = true) }) {
+                SettingsOf(state, asked)
+            }
+        }
+        compose.focusSheet()
+        from()
+        compose.onNodeWithText(text(R.string.undo_one_star_link)).performClick()
+        compose.waitForIdle()
+        theFrameStandsUntil {
+            compose.onNodeWithText(text(R.string.settings_sharing_auto_delete_desc)).performClick()
+        }
+    }
+
     private fun theFrameGoes(with: () -> Unit) {
         state = state.copy(oneStar = OneStarUi(enabled = false))
         InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
         showSettings()
         compose.focusSheet()
+        theFrameStandsUntil(with)
+    }
+
+    private fun theFrameStandsUntil(with: () -> Unit) {
         switch.assertIsFocused()
         val framed = compose.drawScreen()
         val box = compose.onNodeWithText(text(R.string.settings_sharing_auto_delete_desc)).fetchSemanticsNode().boundsInWindow
