@@ -21,6 +21,7 @@ import org.soulbeet.app.data.TransferRequest
 import org.soulbeet.app.data.key
 import org.soulbeet.app.data.withTransfers
 import org.soulbeet.core.FfiException
+import org.soulbeet.core.FfiFreshness
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiMatchChoices
 import org.soulbeet.core.FfiMatchKind
@@ -368,7 +369,7 @@ class TransferImportControllerTest {
     fun aRefusedImportIsANoticeWhileNoCardCanSayIt() = runTest {
         for (hide in listOf<(AppUiState) -> AppUiState>(
             { it.copy(showTransfersSheet = false) },
-            { it.copy(transferSnapshot = connected.copy(connected = false)) },
+            { it.copy(transferSnapshot = connected.copy(connected = false, freshness = FfiFreshness.STALE)) },
         )) {
             val h = Harness(this)
             h.imports += suspend {

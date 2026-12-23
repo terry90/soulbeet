@@ -1152,7 +1152,9 @@ private fun SongRow(
         else -> EndMark.NONE
     }
     val ring = if (item.canCancel) RingSize + 12.dp else 0.dp
-    val dots = if (item.menu.isEmpty()) 0.dp else dotsWidth(margin)
+    // The dots are narrow. Their target goes over the words before them, which are not pressed.
+    val dotsReach = if (item.canCancel) MenuReach else 22.dp
+    val dots = if (item.menu.isEmpty()) 0.dp else dotsWidth(margin, dotsReach)
     val endWidth = endWidth(status, mark)
     val statusFits = endWidth <= width - SongWidth - ring - dots
     val problem = item.problem?.let { stringResource(problemText(it)) }
@@ -1207,6 +1209,7 @@ private fun SongRow(
                     FfiTransferAction.CHECK_LIBRARY.takeIf { item.isChecking },
                 ),
                 margin = margin,
+                before = dotsReach,
                 onFocused = { dotsFocus.isHeld = it },
                 onPick = onPick,
             )
@@ -1317,6 +1320,8 @@ private fun RowMenu(
     /** What the server was asked for already. */
     sent: Set<FfiTransferAction>,
     margin: Dp,
+    /** How far the target goes over what stands before it. */
+    before: Dp = MenuReach,
     artist: String = "",
     onFocused: (Boolean) -> Unit = {},
     onPick: (FfiTransferAction) -> Unit,
@@ -1332,7 +1337,7 @@ private fun RowMenu(
         open = open,
         dots = Modifier.heldAfterMoves(hold).onFocusChanged { onFocused(it.isFocused) },
         entries = Modifier.passedOver(hold),
-        modifier = Modifier.reachesOver(start = 12.dp, end = margin, vertical = TargetReach),
+        modifier = Modifier.reachesOver(start = before, end = margin, vertical = TargetReach),
     ) {
         val opened = remember { menu }
         openMenu(opened, menu).forEach { (action, isOffered) ->
@@ -1351,5 +1356,7 @@ private fun RowMenu(
     }
 }
 
-/** What the dots take from their row, with the gap before them. */
-private fun dotsWidth(margin: Dp): Dp = 48.dp - margin
+private val MenuReach = 12.dp
+
+/** What the dots take from their row, with the gap of 12 dp before them. */
+private fun dotsWidth(margin: Dp, before: Dp = MenuReach): Dp = 60.dp - before - margin
