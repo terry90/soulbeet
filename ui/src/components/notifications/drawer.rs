@@ -10,15 +10,21 @@ use super::words::{say, share_age};
 use super::{ShareInbox, SharedSongsRequest};
 use crate::{
     focus, use_press_place, ArtFallbackKind, CoverArtMode, CoverImage, IconAlertTriangle, IconBell,
-    IconX, ListMessage, PressPlace, StudioMenuButton, StudioMenuItem,
+    IconCloudOff, IconX, ListMessage, OfflineShown, PressPlace, StudioMenuButton, StudioMenuItem,
 };
 
 const PANEL_ID: &str = "share-inbox";
 const LIST_ID: &str = "share-inbox-list";
+pub(super) const CLOSE_ID: &str = "share-inbox-close";
 
 /// The messages over the page, from the right.
 #[component]
-pub fn NotificationsDrawer(inbox: ShareInbox, #[props(default)] covers: CoverArtMode) -> Element {
+pub fn NotificationsDrawer(
+    inbox: ShareInbox,
+    #[props(default)] covers: CoverArtMode,
+    #[props(default)] offline: OfflineShown,
+    #[props(default)] on_go_online: Option<EventHandler<()>>,
+) -> Element {
     let t = use_i18n();
     let mut close_button = use_signal(|| None::<Rc<MountedData>>);
     let mut was_open = use_hook(|| CopyValue::new(false));
@@ -75,8 +81,9 @@ pub fn NotificationsDrawer(inbox: ShareInbox, #[props(default)] covers: CoverArt
                     h2 { class: "shrink-0 mr-[12px] text-[17px] leading-[22px] font-semibold tracking-tight text-beet-text-primary",
                         "{t.notifications_title()}"
                     }
-                    InboxStatus { inbox, then_focus: close_button }
+                    InboxStatus { inbox, then_focus: close_button, offline, on_go_online }
                     button {
+                        id: CLOSE_ID,
                         r#type: "button",
                         aria_label: "{t.notifications_close_aria()}",
                         class: "group/close shrink-0 size-[44px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
@@ -88,7 +95,7 @@ pub fn NotificationsDrawer(inbox: ShareInbox, #[props(default)] covers: CoverArt
                         }
                     }
                 }
-                Messages { inbox, covers, when_empty: close_button }
+                Messages { inbox, covers, offline, on_go_online, when_empty: close_button }
             }
         }
     }
@@ -98,6 +105,8 @@ pub fn NotificationsDrawer(inbox: ShareInbox, #[props(default)] covers: CoverArt
 fn Messages(
     inbox: ShareInbox,
     covers: CoverArtMode,
+    offline: OfflineShown,
+    on_go_online: Option<EventHandler<()>>,
     /// Takes the focus when no other message is left.
     when_empty: ReadSignal<Option<Rc<MountedData>>>,
 ) -> Element {
@@ -137,7 +146,14 @@ fn Messages(
         inbox.dismiss(&id);
     });
 
+    // The way back to the server is there in place of a Retry that cannot work.
+    let away = offline != OfflineShown::Online && !matches!(list, InboxList::Rows | InboxList::Empty);
     let (icon, title, line) = match list {
+        _ if away => (
+            rsx! { IconCloudOff { size: 28 } },
+            t.modal_offline_only(),
+            Some(t.android_share_connect_to_view()),
+        ),
         InboxList::Failed => (
             rsx! { IconAlertTriangle { size: 28 } },
             t.notifications_load_failed(),
@@ -174,6 +190,7 @@ fn Messages(
                             row: row.clone(),
                             is_last: index + 1 == rows.len(),
                             covers,
+                            is_offline: offline != OfflineShown::Online,
                             place,
                             on_mounted: {
                                 let id = row.message.id.clone();
@@ -191,10 +208,17 @@ fn Messages(
                     icon,
                     title,
                     line: line.map(str::to_string),
-                    action: (list == InboxList::Failed).then(|| t.modal_retry().to_string()),
-                    on_action: move |_| inbox.reload(),
-                    busy: list == InboxList::Loading,
-                    failed: list == InboxList::Failed,
+                    action: if away {
+                        Some(t.player_go_online().to_string())
+                    } else {
+                        (list == InboxList::Failed).then(|| t.modal_retry().to_string())
+                    },
+                    on_action: move |_| match on_go_online {
+                        Some(go_online) if away => go_online.call(()),
+                        _ => inbox.reload(),
+                    },
+                    busy: if away { offline == OfflineShown::GoingOnline } else { list == InboxList::Loading },
+                    failed: !away && list == InboxList::Failed,
                     space: "px-[16px] py-[48px]",
                     then_focus: LIST_ID,
                 }
@@ -208,6 +232,7 @@ fn Message(
     row: InboxRow,
     is_last: bool,
     covers: CoverArtMode,
+    is_offline: bool,
     /// A row moves up when the one above it goes, right under a second tap.
     place: PressPlace,
     on_mounted: EventHandler<Rc<MountedData>>,
@@ -281,6 +306,8 @@ fn Message(
                 StudioMenuItem {
                     icon: rsx! { IconX { size: 16 } },
                     label: t.notifications_dismiss(),
+                    hint: is_offline.then(|| t.discover_offline_only_active().to_string()),
+                    disabled: is_offline,
                     on_pick: move |()| {
                         place.press();
                         on_dismiss.call(id.clone());
@@ -449,6 +476,72 @@ mod tests {
         shown.list(Ok(Default::default()));
         assert!(shown.has("All caught up"), "{}", shown.html());
         assert_eq!(shown.waiting(), (0, 0));
+    }
+
+    /// The names of the buttons that can be pressed.
+    fn buttons(shown: &Shown) -> String {
+        let html = shown.html();
+        let tags = html.split("<button").skip(1);
+        let shown = tags.filter(|tag| !tag.split('>').next().unwrap().contains("invisible"));
+        shown.collect::<Vec<_>>().join("\n")
+    }
+
+    #[tokio::test]
+    async fn offline_only_has_the_way_back_in_the_header_and_offers_nothing_that_cannot_work() {
+        let mut shown = Shown::with(&["Night Garden", "Paper Lanterns"]);
+        let row = |shown: &Shown| opening_tag(&shown.html(), "min-h-[87px]").to_string();
+        let before = row(&shown);
+        // Opening the list asks for it, which fails without the server.
+        shown.act(ShareInbox::reload);
+        shown.list(Err(Refused));
+        assert!(buttons(&shown).contains("Retry"), "{}", shown.html());
+
+        let pressed = shown.offline(OfflineShown::On);
+        assert!(shown.has(">Offline only</p>"), "{}", shown.html());
+        let offered = buttons(&shown);
+        assert!(!offered.contains("Retry") && !offered.contains("Mark all read"));
+        assert_eq!((shown.dots(), shown.inbox.unread()), (2, 2));
+        assert_eq!(row(&shown), before);
+        // Whoever presses twice asks once.
+        click(&mut shown.dom, pressed[0]);
+        click(&mut shown.dom, pressed[0]);
+        assert_eq!((Shown::went_online(), shown.waiting()), (1, (0, 0)));
+
+        shown.offline(OfflineShown::GoingOnline);
+        assert!(shown.has(">Connecting...</p>"));
+        shown.offline(OfflineShown::Online);
+        shown.act(ShareInbox::reload);
+        shown.list(Ok(page(&["Night Garden", "Paper Lanterns"])));
+        assert!(buttons(&shown).contains("Mark all read") && !shown.has("Offline only"));
+    }
+
+    #[tokio::test]
+    async fn offline_only_holds_dismiss_back_and_says_why() {
+        let mut shown = Shown::loading();
+        let row = shown.list(Ok(page(&["Night Garden"])));
+        shown.offline(OfflineShown::On);
+        click(&mut shown.dom, *row.last().unwrap());
+        assert!(shown.has("Offline only is on."), "{}", shown.html());
+        assert!(opening_tag(&shown.html(), "role=\"menuitem\"").contains("disabled"));
+    }
+
+    #[tokio::test]
+    async fn a_list_that_never_came_offers_to_go_online_and_no_retry() {
+        let mut shown = Shown::loading();
+        let button = *shown.list(Err(Refused)).last().unwrap();
+        shown.offline(OfflineShown::On);
+        assert!(shown.has("Offline only") && shown.has("Connect to your server to view shared music."));
+        assert!(!buttons(&shown).contains("Retry"), "{}", shown.html());
+        assert_eq!(shown.html().matches("Go online").count(), 1, "one button is enough");
+        click(&mut shown.dom, button);
+        assert_eq!((Shown::went_online(), shown.waiting()), (1, (0, 0)));
+
+        // A list that is known to be empty stays so.
+        shown.offline(OfflineShown::Online);
+        shown.act(ShareInbox::reload);
+        shown.list(Ok(Default::default()));
+        shown.offline(OfflineShown::On);
+        assert!(shown.has("All caught up") && shown.has(">Offline only</p>"));
     }
 
     #[tokio::test]

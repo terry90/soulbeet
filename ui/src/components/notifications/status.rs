@@ -3,12 +3,15 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use shared::inbox::{InboxHeader, InboxTrouble};
+use shared::inbox::{InboxHeader, InboxList, InboxTrouble};
 use soulbeet_i18n::{use_i18n, Translator};
 
+use super::drawer::CLOSE_ID;
 use super::ShareInbox;
+use crate::components::offline_pair::OfflinePair;
 use crate::{
     focus, use_press_place, ChangingWords, IconAlertTriangle, IconCheck, IconLoader, IconRefreshCw,
+    OfflineShown,
 };
 
 const TROUBLES: [InboxTrouble; 4] = [
@@ -67,6 +70,8 @@ pub(super) fn InboxStatus(
     inbox: ShareInbox,
     /// Takes the keyboard focus once the command is gone.
     then_focus: ReadSignal<Option<Rc<MountedData>>>,
+    offline: OfflineShown,
+    on_go_online: Option<EventHandler<()>>,
 ) -> Element {
     let t = use_i18n();
     let header = use_memo(move || inbox.inbox.read().header());
@@ -111,6 +116,26 @@ pub(super) fn InboxStatus(
         (None, false) => mark,
     };
     let is_circle = matches!(room, Some(Room::Circle | Room::Sign));
+
+    // Nothing here works without the server, so the way back to it takes the place. A list that
+    // never came has it in its own words.
+    let has_list = || matches!(inbox.inbox.read().list(), InboxList::Rows | InboxList::Empty);
+    if offline != OfflineShown::Online && has_list() {
+        return rsx! {
+            div { class: "relative flex-1 min-w-0 h-[44px]",
+                OfflinePair {
+                    shown: offline,
+                    ground: "bg-beet-surface-low",
+                    then_focus: CLOSE_ID,
+                    on_go_online: move |()| {
+                        if let (true, Some(go_online)) = (place.press(), on_go_online) {
+                            go_online.call(());
+                        }
+                    },
+                }
+            }
+        };
+    }
 
     rsx! {
         div { class: "relative flex-1 min-w-0 h-[44px] {ROW}",

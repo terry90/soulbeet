@@ -665,7 +665,12 @@ fn DesktopShell() -> Element {
                 return_focus_to: transfers_toggle,
                 on_open_activity: move |()| studio.open_activity(ActivityTab::Transfers),
             }
-            NotificationsDrawer { inbox: studio.inbox, covers: ui::CoverArtMode::Desktop }
+            NotificationsDrawer {
+                inbox: studio.inbox,
+                covers: ui::CoverArtMode::Desktop,
+                offline: offline_shown,
+                on_go_online: move |()| player.set_offline_only(false),
+            }
             LiveShareCard { inbox: studio.inbox }
             if let Some(request) = shared_songs {
                 SharedSongs {
