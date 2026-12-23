@@ -34,6 +34,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -126,6 +127,8 @@ internal fun MatchPicker(
     val send = { way: ImportWay -> if (!locks.isAny) draft.choice(way)?.let(actions.import) }
     // Once a long list shows whole, one of its matches lies where the line to press was.
     var grown by remember { mutableStateOf<PressPlace?>(null) }
+    // The first match that came in then, for the focus of the line.
+    var cameIn by remember { mutableStateOf<MatchKey?>(null) }
     Column(modifier.fillMaxWidth()) {
         PickerLine(
             text = when {
@@ -144,7 +147,7 @@ internal fun MatchPicker(
             refusal?.let { TransferReason(it, Modifier.raised(9.dp).padding(bottom = 9.dp)) }
         }
         if (lead == ImportWay.MATCH) {
-            Choices(draft, isLocked = locks.busy, isWide = isWide) { key ->
+            Choices(draft, isLocked = locks.busy, isWide = isWide, takesFocus = cameIn) { key ->
                 if (grown?.press() != false) {
                     grown = null
                     actions.edit { it.copy(picked = key) }
@@ -158,6 +161,7 @@ internal fun MatchPicker(
                     isLocked = locks.busy,
                 ) {
                     grown = PressPlace().apply { press() }
+                    cameIn = draft.found.candidates.getOrNull(draft.shown.size)?.key
                     actions.edit { it.copy(showsAll = true) }
                 }
             }
@@ -281,6 +285,7 @@ private fun Choices(
     draft: MatchDraft,
     isLocked: Boolean,
     isWide: Boolean,
+    takesFocus: MatchKey?,
     onPick: (MatchKey) -> Unit,
 ) {
     val group = stringResource(R.string.downloads_choose_match)
@@ -298,6 +303,7 @@ private fun Choices(
                 isPicked = candidate.key == draft.picked,
                 isLocked = isLocked,
                 isWide = isWide,
+                takesFocus = candidate.key == takesFocus,
             ) { onPick(candidate.key) }
         }
     }
@@ -311,10 +317,13 @@ private fun Choice(
     isPicked: Boolean,
     isLocked: Boolean,
     isWide: Boolean,
+    takesFocus: Boolean,
     onPick: () -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
+    val focus = remember { FocusRequester() }
+    if (takesFocus) LaunchedEffect(Unit) { focus.requestFocusIfPresent() }
     val ring = if (isPicked) colors.leafSolid else colors.textMuted
     Row(
         horizontalArrangement = Arrangement.spacedBy(24.dp),
@@ -324,6 +333,7 @@ private fun Choice(
             .clip(SoulbeetShapes.sm)
             .background(colors.canvas)
             .border(1.dp, if (isPicked) colors.leafSolid else colors.borderDefault, SoulbeetShapes.sm)
+            .focusRequester(focus)
             .selectable(selected = isPicked, enabled = !isLocked, role = Role.RadioButton, onClick = onPick)
             .padding(12.dp),
     ) {
@@ -488,6 +498,7 @@ private fun SeparatelyRow(locks: PickerLocks, isWorking: Boolean, onClick: () ->
         icon = Icons.Outlined.MusicNote,
         hint = stringResource(R.string.downloads_picker_import_singletons_hint),
         modifier = Modifier
+            .heldAfterMoves(rememberHold())
             .opens(null, locks.isAny, onClick)
             .alpha(if (locks.heldBack && !isWorking) 0.5f else 1f),
     ) { style ->
@@ -719,6 +730,7 @@ private fun ImportButton(
         border = if (isStrong && !leads) BorderStroke(1.dp, colors.borderDefault) else null,
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
         modifier = modifier
+            .heldAfterMoves(rememberHold())
             .then(if (isWide) Modifier.widthIn(min = 200.dp) else Modifier.fillMaxWidth())
             .heightIn(min = 48.dp)
             // What is not ready yet looks like it already.

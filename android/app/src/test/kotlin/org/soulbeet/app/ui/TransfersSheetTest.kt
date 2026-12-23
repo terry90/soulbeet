@@ -12,13 +12,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertWidthIsAtLeast
@@ -35,10 +39,12 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Dp
@@ -73,6 +79,7 @@ import org.soulbeet.app.data.TransferRequest
 import org.soulbeet.app.data.key
 import org.soulbeet.app.edition
 import org.soulbeet.app.matches
+import org.soulbeet.app.recording
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.screens.TransfersSheet
 import org.soulbeet.core.FfiException
@@ -270,10 +277,17 @@ class TransfersSheetTest {
         compose.focusSheet()
     }
 
-    /** As long as a listener needs to read what the words of a button became. */
+    /** As long as a listener needs to read what came, moved or became other words. */
     private fun pause() {
         compose.waitForIdle()
         ShadowSystemClock.advanceBy(Duration.ofMillis(500))
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitForIdle()
+    }
+
+    private fun SemanticsNodeInteraction.press(): SemanticsNodeInteraction {
+        pause()
+        return performClick()
     }
 
     private fun review(step: DiscardStep) {
@@ -818,14 +832,14 @@ class TransfersSheetTest {
         compose.onNodeWithText("Edition 7").performScrollTo().performClick().assertIsSelected()
     }
 
-    /** What the cards have read out besides their reasons. */
+    /** What the sheet has read out besides the reasons on its cards. Without words it is no stop. */
     private fun readOut(): List<String> {
         val isQuiet = SemanticsMatcher("is a live region that shows nothing") {
             SemanticsProperties.LiveRegion in it.config && SemanticsProperties.Text !in it.config
         }
-        val said = compose.onAllNodes(isQuiet).fetchSemanticsNodes()
-        said.forEach { assertTrue("${it.size}", it.size.width > 0 && it.size.height > 0) }
-        return said.flatMap { it.config[SemanticsProperties.ContentDescription] }.filter { it.isNotEmpty() }
+        val said = compose.onNode(isQuiet).assertIsDisplayed().fetchSemanticsNode()
+        return said.config.getOrElse(SemanticsProperties.ContentDescription) { emptyList() }
+            .onEach { assertTrue("a stop without words", it.isNotEmpty()) }
     }
 
     @Test
@@ -862,6 +876,116 @@ class TransfersSheetTest {
         assertEquals("takes no room", title.height, compose.onNodeWithText("Night Garden").getUnclippedBoundsInRoot().height)
     }
 
+    private val songs = matches(
+        recording("s1", "Night Garden", 2021, "US"), recording("s2", "Tour CD", 2022, "DE"), kind = FfiMatchKind.TRACK,
+    )
+
+    @Test
+    @Config(qualifiers = "en-w390dp-h560dp-xhdpi")
+    fun whatACardBeginsToDoIsReadOutWhileItsHeadIsScrolledAway() {
+        show(nightGarden, lowWater)
+        val draft = opened(editions) { it.copy(waysOpen = true, openWay = ImportWay.TAGS, asked = ImportWay.TAGS) }
+        picker(draft)
+        compose.onNodeWithText("Import with these tags").performScrollTo().press()
+        compose.onNodeWithText("Hide matches").assertIsNotDisplayed()
+        compose.runOnIdle { assertEquals(1, asked.size) }
+        val importing = nightGarden.copy(importSent = true)
+        compose.runOnIdle { state.value = state.value.copy(transferSnapshot = listing(importing, lowWater).transferSnapshot) }
+        assertEquals(listOf("Importing…"), readOut())
+        compose.onAllNodesWithContentDescription("Importing…").assertCountEquals(1)
+
+        // With two at work, each is named.
+        compose.runOnIdle {
+            val finding = "Low Water.flac" to MatchPickerUiState(isFinding = true)
+            state.value = state.value.copy(matchPickers = state.value.matchPickers + finding)
+        }
+        assertEquals(listOf("Low Water, Finding matches…"), readOut())
+        compose.runOnIdle {
+            val found = "Low Water.flac" to opened(songs)
+            state.value = state.value.copy(matchPickers = state.value.matchPickers + found)
+        }
+        assertEquals(listOf("Low Water, 2 matches found"), readOut())
+        // Nobody needs the number once they are hidden.
+        compose.runOnIdle { state.value = state.value.copy(matchPickers = emptyMap()) }
+        assertEquals(emptyList<String>(), readOut())
+    }
+
+    /** Taps where something was, whatever is there now. */
+    private fun tapAt(place: Offset) {
+        val close = compose.onNodeWithContentDescription("Close")
+        val from = close.fetchSemanticsNode().positionInRoot
+        close.performTouchInput { click(place - from) }
+    }
+
+    private fun boundsOf(text: String) = compose.onNodeWithText(text).fetchSemanticsNode().boundsInRoot
+
+    @Test
+    fun aSecondTapWhereChooseMatchWasImportsNothing() {
+        show(nightGarden)
+        val place = boundsOf("Choose match").center
+        compose.onNodeWithText("Choose match").performClick()
+        // Opened before, it still shows the ways that were unfolded then.
+        picker(opened(editions) { it.copy(picked = editions.candidates[0].key, waysOpen = true) })
+        assertTrue("$place", boundsOf("Import tracks separately").contains(place))
+        tapAt(place)
+        compose.runOnIdle { assertEquals(listOf("match Cold Frame.flac"), asked) }
+        pause()
+        tapAt(place)
+        val import = "import Cold Frame.flac ${FfiImportChoice.AsSingletons}"
+        compose.runOnIdle { assertEquals(listOf("match Cold Frame.flac", import), asked) }
+    }
+
+    @Test
+    fun nothingImportsRightAfterTheMatchesOpenedOrMovedIt() {
+        fun ways(open: ImportWay?) = opened(editions) {
+            it.copy(picked = editions.candidates[0].key, waysOpen = true, openWay = open, link = "https://musicbrainz.org/release/5f8c")
+        }
+        show(nightGarden, lowWater)
+        val lost = mutableListOf<String>()
+        val early = mutableListOf<String>()
+        fun check(button: String) {
+            val node = compose.onNodeWithText(button).performScrollTo()
+            node.performClick()
+            compose.runOnIdle {
+                if (asked.isNotEmpty()) early += button
+                asked.clear()
+            }
+            node.press()
+            compose.runOnIdle {
+                if (asked.size != 1) lost += "$button: $asked"
+                asked.clear()
+            }
+        }
+        for ((open, button) in listOf(
+            null to "Import selected edition",
+            null to "Import tracks separately",
+            ImportWay.TAGS to "Import with these tags",
+            ImportWay.LINK to "Import with this link",
+            // The card below moves with them.
+            null to "Try again",
+        )) {
+            compose.runOnIdle { state.value = state.value.copy(matchPickers = emptyMap()) }
+            pause()
+            picker(ways(open))
+            check(button)
+        }
+        val refusal = TransferRefusal(TransferRequest.IMPORT, "That release does not fit.")
+        compose.runOnIdle { state.value = state.value.copy(transferRefusals = mapOf("Cold Frame.flac" to refusal)) }
+        check("Import selected edition")
+        assertEquals(emptyList<String>(), early)
+        assertEquals("a meant press", emptyList<String>(), lost)
+    }
+
+    @Test
+    @OptIn(ExperimentalTestApi::class)
+    fun theFirstMatchThatCameInTakesTheFocusOfTheLineThatShowedThemAll() {
+        show(nightGarden)
+        picker(opened(matches(*(1..8).map { edition("r$it", title = "Edition $it") }.toTypedArray())))
+        val line = compose.onNodeWithText("Show all 8 matches").performScrollTo()
+        line.requestFocus().assertIsFocused().performKeyInput { pressKey(Key.Enter) }
+        compose.onNodeWithText("Edition 6").assertIsFocused().assertIsDisplayed()
+    }
+
     @Test
     fun aReleaseIsImportedOnlyOnceItIsPicked() {
         show(nightGarden)
@@ -877,7 +1001,7 @@ class TransfersSheetTest {
 
         compose.onAllNodes(isSelectable())[1].performScrollTo().performClick().assertIsSelected()
         save("transfers-match-picked")
-        compose.onNodeWithText("Import selected edition").performScrollTo().assertIsEnabled().performClick()
+        compose.onNodeWithText("Import selected edition").performScrollTo().assertIsEnabled().press()
         val choice = FfiImportChoice.Candidate(dataSource = "MusicBrainz", id = "r2")
         compose.runOnIdle { assertEquals(listOf("import Cold Frame.flac $choice"), asked) }
     }
@@ -893,15 +1017,15 @@ class TransfersSheetTest {
         val link = "https://musicbrainz.org/release/5f8c"
         compose.onNodeWithText("Import with this link").performScrollTo().assertIsNotEnabled()
         compose.onNodeWithContentDescription("MusicBrainz release link or ID").performScrollTo().performTextInput(link)
-        compose.onNodeWithText("Import with this link").performScrollTo().performClick()
+        compose.onNodeWithText("Import with this link").performScrollTo().press()
         compose.onNodeWithText("Edit tags").performScrollTo().performClick()
         // One way is open at a time, and what was typed in the other stays.
         compose.onNodeWithText("Import with this link").assertDoesNotExist()
         compose.onNodeWithContentDescription("Artist / Album Artist (required)").performScrollTo()
             .performTextReplacement("Hollow Pines Trio")
         save("transfers-edit-tags")
-        compose.onNodeWithText("Import with these tags").performScrollTo().performClick()
-        compose.onNodeWithText("Import tracks separately").performScrollTo().performClick()
+        compose.onNodeWithText("Import with these tags").performScrollTo().press()
+        compose.onNodeWithText("Import tracks separately").performScrollTo().press()
         val tags = FfiImportChoice.AsIsWithTags("Hollow Pines Trio", "", "Night Garden", "Hollow Pines Trio", "2021")
         compose.runOnIdle {
             assertEquals(

@@ -415,16 +415,7 @@ private fun TransferRow(
         }
     }
 
-    val doing = when {
-        kept == null -> null
-        group.importSent -> R.string.downloads_importing
-        isFinding -> R.string.downloads_finding_matches
-        else -> null
-    }
-    val found = openDraft?.takeIf { matchPicker.reloadRefusal == null }?.found?.candidates?.size
-
     Column(modifier.fillMaxWidth()) {
-        if (kept != null) ReadOut(doing, found)
         // The picker starts with air of its own.
         val below = if (openDraft != null) 0.dp else 14.dp
         Column(Modifier.padding(start = margin, top = 14.dp, end = margin, bottom = below)) {
@@ -605,25 +596,51 @@ internal fun TransferReason(reason: String, modifier: Modifier = Modifier) {
     )
 }
 
+/** What the card is asked to do right now. */
+@StringRes
+private fun doing(group: FfiTransferGroup, picker: MatchPickerUiState?): Int? = when {
+    group.keptItem == null -> null
+    group.importSent -> R.string.downloads_importing
+    picker?.isFinding == true -> R.string.downloads_finding_matches
+    else -> null
+}
+
 /**
- * Has what the card begins to do read out, as its button only changes its words, and how many
- * matches were found, as the focus stays on the button. A card that is built while it does so
- * already said it before it moved.
+ * Has what a card begins to do read out, as its button only changes its words, and how many matches
+ * were found, as the focus stays on the button. It stands outside of what scrolls, since a card that
+ * is out of sight is not read. What is under way on a card that comes was said before.
  */
 @Composable
-private fun ReadOut(@StringRes doing: Int?, found: Int?) {
-    val before = remember { arrayOf(doing) }
-    val said = remember { arrayOf("") }
-    if (before[0] != doing) {
-        said[0] = when {
+internal fun ReadOut(groups: List<FfiTransferGroup>, pickers: Map<String, MatchPickerUiState>) {
+    val before = remember { mutableMapOf<String, Int?>() }
+    val said = remember { arrayOf<Pair<String, String>?>(null) }
+    val now = groups.associate { it.groupId to doing(it, pickers[it.keptItem]) }
+    for (group in groups) {
+        val id = group.groupId
+        if (id !in before || before[id] == now[id]) continue
+        val doing = now[id]
+        val picker = pickers[group.keptItem]
+        val found = picker?.draft?.takeIf { picker.isOpen && picker.reloadRefusal == null }?.found?.candidates?.size
+        val words = when {
             doing != null -> stringResource(doing)
-            before[0] != R.string.downloads_finding_matches || found == null -> ""
+            before[id] != R.string.downloads_finding_matches || found == null -> null
             found == 0 -> stringResource(R.string.downloads_picker_no_matches)
             else -> pluralStringResource(R.plurals.android_plural_matches_found, found, found)
         }
-        before[0] = doing
+        val isAlone = now.none { (other, doing) -> other != id && doing != null }
+        if (words != null) {
+            said[0] = id to if (isAlone) words else "${group.title}, $words"
+        } else if (said[0]?.first == id) {
+            said[0] = null
+        }
     }
-    val words = said[0]
+    // Once the matches are hidden, nobody needs to hear how many there were.
+    val last = said[0]?.first
+    val isOpen = pickers[groups.find { it.groupId == last }?.keptItem]?.isOpen == true
+    if (!isOpen && now[last] == null) said[0] = null
+    before.clear()
+    before += now
+    val words = said[0]?.second
     // What takes no room at all is not read.
     Box(Modifier.size(0.dp)) {
         Box(
@@ -631,7 +648,7 @@ private fun ReadOut(@StringRes doing: Int?, found: Int?) {
                 .requiredSize(1.dp)
                 .semantics {
                     liveRegion = LiveRegionMode.Polite
-                    contentDescription = words
+                    if (words != null) contentDescription = words
                 },
         )
     }
@@ -698,6 +715,7 @@ private fun MainButton(
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
         // Every row has one, so it says which it is.
         modifier = modifier
+            .heldAfterMoves(rememberHold(does = action))
             .heightIn(min = 48.dp)
             .semantics {
                 contentDescription = "$label: $title"

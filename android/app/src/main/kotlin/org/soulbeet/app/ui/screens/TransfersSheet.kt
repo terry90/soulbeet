@@ -25,6 +25,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -35,6 +36,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -118,10 +120,14 @@ fun TransfersSheet(
     ) {
         FloatingNotice(notice, onDismissNotice)
         SheetContent {
+            val ground = rememberPressGround()
+            val isListed = !state.config.offlineOnly && !isConnecting && !isDisconnected
+            ReadOut(if (isListed) groups else emptyList(), state.matchPickers)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
+                    .onGloballyPositioned { ground.content = it }
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -196,29 +202,31 @@ fun TransfersSheet(
                         )
                     }
 
-                    else -> TransferList(
-                        groups = groups,
-                        state = TransferListState(
-                            matchPickers = state.matchPickers,
-                            stopping = state.stoppingTransfers,
-                            refusals = state.transferRefusals,
-                            openAlbums = openAlbums,
-                        ),
-                        focusNext = focusNext,
-                        onFocused = { focusNext = -1 },
-                        actions = TransferListActions(
-                            stop = onStopTransfers,
-                            clearHistory = { onClearHistory(snapshot?.history.orEmpty()) },
-                            remove = onDismissTransfers,
-                            reviewDiscard = onReviewDiscard,
-                            findMatches = onFindMatches,
-                            closeMatches = onCloseMatchPicker,
-                            editMatches = onEditMatchDraft,
-                            import = onResolveImportChoice,
-                            showDetails = { detailedId = it },
-                            showSongs = { id, show -> openAlbums = if (show) openAlbums + id else openAlbums - id },
-                        ),
-                    )
+                    else -> CompositionLocalProvider(LocalPressGround provides ground) {
+                        TransferList(
+                            groups = groups,
+                            state = TransferListState(
+                                matchPickers = state.matchPickers,
+                                stopping = state.stoppingTransfers,
+                                refusals = state.transferRefusals,
+                                openAlbums = openAlbums,
+                            ),
+                            focusNext = focusNext,
+                            onFocused = { focusNext = -1 },
+                            actions = TransferListActions(
+                                stop = onStopTransfers,
+                                clearHistory = { onClearHistory(snapshot?.history.orEmpty()) },
+                                remove = onDismissTransfers,
+                                reviewDiscard = onReviewDiscard,
+                                findMatches = onFindMatches,
+                                closeMatches = onCloseMatchPicker,
+                                editMatches = onEditMatchDraft,
+                                import = onResolveImportChoice,
+                                showDetails = { detailedId = it },
+                                showSongs = { id, show -> openAlbums = if (show) openAlbums + id else openAlbums - id },
+                            ),
+                        )
+                    }
                 }
             }
         }
