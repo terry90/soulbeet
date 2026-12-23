@@ -106,15 +106,16 @@ pub(crate) fn next_step(wait: &IndexWait, status: &ScanStatus, gave_up: bool) ->
 }
 
 /// Whether `song` is the imported file at `item` (relative to its library) of `size` bytes:
-/// the shorter of the two paths, by components, ends the longer, and the sizes are equal.
+/// their paths are of one file (`is_same_path`) and the sizes are equal.
 pub(crate) fn is_imported_file(song: &NativeSong, item: &Path, size: u64) -> bool {
-    let listed = Path::new(&song.path);
+    song.size == size && is_same_path(Path::new(&song.path), item)
+}
+
+/// Whether the shorter of the two paths, by components, ends the longer.
+pub(crate) fn is_same_path(listed: &Path, item: &Path) -> bool {
     // Every path ends with the empty one.
     let named = |path: &Path| path.components().next().is_some();
-    named(listed)
-        && named(item)
-        && song.size == size
-        && (listed.ends_with(item) || item.ends_with(listed))
+    named(listed) && named(item) && (listed.ends_with(item) || item.ends_with(listed))
 }
 
 /// What Navidrome's text sanitizer drops besides white space (utils/str/sanitize_strings.go:14-28):
