@@ -271,6 +271,12 @@ impl Desk {
         self.with(|studio, _| studio.undo.is_open(&key))
     }
 
+    /// What Activity counts as failed, and the answers that nothing has asked for.
+    fn failed(&mut self) -> (usize, usize) {
+        let unasked = self.server.answers.lock().unwrap().len();
+        self.with(|studio, _| (studio.sync_status.peek().dead_letter_count, unasked))
+    }
+
     async fn send_again(&mut self) {
         sqlx::query("UPDATE mutation_outbox SET next_retry_at = 0")
             .execute(self.core.pool())
@@ -357,6 +363,23 @@ async fn a_server_that_is_not_found_takes_no_keep_back() {
     assert!(desk.shown().iter().all(|shown| !shown.is_discovery));
     assert!(desk.picks().await.is_empty());
     assert_eq!(desk.notices, [""; 0]);
+}
+
+#[tokio::test]
+async fn try_again_sends_a_keep_that_failed_and_sync_changes_does_not() {
+    let mut desk = Desk::new().await;
+    let pick = desk.picks().await.remove(0);
+    desk.answers(&[404]);
+    desk.with(|studio, player| studio.decide(player, pick, SongDecision::Keep));
+    desk.settle().await;
+    desk.answers(&[200]);
+    desk.send_again().await;
+    assert_eq!(desk.failed(), (1, 1));
+
+    desk.with(|studio, _| studio.retry_failed_bg());
+    desk.settle().await;
+    assert_eq!(desk.failed(), (0, 0));
+    assert!(desk.core.pending_outbox().await.unwrap().is_empty());
 }
 
 #[tokio::test]

@@ -7023,6 +7023,23 @@ impl DesktopStudio {
         });
     }
 
+    /// Sends the failed changes once more. An old decision goes out only when the listener asks.
+    pub fn retry_failed_bg(&mut self) {
+        let Some(core) = self.core.peek().clone() else {
+            return;
+        };
+        if core.is_offline_only() {
+            return;
+        }
+        let mut studio = *self;
+        spawn(async move {
+            if let Err(err) = core.retry_dead_letters().await {
+                tracing::warn!("failed changes could not wait again: {err}");
+            }
+            studio.send_outbox(&core).await;
+        });
+    }
+
     /// The player that the provider of the studio hands to everything below it.
     fn player(&self) -> PlayerContext {
         dioxus::core::Runtime::current().in_scope(self.core.origin_scope(), consume_context)
