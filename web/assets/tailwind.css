@@ -7321,10 +7321,13 @@ body {
 }
 .beet-notice-label {
   display: -webkit-box;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 5;
   -webkit-box-orient: vertical;
   overflow: hidden;
   overflow-wrap: anywhere;
+}
+.beet-notice-check + .beet-notice-label {
+  -webkit-line-clamp: 2;
 }
 .beet-undo-page {
   position: relative;

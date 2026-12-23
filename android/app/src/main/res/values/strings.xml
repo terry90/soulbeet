@@ -1037,7 +1037,8 @@
     <string name="guard_hide_from_mixes">Hide from my mixes</string>
     <string name="guard_protected_body">The song stays in the library. You’ll remove it from your favorites and set your rating to 1 star.</string>
     <string name="library_added_to_playlist_toast">Added to \"%1$s\"</string>
-    <string name="library_album_deleted_toast">Deleted “%1$s”</string>
+    <string name="library_album_deleted_toast">Deleted: %1$s</string>
+    <string name="library_album_still_there_toast">Still in the library. You can try again: %1$s</string>
     <string name="library_clear_filter">Clear filter</string>
     <string name="library_copy_suffix">%1$s (Copy)</string>
     <string name="library_created_playlist_toast">Created playlist \"%1$s\"</string>
@@ -1048,7 +1049,7 @@
     <string name="library_filter_tracks_aria">Filter tracks by title, artist, or album</string>
     <string name="library_filter_tracks_placeholder">Title, artist, album</string>
     <string name="library_imported_playlist_toast">Imported \"%1$s\": %2$s in library, %3$s queued.</string>
-    <string name="library_kept_hidden_toast">“%1$s” stays in the library and is hidden from your mixes.</string>
+    <string name="library_kept_hidden_toast">Stays in the library, hidden from your mixes: %1$s</string>
     <string name="library_load_more_failed">Couldn\'t load more tracks</string>
     <string name="library_load_more_tracks_of">Load More Tracks (%1$s of %2$s)</string>
     <string name="library_load_tracks_failed">Couldn\'t load your tracks</string>
@@ -1064,7 +1065,7 @@
     <string name="library_offline_remove_failed_toast">Couldn’t remove the offline copy of “%1$s”. Try again.</string>
     <string name="library_offline_removed_toast">Removed the offline copy of “%1$s”</string>
     <string name="library_offline_waiting">Stop download (waiting)</string>
-    <string name="library_partly_deleted_toast">Deleted %1$s of %2$s songs from “%3$s”. The others stay in the library.</string>
+    <string name="library_partly_deleted_toast">%1$s of %2$s songs deleted: %3$s</string>
     <plurals name="library_queue_cut_short">
         <item quantity="one">Playing %1$s track. The rest couldn\'t be loaded.</item>
         <item quantity="other">Playing %1$s tracks. The rest couldn\'t be loaded.</item>

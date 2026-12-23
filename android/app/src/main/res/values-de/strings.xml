@@ -1037,7 +1037,8 @@
     <string name="guard_hide_from_mixes">Aus Mixen ausblenden</string>
     <string name="guard_protected_body">Der Song bleibt in der Mediathek. Du entfernst ihn aus deinen Favoriten und bewertest ihn mit 1 Stern.</string>
     <string name="library_added_to_playlist_toast">Zu „%1$s“ hinzugefügt</string>
-    <string name="library_album_deleted_toast">„%1$s“ gelöscht</string>
+    <string name="library_album_deleted_toast">Gelöscht: %1$s</string>
+    <string name="library_album_still_there_toast">Noch in der Mediathek. Du kannst es erneut versuchen: %1$s</string>
     <string name="library_clear_filter">Filter leeren</string>
     <string name="library_copy_suffix">%1$s (Kopie)</string>
     <string name="library_created_playlist_toast">Playlist „%1$s“ erstellt</string>
@@ -1048,7 +1049,7 @@
     <string name="library_filter_tracks_aria">Titel nach Name, Künstler oder Album filtern</string>
     <string name="library_filter_tracks_placeholder">Titel, Künstler, Album</string>
     <string name="library_imported_playlist_toast">„%1$s“ importiert: %2$s in Mediathek, %3$s eingereiht.</string>
-    <string name="library_kept_hidden_toast">„%1$s“ bleibt in der Mediathek und erscheint nicht mehr in deinen Mixen.</string>
+    <string name="library_kept_hidden_toast">Bleibt in der Mediathek, nicht mehr in deinen Mixen: %1$s</string>
     <string name="library_load_more_failed">Weitere Titel konnten nicht geladen werden</string>
     <string name="library_load_more_tracks_of">Weitere Titel laden (%1$s von %2$s)</string>
     <string name="library_load_tracks_failed">Titel konnten nicht geladen werden</string>
@@ -1064,7 +1065,7 @@
     <string name="library_offline_remove_failed_toast">Offline-Kopie von „%1$s“ konnte nicht entfernt werden. Versuche es noch einmal.</string>
     <string name="library_offline_removed_toast">Offline-Kopie von „%1$s“ entfernt</string>
     <string name="library_offline_waiting">Download stoppen (wartet)</string>
-    <string name="library_partly_deleted_toast">%1$s von %2$s Titeln aus „%3$s“ gelöscht. Die übrigen bleiben in der Mediathek.</string>
+    <string name="library_partly_deleted_toast">%1$s von %2$s Titeln gelöscht: %3$s</string>
     <plurals name="library_queue_cut_short">
         <item quantity="one">%1$s Titel wird abgespielt. Der Rest konnte nicht geladen werden.</item>
         <item quantity="other">%1$s Titel werden abgespielt. Der Rest konnte nicht geladen werden.</item>

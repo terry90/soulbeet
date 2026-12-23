@@ -1037,7 +1037,8 @@
     <string name="guard_hide_from_mixes">Ocultar de mis mixes</string>
     <string name="guard_protected_body">La canción seguirá en la biblioteca. La quitarás de tus favoritos y le darás 1 estrella.</string>
     <string name="library_added_to_playlist_toast">Añadido a \"%1$s\"</string>
-    <string name="library_album_deleted_toast">\"%1$s\" eliminado</string>
+    <string name="library_album_deleted_toast">Eliminado: %1$s</string>
+    <string name="library_album_still_there_toast">Sigue en la biblioteca. Puedes volver a intentarlo: %1$s</string>
     <string name="library_clear_filter">Limpiar filtro</string>
     <string name="library_copy_suffix">%1$s (Copia)</string>
     <string name="library_created_playlist_toast">Playlist \"%1$s\" creada</string>
@@ -1048,7 +1049,7 @@
     <string name="library_filter_tracks_aria">Filtrar canciones por título, artista o álbum</string>
     <string name="library_filter_tracks_placeholder">Título, artista, álbum</string>
     <string name="library_imported_playlist_toast">\"%1$s\" importada: %2$s en biblioteca, %3$s en cola.</string>
-    <string name="library_kept_hidden_toast">«%1$s» sigue en la biblioteca y ya no aparece en tus mix.</string>
+    <string name="library_kept_hidden_toast">Sigue en la biblioteca, pero ya no en tus mix: %1$s</string>
     <string name="library_load_more_failed">No se pudieron cargar más canciones</string>
     <string name="library_load_more_tracks_of">Cargar más (%1$s de %2$s)</string>
     <string name="library_load_tracks_failed">No se pudieron cargar tus canciones</string>
@@ -1064,7 +1065,7 @@
     <string name="library_offline_remove_failed_toast">No se pudo quitar la copia sin conexión de \"%1$s\". Inténtalo de nuevo.</string>
     <string name="library_offline_removed_toast">Copia sin conexión de \"%1$s\" eliminada</string>
     <string name="library_offline_waiting">Detener la descarga (en espera)</string>
-    <string name="library_partly_deleted_toast">Canciones eliminadas de «%3$s»: %1$s de %2$s. Las demás siguen en la biblioteca.</string>
+    <string name="library_partly_deleted_toast">%1$s de %2$s canciones eliminadas: %3$s</string>
     <plurals name="library_queue_cut_short">
         <item quantity="one">Reproduciendo %1$s canción. No se pudo cargar el resto.</item>
         <item quantity="other">Reproduciendo %1$s canciones. No se pudo cargar el resto.</item>

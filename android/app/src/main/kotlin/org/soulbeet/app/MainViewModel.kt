@@ -104,8 +104,8 @@ import org.soulbeet.app.data.VibePresetUi
 import org.soulbeet.app.data.VibeStudioController
 import org.soulbeet.app.data.VibeStudioUiState
 import org.soulbeet.app.data.WeatherConditionUi
-import org.soulbeet.app.data.deletionFailure
 import org.soulbeet.app.data.deletionLooks
+import org.soulbeet.app.data.deletionWords
 import org.soulbeet.app.data.formatShareError
 import org.soulbeet.app.data.parseAudioQualityProfile
 import org.soulbeet.app.data.parseNotificationEpochSec
@@ -6992,8 +6992,9 @@ class MainViewModel @JvmOverloads constructor(
                     onFailure = { err ->
                         android.util.Log.w("SoulbeetAlbum", "Deleting $albumId failed", err)
                         purgeAlbumDeletionFromQueue(gone, emptySet())
-                        val reason = LocalizedContext.wrapSaved(appContext).getString(deletionFailure(err))
-                        showNotice("${preview.albumName}: $reason", isError = true)
+                        val stillThere = found != null && !(err is ServerAnswerException && err.refused)
+                        val words = err.deletionWords(LocalizedContext.wrapSaved(appContext), preview.albumName, stillThere)
+                        showNotice(words, isError = true)
                     },
                 )
             } finally {

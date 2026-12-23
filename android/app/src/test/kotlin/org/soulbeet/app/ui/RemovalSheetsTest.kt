@@ -37,13 +37,19 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AlbumDeletionUi
+import org.soulbeet.app.R
 import org.soulbeet.app.SongRemovalUi
+import org.soulbeet.app.UiNotice
 import org.soulbeet.app.data.AlbumDeleteGuardPreviewUi
 import org.soulbeet.app.data.DeleteGuardPreviewUi
 import org.soulbeet.app.data.ListenerProtectionUi
+import org.soulbeet.app.data.ServerAnswerException
+import org.soulbeet.app.data.deletionWords
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.components.AlbumDeleteGuardSheet
+import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.MultiListenerGuardSheet
+import org.soulbeet.media.LocalizedContext
 
 /** Cancel of the sheets that delete an album or a song, from the check to every answer. */
 @RunWith(RobolectricTestRunner::class)
@@ -219,6 +225,40 @@ class RemovalSheetsTest {
     fun noGermanWordOfASongIsTornApart() = wordsStayWhole("song-removal-de", songAnswers) { found ->
         MultiListenerGuardSheet(SongRemovalUi("s1", "Cold Frame", "Hollow Pines", found), {}, {})
     }
+
+    private fun onlyTheNameIsCut() {
+        val name = "The Rise and Fall of the Red Kite Island"
+        val said = listOf("en", "de", "fr", "es", "ru").flatMap { language ->
+            val words = LocalizedContext.wrap(RuntimeEnvironment.getApplication(), language)
+            val refused = ServerAnswerException(409, "delete_blocked_by_other_user")
+            listOf(
+                UiNotice(words.getString(R.string.library_partly_deleted_toast, 20, 24, name)),
+                UiNotice(words.getString(R.string.library_kept_hidden_toast, name)),
+                UiNotice(refused.deletionWords(words, name, stillThere = true), isError = true),
+                UiNotice(refused.deletionWords(words, name, stillThere = false), isError = true),
+            )
+        }
+        val shown = mutableStateOf<UiNotice?>(null)
+        compose.setContent { SoulbeetTheme { FloatingNotice(shown.value) {} } }
+        val cut = said.filter { notice ->
+            compose.runOnIdle { shown.value = notice }
+            compose.waitForIdle()
+            val layouts = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithText(notice.message).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            val end = layouts.single().run { getLineEnd(lineCount - 1, visibleEnd = true) }
+            val at = notice.message.lastIndexOf(name)
+            // The first letter of the name shows as well, and what follows it is at most a bracket.
+            end <= at || (notice.message.length - at - name.length > 1 && end < notice.message.length)
+        }
+        assertEquals(emptyList<UiNotice>(), cut)
+    }
+
+    @Test
+    fun ofWhatIsSaidAfterADeletionOnlyTheNameIsCut() = onlyTheNameIsCut()
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w320dp-h640dp-xhdpi")
+    fun ofWhatIsSaidAfterADeletionOnlyTheNameIsCutOnASmallPhone() = onlyTheNameIsCut()
 
     private fun songStays(font: Float = 1f, name: String? = null) = cancelStays(songAnswers, font, name) { found ->
         MultiListenerGuardSheet(

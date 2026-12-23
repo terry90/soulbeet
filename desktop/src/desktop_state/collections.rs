@@ -9,8 +9,8 @@ use client_core::SoulbeetCore;
 use dioxus::prelude::*;
 use shared::failure::FailureCode;
 use ui::{
-    album_deletion_words, classify_album_guard_mode, deletion_looks, deletion_progress,
-    failure_code_message, sleep_ms, AlbumDeletion, AlbumDeletions, AlbumGuardModalMode,
+    album_deletion_words, classify_album_guard_mode, deletion_failure_words, deletion_looks,
+    deletion_progress, failure_code_message, sleep_ms, AlbumDeletion, AlbumDeletions, AlbumGuardModalMode,
     PlayerContext, PlayerTrack, Translator,
 };
 
@@ -223,7 +223,8 @@ impl DesktopStudio {
             tracing::warn!("Album deletion failed: {err}");
             let mut found = Some(preview.clone());
             let mut gone = Vec::new();
-            if err.leaves_open_what_happened() {
+            let looks = err.leaves_open_what_happened();
+            if looks {
                 albums.write().look(&album_id);
                 for pause in deletion_looks(err.server_is_away() && !hide_only) {
                     sleep_ms(*pause).await;
@@ -251,9 +252,10 @@ impl DesktopStudio {
                     }
                 }
             }
+            let still_there = looks && found.is_some();
             albums.write().answer(&album_id, found);
             let reason = deletion_error(t, &err);
-            studio.show_notice(format!("{album_name}: {reason}"));
+            studio.show_notice(deletion_failure_words(t, &album_name, &reason, still_there));
             if !gone.is_empty() {
                 studio.album_songs_deleted(player, core, &gone).await;
             }

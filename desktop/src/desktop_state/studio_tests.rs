@@ -974,7 +974,9 @@ async fn a_deletion_that_failed_is_checked_again_and_can_be_left_while_it_runs()
         }
         app.server.held.send_replace(None);
         let path = "/api/curation/album-guard-preview/lp";
-        app.until("it is checked again", |app| app.server.was_asked(path) == 2 && app.html().contains("LP: ")).await;
+        // The server just told that the album is there, so it can be reached.
+        let words = app.t().library_album_still_there_toast("LP");
+        app.until("it is checked again", |app| app.server.was_asked(path) == 2 && app.html().contains(&words)).await;
         let asked = app.deletion().map(|asked| (asked.step, asked.preview.is_some()));
         assert_eq!(asked, (!leaves).then_some((DeletionStep::Asked, true)));
         assert!(app.core.get_album("lp").await.unwrap().is_some());
@@ -995,7 +997,7 @@ async fn a_deletion_says_how_it_went_without_the_words_of_the_server() {
         (answer(&["one", "two"], &[]), t.library_album_deleted_toast("LP")),
         (answer(&["one"], &["two"]), t.library_partly_deleted_toast(1, 2, "LP")),
         (answer(&[], &["one", "two"]), t.library_kept_hidden_toast("LP")),
-        (refusal("delete_in_use"), format!("LP: {}", t.errors_code_delete_in_use())),
+        (refusal("delete_in_use"), format!("{} (LP)", t.errors_code_delete_in_use())),
     ] {
         let mut library = album_library();
         library.replies.insert("/api/curation/drop-album", answer);

@@ -1575,6 +1575,10 @@
     "context": "Notice after an album or a song that other listeners keep was hidden for this listener",
     "android": "app"
   },
+  "library.album_still_there_toast": {
+    "context": "Notice at the end of a deletion, or of hiding an album, that got no clear answer: the album was looked for and is still there",
+    "android": "app"
+  },
   "library.offline_removed_toast": {
     "context": "Notice after Remove offline copy",
     "android": "app"

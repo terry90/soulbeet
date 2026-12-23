@@ -1,8 +1,11 @@
 // The dots and the menu behind them: where it opens, how it is used without a mouse, and the row
 // of buttons it belongs to. The library is answered here, so nothing in it moves by itself.
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { type BrowserContext, expect, type Locator, type Page, test, type WebSocketRoute } from '@playwright/test';
 import { freshSession } from '../helpers/app.js';
+import { e2eRoot } from '../helpers/env.js';
 
 const ok = (data: Record<string, unknown>) => ({
   json: { 'subsonic-response': { status: 'ok', version: '1.16.1', ...data } },
@@ -804,7 +807,7 @@ test('a deletion that runs can be left, and its end leaves the next question alo
   const remove = dialog.getByRole('button', { name: 'Delete Permanently' });
   await expect(remove).toBeEnabled();
   end();
-  await expect(page.getByText('Night Garden: This track is currently in use and cannot be deleted yet.')).toBeVisible();
+  await expect(page.getByText('This track is currently in use and cannot be deleted yet. (Night Garden)')).toBeVisible();
   await expect(remove).toBeEnabled();
 });
 
@@ -823,7 +826,7 @@ test('a deletion whose answer is lost is over when the album is gone', async ({ 
   await page.getByRole('menuitem', { name: album.entry }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Delete Album' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  await expect(page.getByText('Deleted “Night Garden”')).toBeVisible();
+  await expect(page.getByText('Deleted: Night Garden')).toBeVisible();
 });
 
 test('an album that is still being deleted opens its running window again, and is asked for once', async ({ context, page }) => {
@@ -854,7 +857,7 @@ test('an album that is still being deleted opens its running window again, and i
   await expect(waits).toBeVisible();
   gone = true;
   await expect(dialog).toHaveCount(0);
-  await expect(page.getByText('Deleted “Night Garden”')).toBeVisible();
+  await expect(page.getByText('Deleted: Night Garden')).toBeVisible();
   expect(sent).toBe(1);
 });
 
@@ -869,9 +872,104 @@ test('what a deletion did is told without the words of the server', async ({ con
   await dots.click();
   await page.getByRole('menuitem', { name: album.entry }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Delete 12 Tracks' }).click();
-  await expect(page.getByText('Deleted 1 of 3 songs from “Night Garden”. The others stay in the library.')).toBeVisible();
+  const notice = page.locator('#soulbeet-notice');
+  await expect(notice).toHaveText('1 of 3 songs deleted: Night Garden');
   await expect(page.getByText('said in English')).toHaveCount(0);
 });
+
+test('after the last look the album is still there, and the server is not called away', async ({ context, page }) => {
+  await page.clock.install();
+  const dots = await openAlbum(context, page);
+  const [album] = removals;
+  const dialog = page.getByRole('dialog');
+  let checks = 0;
+  await page.route(album.check, (route) => {
+    checks += 1;
+    return route.fulfill({ json: album.answers[0][1] });
+  });
+  await page.route(`**${album.drop}`, (route) => route.fulfill({ status: 504, body: '' }));
+  await dots.click();
+  await page.getByRole('menuitem', { name: album.entry }).click();
+  await dialog.getByRole('button', { name: 'Delete Album' }).click();
+  // The question, a look at once and one after each pause.
+  for (const [look, pause] of [0, 2_000, 5_000, 10_000, 20_000, 30_000].entries()) {
+    await page.clock.runFor(pause);
+    await expect.poll(() => checks).toBe(look + 2);
+  }
+  await expect(page.locator('#soulbeet-notice')).toHaveText('Still in the library. You can try again: Night Garden');
+  await expect(dialog.getByRole('button', { name: 'Delete Album' })).toBeEnabled();
+});
+
+const inLanguage = (locale: string): Record<string, string> =>
+  Object.assign({}, ...['errors', 'library'].map((file) =>
+    JSON.parse(readFileSync(join(e2eRoot, '..', 'locales', locale, `${file}.json`), 'utf8'))));
+
+for (const locale of ['en', 'de', 'fr', 'es', 'ru']) {
+  test.describe(`in ${locale}`, () => {
+    test.use({ locale });
+
+    test('of what is said after a deletion only the name is cut', async ({ context, page }) => {
+      const name = 'The Rise and Fall of the Red Kite Island';
+      const words = inLanguage(locale);
+      const [album, song] = removals;
+      await openLibrary(context, page);
+      await page.route('**/rest/getAlbum*', (route) => (/getAlbum(\.view)?\?/.test(route.request().url())
+        ? route.fulfill(ok({ album: {
+          id: 'night', name, artist: 'Hollow Pines', artistId: 'h', songCount: 1, song: [{ ...songs[0], title: name, album: name }],
+        } }))
+        : route.fallback()));
+      let found: unknown = album.answers[0][1];
+      let answer: { status?: number; json: unknown } = { json: {} };
+      await page.route(album.check, (route) => route.fulfill({ json: found }));
+      await page.route(song.check, (route) => route.fulfill({ json: song.answers[0][1] }));
+      await page.route(new RegExp(`(${album.drop}|${song.drop})$`), (route) => route.fulfill(answer));
+      const done = (deleted: number, kept: number) => ({ json: {
+        album_id: 'night', album_name: name, deleted_tracks: deleted, dropped_discovery_tracks: 0, protected_tracks: kept, blocked_tracks: 0,
+        deleted_song_ids: Array.from({ length: deleted }, (_, i) => `d${i}`), protected_song_ids: Array.from({ length: kept }, (_, i) => `k${i}`),
+        message: '',
+      } });
+      const longest = refusal('delete_blocked_by_other_user');
+      const reason = words['errors.code.delete_blocked_by_other_user'];
+
+      const notice = page.locator('#soulbeet-notice');
+      const dots = page.getByRole('main').locator('button[aria-haspopup="menu"]');
+      for (const [what, start, reply, check] of [
+        ['a part', words['library.partly_deleted_toast'], done(20, 4), album.answers[1][1]],
+        ['hidden', words['library.kept_hidden_toast'], done(0, 24), album.answers[2][1]],
+        ['refused', reason, longest, album.answers[0][1]],
+        ['still there', words['library.album_still_there_toast'], { status: 500, json: {} }, album.answers[0][1]],
+        ['a song', reason, longest, null],
+      ] as const) {
+        await page.goto('/album/night');
+        await expect(page.locator('html')).toHaveAttribute('lang', locale);
+        [found, answer] = [check, reply];
+        await (check ? dots.first() : dots.last()).click();
+        await page.getByRole('menuitem').last().click();
+        const actions = page.getByRole('dialog').locator('[id$="-body"] + div').getByRole('button');
+        await expect(actions).toHaveCount(2);
+        await actions.last().click();
+        await expect(notice).toContainText(name, { timeout: 9_000 });
+        for (const width of [1280, 390, 320]) {
+          await page.setViewportSize({ width, height: 844 });
+          const shown = await notice.locator('.beet-notice-label').evaluate((label, name) => {
+            const text = label.firstChild as Text;
+            const [end, at] = [label.getBoundingClientRect().bottom, text.data.lastIndexOf(name)];
+            const lines = (from: number, to: number) => {
+              const part = document.createRange();
+              part.setStart(text, from);
+              part.setEnd(text, to);
+              return Array.from(part.getClientRects());
+            };
+            // The first letter of the name shows as well, and what follows it is at most a bracket.
+            const all = [...lines(0, at + 1), ...(text.data.length - at - name.length > 1 ? lines(at + name.length, text.data.length) : [])];
+            return { text: text.data, cut: Math.max(...all.map((line) => line.bottom)) > end + 1 };
+          }, name);
+          expect.soft(shown, `${what} at ${width} px`).toEqual({ text: expect.stringContaining((start ?? name).split('{')[0]!), cut: false });
+        }
+      }
+    });
+  });
+}
 
 test('an album without songs says why nothing can be done with it', async ({ context, page }) => {
   await openLibrary(context, page);

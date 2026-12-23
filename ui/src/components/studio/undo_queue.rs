@@ -36,8 +36,8 @@ impl Removal {
     pub fn failure(self, t: Translator, title: &str, error: &str) -> String {
         match self {
             Self::Drop => t.undo_drop_failed(title, error),
-            Self::Delete => t.undo_delete_failed(title, error),
-            Self::Hide => t.undo_hide_failed(title, error),
+            Self::Delete => t.undo_delete_failed(error, title),
+            Self::Hide => t.undo_hide_failed(error, title),
         }
     }
 }

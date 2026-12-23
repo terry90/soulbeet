@@ -516,6 +516,16 @@ pub fn album_deletion_words(t: Translator, name: &str, deleted: usize, total: us
     }
 }
 
+/// Why an album is not gone. `still_there` when the app looked after the deletion and found it: then
+/// the server can be reached, whatever `reason` says.
+pub fn deletion_failure_words(t: Translator, name: &str, reason: &str, still_there: bool) -> String {
+    if still_there {
+        t.library_album_still_there_toast(name)
+    } else {
+        format!("{reason} ({name})")
+    }
+}
+
 /// Deletes an album from disk and Beets: the check of who else listens to it, then what it found,
 /// in one dialog.
 #[component]
@@ -1015,11 +1025,14 @@ mod tests {
     #[test]
     fn a_deletion_says_what_became_of_the_album() {
         let t = Translator(Locale::En);
-        assert_eq!(album_deletion_words(t, "Night Garden", 12, 12), "Deleted “Night Garden”");
+        assert_eq!(album_deletion_words(t, "Night Garden", 12, 12), "Deleted: Night Garden");
         let partly = album_deletion_words(t, "Night Garden", 9, 12);
-        assert_eq!(partly, "Deleted 9 of 12 songs from “Night Garden”. The others stay in the library.");
+        assert_eq!(partly, "9 of 12 songs deleted: Night Garden");
         let hidden = album_deletion_words(t, "Night Garden", 0, 12);
-        assert_eq!(hidden, "“Night Garden” stays in the library and is hidden from your mixes.");
+        assert_eq!(hidden, "Stays in the library, hidden from your mixes: Night Garden");
+        let failed = |still_there| deletion_failure_words(t, "Night Garden", "The server is away.", still_there);
+        assert_eq!(failed(false), "The server is away. (Night Garden)");
+        assert_eq!(failed(true), "Still in the library. You can try again: Night Garden");
     }
 
     #[test]

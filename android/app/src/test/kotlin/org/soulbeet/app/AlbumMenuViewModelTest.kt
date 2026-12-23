@@ -242,7 +242,7 @@ class AlbumMenuViewModelTest {
         vm.confirmAlbumDeletion(found)
         assertTrue(vm.uiState.value.albumDeletion!!.busy)
         val after = vm.uiState.first { it.albumDeletion == null && it.notice != null }
-        assertEquals("Deleted “Night Garden”", after.notice!!.message)
+        assertEquals("Deleted: Night Garden", after.notice!!.message)
         assertFalse(after.notice!!.isError)
     }
 
@@ -255,7 +255,7 @@ class AlbumMenuViewModelTest {
             vm.askToDelete(found)
             vm.confirmAlbumDeletion(found)
             val after = vm.uiState.first { it.albumDeletion == null && it.notice != null }
-            assertEquals("Deleted “Night Garden”", after.notice!!.message)
+            assertEquals("Deleted: Night Garden", after.notice!!.message)
         }
     }
 
@@ -282,7 +282,7 @@ class AlbumMenuViewModelTest {
         vm.confirmAlbumDeletion(found)
 
         val after = vm.uiState.first { it.albumDeletion == null && it.notice != null }
-        assertEquals("Deleted “Night Garden”", after.notice!!.message)
+        assertEquals("Deleted: Night Garden", after.notice!!.message)
         assertEquals(4, library.syncs)
         assertEquals("one request", 1, sent)
     }
@@ -297,9 +297,9 @@ class AlbumMenuViewModelTest {
             "al-1", "Night Garden", deleted.size, 0, protected.size, 0, deleted, protected, emptyList(),
         )
         for ((result, words) in listOf(
-            answer(listOf("s1"), listOf("s2")) to "Deleted 1 of 2 songs from “Night Garden”. The others stay in the library.",
-            answer(emptyList(), listOf("s1", "s2")) to "“Night Garden” stays in the library and is hidden from your mixes.",
-            answer(listOf("s1", "s2"), emptyList()) to "Deleted “Night Garden”",
+            answer(listOf("s1"), listOf("s2")) to "1 of 2 songs deleted: Night Garden",
+            answer(emptyList(), listOf("s1", "s2")) to "Stays in the library, hidden from your mixes: Night Garden",
+            answer(listOf("s1", "s2"), emptyList()) to "Deleted: Night Garden",
         )) {
             val before = starts
             vm.dropAlbumAction = { _, _, _, _ -> Result.success(result) }
@@ -319,7 +319,8 @@ class AlbumMenuViewModelTest {
         vm.confirmAlbumDeletion(found)
         val open = vm.uiState.first { it.notice != null && it.albumDeletion?.busy == false }
         assertTrue(open.notice!!.isError)
-        assertTrue(open.notice!!.message, open.notice!!.message.startsWith("Night Garden: "))
+        // The server just told that the album is there, so it can be reached.
+        assertEquals("Still in the library. You can try again: Night Garden", open.notice!!.message)
         assertEquals("the old numbers are gone", 1, open.albumDeletion!!.preview!!.deletableTracks)
 
         vm.dropAlbumAction = { _, _, _, _ -> Result.failure(ServerAnswerException(409, "delete_in_use")) }
@@ -327,7 +328,7 @@ class AlbumMenuViewModelTest {
         vm.confirmAlbumDeletion(found)
         val refused = vm.uiState.first { it.notice != null && it.albumDeletion?.busy == false }
         val reason = "This track is currently in use and cannot be deleted yet."
-        assertEquals("Night Garden: $reason", refused.notice!!.message)
+        assertEquals("$reason (Night Garden)", refused.notice!!.message)
         assertEquals(found, refused.albumDeletion!!.preview)
         assertEquals("a refusal needs no second check", 1, asked.count { it.first == check("al-1") })
     }
@@ -353,7 +354,7 @@ class AlbumMenuViewModelTest {
             ),
         )
         val after = vm.uiState.first { it.notice != null }
-        assertEquals("Deleted “Night Garden”", after.notice!!.message)
+        assertEquals("Deleted: Night Garden", after.notice!!.message)
         testScheduler.advanceUntilIdle()
         assertEquals(asked, vm.uiState.value.albumDeletion)
     }

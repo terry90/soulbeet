@@ -9,7 +9,7 @@ use shared::client::{
 };
 use ui::{
     album_deletion_words, classify_album_guard_mode, classify_guard_mode, current_translator,
-    deletion_error, deletion_looks, deletion_progress, friendly_error, is_gone,
+    deletion_error, deletion_failure_words, deletion_looks, deletion_progress, friendly_error, is_gone,
     leaves_open_what_happened, server_is_away, sleep_ms, AlbumDeletion, AlbumGuardModalMode, Auth,
     GuardModalMode, PendingDropItem, PlayerContext, PlayerTrack, Removal, SongRemovals,
 };
@@ -992,7 +992,8 @@ impl WebStudioContext {
             };
             let mut found = Some(preview.clone());
             let mut gone = Vec::new();
-            if leaves_open_what_happened(&err) {
+            let looks = leaves_open_what_happened(&err);
+            if looks {
                 albums.write().look(&album_id);
                 for pause in deletion_looks(server_is_away(&err) && !protect_only) {
                     sleep_ms(*pause).await;
@@ -1022,8 +1023,10 @@ impl WebStudioContext {
             for sid in &gone {
                 studio.forget_deleted_song(player, sid);
             }
+            let still_there = looks && found.is_some();
             albums.write().answer(&album_id, found);
-            studio.show_toast(format!("{album_name}: {}", deletion_error(&err)));
+            let words = deletion_failure_words(t, &album_name, &deletion_error(&err), still_there);
+            studio.show_toast(words);
         });
     }
 }

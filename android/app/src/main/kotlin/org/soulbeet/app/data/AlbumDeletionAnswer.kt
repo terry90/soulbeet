@@ -29,6 +29,14 @@ internal fun AlbumCurationResultUi.words(context: Context, name: String): String
     }
 }
 
+/**
+ * Why the album [name] is not gone. [stillThere] when the app looked after the deletion and found it:
+ * then the server can be reached, whatever this error says.
+ */
+internal fun Throwable.deletionWords(context: Context, name: String, stillThere: Boolean): String =
+    if (stillThere) context.getString(R.string.library_album_still_there_toast, name)
+    else "${context.getString(deletionFailure(this))} ($name)"
+
 /** Why the server did not delete something. */
 @StringRes
 internal fun deletionFailure(error: Throwable): Int = when {

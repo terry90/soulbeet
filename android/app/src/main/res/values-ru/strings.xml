@@ -1089,7 +1089,8 @@
     <string name="guard_hide_from_mixes">Скрыть из миксов</string>
     <string name="guard_protected_body">Трек останется в медиатеке. Вы уберёте его из избранного и поставите ему 1 звезду.</string>
     <string name="library_added_to_playlist_toast">Добавлено в «%1$s»</string>
-    <string name="library_album_deleted_toast">«%1$s» удален</string>
+    <string name="library_album_deleted_toast">Удалено: %1$s</string>
+    <string name="library_album_still_there_toast">Все еще в медиатеке. Можно попробовать снова: %1$s</string>
     <string name="library_clear_filter">Сбросить фильтр</string>
     <string name="library_copy_suffix">%1$s (копия)</string>
     <string name="library_created_playlist_toast">Плейлист «%1$s» создан</string>
@@ -1100,7 +1101,7 @@
     <string name="library_filter_tracks_aria">Фильтр треков по названию, исполнителю или альбому</string>
     <string name="library_filter_tracks_placeholder">Трек, артист, альбом</string>
     <string name="library_imported_playlist_toast">Плейлист «%1$s» импортирован: %2$s в медиатеке, %3$s в очереди.</string>
-    <string name="library_kept_hidden_toast">«%1$s» остается в медиатеке и больше не появится в ваших миксах.</string>
+    <string name="library_kept_hidden_toast">Остается в медиатеке, скрыто из ваших миксов: %1$s</string>
     <string name="library_load_more_failed">Не удалось загрузить ещё треки</string>
     <string name="library_load_more_tracks_of">Загрузить еще (%1$s из %2$s)</string>
     <string name="library_load_tracks_failed">Не удалось загрузить треки</string>
@@ -1116,7 +1117,7 @@
     <string name="library_offline_remove_failed_toast">Не удалось удалить офлайн-копию «%1$s». Попробуйте еще раз.</string>
     <string name="library_offline_removed_toast">Офлайн-копия «%1$s» удалена</string>
     <string name="library_offline_waiting">Остановить загрузку (в очереди)</string>
-    <string name="library_partly_deleted_toast">Удалено треков из «%3$s»: %1$s из %2$s. Остальные остаются в медиатеке.</string>
+    <string name="library_partly_deleted_toast">Удалено %1$s из %2$s треков: %3$s</string>
     <plurals name="library_queue_cut_short">
         <item quantity="one">Играет %1$s трек. Остальные загрузить не удалось.</item>
         <item quantity="few">Играют %1$s трека. Остальные загрузить не удалось.</item>
