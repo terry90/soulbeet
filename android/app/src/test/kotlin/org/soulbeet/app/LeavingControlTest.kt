@@ -31,10 +31,14 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
+import org.soulbeet.app.data.PendingDropAction
+import org.soulbeet.app.data.PendingDropMode
 import org.soulbeet.core.FfiConnectCommand
 import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectEvent
+import org.soulbeet.core.FfiConnectQueueItem
 import org.soulbeet.core.FfiConnectState
+import org.soulbeet.core.FfiCurationPatch
 import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiPlaybackSnapshot
@@ -292,10 +296,10 @@ class LeavingControlTest {
     @Test
     fun theLastSeenMusicStartsAtThePlaceOnTheScreen() {
         val device = device("tv", "Living room", evening, active = false)
-        val music = checkNotNull(device.lastSeenMusic(positionMs = 42_000, nowMs = 5_000_000))
+        val music = checkNotNull(device.lastSeenMusic(positionMs = 42_000, nowMs = 5_000_000) { false })
         assertEquals(evening.copy(positionMs = 42_000uL, updatedAtMs = 5_000_000, updatedAtUnix = 5_000), music)
-        assertNull(device.copy(snapshot = null).lastSeenMusic(0, 0))
-        assertNull(device.copy(snapshot = remoteSnapshot(emptyList())).lastSeenMusic(0, 0))
+        assertNull(device.copy(snapshot = null).lastSeenMusic(0, 0) { false })
+        assertNull(device.copy(snapshot = remoteSnapshot(emptyList())).lastSeenMusic(0, 0) { false })
     }
 
     private fun here(song: String?, plays: Boolean = true) =
@@ -382,6 +386,53 @@ class LeavingControlTest {
                 assertEquals(way, way == "it goes on", hear(tv(), here("b"), 1) != null)
             }
         }
+    }
+
+    @Test
+    fun aDroppedSongDoesNotComeBackWithTheMusicSeenLast() {
+        val songs = listOf("a", "b", "c", "b", "d")
+        fun bring(at: Int, vararg dropped: String): FfiPlaybackSnapshot? {
+            val told = remoteSnapshot(songs, at).copy(
+                title = "Now", queueEndless = listOf(false, false, true, false, true), queueWindowStart = 20u,
+                queueTracks = songs.drop(1).map { FfiConnectQueueItem(it, "Title $it", "X", "", null, 9_000uL) },
+                queueTracksOffset = 21u, starred = true, rating = 4u,
+            )
+            return device("tv", "Living room", told, active = false).lastSeenMusic(42_000, 1) { it in dropped }
+        }
+        val kept = checkNotNull(bring(2, "z"))
+        assertEquals(Triple(songs, 2u, 42_000uL), Triple(kept.queueSongIds, kept.queueIndex, kept.positionMs))
+
+        val another = checkNotNull(bring(2, "b"))
+        assertEquals(listOf("a", "c", "d"), another.queueSongIds)
+        assertEquals(listOf(false, true, true), another.queueEndless)
+        assertEquals(Triple(1u, 21u, 2), Triple(another.queueIndex, another.queueTracksOffset, another.queueTracks.size))
+        assertEquals("this song goes on", Triple("c", 42_000uL, true), Triple(another.songId, another.positionMs, another.starred))
+        assertEquals(20u, checkNotNull(bring(2, "a")).queueTracksOffset)
+
+        val current = checkNotNull(bring(2, "c", "b"))
+        assertEquals(listOf("a", "d") to 1u, current.queueSongIds to current.queueIndex)
+        assertEquals("d" to "Title d", current.songId to current.title)
+        assertEquals(Triple(0uL, 9_000uL, true), Triple(current.positionMs, current.durationMs, current.isPlaying))
+        assertEquals("nothing is known of it", null to null, current.starred to current.rating)
+
+        val last = checkNotNull(bring(4, "d"))
+        assertEquals(Triple("b", 3u, false), Triple(last.songId, last.queueIndex, last.isPlaying))
+        assertNull(bring(1, "a", "b", "c", "d"))
+    }
+
+    @Test
+    fun playHereLeavesOutWhatWasDroppedOnAnyDevice() = test {
+        // One waits for Undo, one is gone since a while, one was dropped on a third device.
+        vm.removeTrackFromQueueAction = {}
+        vm.removeUpcomingTrackFromQueueAction = {}
+        controlTv(remoteSnapshot(listOf("a", "b", "c", "d"), pending = true))
+        vm.commitDropMutation(PendingDropAction("b", "b", null, PendingDropMode.DropDiscovery))
+        vm.applyRemoteCurationPatch(FfiCurationPatch("c", null, null, dropped = true, kept = null))
+        SoulbeetMediaRepository.shared.addPendingDropTrackId("a")
+        vm.onConnectStateUpdated(tvGone)
+        vm.claimActiveConnectDevice()
+        waitFor { handedOver.isNotEmpty() }
+        assertEquals(listOf("d"), handedOver.single().queueIds)
     }
 
     @Test

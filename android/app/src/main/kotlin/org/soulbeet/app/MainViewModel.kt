@@ -1182,6 +1182,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     internal var disconnectSessionJob: Job? = null
 
     private val hiddenTriageIds = MutableStateFlow<Set<String>>(emptySet())
+
+    /** Songs that are gone for good. A device that is away may still show them. */
+    private val droppedSongs = MutableStateFlow<Set<String>>(emptySet())
     internal var mediaRepository: SoulbeetMediaRepository = SoulbeetMediaRepository.shared
     internal var coreClientProvider: () -> CoreClient? = { SoulbeetCoreProvider.getOrNull() }
     internal var queueCuts: QueueCuts = mediaBridge
@@ -2362,6 +2365,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             pendingImportedTitles.clear()
             connectController.cancelDialJobs(clearConnectState = true)
             hiddenTriageIds.value = emptySet()
+            droppedSongs.value = emptySet()
             queueTracksById = emptyMap()
             decisions.endAll()
             sentKeeps.clear()
@@ -7004,6 +7008,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         deletedSongIds: List<String>,
         protectedSongIds: Set<String>,
     ) {
+        droppedSongs.update { it + deletedSongIds }
         val currentState = _uiState.value
         if (currentState.isRemoteControlling) {
             currentState.removalsThere(deletedSongIds).forEach(remoteCommandSender)
@@ -7047,6 +7052,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }.isSuccess
             }
+            if (enqueued) droppedSongs.update { it + action.trackId }
             if (!enqueued && keysToRelease.isNotEmpty()) {
                 hiddenTriageIds.update { it - keysToRelease }
             }
@@ -9553,7 +9559,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun claimActiveConnectDevice() {
         val before = _uiState.value
         val away = before.awayDevice
-        val music = away?.lastSeenMusic(_effectivePlaybackPositionMs.value, System.currentTimeMillis())
+        val dropped = droppedSongs.value + mediaRepository.pendingDropTrackIds.value
+        val music = away?.lastSeenMusic(_effectivePlaybackPositionMs.value, System.currentTimeMillis()) { it in dropped }
         val comes = before.connectState?.run { activeDeviceId?.takeIf { it != before.config.deviceId }?.let(::snapshotOf) }
         val willPlay = before.playback.isPlaying || comes?.isPlaying == true && comes.hasTransferableContent()
         val backHere = savedLanguageString(R.string.player_connect_back_here)
@@ -10186,6 +10193,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             hiddenTriageIds.update { it + songId }
         }
         if (patch.dropped == true) {
+            droppedSongs.update { it + songId }
             // Audio-safe cross-device drop cleanup: remove all non-current/upcoming occurrences
             // from the local queue (keeping active playback uninterrupted) and purge local SQLite
             // track + sonic rows so offline Endless never recommends a remotely dropped track.

@@ -142,11 +142,51 @@ private val MediaPlaybackUiState.isActive: Boolean
 
 /**
  * What a device that is away played last, as a transfer would bring it: at the place the screen shows,
- * not at the one it would have reached since.
+ * not at the one it would have reached since. That device may not have heard of a Drop, so the songs
+ * that were dropped stay away.
  */
-internal fun FfiConnectDevice.lastSeenMusic(positionMs: Long, nowMs: Long): FfiPlaybackSnapshot? =
-    snapshot?.takeIf { it.hasTransferableContent() }?.copy(
+internal fun FfiConnectDevice.lastSeenMusic(
+    positionMs: Long,
+    nowMs: Long,
+    wasDropped: (String) -> Boolean,
+): FfiPlaybackSnapshot? =
+    snapshot?.copy(
         positionMs = positionMs.coerceAtLeast(0L).toULong(),
         updatedAtMs = nowMs,
         updatedAtUnix = nowMs / 1000,
+    )?.without(wasDropped)?.takeIf { it.hasTransferableContent() }
+
+/** The next song stands there if the current one was dropped. After the last one nothing starts by itself. */
+private fun FfiPlaybackSnapshot.without(wasDropped: (String) -> Boolean): FfiPlaybackSnapshot? {
+    val (gone, left) = queueSongIds.indices.partition { wasDropped(queueSongIds[it]) }
+    val place = queueIndex.toInt() - gone.count { it < queueIndex.toInt() }
+    val tracksAt = queueTracksOffset.toInt() - queueWindowStart.toInt()
+    val rest = copy(
+        queueSongIds = left.map(queueSongIds::get),
+        queueEndless = left.mapNotNull(queueEndless::getOrNull),
+        queueIndex = place.toUInt(),
+        queueTracks = queueTracks.filterNot { wasDropped(it.songId) },
+        queueTracksOffset = queueTracksOffset - gone.count { it < tracksAt }.toUInt(),
     )
+    val current = songId ?: queueSongIds.getOrNull(queueIndex.toInt())
+    if (current == null || !wasDropped(current)) return rest
+    val last = rest.queueSongIds.lastIndex
+    if (last < 0) return null
+    val nextId = rest.queueSongIds[minOf(place, last)]
+    val next = rest.queueTracks.firstOrNull { it.songId == nextId }
+    return rest.copy(
+        songId = nextId,
+        title = next?.title,
+        artist = next?.artist,
+        album = next?.album,
+        coverArtId = next?.coverArtId,
+        isPlaying = isPlaying && place <= last,
+        positionMs = 0uL,
+        durationMs = next?.durationMs ?: 0uL,
+        queueIndex = minOf(place, last).toUInt(),
+        isPendingDiscovery = false,
+        activePlay = null,
+        starred = null,
+        rating = null,
+    )
+}
