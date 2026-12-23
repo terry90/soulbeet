@@ -416,24 +416,35 @@ fn parse_duration_secs(raw: Option<&str>) -> Option<u32> {
     }
 }
 
-/// The library comes above the catalog. When it is late, the first row in view keeps its place, so
-/// that no finger lands on another one.
+/// The library comes above the catalog. When it is late, what is in view keeps its place, so that no
+/// finger lands on another row. A row that the library has goes away, so the next one is held, and
+/// with all of them gone their list. After a scroll or a touch the place is the listener's.
 async fn hold_first_row() {
     let held = document::eval(
         "const panel = document.querySelector('[role=tabpanel][id^=search-]'); \
-        const rows = [...(panel?.querySelectorAll('[role=listitem]') ?? [])]; \
-        const row = rows.find((row) => row.getBoundingClientRect().top >= 64); \
-        if (row) { \
-            const top = row.getBoundingClientRect().top; \
-            let box = row.parentElement; \
+        const held = [...(panel?.querySelectorAll('[role=listitem]') ?? [])] \
+            .map((row) => [row, row.getBoundingClientRect().top]) \
+            .filter(([, top]) => top >= 64 && top < innerHeight); \
+        if (held.length) { \
+            const list = held[0][0].parentElement; \
+            held.push([list, list.getBoundingClientRect().top]); \
+            let box = list; \
             while (box && !(/auto|scroll/.test(getComputedStyle(box).overflowY) && box.scrollHeight > box.clientHeight)) box = box.parentElement; \
             box ??= document.scrollingElement; \
+            const heard = box === document.scrollingElement ? document : box; \
+            const moves = ['scroll', 'touchstart']; \
+            const end = () => { \
+                watch.disconnect(); \
+                moves.forEach((move) => heard.removeEventListener(move, end)); \
+            }; \
             const watch = new MutationObserver(() => { \
-                const by = row.isConnected ? row.getBoundingClientRect().top - top : 0; \
-                if (by) { watch.disconnect(); box.scrollTop += by; } \
+                const still = held.find(([row]) => row.isConnected); \
+                const by = still ? still[0].getBoundingClientRect().top - still[1] : 0; \
+                if (by) { end(); box.scrollTop += by; } \
             }); \
             watch.observe(panel, { childList: true, subtree: true }); \
-            setTimeout(() => watch.disconnect(), 1000); \
+            moves.forEach((move) => heard.addEventListener(move, end, { passive: true })); \
+            setTimeout(end, 1000); \
         } \
         return true;",
     );
