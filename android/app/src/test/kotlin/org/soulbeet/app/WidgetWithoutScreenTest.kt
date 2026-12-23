@@ -4,7 +4,9 @@ import android.app.Application
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import androidx.glance.GlanceId
 import androidx.glance.action.ActionParameters
 import androidx.glance.action.actionParametersOf
@@ -35,6 +37,7 @@ import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.app.widget.SoulbeetGlanceWidgetReceiver
 import org.soulbeet.app.widget.SoulbeetWidgetPrefs
+import org.soulbeet.app.widget.SoulbeetWidgetUpdater
 import org.soulbeet.app.widget.WidgetContextAction
 import org.soulbeet.app.widget.WidgetDropAction
 import org.soulbeet.app.widget.WidgetNextAction
@@ -287,6 +290,59 @@ class WidgetWithoutScreenTest {
         endedWhileControlling()
         WidgetContextAction().press(id, *pick)
         assertEquals("a song is kept all the same", 1, stub.enqueuedMutations.size)
+    }
+
+    /** Whether the widget says that a press did not arrive. */
+    private val saysNotReached: Boolean
+        get() {
+            val there = checkNotNull(SoulbeetWidgetUpdater.shownPlayback(MediaPlaybackUiState(), ControlledPlayer.current.value))
+            return SoulbeetWidgetUpdater.mapPlaybackState(there, true, notReached = ControlledPlayer.notReached.value).notReached
+        }
+
+    @Test
+    fun theWidgetSaysItItselfWhenAPressDidNotArrive() = runTest(dispatcher) {
+        val id = widgetOf("Living room")
+        val present = tv
+        endedWhileControlling()
+        assertEquals(false, saysNotReached)
+        tv = null
+        WidgetNextAction().press(id)
+        assertEquals(true, saysNotReached)
+        newProcess()
+        assertEquals("a new process says it as well", true, saysNotReached)
+
+        tv = present
+        hears(room())
+        runCurrent()
+        assertEquals("the device is heard again", false, saysNotReached)
+
+        tv = null
+        WidgetNextAction().press(id)
+        assertEquals(true, saysNotReached)
+        WidgetContextAction().press(id, *pick)
+        assertEquals("this press worked", false, saysNotReached)
+    }
+
+    @Test
+    fun aDeviceThatRepeatsItselfIsWrittenDownOnce() = runTest(dispatcher) {
+        endedWhileControlling()
+        var writes = 0
+        // Every write begins with an empty entry, told as null.
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key -> if (key == null) writes += 1 }
+        val saved = app.getSharedPreferences("controlled_device", Context.MODE_PRIVATE)
+        saved.registerOnSharedPreferenceChangeListener(listener)
+
+        tv = playing("b", "a")
+        val shownPlayers = List(3) {
+            tv = checkNotNull(tv).copy(positionMs = (5_000L * it).toULong(), updatedAtMs = ++updates)
+            hears(room())
+            runCurrent()
+            ControlledPlayer.current.value
+        }
+        saved.unregisterOnSharedPreferenceChangeListener(listener)
+        assertEquals("b", shown.currentTrackId)
+        assertEquals(1, writes)
+        assertEquals("the widget hears of it once", 1, shownPlayers.distinct().size)
     }
 
     @Test

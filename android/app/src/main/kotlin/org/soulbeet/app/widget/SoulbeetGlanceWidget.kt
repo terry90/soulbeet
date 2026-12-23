@@ -208,7 +208,9 @@ internal fun SoulbeetWidgetContent(
                 context.getString(R.string.android_widget_ready_to_play)
             }
             val notice = snapshot.notice
-            val displaySubtitle = if (notice != null) {
+            val displaySubtitle = if (snapshot.notReached) {
+                context.getString(R.string.android_widget_not_reached)
+            } else if (notice != null) {
                 context.getString(notice.label)
             } else if (hasTrack) {
                 snapshot.artist.ifBlank { context.getString(R.string.android_widget_your_library) }
@@ -295,13 +297,22 @@ internal fun SoulbeetWidgetContent(
                             text = displaySubtitle,
                             style = TextStyle(
                                 color = ColorProvider(
-                                    if (notice is PlaybackNotice.Failed) WidgetCrimsonText else WidgetTextSecondary,
+                                    if (snapshot.notReached || notice is PlaybackNotice.Failed) {
+                                        WidgetCrimsonText
+                                    } else {
+                                        WidgetTextSecondary
+                                    },
                                 ),
                                 fontSize = 12.sp,
                             ),
                             maxLines = 1,
                             modifier = GlanceModifier.semantics {
-                                contentDescription = notice?.let { context.getString(it.detail) } ?: displaySubtitle
+                                contentDescription = when {
+                                    snapshot.notReached && snapshot.deviceName.isNotBlank() ->
+                                        context.getString(R.string.player_connect_not_reached, snapshot.deviceName)
+                                    snapshot.notReached || notice == null -> displaySubtitle
+                                    else -> context.getString(notice.detail)
+                                }
                             },
                         )
                     }

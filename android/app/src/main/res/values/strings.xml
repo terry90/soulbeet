@@ -848,6 +848,7 @@
     <string name="android_tv_sign_in">Sign in on this TV</string>
     <string name="android_tv_transfer_failed">Couldn’t transfer playback. Check the other device and try again.</string>
     <string name="android_tv_transferred_from">Transferred from %1$s</string>
+    <string name="android_widget_not_reached">Couldn’t reach the device</string>
     <string name="android_widget_ready_to_play">Ready to Play</string>
     <string name="android_widget_sign_in_sub">Tap to pair with your music library</string>
     <string name="android_widget_sign_in_title">Sign in to Soulbeet</string>
