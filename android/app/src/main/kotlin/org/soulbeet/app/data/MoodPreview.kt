@@ -51,14 +51,6 @@ sealed interface MoodStage {
     /** Only a settled, positive count can be played, saved or sampled. */
     val playable: Boolean get() = this is Match
 
-    /** How many songs the words name, the older number while there is no new one. */
-    val named: Int get() = when (this) {
-        is Match -> count
-        is Updating -> last
-        is Stale -> last
-        else -> 0
-    }
-
     /** Why there is no answer, if there is none. */
     val trouble: NoAnswer? get() = when (this) {
         is FirstFailed -> why
@@ -81,6 +73,9 @@ data class MoodPreview(
     val pending: Boolean = false,
     val outdated: Boolean = false,
 ) {
+    /** How many songs the library has, whatever the filters say. Nothing for an empty one, which can have songs by now. */
+    val librarySongs: Int? get() = response?.eligibleTotal?.takeIf { it > 0 }
+
     fun asking() = copy(pending = true, failed = null)
 
     fun unanswered(filter: VibeFilterUi, why: NoAnswer) = copy(pending = false, failed = filter to why)

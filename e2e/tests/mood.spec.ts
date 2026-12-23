@@ -668,3 +668,37 @@ for (const size of [{ width: 390, height: 844 }, { width: 320, height: 640 }]) {
     });
   });
 }
+
+test.describe('a phone in German', () => {
+  test.use({ locale: 'de', viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test('Save and Play mix stay where they are when a mood is chosen and reset', async ({ context, page }) => {
+    const { asks } = await openMood(context, page);
+    const bar = page.getByTestId('mood-bar');
+    const places = async (says: string) => {
+      await expect(bar).toContainText(says);
+      const save = page.getByTestId('mood-save').filter({ visible: true });
+      return { save: await save.boundingBox(), main: await main(page).boundingBox() };
+    };
+    await last(asks).reply(2384);
+    const whole = await places('2.384 Titel passen');
+    expect(whole.save).toBeTruthy();
+
+    await page.getByTestId('mood-card').first().getByRole('button', { name: /auswählen$/ }).click();
+    await expect.poll(() => asks.length).toBe(2);
+    expect(await places('2.384')).toEqual(whole);
+    await last(asks).reply(142);
+    expect(await places('142 Titel passen')).toEqual(whole);
+
+    await page.getByRole('button', { name: 'Zurücksetzen', exact: true }).click();
+    await expect.poll(() => asks.length).toBe(3);
+    await last(asks).fail();
+    await expect(main(page)).toHaveAccessibleName(/versuchen$/);
+    await pause(page);
+    await main(page).click();
+    await expect.poll(() => asks.length).toBe(4);
+    expect(await places('142')).toEqual(whole);
+    await last(asks).reply(2384);
+    expect(await places('2.384 Titel passen')).toEqual(whole);
+  });
+});

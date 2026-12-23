@@ -181,6 +181,7 @@ private fun wordsWithoutAnswer(why: NoAnswer, failed: String, failedLine: String
 @Composable
 internal fun MoodBar(
     stage: MoodStage,
+    librarySongs: Int?,
     tier: AudioAnalysisTierUi?,
     starting: StartingMood?,
     editing: Boolean,
@@ -209,7 +210,7 @@ internal fun MoodBar(
     ) {
         HorizontalDivider(color = colors.borderDefault)
         BoxWithConstraints(modifier) {
-            val room = barRoom(maxWidth, stage.named)
+            val room = barRoom(maxWidth, librarySongs)
             Row(
                 Modifier.fillMaxWidth().heightIn(min = room.height).padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -329,21 +330,24 @@ private fun MoodAction.kind(): PillKind = when (this) {
 /** Everything the bar can say beside [button], and what that button can say. */
 private data class PillWords(val button: List<String>, val beside: List<MoodWords>)
 
-/** Numbers with as many digits as [count], for both endings of the word after them. */
-private fun countsLike(count: Int): List<Int> {
-    val few = when (count) {
-        in 0..999 -> 142
-        in 1_000..9_999 -> 2_384
-        in 10_000..99_999 -> 42_384
-        else -> 642_384
+/**
+ * The widest numbers with as many digits as the library has songs, for both endings of the word
+ * after them. A library counts as one of thousands until its size is known.
+ */
+private fun countsLike(librarySongs: Int?): List<Int> {
+    val many = when (librarySongs ?: 2_384) {
+        in 0..999 -> 400
+        in 1_000..9_999 -> 4_000
+        in 10_000..99_999 -> 40_000
+        else -> 400_000
     }
-    return listOf(few, few + 3)
+    return listOf(many, many + 4)
 }
 
 @Composable
-private fun everyWord(count: Int): Map<PillKind, PillWords> {
+private fun everyWord(librarySongs: Int?): Map<PillKind, PillWords> {
     val full = AudioAnalysisTierUi.FULL_AUDIO
-    val like = countsLike(count)
+    val like = countsLike(librarySongs)
     return mapOf(
         PillKind.PLAY to PillWords(
             listOf(stringResource(R.string.vibe_mood_play_mix), stringResource(R.string.vibe_mood_starting)),
@@ -380,14 +384,14 @@ private fun everyWord(count: Int): Map<PillKind, PillWords> {
 private data class BarRoom(val pills: Map<PillKind, Boolean>, val height: Dp, val textSize: Float)
 
 /**
- * It depends on the language, the width and the digits of [count] alone, so nothing changes shape
- * while a count is on its way.
+ * It depends on the language, the width and the size of the library alone, so nothing changes shape
+ * whatever matches. No count is longer than the library.
  */
 @Composable
-private fun barRoom(width: Dp, count: Int): BarRoom {
+private fun barRoom(width: Dp, librarySongs: Int?): BarRoom {
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
-    val every = everyWord(count)
+    val every = everyWord(librarySongs)
     val styles = Triple(titleStyle(), lineStyle(), pillStyle())
     return remember(every, density, width, styles) { measuredRoom(every, width, density, measurer, styles) }
 }

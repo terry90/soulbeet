@@ -434,6 +434,7 @@ private fun MainStudioShell(
                 if (shapingMood) {
                     MoodBar(
                         stage = vibeStudioState.moodStage(state.config.moodTrouble()),
+                        librarySongs = vibeStudioState.moodPreview.librarySongs,
                         tier = vibeStudioState.capabilities?.tier,
                         starting = vibeStudioState.startingMood,
                         editing = vibeStudioState.tuningMix != null,

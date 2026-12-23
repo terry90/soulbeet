@@ -115,6 +115,7 @@ pub(super) fn WebPlayAMoodView() -> Element {
                 capabilities: mixer.capabilities(),
                 filter: (mixer.filter)(),
                 stage: mixer.stage(),
+                library_songs: mixer.library_songs(),
                 starting: mixer.starting(),
                 samples: mixer.samples(),
                 editing_mix: (studio.vibe_editing_mix)(),

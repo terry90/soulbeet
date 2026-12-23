@@ -91,6 +91,7 @@ pub fn PlayAMoodPanel(
     capabilities: Option<VibeCapabilities>,
     filter: VibeFilter,
     stage: MoodStage,
+    #[props(!optional)] library_songs: Option<u32>,
     starting: Option<(VibeFilter, StartedWith)>,
     samples: Vec<ContextualMixTrack>,
     #[props(default)] editing_mix: Option<ContextualMixDefinition>,
@@ -134,6 +135,7 @@ pub fn PlayAMoodPanel(
         starting.and_then(|(mix, with)| (with == StartedWith::MoodCard).then_some(mix));
     let result = MoodResultProps {
         stage,
+        library_songs,
         tier,
         starting: started_with,
         editing: editing_mix.is_some(),
@@ -820,6 +822,7 @@ mod tests {
         tier: Option<AudioAnalysisTier>,
         filter: VibeFilter,
         stage: MoodStage,
+        library_songs: Option<u32>,
         #[props(default)] starting: Option<(VibeFilter, StartedWith)>,
         #[props(default)] editing_mix: Option<ContextualMixDefinition>,
     ) -> Element {
@@ -828,6 +831,7 @@ mod tests {
                 capabilities: tier.map(capabilities),
                 filter,
                 stage,
+                library_songs,
                 starting,
                 samples: Vec::new(),
                 editing_mix,
@@ -846,7 +850,7 @@ mod tests {
     }
 
     fn html(tier: Option<AudioAnalysisTier>, filter: VibeFilter, stage: MoodStage) -> String {
-        page(PanelProps { tier, filter, stage, starting: None, editing_mix: None })
+        page(PanelProps { tier, filter, stage, library_songs: None, starting: None, editing_mix: None })
     }
 
     fn page(props: PanelProps) -> String {
@@ -946,6 +950,7 @@ mod tests {
                 tier: Some(AudioAnalysisTier::FullAudio),
                 filter: calm.clone(),
                 stage,
+                library_songs: Some(120),
                 starting: starting.map(|with| (calm.clone(), with)),
                 editing_mix: Some(mix("rainy", "Rainy Midnight")),
             });
@@ -962,6 +967,7 @@ mod tests {
                 tier: Some(AudioAnalysisTier::FullAudio),
                 filter: filter.clone(),
                 stage: FOUND,
+                library_songs: Some(120),
                 starting: Some((calm.clone(), with)),
                 editing_mix: None,
             });
@@ -971,6 +977,32 @@ mod tests {
         assert_eq!(turning(&calm, StartedWith::MoodCard), [true, false]);
         assert_eq!(turning(&sunny, StartedWith::MoodCard), [true, false]);
         assert_eq!(turning(&calm, StartedWith::PlayMix), [false, false]);
+    }
+
+    #[test]
+    fn the_buttons_of_the_bar_keep_their_shape_whatever_matches() {
+        let words_from = |library_songs, stage| {
+            let html = page(PanelProps {
+                tier: Some(AudioAnalysisTier::FullAudio),
+                filter: VibeFilter::default(),
+                stage,
+                library_songs,
+                starting: None,
+                editing_mix: None,
+            });
+            html.split("mood-bar (max-width:").nth(1).unwrap().split("px").next().unwrap().to_string()
+        };
+        let found = |count| MoodStage::Match { count, total: 2_384 };
+        let play_mix = words_from(Some(2_384), found(142));
+        for count in [7, 142, 2_384] {
+            assert_eq!(words_from(Some(2_384), found(count)), play_mix, "{count}");
+            assert_eq!(words_from(Some(2_384), MoodStage::Updating { last: count }), play_mix, "{count}");
+        }
+        assert_eq!(words_from(None, found(142)), play_mix);
+        assert_ne!(words_from(Some(384), found(142)), play_mix);
+
+        let stale = |last| words_from(Some(2_384), MoodStage::Stale { last, why: NoAnswer::Failed });
+        assert!(stale(7) == stale(142) && stale(142) == stale(2_384));
     }
 
     #[test]
