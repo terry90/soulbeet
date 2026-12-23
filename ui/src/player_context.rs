@@ -276,8 +276,8 @@ pub struct PlayerState {
     pub endless_feel: EndlessFeel,
     pub endless_loading: bool,
     pub queue_generation: u64,
-    /// Endless adds nothing while a cleared queue can still come back.
-    pub endless_held: bool,
+    /// A cleared queue can still come back, see [`Self::endless_waits`].
+    pub(crate) endless_held: bool,
     /// Changes when another queue replaces this one, not when songs enter or leave it.
     queue_epoch: u64,
     /// Changes when the generated songs are thrown away.

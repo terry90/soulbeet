@@ -85,9 +85,13 @@ impl PlayerState {
         }
     }
 
+    /// Endless adds nothing while a queue can still come back: a cleared one, or the one behind New
+    /// picks, which would never return if songs followed the last pick.
+    pub fn endless_waits(&self) -> bool {
+        self.endless_held || self.running_preview().is_some_and(Preview::is_waiting)
+    }
+
     fn begin_preview(&mut self, behind: Preview) {
-        // Endless would go on after the last pick, and the queue would never come back.
-        self.endless_held |= behind.is_waiting();
         self.preview = Some(Preview {
             picks: self.queue.iter().map(|t| t.id.clone()).collect(),
             epoch: self.queue_epoch,
@@ -180,6 +184,7 @@ pub fn use_queue_after_preview(player: PlayerContext) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::components::simple::testing::settle;
     use crate::{PlaybackStatus, RepeatMode};
 
     fn track(id: &str) -> PlayerTrack {
@@ -235,7 +240,7 @@ mod tests {
             assert_eq!(self.queue(), "a b c");
             assert_eq!(self.state.queue_index, Some(1));
             assert_eq!((self.position, &self.state.status), (61.0, &PlaybackStatus::Paused));
-            assert!(self.state.running_preview().is_none() && !self.state.endless_held);
+            assert!(self.state.running_preview().is_none() && !self.state.endless_waits());
         }
     }
 
@@ -245,7 +250,7 @@ mod tests {
             let mut player = Player::new();
             player.state.source_playlist_id = Some("p1".into());
             player.preview(&["x", "y"], 0);
-            assert!(player.state.endless_held && player.state.source_playlist_id.is_none());
+            assert!(player.state.endless_waits() && player.state.source_playlist_id.is_none());
             player.run(end.clone());
             assert!(!player.state.preview_is_over(), "y plays");
             player.position = 12.0;
@@ -299,10 +304,42 @@ mod tests {
     }
 
     #[test]
+    fn endless_waits_for_the_queue_in_the_running_app() {
+        let app = |picks: usize| {
+            let mut state = use_signal(PlayerState::default);
+            let (pos, dur) = (use_signal(|| 0.0), use_signal(|| 0.0));
+            let apply = use_callback(move |command: PlayerCommand| {
+                state.write().apply_local_command(&command, &mut 0.0, &mut 0.0);
+            });
+            let offline = use_memo(|| false);
+            let player = use_hook(|| PlayerContext::new(state, pos, dur, offline, apply));
+            let host = crate::use_undo_host();
+            crate::use_queue_undo_host(player, host);
+            use_queue_after_preview(player);
+            use_hook(|| {
+                player.play_queue(tracks(&["a", "b"]), 0);
+                player.preview(|| player.play_queue(tracks(&["x", "y"]), 0));
+                for _ in 0..picks {
+                    player.next();
+                }
+            });
+            let state = state.read();
+            let song = state.current_track.as_ref().map(|t| t.id.clone());
+            rsx! { "{song:?} {state.endless_waits()}" }
+        };
+        for (skipped, shown) in [(1, "Some(\"y\") true"), (2, "Some(\"a\") false")] {
+            let mut dom = VirtualDom::new_with_props(app, skipped);
+            dom.rebuild_in_place();
+            settle(&mut dom);
+            assert_eq!(dioxus_ssr::render(&dom).replace("&quot;", "\"").replace("&#34;", "\""), shown);
+        }
+    }
+
+    #[test]
     fn a_preview_without_a_queue_behind_it_only_ends() {
         let mut player = Player { state: PlayerState::default(), position: 0.0, duration: 0.0 };
         player.preview(&["x"], 0);
-        assert!(!player.state.endless_held && !player.state.plays_only_picks());
+        assert!(!player.state.endless_waits() && !player.state.plays_only_picks());
         player.preview(&["x", "y"], 1);
         player.run(PlayerCommand::TrackEnded);
         assert!(!player.state.preview_is_over() && player.state.queue_behind().is_none());

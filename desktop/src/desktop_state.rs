@@ -4545,7 +4545,7 @@ impl DesktopStudio {
             let st_sig = player.state_signal();
             let st = st_sig.peek();
             if !st.endless
-                || st.endless_held
+                || st.endless_waits()
                 || st.repeat != RepeatMode::Off
                 || st.remote_device_id.is_some()
                 || (!waiting_eof && matches!(st.status, PlaybackStatus::Idle | PlaybackStatus::Error(_)))
