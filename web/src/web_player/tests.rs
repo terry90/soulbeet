@@ -6,12 +6,15 @@ use super::types::*;
 
 use std::collections::HashMap;
 
+use dioxus::fullstack::RequestError;
+use dioxus::prelude::ServerFnError;
 use shared::client::{ConnectDevice, ConnectRepeatMode, PlaybackSnapshot};
 use shared::download::{
     AcquireAndPlayEvent, AcquireAndPlayInitialStatus, AcquireAndPlayRequest, AcquireAndPlayResponse,
     AcquireAndPlayStage, DownloadProgress, RequestEnd,
 };
 use shared::endless::QueueItemOrigin;
+use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::navidrome::DiscoveryTrack;
 use shared::replaygain::{ReplayGainInfo, ReplayGainMode};
 use ui::{
@@ -331,12 +334,50 @@ fn a_request_whose_end_was_missed_says_how_it_ended_and_plays_nothing() {
     let failed = AcquireStageBadge::Failed { message: None };
     assert_eq!(states["1"].badge, failed);
 
+    let (mut states, one) = missed();
+    let not_listed = Failure::new(
+        FailureCode::IndexNotFoundAfterScan,
+        Stage::Index,
+        RetryAdvice::NotRetryable,
+        "raw words",
+    );
+    let end = Some(RequestEnd::Failed(Some(not_listed)));
+    assert!(apply_missed_end(&mut states, &one, end, EN).is_none());
+    let AcquireStageBadge::Failed { message } = &states["1"].badge else {
+        panic!("{:?}", states["1"].badge);
+    };
+    let there = "Saved, but your library does not show it yet";
+    assert_eq!(message.as_deref(), Some(there));
+
     // The listener tried again before the answer came.
     let (mut states, one) = missed();
     states.insert("1".into(), pending_acquire("1", true, None));
     let end = Some(RequestEnd::InLibrary);
     assert!(apply_missed_end(&mut states, &one, end, EN).is_none());
     assert!(states["1"].badge.is_in_flight());
+}
+
+#[test]
+fn only_the_server_itself_can_say_that_it_does_not_know() {
+    let refused = |code| {
+        Err(ServerFnError::ServerError {
+            message: "refused".into(),
+            code,
+            details: None,
+        })
+    };
+    let of_a_proxy = |code| {
+        let status = RequestError::Status("Bad Gateway".into(), code);
+        Err(ServerFnError::Request(status))
+    };
+    for answer in [refused(404), refused(500), of_a_proxy(500)] {
+        assert!(is_answered(&answer), "{answer:?}");
+    }
+    let broke = RequestError::Request("the line broke".into());
+    let broke = Err(ServerFnError::Request(broke));
+    for silence in [of_a_proxy(502), of_a_proxy(504), refused(503), broke] {
+        assert!(!is_answered(&silence), "{silence:?}");
+    }
 }
 
 #[test]
@@ -421,8 +462,6 @@ fn only_the_current_submission_on_the_original_device_may_play_an_owned_track() 
 
 #[test]
 fn retry_keeps_the_original_library_request_and_quality_choice_without_playback() {
-    use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
-
     let mut add = pending_acquire("id", false, Some("car"));
     std::rc::Rc::make_mut(&mut add.request).recording_mbid = Some("recording-1".into());
     let request = add.request.clone();

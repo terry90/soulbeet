@@ -656,6 +656,36 @@ for (const [end, diagnostics, told] of [
   });
 }
 
+test('a question whose line broke says nothing, and the next list asks it again', async ({ context, page }) => {
+  const updates = await answerUpdates(page);
+  updates.list([]);
+  await freshSession(context, page, 'connection');
+  await askForSong(page, started);
+  await toActivity(page);
+  const row = rows(main(page));
+  await expect(row.getByText('Downloading')).toBeVisible();
+  let isBroken = true;
+  let asked = 0;
+  await page.route('**/api/downloads/diagnostics', async (route) => {
+    asked += 1;
+    await (isBroken ? route.abort('internetdisconnected') : route.fulfill({ json: { job_id: 'job-1', state: 'done' } }));
+  });
+
+  const broke = page.waitForEvent('requestfailed');
+  await lose(updates);
+  await expect(retry(main(page))).toBeVisible();
+  updates.list([]);
+  await broke;
+  await page.waitForTimeout(300);
+  await expect(row.getByText('Downloading')).toBeVisible();
+  await expect(main(page).getByText('Couldn’t confirm')).toHaveCount(0);
+
+  isBroken = false;
+  await updates.drop();
+  await expect(row.getByText('In library')).toBeVisible();
+  expect(asked, 'once for each list').toBe(2);
+});
+
 test('a song that still downloads is waited for', async ({ context, page }) => {
   const updates = await answerUpdates(page);
   updates.list([]);

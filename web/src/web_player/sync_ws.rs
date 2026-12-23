@@ -6,22 +6,29 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::rc::Rc;
 
-#[cfg(feature = "web")]
-use dioxus::prelude::*;
 #[cfg(any(feature = "web", test))]
-use shared::download::{is_out_of_sight, AcquireAndPlayEvent, DownloadProgress, RequestEnd};
+use dioxus::fullstack::RequestError;
+#[cfg(any(feature = "web", test))]
+use dioxus::prelude::*;
+#[cfg(feature = "web")]
+use shared::download::DownloadEvent;
+#[cfg(any(feature = "web", test))]
+use shared::download::{
+    is_of_a_gateway, is_out_of_sight, AcquireAndPlayEvent, DownloadProgress, JobDiagnostics,
+    RequestEnd,
+};
 use shared::download::{
     AcquireAndPlayInitialStatus, AcquireAndPlayRequest, AcquireAndPlayResponse, AcquireAndPlayStage,
 };
-#[cfg(feature = "web")]
-use shared::download::{DownloadEvent, JobDiagnostics};
 #[cfg(any(feature = "web", test))]
 use shared::events::StateDomain;
 #[cfg(feature = "web")]
 use shared::navidrome::{GenerationStatus, ProfilePhase};
+#[cfg(any(feature = "web", test))]
+use shared::transfers::TransferProblem;
 use ui::AcquireStageBadge;
 #[cfg(any(feature = "web", test))]
-use ui::Translator;
+use ui::{problem_text, Translator};
 #[cfg(feature = "web")]
 use ui::{Auth, PlayerContext};
 
@@ -257,7 +264,10 @@ pub(super) fn apply_missed_end(
             state.badge = AcquireStageBadge::NeedsManualChoice { message: None };
         }
         Some(RequestEnd::Failed(failure)) => {
-            state.badge = AcquireStageBadge::Failed { message: None };
+            let why = (failure.as_ref()).map(|why| problem_text(t, TransferProblem::of(why)));
+            state.badge = AcquireStageBadge::Failed {
+                message: why.map(str::to_string),
+            };
             state.failure = failure;
         }
         None => {
@@ -270,6 +280,18 @@ pub(super) fn apply_missed_end(
     None
 }
 
+/// Whether the server answered at all. The next list asks again where the line broke.
+#[cfg(any(feature = "web", test))]
+pub(super) fn is_answered(recorded: &Result<JobDiagnostics, ServerFnError>) -> bool {
+    match recorded {
+        Ok(_) => true,
+        Err(ServerFnError::ServerError { code, .. }) => !is_of_a_gateway(*code),
+        Err(ServerFnError::Request(RequestError::Status(_, code))) => !is_of_a_gateway(*code),
+        Err(ServerFnError::Request(_)) => false,
+        Err(_) => true,
+    }
+}
+
 /// Asks once for each request whose end came while the connection was gone.
 #[cfg(feature = "web")]
 fn ask_for_missed_ends(auth: Auth, mut studio: WebStudioContext, player: PlayerContext) {
@@ -277,11 +299,19 @@ fn ask_for_missed_ends(auth: Auth, mut studio: WebStudioContext, player: PlayerC
     let session = *studio.session_gen.peek();
     for missed in missed {
         spawn(async move {
-            let answer = api::get_job_diagnostics(missed.job_id.clone());
-            let recorded = auth.call(answer).await.ok();
-            if *studio.session_gen.peek() != session {
+            let ask = |job_id| auth.call(api::get_job_diagnostics(job_id));
+            let mut recorded = ask(missed.job_id.clone()).await;
+            if let Ok(JobDiagnostics {
+                continued_by: Some(next),
+                ..
+            }) = &recorded
+            {
+                recorded = ask(next.clone()).await;
+            }
+            if *studio.session_gen.peek() != session || !is_answered(&recorded) {
                 return;
             }
+            let recorded = recorded.ok();
             let end = recorded.as_ref().and_then(JobDiagnostics::end);
             let t = crate::views::active_translator();
             let ready = apply_missed_end(&mut studio.acquire_states.write(), &missed, end, t);
@@ -290,7 +320,7 @@ fn ask_for_missed_ends(auth: Auth, mut studio: WebStudioContext, player: PlayerC
             };
             let mut downloads = studio.downloads;
             let is_listed = (downloads.peek().values())
-                .any(|row| row.job_id.as_deref() == Some(missed.job_id.as_str()));
+                .any(|row| row.job_id.as_deref() == Some(job.job_id.as_str()));
             if !is_listed {
                 let row = job.finished_row(&request.artist, &request.title);
                 downloads.write().insert(row.item.clone(), row);

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use reqwest::Client;
@@ -133,6 +133,8 @@ struct TransfersInner {
     followed: Vec<FollowedRequest>,
     /// Those of `followed` nobody could say anything about, by their request.
     unconfirmed: HashSet<String>,
+    /// The requests whose end was heard of last, also those of other devices.
+    ended: VecDeque<String>,
 }
 
 impl TransfersInner {

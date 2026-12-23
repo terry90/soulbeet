@@ -6,7 +6,8 @@ use std::sync::Arc;
 use reqwest::Client;
 use serde_json::json;
 use shared::download::{
-    is_out_of_sight, AcquireAndPlayEvent, AcquireAndPlayStage, JobDiagnostics, RequestEnd,
+    is_of_a_gateway, is_out_of_sight, AcquireAndPlayEvent, AcquireAndPlayStage, JobDiagnostics,
+    RequestEnd,
 };
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::freshness::Freshness;
@@ -14,8 +15,11 @@ use tokio::sync::RwLock;
 
 use super::connection::Feed;
 use super::{transfer_refused, TransferEvent, TransfersInner};
-use crate::error::CoreResult;
+use crate::error::{CoreError, CoreResult};
 use crate::models::SoulbeetAuth;
+
+/// How many ends are remembered. A request is answered soon after its own.
+const ENDS_KEPT: usize = 32;
 
 /// A song that was asked for here.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +38,15 @@ pub(super) struct Records {
 }
 
 impl Records {
+    /// What became of the request that started a job.
+    async fn end_of(&self, job_id: &str) -> CoreResult<JobDiagnostics> {
+        let job = self.of(job_id).await?;
+        match &job.continued_by {
+            Some(next) => self.of(next).await,
+            None => Ok(job),
+        }
+    }
+
     pub(super) async fn of(&self, job_id: &str) -> CoreResult<JobDiagnostics> {
         let asks = self.http.post(&self.url);
         let mut asks = asks.header("Accept", "application/json");
@@ -43,31 +56,56 @@ impl Records {
         }
         let answer = asks.json(&json!({ "job_id": job_id })).send().await?;
         let status = answer.status();
+        let body = answer.bytes().await?;
         if !status.is_success() {
-            let body = answer.text().await.unwrap_or_default();
+            let body = String::from_utf8_lossy(&body);
             return Err(transfer_refused(status.as_u16(), &body));
         }
-        Ok(answer.json().await?)
+        Ok(serde_json::from_slice(&body)?)
     }
 }
 
-/// Asks once for each followed song that a complete list of the connection `gen` says nothing of.
+/// Asks after every complete list of the connection `gen` for each followed song it says nothing
+/// of. Nothing is asked without a connection, nor said when it ends before the answer.
 pub(super) async fn ask_after_each_list(feed: &Feed, gen: u64, records: &Records) {
-    let mut attempts = feed.attempts();
-    while attempts.changed().await.is_ok() {
-        for request in feed.out_of_sight().await {
-            let recorded = records.of(&request.job_id).await;
-            if let Err(error) = &recorded {
-                tracing::warn!("What became of a song is not known ({})", error.kind());
-            }
-            feed.tell_end(gen, request, recorded.ok()).await;
+    let mut lists = feed.lists.subscribe();
+    while lists.changed().await.is_ok() {
+        let mut told = feed.snapshot_tx.subscribe();
+        tokio::select! {
+            () = ask(feed, gen, records) => {}
+            _ = told.wait_for(|told| !told.connected) => {}
         }
+    }
+}
+
+async fn ask(feed: &Feed, gen: u64, records: &Records) {
+    for request in feed.out_of_sight().await {
+        let recorded = records.end_of(&request.job_id).await;
+        if let Err(error) = &recorded {
+            tracing::warn!("What became of a song is not known ({})", error.kind());
+            if !is_answer(error) {
+                continue;
+            }
+        }
+        feed.tell_end(gen, request, recorded.ok()).await;
+    }
+}
+
+/// Whether the server itself could not tell. Otherwise the next list asks again.
+fn is_answer(error: &CoreError) -> bool {
+    match error {
+        CoreError::Http(_) => false,
+        CoreError::ServerHttp { status, .. } => !is_of_a_gateway(*status),
+        _ => true,
     }
 }
 
 impl TransfersInner {
-    /// Follows a song until its end was heard of.
+    /// Follows a song until its end was heard of, which can be before the request was answered.
     pub(super) fn follow(&mut self, request: FollowedRequest) {
+        if self.ended.contains(&request.request_id) {
+            return;
+        }
         (self.followed).retain(|known| known.request_id != request.request_id);
         self.followed.push(request);
     }
@@ -82,13 +120,15 @@ impl TransfersInner {
         self.unconfirmed.remove(&news.request_id);
         if is_over {
             (self.followed).retain(|request| request.request_id != news.request_id);
+            self.ended.truncate(ENDS_KEPT - 1);
+            self.ended.push_front(news.request_id.clone());
         }
     }
 
     /// The row of a song that is in the library, which nobody has to be told of again.
     fn put_finished(&mut self, request: &FollowedRequest, job: &JobDiagnostics) {
-        let is_listed = (self.raw_rows.values())
-            .any(|row| row.job_id.as_deref() == Some(request.job_id.as_str()));
+        let is_listed =
+            (self.raw_rows.values()).any(|row| row.job_id.as_deref() == Some(job.job_id.as_str()));
         if !is_listed {
             let row = job.finished_row(&request.artist, &request.title);
             self.reported_imported.insert(row.item.clone());
@@ -100,7 +140,7 @@ impl TransfersInner {
 impl Feed {
     async fn out_of_sight(&self) -> Vec<FollowedRequest> {
         let list = self.inner.read().await;
-        if list.watch.at(self.now()) != Freshness::Live {
+        if !list.connected || list.watch.at(self.now()) != Freshness::Live {
             return Vec::new();
         }
         (list.followed.iter())
