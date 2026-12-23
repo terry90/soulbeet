@@ -356,7 +356,7 @@ jobs:
         working-directory: android
         env:
           SOULBEET_SCREENSHOT_DIR: ${{ runner.temp }}/android-ui
-        run: ./gradlew :android-media:testDebugUnitTest :app:testDebugUnitTest --rerun --no-daemon
+        run: ./gradlew :android-media:testDebugUnitTest :app:testDebugUnitTest --rerun --no-daemon --continue
 
       - name: Collect player states
         if: github.event_name == 'pull_request'
