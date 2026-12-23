@@ -10,6 +10,9 @@ use crate::transfers::strip_track_number;
 /// Two files of one recording differ no more than this in length.
 const SURE_SECONDS: u32 = 5;
 
+/// The same while the album of one of them is not known.
+const SURE_SECONDS_WITHOUT_ALBUM: u32 = 1;
+
 /// A file differs no more than this in length from the song it may replace, as for the server's
 /// own choice of another source.
 const REPLACES_SECONDS: u32 = 30;
@@ -101,14 +104,17 @@ impl Identity {
     }
 
     /// As `is_surely`, whatever page each file is on. Another album of the same artist can have an
-    /// Intro too, so nothing about the album or the length may speak against it or be unknown: a
-    /// box too many is better than a song that never comes.
+    /// Intro too, so the album must not speak against it, and both lengths have to be known: a box
+    /// too many is better than a song that never comes.
     pub(super) fn is_surely_anywhere(&self, other: &Self) -> bool {
+        let sure_seconds = match self.album.as_ref().zip(other.album.as_ref()) {
+            Some((one, two)) if one != two => return false,
+            Some(_) => SURE_SECONDS,
+            None => SURE_SECONDS_WITHOUT_ALBUM,
+        };
         let is_as_long = (self.seconds.zip(other.seconds))
-            .is_some_and(|(one, two)| one.abs_diff(two) <= SURE_SECONDS);
-        let is_of_another_album =
-            (self.album.as_ref().zip(other.album.as_ref())).is_some_and(|(one, two)| one != two);
-        is_as_long && !is_of_another_album && self.is_surely(other)
+            .is_some_and(|(one, two)| one.abs_diff(two) <= sure_seconds);
+        is_as_long && self.is_surely(other)
     }
 
     /// Close enough to be sent in place of the other.
@@ -525,13 +531,17 @@ mod tests {
                 ..song(source, &format!("{source}/01 - Intro.flac"))
             })
         };
-        let (long, near, far) = (Some(62), Some(65), Some(90));
+        let (long, next, off, near, far) = (Some(62), Some(63), Some(64), Some(65), Some(90));
         for (one, two, is_one) in [
             (("Codes", long), ("Codes", near), true),
             (("Codes", long), ("codes (Deluxe Edition)", near), true),
-            (("Codes", long), ("", near), true),
-            (("Codes", long), ("Unknown Album", near), true),
-            (("", long), ("", near), true),
+            (("Codes", long), ("", near), false),
+            (("Codes", long), ("Unknown Album", near), false),
+            (("Codes", long), ("Unknown Album", next), true),
+            (("", long), ("", near), false),
+            (("", long), ("", off), false),
+            (("", long), ("", next), true),
+            (("", long), ("", long), true),
             (("Codes", long), ("Dusk", near), false),
             (("Codes", long), ("Dusk", long), false),
             (("Codes, Pt. 1", long), ("Codes, Pt. 2", long), false),
