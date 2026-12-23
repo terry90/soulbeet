@@ -8,7 +8,7 @@ use disk::DiskPanel;
 use playlist_link::PlaylistLinkForm;
 
 use crate::{
-    use_i18n, ChangingWords, IconChevronRight, IconExternalLink, IconFolder, IconListMusic,
+    use_freshness, use_i18n, ChangingWords, IconChevronRight, IconExternalLink, IconFolder, IconListMusic,
     IconLoader, IconSearch, IconSparkles, FOCUS_RING,
 };
 
@@ -243,13 +243,14 @@ fn TitleRow(
         None => vec![activity],
     };
     let is_arriving = progress.is_some();
+    let is_old = use_freshness().is_reconnecting();
     let status = progress.clone().unwrap_or_default();
     rsx! {
         div { class: "flex min-h-[44px] min-w-0 items-center justify-between gap-[8px]",
             div { class: "flex min-w-0 items-center gap-[12px]",
                 span { class: "grid size-[24px] shrink-0 place-items-center text-beet-leaf-text",
                     if is_arriving {
-                        IconLoader { size: 20 }
+                        IconLoader { size: 20, still: is_old }
                     } else {
                         StudioVinylMark { size: 24 }
                     }

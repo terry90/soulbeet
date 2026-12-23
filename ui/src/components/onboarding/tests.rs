@@ -6,8 +6,10 @@ use std::{
 
 use dioxus::core::{DynamicNode, ElementId, TemplateAttribute, TemplateNode};
 use dioxus::document::{Document, Eval, EvalError, Evaluator};
+use shared::freshness::Freshness;
 
 use super::*;
+use crate::components::downloads::list_that_is::use_list_that_is;
 use crate::components::simple::{
     click, element_with, focus_in, focus_out, listeners, opening_tag, press_escape, settle,
     submit_form, type_words,
@@ -268,6 +270,24 @@ fn the_title_row_says_what_goes_on_and_keeps_every_word_in_its_place() {
 }
 
 #[test]
+fn nothing_turns_while_nobody_knows_whether_songs_still_arrive() {
+    for (freshness, turns) in [(Freshness::Live, true), (Freshness::Stale, false)] {
+        let mut dom = VirtualDom::new_with_props(
+            |freshness: Freshness| {
+                use_list_that_is(freshness);
+                let arriving = Some(Arriving { songs: 3, folder: false });
+                guide(Given { arriving, ..Default::default() })
+            },
+            freshness,
+        );
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(shown(&html).contains("3 songs are being added"), "{html}");
+        assert_eq!(html.contains("animate-spin"), turns, "{freshness:?} {html}");
+    }
+}
+
+#[test]
 fn a_chosen_way_gives_its_row_to_the_playlist_and_nothing_typed_is_lost() {
     let given = Given { link: LINK, folder: GuideFolder::Set("/music/jamie".into()), ..Default::default() };
     let mut dom = given.dom();
@@ -444,6 +464,24 @@ fn a_failed_read_says_why_and_can_be_tried_again() {
         click(&mut dom, button);
         assert_eq!(*tried.borrow(), 0, "it is already trying");
     }
+}
+
+#[test]
+fn a_known_reason_stands_in_place_of_the_general_one_but_not_of_offline_only() {
+    let says = |unread| {
+        let mut dom = VirtualDom::new_with_props(
+            |unread: Unread| {
+                rsx! { FirstSongsWaiting { unread, why: "Your sign-in ended.", on_retry: |()| {} } }
+            },
+            unread,
+        );
+        dom.rebuild_in_place();
+        shown(&dioxus_ssr::render(&dom))
+    };
+    let failed = says(Unread::Failed);
+    assert!(failed.contains("Your sign-in ended.") && !failed.contains("could not be loaded"), "{failed}");
+    let offline = says(Unread::OfflineOnly);
+    assert!(offline.contains("Offline Only is on.") && !offline.contains("sign-in"), "{offline}");
 }
 
 #[test]

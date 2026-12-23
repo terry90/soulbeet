@@ -2,6 +2,7 @@ package org.soulbeet.app.ui
 
 import android.graphics.Color
 import org.soulbeet.core.FfiPlaylist
+import org.soulbeet.core.FfiTransferSnapshot
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.assertIsNotFocused
@@ -30,6 +31,7 @@ import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
@@ -77,6 +79,7 @@ import org.soulbeet.app.ui.screens.FirstSongsActions
 import org.soulbeet.app.ui.screens.HomeScreen
 import org.soulbeet.app.ui.screens.KeepsTypedLink
 import org.soulbeet.app.ui.screens.LibraryScreen
+import org.soulbeet.core.FfiFreshness
 import org.soulbeet.core.FfiImportStatus
 import org.soulbeet.core.FfiLibraryStats
 import org.soulbeet.core.FfiNavidromeLink
@@ -318,6 +321,23 @@ class FirstSongsScreenTest {
         assertEquals(before, previewButton.getUnclippedBoundsInRoot())
         compose.onNodeWithText("View Activity", ignoreCase = true).performClick()
         compose.runOnIdle { assertEquals(listOf("check", "activity"), asked) }
+    }
+
+    @Test
+    fun nothingTurnsWhileNobodyKnowsWhetherSongsStillArrive() {
+        fun arrivingWhile(freshness: FfiFreshness) = arriving.copy(
+            transferSnapshot = FfiTransferSnapshot(
+                connected = freshness == FfiFreshness.LIVE, freshness = freshness, items = emptyList(),
+                groups = emptyList(), history = emptyList(), activeCount = 0u, needsAttentionCount = 0u,
+            ),
+        )
+        val turning = SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo.Indeterminate)
+        open()
+        for ((freshness, count) in listOf(FfiFreshness.LIVE to 1, FfiFreshness.STALE to 0)) {
+            show(arrivingWhile(freshness))
+            compose.onNodeWithText("18 songs", substring = true).assertExists()
+            compose.onAllNodes(turning, useUnmergedTree = true).assertCountEquals(count)
+        }
     }
 
     @Test

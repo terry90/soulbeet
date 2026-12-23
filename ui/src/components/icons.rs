@@ -922,7 +922,13 @@ pub fn IconUndo(#[props(default = 18)] size: u32, #[props(default)] class: Strin
 }
 
 #[component]
-pub fn IconLoader(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
+pub fn IconLoader(
+    #[props(default = 18)] size: u32,
+    /// Nobody knows whether it goes on.
+    #[props(default)]
+    still: bool,
+    #[props(default)] class: String,
+) -> Element {
     rsx! {
         svg {
             width: "{size}",
@@ -934,7 +940,8 @@ pub fn IconLoader(#[props(default = 18)] size: u32, #[props(default)] class: Str
             stroke_linecap: "round",
             stroke_linejoin: "round",
             "aria-hidden": "true",
-            class: "shrink-0 animate-spin motion-reduce:animate-none {class}",
+            class: "shrink-0 {class}",
+            class: if !still { "animate-spin motion-reduce:animate-none" },
             path { d: "M21 12a9 9 0 1 1-6.219-8.56" }
         }
     }

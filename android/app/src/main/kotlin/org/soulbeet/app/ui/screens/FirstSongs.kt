@@ -117,6 +117,7 @@ import org.soulbeet.app.AppUiState
 import org.soulbeet.app.FirstSongsSettings
 import org.soulbeet.app.LibrarySongs
 import org.soulbeet.app.R
+import org.soulbeet.app.data.listFreshness
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
@@ -125,6 +126,7 @@ import org.soulbeet.app.ui.components.ChangingWords
 import org.soulbeet.app.ui.components.rememberIsReducedMotionEnabled
 import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.app.ui.components.tabIcon
+import org.soulbeet.core.FfiFreshness
 import org.soulbeet.core.FfiNavidromeLink
 import org.soulbeet.media.R as MediaR
 
@@ -367,7 +369,7 @@ private fun FirstSongsGuide(state: AppUiState, actions: FirstSongsActions, pageE
                 }
             },
     ) {
-        TitleRow(arriving, state.isFolderArriving, actions.viewActivity) {
+        TitleRow(arriving, state.isFolderArriving, actions.viewActivity, isOld = state.listFreshness in Reconnecting) {
             Icon(Record, contentDescription = null, tint = colors.leafText, modifier = Modifier.size(24.dp))
             Text(
                 text = stringResource(R.string.home_onboarding_first_songs),
@@ -476,6 +478,8 @@ internal fun WaysToStart(onImportPlaylist: () -> Unit, onFindSong: () -> Unit, m
 /** Songs on their way as they look at their longest. */
 private const val MANY = 88
 
+private val Reconnecting = setOf(FfiFreshness.STALE, FfiFreshness.UNANSWERED)
+
 /**
  * The title of the guide, or what is on its way. Both lines are always there and one is hidden, so
  * that nothing below moves when songs arrive.
@@ -486,6 +490,8 @@ private fun TitleRow(
     /** A folder is imported, also when no download is on its way. */
     isFolder: Boolean,
     onViewActivity: () -> Unit,
+    /** Nobody knows whether they still arrive. */
+    isOld: Boolean = false,
     title: @Composable RowScope.() -> Unit,
 ) {
     val hidden = Modifier.alpha(0f).clearAndSetSemantics {}
@@ -493,7 +499,7 @@ private fun TitleRow(
     Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
         TitleLine(if (isArriving) hidden else Modifier, title)
         TitleLine(if (isArriving) Modifier else hidden) {
-            ArrivingSongs(arriving, isFolder, onViewActivity)
+            ArrivingSongs(arriving, isFolder, isOld, onViewActivity)
         }
     }
 }
@@ -509,13 +515,22 @@ private fun TitleLine(modifier: Modifier, content: @Composable RowScope.() -> Un
 }
 
 @Composable
-private fun RowScope.ArrivingSongs(arriving: Int, isFolder: Boolean, onViewActivity: () -> Unit) {
+private fun RowScope.ArrivingSongs(arriving: Int, isFolder: Boolean, isOld: Boolean, onViewActivity: () -> Unit) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val shown = arriving > 0 || isFolder
     val count = if (arriving > 0) arriving else MANY
     Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-        if (shown) CircularProgressIndicator(color = colors.leafText, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+        val sign = Modifier.size(20.dp)
+        when {
+            shown && isOld -> CircularProgressIndicator(
+                progress = { 0.9f },
+                color = colors.leafText,
+                strokeWidth = 2.dp,
+                modifier = sign.clearAndSetSemantics {},
+            )
+            shown -> CircularProgressIndicator(color = colors.leafText, strokeWidth = 2.dp, modifier = sign)
+        }
     }
     Text(
         text = when {
