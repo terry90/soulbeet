@@ -17,8 +17,8 @@ use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
     catalog_page, use_catalog_search, use_player, CatalogActions, CatalogAlbumPage,
     CatalogArtistPage, CatalogResults, CatalogSlot, CatalogSongPage, DirectSearchPage,
-    DownloadOptions, FolderCheck, IconSearch, PageMiss, Pending, SearchBack, SearchCommandSet,
-    SearchField, SearchFilter, SearchHead, SearchTabs, StudioNavSection,
+    DownloadOptions, FolderCheck, IconSearch, NoticeCard, PageMiss, Pending, SearchBack,
+    SearchCommandSet, SearchField, SearchFilter, SearchHead, SearchTabs, StudioNavSection,
 };
 
 use crate::desktop_state::{
@@ -470,6 +470,13 @@ pub fn SearchView() -> Element {
         }
     });
 
+    // The page of Direct search has them from the start then.
+    use_effect(move || {
+        if studio.core.read().is_some() && !player.offline_only() {
+            spawn(direct.look_for_services());
+        }
+    });
+
     let mut was_direct = use_hook(|| CopyValue::new(false));
     use_effect(move || {
         let words = query();
@@ -517,11 +524,11 @@ pub fn SearchView() -> Element {
     });
 
     let text = query.read().trim().to_string();
-    ui::use_search_commands(SearchCommandSet {
-        direct: (!is_direct() && !offline_only).then_some(choose_source),
-        musicbrainz: (!text.is_empty() && !offline_only && !is_direct())
-            .then_some(search_musicbrainz),
-    });
+    let shows_results = !is_direct() && !pick.is_open();
+    ui::use_search_commands(shows_results.then(|| SearchCommandSet {
+        direct: choose_source,
+        musicbrainz: (!text.is_empty()).then_some(search_musicbrainz),
+    }));
 
     if pick.is_open() {
         return rsx! {
@@ -673,6 +680,10 @@ pub fn SearchView() -> Element {
                         },
                     },
                     None if text.is_empty() => rsx! { SearchIdle { offline_only } },
+                    // Neither the library nor the catalog can be asked without the files here.
+                    None if (studio.local_files_failed)() && studio.core.read().is_none() => rsx! {
+                        NoticeCard { title: t.library_load_tracks_failed(), detail: t.auth_local_files_failed() }
+                    },
                     None => rsx! {
                         LibraryResults {
                             filter: filter(),

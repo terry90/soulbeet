@@ -14,7 +14,7 @@ use crate::{
 /// What the page of Search does for the menu in the header, which belongs to the shell.
 #[derive(Clone, Copy, PartialEq)]
 pub struct SearchCommandSet {
-    pub direct: Option<Callback<()>>,
+    pub direct: Callback<()>,
     /// None while nothing is written.
     pub musicbrainz: Option<Callback<()>>,
 }
@@ -29,12 +29,13 @@ pub fn use_search_commands_provider() -> SearchCommands {
     use_context_provider(|| SearchCommands(commands))
 }
 
-/// Lends the commands of the page to the header as long as the page is there.
-pub fn use_search_commands(commands: SearchCommandSet) {
+/// Lends the commands of the page to the header as long as the page is there. None while something
+/// else is shown in the place of the results.
+pub fn use_search_commands(commands: Option<SearchCommandSet>) {
     let shell = use_hook(try_consume_context::<SearchCommands>);
     use_effect(use_reactive(&commands, move |commands| {
         if let Some(SearchCommands(mut lent)) = shell {
-            lent.set(Some(commands));
+            lent.set(commands);
         }
     }));
     use_drop(move || {
@@ -203,13 +204,11 @@ pub(crate) fn SearchMore(
                 class: "w-[44px] h-[44px] pl-[2px] text-beet-text-secondary hover:text-beet-text-primary",
                 on_mounted: move |mounted| dots.set(Some(mounted)),
                 if let Some(commands) = commands {
-                    if let Some(direct) = commands.direct {
-                        StudioMenuItem {
-                            icon: rsx! { IconSlidersHorizontal { size: 18 } },
-                            label: t.search_direct_search(),
-                            disabled: offline_only,
-                            on_pick: move |()| direct.call(()),
-                        }
+                    StudioMenuItem {
+                        icon: rsx! { IconSlidersHorizontal { size: 18 } },
+                        label: t.search_direct_search(),
+                        disabled: offline_only,
+                        on_pick: move |()| commands.direct.call(()),
                     }
                     StudioMenuItem {
                         icon: rsx! { IconSearch { size: 18 } },
@@ -414,7 +413,10 @@ mod tests {
         fn Page() -> Element {
             let direct = use_callback(|()| done("direct"));
             let musicbrainz = use_callback(|()| done("musicbrainz"));
-            use_search_commands(SearchCommandSet { direct: Some(direct), musicbrainz: Some(musicbrainz) });
+            use_search_commands(Some(SearchCommandSet {
+                direct,
+                musicbrainz: Some(musicbrainz),
+            }));
             rsx! {}
         }
         fn app() -> Element {

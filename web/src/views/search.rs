@@ -25,11 +25,11 @@ use shared::search_norm::{
 use soulbeet_i18n::use_i18n;
 use ui::{
     bare_album, catalog_page, friendly_error, use_album_asks, use_catalog_search,
-    use_folder_answer, use_player, use_search_commands, AlbumEditionsPickerModal, CatalogActions,
-    CatalogAlbumPage, CatalogArtistPage, CatalogResults, CatalogSlot, CatalogSongPage,
-    DirectSearchPage, DownloadOptions, FolderCheck, PageMiss, Pending, PlayerTrack,
-    SearchCommandSet, SearchField, SearchFilter, SearchHead, SearchPrefill, SearchReset,
-    SearchTabs,
+    use_focus_after_press, use_folder_answer, use_player, use_search_commands,
+    AlbumEditionsPickerModal, CatalogActions, CatalogAlbumPage, CatalogArtistPage, CatalogResults,
+    CatalogSlot, CatalogSongPage, DirectSearchPage, DownloadOptions, FolderCheck, MissedLine,
+    PageMiss, Pending, PlayerTrack, SearchCommandSet, SearchField, SearchFilter, SearchHead,
+    SearchPrefill, SearchReset, SearchTabs,
 };
 
 use crate::auth::use_auth;
@@ -41,7 +41,7 @@ use crate::source_picks::SourcePicks;
 use crate::web_player::{acquire_key, use_studio};
 use crate::Route;
 
-use library::{LibraryResults, SearchIdle};
+use library::{LibraryResults, SearchIdle, LIBRARY_HEADING_ID};
 
 const LOCAL_DEBOUNCE_MS: u32 = 120;
 const REMOTE_DEBOUNCE_MS: u32 = 250;
@@ -474,6 +474,9 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
 
     // The page of Direct search is shown.
     let mut direct_mode = use_signal(move || initial_direct);
+    // The words it was opened with from here. The step before it in the history is their search.
+    let mut stepped = use_hook(|| CopyValue::new(None::<String>));
+    use_future(move || direct.look_for_services());
 
     use_effect(move || {
         let asked = search().trim().to_string();
@@ -482,8 +485,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
             q: (!asked.is_empty()).then_some(asked),
             tab: Some(filter_tab().as_slug().to_string()),
             mode: is_direct.then(|| "direct".to_string()),
-            scope: (is_direct && direct.found_scope() == DirectSearchScope::Files)
-                .then(|| "files".to_string()),
+            scope: None,
         });
     });
 
@@ -541,22 +543,28 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
     });
     // What was found stays while only what is on this device counts.
     let mut found = use_signal(|| None::<(LibraryLookup, NavidromeSearchHits)>);
+    // The search the library gave no answer to. It is asked again when `library_asks` changes.
+    let mut library_missed = use_signal(|| None::<LibraryLookup>);
+    let mut library_asks = use_signal(|| 0u32);
+    let mut asks_library_again = use_signal(|| false);
     use_resource(move || async move {
         let offline = player.offline_only();
+        let is_again = library_asks() > 0 && *asks_library_again.peek();
         let Some(lookup) = library_lookup().filter(|_| !offline) else {
             return;
         };
-        if (found.peek().as_ref()).is_some_and(|(known, _)| *known == lookup) {
+        let is_known = (found.peek().as_ref()).is_some_and(|(known, _)| *known == lookup);
+        if is_known && !is_again {
             return;
         }
         let delay = *local_delay_ms.peek();
         if delay > 0 {
             sleep_ms(delay).await;
         }
-        let hits = search_navidrome(&lookup.session, &lookup.query)
-            .await
-            .unwrap_or_default();
-        found.set(Some((lookup, hits)));
+        let hits = search_navidrome(&lookup.session, &lookup.query).await;
+        library_missed.set(hits.is_err().then(|| lookup.clone()));
+        asks_library_again.set(false);
+        found.set(Some((lookup, hits.unwrap_or_default())));
     });
     // The catalog waits a moment for the library, which stands above it.
     let library_late = use_resource(move || async move {
@@ -594,6 +602,20 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         false => catalog.search(words, None, wait_ms),
     };
 
+    let is_asked =
+        move |words: &str| (catalog.state().peek().ask()).is_some_and(|ask| ask.query == words);
+    let address_of = move |words: &str, is_direct: bool| {
+        let tab = *filter_tab.peek();
+        Route::SearchPage {
+            query: SearchRouteQuery {
+                q: (!words.is_empty()).then(|| words.to_string()),
+                tab: (tab != SearchFilter::All).then(|| tab.as_slug().to_string()),
+                mode: is_direct.then(|| "direct".to_string()),
+                scope: None,
+            },
+        }
+    };
+
     let mut trigger_immediate_search = move |raw_query: String| {
         let trimmed = raw_query.trim().to_string();
         direct_mode.set(false);
@@ -607,15 +629,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         }
 
         has_searched.set(true);
-        let tab_slug = filter_tab.peek().as_slug();
-        nav.replace(Route::SearchPage {
-            query: SearchRouteQuery {
-                q: Some(trimmed.clone()),
-                tab: (tab_slug != "all").then(|| tab_slug.to_string()),
-                mode: None,
-                scope: None,
-            },
-        });
+        nav.replace(address_of(&trimmed, false));
         local_delay_ms.set(0);
         search_catalog(&trimmed, 0);
     };
@@ -656,6 +670,12 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                 direct.close();
             }
         }
+        // What was chosen on the page stays, unless the address names something else.
+        match incoming_q.scope.as_deref() {
+            Some("files") => direct.set_scope(DirectSearchScope::Files),
+            Some("folders") => direct.set_scope(DirectSearchScope::Folders),
+            _ => {}
+        }
         let incoming_q = left_open.unwrap_or(incoming_q);
         close_detail();
 
@@ -673,15 +693,11 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         if was_direct != next_direct {
             direct_mode.set(next_direct);
         }
-        let next_scope = if incoming_q.scope.as_deref() == Some("files") {
-            DirectSearchScope::Files
-        } else {
-            DirectSearchScope::Folders
-        };
-        direct.set_scope(next_scope);
 
         if let Some(q_val) = incoming_q.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            let needs_run = was_direct || search.peek().trim() != q_val || !*has_searched.peek();
+            let needs_run = !*has_searched.peek()
+                || search.peek().trim() != q_val
+                || (was_direct && !is_asked(q_val));
             search.set(q_val.to_string());
             if needs_run && !next_direct {
                 has_searched.set(true);
@@ -1027,28 +1043,29 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         close_detail();
         direct.close();
         direct_mode.set(true);
+        let words = search.peek().trim().to_string();
+        // Back leads to the search as it is now, also when it was typed and never sent.
+        nav.replace(address_of(&words, false));
+        nav.push(address_of(&words, true));
+        stepped.set(Some(words));
     });
     // Back with the same words the page still has what the catalog said to them.
     let leave_direct = use_callback(move |()| {
         direct_mode.set(false);
         let text = search.peek().trim().to_string();
-        let is_asked = (catalog.state().peek().ask()).is_some_and(|ask| ask.query == text);
-        if !is_asked {
+        if stepped.take().as_ref() == Some(&text) {
+            nav.go_back();
+        } else {
+            nav.replace(address_of(&text, false));
+        }
+        if !is_asked(&text) {
             trigger_immediate_search(text);
         }
     });
     let submit_search = use_callback(move |()| trigger_immediate_search(search.peek().clone()));
     let select_tab = use_callback(move |tab: SearchFilter| {
         filter_tab.set(tab);
-        let text = search.peek().trim().to_string();
-        nav.replace(Route::SearchPage {
-            query: SearchRouteQuery {
-                q: (!text.is_empty()).then_some(text),
-                tab: (tab != SearchFilter::All).then(|| tab.as_slug().to_string()),
-                mode: None,
-                scope: None,
-            },
-        });
+        nav.replace(address_of(search.peek().trim(), false));
         close_detail();
     });
 
@@ -1076,6 +1093,11 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         && !offline_only
         && (!(studio.bootstrap_loaded)()
             || (library_lookup.read().is_some() && matching_hits.is_none()));
+    let is_library_missed = !offline_only
+        && library_missed.read().is_some()
+        && *library_missed.read() == *library_lookup.read();
+    let after_library_press =
+        use_focus_after_press(trimmed_query.clone(), is_library_missed, LIBRARY_HEADING_ID);
     let library_gave_up = library_late.read().as_ref() == Some(&*library_lookup.read());
     let mut local_snapshot = matching_hits.unwrap_or_default();
     let triage_song_ids: HashSet<String> = matching_triage
@@ -1136,10 +1158,11 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         None => t.search_back_to_results().to_string(),
     };
 
-    use_search_commands(SearchCommandSet {
-        direct: (!in_direct_mode).then_some(choose_source),
+    let shows_results = !in_direct_mode && !sources.is_open();
+    use_search_commands(shows_results.then(|| SearchCommandSet {
+        direct: choose_source,
         musicbrainz: (!trimmed_query.is_empty()).then_some(search_musicbrainz),
-    });
+    }));
 
     // The bar of the page is as low as the view goes.
     let has_bar = sources.is_open() || (in_direct_mode && direct.pick().is_open());
@@ -1250,11 +1273,25 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                 artists: local_snapshot.artists,
                                 on_play_album: play_local_album,
                             }
+                            if is_library_missed {
+                                MissedLine {
+                                    id: "library-missed",
+                                    words: t.search_library_failed(),
+                                    working: asks_library_again(),
+                                    on_try_again: move |()| {
+                                        after_library_press.call(());
+                                        local_delay_ms.set(0);
+                                        asks_library_again.set(true);
+                                        library_asks += 1;
+                                    },
+                                }
+                            }
                             if !offline_only {
                                 CatalogResults {
                                     filter: active_filter,
                                     search: catalog,
                                     waiting: local_loading && !library_gave_up,
+                                    library_missed: is_library_missed,
                                     songs: deduped_remote_tracks,
                                     albums: deduped_remote_albums,
                                     on_choose_source: choose_source,

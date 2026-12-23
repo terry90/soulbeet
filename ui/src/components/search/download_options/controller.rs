@@ -165,6 +165,25 @@ impl PickHandle {
         self.view().is_some_and(|view| view.searching)
     }
 
+    /// The open page still looks for the same in the same services.
+    pub(in crate::components::search) fn is_looking_for(
+        &self,
+        query: &DownloadQuery,
+        among: &[String],
+    ) -> bool {
+        let open = *self.open.peek();
+        let pages = self.pages.peek();
+        let page = pages.iter().find(|page| Some(page.round) == open);
+        page.is_some_and(|page| {
+            page.query == *query && page.among == among && page.pick.view(clock()).searching
+        })
+    }
+
+    /// Another number for each page.
+    pub(super) fn round(&self) -> Option<u64> {
+        (self.open)()
+    }
+
     fn of_open<T>(&self, read: impl FnOnce(&Opened) -> T) -> Option<T> {
         let round = (*self.open.read())?;
         let pages = self.pages.read();
@@ -495,12 +514,7 @@ impl PickHandle {
         let Some(round) = *self.open.peek() else {
             return;
         };
-        let whose = self.on_page(|pick| {
-            let whose = pick.asked_last();
-            pick.search_started(whose, [service.as_str()]);
-            whose
-        });
-        if let Some(whose) = whose {
+        if let Some(whose) = self.on_page(|pick| pick.ask_again(&service)).flatten() {
             self.ask(round, whose, service);
         }
     }
@@ -510,12 +524,7 @@ impl PickHandle {
         let Some(round) = *self.open.peek() else {
             return;
         };
-        let whose = self.on_page(|pick| {
-            let whose = pick.searches_for();
-            pick.search_opened(whose);
-            whose
-        });
-        if let Some(whose) = whose {
+        if let Some(whose) = self.on_page(SourcePick::search_again).flatten() {
             self.search(round, whose);
         }
     }

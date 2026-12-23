@@ -26,9 +26,13 @@ fn script(find: &str, else_on: &str) -> String {
     )
 }
 
-/// On `id` when what had the focus goes away with what was around it, else it stays.
-pub(in crate::components::search) fn on_id_if_lost(id: &str) {
-    let on_id = script(&format!("document.getElementById('{id}')"), SEARCH_FIELD);
+/// On the first of `ids` that is there, when what had the focus goes away with what was around it,
+/// else it stays.
+pub(in crate::components::search) fn on_id_if_lost(ids: &[&str]) {
+    let ids: Vec<String> = (ids.iter())
+        .map(|id| format!("document.getElementById('{id}')"))
+        .collect();
+    let on_id = script(&format!("({})", ids.join(" ?? ")), SEARCH_FIELD);
     document::eval(&format!(
         "let waits = 15; \
         const look = () => {{ \
@@ -47,6 +51,22 @@ const SEARCH_FIELD: &str = "document.getElementById('search-query')";
 
 pub(in crate::components::search) fn on_id(id: &str) {
     focus_on(format!("document.getElementById('{id}')"), "null");
+}
+
+/// Scrolls `id` up until it stands above the bar `bar`, which covers the end of the page. The page
+/// stays where it is when it stands there already.
+pub(super) fn into_sight(id: &str, bar: &str) {
+    document::eval(&format!(
+        "let tries = 30; \
+        const go = () => {{ \
+            const at = document.getElementById('{id}'); \
+            if (!at) return tries-- > 0 && requestAnimationFrame(go); \
+            const bar = document.getElementById('{bar}'); \
+            at.style.scrollMarginBottom = `${{bar?.offsetHeight ?? 0}}px`; \
+            at.scrollIntoView({{ block: 'nearest' }}); \
+        }}; \
+        requestAnimationFrame(go)"
+    ));
 }
 
 /// On the row of a song. Its source may be closed or hidden by now.

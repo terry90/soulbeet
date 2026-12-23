@@ -5,7 +5,7 @@ use shared::source_pick::{BarAction, PickBar, PickResult, PickView};
 use soulbeet_i18n::use_i18n;
 
 use super::controller::PickHandle;
-use super::{words, PickHeld, RESULT_ID};
+use super::{words, PickHeld, BAR_ID, RESULT_ID};
 use crate::{ChangingWords, IconChevronRight, IconDownload};
 
 /// The buttons, from the left. The link to Transfers comes after them.
@@ -123,6 +123,7 @@ pub(super) fn Bar(
         // The messages of the app stand above it.
         style { ":root {{ --beet-page-bar-h: {height}px; }}" }
         div {
+            id: BAR_ID,
             class: "sticky bottom-[calc(-1*var(--page-end,0px))] z-30 mt-auto",
             class: if wide { "pb-[16px] bg-beet-canvas" } else { "-mx-(--page-side)" },
             onresize: move |e: Event<ResizeData>| {

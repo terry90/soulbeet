@@ -8,8 +8,10 @@ use shared::backends::{self, supports_direct_search};
 use shared::download::{DirectSearchScope, DownloadQuery};
 use soulbeet_i18n::use_i18n;
 
-use super::download_options::focus;
-use super::{DownloadOptions, NoticeCard, Pending, PickHandle, PickHeld, CATALOG_HEADING_ID};
+use super::download_options::{bring_count_into_sight, focus, is_wide, TitleFilters};
+use super::{
+    DownloadOptions, NoticeCard, Pending, PickHandle, PickHeld, CATALOG_HEADING_ID, NOTICE_TITLE_ID,
+};
 use crate::components::simple::{use_own_text, OwnText};
 use crate::{
     button_classes, ButtonShape, ButtonSize, ButtonVariant, Checkbox, IconChevronLeft, IconFolder,
@@ -33,6 +35,8 @@ pub struct DirectSearch {
     found_scope: Signal<DirectSearchScope>,
     /// It should search with every service unticked.
     none_ticked: Signal<bool>,
+    /// Another number for each server.
+    server: CopyValue<u64>,
 }
 
 /// `pick` shows the results and has to stay after a download, `beside` is the page of an album or a
@@ -51,6 +55,7 @@ pub fn use_direct_search(
         scope: use_signal(DirectSearchScope::default),
         found_scope: use_signal(DirectSearchScope::default),
         none_ticked: use_signal(|| false),
+        server: use_hook(|| CopyValue::new(0)),
     }
 }
 
@@ -76,7 +81,21 @@ impl DirectSearch {
         }
     }
 
-    /// Looks for `words`, or takes the results away when there are none.
+    /// Asks which services are on. What was known counts until then, and when nobody can say.
+    pub async fn look_for_services(self) {
+        let (mut on, server) = (self.on, *self.server.peek());
+        let answer = self.services.call(()).await;
+        if let Some(ids) = answer.filter(|_| *self.server.peek() == server) {
+            on.set(Some(
+                ids.into_iter()
+                    .filter(|id| supports_direct_search(id))
+                    .collect(),
+            ));
+        }
+    }
+
+    /// Looks for `words`, or takes the results away when there are none. While it looks for the
+    /// same already, nobody is asked twice.
     pub fn search(mut self, words: &str) {
         self.none_ticked.set(false);
         let words = words.trim();
@@ -94,9 +113,13 @@ impl DirectSearch {
             return;
         }
         let scope = *self.scope.peek();
-        self.found_scope.set(scope);
-        // With none to choose from the page finds out by itself whom it can ask.
-        self.pick.open(DownloadQuery::direct(words, scope), ticked);
+        let query = DownloadQuery::direct(words, scope);
+        if !self.pick.is_looking_for(&query, &ticked) {
+            self.found_scope.set(scope);
+            // With none to choose from the page finds out by itself whom it can ask.
+            self.pick.open(query, ticked);
+        }
+        bring_count_into_sight();
     }
 
     /// Takes the results away.
@@ -107,6 +130,7 @@ impl DirectSearch {
 
     /// Another server has other services.
     pub fn forget(mut self) {
+        *self.server.write() += 1;
         self.on.set(None);
         self.none_ticked.set(false);
         self.pick.forget();
@@ -138,31 +162,36 @@ pub fn DirectSearchPage(
 ) -> Element {
     let t = use_i18n();
     let pick = direct.pick;
+    let title = t.search_direct_search();
+    let mut wide = use_signal(|| false);
+    let mut has_asked = use_signal(|| false);
     use_future(move || async move {
-        let on = direct.services.call(()).await;
-        let mut known = direct.on;
-        if let Some(on) = on {
-            known.set(Some(
-                on.into_iter()
-                    .filter(|id| supports_direct_search(id))
-                    .collect(),
-            ));
-        }
+        direct.look_for_services().await;
+        has_asked.set(true);
     });
+    // The services take their place above the rest, so nothing stands there before they are known.
+    let is_settled = has_asked() || direct.on.read().is_some();
     let note = match direct.found_scope() {
         DirectSearchScope::Folders => t.search_direct_folder_hint(),
         DirectSearchScope::Files => t.search_direct_file_hint(),
     };
     rsx! {
-        div { class: "grid gap-[12px]",
-            div { class: "flex items-center min-h-[44px]",
+        div {
+            class: "grid gap-[12px]",
+            onresize: move |e: Event<ResizeData>| {
+                let now = is_wide(&e);
+                if *wide.peek() != now {
+                    wide.set(now);
+                }
+            },
+            div { class: "relative flex items-center min-h-[44px]",
                 button {
                     r#type: "button",
                     class: "-ml-[14px] -mr-[10px] w-[44px] h-[44px] shrink-0 rounded-full inline-flex items-center justify-center text-beet-text-primary cursor-pointer {FOCUS_RING}",
                     aria_label: t.search_back_to_search(),
                     onclick: move |_| {
                         on_back.call(());
-                        focus::on_id_if_lost(CATALOG_HEADING_ID);
+                        focus::on_id_if_lost(&[CATALOG_HEADING_ID, NOTICE_TITLE_ID]);
                     },
                     IconChevronLeft { size: 20, class: "-translate-x-[5px]" }
                 }
@@ -173,7 +202,10 @@ pub fn DirectSearchPage(
                     onmounted: move |_| {
                         focus::on_id(if words.peek().trim().is_empty() { "search-query" } else { TITLE_ID });
                     },
-                    "{t.search_direct_search()}"
+                    "{title}"
+                }
+                if is_settled && !wide() {
+                    TitleFilters { pick, title }
                 }
             }
             Field { direct, words }
@@ -188,7 +220,7 @@ pub fn DirectSearchPage(
                 "{t.search_select_one_source()}"
             }
         }
-        if pick.is_open() {
+        if is_settled && pick.is_open() {
             DownloadOptions {
                 pick,
                 embedded: true,
@@ -197,7 +229,7 @@ pub fn DirectSearchPage(
                 on_settings,
                 on_view_transfers,
             }
-        } else {
+        } else if is_settled {
             NoticeCard { title: t.search_direct_empty_title(), detail: t.search_direct_empty_body() }
         }
     }
@@ -207,6 +239,7 @@ pub fn DirectSearchPage(
 fn Field(direct: DirectSearch, mut words: Signal<String>) -> Element {
     let t = use_i18n();
     let OwnText { value, typed } = use_own_text(words.into());
+    let is_searching = direct.pick.is_searching();
     let mut clear = move || {
         words.set(String::new());
         direct.close();
@@ -223,13 +256,9 @@ fn Field(direct: DirectSearch, mut words: Signal<String>) -> Element {
                 evt.prevent_default();
                 direct.search(&words.peek());
             },
-            div { class: "flex items-center h-[48px] pl-[14px] pr-[3px] rounded-[12px] bg-beet-surface border border-beet-border-default focus-within:border-beet-leaf-solid transition-colors",
+            div { class: "flex items-center h-[48px] pl-[11px] pr-[3px] rounded-[12px] bg-beet-surface border border-beet-border-default focus-within:border-beet-leaf-solid transition-colors",
                 span { class: "hidden @[372px]:inline-flex shrink-0 mr-[10px] text-beet-text-tertiary",
-                    if direct.pick.is_searching() {
-                        IconLoader { size: 18, class: "text-beet-leaf-text" }
-                    } else {
-                        IconSearch { size: 18 }
-                    }
+                    IconSearch { size: 18 }
                 }
                 input {
                     id: "search-query",
@@ -271,8 +300,15 @@ fn Field(direct: DirectSearch, mut words: Signal<String>) -> Element {
                     class: "{search_class}",
                     aria_label: t.search_sources_btn(),
                     title: t.search_sources_btn(),
-                    span { class: "@[372px]:hidden", IconSearch { size: 18 } }
-                    span { class: "hidden @[372px]:inline", "{t.search_sources_btn()}" }
+                    aria_busy: is_searching,
+                    // What it says keeps its size below the ring.
+                    span { class: if is_searching { "invisible" },
+                        span { class: "@[372px]:hidden", IconSearch { size: 18 } }
+                        span { class: "hidden @[372px]:inline", "{t.search_sources_btn()}" }
+                    }
+                    if is_searching {
+                        span { class: "absolute inset-0 grid place-items-center", IconLoader { size: 18 } }
+                    }
                 }
             }
         }
@@ -303,7 +339,7 @@ fn Scopes(direct: DirectSearch) -> Element {
                         DirectSearchScope::Folders => rsx! { IconFolder { size: 16 } },
                         DirectSearchScope::Files => rsx! { IconMusic { size: 16 } },
                     }
-                    span { class: "min-w-0 [overflow-wrap:anywhere]", "{word}" }
+                    span { class: "min-w-0 text-left [overflow-wrap:anywhere]", "{word}" }
                 }
             }
         }
@@ -315,8 +351,7 @@ fn Services(direct: DirectSearch) -> Element {
     let t = use_i18n();
     let on = direct.on.read().clone().unwrap_or_default();
     let is_ticked = |id: &str| !direct.unticked.read().contains(id);
-    let asks_direct_connect =
-        (on.iter()).any(|id| id == shared::airdcpp::BACKEND_ID && is_ticked(id));
+    let has_direct_connect = (on.iter()).any(|id| id == shared::airdcpp::BACKEND_ID);
     rsx! {
         if !on.is_empty() {
             div {
@@ -341,7 +376,7 @@ fn Services(direct: DirectSearch) -> Element {
                 }
             }
         }
-        if asks_direct_connect {
+        if has_direct_connect {
             p { class: "text-[12px] leading-[18px] text-beet-text-tertiary", "{t.search_dc_rate_note()}" }
         }
     }
@@ -349,12 +384,13 @@ fn Services(direct: DirectSearch) -> Element {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
+    use futures::channel::oneshot;
     use shared::source_pick::{SendRequest, Unanswered};
 
     use super::*;
-    use crate::{settle, use_pick_notice, use_source_pick, PickServer};
+    use crate::{opening_tag, settle, use_pick_notice, use_source_pick, PickServer};
 
     const ARCHIVE: &str = shared::archive::BACKEND_ID;
     const SOULSEEK: &str = shared::slskd::BACKEND_ID;
@@ -363,6 +399,10 @@ mod tests {
 
     thread_local! {
         static DIRECT: RefCell<Option<(DirectSearch, Signal<String>)>> = const { RefCell::new(None) };
+        /// The next answer about the services waits for it.
+        static SERVICES_COME: RefCell<Option<oneshot::Receiver<()>>> = const { RefCell::new(None) };
+        /// A search runs on and on, instead of getting no answer.
+        static RUNS: Cell<bool> = const { Cell::new(false) };
         /// Each service that was asked, and what for.
         static ASKED: RefCell<Vec<(String, String, DirectSearchScope)>> = const { RefCell::new(Vec::new()) };
         static ON: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
@@ -372,7 +412,12 @@ mod tests {
     fn server() -> PickServer {
         PickServer {
             services: use_callback(|()| -> Pending<Option<Vec<String>>> {
-                Box::pin(async { ON.with(|on| on.borrow().clone()) })
+                Box::pin(async {
+                    if let Some(come) = SERVICES_COME.take() {
+                        come.await.unwrap();
+                    }
+                    ON.with(|on| on.borrow().clone())
+                })
             }),
             takes_lossy: use_callback(|()| -> Pending<bool> { Box::pin(async { true }) }),
             has_folder: use_callback(|()| -> Pending<bool> { Box::pin(async { true }) }),
@@ -380,7 +425,12 @@ mod tests {
                 let direct = query.direct.unwrap();
                 let asked = (query.backend.unwrap(), direct.query, direct.scope);
                 ASKED.with(|all| all.borrow_mut().push(asked));
-                Box::pin(async { None })
+                Box::pin(async {
+                    if RUNS.get() {
+                        std::future::pending::<()>().await;
+                    }
+                    None
+                })
             }),
             poll: use_callback(|_: String| -> Pending<_> { Box::pin(async { None }) }),
             send: use_callback(|_: SendRequest| -> Pending<_> { Box::pin(async { Err(None) }) }),
@@ -437,7 +487,7 @@ mod tests {
     async fn it_opens_with_the_words_and_asks_only_when_told() {
         let mut dom = opened(Some(&[SOULSEEK, YOUTUBE, ARCHIVE]), "static harbor");
         assert!(html(&dom).contains(r#"value="static harbor""#));
-        assert!(html(&dom).contains("Search enabled sources without a catalog entry"));
+        assert!(html(&dom).contains("Search your sources directly"));
         assert_eq!(asked(), []);
         assert_eq!(
             html(&dom).matches(r#"role="checkbox""#).count(),
@@ -467,7 +517,10 @@ mod tests {
         let mut dom = opened(Some(&[SOULSEEK, DIRECT_CONNECT]), "static harbor");
         assert!(html(&dom).contains("Direct Connect searches run one at a time"));
         act(&mut dom, |direct, _| direct.toggle(DIRECT_CONNECT));
-        assert!(!html(&dom).contains("Direct Connect searches run one at a time"));
+        assert!(
+            html(&dom).contains("Direct Connect searches run one at a time"),
+            "what is below it does not move"
+        );
         search(&mut dom);
         assert_eq!(asked().len(), 1);
 
@@ -514,7 +567,7 @@ mod tests {
     #[tokio::test]
     async fn no_words_and_clear_take_the_results_away() {
         let mut dom = opened(Some(&[SOULSEEK]), "static harbor");
-        let empty = "Search enabled sources without a catalog entry";
+        let empty = "Search your sources directly";
         search(&mut dom);
         assert!(!html(&dom).contains(empty));
         act(&mut dom, |direct, _| direct.close());
@@ -528,5 +581,56 @@ mod tests {
         });
         assert!(html(&dom).contains(empty));
         assert_eq!(asked(), []);
+    }
+
+    #[tokio::test]
+    async fn nothing_stands_below_the_services_before_they_are_known() {
+        let (let_them_come, come) = oneshot::channel();
+        SERVICES_COME.set(Some(come));
+        let mut dom = opened(Some(&[SOULSEEK]), "static harbor");
+        assert!(!html(&dom).contains("data-notice-card"));
+        let_them_come.send(()).unwrap();
+        settle(&mut dom);
+        assert!(html(&dom).contains("data-notice-card"));
+        assert!(html(&dom).contains(r#"role="checkbox""#));
+
+        // Nobody can say, so the search finds out by itself.
+        let dom = opened(None, "static harbor");
+        assert!(html(&dom).contains("data-notice-card"));
+    }
+
+    #[tokio::test]
+    async fn the_same_search_is_asked_once_while_it_runs() {
+        RUNS.set(true);
+        let mut dom = opened(Some(&[SOULSEEK, ARCHIVE]), "static harbor");
+        let button = |dom: &VirtualDom| {
+            let html = html(dom);
+            (
+                opening_tag(&html, r#"type="submit""#).contains("aria-busy=true"),
+                html.contains("animate-spin"),
+            )
+        };
+        assert_eq!(button(&dom), (false, false));
+        search(&mut dom);
+        assert_eq!(button(&dom), (true, true));
+        act(&mut dom, |direct, words| {
+            direct.search(&words.peek());
+            direct.search(&words.peek());
+        });
+        assert_eq!(asked().len(), 2, "each of the two services once");
+
+        // Other words, another kind and other services are another search.
+        act(&mut dom, |direct, _| {
+            direct.set_scope(DirectSearchScope::Files)
+        });
+        search(&mut dom);
+        assert_eq!(asked().len(), 2);
+        act(&mut dom, |direct, _| direct.toggle(ARCHIVE));
+        search(&mut dom);
+        assert_eq!(asked().len(), 1);
+        act(&mut dom, |_, mut words| words.set("low tide".into()));
+        search(&mut dom);
+        assert_eq!(asked().len(), 1);
+        RUNS.set(false);
     }
 }

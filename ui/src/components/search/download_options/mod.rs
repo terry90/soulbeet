@@ -22,7 +22,7 @@ pub use controller::{use_source_pick, Pending, PickHandle, PickMessage, PickServ
 pub use notice::{use_pick_notice, OneSongRefusal, PickNotice, PickNoticeCard};
 pub use words::one_song_message;
 
-use super::{NoticeButton, NoticeCard};
+use super::{use_focus_after_press, NoticeButton, NoticeCard, NOTICE_TITLE_ID};
 use crate::components::downloads::{DetailsDialog, RowDetails};
 use crate::{ChangingWords, IconChevronDown, IconChevronLeft, IconChevronUp, IconLoader};
 use bar::Bar;
@@ -34,11 +34,13 @@ const WIDE_PX: f64 = 700.0;
 
 const TITLE_ID: &str = "download-options-title";
 const RESULT_ID: &str = "download-options-result";
+const COUNT_ID: &str = "download-options-count";
+const BAR_ID: &str = "download-options-bar";
 /// Text that is a button, as large as a finger.
 const TEXT_BUTTON: &str = "min-h-[44px] shrink-0 inline-flex items-center text-[13px] font-medium whitespace-nowrap text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer aria-disabled:opacity-50 aria-disabled:cursor-default";
 /// The line under the title.
 const LINE: &str =
-    "w-full min-h-[44px] py-[8px] text-left text-[13px] leading-[20px] text-beet-text-secondary";
+    "w-full min-h-[44px] text-left text-[13px] leading-[20px] text-beet-text-secondary";
 
 /// What gets the focus when the head of the page is another one.
 #[derive(Clone, PartialEq)]
@@ -48,6 +50,32 @@ enum NextFocus {
     Song(String),
     /// Nobody asked for the head, an answer took the other source away.
     Result,
+}
+
+/// From this width of the page on, the filters have a line of their own.
+pub(super) fn is_wide(page: &Event<ResizeData>) -> bool {
+    (page.get_border_box_size()).is_ok_and(|size| size.width >= WIDE_PX)
+}
+
+/// They are for the sources of the page, not for those of a missing song.
+fn has_filters(view: &PickView) -> bool {
+    view.other_source.is_none() && (!view.cards.is_empty() || view.filters.active > 0)
+}
+
+/// The filters of an embedded page, for the title of the page around it while that is narrow.
+#[component]
+pub(super) fn TitleFilters(pick: PickHandle, title: &'static str) -> Element {
+    match pick.view().filter(has_filters) {
+        Some(view) => rsx! {
+            FilterButton { pick, filters: view.filters, title }
+        },
+        None => rsx! {},
+    }
+}
+
+/// Shows the line of the count above the bar, on a page that is too low for both.
+pub(super) fn bring_count_into_sight() {
+    focus::into_sight(COUNT_ID, BAR_ID);
 }
 
 /// Why nothing can be searched for or sent now.
@@ -112,11 +140,34 @@ pub fn DownloadOptions(
         }
     });
 
-    let Some(view) = pick.view() else {
+    let view = pick.view();
+    let buttons = view.as_ref().map(|view| {
+        let count_opens = !view.searching && !view.unavailable.is_empty();
+        (view.no_answer, view.nothing_found, count_opens)
+    });
+    let is_other = view
+        .as_ref()
+        .is_some_and(|view| view.other_source.is_some());
+    let is_missed = view.as_ref().is_some_and(|view| view.no_answer.is_some());
+    let heading = match (is_other, is_missed) {
+        (true, _) => TITLE_ID,
+        (false, true) => NOTICE_TITLE_ID,
+        (false, false) => COUNT_ID,
+    };
+    let pressed = use_focus_after_press(pick.round(), buttons, heading);
+    // Asks one service or all of them.
+    let on_again = use_callback(move |service: Option<String>| {
+        pressed.call(());
+        match service {
+            Some(service) => pick.ask_again(service),
+            None => pick.search_again(),
+        }
+    });
+
+    let Some(view) = view else {
         return rsx! {};
     };
     let is_wide = wide();
-    let is_other = view.other_source.is_some();
     let back = move |()| match is_other {
         true => {
             let song = pick.leave_other_source();
@@ -131,9 +182,7 @@ pub fn DownloadOptions(
         true => t.search_choose_other_source(),
         false => t.search_download_options(),
     };
-    // They are for the sources of the page, not for those of a missing song.
-    let has_filters = !is_other && (!view.cards.is_empty() || view.filters.active > 0);
-    let is_missed = view.no_answer.is_some();
+    let has_filters = has_filters(&view);
     let is_empty = view.nothing_found || is_missed;
     let why_hidden = view.left_out == Some(LeftOut::Lossy)
         && !view.searching
@@ -146,7 +195,7 @@ pub fn DownloadOptions(
             class: if !embedded { "max-w-[768px] mx-auto" },
             "data-testid": "download-options",
             onresize: move |e: Event<ResizeData>| {
-                let now = e.get_border_box_size().is_ok_and(|size| size.width >= WIDE_PX);
+                let now = self::is_wide(&e);
                 if *wide.peek() != now {
                     wide.set(now);
                 }
@@ -174,26 +223,22 @@ pub fn DownloadOptions(
             if let Some(missing) = &view.other_source {
                 ForSongs { missing: missing.clone() }
             } else if !is_missed {
-                div { class: "flex items-center gap-[12px]",
-                    SourcesLine {
-                        view: view.clone(),
-                        open: unavailable_open(),
-                        on_toggle: move |()| unavailable_open.toggle(),
-                    }
-                    if embedded && has_filters && !is_wide {
-                        FilterButton { pick, filters: view.filters.clone(), title: "" }
-                    }
+                SourcesLine {
+                    view: view.clone(),
+                    open: unavailable_open(),
+                    embedded,
+                    on_toggle: move |()| unavailable_open.toggle(),
                 }
                 if unavailable_open() && !view.searching && !view.unavailable.is_empty() {
                     div { class: "mb-[16px]",
-                        Unavailable { pick, services: view.unavailable.clone(), wide: is_wide, held }
+                        Unavailable { services: view.unavailable.clone(), wide: is_wide, held, on_again }
                     }
                 }
             }
             if has_filters && is_wide {
                 FilterLine { pick, filters: view.filters.clone() }
             }
-            div { class: "grid gap-[12px]",
+            div { class: "grid gap-[12px]", class: if embedded && is_wide && !has_filters { "mt-[4px]" },
                 for card in view.cards.clone() {
                     div { key: "{card.key}", class: "contents",
                         if card.starts_lossy {
@@ -211,15 +256,15 @@ pub fn DownloadOptions(
                     }
                 }
                 if is_missed {
-                    NobodyAnswered { pick, view: view.clone(), held, on_settings }
+                    NobodyAnswered { view: view.clone(), held, on_settings, on_again }
                 } else if is_empty {
-                    NothingFound { pick, view: view.clone(), wide: is_wide, held }
+                    NothingFound { view: view.clone(), held, on_again }
                 }
                 // Below the sources, so that none of them moves when a search ends.
                 if is_other && view.searching {
                     Searching {}
                 } else if is_other && !view.unavailable.is_empty() {
-                    Unavailable { pick, services: view.unavailable.clone(), wide: is_wide, held }
+                    Unavailable { services: view.unavailable.clone(), wide: is_wide, held, on_again }
                 }
             }
             if why_hidden {
@@ -230,7 +275,7 @@ pub fn DownloadOptions(
             if let Some(note) = footer_note.filter(|_| !is_empty) {
                 p { class: "mt-[12px] text-[12px] leading-[18px] text-beet-text-tertiary", "{note}" }
             }
-            p { class: "sr-only", role: "status", "{words::announced(t, &view)}" }
+            p { class: "sr-only", role: "status", "{words::announced(t, &view, on_settings.is_some())}" }
             div { class: "h-[16px] shrink-0" }
             if is_other || !is_empty {
                 Bar {
@@ -291,11 +336,16 @@ fn Searching() -> Element {
 }
 
 /// How many sources there are. It is as high as its longest words from the start, so that the
-/// sources do not move when the search ends.
+/// sources do not move when the search ends. Inside another page the words always stand 12 px above
+/// the sources.
 #[component]
-fn SourcesLine(view: PickView, open: bool, on_toggle: EventHandler) -> Element {
+fn SourcesLine(view: PickView, open: bool, embedded: bool, on_toggle: EventHandler) -> Element {
     let t = use_i18n();
     let can_open = !view.searching && !view.unavailable.is_empty();
+    let place = match embedded {
+        true => "grid items-end pt-[8px] pb-[12px]",
+        false => "grid items-center py-[8px]",
+    };
     let line = rsx! {
         span { class: "col-start-1 row-start-1 min-w-0 pr-[18px]",
             ChangingWords { words: words::sources_lines(t, &view), showing: "" }
@@ -316,14 +366,15 @@ fn SourcesLine(view: PickView, open: bool, on_toggle: EventHandler) -> Element {
     rsx! {
         if can_open {
             button {
+                id: COUNT_ID,
                 r#type: "button",
-                class: "{LINE} grid items-center cursor-pointer",
+                class: "{LINE} {place} cursor-pointer",
                 aria_expanded: open,
                 onclick: move |_| on_toggle.call(()),
                 {line}
             }
         } else {
-            div { class: "{LINE} grid items-center", {line} }
+            div { id: COUNT_ID, tabindex: "-1", class: "{LINE} {place} outline-none", {line} }
         }
     }
 }
@@ -334,7 +385,7 @@ fn ForSongs(missing: Missing) -> Element {
     let t = use_i18n();
     let (before, song, after) = words::for_songs(t, &missing);
     rsx! {
-        p { class: "{LINE} flex items-center !text-[14px]",
+        p { class: "{LINE} py-[8px] flex items-center !text-[14px]",
             span { class: "min-w-0 [overflow-wrap:anywhere]",
                 "{before}"
                 span { class: "font-semibold text-beet-text-primary", "{song}" }
@@ -347,10 +398,10 @@ fn ForSongs(missing: Missing) -> Element {
 /// The services that did not answer.
 #[component]
 fn Unavailable(
-    pick: PickHandle,
     services: Vec<Service>,
     wide: bool,
     held: Option<PickHeld>,
+    on_again: Callback<Option<String>>,
 ) -> Element {
     let t = use_i18n();
     rsx! {
@@ -371,7 +422,7 @@ fn Unavailable(
                         aria_disabled: held.is_some(),
                         onclick: move |_| {
                             if held.is_none() {
-                                pick.ask_again(service.id.clone());
+                                on_again.call(Some(service.id.clone()));
                             }
                         },
                         "{t.downloads_try_again()}"
@@ -385,14 +436,14 @@ fn Unavailable(
 /// Nobody could say whether there are sources, which is not the same as none.
 #[component]
 fn NobodyAnswered(
-    pick: PickHandle,
     view: PickView,
     held: Option<PickHeld>,
     on_settings: Option<Callback>,
+    on_again: Callback<Option<String>>,
 ) -> Element {
     let t = use_i18n();
-    let try_again = use_callback(move |()| pick.search_again());
-    let Some((title, detail)) = words::no_answer(t, &view) else {
+    let try_again = use_callback(move |()| on_again.call(None));
+    let Some((title, detail)) = words::no_answer(t, &view, on_settings.is_some()) else {
         return rsx! {};
     };
     let button = match (view.no_answer, on_settings) {
@@ -415,35 +466,23 @@ fn NobodyAnswered(
 }
 
 #[component]
-fn NothingFound(pick: PickHandle, view: PickView, wide: bool, held: Option<PickHeld>) -> Element {
+fn NothingFound(
+    view: PickView,
+    held: Option<PickHeld>,
+    on_again: Callback<Option<String>>,
+) -> Element {
     let t = use_i18n();
-    let (title, more) = words::nothing_found(t, &view);
+    let try_again = use_callback(move |()| on_again.call(None));
+    let (title, detail) = words::nothing_found(t, &view);
+    // With another source to choose the button is in the bar.
+    let button = (view.other_source.is_none()).then_some(NoticeButton::TryAgain {
+        working: false,
+        onclick: try_again,
+    });
+    let held = held
+        .filter(|_| button.is_some())
+        .map(|held| words::held(t, held));
     rsx! {
-        div {
-            class: "py-[14px] rounded-[12px] bg-beet-surface border border-beet-border-subtle",
-            class: if wide { "px-[16px]" } else { "px-[14px]" },
-            p { class: "text-[15px] font-semibold leading-[20.25px] text-beet-text-primary", "{title}" }
-            if let Some(more) = more {
-                p { class: "text-[13px] leading-[19.5px] text-beet-text-secondary", "{more}" }
-            }
-            // With another source to choose the button is in the bar.
-            if view.other_source.is_none() {
-                if let Some(held) = held {
-                    p { class: "text-[13px] leading-[19.5px] text-beet-text-secondary", "{words::held(t, held)}" }
-                }
-                button {
-                    r#type: "button",
-                    class: "mt-[14px] min-h-[44px] px-[20px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold",
-                    class: if held.is_none() { "cursor-pointer hover:brightness-105" } else { "opacity-50 cursor-default" },
-                    aria_disabled: held.is_some(),
-                    onclick: move |_| {
-                        if held.is_none() {
-                            pick.search_again();
-                        }
-                    },
-                    "{t.android_search_search_again()}"
-                }
-            }
-        }
+        NoticeCard { title, detail, button, held }
     }
 }

@@ -655,6 +655,7 @@ async fn services_that_all_failed_are_not_told_as_no_results() {
     // The card waits with them, and a second press asks nobody.
     HOLD_SEARCHES.set(true);
     with_pick(&mut dom, |pick| pick.search_again());
+    with_pick(&mut dom, |pick| pick.search_again());
     let page = html(&dom);
     assert!(page.contains("aria-busy=true"), "{page}");
     assert!(page.contains("Couldn’t reach the sources"), "{page}");
@@ -686,8 +687,11 @@ async fn the_found_files_stay_and_only_the_silent_service_is_asked_again() {
     });
     asked();
     SILENT.with(|silent| silent.borrow_mut().clear());
-    with_pick(&mut dom, |pick| pick.ask_again(ARCHIVE.into()));
-    assert_eq!(asked(), [ARCHIVE]);
+    with_pick(&mut dom, |pick| {
+        pick.ask_again(ARCHIVE.into());
+        pick.ask_again(ARCHIVE.into());
+    });
+    assert_eq!(asked(), [ARCHIVE], "two presses at once ask once");
     assert_eq!(bar(&dom), ["Download (1)"], "the ticks stay");
     assert!(texts(&dom).contains(&"2 sources".to_string()));
 }

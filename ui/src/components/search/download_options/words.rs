@@ -75,9 +75,9 @@ pub(super) fn held(t: Translator, held: PickHeld) -> &'static str {
 }
 
 /// What a screen reader is told of while the page changes by itself.
-pub(super) fn announced(t: Translator, view: &PickView) -> String {
+pub(super) fn announced(t: Translator, view: &PickView, is_admin: bool) -> String {
     let is_over = !view.searching && !matches!(view.bar, PickBar::Result(_));
-    if let Some((title, detail)) = no_answer(t, view).filter(|_| is_over) {
+    if let Some((title, detail)) = no_answer(t, view, is_admin).filter(|_| is_over) {
         return format!("{title}. {detail}");
     }
     match (&view.bar, &view.other_source) {
@@ -103,18 +103,24 @@ fn why_left_out(t: Translator, view: &PickView) -> Option<&'static str> {
     })
 }
 
-/// Title and sentence of a page where nobody could say whether there are sources.
-pub(super) fn no_answer(t: Translator, view: &PickView) -> Option<(&'static str, &'static str)> {
+/// Title and sentence of a page where nobody could say whether there are sources. An admin can
+/// switch one on.
+pub(super) fn no_answer(
+    t: Translator,
+    view: &PickView,
+    is_admin: bool,
+) -> Option<(&'static str, &'static str)> {
     let title = match view.no_answer? {
         NoAnswer::NoneOn => t.search_no_source_on(),
         NoAnswer::NoneFits => t.search_no_source_fits(),
         NoAnswer::TimedOut => t.search_direct_too_long(),
         NoAnswer::Failed => t.search_direct_failed(),
     };
-    Some((
-        title,
-        why_left_out(t, view).unwrap_or(t.search_direct_retry()),
-    ))
+    let detail = match view.left_out {
+        Some(LeftOut::NoneOn) if is_admin => t.search_no_source_on_admin(),
+        _ => why_left_out(t, view).unwrap_or(t.search_direct_retry()),
+    };
+    Some((title, detail))
 }
 
 /// The first words of the card of a page without any source, and what else there is to say.
