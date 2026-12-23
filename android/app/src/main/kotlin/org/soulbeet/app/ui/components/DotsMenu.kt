@@ -111,13 +111,15 @@ fun DotsMenu(
     tint: Color = LocalSoulbeetColors.current.textSecondary,
     /** From the last of the dots to the end of their button. Less than the default moves them out of its middle. */
     dotsToEnd: Dp = DotsToEnd,
+    /** Asked at every press. */
+    takesPress: () -> Boolean = { true },
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
     var open by remember { mutableStateOf(false) }
     Box(modifier) {
         IconButton(
-            onClick = { if (!busy) open = true },
+            onClick = { if (!busy && takesPress()) open = true },
             enabled = enabled,
             modifier = Modifier
                 .size(48.dp)
