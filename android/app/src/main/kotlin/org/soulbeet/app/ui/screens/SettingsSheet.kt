@@ -388,6 +388,7 @@ fun SettingsSheet(
                             SettingsPage.General -> {
                                 PlaybackSettings(
                                     mode = volumeMode,
+                                    remembered = ReplayGainMode.fromStorageKey(state.config.lastEnabledReplayGainMode),
                                     playback = state.playback,
                                     volumeSwitch = { VolumeSwitch(state, onSelectReplayGainMode) },
                                     onOpenVolume = { open(SettingsPage.Volume) },

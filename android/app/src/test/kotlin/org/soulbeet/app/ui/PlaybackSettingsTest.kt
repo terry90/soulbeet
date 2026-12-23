@@ -8,6 +8,9 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.unit.width
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsEnabled
@@ -33,10 +36,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.time.Duration
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowSystemClock
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.DiscoveryHistoryState
 import org.soulbeet.app.R
@@ -164,15 +169,39 @@ class PlaybackSettingsTest {
     }
 
     @Test
-    fun theLinkOfVolumeNamesTheMethodAlsoWhenItIsOff() {
+    fun theArrowOfVolumeStandsBehindTheWordAndStaysWhenItIsSwitchedOff() {
         showSettings()
         open(R.string.settings_tab_general)
-        val arrow = volumeLink.getUnclippedBoundsInRoot()
-        for ((mode, label) in listOf("album" to R.string.settings_audio_rg_album, "off" to R.string.settings_audio_rg_off)) {
-            state = state.copy(config = PersistedAppConfig(replayGainMode = mode))
-            compose.onNodeWithText(text(label), useUnmergedTree = true).assertExists()
-            assertEquals(arrow, volumeLink.getUnclippedBoundsInRoot())
+        fun cell() = compose.onNodeWithTag("volume-method", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        for ((mode, label) in listOf("track" to R.string.settings_audio_rg_track, "album" to R.string.settings_audio_rg_album)) {
+            state = state.copy(config = PersistedAppConfig(replayGainMode = mode, lastEnabledReplayGainMode = mode))
+            val on = cell()
+            assertEquals(box(label).width.value, on.width.value, 1f)
+            state = state.copy(config = PersistedAppConfig(replayGainMode = "off", lastEnabledReplayGainMode = mode))
+            compose.onNodeWithText(text(R.string.settings_audio_rg_off), useUnmergedTree = true).assertExists()
+            assertEquals(on, cell())
         }
+    }
+
+    /** The link and Retry stand in one place, one after the other. */
+    @Test
+    fun aDoubleTapDoesNotReachWhatCameToThatPlace() {
+        state = app(playback(FfiEndlessSync.FAILED))
+        showSettings()
+        open(R.string.settings_tab_general)
+        val retry = compose.onNode(hasText(text(R.string.android_common_retry)) and hasClickAction())
+        retry.performScrollTo().performClick()
+        state = app(playback())
+        queueLink.performClick()
+        words(R.string.android_settings_endless_batch).assertDoesNotExist()
+        later()
+        queueLink.performClick()
+        words(R.string.android_settings_endless_batch).assertExists()
+    }
+
+    private fun later() {
+        compose.mainClock.advanceTimeBy(600)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(600))
     }
 
     private val states = listOf(
@@ -195,18 +224,27 @@ class PlaybackSettingsTest {
         "not-saved" to R.string.settings_common_not_saved,
     )
 
-    private fun nothingMoves(size: String) {
+    /** With text below 130 percent no line stands empty. */
+    private fun nothingMoves(size: String, noSpareRoom: Boolean = false) {
         showSettings()
         open(R.string.settings_tab_general)
         queueLink.performScrollTo()
         fun places() = listOf(
             box(R.string.settings_scope_account),
             box(R.string.android_settings_endless_title),
-            queueLink.getUnclippedBoundsInRoot(),
             box(R.string.android_settings_endless_feel),
             box(R.string.settings_language_label),
         )
         val first = places()
+        val link = queueLink.getUnclippedBoundsInRoot()
+        val sentence = box(R.string.settings_endless_continuation_description)
+        if (noSpareRoom) {
+            assertEquals("Sentence to link", 4f, (link.top - sentence.bottom).value, 1f)
+            // 12 to the line, 12 from it.
+            assertEquals("Link to variety", 25f, (first[2].top - link.bottom).value, 1.5f)
+            val row = continuing.getUnclippedBoundsInRoot()
+            assertEquals("The switch is centred on title and sentence", sentence.bottom.value, row.bottom.value, 1f)
+        }
         for ((name, playback) in states) {
             state = state.copy(playback = playback)
             compose.waitForIdle()
@@ -214,18 +252,34 @@ class PlaybackSettingsTest {
             // Failed and unavailable may keep the first sentence only.
             val start = text(said[name] ?: R.string.settings_endless_continuation_description)
                 .substringBefore(". ").removeSuffix(".")
-            val linkTop = queueLink.fetchSemanticsNode().positionInRoot.y
-            val words = compose.onAllNodes(hasText(start, substring = true), useUnmergedTree = true).fetchSemanticsNodes()
-            assertTrue(name, words.isNotEmpty())
-            assertTrue(name, words.all { it.positionInRoot.y + it.size.height <= linkTop + 1f })
+            val words = compose.onAllNodes(hasText(start, substring = true), useUnmergedTree = true)
+            val bottom = words[0].getUnclippedBoundsInRoot().bottom
+            val retry = compose.onNode(hasText(text(R.string.android_common_retry)) and hasClickAction())
+            val linked = queueLink.isDisplayedNow()
+            if (linked) {
+                assertEquals(name, link, queueLink.getUnclippedBoundsInRoot())
+                assertTrue("$name: words on the link", bottom <= link.top + 1.dp)
+            } else {
+                assertTrue("$name keeps its link", name in listOf("failed", "unavailable", "conflict", "offline"))
+                assertTrue("$name: words leave the box", bottom <= link.bottom)
+            }
             if (name == "failed" || name == "unavailable") {
-                val retry = compose.onNode(hasText(text(R.string.android_common_retry)) and hasClickAction())
-                assertTrue(name, retry.getUnclippedBoundsInRoot().bottom <= first[2].top)
+                assertTrue("$name: Retry takes the place of the link", !linked)
+                val again = retry.getUnclippedBoundsInRoot()
+                assertEquals(name, link.left.value, again.left.value, 1f)
+                assertEquals(name, ((link.top + link.bottom) / 2).value, ((again.top + again.bottom) / 2).value, 1f)
+                assertTrue("$name: words on Retry", bottom <= again.top + 1.dp)
+            }
+            if (noSpareRoom && name in listOf("current", "loading", "offline", "not-saved", "off")) {
+                assertTrue("$name loses its link", linked)
             }
             assertNoWordIsCut(name)
             compose.saveScreen("playback-$name-$size")
         }
     }
+
+    private fun SemanticsNodeInteraction.isDisplayedNow() =
+        runCatching { fetchSemanticsNode() }.isSuccess
 
     private fun assertNoWordIsCut(name: String) {
         val nodes = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult), useUnmergedTree = true)
@@ -247,11 +301,43 @@ class PlaybackSettingsTest {
     }
 
     @Test
-    fun nothingMovesWhateverBecomesOfTheAccount() = nothingMoves("en")
+    fun nothingMovesWhateverBecomesOfTheAccount() = nothingMoves("en", noSpareRoom = true)
+
+    @Test
+    @Config(qualifiers = "en-w320dp-h640dp-xhdpi")
+    fun nothingMovesInEnglishOnANarrowPhone() = nothingMoves("en-320", noSpareRoom = true)
 
     @Test
     @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
-    fun nothingMovesInGermanOnANarrowPhone() = nothingMoves("de-320")
+    fun nothingMovesInGermanOnANarrowPhone() = nothingMoves("de-320", noSpareRoom = true)
+
+    @Test
+    @Config(qualifiers = "de-w390dp-h844dp-xhdpi")
+    fun nothingMovesInGerman() = nothingMoves("de-390", noSpareRoom = true)
+
+    @Test
+    @Config(qualifiers = "fr-w320dp-h640dp-xhdpi")
+    fun nothingMovesInFrenchOnANarrowPhone() = nothingMoves("fr-320", noSpareRoom = true)
+
+    @Test
+    @Config(qualifiers = "es-w320dp-h640dp-xhdpi")
+    fun nothingMovesInSpanishOnANarrowPhone() = nothingMoves("es-320", noSpareRoom = true)
+
+    @Test
+    @Config(qualifiers = "ru-w320dp-h640dp-xhdpi")
+    fun nothingMovesInRussianOnANarrowPhone() = nothingMoves("ru-320", noSpareRoom = true)
+
+    @Test
+    @Config(qualifiers = "fr-w390dp-h844dp-xhdpi")
+    fun nothingMovesInFrench() = nothingMoves("fr-390", noSpareRoom = true)
+
+    @Test
+    @Config(qualifiers = "es-w390dp-h844dp-xhdpi")
+    fun nothingMovesInSpanish() = nothingMoves("es-390", noSpareRoom = true)
+
+    @Test
+    @Config(qualifiers = "ru-w390dp-h844dp-xhdpi")
+    fun nothingMovesInRussian() = nothingMoves("ru-390", noSpareRoom = true)
 
     @Test
     @Config(qualifiers = "ru-w320dp-h640dp-xhdpi", fontScale = 1.3f)
@@ -283,7 +369,8 @@ class PlaybackSettingsTest {
             continuing.assertDoesNotExist()
             balanced.assertIsNotEnabled()
         }
-        queueLink.assertExists()
+        // Retry stands where the link stood.
+        queueLink.assertDoesNotExist()
         press(R.string.android_common_retry)
         assertEquals(listOf("retry"), asked)
     }
@@ -321,11 +408,10 @@ class PlaybackSettingsTest {
         val mine = compose.onNodeWithText(text(R.string.android_settings_endless_keep_local))
         mine.assertHeightIsAtLeast(48.dp).performClick()
         assertEquals(listOf("variety adventurous"), asked)
-        compose.mainClock.advanceTimeBy(600)
-        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(600))
+        later()
         mine.performClick()
         assertEquals(listOf("variety adventurous", "keep mine true"), asked)
-        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(600))
+        later()
         press(R.string.android_settings_endless_use_server)
         assertEquals("keep mine false", asked.last())
     }

@@ -27,14 +27,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.R
 import org.soulbeet.app.theme.LocalSoulbeetColors
@@ -60,6 +63,8 @@ internal fun ScopeHeading(label: Int) {
 @Composable
 internal fun PlaybackSettings(
     mode: ReplayGainMode,
+    /** The method that comes back when volume is kept consistent again. */
+    remembered: ReplayGainMode,
     playback: MediaPlaybackUiState,
     volumeSwitch: @Composable () -> Unit,
     onOpenVolume: () -> Unit,
@@ -74,7 +79,7 @@ internal fun PlaybackSettings(
         ScopeHeading(R.string.settings_scope_device)
         Column {
             volumeSwitch()
-            VolumeLink(mode, onOpenVolume)
+            VolumeLink(mode, remembered, onOpenVolume)
         }
     }
     divider()
@@ -87,19 +92,22 @@ internal fun PlaybackSettings(
 }
 
 @Composable
-private fun VolumeLink(mode: ReplayGainMode, onClick: () -> Unit) {
-    val labels = listOf(
-        ReplayGainMode.TRACK to R.string.settings_audio_rg_track,
-        ReplayGainMode.ALBUM to R.string.settings_audio_rg_album,
-        ReplayGainMode.AUTO to R.string.settings_audio_rg_auto,
-        ReplayGainMode.OFF to R.string.settings_audio_rg_off,
-    )
+private fun VolumeLink(mode: ReplayGainMode, remembered: ReplayGainMode, onClick: () -> Unit) {
     val method = stringResource(R.string.android_settings_replaygain_title)
-    val chosen = stringResource(labels.first { it.first == mode }.second)
+    val off = stringResource(R.string.settings_audio_rg_off)
+    val word = stringResource(
+        when (if (mode == ReplayGainMode.OFF) remembered else mode) {
+            ReplayGainMode.ALBUM -> R.string.settings_audio_rg_album
+            ReplayGainMode.AUTO -> R.string.settings_audio_rg_auto
+            ReplayGainMode.TRACK, ReplayGainMode.OFF -> R.string.settings_audio_rg_track
+        },
+    )
+    val chosen = if (mode == ReplayGainMode.OFF) off else word
     SettingLine(onClick, Modifier.semantics { contentDescription = "$method, $chosen" }) {
-        // As wide as the longest, so that the arrow stays.
-        Box {
-            for ((each, label) in labels) LinkWords(stringResource(label), Modifier.shownIf(each == mode))
+        // As wide as the longer of the two, so that the arrow stays when the switch is used.
+        Box(Modifier.testTag("volume-method")) {
+            LinkWords(word, Modifier.shownIf(mode != ReplayGainMode.OFF))
+            LinkWords(off, Modifier.shownIf(mode == ReplayGainMode.OFF))
         }
     }
 }
@@ -116,15 +124,21 @@ private fun LinkWords(words: String, modifier: Modifier = Modifier) {
 
 /** A link under the words of a setting, up to its switch. */
 @Composable
-private fun SettingLine(onClick: () -> Unit, modifier: Modifier = Modifier, words: @Composable () -> Unit) {
+private fun SettingLine(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    words: @Composable () -> Unit,
+) {
     Surface(
         onClick = onClick,
+        enabled = enabled,
         color = Color.Transparent,
         modifier = modifier.fillMaxWidth().padding(end = SwitchRoom).heightIn(min = 48.dp),
     ) {
         Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f, fill = false)) { words() }
-            Icon(Icons.Filled.ChevronRight, null, Modifier.size(16.dp), LocalSoulbeetColors.current.textSecondary)
+            Icon(Icons.Filled.ChevronRight, null, Modifier.size(Arrow), LocalSoulbeetColors.current.textSecondary)
         }
     }
 }
@@ -132,9 +146,16 @@ private fun SettingLine(onClick: () -> Unit, modifier: Modifier = Modifier, word
 /** A switch and the room before it. */
 private val SwitchRoom = 62.dp
 
+private val Arrow = 16.dp
+private val LinkGap = 4.dp
+
 /** The sign of a status and the room after it. */
 private val StatusSign = 24.dp
 
+/**
+ * The sentence and the link under it are one box. Words that are longer than the sentence take all of
+ * it, and Retry stands where the link stood, so that no line is kept empty.
+ */
 @Composable
 private fun ContinueSetting(
     playback: MediaPlaybackUiState,
@@ -144,48 +165,87 @@ private fun ContinueSetting(
 ) {
     val sync = playback.endlessSync
     val known = sync != FfiEndlessSync.LOADING && sync != FfiEndlessSync.UNAVAILABLE
+    val sentence = stringResource(R.string.settings_endless_continuation_description)
     val loading = stringResource(R.string.android_settings_loading_pref)
     val offline = stringResource(R.string.android_settings_endless_offline)
     val failed = stringResource(R.string.android_settings_endless_failed)
     val unavailable = stringResource(R.string.android_settings_endless_unavailable)
     val conflict = stringResource(R.string.android_settings_endless_conflict)
-    val sentence = stringResource(R.string.settings_endless_continuation_description)
-    val longer = listOf(offline, failed, conflict)
-    val words = @Composable {
-        InPlaceOf(
-            sentence = sentence,
-            status = when {
-                sync == FfiEndlessSync.LOADING -> ({ SettingsDetail(loading) })
-                sync == FfiEndlessSync.OFFLINE -> ({ SettingsDetail(offline) })
-                sync == FfiEndlessSync.FAILED -> ({ SettingStatus(reason = failed, onRetry = onRetry) })
-                sync == FfiEndlessSync.UNAVAILABLE -> ({ SettingStatus(reason = unavailable, onRetry = onRetry) })
-                sync == FfiEndlessSync.CONFLICT -> ({ SettingsDetail(conflict) })
-                playback.endlessNotSaved ->
-                    ({ SettingStatus(problem = stringResource(R.string.settings_common_not_saved)) })
-                else -> null
-            },
-            alsoRoomFor = longer,
-        )
+    val notSaved = stringResource(R.string.settings_common_not_saved)
+    val link = stringResource(R.string.settings_advanced_queue)
+    val retries = sync == FfiEndlessSync.FAILED || sync == FfiEndlessSync.UNAVAILABLE
+    val said = when (sync) {
+        FfiEndlessSync.LOADING -> loading
+        FfiEndlessSync.OFFLINE -> offline
+        FfiEndlessSync.FAILED -> failed
+        FfiEndlessSync.UNAVAILABLE -> unavailable
+        FfiEndlessSync.CONFLICT -> conflict
+        FfiEndlessSync.CURRENT -> null
     }
+    // The link and Retry take one place in turn.
+    val place = remember { PressPlace() }
     BoxWithConstraints {
         val measurer = rememberTextMeasurer()
+        val density = LocalDensity.current
         val style = LocalSoulbeetTypography.current.bodySm
-        val room = with(LocalDensity.current) { constraints.maxWidth - (SwitchRoom + StatusSign).roundToPx() }
-        // With very large text a long word is wider than the room beside the switch.
-        val beside = (longer + sentence + unavailable).all {
-            measurer.measure(it, style).multiParagraph.minIntrinsicWidth <= room
-        }
-        Column {
-            SettingsToggle(
-                title = stringResource(R.string.android_settings_endless_title),
-                subtitle = null,
-                checked = playback.endlessEnabled.takeIf { known },
-                onCheckedChange = onToggle,
-                enabled = sync != FfiEndlessSync.CONFLICT,
-                words = words.takeIf { beside },
+        val width = constraints.maxWidth
+        fun high(words: String, room: Int, font: TextStyle = style) =
+            measurer.measure(words, font, constraints = Constraints(maxWidth = room.coerceAtLeast(0))).size.height
+        with(density) {
+            // With very large text a long word is wider than the room beside the switch.
+            val beside = listOf(sentence, offline, failed, unavailable, conflict).all {
+                measurer.measure(it, style).multiParagraph.minIntrinsicWidth <= width - (SwitchRoom + StatusSign).roundToPx()
+            }
+            val column = if (beside) width - SwitchRoom.roundToPx() else width
+            val signed = column - StatusSign.roundToPx()
+            val usual = high(sentence, column)
+            val gap = LinkGap.roundToPx()
+            val linkHigh = maxOf(
+                48.dp.roundToPx(),
+                high(link, width - (SwitchRoom + Arrow).roundToPx(), style.copy(fontWeight = FontWeight.Medium)) +
+                    (LinkGap * 2).roundToPx(),
             )
-            if (!beside) Box(Modifier.padding(vertical = 4.dp)) { words() }
-            SettingLine(onOpenQueue) { LinkWords(stringResource(R.string.settings_advanced_queue)) }
+            // Nothing, unless very large text makes a state longer than the whole box.
+            val spare = maxOf(
+                0,
+                maxOf(high(failed, signed), high(unavailable, signed)) - usual - gap,
+                maxOf(high(loading, column), high(offline, column), high(conflict, column)) - usual - gap - linkHigh,
+            )
+            val takesBox = retries || (said != null && high(said, column) > usual + spare)
+            val words = @Composable {
+                InPlaceOf(
+                    sentence = sentence,
+                    status = when {
+                        retries -> ({ SettingStatus(reason = said.orEmpty()) })
+                        said != null -> ({ SettingsDetail(said) })
+                        playback.endlessNotSaved -> ({ SettingStatus(problem = notSaved) })
+                        else -> null
+                    },
+                    below = (spare + if (takesBox) gap + linkHigh else 0).toDp(),
+                )
+            }
+            Column {
+                SettingsToggle(
+                    title = stringResource(R.string.android_settings_endless_title),
+                    subtitle = null,
+                    checked = playback.endlessEnabled.takeIf { known },
+                    onCheckedChange = onToggle,
+                    enabled = sync != FfiEndlessSync.CONFLICT,
+                    wordsBelow = true,
+                    words = words.takeIf { beside },
+                )
+                if (!beside) Box(Modifier.padding(top = LinkGap)) { words() }
+                Box(Modifier.padding(top = LinkGap + spare.toDp())) {
+                    SettingLine(
+                        onClick = { if (place.press()) onOpenQueue() },
+                        modifier = Modifier.shownIf(!takesBox),
+                        enabled = !takesBox,
+                    ) { LinkWords(link) }
+                    if (retries) {
+                        RetryButton({ if (place.press()) onRetry() }, Modifier.align(Alignment.CenterStart))
+                    }
+                }
+            }
         }
     }
 }
