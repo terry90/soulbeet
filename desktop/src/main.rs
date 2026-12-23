@@ -33,18 +33,18 @@ use soulbeet_i18n::{use_i18n, Translator};
 use tracing_subscriber::EnvFilter;
 use ui::{
     classify_local_playlist_category, use_player, AlbumDeleteGuardModal, CommandPalette, DrawerTab,
-    IconDisc3, IconListMusic, IconMusic, IconPlus, IconShare2, ListHint, Modal,
-    MultiListenerGuardModal, PaletteCategory, PaletteCommand, PickNoticeCard, ShareButton,
-    ShareModalTarget, ShareOutcome, SharePeople, SharePeopleState, SharePerson, ShortcutsModal,
-    SongDecision, StudioMobileNav, StudioNavSection, StudioPlayerBar, StudioRightDrawer,
-    StudioSidebar, StudioTopBar,
+    IconDisc3, IconListMusic, IconMusic, IconPlus, IconShare2, ListHint, LiveShareCard, Modal,
+    MultiListenerGuardModal, NotificationsDrawer, PaletteCategory, PaletteCommand, PickNoticeCard,
+    ShareButton, ShareModalTarget, ShareOutcome, SharePeople, SharePeopleState, SharePerson,
+    SharedSongs, ShortcutsModal, SongDecision, StudioMobileNav, StudioNavSection, StudioPlayerBar,
+    StudioRightDrawer, StudioSidebar, StudioTopBar,
 };
 
 use crate::assets::StudioAssets;
 use crate::audio_mpv::ensure_c_numeric_locale;
 use crate::desktop_state::{
-    fail_closed_guard_preview, use_desktop_studio, DesktopConfig, DesktopStudioProvider,
-    PlaylistAddition,
+    fail_closed_guard_preview, use_desktop_studio, use_shared_songs_requests, DesktopConfig,
+    DesktopStudioProvider, PlaylistAddition,
 };
 use crate::views::settings::{settings_commands, SettingsTarget};
 use crate::views::{
@@ -182,6 +182,8 @@ fn DesktopShell() -> Element {
     let mut shortcuts_open = use_signal(|| false);
     let mut settings_target = use_signal(|| None::<SettingsTarget>);
     let mut transfers_toggle = use_signal(|| None);
+    let shared_songs = studio.inbox.songs.read().clone();
+    let shared_songs_requests = use_shared_songs_requests();
     let navigate = use_callback(move |section: StudioNavSection| {
         settings_target.set(None);
         studio.activity_tab.set(ActivityTab::default());
@@ -393,6 +395,11 @@ fn DesktopShell() -> Element {
                         }
                     } else if st.guard_modal_track.peek().is_some() {
                         st.guard_modal_track.set(None);
+                    } else if *st.inbox.is_open.peek() {
+                        // Its own menu closes first, and its window by itself.
+                        if !native_dialog_open {
+                            st.inbox.close();
+                        }
                     } else if *transfers_open.peek() {
                         // A dialog over the drawer closes by itself.
                         if !native_dialog_open {
@@ -510,6 +517,12 @@ fn DesktopShell() -> Element {
                         hide_search_bar: active_section == StudioNavSection::Search,
                         on_open_palette: move |_| studio.cmdk_open.set(true),
                         on_open_downloads: move |_| transfers_open.toggle(),
+                        unread_notifications: studio.inbox.unread(),
+                        notifications_open: (studio.inbox.is_open)(),
+                        on_toggle_notifications: Some(EventHandler::new(move |_| studio.inbox.toggle())),
+                        on_notifications_toggle_mounted: Some(EventHandler::new(move |bell| {
+                            studio.inbox.bell.set(Some(bell));
+                        })),
                         on_downloads_toggle_mounted: move |toggle| transfers_toggle.set(Some(toggle)),
                         on_open_settings: Some(EventHandler::new(move |_| {
                             settings_target.set(None);
@@ -647,6 +660,18 @@ fn DesktopShell() -> Element {
                 is_open: transfers_open,
                 return_focus_to: transfers_toggle,
                 on_open_activity: move |()| studio.open_activity(ActivityTab::Transfers),
+            }
+            NotificationsDrawer { inbox: studio.inbox, covers: ui::CoverArtMode::Desktop }
+            LiveShareCard { inbox: studio.inbox }
+            if let Some(request) = shared_songs {
+                SharedSongs {
+                    key: "{request:?}",
+                    inbox: studio.inbox,
+                    request,
+                    requests: shared_songs_requests,
+                    covers: ui::CoverArtMode::Desktop,
+                    on_open_album: move |id| studio.open_album_detail(id),
+                }
             }
             ui::UndoNotices { place: ui::UndoPlace::Page, class: "beet-undo-page" }
 
