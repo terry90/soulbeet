@@ -937,7 +937,10 @@ async fn end(
             rows
         }
         Ending::Failed(failure, at) => {
-            ledger.note_missed(import.slots(), now);
+            // One nobody asked for does not hold back the first one somebody does.
+            if import.asked_for() {
+                ledger.note_missed(import.slots(), now);
+            }
             let missed = LibraryCheck::Missed {
                 at: import.looked(at),
             };
@@ -2280,6 +2283,28 @@ mod tests {
         assert_eq!(store::job_state(&db, "j1").await, Some(JobState::Failed));
         assert!(checks(&mut rx).is_empty());
         ask(2_001 + 6).await.unwrap();
+        assert_eq!(store::job_state(&db, "j1").await, Some(JobState::Indexing));
+    }
+
+    #[tokio::test]
+    async fn a_song_missed_after_its_import_is_looked_for_as_soon_as_its_listener_asks() {
+        let library = tempfile::tempdir().unwrap();
+        let (ledger, db, _rx, user) = indexing(imported_in(library.path())).await;
+        let navidrome = NavidromeFor(Err(|| NavidromeLookupError::Database("down".into())));
+        let mut runner = IndexRunner::default();
+        let missed = 1_005 + INDEX_GIVE_UP_SECS;
+        for now in [1_005, missed] {
+            index_round(&db, &ledger, &navidrome, &mut runner, now).await;
+        }
+        ledger.settled().await;
+        assert_eq!(store::job_state(&db, "j1").await, Some(JobState::Failed));
+        let look = LibraryLook {
+            job_id: "j1".into(),
+            item: "01.mp3".into(),
+        };
+        look_again(&ledger, &user, vec![look], missed + 1)
+            .await
+            .unwrap();
         assert_eq!(store::job_state(&db, "j1").await, Some(JobState::Indexing));
     }
 

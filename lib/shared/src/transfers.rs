@@ -311,8 +311,10 @@ impl LooksSeen {
         } else if seen.ran {
             // Nobody knows how one ended that was lost with the connection.
             seen.told = cut_short.or(seen.told);
+        } else if last_check.is_some() {
+            // The server did not look, and how the look before it ended is still so.
+            seen.told = (seen.told.or(cut_short)).or(Some(LookEnd::NotThere));
         }
-        // Where the server did not look, what was told before is still so.
         seen.told
     }
 }
@@ -1976,6 +1978,17 @@ mod tests {
         // How this one ended was lost with the connection.
         assert_eq!(seen.see("a", Some(Running), Some(20), None), None);
         assert_eq!(seen.see("a", Some(Ready), Some(20), None), None);
+
+        // The list was opened a moment after a look, so the server did not look so soon again.
+        for (cut_short, end) in [(None, Some(LookEnd::NotThere)), (no_answer, no_answer)] {
+            let mut seen = LooksSeen::default();
+            let mut see = |check| seen.see("a", Some(check), Some(3), cut_short);
+            assert_eq!([see(Ready), see(Asked), see(Ready)], [None, None, end]);
+        }
+        // It was never looked for, and the request did not get through.
+        let mut seen = LooksSeen::default();
+        let mut see = |check| seen.see("a", Some(check), None, None);
+        assert_eq!([see(Ready), see(Asked), see(Ready)], [None; 3]);
     }
 
     #[test]
