@@ -134,8 +134,16 @@ async function openKitchen(browser: Browser, user: TestUser) {
 }
 
 async function controlKitchen(page: Page) {
-  await page.getByRole('button', { name: 'Connect devices' }).filter({ visible: true }).first().click();
-  await page.getByRole('button', { name: /Kitchen/ }).filter({ visible: true }).first().click();
+  const devices = await openDevices(page);
+  await devices.getByRole('listitem').filter({ hasText: 'Kitchen' }).getByRole('button').first().click();
+  await expect(devices.getByText('You control it from here').last()).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(devices).toHaveCount(0);
+}
+
+async function openDevices(page: Page) {
+  await page.getByRole('button', { name: 'Devices', exact: true }).filter({ visible: true }).first().click();
+  return page.getByRole('dialog', { name: 'Devices' });
 }
 
 const last = (asks: Ask[]): Ask => asks[asks.length - 1]!;
@@ -281,7 +289,10 @@ test('a late mix leaves the music on another device alone', async ({ browser, co
 
   // The mix was for the kitchen, so it does not start here either.
   late = await startMix(page, asks);
-  await page.getByRole('button', { name: 'Local', exact: true }).filter({ visible: true }).first().click();
+  const devices = await openDevices(page);
+  await devices.getByRole('button', { name: 'More for This browser' }).click();
+  await page.getByRole('menuitem', { name: /^Stop controlling / }).click();
+  await page.keyboard.press('Escape');
   await late.reply(142, 'Paper Boats');
   await expect(main(page)).toHaveAccessibleName('Play mix');
   await page.waitForTimeout(1500);

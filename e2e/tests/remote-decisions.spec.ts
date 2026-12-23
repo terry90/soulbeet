@@ -180,7 +180,7 @@ const row = (page: Page, name: string | RegExp) => devices(page).getByRole('list
 
 /** Opens Devices from the player. */
 async function openDevices(page: Page) {
-  await page.getByRole('button', { name: 'Connect devices' }).click();
+  await page.getByRole('button', { name: 'Devices', exact: true }).click();
   await expect(devices(page)).toBeVisible();
 }
 
@@ -418,7 +418,47 @@ test('the music comes to this window and goes back with one message each, and ne
     expect(roomThere.moves).toEqual([]);
     await page.keyboard.press('Escape');
     await expect(devices(page)).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Connect devices' })).toBeFocused();
+    await expect(page.getByRole('button', { name: 'Devices', exact: true })).toBeFocused();
+  } finally {
+    await kitchen.close();
+  }
+});
+
+test('Devices works with the keyboard alone, closes with a click beside it, and leaves the player of a phone open', async ({ baseURL, browser, context, page }) => {
+  const { kitchen, there } = await openTwoWindows(browser, context, page, baseURL!);
+  const button = page.getByRole('button', { name: 'Devices', exact: true }).filter({ visible: true });
+  try {
+    await strip(page).focus();
+    await page.keyboard.press('Enter');
+    await expect(devices(page)).toBeVisible();
+    await expect(async () => {
+      await page.keyboard.press('Tab');
+      await expect(row(page, 'This browser')).toBeFocused({ timeout: 100 });
+    }).toPass({ intervals: [0], timeout: 5_000 });
+    await page.keyboard.press('Enter');
+    await onlyHeardIn(page, there);
+    await expect(row(page, 'Another browser')).toBeFocused();
+    await devices(page).getByRole('button', { name: 'Rename this device' }).press('Enter');
+    await page.keyboard.press('Escape');
+    await expect(devices(page).getByRole('button', { name: 'Rename this device' })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(devices(page)).toHaveCount(0);
+    await expect(button, 'the line that opened it is gone').toBeFocused();
+
+    await openDevices(page);
+    await page.mouse.click(300, 300);
+    await expect(devices(page)).toHaveCount(0);
+
+    await page.setViewportSize({ width: 390, height: 664 });
+    await page.getByRole('button', { name: 'Expand Now Playing' }).filter({ visible: true }).first().click();
+    const nowPlaying = page.getByRole('dialog', { name: 'Now Playing' });
+    await nowPlaying.getByRole('button', { name: 'Devices', exact: true }).click();
+    await expect(devices(page)).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(devices(page)).toHaveCount(0);
+    await expect(nowPlaying).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(nowPlaying).toHaveCount(0);
   } finally {
     await kitchen.close();
   }
