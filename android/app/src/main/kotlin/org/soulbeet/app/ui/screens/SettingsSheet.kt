@@ -84,6 +84,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -93,6 +94,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
@@ -380,8 +382,12 @@ fun SettingsSheet(
                                 NotificationSettings(
                                     loaded = state.shareNotificationPreferenceLoaded,
                                     enabled = state.shareNotificationsEnabled,
-                                    permissionGranted = hasOsNotificationPermission && appAlertsEnabled && !channelBlocked,
-                                    canRequest = canRequestNotificationRuntimePermission,
+                                    block = when {
+                                        hasOsNotificationPermission && appAlertsEnabled ->
+                                            if (channelBlocked) AlertBlock.CHANNEL else AlertBlock.NONE
+                                        canRequestNotificationRuntimePermission -> AlertBlock.NOT_ASKED
+                                        else -> AlertBlock.APP
+                                    },
                                     requestPermission = if (channelBlocked && appAlertsEnabled) {
                                         openChannelSettings
                                     } else {
@@ -694,6 +700,8 @@ internal fun SettingsToggle(
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    /** Whatever [subtitle] can change to. The rows below stay when it does. */
+    roomFor: List<String> = emptyList(),
 ) {
     val colors = LocalSoulbeetColors.current
     Column(
@@ -713,7 +721,12 @@ internal fun SettingsToggle(
                 colors = settingsSwitchColors(),
             )
         }
-        if (subtitle != null) SettingsDetail(subtitle)
+        if (subtitle != null) {
+            Box {
+                roomFor.forEach { Box(Modifier.alpha(0f).clearAndSetSemantics {}) { SettingsDetail(it) } }
+                SettingsDetail(subtitle)
+            }
+        }
     }
 }
 
@@ -1090,12 +1103,15 @@ internal fun Appearance(state: AppUiState, onToggleOled: (Boolean) -> Unit, onSe
     )
 }
 
+/** What keeps Android from showing an alert. */
+internal enum class AlertBlock { NONE, NOT_ASKED, APP, CHANNEL }
+
 @Composable
-private fun NotificationSettings(
+internal fun NotificationSettings(
     loaded: Boolean,
     enabled: Boolean,
-    permissionGranted: Boolean,
-    canRequest: Boolean,
+    block: AlertBlock,
+    /** Asks for the permission, or opens the settings that hold it back. */
     requestPermission: () -> Unit,
     onToggle: (Boolean) -> Unit,
     openChannel: () -> Unit,
@@ -1114,31 +1130,33 @@ private fun NotificationSettings(
             onFocusRestored()
         }
     }
+    val isHeldBack = block == AlertBlock.APP || block == AlertBlock.CHANNEL
+    val details = listOf(
+        R.string.android_settings_share_notifs_sub,
+        R.string.android_settings_notif_perm_blocked,
+        R.string.android_settings_notif_channel_blocked,
+    ).map { stringResource(it) }
     SettingsToggle(
-        stringResource(R.string.android_settings_share_notifs),
-        null,
-        enabled,
+        title = stringResource(R.string.android_settings_share_notifs),
+        subtitle = when (block) {
+            AlertBlock.NONE, AlertBlock.NOT_ASKED -> details[0]
+            AlertBlock.APP -> details[1]
+            AlertBlock.CHANNEL -> details[2]
+        },
+        checked = enabled && block == AlertBlock.NONE,
         onCheckedChange = {
-            onToggle(it)
-            if (it && !permissionGranted && canRequest) requestPermission()
+            if (enabled != it) onToggle(it)
+            if (it && block != AlertBlock.NONE) requestPermission()
         },
         modifier = Modifier.focusRequester(focus),
+        roomFor = details,
     )
-    if (enabled && !permissionGranted) {
-        SettingsDetail(
-            stringResource(
-                if (canRequest) R.string.android_settings_notif_perm_ask else R.string.android_settings_notif_perm_blocked,
-            ),
-            error = true,
-        )
-        SettingsButton(
-            if (canRequest) R.string.android_settings_allow_notifs else R.string.android_settings_open_android_settings,
-            requestPermission,
-        )
-    }
+    // One row for both, so the rows below stay when the listener comes back from Android's settings.
     SettingsLinkRow(
-        title = stringResource(R.string.android_settings_notif_sound),
-        onClick = openChannel,
+        title = stringResource(
+            if (isHeldBack) R.string.android_settings_open_android_settings else R.string.android_settings_notif_sound,
+        ),
+        onClick = if (isHeldBack) requestPermission else openChannel,
     )
 }
 

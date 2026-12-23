@@ -143,13 +143,14 @@ import org.soulbeet.app.ui.screens.ContainerDetailSheet
 import org.soulbeet.app.ui.screens.DiscoverScreen
 import org.soulbeet.app.ui.screens.DiscoveryMixSettings
 import org.soulbeet.app.ui.screens.DownloadOptionsSheet
-import org.soulbeet.app.ui.screens.ForegroundShareBannerCard
 import org.soulbeet.app.ui.screens.HomeScreen
 import org.soulbeet.app.ui.screens.LibraryScreen
 import org.soulbeet.app.ui.screens.LinkDeviceSheet
+import org.soulbeet.app.ui.screens.LiveShareCard
 import org.soulbeet.app.ui.screens.MixDetailSheet
 import org.soulbeet.app.ui.screens.MoodBar
-import org.soulbeet.app.ui.screens.NotificationsInboxSheet
+import org.soulbeet.app.ui.screens.NotificationActions
+import org.soulbeet.app.ui.screens.NotificationsSheet
 import org.soulbeet.app.ui.screens.NowPlayingSheet
 import org.soulbeet.app.ui.screens.QueueActions
 import org.soulbeet.app.ui.screens.OnboardingScreen
@@ -340,11 +341,12 @@ private fun MainStudioShell(
     val hasMiniPlayer = state.effectivePlayback.currentTrackId != null || state.isRemoteControlling
     val sourcePick by viewModel.sourcePicks.shown.collectAsStateWithLifecycle()
     val pickNotice by viewModel.sourcePicks.notice.collectAsStateWithLifecycle()
+    val shareInbox by viewModel.shareInbox.state.collectAsStateWithLifecycle()
     val viewTransfers = { viewModel.setShowTransfersSheet(true) }
     val hasOpenOverlay = vibeStudioState.hasOpenModal ||
         sourcePick != null ||
         state.sharedBatch.isOpen ||
-        state.notificationsInbox.isOpen ||
+        shareInbox.isOpen ||
         state.shareHistory.isOpen ||
         state.shareSheet != null ||
         state.albumDeletion != null ||
@@ -373,7 +375,7 @@ private fun MainStudioShell(
                 if (state.showTransfersSheet) viewModel.setShowTransfersSheet(false) else viewModel.sourcePicks.hide()
             state.addToPlaylist != null -> viewModel.dismissAddToPlaylist()
             state.sharedBatch.isOpen -> viewModel.closeSharedBatch()
-            state.notificationsInbox.isOpen -> viewModel.closeNotificationsInbox()
+            shareInbox.isOpen -> viewModel.shareInbox.close()
             state.shareHistory.isOpen -> viewModel.closeShareHistory()
             state.shareSheet != null -> if (!state.shareSheet.isSubmitting) viewModel.closeShareSheet()
             state.albumEditions != null -> viewModel.dismissAlbumEditions()
@@ -403,13 +405,13 @@ private fun MainStudioShell(
             SoulbeetTopAppBar(
                 title = stringResource(state.selectedTab.labelRes()),
                 offlineOnly = state.config.offlineOnly,
-                unreadNotifications = state.unreadNotificationCount,
+                unreadNotifications = shareInbox.inbox.unread,
                 activeTransfers = state.activeTransfersCount,
                 needsAttentionTransfers = state.needsAttentionTransfersCount,
                 showConnectAction = !state.config.offlineOnly && (state.isRemoteControlling || hasSiblingConnectDevices),
                 isRemoteControlling = state.isRemoteControlling,
                 onOpenConnect = { viewModel.setShowConnectSheet(true) },
-                onOpenNotifications = viewModel::openNotificationsInbox,
+                onOpenNotifications = viewModel.shareInbox::open,
                 onOpenTransfers = { viewModel.setShowTransfersSheet(true) },
                 onToggleOffline = viewModel::toggleOfflineOnly,
                 onOpenSettings = { viewModel.setShowSettingsSheet(true) },
@@ -1104,18 +1106,21 @@ private fun MainStudioShell(
         )
     }
 
-    if (state.notificationsInbox.isOpen) {
-        NotificationsInboxSheet(
-            inboxState = state.notificationsInbox,
-            unreadCount = state.unreadNotificationCount,
+    if (shareInbox.isOpen) {
+        NotificationsSheet(
+            inbox = shareInbox.inbox,
+            offlineOnly = state.config.offlineOnly,
             artAuthority = viewModel.artAuthority,
             notice = state.notice,
             onDismissNotice = viewModel::dismissNotice,
-            onDismiss = viewModel::closeNotificationsInbox,
-            onRefresh = { viewModel.refreshNotifications(forceList = true) },
-            onMarkAllRead = viewModel::markAllNotificationsRead,
-            onOpenNotification = viewModel::openNotification,
-            onDismissNotification = viewModel::dismissNotification,
+            actions = NotificationActions(
+                close = viewModel.shareInbox::close,
+                markAllRead = viewModel.shareInbox::markAllRead,
+                retry = viewModel.shareInbox::retry,
+                open = viewModel::openNotification,
+                dismiss = viewModel.shareInbox::dismiss,
+                goOnline = { if (state.config.offlineOnly) viewModel.toggleOfflineOnly() },
+            ),
         )
     }
 
@@ -1154,11 +1159,11 @@ private fun MainStudioShell(
         )
     }
 
-    if (!hasOpenOverlay && state.foregroundShareBanner == null) {
+    if (!hasOpenOverlay && shareInbox.card == null) {
         FloatingNotice(state.notice, viewModel::dismissNotice)
     }
 
-    state.foregroundShareBanner?.let { banner ->
+    shareInbox.card?.let { live ->
         Popup(
             alignment = Alignment.TopCenter,
             properties = PopupProperties(
@@ -1168,11 +1173,7 @@ private fun MainStudioShell(
                 clippingEnabled = false,
             ),
         ) {
-            ForegroundShareBannerCard(
-                banner = banner,
-                onOpen = viewModel::onClickForegroundShareBanner,
-                onDismiss = viewModel::dismissForegroundShareBanner,
-            )
+            LiveShareCard(live, onOpen = viewModel::openShareCard, onDismiss = viewModel.shareInbox::hideCard)
         }
     }
 }
@@ -1269,7 +1270,6 @@ internal fun SoulbeetTopAppBar(
                                 Icons.Rounded.NotificationsNone
                             },
                             contentDescription = notifDescription,
-                            tint = if (hasUnread) colors.leafText else colors.textSecondary,
                             modifier = Modifier.align(Alignment.Center),
                         )
                         if (hasUnread) {
@@ -1281,7 +1281,6 @@ internal fun SoulbeetTopAppBar(
                                     .heightIn(min = 16.dp)
                                     .widthIn(min = 16.dp)
                                     .clip(SoulbeetShapes.full)
-                                    .background(colors.leafSolid)
                                     .border(1.dp, colors.canvas, SoulbeetShapes.full)
                                     .padding(horizontal = 4.dp, vertical = 1.dp)
                                     .clearAndSetSemantics {},
@@ -1289,7 +1288,6 @@ internal fun SoulbeetTopAppBar(
                                 Text(
                                     text = notifBadgeText,
                                     style = type.monoXs.copy(fontSize = 9.sp, lineHeight = 11.sp),
-                                    color = colors.leafInk,
                                     maxLines = 1,
                                     softWrap = false,
                                 )

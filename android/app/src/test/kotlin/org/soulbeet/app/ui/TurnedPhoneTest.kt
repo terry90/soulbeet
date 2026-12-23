@@ -42,17 +42,18 @@ import org.soulbeet.app.ContainerDetailUi
 import org.soulbeet.app.ContainerKind
 import org.soulbeet.app.DiscoveryMixState
 import org.soulbeet.app.FakeSourcePick
+import org.soulbeet.app.Inbox
 import org.soulbeet.app.LibraryCategory
 import org.soulbeet.app.MainActivity
 import org.soulbeet.app.MainViewModel
 import org.soulbeet.app.MatchPickerUiState
 import org.soulbeet.app.MixDetailUi
-import org.soulbeet.app.NotificationsInboxUiState
 import org.soulbeet.app.PlaylistAddition
 import org.soulbeet.app.RemoteAlbumDetailUi
 import org.soulbeet.app.RemoteArtistDetailUi
 import org.soulbeet.app.SaveQueueUi
 import org.soulbeet.app.ShareHistoryUiState
+import org.soulbeet.app.ShareInboxUi
 import org.soulbeet.app.ShareSheetUiState
 import org.soulbeet.app.ShareTarget
 import org.soulbeet.app.SharedBatchUiState
@@ -579,10 +580,14 @@ internal class TurnedPhoneTest(private val opened: Opened, private val text: Flo
                 stays("Shared 19")
             },
             Opened("the notifications") {
-                val news = List(20) {
-                    FfiUserNotification("$it", "share", "News $it", "Shared by Jo", null, "2026-03-05T13:30:00Z", null)
+                val news = (19 downTo 0).fold(Inbox()) { inbox, nth ->
+                    val message = FfiUserNotification(
+                        "$nth", "share", "News $nth", "Shared by Jo", null, "2026-03-05T13:30:00Z", null,
+                    )
+                    inbox.arrived(message).first
                 }
-                signedIn { copy(notificationsInbox = NotificationsInboxUiState(isOpen = true, items = news)) }
+                signedIn()
+                part("shareInbox", ShareInboxUi(news, isOpen = true), "current")
                 stays("News 19")
             },
             Opened("the songs that were shared") {

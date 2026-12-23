@@ -4,6 +4,20 @@
     <string name="activity_err_load_shares">Could not load shared music history</string>
     <string name="activity_shares_no_server">No server connected</string>
     <string name="activity_shares_offline_hint">Turn this mode off to load shared music history from your server.</string>
+    <plurals name="android_age_days">
+        <item quantity="one">%1$d day ago</item>
+        <item quantity="other">%1$d days ago</item>
+    </plurals>
+    <plurals name="android_age_hours">
+        <item quantity="one">%1$d hour ago</item>
+        <item quantity="other">%1$d hours ago</item>
+    </plurals>
+    <plurals name="android_age_minutes">
+        <item quantity="one">%1$d min ago</item>
+        <item quantity="other">%1$d min ago</item>
+    </plurals>
+    <string name="android_age_now">just now</string>
+    <string name="android_age_yesterday">yesterday</string>
     <string name="android_app_metadata_loading">Track metadata is still loading</string>
     <string name="android_app_tap_play_remote">Tap any track to play on %1$s</string>
     <string name="android_app_transfers_active_cd">Server transfers: %1$s active</string>
@@ -58,7 +72,6 @@
     <string name="android_common_unknown_artist">Unknown artist</string>
     <string name="android_common_untitled_track">Untitled track</string>
     <string name="android_common_use">Use</string>
-    <string name="android_common_view">View</string>
     <string name="android_comp_acquire_upper">ACQUIRE</string>
     <string name="android_comp_acquiring_upper">ACQUIRING...</string>
     <string name="android_comp_available_offline_cd">Available offline</string>
@@ -569,7 +582,6 @@
     <string name="android_settings_accept_shares_sub">Let others in your household send music to your library.</string>
     <string name="android_settings_account_summary">Server and sign-out</string>
     <string name="android_settings_advanced_summary">History, volume and queue</string>
-    <string name="android_settings_allow_notifs">Allow notifications</string>
     <string name="android_settings_auto_controls">Android Auto shortcut</string>
     <string name="android_settings_auto_controls_sub">1★ &amp; Skip can delete the song when one-star deletion is on. On a new pick this button is Drop. There is no Undo in the car, the notification or the widget.</string>
     <string name="android_settings_auto_download">Automatic downloads</string>
@@ -638,7 +650,7 @@
     <string name="android_settings_mixes_offline">Go online to change Discovery mixes.</string>
     <string name="android_settings_no_changes">No changes in Advanced</string>
     <string name="android_settings_no_matches">No matching settings</string>
-    <string name="android_settings_notif_perm_ask">Allow notifications to receive shared music alerts.</string>
+    <string name="android_settings_notif_channel_blocked">“Shared Music” is turned off in Android’s settings.</string>
     <string name="android_settings_notif_perm_blocked">Android is blocking alerts from Soulbeet.</string>
     <string name="android_settings_notif_sound">Sound and vibration</string>
     <string name="android_settings_notif_sound_cd">Open notification sound and style settings</string>
@@ -704,7 +716,6 @@
     <string name="android_share_badge_migrated">Migrated</string>
     <string name="android_share_cannot_album">Cannot share this album</string>
     <string name="android_share_cannot_track">Cannot share this track</string>
-    <string name="android_share_checking_shared">Checking for shared music...</string>
     <string name="android_share_clear_all">Clear all</string>
     <string name="android_share_connect_to_view">Connect to your server to view shared music.</string>
     <string name="android_share_count_existing_upper">%1$d EXISTING</string>
@@ -713,7 +724,6 @@
     <string name="android_share_dir_received">Received</string>
     <string name="android_share_dir_sent">Sent</string>
     <string name="android_share_dismiss_banner_cd">Dismiss notification banner</string>
-    <string name="android_share_dismiss_notif_cd">Dismiss notification</string>
     <string name="android_share_empty_all">No shared tracks yet</string>
     <string name="android_share_empty_all_hint">Tap Share on a track or album to share it with someone in your household.</string>
     <string name="android_share_empty_received">No received shares yet</string>
@@ -723,14 +733,12 @@
     <string name="android_share_finishing_library">Finishing up in your library...</string>
     <string name="android_share_from_user">From %1$s</string>
     <string name="android_share_has_of_total">Has %1$s of %2$s</string>
-    <string name="android_share_inbox_empty_body">When someone in your household shares music with you, it will appear here.</string>
     <string name="android_share_ineligible_fallback">This item is not eligible for sharing from your personal library.</string>
     <string name="android_share_load_error">Could not load shared music.</string>
     <string name="android_share_loading_history">Loading share history...</string>
     <string name="android_share_loading_recipients">Loading household recipients...</string>
     <string name="android_share_loading_shared">Loading shared music...</string>
     <string name="android_share_looking_up">Looking up shared link...</string>
-    <string name="android_share_mark_all_read">Mark all read</string>
     <string name="android_share_migrated_note">Migrated from legacy folder</string>
     <string name="android_share_no_longer_in_lib">No longer in your library</string>
     <string name="android_share_no_recipients">Other users need a library folder and incoming shares enabled.</string>
@@ -738,7 +746,6 @@
     <string name="android_share_preview_cd">Preview shared music</string>
     <string name="android_share_recipients_upper">HOUSEHOLD RECIPIENTS</string>
     <string name="android_share_refresh_history_cd">Refresh share history</string>
-    <string name="android_share_refresh_notifs_cd">Refresh notifications</string>
     <string name="android_share_result_done">Share completed</string>
     <string name="android_share_result_existing">Already in recipient library</string>
     <string name="android_share_result_failed">Share failed</string>
@@ -1066,6 +1073,44 @@
     <string name="modal_saving">Saving...</string>
     <string name="modal_select_all">Select all</string>
     <string name="modal_undo">Undo</string>
+    <string name="notifications_album_fallback">Album</string>
+    <string name="notifications_dismiss">Dismiss</string>
+    <string name="notifications_dismiss_failed">Couldn’t dismiss it.</string>
+    <string name="notifications_empty_subtitle">Songs and albums shared with you will show up here.</string>
+    <string name="notifications_empty_title">All caught up</string>
+    <string name="notifications_load_failed">Couldn’t load your notifications</string>
+    <string name="notifications_load_failed_hint">Check your connection and try again.</string>
+    <string name="notifications_loading">Loading notifications…</string>
+    <string name="notifications_mark_all_failed">Couldn’t mark all as read.</string>
+    <string name="notifications_mark_all_read">Mark all read</string>
+    <string name="notifications_mark_failed">Couldn’t mark it as read.</string>
+    <string name="notifications_marked">All notifications marked as read.</string>
+    <string name="notifications_marking">Marking…</string>
+    <string name="notifications_refresh_failed">Couldn’t refresh the list.</string>
+    <string name="notifications_share_album_title">%1$s shared an album</string>
+    <plurals name="notifications_share_multi_body">
+        <item quantity="one">%2$s and %1$d more</item>
+        <item quantity="other">%2$s and %1$d more</item>
+    </plurals>
+    <string name="notifications_share_track_title">%1$s shared a song</string>
+    <plurals name="notifications_share_tracks_title">
+        <item quantity="one">%2$s shared %1$d song</item>
+        <item quantity="other">%2$s shared %1$d songs</item>
+    </plurals>
+    <string name="notifications_someone">Someone</string>
+    <plurals name="notifications_toast_new_count">
+        <item quantity="one">%1$d new notification</item>
+        <item quantity="other">%1$d new notifications</item>
+    </plurals>
+    <string name="notifications_toast_ready_to_preview">Music shared with you is ready to preview</string>
+    <plurals name="notifications_toast_shared_items">
+        <item quantity="one">%2$s shared %1$d new item</item>
+        <item quantity="other">%2$s shared %1$d new items</item>
+    </plurals>
+    <string name="notifications_unknown_artist">Unknown Artist</string>
+    <string name="notifications_unread_dot_aria">Unread</string>
+    <string name="notifications_untitled_track">Untitled Song</string>
+    <string name="notifications_view">View</string>
     <string name="player_add_to_up_next">Add to up next</string>
     <string name="player_available_offline">Available offline</string>
     <string name="player_clear_up_next">Clear up next</string>
