@@ -2,10 +2,11 @@ use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 
+use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use futures::future::{select, Either};
 use shared::download::{DiscardOutcome, DiscardPreview, DiscardReply, DiscardReport, KeptImport};
-use soulbeet_i18n::use_i18n;
+use soulbeet_i18n::{use_i18n, Translator};
 
 use super::{focus, kept_after};
 use crate::{
@@ -123,6 +124,22 @@ fn FileNames(names: Vec<String>) -> Element {
     }
 }
 
+/// Says what became of the files outside of the review.
+fn tell(notices: Notices, t: Translator, name: &str, answer: Result<DiscardReply, String>) {
+    match answer {
+        Ok(DiscardReply::Discarded(report)) => match (report.left.len(), report.deleted) {
+            (0, 0) => notices.confirm(t.downloads_discard_none_done(name)),
+            (0, deleted) => notices.confirm(t.downloads_discard_done(deleted as u64)),
+            (left, _) => notices.show(t.downloads_discard_left_title(left as u64)),
+        },
+        Ok(DiscardReply::Review(_)) => notices.show(t.downloads_discard_changed().into()),
+        Ok(DiscardReply::Gone) => notices.show(t.downloads_discard_gone().into()),
+        Ok(DiscardReply::Unsupported) => notices.show(t.downloads_discard_unsupported().into()),
+        Ok(DiscardReply::Unconfirmed) => notices.show(t.downloads_discard_unconfirmed().into()),
+        Err(reason) => notices.show(reason),
+    }
+}
+
 /// Shows exactly what a discard would delete and deletes nothing before its listener says so. It
 /// sits beside the list, so an update of the row does not take it away.
 ///
@@ -168,24 +185,30 @@ pub fn DiscardReview(
         focus(keep.peek().clone());
         step.set(Step::Deleting(preview));
         let name = name.clone();
-        spawn(async move {
+        // It goes on when the review is left, and its listener still hears how it went.
+        spawn_forever(async move {
             let answer = match select(answer, Box::pin(sleep_ms(ANSWER_WAIT_MS))).await {
                 Either::Left((answer, _)) => answer,
                 Either::Right(_) => Ok(DiscardReply::Unconfirmed),
             };
-            match answer {
-                Ok(DiscardReply::Discarded(report)) if report.left.is_empty() => {
-                    if let Some(notices) = notices {
-                        notices.confirm(match report.deleted {
-                            0 => t.downloads_discard_none_done(&name),
-                            deleted => t.downloads_discard_done(deleted as u64),
-                        });
-                    }
+            let is_left = step.try_peek().is_err();
+            let is_done = matches!(
+                &answer,
+                Ok(DiscardReply::Discarded(report)) if report.left.is_empty()
+            );
+            if is_left || is_done {
+                if let Some(notices) = notices {
+                    tell(notices, t, &name, answer);
+                }
+                if !is_left {
                     on_close.call(());
                 }
-                Ok(DiscardReply::Review(_)) => show(Step::Changed),
-                answer => show(Step::after(answer)),
+                return;
             }
+            show(match answer {
+                Ok(DiscardReply::Review(_)) => Step::Changed,
+                answer => Step::after(answer),
+            });
         });
     });
 
@@ -373,12 +396,16 @@ fn Consequences(files: Vec<String>) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::channel::oneshot;
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
 
+    type Reply = Result<DiscardReply, String>;
+
     thread_local! {
-        static ANSWERS: RefCell<VecDeque<Result<DiscardReply, String>>> =
-            const { RefCell::new(VecDeque::new()) };
+        static ANSWERS: RefCell<VecDeque<Reply>> = const { RefCell::new(VecDeque::new()) };
+        /// The answer after those, which the test gives later.
+        static HELD: Cell<Option<oneshot::Receiver<Reply>>> = const { Cell::new(None) };
         static ASKED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
         static CLOSED: Cell<bool> = const { Cell::new(false) };
     }
@@ -386,10 +413,12 @@ mod tests {
     fn answer(asked: String) -> DiscardAnswer {
         ASKED.with(|a| a.borrow_mut().push(asked));
         let next = ANSWERS.with(|a| a.borrow_mut().pop_front());
+        let held = next.is_none().then(|| HELD.take()).flatten();
         Box::pin(async move {
-            match next {
-                Some(answer) => answer,
-                None => std::future::pending().await,
+            match (next, held) {
+                (Some(answer), _) => answer,
+                (None, Some(held)) => held.await.unwrap(),
+                (None, None) => std::future::pending().await,
             }
         })
     }
@@ -424,9 +453,14 @@ mod tests {
                     item: "a".into(),
                     title: "Night Garden".into(),
                 };
+                // They count their seconds with tokio.
+                let notices = tokio::runtime::Handle::try_current().map(|_| crate::use_notices());
                 rsx! {
                     if !CLOSED.with(Cell::get) {
                         DiscardReview { target, requests, on_close: |_| CLOSED.with(|c| c.set(true)) }
+                    }
+                    if let Ok(notices) = notices {
+                        crate::FloatingNotice { notices }
                     }
                 }
             });
@@ -571,6 +605,56 @@ mod tests {
         wait_out();
         crate::click(&mut dialog.dom, close);
         assert!(CLOSED.with(Cell::get));
+    }
+
+    #[tokio::test]
+    async fn a_deletion_goes_on_without_its_review_and_says_how_it_went() {
+        let report = |deleted, left: &[&str]| DiscardReport {
+            items: vec!["a".into()],
+            deleted,
+            left: left.iter().map(|file| file.to_string()).collect(),
+        };
+        let t = Translator(soulbeet_i18n::Locale::En);
+        let files = preview("s1", &["01.flac", "02.flac"]);
+        let left = report(1, &["02.flac"]);
+        for (answer, said) in [
+            (
+                Ok(DiscardReply::Discarded(report(2, &[]))),
+                t.downloads_discard_done(2),
+            ),
+            (
+                Ok(DiscardReply::Discarded(left)),
+                t.downloads_discard_left_title(1),
+            ),
+            (
+                Ok(DiscardReply::Review(files.clone())),
+                t.downloads_discard_changed().into(),
+            ),
+            (Ok(DiscardReply::Gone), t.downloads_discard_gone().into()),
+            (
+                Ok(DiscardReply::Unconfirmed),
+                t.downloads_discard_unconfirmed().into(),
+            ),
+            (Err("Try again.".to_string()), "Try again.".into()),
+        ] {
+            let (give, held) = oneshot::channel();
+            let mut dialog = Dialog::open([Ok(DiscardReply::Review(files.clone()))]);
+            HELD.set(Some(held));
+            dialog.delete();
+            assert_eq!(dialog.asked(), ["preview a", "discard a s1"]);
+
+            CLOSED.with(|closed| closed.set(true));
+            dialog.dom.mark_all_dirty();
+            crate::settle_and_find(&mut dialog.dom, "click");
+            assert!(!dialog.html().contains("<dialog"), "{}", dialog.html());
+            give.send(answer).unwrap();
+            crate::settle_and_find(&mut dialog.dom, "click");
+            let html = dialog.html();
+            let notice = &html[html
+                .find("beet-notice-label")
+                .unwrap_or_else(|| panic!("{said}: {html}"))..];
+            assert!(notice.contains(&said), "{said}: {html}");
+        }
     }
 
     #[test]

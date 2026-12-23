@@ -168,12 +168,13 @@ struct Shared {
     focused: CopyValue<Option<Place>>,
     /// Asks something of the server for the row with this key.
     ask: Callback<(String, Asked, Request)>,
+    /// None for a list that is in sight as long as it is there.
+    is_shown: Option<Signal<bool>>,
 }
 
 /// Resolves to why the server refused, if it did.
 type Request = Pin<Box<dyn Future<Output = Result<(), String>>>>;
 
-/// `is_shown` is None for a list that is in sight as long as it is there.
 fn use_shared(is_shown: Option<Signal<bool>>) -> Shared {
     let open = use_signal(HashSet::<String>::new);
     let notices = try_use_context::<Notices>();
@@ -196,6 +197,7 @@ fn use_shared(is_shown: Option<Signal<bool>>) -> Shared {
         open,
         focused: use_hook(|| CopyValue::new(None)),
         ask,
+        is_shown,
     }
 }
 
@@ -697,7 +699,13 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
                     },
                 }
                 if !menu.is_empty() {
-                    RowMenu { title: row.title.clone(), actions: menu, stopping: stops_all, on_action: act }
+                    RowMenu {
+                        title: row.title.clone(),
+                        actions: menu,
+                        stopping: stops_all,
+                        is_shown: shared.is_shown,
+                        on_action: act,
+                    }
                 }
             }
             div { class: if wide { "pl-[56px]" } else { "" },
@@ -903,10 +911,17 @@ fn RowMenu(
     actions: Vec<TransferAction>,
     /// The server was asked to stop all it can already.
     stopping: bool,
+    is_shown: Option<Signal<bool>>,
     on_action: Callback<TransferAction>,
 ) -> Element {
     let t = use_i18n();
     let mut open = use_signal(|| false);
+    // It goes with its list.
+    use_effect(move || {
+        if is_shown.is_some_and(|shown| !shown()) {
+            open.set(false);
+        }
+    });
     let mut trigger = use_signal(|| None::<MenuTriggerRef>);
     let name = t.track_row_actions_for(&title);
     let on_pick = use_callback(move |action| {
@@ -1275,6 +1290,23 @@ mod tests {
         crate::click(&mut dom, *items.last().unwrap());
         assert_eq!(asked(), ["Discard item:Unsure.flac"]);
         assert!(!html(&dom).contains("role=\"menu\""));
+    }
+
+    #[test]
+    fn an_open_menu_goes_with_its_list() {
+        let (mut dom, clicks) = waiting(vec![kept(song("Unsure.flac", State::ImportSkipped))]);
+        crate::click(&mut dom, clicks[1]);
+        assert!(html(&dom).contains("role=\"menu\""), "{}", html(&dom));
+        let [_, mut is_shown] = PAGE.with(|page| page.borrow().unwrap());
+        for shown in [false, true] {
+            dom.in_scope(ScopeId::ROOT, || is_shown.set(shown));
+            crate::settle_and_find(&mut dom, "click");
+            assert!(
+                !html(&dom).contains("role=\"menu\""),
+                "{shown} {}",
+                html(&dom)
+            );
+        }
     }
 
     fn choose(answer: Option<Result<MatchChoices, String>>) -> (VirtualDom, ElementId) {

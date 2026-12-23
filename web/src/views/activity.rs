@@ -1131,6 +1131,18 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
         });
 
     let mut shown_job = use_signal(|| None::<String>);
+    // The windows of Imports go with it.
+    use_effect(move || {
+        if active_tab() == ActivityTab::Imports {
+            return;
+        }
+        if shown_job.peek().is_some() {
+            shown_job.set(None);
+        }
+        if *import_modal_open.peek() {
+            import_modal_open.set(false);
+        }
+    });
     let on_import_action =
         use_callback(
             move |(job_id, action): (String, TransferAction)| match action {

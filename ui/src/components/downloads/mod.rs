@@ -260,7 +260,10 @@ fn use_discard_requests(mut downloads: Panel) -> DiscardRequests {
                 let answer =
                     call_with_auth(auth, api::discard_downloads(item.clone(), scope)).await;
                 let reply = read_discard(answer)?;
-                apply_discard(&mut downloads.write(), &item, &reply);
+                // The list can be gone, as when the answer comes after signing out.
+                if let Ok(mut rows) = downloads.try_write() {
+                    apply_discard(&mut rows, &item, &reply);
+                }
                 Ok(reply)
             })
         }),
@@ -284,7 +287,7 @@ pub fn HostedTransfers(
     }));
     rsx! {
         TransfersBody { hosted: hosted.clone(), empty, is_shown }
-        TransferDialogs { hosted }
+        TransferDialogs { hosted, shown }
     }
 }
 
@@ -314,11 +317,17 @@ fn TransfersBody(
     }
 }
 
+/// They go with their list: one that is hidden while it is open leaves a page that takes no press.
 #[component]
-fn TransferDialogs(hosted: HostedList) -> Element {
+fn TransferDialogs(hosted: HostedList, shown: bool) -> Element {
     let t = use_i18n();
     let mut dialog = hosted.dialog;
-    match dialog() {
+    use_effect(use_reactive((&shown,), move |(shown,)| {
+        if !shown && dialog.peek().is_some() {
+            dialog.set(None);
+        }
+    }));
+    match dialog().filter(|_| shown) {
         Some(OpenDialog::Discard(target)) => rsx! {
             DiscardReview { target, requests: hosted.requests.discard, on_close: move |_| dialog.set(None) }
         },
@@ -557,7 +566,7 @@ pub fn TransfersDrawer(
         }
       }
       // Outside the drawer, whose Escape would close it as well.
-      TransferDialogs { hosted }
+      TransferDialogs { hosted, shown: open }
     }
 }
 
@@ -1025,17 +1034,62 @@ mod tests {
 
     thread_local! {
         static LIST: std::cell::RefCell<Option<Panel>> = const { std::cell::RefCell::new(None) };
+        /// Whether its tab, and its drawer, are in front.
+        static SHOWN: std::cell::Cell<Option<Signal<bool>>> = const { std::cell::Cell::new(None) };
     }
 
     fn inline(rows: Vec<DownloadProgress>) -> VirtualDom {
         VirtualDom::new_with_props(
             |rows: Vec<DownloadProgress>| {
                 let downloads = use_signal(|| panel(rows));
-                use_hook(|| LIST.with(|list| *list.borrow_mut() = Some(downloads)));
-                rsx! { InlineTransfers { downloads, shown: true } }
+                let shown = use_signal(|| true);
+                use_hook(|| {
+                    LIST.with(|list| *list.borrow_mut() = Some(downloads));
+                    SHOWN.set(Some(shown));
+                });
+                rsx! { InlineTransfers { downloads, shown: shown() } }
             },
             rows,
         )
+    }
+
+    fn in_drawer(rows: Vec<DownloadProgress>) -> VirtualDom {
+        VirtualDom::new_with_props(
+            |rows: Vec<DownloadProgress>| {
+                let downloads = use_signal(|| panel(rows));
+                let is_open = use_signal(|| true);
+                let return_focus_to = use_signal(|| None);
+                use_hook(|| SHOWN.set(Some(is_open)));
+                rsx! { Downloads { is_open, downloads, return_focus_to } }
+            },
+            rows,
+        )
+    }
+
+    /// One that stays open in a hidden part holds the whole page.
+    #[test]
+    fn details_go_with_the_list_they_were_opened_from() {
+        for (place, page) in [("tab", inline as fn(_) -> _), ("drawer", in_drawer)] {
+            let opened = |dom: &VirtualDom| dioxus_ssr::render(dom).contains("<dialog");
+            let fresh = || {
+                let mut dom = page(vec![row("Low Water.flac", DownloadState::InProgress)]);
+                let clicks = crate::listeners(&mut dom, "click");
+                (dom, clicks)
+            };
+            let mut dom = (0..fresh().1.len())
+                .find_map(|nth| {
+                    let (mut dom, clicks) = fresh();
+                    crate::click(&mut dom, clicks[nth]);
+                    opened(&dom).then_some(dom)
+                })
+                .expect(place);
+            let mut shown = SHOWN.get().unwrap();
+            for is_shown in [false, true] {
+                dom.in_scope(ScopeId::ROOT, || shown.set(is_shown));
+                crate::settle_and_find(&mut dom, "click");
+                assert!(!opened(&dom), "{place} {is_shown}: {}", dioxus_ssr::render(&dom));
+            }
+        }
     }
 
     fn left(dom: &VirtualDom) -> Vec<String> {

@@ -801,6 +801,106 @@ test('Enter pressed twice on the entry that opens the review keeps the files', a
   expect(deleted).toEqual([]);
 });
 
+for (const width of [390, 1280]) {
+  test.describe(`what lies over the list goes with its tab, ${width} px`, () => {
+    test.use({ viewport: { width, height: 800 }, actionTimeout: 10_000 });
+    const says = texts('en');
+    // Activity has its number in the name, before or after it.
+    const link = (page: Page, name: string) => page.getByRole('link', { name: new RegExp(`\\b${name}\\b`) }).first();
+    const dots = (page: Page) => section(page, 'needs-match').getByRole('button', { name: /^Actions for / });
+
+    /** Opens the menu of a song on Transfers, with the page of `path` before it. */
+    async function openMenu(context: BrowserContext, page: Page, path = '/activity?tab=imports'): Promise<void> {
+      (await openTransfers(context, page, path))([row('Low Water.flac', 'ImportSkipped', undecided)]);
+      await link(page, 'Activity').click();
+      await dots(page).click();
+      await expect(page.getByRole('menuitem').first()).toBeFocused();
+    }
+
+    async function openReview(page: Page): Promise<Locator> {
+      await page.route('**/api/downloads/discard-preview', (route) =>
+        route.fulfill({ json: { scope: 's1', items: ['Low Water.flac'], files: ['01.flac', '02.flac'] } }));
+      await page.getByRole('menuitem', { name: says['downloads.discard_files']! }).click();
+      const red = page.getByRole('dialog').getByRole('button', { name: 'Delete 2 files', exact: true });
+      await expect(red).toBeVisible();
+      return red;
+    }
+
+    /** Back, and what was open is not there any more, also not once the list is seen again. */
+    async function goBackAndOn(page: Page): Promise<void> {
+      const imports = page.getByRole('tab', { name: 'Imports' });
+      await page.goBack();
+      await expect(imports).toHaveAttribute('aria-selected', 'true');
+      await expect(page.locator('dialog')).toHaveCount(0);
+      await page.goForward();
+      await expect(dots(page)).toHaveAttribute('aria-expanded', 'false');
+      await expect(page.locator('dialog')).toHaveCount(0);
+      await page.goBack();
+      await expect(imports).toHaveAttribute('aria-selected', 'true');
+    }
+
+    async function pressLibrary(page: Page): Promise<void> {
+      await link(page, 'Library').click();
+      await expect(page).toHaveURL(/\/library/);
+    }
+
+    test('the menu of a row', async ({ context, page }) => {
+      await openMenu(context, page);
+      await goBackAndOn(page);
+      await pressLibrary(page);
+    });
+
+    test('the details of a download', async ({ context, page }) => {
+      await openMenu(context, page);
+      await page.getByRole('menuitem', { name: says['downloads.diag_details']! }).click();
+      await expect(page.getByRole('dialog').getByRole('heading', { name: 'Low Water' })).toBeVisible();
+      await goBackAndOn(page);
+      await pressLibrary(page);
+    });
+
+    test('the review of a deletion, which deletes nothing', async ({ context, page }) => {
+      const deleted: string[] = [];
+      page.on('request', (request) => {
+        if (request.url().endsWith('/api/downloads/discard-files')) deleted.push(request.url());
+      });
+      await openMenu(context, page);
+      await openReview(page);
+      await goBackAndOn(page);
+      await pressLibrary(page);
+      expect(deleted).toEqual([]);
+    });
+
+    for (const [name, path] of [['another tab', '/activity?tab=imports'], ['another page', '/library']] as const) {
+      for (const [outcome, left, told] of [
+        ['done', [], 'Deleted 2 downloaded files'], ['done in part', ['02.flac'], '1 file could not be deleted'],
+      ] as const) {
+        test(`a deletion goes on behind ${name}, and it is said that it is ${outcome}`, async ({ context, page }) => {
+          const held: (() => Promise<void>)[] = [];
+          await page.route('**/api/downloads/discard-files', (route) => {
+            held.push(() => route.fulfill({
+              json: { Discarded: { items: ['Low Water.flac'], deleted: 2 - left.length, left } },
+            }));
+          });
+          await openMenu(context, page, path);
+          const red = await openReview(page);
+          await page.waitForTimeout(600);
+          await red.click();
+          await expect.poll(() => held.length).toBe(1);
+          await page.goBack();
+          await expect(page.locator('dialog')).toHaveCount(0);
+          await pressLibrary(page);
+          await held[0]!();
+          await expect(page.getByRole('status').getByText(told)).toBeVisible();
+          // The list has heard it too.
+          await link(page, 'Activity').click();
+          await expect(page.getByRole('main').getByText('Low Water')).toHaveCount(0);
+          expect(held.length).toBe(1);
+        });
+      }
+    }
+  });
+}
+
 test.describe('an answer that comes after signing out', () => {
   const say = (key: string) => texts('en')[key]!;
 
