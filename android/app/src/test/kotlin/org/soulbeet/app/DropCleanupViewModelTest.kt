@@ -99,9 +99,10 @@ class DropCleanupViewModelTest {
             assertEquals(mode.name, emptySet<String>(), repo.goneSongIds.value)
 
             advanceUntilIdle()
-            waitUntil { left.isNotEmpty() }
-            assertEquals(mode.name, setOf("gone"), repo.goneSongIds.value)
-            assertEquals("it also leaves a queue that came back meanwhile", listOf("gone"), left)
+            waitUntil { vm.uiState.value.removals.isEmpty() }
+            val gone = if (mode == PendingDropMode.UnstarAndHide) emptyList() else listOf("gone")
+            assertEquals(mode.name, gone.toSet(), repo.goneSongIds.value)
+            assertEquals("$mode also leaves a queue that came back meanwhile", gone, left)
         }
     }
 
@@ -112,7 +113,7 @@ class DropCleanupViewModelTest {
         vm.mediaRepository = repo
         vm.removeTrackFromQueueAction = {}
         vm.purgeAlbumDeletionFromQueue(listOf("deleted"), protectedSongIds = setOf("hidden"))
-        assertEquals(setOf("deleted", "hidden"), repo.goneSongIds.value)
+        assertEquals("a hidden song stays", setOf("deleted"), repo.goneSongIds.value)
     }
 
     @Test
@@ -268,7 +269,7 @@ class DropCleanupViewModelTest {
     }
 
     @Test
-    fun purgeAlbumDeletionFromQueueRemovesAllRemoteIndicesDescendingWithoutTouchingLocalQueue() =
+    fun aDeletedAlbumLeavesTheControlledDeviceFromItsLastRowOnAndTheQueueHere() =
         runTest(testDispatcher) {
             val (vm, _) = newViewModel()
             val localRemoved = mutableListOf<String>()
@@ -332,7 +333,7 @@ class DropCleanupViewModelTest {
                 protectedSongIds = setOf("alb-protected-1"),
             )
 
-            assertTrue("Local queue must not be mutated when controlling remote device", localRemoved.isEmpty())
+            assertEquals("the hidden song stays here", listOf("alb-del-1", "alb-del-2"), localRemoved)
             assertFalse("Local player must not skip when controlling remote device", localSkipped)
             assertEquals(
                 listOf(
@@ -418,6 +419,8 @@ class DropCleanupViewModelTest {
     @Test
     fun aRefusedDeletionPutsTheSongBackIntoTheQueue() = runTest(testDispatcher) {
         val (vm, core) = newViewModel()
+        val repo = SoulbeetMediaRepository()
+        vm.mediaRepository = repo
         val cuts = FakeQueueCuts()
         vm.queueCuts = cuts
         val refused = object : CoreClient by core {
@@ -437,6 +440,7 @@ class DropCleanupViewModelTest {
         assertEquals(setOf("gone", "kept"), core.enqueuedMutations.map(::songOf).toSet())
         assertEquals(listOf("removal:kept"), cuts.restored)
         assertEquals(emptySet<String>(), cuts.openCuts.value)
+        assertEquals("it is in the queue behind New picks again", setOf("gone"), repo.goneSongIds.value)
     }
 
     /** Waits until [count] songs were sent. */
