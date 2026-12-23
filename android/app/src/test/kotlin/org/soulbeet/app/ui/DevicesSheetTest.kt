@@ -3,9 +3,11 @@ package org.soulbeet.app.ui
 import androidx.activity.ComponentDialog
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.SemanticsPropertyKey
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.SemanticsNodeInteraction
@@ -14,21 +16,27 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
@@ -329,6 +337,54 @@ class DevicesSheetTest {
         row("Paused · Night Bus").assertIsNotEnabled()
         turn { state.value = here.copy(connectState = without) }
         row("No longer online").assertIsNotEnabled()
+    }
+
+    @Test
+    fun noRowIsLitWhenDevicesOpensByTouch() {
+        open()
+        compose.saveScreen("devices-opened")
+        for (name in listOf("Kitchen", "Living room", "Bedroom")) row(name).assertIsNotFocused()
+        row("Kitchen").press()
+        turn { move.value = move() }
+        row("Kitchen").assertIsNotFocused()
+    }
+
+    @Test
+    @OptIn(ExperimentalTestApi::class)
+    fun theFocusStaysInTheListAfterAChoice() {
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        open()
+        fun key(key: Key) {
+            ShadowSystemClock.advanceBy(Duration.ofMillis(501))
+            compose.onNode(isFocused(), useUnmergedTree = true).performKeyInput { pressKey(key) }
+            compose.waitForIdle()
+        }
+        row("Kitchen").requestFocus()
+        key(Key.Enter)
+        compose.runOnIdle { assertEquals(listOf("move k null"), asked) }
+        turn { move.value = move() }
+        row("Kitchen").assertIsNotEnabled().assertIsFocused()
+        turn { move.value = null; state.value = here.controls("k") }
+        row("This phone").assertIsFocused()
+
+        answers = { question.value = null; move.value = move(MoveEnd("l", "Living room"), MoveEnd("k", "Kitchen")) }
+        turn { question.value = MoveQuestion(MoveEnd("l", "Living room"), nightBus) }
+        answer("Replaces Night Bus").requestFocus()
+        key(Key.Enter)
+        row("Living room").assertIsNotEnabled().assertIsFocused()
+
+        turn { move.value = move(MoveEnd("l", "Living room"), MoveEnd("k", "Kitchen"), moving = false) }
+        row("Try again").requestFocus()
+        key(Key.Enter)
+        turn { move.value = move(MoveEnd("l", "Living room"), MoveEnd("k", "Kitchen")) }
+        compose.onNode(isFocused() and hasAnyDescendant(hasText("Moving to Living room…")), useUnmergedTree = true).assertExists()
+
+        turn { move.value = null }
+        key(Key.DirectionDown)
+        val chosen = compose.onNode(isFocused(), useUnmergedTree = true).fetchSemanticsNode().id
+        val more = state.value.connectState!!.run { copy(devices = devices + device("o", "Office")) }
+        turn { state.value = state.value.copy(connectState = more).known() }
+        assertEquals("the listener has gone on", chosen, compose.onNode(isFocused(), useUnmergedTree = true).fetchSemanticsNode().id)
     }
 
     @Test

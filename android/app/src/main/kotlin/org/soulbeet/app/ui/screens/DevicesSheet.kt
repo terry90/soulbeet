@@ -3,9 +3,11 @@ package org.soulbeet.app.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -63,10 +65,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.SubcomposeLayout
@@ -79,6 +88,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.collapse
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -320,6 +330,12 @@ internal fun DevicesContent(
     // Rows that keep their last words say above them why they are off.
     val cutOff = none?.takeIf { connect == null && rows.any { !it.own } }
     val goesTo = move?.takeIf { it.isMoving }?.let { it.to?.deviceId ?: config.deviceId }
+    val focus = remember { FocusPlaces() }
+    LaunchedEffect(focus.at, standing) {
+        // The new row stands there only with the next picture.
+        withFrameNanos {}
+        focus.at?.requestFocusIfPresent()
+    }
     // Kept here, the card and the list have other places when the phone is turned.
     var draft by rememberSaveable { mutableStateOf<String?>(null) }
     val pencil = remember { FocusRequester() }
@@ -334,7 +350,7 @@ internal fun DevicesContent(
     val renaming = Renaming(
         draft = draft,
         pencil = pencil,
-        open = { draft = config.deviceName },
+        open = { focus.at = null; draft = config.deviceName },
         type = { draft = it.take(128) },
         save = { draft?.trim()?.let(actions.rename); draft = null; toPencil = true },
         cancel = { draft = null; toPencil = true },
@@ -347,6 +363,9 @@ internal fun DevicesContent(
     val card = @Composable {
         Column(
             Modifier
+                .focusRequester(focus.card)
+                .focusWhile(focus.at == focus.card)
+                .focusable()
                 .fillMaxWidth()
                 .clip(SoulbeetShapes.md)
                 .background(colors.surface)
@@ -390,7 +409,7 @@ internal fun DevicesContent(
             }
             if (waits != null) {
                 val canTry = waits.to?.let { to -> connect != null && online.any { it.deviceId == to.deviceId } } != false
-                WaitsForListener(waits.from?.let(names::short), canTry, actions, whyOff = cutOff)
+                WaitsForListener(waits.from?.let(names::short), canTry, actions, whyOff = cutOff) { focus.at = focus.card }
             } else if (cutOff != null) {
                 WhyOff(cutOff, actions.reconnect, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             }
@@ -411,6 +430,8 @@ internal fun DevicesContent(
                             arrives = goesTo == row.id,
                             disabled = goesTo != null,
                             press = press,
+                            focus = focus,
+                            place = focus.row(index),
                             renaming = renaming,
                             actions = actions,
                         )
@@ -420,7 +441,7 @@ internal fun DevicesContent(
             }
         }
     }
-    Column(Modifier.fillMaxWidth().remembersPresses(press).padding(horizontal = Outer)) {
+    Column(Modifier.fillMaxWidth().remembersPresses(press).then(focus.untilMoved).padding(horizontal = Outer)) {
         Header(onDismiss)
         Spacer(Modifier.height(8.dp))
         if (beside) {
@@ -436,6 +457,37 @@ internal fun DevicesContent(
             }
         }
         Spacer(Modifier.height(16.dp))
+    }
+}
+
+/**
+ * What was pressed may leave with its row or its question. Then what stands in its place takes the
+ * focus, or the card when nothing does.
+ */
+private class FocusPlaces {
+    val card = FocusRequester()
+    private val rows = mutableMapOf<Int, FocusRequester>()
+
+    fun row(index: Int) = rows.getOrPut(index) { FocusRequester() }
+
+    var at by mutableStateOf<FocusRequester?>(null)
+
+    /** The listener has gone on with the keys. */
+    val untilMoved = Modifier.onPreviewKeyEvent {
+        if (it.type == KeyEventType.KeyDown && it.key in MovesFocus) at = null
+        false
+    }
+}
+
+private val MovesFocus = setOf(Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight, Key.Tab)
+
+/** What has the focus keeps it, whatever becomes of it. */
+@Composable
+private fun Modifier.focusWhile(may: Boolean): Modifier {
+    var has by remember { mutableStateOf(false) }
+    return onFocusChanged { has = it.isFocused }.focusProperties {
+        // Never true: a row that is touched must not take the focus.
+        if (!may && !has) canFocus = false
     }
 }
 
@@ -723,6 +775,7 @@ private fun BoxScope.WaitsForListener(
     actions: DeviceActions,
     modifier: Modifier = Modifier,
     whyOff: NoDevices? = null,
+    onPress: () -> Unit = {},
 ) {
     val colors = LocalSoulbeetColors.current
     val stay = from?.let { stringResource(R.string.player_devices_play_on, it) } ?: stringResource(R.string.player_play_here)
@@ -731,10 +784,16 @@ private fun BoxScope.WaitsForListener(
         modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(top = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        WideButton(stay, colors.leafSolid, colors.leafInk, Modifier.weight(1f), Icons.Filled.PlayArrow, onClick = actions.stay)
+        WideButton(stay, colors.leafSolid, colors.leafInk, Modifier.weight(1f), Icons.Filled.PlayArrow) {
+            onPress()
+            actions.stay()
+        }
         if (canTry) {
             val line = BorderStroke(1.dp, colors.borderDefault)
-            WideButton(again, colors.surface, colors.textPrimary, Modifier.weight(1f), border = line, onClick = actions.tryAgain)
+            WideButton(again, colors.surface, colors.textPrimary, Modifier.weight(1f), border = line) {
+                onPress()
+                actions.tryAgain()
+            }
         } else {
             Text(
                 whyOff?.let { stringResource(it.title) }.orEmpty(), style = text(13, 18), color = colors.textSecondary,
@@ -811,9 +870,14 @@ private fun stateLine(row: DeviceRow, ownName: String, song: String?): String {
     }
 }
 
-/** One guard for the whole list. */
-private fun Modifier.pressable(press: PressPlace, enabled: Boolean, onClick: () -> Unit): Modifier =
-    clickable(enabled = enabled, role = Role.Button) { if (press.press()) onClick() }
+/** One guard for the whole list. [focused] is off as well, but holds or gets the focus. */
+@Composable
+private fun Modifier.pressable(press: PressPlace, enabled: Boolean, focused: Boolean = false, onClick: () -> Unit): Modifier =
+    semantics { if (!enabled) disabled() }
+        .focusWhile(enabled || focused)
+        .clickable(null, if (enabled) LocalIndication.current else null, role = Role.Button) {
+            if (enabled && press.press()) onClick()
+        }
 
 /** Any press in here counts as the last one, also one beside a button or on a row that is off. */
 private fun Modifier.remembersPresses(press: PressPlace): Modifier = pointerInput(press) {
@@ -841,6 +905,8 @@ private fun DeviceRowView(
     arrives: Boolean,
     disabled: Boolean,
     press: PressPlace,
+    focus: FocusPlaces,
+    place: FocusRequester,
     renaming: Renaming,
     actions: DeviceActions,
 ) {
@@ -857,6 +923,7 @@ private fun DeviceRowView(
     val intoView = remember { BringIntoViewRequester() }
     val act = {
         renaming.leave()
+        focus.at = place
         if (open) actions.closeQuestion() else actions.moveTo(row.id, null)
     }
     LaunchedEffect(open) { if (open) press.whileMoving(intoView::bringIntoView) }
@@ -892,7 +959,8 @@ private fun DeviceRowView(
                     .semantics {
                         if (open) collapse { act(); true } else if (asks && !disabled) expand { act(); true }
                     }
-                    .pressable(press, enabled = open || (row.there && !disabled), act)
+                    .focusRequester(place)
+                    .pressable(press, enabled = open || (row.there && !disabled), focused = focus.at == place, act)
                     .alpha(if (!row.there || (disabled && !arrives)) 0.45f else 1f)
                     .heightIn(min = rowHeight)
                     .padding(start = Inner, end = 36.dp, top = 4.dp, bottom = 4.dp),
@@ -922,11 +990,12 @@ private fun DeviceRowView(
                         tint = colors.textSecondary,
                         modifier = Modifier.padding(end = 10.dp).size(20.dp).alpha(if (disabled) 0.45f else 1f),
                     )
-                    row.there && (hasMusic || row.own) -> RowMenu(row, name, words, !disabled, renaming, actions)
+                    row.there && (hasMusic || row.own) ->
+                        RowMenu(row, name, words, !disabled, renaming, { focus.at = place }, actions)
                 }
             }
         }
-        if (question != null) WhichMusic(row, question.held, words, hasMusic, press, actions)
+        if (question != null) WhichMusic(row, question.held, words, hasMusic, press, { focus.at = place }, actions)
     }
 }
 
@@ -937,8 +1006,13 @@ private fun RowMenu(
     words: QuestionWords,
     enabled: Boolean,
     renaming: Renaming,
+    onChoose: () -> Unit,
     actions: DeviceActions,
 ) {
+    val control = { id: String? ->
+        onChoose()
+        actions.control(id)
+    }
     DotsMenu(
         label = stringResource(R.string.player_devices_more, name),
         title = name,
@@ -951,12 +1025,12 @@ private fun RowMenu(
         if (row.own) {
             words.elsewhere?.let {
                 val stop = stringResource(R.string.player_devices_stop_controlling, shortName(it.name))
-                MenuEntry(Icons.Outlined.Close, stop, onClick = { actions.control(null) })
+                MenuEntry(Icons.Outlined.Close, stop, onClick = { control(null) })
             }
             MenuEntry(Icons.Outlined.Edit, stringResource(R.string.player_devices_rename_this_phone), onClick = renaming.open)
         } else {
             val only = stringResource(R.string.player_devices_control_only)
-            MenuEntry(Icons.Outlined.Tune, only, onClick = { actions.control(row.id) })
+            MenuEntry(Icons.Outlined.Tune, only, onClick = { control(row.id) })
         }
     }
 }
@@ -977,13 +1051,20 @@ private fun WhichMusic(
     words: QuestionWords,
     hasMusic: Boolean,
     press: PressPlace,
+    onChoose: () -> Unit,
     actions: DeviceActions,
 ) {
     val title = (musicThere(held, null) as? MusicThere.Own)?.title
     WhichMusic(
         row, title, held.coverArtId, words,
-        move = Modifier.pressable(press, row.there && hasMusic) { actions.moveTo(row.id, held.givesWay()) },
-        stay = Modifier.pressable(press, row.there) { actions.control(row.id.takeUnless { _ -> row.own }) },
+        move = Modifier.pressable(press, row.there && hasMusic) {
+            onChoose()
+            actions.moveTo(row.id, held.givesWay())
+        },
+        stay = Modifier.pressable(press, row.there) {
+            onChoose()
+            actions.control(row.id.takeUnless { _ -> row.own })
+        },
     )
 }
 
