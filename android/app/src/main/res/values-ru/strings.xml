@@ -1995,6 +1995,7 @@
     <string name="search_state_not_confirmed">Не подтвержден</string>
     <string name="search_state_not_sent">Не отправлен</string>
     <string name="search_state_not_shared">Больше не раздается</string>
+    <string name="search_toast_no_match">Нет надежного совпадения для %1$s.</string>
     <string name="search_view_transfer">Открыть загрузку</string>
     <string name="search_view_transfers">Открыть загрузки</string>
     <string name="settings_advanced_changed">Показать изменённые настройки</string>

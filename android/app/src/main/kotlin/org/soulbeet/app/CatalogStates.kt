@@ -5,9 +5,11 @@ import org.soulbeet.core.FfiAlbum
 import org.soulbeet.core.FfiFreshness
 import org.soulbeet.core.FfiOnlineAlbumMatch
 import org.soulbeet.core.FfiOnlineTrackMatch
+import org.soulbeet.core.FfiPickTarget
 import org.soulbeet.core.FfiStanding
 import org.soulbeet.core.FfiTransferSnapshot
 import org.soulbeet.core.FfiTransferState
+import org.soulbeet.core.FfiWaiting
 
 /** What stands in the action slot of a row of the catalog. */
 sealed interface CatalogSlot {
@@ -55,6 +57,15 @@ internal class CatalogStates(private val state: AppUiState) {
         }
     }
 
+    /** What the server lists as waiting for a source, also when it was asked for before the app started. */
+    private val waiting: Map<Pair<Boolean, String?>, FfiWaiting> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        transfers.waiting.associateBy { (it.target is FfiPickTarget.Album) to it.nameKey }
+    }
+
+    fun waiting(song: FfiOnlineTrackMatch): FfiWaiting? = song.nameKey?.let { waiting[false to it] }
+
+    fun waiting(album: FfiOnlineAlbumMatch): FfiWaiting? = album.nameKey?.let { waiting[true to it] }
+
     fun of(song: FfiOnlineTrackMatch): CatalogSlot {
         val request = state.trackAcquireStates[acquireTrackKey(song)]
         val own = files(song)
@@ -71,7 +82,8 @@ internal class CatalogStates(private val state: AppUiState) {
                 is TrackAcquireState.NeedsManualChoice -> Asked.CHOOSE
                 is TrackAcquireState.Failed -> Asked.FAILED
                 is TrackAcquireState.NeedsAttention -> Asked.SENT
-                is TrackAcquireState.InLibrary, null -> Asked.NO
+                is TrackAcquireState.InLibrary -> Asked.NO
+                null -> if (waiting(song) != null) Asked.CHOOSE else Asked.NO
             },
             own = if (isLeft) FfiStanding.NotShown else own?.takeIf(shows),
             named = named(song)?.takeIf(shows),
@@ -89,7 +101,7 @@ internal class CatalogStates(private val state: AppUiState) {
                 is AlbumDownloadState.InFlight -> if (request.isSettled && (isListKnown || hasWhole)) Asked.SENT else Asked.RUNNING
                 is AlbumDownloadState.NeedsManualChoice -> Asked.CHOOSE
                 is AlbumDownloadState.Failed -> Asked.FAILED
-                null -> Asked.NO
+                null -> if (waiting(album) != null) Asked.CHOOSE else Asked.NO
             },
             own = files(album),
             named = named(album),

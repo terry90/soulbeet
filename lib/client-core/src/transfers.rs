@@ -20,6 +20,7 @@ use shared::transfers::{
     attention_count, can_stop, is_active, moved_row, song_name, song_status, transfer_cards,
     ListedSongs, LookEnd, LooksSeen, SongStatus, TransferCard, TransferRefusal,
 };
+use shared::waiting::{beside_downloads, WaitingRequest};
 use tokio::sync::{broadcast, watch, RwLock};
 use url::Url;
 
@@ -27,14 +28,17 @@ use crate::connect::http_to_ws_url;
 use crate::error::{CoreError, CoreResult};
 use crate::models::SoulbeetAuth;
 use crate::one_star::OneStarRule;
+use crate::sources::SourcesClient;
 
 mod connection;
 mod followed;
 mod pairing;
+mod waiting;
 
 use connection::{Feed, Supervisor};
 pub use followed::FollowedRequest;
 use followed::Records;
+use waiting::may_wait;
 
 /// Plain-language lifecycle state for a server transfer row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,9 +124,11 @@ pub struct TransferSnapshot {
     /// How the last look at the library ended that did not find every song, by the key of the
     /// card, since [`TransfersClient::forget_looks`].
     pub looks: HashMap<String, LookEnd>,
+    /// What waits until its listener picks a source, in the order of the list. No card is of one.
+    pub waiting: Vec<WaitingRequest>,
     /// The songs still on their way.
     pub active_count: u32,
-    /// The cards that wait for their listener.
+    /// The cards and requests that wait for their listener.
     pub needs_attention_count: u32,
 }
 
@@ -174,6 +180,8 @@ struct TransfersInner {
     unconfirmed: HashSet<String>,
     /// The requests whose end was heard of last, also those of other devices.
     ended: VecDeque<String>,
+    /// As the server listed them last.
+    waiting: Vec<WaitingRequest>,
     lists: u32,
 }
 
@@ -188,6 +196,7 @@ impl TransfersInner {
             };
         }
         let cards = transfer_cards(self.raw_rows.values());
+        let (waiting, cards) = beside_downloads(&self.waiting, cards);
         let looks = (cards.iter())
             .filter_map(|card| {
                 let (check, last) = (card.check(), card.last_check());
@@ -204,7 +213,8 @@ impl TransfersInner {
             freshness,
             lists: self.lists,
             active_count: count(items.iter().filter(|item| item.is_active).count()),
-            needs_attention_count: count(attention_count(&cards)),
+            needs_attention_count: count(attention_count(&cards) + waiting.len()),
+            waiting,
             items,
             cards,
             looks,
@@ -477,11 +487,19 @@ impl TransfersClient {
         self.records()?.of(job_id).await
     }
 
+    /// Asks the same server, which may have fewer or more to choose from after an answer.
+    pub(crate) fn sources(&self) -> SourcesClient {
+        let account = self.soulbeet_auth.clone();
+        SourcesClient::new(self.http.clone(), self.soulbeet_base_url.clone(), account)
+            .telling(self.feed.waiting_wanted.clone())
+    }
+
     fn records(&self) -> CoreResult<Records> {
         Ok(Records {
             http: self.http.clone(),
             url: self.endpoint_url("/api/downloads/diagnostics")?,
             auth: self.soulbeet_auth.clone(),
+            sources: self.sources(),
         })
     }
 
@@ -795,11 +813,19 @@ async fn hear(event: DownloadEvent, feed: &Feed, gen: u64) {
                 st.lists = st.lists.wrapping_add(1);
             })
             .await;
+            feed.want_waiting();
             return;
         }
         DownloadEvent::Progress(rows) => {
-            feed.hear_rows(gen, |st| rows.into_iter().for_each(|row| st.put(row)))
-                .await;
+            let mut has_failed = false;
+            feed.hear_rows(gen, |st| {
+                has_failed = rows.iter().any(|row| st.has_just_failed(row));
+                rows.into_iter().for_each(|row| st.put(row));
+            })
+            .await;
+            if has_failed {
+                feed.want_waiting();
+            }
             return;
         }
         DownloadEvent::Replaced {
@@ -856,6 +882,9 @@ async fn hear(event: DownloadEvent, feed: &Feed, gen: u64) {
         DownloadEvent::LibraryImport(event) => TransferEvent::LibraryImport(event),
         DownloadEvent::Build(_) | DownloadEvent::LibraryCareProgress(_) => return,
     };
+    if may_wait(&passed_on) {
+        feed.want_waiting();
+    }
     feed.pass_on(gen, passed_on);
 }
 

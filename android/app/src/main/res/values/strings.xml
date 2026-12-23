@@ -1815,6 +1815,7 @@
     <string name="search_state_not_confirmed">Couldn’t confirm</string>
     <string name="search_state_not_sent">Not sent</string>
     <string name="search_state_not_shared">Not shared</string>
+    <string name="search_toast_no_match">No confident match for %1$s.</string>
     <string name="search_view_transfer">View transfer</string>
     <string name="search_view_transfers">View transfers</string>
     <string name="settings_advanced_changed">Show changed settings</string>

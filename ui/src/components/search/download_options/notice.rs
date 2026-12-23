@@ -61,10 +61,21 @@ impl PickNotice {
 }
 
 #[component]
-pub fn PickNoticeCard(notice: PickNotice, on_view_transfers: EventHandler) -> Element {
+pub fn PickNoticeCard(
+    notice: PickNotice,
+    on_view_transfers: EventHandler,
+    /// Without it a notice only tells that no source is sure.
+    #[props(default)]
+    on_pick_source: Option<EventHandler<DownloadQuery>>,
+) -> Element {
     let t = use_i18n();
     let Some(message) = notice.message() else {
         return rsx! {};
+    };
+    let choice = message.choice.zip(on_pick_source);
+    let way = match &choice {
+        Some(_) => Some(t.downloads_pick_source()),
+        None => message.transfers.then(|| t.search_view_transfers()),
     };
     rsx! {
         div {
@@ -86,15 +97,18 @@ pub fn PickNoticeCard(notice: PickNotice, on_view_transfers: EventHandler) -> El
                 if let Some(detail) = message.detail {
                     p { class: "text-[13px] leading-[19px] text-beet-text-secondary", "{detail}" }
                 }
-                if message.transfers {
+                if let Some(way) = way {
                     button {
                         r#type: "button",
                         class: "-mt-[2px] min-h-[44px] inline-flex items-center gap-[2px] text-[14px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
                         onclick: move |_| {
                             notice.clear();
-                            on_view_transfers.call(());
+                            match choice.clone() {
+                                Some((query, on_pick)) => on_pick.call(query),
+                                None => on_view_transfers.call(()),
+                            }
                         },
-                        "{t.search_view_transfers()}"
+                        "{way}"
                         IconChevronRight { size: 16 }
                     }
                 } else {

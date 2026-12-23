@@ -2964,6 +2964,9 @@
     "context": "In the empty search field, and its spoken name",
     "android": "app"
   },
+  "search.toast_no_match": {
+    "android": "app"
+  },
   "search.placeholder_offline": {
     "slot": "input_placeholder",
     "max_chars": 24,

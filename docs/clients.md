@@ -263,6 +263,17 @@ The cloud runs the 1-tap Acquire & Play flow:
 3. Live stage events (`Acquiring -> Importing -> Indexing -> Ready`) stream over the user WebSocket, and playback starts automatically once Navidrome indexes the file.
 4. New accounts automatically look for better copies of eligible downloads. In **Settings > My Library > Download quality**, you can limit replacements to favorites and kept songs or turn them off. Music imported with **Leave files untouched** is excluded. See [automatic quality upgrades](discovery.md#automatic-quality-upgrades).
 
+### Songs that need a source
+
+Sometimes Soulbeet finds a song or an album but is not sure that any of the files is the right one. It then downloads nothing and lists the song under **Needs a source**, above everything else in Activity on desktop and in Transfers on Android. It does not matter whether you asked in Search, with **Download & play**, by sharing a link to the app or by importing a playlist. On desktop, songs of a playlist wait under **Activity > Imports** instead.
+
+- **Pick source** opens **Download options** with the files that were found. Search offers the same choice for the song.
+- The song leaves the list as soon as a source is on its way, on all your devices. If two of them pick at the same time, only the first pick is downloaded. If the download fails before it brought a file, the song waits for a source again.
+- The menu offers **Try again**, which searches once more, **Details**, and **Remove from list**, which downloads nothing.
+- The list survives a restart of the app. The server keeps it for 24 hours, as long as it keeps the files it found.
+
+The website lists the songs you asked for in the open tab and forgets them when you reload the page.
+
 ### Albums, playlists and mixes
 
 Every album, playlist and mix has **Play**, **Shuffle** and three dots for everything else. Desktop and Android add a round button that keeps the music on that device:

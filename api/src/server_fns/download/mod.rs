@@ -40,6 +40,8 @@ pub use auto_download::{
 };
 pub mod diagnostics;
 pub use diagnostics::get_job_diagnostics;
+pub mod waiting;
+pub use waiting::{dismiss_waiting, waiting_requests, waiting_sources};
 
 #[cfg(feature = "server")]
 pub mod enqueue;

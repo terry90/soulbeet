@@ -210,6 +210,7 @@ import org.soulbeet.core.FfiTransferItem
 import org.soulbeet.core.FfiTransferSnapshot
 import org.soulbeet.core.FfiTransferState
 import org.soulbeet.core.FfiUserNotification
+import org.soulbeet.core.FfiWaiting
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.AutoBrowseTree
@@ -1401,6 +1402,12 @@ class MainViewModel @JvmOverloads constructor(
      */
     private val acquireRequests = ConcurrentHashMap<String, Pair<String, TrackAcquireState.InFlight>>()
 
+    /** Songs sent from another app to the library, with their job, by their request. */
+    private val sharedRequests = ConcurrentHashMap<String, Pair<FfiOnlineTrackMatch, String?>>()
+
+    /** What waited for a source on the last list. */
+    private var lastWaiting: List<FfiWaiting> = emptyList()
+
     /** The requests whose end was heard last. It can come before the server answered the request. */
     private val heardEnds = ArrayDeque<String>()
 
@@ -2479,6 +2486,9 @@ class MainViewModel @JvmOverloads constructor(
             acquireRequestJobs.values.forEach { it.cancel() }
             acquireRequestJobs.clear()
             acquireRequests.clear()
+            sharedRequests.clear()
+            lastWaiting = emptyList()
+            askedSources?.cancel()
             givesUp.values.forEach { it.cancel() }
             givesUp.clear()
             pendingAutoDownloadEvents.clear()
@@ -2755,6 +2765,9 @@ class MainViewModel @JvmOverloads constructor(
             acquireRequestJobs.values.forEach { it.cancel() }
             acquireRequestJobs.clear()
             acquireRequests.clear()
+            sharedRequests.clear()
+            lastWaiting = emptyList()
+            askedSources?.cancel()
             givesUp.values.forEach { it.cancel() }
             givesUp.clear()
             pendingAutoDownloadEvents.clear()
@@ -3428,6 +3441,75 @@ class MainViewModel @JvmOverloads constructor(
     fun clearTransferHistory(items: List<String>) = transferCleanupController.clearHistory(items)
 
     fun dismissTransfers(items: List<String>) = transferCleanupController.dismiss(items)
+
+    /** Shows the sources that were found for a song or an album of the Transfers list. */
+    fun pickSource(waiting: FfiWaiting) = pickSource(waiting, waiting.key)
+
+    /** Asks for [waiting] once more, without the sources that were found. It plays only what was asked for to play. */
+    fun askAgain(waiting: FfiWaiting) {
+        if (isHeldByOldList()) return
+        when (val target = waiting.target) {
+            is FfiPickTarget.Song -> {
+                val plays = _uiState.value.choiceOf(waiting, waiting.key)?.second?.request?.plays != null
+                getRemoteTrack(target.asMatch(waiting.nameKey), play = plays, again = true)
+            }
+            is FfiPickTarget.Album -> downloadRemoteAlbum(target.asMatch(waiting.nameKey), again = true)
+            is FfiPickTarget.Words -> Unit
+        }
+    }
+
+    /** Takes [waiting] off the list without a download. */
+    fun dismissWaiting(waiting: FfiWaiting) {
+        val core = coreClientProvider() ?: return
+        viewModelScope.launch {
+            try {
+                withContext(ioDispatcher) { core.dismissWaiting(waiting.jobId) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showNotice(localized(R.string.errors_try_again), isError = true)
+            }
+        }
+    }
+
+    private var askedSources: Job? = null
+
+    /** A press while the sources are asked for asks nothing. */
+    private fun pickSource(waiting: FfiWaiting, key: String) {
+        val state = _uiState.value
+        if (askedSources?.isActive == true || isCatalogClosed(state.config) || isHeldByOldList()) return
+        val song = state.choiceOf(waiting, key)
+        val album = state.albumDownloadStates[key] as? AlbumDownloadState.NeedsManualChoice
+        val known = song?.second?.let { it.searchId to it.candidates } ?: album?.let { it.searchId to it.candidates }
+        val show = { searchId: String, found: List<FfiAcquireChoiceCandidate> ->
+            setShowTransfersSheet(false)
+            val reason = album?.reason ?: FfiManualReason.NoConfidentMatch
+            openDownloadOptions(SourcePickFor(song?.first ?: key, waiting.target, reason, searchId, found))
+        }
+        if (known != null && known.second.isNotEmpty()) return show(known.first, known.second)
+        val core = coreClientProvider()
+        if (core == null) {
+            showNotice(localized(R.string.search_held_connecting), isError = true)
+            return
+        }
+        val mySessionGen = sessionGen.get()
+        askedSources = viewModelScope.launch {
+            try {
+                val found = withContext(ioDispatcher) { core.waitingSources(waiting.jobId) }
+                if (sessionGen.get() != mySessionGen) return@launch
+                // Without any it was answered on another device.
+                if (found == null) {
+                    showNotice(localized(R.string.search_reason_on_its_way, waiting.title))
+                } else {
+                    show(found.searchId, found.candidates)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (sessionGen.get() == mySessionGen) showNotice(localized(R.string.errors_try_again), isError = true)
+            }
+        }
+    }
 
     fun reviewDiscard(item: String, title: String) = transferCleanupController.openReview(item, title)
 
@@ -5004,10 +5086,22 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    private suspend fun followShared(song: FfiOnlineTrackMatch, started: AcquireAndPlayOutcome.Started) {
+        val id = started.requestId.trim().ifEmpty { return }
+        sharedRequests[id] = song to started.jobId
+        started.jobId?.let { job ->
+            runCatching { coreClientProvider()?.followRequest(id, job, song.artist, song.title) }
+        }
+    }
+
     fun addSharedTrackToLibrary(track: ResolvedShareUrlUi.Track) {
         viewModelScope.launch {
             shareCaptureController
-                .addTrackToLibrary(_uiState.value.config, track) { opensTransfersFor(track.asMatch()) }
+                .addTrackToLibrary(
+                    _uiState.value.config,
+                    track,
+                    onStarted = { started -> followShared(track.asMatch(), started) },
+                ) { opensTransfersFor(track.asMatch()) }
                 ?.onSuccess { message -> showNotice(message) }
         }
     }
@@ -8218,15 +8312,18 @@ class MainViewModel @JvmOverloads constructor(
         _uiState.update { it.copy(trackAcquireStates = it.trackAcquireStates + (key to acquire)) }
     }
 
-    fun downloadRemoteAlbum(album: FfiOnlineAlbumMatch) {
+    fun downloadRemoteAlbum(album: FfiOnlineAlbumMatch) = downloadRemoteAlbum(album, again = false)
+
+    /** [again] asks also for one that waits for a source. */
+    private fun downloadRemoteAlbum(album: FfiOnlineAlbumMatch, again: Boolean) {
         val state = _uiState.value
         val cfg = state.config
         if (isCatalogClosed(cfg)) return
         val key = albumDownloadKey(album)
         when (state.catalogStates.of(album)) {
             is CatalogSlot.Getting, CatalogSlot.Ready -> return
-            CatalogSlot.Choose -> {
-                (state.albumDownloadStates[key] as? AlbumDownloadState.NeedsManualChoice)?.let { openDownloadOptions(key, it) }
+            CatalogSlot.Choose -> if (!again) {
+                openDownloadOptions(album)
                 return
             }
             is CatalogSlot.InTransfers -> {
@@ -8349,9 +8446,14 @@ class MainViewModel @JvmOverloads constructor(
     /** Lets the listener choose where [match] comes from. */
     fun openDownloadOptions(match: FfiOnlineTrackMatch) {
         val key = acquireTrackKey(match)
-        val waiting = _uiState.value.trackAcquireStates[key] as? TrackAcquireState.NeedsManualChoice
-        if (waiting != null) {
-            openDownloadOptions(key, waiting)
+        val choice = _uiState.value.trackAcquireStates[key] as? TrackAcquireState.NeedsManualChoice
+        val listed = _uiState.value.catalogStates.takeIf { it.of(match) == CatalogSlot.Choose }?.waiting(match)
+        if (listed != null && choice?.candidates.isNullOrEmpty()) {
+            pickSource(listed, key)
+            return
+        }
+        if (choice != null) {
+            openDownloadOptions(key, choice)
             return
         }
         openDownloadOptions(
@@ -8369,7 +8471,10 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     /** Asks the server for a song once, however often it is pressed, and plays it only with [play]. */
-    fun getRemoteTrack(match: FfiOnlineTrackMatch, play: Boolean) {
+    fun getRemoteTrack(match: FfiOnlineTrackMatch, play: Boolean) = getRemoteTrack(match, play, again = false)
+
+    /** [again] asks also for one that waits for a source. */
+    private fun getRemoteTrack(match: FfiOnlineTrackMatch, play: Boolean, again: Boolean) {
         val state = _uiState.value
         val cfg = state.config
         if (isCatalogClosed(cfg)) return
@@ -8382,8 +8487,8 @@ class MainViewModel @JvmOverloads constructor(
                 viewModelScope.launch { playAcquiredSongById(songId, match.title, asked) }
                 return
             }
-            CatalogSlot.Choose -> {
-                (state.trackAcquireStates[key] as? TrackAcquireState.NeedsManualChoice)?.let { openDownloadOptions(key, it) }
+            CatalogSlot.Choose -> if (!again) {
+                openDownloadOptions(match)
                 return
             }
             is CatalogSlot.InTransfers -> {
@@ -8535,6 +8640,12 @@ class MainViewModel @JvmOverloads constructor(
         // manual source picker, or show unrelated failure notices. On Ready, silently sync
         // the newly acquired track and refresh ownership.
         if (asked == null) {
+            when (val stage = event.stage) {
+                is FfiAcquireAndPlayStage.NeedsManualChoice ->
+                    sharedRequests.remove(reqId)?.let { (song, job) -> chooseForShared(song, job, stage) }
+                is FfiAcquireAndPlayStage.Ready, is FfiAcquireAndPlayStage.Failed -> sharedRequests.remove(reqId)
+                else -> Unit
+            }
             val ready = event.stage as? FfiAcquireAndPlayStage.Ready ?: return
             val mySessionGen = sessionGen.get()
             val songId = ready.navidromeSongId?.trim()?.takeIf { it.isNotEmpty() }
@@ -8622,7 +8733,9 @@ class MainViewModel @JvmOverloads constructor(
                 )
                 setTrackAcquire(key, choiceState)
                 // Without its search the news came late, and nobody waits for a sheet any more.
-                if (stage.searchId.isNotEmpty()) openDownloadOptions(key, choiceState, byItself = true)
+                if (stage.searchId.isNotEmpty()) {
+                    offerChoice(request.title) { openDownloadOptions(key, choiceState, byItself = it) }
+                }
             }
 
             // It can still be on its way, so its row leads to Transfers and offers no second download.
@@ -8646,6 +8759,33 @@ class MainViewModel @JvmOverloads constructor(
                 showNotice(why, isError = true)
             }
         }
+    }
+
+    /** A song sent from another app needs a source, and its listener may be anywhere by now. */
+    private fun chooseForShared(
+        song: FfiOnlineTrackMatch,
+        job: String?,
+        choice: FfiAcquireAndPlayStage.NeedsManualChoice,
+    ) {
+        val key = acquireTrackKey(song)
+        val request = TrackAcquireState.InFlight(
+            jobId = job,
+            artist = song.artist,
+            title = song.title,
+            album = song.album.takeIf { it.isNotBlank() },
+            recordingMbid = song.mbid.takeIf { it.isNotBlank() },
+            durationSecs = song.durationSecs.toLong().takeIf { it > 0L },
+            plays = null,
+        )
+        val state = TrackAcquireState.NeedsManualChoice(
+            searchId = choice.searchId,
+            candidates = choice.results,
+            bestScore = choice.bestScore,
+            threshold = choice.threshold,
+            request = request,
+        )
+        if (key !in _uiState.value.trackAcquireStates) setTrackAcquire(key, state)
+        tellOfChoice(song.title) { openDownloadOptions(song) }
     }
 
     internal fun onAutoDownloadEvent(
@@ -8687,7 +8827,7 @@ class MainViewModel @JvmOverloads constructor(
                     request = request,
                 )
                 setAlbumDownload(key, manual)
-                openDownloadOptions(key, manual, byItself = true)
+                offerChoice(request.albumTitle) { openDownloadOptions(key, manual, byItself = it) }
             }
 
             is FfiAutoDownloadEvent.Failed -> {
@@ -8774,6 +8914,10 @@ class MainViewModel @JvmOverloads constructor(
         snapshot: FfiTransferSnapshot,
         nowMs: Long = System.currentTimeMillis(),
     ) {
+        val waiting = snapshot.waiting
+        val gone = lastWaiting.filter { last -> waiting.none { it.jobId == last.jobId || it.key == last.key } }
+        lastWaiting = waiting
+        _uiState.update { it.withoutChoices(gone) }
         val state = _uiState.value
         if (state.trackAcquireStates.isEmpty() && state.albumDownloadStates.isEmpty()) {
             settledLists = snapshot.lists
@@ -8858,9 +9002,30 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Lets the listener choose where [album] comes from. */
     fun openDownloadOptions(album: FfiOnlineAlbumMatch) {
-        openDownloadOptions(
-            SourcePickFor(albumDownloadKey(album), FfiPickTarget.Album(album.id, album.title, album.artist)),
-        )
+        val key = albumDownloadKey(album)
+        val state = _uiState.value
+        val listed = state.catalogStates.takeIf { it.of(album) == CatalogSlot.Choose }?.waiting(album)
+        val choice = state.albumDownloadStates[key] as? AlbumDownloadState.NeedsManualChoice
+        when {
+            choice != null -> openDownloadOptions(key, choice)
+            listed != null -> pickSource(listed, key)
+            else -> openDownloadOptions(SourcePickFor(key, FfiPickTarget.Album(album.id, album.title, album.artist)))
+        }
+    }
+
+    /** Tells that nobody is sure of a source for [title], and leads to the choice from every page. */
+    private fun tellOfChoice(title: String, pick: () -> Unit) {
+        val action = NoticeAction(localized(R.string.downloads_pick_source)) {
+            dismissNotice()
+            setShowTransfersSheet(false)
+            pick()
+        }
+        postNotice(UiNotice(localized(R.string.search_toast_no_match, title), action = action), ACTION_NOTICE_DURATION_MS)
+    }
+
+    /** A page that opens by itself never takes the place of one in sight, so a notice leads to it then. */
+    private fun offerChoice(title: String, open: (byItself: Boolean) -> Unit) {
+        if (sourcePicks.shown.value == null) open(true) else tellOfChoice(title) { open(false) }
     }
 
     private fun openDownloadOptions(

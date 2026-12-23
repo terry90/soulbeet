@@ -36,6 +36,7 @@ use crate::share::{
     ShareTrackEntry,
     ShareTracksRequest, ShareTracksResponse,
 };
+use crate::source_pick::{FfiPickFound, FfiPickTarget};
 use crate::transfers::{
     error_details, map_transfer_item, FollowedRequest, TransferEvent, TransferItem,
     TransferSnapshot, TransferState,
@@ -57,6 +58,7 @@ use shared::transfers::{
     SongResult, TransferAction, TransferCard, TransferNote, TransferProblem, TransferRefusal,
     TransferSection,
 };
+use shared::waiting::{WaitingRequest, WAITING_MAIN, WAITING_MENU, WAITING_SECTION};
 use soulbeet_i18n::Translator;
 
 mod library_imports;
@@ -2986,9 +2988,69 @@ pub struct FfiTransferGroup {
     pub details: FfiTransferDetails,
     /// The items "Remove from list" takes off.
     pub removable: Vec<String>,
+    /// Set for a song or an album whose listener has to pick a source. It has no items.
+    #[uniffi(default = None)]
+    pub waiting: Option<FfiWaiting>,
+}
+
+/// What waits until a source is picked for it.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiWaiting {
+    /// Its sources are asked for by it, and it is taken off the list by it.
+    pub job_id: String,
+    pub target: FfiPickTarget,
+    /// The one of the same song or album in the catalog.
+    pub name_key: Option<String>,
 }
 
 impl FfiTransferGroup {
+    fn waiting(v: WaitingRequest, freshness: Freshness) -> Self {
+        let actions = || std::iter::once(WAITING_MAIN).chain(WAITING_MENU);
+        Self {
+            group_id: format!("waiting:{}", v.job_id),
+            batch_id: None,
+            is_album: v.is_album(),
+            title: v.title().to_string(),
+            artist: v.artist().to_string(),
+            section: WAITING_SECTION.into(),
+            notes: Vec::new(),
+            ending: None,
+            check: None,
+            percent: 0,
+            items: Vec::new(),
+            active_count: 0,
+            needs_attention_count: 1,
+            completed_count: 0,
+            kept_item: None,
+            import_sent: false,
+            lossy_service: None,
+            main: Some(WAITING_MAIN.into()),
+            menu: WAITING_MENU.map(Into::into).to_vec(),
+            held: (actions().filter(|action| !freshness.allows(*action)))
+                .map(Into::into)
+                .collect(),
+            opens_details: false,
+            details: FfiTransferDetails {
+                results: Vec::new(),
+                last_check: None,
+                service: None,
+                sources: Vec::new(),
+                size_bytes: 0,
+                speed_bps: 0.0,
+                file: None,
+                kept_in: None,
+                output: None,
+                job_id: Some(v.job_id.clone()),
+            },
+            removable: Vec::new(),
+            waiting: Some(FfiWaiting {
+                name_key: name_key(v.artist(), v.title()).map(one_key),
+                target: v.wanted.into(),
+                job_id: v.job_id,
+            }),
+        }
+    }
+
     fn of(v: TransferCard, looked: Option<LookEnd>, freshness: Freshness) -> Self {
         let items: Vec<FfiTransferItem> = (v.rows.iter())
             .map(|row| FfiTransferItem::of(&v, row, freshness))
@@ -3042,6 +3104,7 @@ impl FfiTransferGroup {
             opens_details: v.opens_details(),
             details: FfiTransferDetails::of(&v, freshness),
             removable: v.removable(),
+            waiting: None,
             group_id: v.key,
             is_album: v.is_album,
             title: v.title,
@@ -3165,11 +3228,13 @@ impl From<TransferSnapshot> for FfiTransferSnapshot {
     fn from(v: TransferSnapshot) -> Self {
         let on_its_way = OnItsWay::of(v.cards.iter().flat_map(|card| &card.rows));
         let history = history_items(&v.cards);
-        let groups: Vec<FfiTransferGroup> = (v.cards.into_iter())
-            .map(|card| {
+        let waiting = v.waiting.into_iter();
+        let waiting = waiting.map(|request| FfiTransferGroup::waiting(request, v.freshness));
+        let groups: Vec<FfiTransferGroup> = waiting
+            .chain(v.cards.into_iter().map(|card| {
                 let looked = v.looks.get(&card.key).copied();
                 FfiTransferGroup::of(card, looked, v.freshness)
-            })
+            }))
             .collect();
         Self {
             connected: v.connected,
@@ -4110,6 +4175,8 @@ impl Drop for SoulbeetCoreHandle {
 
 impl SoulbeetCoreHandle {
     fn build_from_initialized(runtime: OwnedRuntime, core: SoulbeetCore) -> Arc<Self> {
+        // The app shows no imported playlists, whose songs would wait unseen.
+        core.transfers_client().list_playlist_songs();
         let core = Arc::new(core);
         let listener: Arc<StdRwLock<Option<Arc<dyn CoreEventListener>>>> =
             Arc::new(StdRwLock::new(None));
@@ -6151,6 +6218,26 @@ impl SoulbeetCoreHandle {
             .await
     }
 
+    /// What was found for the song or album of `job_id`, or none when it waits no more.
+    pub async fn waiting_sources(&self, job_id: String) -> Result<Option<FfiPickFound>, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move {
+            let found = core.waiting_sources(&job_id).await?;
+            Ok(found.map(|found| FfiPickFound {
+                search_id: found.search_id,
+                candidates: found.groups.into_iter().map(Into::into).collect(),
+            }))
+        })
+        .await
+    }
+
+    /// Takes it off the list without a download.
+    pub async fn dismiss_waiting(&self, job_id: String) -> Result<(), FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move { Ok(core.dismiss_waiting(&job_id).await?) })
+            .await
+    }
+
     /// Makes sure that the end of a song asked for here is told, also after a break in the
     /// connection.
     pub async fn follow_request(
@@ -6411,6 +6498,54 @@ impl SoulbeetCoreHandle {
 mod tests {
     use super::*;
     use soulbeet_i18n::Locale;
+
+    #[test]
+    fn what_waits_for_a_source_comes_first_and_is_held_while_the_list_is_old() {
+        let track = shared::metadata::Track {
+            id: String::new(),
+            title: "Salt Choir".into(),
+            artist: "Nora Vance".into(),
+            album_id: None,
+            album_title: Some("Harbor".into()),
+            release_date: None,
+            duration: Some("3:34".into()),
+            mbid: None,
+            release_mbid: None,
+        };
+        let listed = |freshness| {
+            let list = TransferSnapshot {
+                freshness,
+                waiting: vec![WaitingRequest {
+                    job_id: "j1".into(),
+                    wanted: shared::download::DownloadQuery::new(vec![track.clone()]),
+                    from_playlist: false,
+                }],
+                ..TransferSnapshot::default()
+            };
+            FfiTransferSnapshot::from(list).groups.remove(0)
+        };
+        let group = listed(Freshness::Live);
+        assert_eq!(group.section, FfiTransferSection::NeedsSource);
+        assert_eq!(group.main, Some(FfiTransferAction::PickSource));
+        assert_eq!(group.details.job_id.as_deref(), Some("j1"));
+        assert!(group.held.is_empty() && group.items.is_empty());
+        let waiting = group.waiting.unwrap();
+        assert_eq!(waiting.job_id, "j1");
+        let song = FfiPickTarget::Song {
+            title: "Salt Choir".into(),
+            artist: "Nora Vance".into(),
+            album: Some("Harbor".into()),
+            recording_mbid: None,
+            seconds: Some(214),
+        };
+        assert_eq!(waiting.target, song);
+        let held = [
+            FfiTransferAction::PickSource,
+            FfiTransferAction::TryAgain,
+            FfiTransferAction::RemoveFromList,
+        ];
+        assert_eq!(listed(Freshness::Stale).held, held);
+    }
 
     #[test]
     fn matches_say_how_they_differ_in_the_language_of_the_app() {

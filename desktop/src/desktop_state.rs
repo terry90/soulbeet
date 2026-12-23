@@ -39,7 +39,7 @@ use shared::client::{
 use shared::download::{
     AcquireAndPlayEvent, AcquireAndPlayInitialStatus, AcquireAndPlayRequest,
     AcquireAndPlayResponse, AcquireAndPlayStage, AutoDownloadEvent, CurationPatch, DiscardReply,
-    DownloadableGroup, JobDiagnostics, MatchChoices, StateDomain,
+    JobDiagnostics, MatchChoices, StateDomain,
 };
 use shared::endless::{EndlessFeel, EndlessRequest, EndlessTrack, QueueItemOrigin};
 use shared::freshness::Freshness;
@@ -48,6 +48,7 @@ use shared::playlist_mix::{is_of_another, listed_mix};
 use shared::recommendation::{
     ContextualMixKind, ContextualMixSummary, CultureSteering, SteerSeasonalPackRequest,
 };
+use shared::waiting::{FoundSources, WaitingRequest};
 use tokio::sync::{broadcast, mpsc, watch};
 use ui::{
     acquire_refusal, answered_error, classify_guard_mode, classify_local_playlist_category,
@@ -91,6 +92,7 @@ mod recovery;
 mod share_inbox;
 mod session_start;
 mod silent_sync;
+mod waiting;
 
 pub use collections::{Collections, OfflineCopy, PlaylistAddition};
 use collections::OfflineWork;
@@ -103,6 +105,8 @@ pub use playlist_imports::{use_import_service, ImportNotice};
 pub use share_inbox::use_shared_songs_requests;
 use session_start::start_with_transfers;
 pub use silent_sync::SyncProblem;
+use waiting::{song_query, track_key, waiting_rows};
+pub use waiting::{NoSureSource, SongChoice};
 
 /// Authentication scheme persisted for Soulbeet server calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -2940,7 +2944,12 @@ fn acquire_rows(
     refused: &HashMap<String, RefusedAcquire>,
     on_their_way: Vec<&ActiveAcquireRequest>,
     badges: &HashMap<String, AcquireStageBadge>,
+    waiting: &[WaitingRequest],
 ) -> Vec<AcquireTransferRow> {
+    let asked_again: Vec<&RemoteCatalogTrack> = (on_their_way.iter().map(|song| &song.remote))
+        .chain(refused.values().map(|song| &song.remote))
+        .collect();
+    let waiting_rows = waiting_rows(waiting, &asked_again);
     let on_their_way = on_their_way.into_iter().map(|song| {
         let (stage, service) = match badges.get(&song.row_key) {
             Some(AcquireStageBadge::Importing | AcquireStageBadge::Indexing) => {
@@ -2958,6 +2967,7 @@ fn acquire_rows(
             stage,
             service,
             job_id: song.jobs.first().cloned(),
+            is_album: false,
         }
     });
     let mut rows: Vec<AcquireTransferRow> = (refused.iter())
@@ -2966,6 +2976,7 @@ fn acquire_rows(
             let told = (song.refusal.failure.as_ref())
                 .map(|failure| failure.message.clone())
                 .filter(|said| !said.is_empty());
+            let query = song_query(&song.remote);
             AcquireTransferRow {
                 key: key.clone(),
                 title: song.remote.title.clone(),
@@ -2975,14 +2986,16 @@ fn acquire_rows(
                     false => AcquireStage::Failed {
                         reason,
                         told,
-                        can_pick_source: false,
+                        can_pick_source: waiting.iter().any(|request| request.is_for(&query)),
                     },
                 },
                 service: None,
                 job_id: song.jobs.first().cloned(),
+                is_album: false,
             }
         })
         .chain(on_their_way)
+        .chain(waiting_rows)
         .collect();
     rows.sort_by(|a, b| (&a.title, &a.key).cmp(&(&b.title, &b.key)));
     rows
@@ -3151,7 +3164,8 @@ pub struct DesktopStudio {
     /// Songs that came since the app was started, by the key they were asked for with.
     pub acquired_tracks: Signal<HashMap<String, PlayerTrack>>,
     /// The search and what it found for songs the listener has to choose a source for.
-    pub acquire_choices: Signal<HashMap<String, (String, Vec<DownloadableGroup>)>>,
+    pub acquire_choices: Signal<HashMap<String, SongChoice>>,
+    pub no_sure_source: Signal<Option<NoSureSource>>,
     /// Songs that were last asked for without playing them, so trying again plays nothing either.
     pub downloads_only: Signal<HashSet<String>>,
     pub active_acquire_requests: Signal<HashMap<String, ActiveAcquireRequest>>,
@@ -6511,6 +6525,10 @@ impl DesktopStudio {
         }
         if *self.transfers_snapshot.peek() != told {
             self.asked_songs().leave_to(&told);
+            let before = self.transfers_snapshot.peek().waiting.clone();
+            if before != told.waiting {
+                (self.asked_songs()).follow_waiting(self.acquire_choices, &before, &told.waiting);
+            }
             self.transfers_snapshot.set(told);
         }
     }
@@ -7141,27 +7159,31 @@ impl DesktopStudio {
         self.asked_songs().in_search(key)
     }
 
-    pub fn dismiss_refused_acquire(&mut self, key: &str) {
-        self.asked_songs().dismiss(key);
-    }
-
     /// The songs without a download as rows of the Transfers list.
     pub fn acquire_rows(&self) -> Vec<AcquireTransferRow> {
         let active = self.active_acquire_requests.read();
+        let list = self.transfers_snapshot.read();
         acquire_rows(
             &self.refused_acquires.read(),
-            songs_on_their_way(&active, &self.transfers_snapshot.read()),
+            songs_on_their_way(&active, &list),
             &self.acquiring_tracks.read(),
+            &list.waiting,
         )
     }
 
     /// How many downloads and songs without one are under way, and how many wait for their listener.
     pub fn transfer_counts(&self) -> (usize, usize) {
         let list = self.transfers_snapshot.read();
-        let active = self.active_acquire_requests.read();
+        let rows = self.acquire_rows();
+        let on_their_way = (rows.iter())
+            .filter(|row| matches!(row.stage, AcquireStage::Downloading | AcquireStage::Adding))
+            .count();
+        // The list counts those that wait, also one that was asked for again since.
+        let cards_waiting =
+            (list.needs_attention_count as usize).saturating_sub(list.waiting.len());
         (
-            list.active_count as usize + songs_on_their_way(&active, &list).len(),
-            list.needs_attention_count as usize + self.refused_acquires.read().len(),
+            list.active_count as usize + on_their_way,
+            cards_waiting + rows.len() - on_their_way,
         )
     }
 
@@ -7268,15 +7290,14 @@ impl DesktopStudio {
         self.asked_songs().forget_all();
         self.acquired_tracks.write().clear();
         self.acquire_choices.write().clear();
+        self.no_sure_source.set(None);
         self.downloads_only.write().clear();
         self.auto_downloads.write().clear();
     }
 
     /// The listener has sent a source for it, so nothing is left to choose or to try again.
     pub fn song_was_sent(&mut self, track: &shared::metadata::Track) {
-        let id = Some(track.id.as_str());
-        let album = track.album_title.as_deref();
-        let key = remote_acquire_key(track.mbid.as_deref(), id, &track.artist, &track.title, album);
+        let key = track_key(track);
         self.acquire_choices.write().remove(&key);
         self.asked_songs().dismiss(&key);
         let mut stages = self.acquiring_tracks.write();
@@ -7751,7 +7772,7 @@ impl DesktopStudio {
         dioxus::core::Runtime::current().in_scope(self.core.origin_scope(), consume_context)
     }
 
-    fn is_current_core(&self, core: &Arc<SoulbeetCore>) -> bool {
+    pub fn is_current_core(&self, core: &Arc<SoulbeetCore>) -> bool {
         self.core
             .peek()
             .as_ref()
@@ -9535,10 +9556,22 @@ async fn handle_desktop_acquire_event(
         }
         Some(SongEnd::Choose) => {
             if let AcquireAndPlayStage::NeedsManualChoice { search_id, results, .. } = event.stage {
-                let found = (search_id, results);
-                studio.acquire_choices.write().insert(request.row_key, found);
+                let choice = SongChoice {
+                    query: song_query(&request.remote),
+                    found: FoundSources {
+                        search_id,
+                        groups: results,
+                    },
+                };
+                studio
+                    .acquire_choices
+                    .write()
+                    .insert(request.row_key, choice.clone());
+                let title = request.remote.title;
+                studio
+                    .no_sure_source
+                    .set(Some(NoSureSource { title, choice }));
             }
-            studio.notices.show(t.search_toast_no_match(&request.remote.title));
         }
         Some(SongEnd::Listed | SongEnd::Fail(_)) | None => {}
     }
@@ -10647,6 +10680,7 @@ fn use_studio(
         acquire_session,
         acquired_tracks,
         acquire_choices,
+        no_sure_source: use_signal(|| None),
         downloads_only,
         auto_downloads,
         albums_asked,
@@ -11262,7 +11296,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn catalog_song(title: &str) -> RemoteCatalogTrack {
+    pub(super) fn catalog_song(title: &str) -> RemoteCatalogTrack {
         RemoteCatalogTrack {
             id: title.into(),
             mbid: String::new(),
@@ -11310,7 +11344,7 @@ pub(crate) mod tests {
                 )
             })
             .collect();
-        let rows = acquire_rows(&refused, vec![], &HashMap::new());
+        let rows = acquire_rows(&refused, vec![], &HashMap::new(), &[]);
         let titles: Vec<&str> = rows.iter().map(|row| row.title.as_str()).collect();
         assert_eq!(titles, ["Amber", "Low Water"]);
         let failed = |reason: &str, told: Option<&str>| AcquireStage::Failed {
@@ -11327,7 +11361,7 @@ pub(crate) mod tests {
     }
 
     /// "Low Water" was refused before and has a row for it.
-    fn asked_songs(dom: &VirtualDom) -> AskedSongs {
+    pub(super) fn asked_songs(dom: &VirtualDom) -> AskedSongs {
         dom.in_scope(ScopeId::APP, || {
             let songs = AskedSongs {
                 badges: Signal::new(HashMap::new()),
@@ -11360,7 +11394,7 @@ pub(crate) mod tests {
     }
 
     fn stages(songs: AskedSongs) -> Vec<AcquireStage> {
-        let rows = acquire_rows(&songs.refused.peek(), vec![], &HashMap::new());
+        let rows = acquire_rows(&songs.refused.peek(), vec![], &HashMap::new(), &[]);
         rows.into_iter().map(|row| row.stage).collect()
     }
 
@@ -11455,8 +11489,15 @@ pub(crate) mod tests {
     fn asked_rows(songs: AskedSongs, list: &TransferSnapshot) -> Vec<(AcquireStage, Option<String>)> {
         let active = songs.active.peek();
         let on_their_way = songs_on_their_way(&active, list);
-        let rows = acquire_rows(&songs.refused.peek(), on_their_way, &songs.badges.peek());
-        rows.into_iter().map(|row| (row.stage, row.job_id)).collect()
+        let rows = acquire_rows(
+            &songs.refused.peek(),
+            on_their_way,
+            &songs.badges.peek(),
+            &[],
+        );
+        rows.into_iter()
+            .map(|row| (row.stage, row.job_id))
+            .collect()
     }
 
     fn acquire_stage(stage: serde_json::Value) -> AcquireAndPlayStage {

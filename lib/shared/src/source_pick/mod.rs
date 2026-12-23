@@ -1303,6 +1303,11 @@ fn place_in(placed: &[String], card: &str) -> usize {
     (placed.iter().position(|known| known == card)).unwrap_or(placed.len())
 }
 
+/// Whether two files offered for one request are the same song.
+pub fn is_same_song(one: &DownloadableItem, other: &DownloadableItem) -> bool {
+    song_key(one) == song_key(other) || Identity::of(one).is_surely(&Identity::of(other))
+}
+
 /// What one file is known by on the whole page.
 pub fn song_key(item: &DownloadableItem) -> String {
     format!("{}::{}::{}", item.backend, item.id, item.source)

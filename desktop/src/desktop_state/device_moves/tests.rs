@@ -134,6 +134,7 @@ fn use_silent_studio(player: Signal<PlayerState>) -> DesktopStudio {
         albums_asked: Signal::default(),
         acquired_tracks: Signal::default(),
         acquire_choices: Signal::default(),
+        no_sure_source: Signal::default(),
         downloads_only: Signal::default(),
         auto_downloads: Signal::default(),
         one_star,

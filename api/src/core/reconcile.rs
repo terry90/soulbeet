@@ -3757,10 +3757,17 @@ mod tests {
             Some(JobState::NeedsSourceChoice)
         );
         let claimed = ledger
-            .claim_source_choice(&UserId::new("alice"), "s1", "alice-folder", vec![], None)
+            .claim_source_choice(
+                &UserId::new("alice"),
+                "s1",
+                "alice-folder",
+                &DownloadQuery::new(vec![]),
+                vec![],
+                None,
+            )
             .await
             .unwrap();
-        assert_eq!(claimed.map(|c| c.id), Some("j1".to_string()));
+        assert_eq!(claimed.job.map(|c| c.id), Some("j1".to_string()));
     }
 
     #[tokio::test(start_paused = true)]

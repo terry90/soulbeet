@@ -236,6 +236,7 @@ class ShareCaptureController(
     suspend fun addTrackToLibrary(
         config: PersistedAppConfig,
         track: ResolvedShareUrlUi.Track,
+        onStarted: suspend (AcquireAndPlayOutcome.Started) -> Unit = {},
         isListed: suspend () -> Boolean,
     ): Result<String>? {
         _state.update { it.copy(isSubmittingAction = true, actionStatusMessage = "Adding to library...") }
@@ -255,6 +256,7 @@ class ShareCaptureController(
                 Result.success("\"${track.title}\" is already in your library.")
             }
             is AcquireAndPlayOutcome.Started -> {
+                onStarted(outcome)
                 dismiss()
                 Result.success("Added \"${track.title}\" to downloads. It will appear in your library shortly.")
             }

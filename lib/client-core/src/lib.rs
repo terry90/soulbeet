@@ -70,6 +70,7 @@ use std::time::Duration;
 use reqwest::Client;
 use shared::handoff::{CreatePairingResponse, PairingStatusResponse};
 use shared::metadata::CatalogProvider;
+use shared::waiting::FoundSources;
 use sqlx::SqlitePool;
 use tokio::sync::RwLock;
 
@@ -229,11 +230,6 @@ impl SoulbeetCore {
             config.soulbeet_base_url.clone(),
             soulbeet_auth.clone(),
         )?;
-        let sources = SourcesClient::new(
-            http.clone(),
-            config.soulbeet_base_url.clone(),
-            soulbeet_auth.clone(),
-        );
         let playlist_import =
             PlaylistImportClient::new(config.soulbeet_base_url.clone(), soulbeet_auth.clone())?;
         let notifications = NotificationsClient::new(
@@ -258,6 +254,7 @@ impl SoulbeetCore {
             )
             .with_one_star(sync.one_star.clone()),
         );
+        let sources = transfers.sources();
         let playlist_imports = PlaylistImportsClient::new(
             http.clone(),
             config.soulbeet_base_url.clone(),
@@ -1095,7 +1092,9 @@ impl SoulbeetCore {
                 "remote album download disabled in offline_only mode".into(),
             ));
         }
-        self.search.download_remote_album(album).await
+        let batch = self.search.download_remote_album(album).await?;
+        self.transfers.refresh_waiting();
+        Ok(batch)
     }
 
     pub fn sources(&self) -> CoreResult<&SourcesClient> {
@@ -1386,6 +1385,20 @@ impl SoulbeetCore {
     /// See [`TransfersClient::follow`].
     pub async fn follow_request(&self, request: FollowedRequest) {
         self.transfers.follow(request).await;
+        // Its new try takes the place of one that waits.
+        self.transfers.refresh_waiting();
+    }
+
+    /// What was found for the song or album of `job_id`, or none when it waits no more.
+    pub async fn waiting_sources(&self, job_id: &str) -> CoreResult<Option<FoundSources>> {
+        self.sources()?.waiting_sources(job_id).await
+    }
+
+    /// Takes it off the list without a download.
+    pub async fn dismiss_waiting(&self, job_id: &str) -> CoreResult<()> {
+        self.transfers
+            .dismiss_waiting(self.sources()?, job_id)
+            .await
     }
 
     pub async fn disconnect_transfers_ws(&self) {

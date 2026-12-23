@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 
 use dioxus::prelude::*;
-use shared::download::{AutoDownloadEvent, DownloadableGroup, ManualReason};
-use shared::metadata::{CatalogAlbum, CatalogTrack};
+use shared::download::{AutoDownloadEvent, DownloadQuery, DownloadableGroup, ManualReason};
+use shared::metadata::{Album, CatalogAlbum, CatalogTrack};
 use shared::search_norm::{album_dedup_key, canonical_artist_key};
 use shared::standing::{has_whole_album, Asked, OnItsWay};
 
@@ -41,6 +41,7 @@ enum Step {
 #[derive(Debug, Clone, PartialEq)]
 struct Ask {
     turn: u64,
+    album: Album,
     artist: String,
     title: String,
     batch: Option<String>,
@@ -189,6 +190,7 @@ impl AlbumAsks {
             id.clone(),
             Ask {
                 turn,
+                album: album.to_album(),
                 artist: album.artist.clone(),
                 title: album.title.clone(),
                 batch: None,
@@ -341,7 +343,15 @@ impl AlbumAsks {
                 };
                 let found = results;
                 self.set(&id, Step::Choose { search_id, found });
-                self.tell(why, false, None);
+                let album = self.asks.peek().get(&id).map(|ask| ask.album.clone());
+                self.notice.show(PickMessage {
+                    text: why,
+                    all_queued: false,
+                    detail: None,
+                    transfers: false,
+                    choice: album.map(|album| DownloadQuery::new(Vec::new()).album(album)),
+                    opened_for: None,
+                });
             }
             AutoDownloadEvent::Failed { failure, .. } => {
                 self.fail(&id, album_failure(&failure, t).to_string());
@@ -418,6 +428,7 @@ impl AlbumAsks {
             all_queued: queued,
             detail,
             transfers: queued,
+            choice: None,
             opened_for: None,
         });
     }

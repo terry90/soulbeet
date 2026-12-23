@@ -42,6 +42,7 @@ pub mod sources;
 pub(crate) mod time;
 pub mod tracks;
 pub mod vibe;
+pub mod waiting;
 pub(crate) mod weather;
 
 /// Soulful's own database failed.

@@ -1,7 +1,7 @@
 //! The one connection a list of transfers comes over: who keeps it, how long it is trusted, and
 //! what a list says of itself while there is none.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime};
 
@@ -19,6 +19,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use url::Url;
 
 use super::followed::{ask_after_each_list, Records};
+use super::waiting::keep_waiting_list;
 use super::{
     collect_newly_imported, hear, TransferEvent, TransferSnapshot, TransfersInner,
 };
@@ -96,6 +97,10 @@ pub(super) struct Feed {
     attempts: watch::Sender<Attempts>,
     /// Counts the complete lists that came.
     pub(super) lists: watch::Sender<u64>,
+    /// Counts how often somebody wanted to know which songs wait for a source.
+    pub(super) waiting_wanted: watch::Sender<u64>,
+    /// Set where the songs of an imported playlist have no list of their own.
+    playlist_songs: Arc<AtomicBool>,
     line: Arc<StdMutex<Line>>,
     /// Learns whether a change of its setting would be heard of.
     pub(super) one_star: Arc<OneStarRule>,
@@ -112,9 +117,24 @@ impl Feed {
             wanted: watch::channel(0).0,
             attempts: watch::channel(Attempts::default()).0,
             lists: watch::channel(0).0,
+            waiting_wanted: watch::channel(0).0,
+            playlist_songs: Arc::default(),
             line: Arc::new(StdMutex::new(Line::new())),
             one_star: Arc::default(),
         }
+    }
+
+    pub(super) fn want_waiting(&self) {
+        self.waiting_wanted.send_modify(|wanted| *wanted += 1);
+    }
+
+    pub(super) fn list_playlist_songs(&self) {
+        self.playlist_songs.store(true, Ordering::Relaxed);
+        self.want_waiting();
+    }
+
+    pub(super) fn lists_playlist_songs(&self) -> bool {
+        self.playlist_songs.load(Ordering::Relaxed)
     }
 
     pub(super) fn now(&self) -> u64 {
@@ -265,6 +285,7 @@ impl Supervisor {
                 () = supervise(&feed, gen, &ws_url, &records.auth, tell_first) => {}
                 () = feed.tell_time() => {}
                 () = ask_after_each_list(&feed, gen, &records) => {}
+                () = keep_waiting_list(&feed, gen, &records.sources) => {}
             }
         });
         if let Some(last) = task.replace(next) {

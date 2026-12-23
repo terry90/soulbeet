@@ -89,6 +89,32 @@ fn in_catalog(id: &str) -> bool {
     }
 }
 
+impl From<DownloadQuery> for FfiPickTarget {
+    fn from(wanted: DownloadQuery) -> Self {
+        let track = wanted.tracks.into_iter().next();
+        match (wanted.album, track) {
+            (Some(album), _) => Self::Album {
+                id: album.id,
+                title: album.title,
+                artist: album.artist,
+            },
+            (None, track) => Self::Song {
+                seconds: track.as_ref().and_then(|track| track.duration_secs()),
+                title: track
+                    .as_ref()
+                    .map(|track| track.title.clone())
+                    .unwrap_or_default(),
+                artist: track
+                    .as_ref()
+                    .map(|track| track.artist.clone())
+                    .unwrap_or_default(),
+                album: track.as_ref().and_then(|track| track.album_title.clone()),
+                recording_mbid: track.and_then(|track| track.mbid),
+            },
+        }
+    }
+}
+
 impl From<FfiPickTarget> for DownloadQuery {
     fn from(target: FfiPickTarget) -> Self {
         match target {

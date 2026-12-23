@@ -17,11 +17,11 @@ use shared::search_norm::album_dedup_key;
 use shared::standing::OnItsWay;
 use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
-    bare_album, catalog_page, use_catalog_search, use_player, AskedSong, CatalogActions,
-    CatalogAlbumPage, CatalogArtistPage, CatalogResults, CatalogSlot, CatalogSongPage, DirectSearchPage,
-    DownloadOptions, FolderCheck, IconSearch, NoticeCard, PageMiss, Pending, ReleaseKind,
-    SearchBack, SearchCommandSet, SearchField, SearchFilter, SearchHead, SearchMixes, SearchTabs,
-    StudioNavSection,
+    bare_album, catalog_page, use_catalog_search, use_player, AcquireStageBadge, AskedSong,
+    CatalogActions, CatalogAlbumPage, CatalogArtistPage, CatalogResults, CatalogSlot,
+    CatalogSongPage, CatalogState, DirectSearchPage, DownloadOptions, FolderCheck, IconSearch,
+    NoticeCard, PageMiss, Pending, ReleaseKind, SearchBack, SearchCommandSet, SearchField,
+    SearchFilter, SearchHead, SearchMixes, SearchTabs, StudioNavSection,
 };
 
 use crate::desktop_state::{
@@ -291,7 +291,11 @@ pub fn use_catalog(on_open_settings: Callback<()>) {
     let song_key = |track: &CatalogTrack| remote_track_acquire_key(&track.clone().into());
     let song_state = move |track: &CatalogTrack| {
         let key = song_key(track);
-        let asked = studio.asked_in_search(&key);
+        let asked = studio.asked_in_search(&key).or_else(|| {
+            let waiting = studio.waiting_for(&DownloadQuery::from(track.to_track()))?;
+            let waits = AcquireStageBadge::NeedsManualChoice { message: None };
+            Some((waits, Some(waiting.job_id), false))
+        });
         let asked = (asked.as_ref()).map(|(badge, job, is_unconfirmed)| AskedSong {
             badge,
             job: job.as_deref(),
@@ -306,7 +310,16 @@ pub fn use_catalog(on_open_settings: Callback<()>) {
             PageOf::Album { album: shown, tracks } if shown.id == album.id => tracks.as_deref(),
             _ => None,
         });
-        albums.state(album, songs.unwrap_or_default(), &on_its_way.read())
+        let state = albums.state(album, songs.unwrap_or_default(), &on_its_way.read());
+        let query = DownloadQuery::new(Vec::new()).album(album.to_album());
+        match state.slot {
+            // The server still knows what was asked before this page was there.
+            CatalogSlot::Get if studio.waiting_for(&query).is_some() => CatalogState {
+                slot: CatalogSlot::Choose,
+                ..state
+            },
+            _ => state,
+        }
     };
     let get_song = use_callback(move |(track, play): (CatalogTrack, bool)| {
         match song_state(&track).slot {
@@ -351,12 +364,9 @@ pub fn use_catalog(on_open_settings: Callback<()>) {
                     }
                 }
                 CatalogSlot::Choose => {
-                    let query = DownloadQuery::from(track.to_track());
-                    match studio.acquire_choices.peek().get(&key).cloned() {
-                        Some((search_id, found)) => picks.pick.open_found(&search_id, found, query),
-                        None => picks.pick.open(query, Vec::new()),
-                    }
-                    to_search();
+                    picks
+                        .pick_source
+                        .call(DownloadQuery::from(track.to_track()));
                 }
                 _ => {
                     let plays = !studio.downloads_only.peek().contains(&key);
@@ -364,16 +374,13 @@ pub fn use_catalog(on_open_settings: Callback<()>) {
                 }
             }
         }),
-        press_album: use_callback(move |album: CatalogAlbum| {
-            match (album_state(&album).slot, albums.found(&album.id)) {
-                (CatalogSlot::Ready, _) => play_album.call(album),
-                (CatalogSlot::Choose, Some((search_id, found))) => {
-                    let query = DownloadQuery::new(Vec::new()).album(album.to_album());
-                    picks.pick.open_found(&search_id, found, query);
-                    to_search();
-                }
-                _ => get_album.call(album),
+        press_album: use_callback(move |album: CatalogAlbum| match album_state(&album).slot {
+            CatalogSlot::Ready => play_album.call(album),
+            CatalogSlot::Choose => {
+                let query = DownloadQuery::new(Vec::new()).album(album.to_album());
+                picks.pick_source.call(query);
             }
+            _ => get_album.call(album),
         }),
         get_song,
         get_album,

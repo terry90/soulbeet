@@ -61,6 +61,7 @@ import org.soulbeet.core.FfiTransferDetails
 import org.soulbeet.core.FfiTransferGroup
 import org.soulbeet.core.FfiTransferItem
 import org.soulbeet.core.FfiTransferSection
+import org.soulbeet.core.FfiWaiting
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -81,6 +82,10 @@ fun TransfersSheet(
     onCheckLibrary: (items: List<String>) -> Unit,
     importActions: LibraryImportActions,
     onDiagnose: suspend (jobId: String) -> Result<FfiDiagnosis>,
+    /** For what waits for a source. */
+    onPickSource: (FfiWaiting) -> Unit = {},
+    onAskAgain: (FfiWaiting) -> Unit = {},
+    onDismissWaiting: (FfiWaiting) -> Unit = {},
     /** Asks for the list again, until the answer is there or it failed. */
     onReconnect: suspend () -> Unit = {},
     onGoOnline: () -> Unit = {},
@@ -229,6 +234,9 @@ fun TransfersSheet(
                                 stop = onStopTransfers,
                                 clearHistory = { onClearHistory(snapshot?.history.orEmpty()) },
                                 remove = onDismissTransfers,
+                                pickSource = onPickSource,
+                                askAgain = onAskAgain,
+                                dismissWaiting = onDismissWaiting,
                                 reviewDiscard = onReviewDiscard,
                                 findMatches = onFindMatches,
                                 closeMatches = onCloseMatchPicker,

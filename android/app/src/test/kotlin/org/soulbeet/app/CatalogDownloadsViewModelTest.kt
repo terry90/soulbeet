@@ -19,6 +19,8 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -27,18 +29,23 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.soulbeet.app.data.FolderCheck
 import org.soulbeet.app.data.PersistedAppConfig
+import org.soulbeet.app.data.ResolvedShareUrlUi
 import org.soulbeet.app.data.SoulbeetApiClient
 import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.core.FfiAcquireAndPlayEvent
 import org.soulbeet.core.FfiAcquireAndPlayStage
+import org.soulbeet.core.FfiAcquireChoiceCandidate
 import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiDevicePlatform
-import org.soulbeet.core.FfiTrack
 import org.soulbeet.core.FfiDownloadRefusal
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiOnlineTrackMatch
+import org.soulbeet.core.FfiPickFound
+import org.soulbeet.core.FfiPickTarget
 import org.soulbeet.core.FfiStanding
+import org.soulbeet.core.FfiTrack
+import org.soulbeet.core.FfiTransferGroup
 import org.soulbeet.core.FfiTransferProblem
 import org.soulbeet.core.FfiTransferSnapshot
 
@@ -320,6 +327,155 @@ class CatalogDownloadsViewModelTest {
         assertEquals(0, downloads())
         assertEquals(emptyList<String>(), core.askedAlbums)
         assertEquals(CatalogSlot.Getting(12), vm.albumSlot())
+    }
+
+    private val songWanted = FfiPickTarget.Song(song.title, song.artist, song.album, null, 214u)
+    private val albumWanted = FfiPickTarget.Album(album.id, album.title, album.artist)
+    private val source = FfiAcquireChoiceCandidate(
+        source = "peer", groupId = "g1", title = song.title, artist = song.artist, backend = "slskd",
+        itemCount = 1u, expectedCount = 1u, totalSize = 30_000_000uL, quality = "FLAC", score = 0.8,
+        rawItemsJson = listOf("""{"id":"tidal.flac"}"""),
+    )
+
+    private fun waits(vararg groups: FfiTransferGroup) = transferList().copy(groups = groups.toList())
+
+    /** An app that has just started, so only the server knows what waits. */
+    private suspend fun afterARestart(): MainViewModel = viewModel().also {
+        core.waitingFound["job-1"] = FfiPickFound("search-1", listOf(source))
+        core.waitingFound["job-2"] = FfiPickFound("search-2", listOf(source))
+        it.lists(waits(waitingGroup("job-1", songWanted), waitingGroup("job-2", albumWanted)))
+    }
+
+    @Test
+    fun whatWaitsForASourceOpensWithTheOnesThatWereFound() = runTest(main) {
+        val vm = afterARestart()
+        vm.setShowTransfersSheet(true)
+        val waiting = vm.uiState.value.transferSnapshot.waiting
+        repeat(2) { vm.pickSource(waiting[0]) }
+        testScheduler.advanceUntilIdle()
+        assertEquals("two presses ask once", listOf("sources job-1"), core.askedOfWaiting)
+        val opened = core.picks.opened.single()
+        assertEquals(songWanted, opened.target)
+        assertEquals(core.waitingFound["job-1"], opened.found)
+        assertFalse("the page is in front", vm.uiState.value.showTransfersSheet)
+
+        vm.sourcePicks.hide()
+        vm.pickSource(waiting[1])
+        testScheduler.advanceUntilIdle()
+        assertEquals(albumWanted, core.picks.opened.last().target)
+        assertEquals("looking downloads nothing", 0, downloads() + core.askedAlbums.size)
+    }
+
+    @Test
+    fun searchOffersTheSameChoiceAndNoSecondDownload() = runTest(main) {
+        val vm = afterARestart()
+        assertEquals(CatalogSlot.Choose, vm.uiState.value.catalogStates.of(song))
+        assertEquals(CatalogSlot.Choose, vm.albumSlot())
+        vm.getRemoteTrack(song, play = true)
+        testScheduler.advanceUntilIdle()
+        vm.sourcePicks.hide()
+        vm.downloadRemoteAlbum(album)
+        testScheduler.advanceUntilIdle()
+        assertEquals(listOf(songWanted, albumWanted), core.picks.opened.map { it.target })
+        assertEquals(0, downloads() + core.askedAlbums.size)
+    }
+
+    @Test
+    fun aChoiceMadeElsewhereIsNotOfferedAgain() = runTest(main) {
+        val vm = afterARestart()
+        val waiting = vm.uiState.value.transferSnapshot.waiting[0]
+        core.waitingFound.clear()
+        vm.pickSource(waiting)
+        testScheduler.runCurrent()
+        assertEquals(emptyList<Any>(), core.picks.opened)
+        assertEquals(
+            "Tidal Memory may be on its way. Check Transfers before you send it again.", vm.uiState.value.notice?.message,
+        )
+        vm.lists(transferList(lists = 2u))
+        assertEquals(CatalogSlot.Get, vm.uiState.value.catalogStates.of(song))
+    }
+
+    @Test
+    fun anOldListAndOfflineOnlyOfferNoChoice() = runTest(main) {
+        val vm = afterARestart()
+        val list = checkNotNull(vm.uiState.value.transferSnapshot)
+        val waiting = list.waiting[0]
+        vm.updateUiStateForTest { it.copy(transferSnapshot = list.copy(holdsRequests = true)) }
+        vm.pickSource(waiting)
+        vm.askAgain(waiting)
+        vm.updateUiStateForTest { it.copy(transferSnapshot = list, config = it.config.copy(offlineOnly = true)) }
+        vm.pickSource(waiting)
+        vm.askAgain(waiting)
+        testScheduler.advanceUntilIdle()
+        assertEquals(emptyList<String>(), core.askedOfWaiting)
+        assertEquals(emptyList<Any>(), core.picks.opened)
+        assertEquals(0, downloads())
+    }
+
+    @Test
+    fun tryAgainAsksOnceAndRemoveFromListAsksForNoDownload() = runTest(main) {
+        val vm = afterARestart()
+        val waiting = vm.uiState.value.transferSnapshot.waiting
+        repeat(2) { vm.askAgain(waiting[0]) }
+        repeat(2) { vm.askAgain(waiting[1]) }
+        waitFor("the answer") { requests.isNotEmpty() }
+        testScheduler.advanceUntilIdle()
+        assertEquals(1, downloads())
+        assertEquals("nothing plays that was only to be downloaded", false, requests.single().opt("play_now"))
+        assertEquals(listOf(album.id), core.askedAlbums)
+
+        vm.dismissWaiting(waiting[0])
+        testScheduler.advanceUntilIdle()
+        assertEquals(listOf("dismiss job-1"), core.askedOfWaiting)
+        assertEquals(1, downloads())
+    }
+
+    @Test
+    fun aChoiceLeavesSearchWithTheListItWasOn() = runTest(main) {
+        val vm = viewModel()
+        vm.pressRemoteTrack(song)
+        accepted(vm)
+        vm.onAcquireAndPlayEvent(says(FfiAcquireAndPlayStage.NeedsManualChoice("search-1", listOf(source), 0.8, 0.9)))
+        assertTrue(vm.slot() is TrackAcquireState.NeedsManualChoice)
+        vm.lists(transferList())
+        assertTrue("a list that never had it takes nothing away", vm.slot() is TrackAcquireState.NeedsManualChoice)
+        vm.lists(waits(waitingGroup("j-1", songWanted)))
+        assertTrue(vm.slot() is TrackAcquireState.NeedsManualChoice)
+        vm.lists(transferList(lists = 2u))
+        assertNull("another device answered it", vm.slot())
+    }
+
+    @Test
+    fun aMessageLeadsToTheChoiceWhereItsPageCannotOpenByItself() = runTest(main) {
+        val vm = viewModel()
+        vm.pressRemoteTrack(song)
+        accepted(vm)
+        vm.openDownloadOptions(album)
+        vm.onAcquireAndPlayEvent(says(FfiAcquireAndPlayStage.NeedsManualChoice("search-1", listOf(source), 0.8, 0.9)))
+        testScheduler.advanceTimeBy(1)
+        assertEquals("the page in sight stays", albumWanted, vm.sourcePicks.shown.value?.of?.target)
+        val notice = checkNotNull(vm.uiState.value.notice)
+        assertEquals("No confident match for Tidal Memory.", notice.message)
+        assertEquals("Pick source", notice.action?.label)
+        notice.action?.run?.invoke()
+        assertEquals(FfiPickFound("search-1", listOf(source)), core.picks.opened.last().found)
+        assertNull(vm.uiState.value.notice)
+    }
+
+    @Test
+    fun aSongSentFromAnotherAppSaysThatItNeedsASource() = runTest(main) {
+        val vm = viewModel()
+        vm.addSharedTrackToLibrary(
+            ResolvedShareUrlUi.Track("spotify", "https://open.spotify.com/track/1", song.artist, song.title),
+        )
+        waitFor("the answer") { downloads() == 1 && vm.uiState.value.notice != null }
+        vm.onAcquireAndPlayEvent(says(FfiAcquireAndPlayStage.NeedsManualChoice("search-1", listOf(source), 0.8, 0.9)))
+        val notice = checkNotNull(vm.uiState.value.notice)
+        assertEquals("No confident match for Tidal Memory.", notice.message)
+        assertEquals("nothing opens by itself", emptyList<Any>(), core.picks.opened)
+        notice.action?.run?.invoke()
+        assertEquals(FfiPickFound("search-1", listOf(source)), core.picks.opened.single().found)
+        assertEquals(1, downloads())
     }
 
     @Test

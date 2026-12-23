@@ -54,6 +54,8 @@ pub struct PickMessage {
     pub detail: Option<String>,
     /// Transfers has something to show for it.
     pub transfers: bool,
+    /// What a source can be picked for.
+    pub choice: Option<DownloadQuery>,
     /// What its page was opened for, when it comes from one.
     pub opened_for: Option<DownloadQuery>,
 }
@@ -747,6 +749,7 @@ impl PickHandle {
                     all_queued: true,
                     detail,
                     transfers: true,
+                    choice: None,
                     opened_for,
                 })
             }
@@ -756,6 +759,7 @@ impl PickHandle {
                 all_queued: false,
                 detail: Some(words::reasons(t, &result, false)),
                 transfers: result.transfers,
+                choice: None,
                 opened_for,
             }),
             (None, _) => None,

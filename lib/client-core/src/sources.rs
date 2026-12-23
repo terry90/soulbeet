@@ -12,7 +12,8 @@ use shared::download::{
 };
 use shared::failure::Failure;
 use shared::source_pick::request_failure;
-use tokio::sync::RwLock;
+use shared::waiting::{FoundSources, WaitingRequest};
+use tokio::sync::{watch, RwLock};
 
 use crate::error::{CoreError, CoreResult};
 use crate::models::SoulbeetAuth;
@@ -23,6 +24,8 @@ pub struct SourcesClient {
     http: Client,
     soulbeet_base_url: Option<String>,
     soulbeet_auth: Arc<RwLock<Option<SoulbeetAuth>>>,
+    /// Goes up when there may be fewer or more songs that need a source.
+    changes: watch::Sender<u64>,
 }
 
 impl SourcesClient {
@@ -35,7 +38,12 @@ impl SourcesClient {
             http,
             soulbeet_base_url: crate::normalize_base_url(soulbeet_base_url),
             soulbeet_auth,
+            changes: watch::channel(0).0,
         }
+    }
+
+    pub(crate) fn telling(self, changes: watch::Sender<u64>) -> Self {
+        Self { changes, ..self }
     }
 
     fn url(&self, path: &str) -> CoreResult<String> {
@@ -110,12 +118,34 @@ impl SourcesClient {
         items: &[DownloadableItem],
     ) -> Result<Vec<QueuedDownload>, Option<Failure>> {
         let body = json!({ "req": { "search_id": search_id, "items": items } });
-        (self.post("/api/downloads/queue", body).await).map_err(|error| match error {
+        let answer = self.post("/api/downloads/queue", body).await;
+        self.changes.send_modify(|changes| *changes += 1);
+        answer.map_err(|error| match error {
             CoreError::ServerHttp { status, body } => {
                 request_failure(status, error_details(&body).as_ref())
             }
             _ => None,
         })
+    }
+
+    /// The songs and albums whose listener has to pick a source.
+    pub(crate) async fn waiting(&self) -> CoreResult<Vec<WaitingRequest>> {
+        self.get("/api/downloads/waiting").await
+    }
+
+    /// What was found for one of them, or none when it waits no more.
+    pub async fn waiting_sources(&self, job_id: &str) -> CoreResult<Option<FoundSources>> {
+        let body = json!({ "job_id": job_id });
+        let found: Option<FoundSources> = self.post("/api/downloads/waiting/sources", body).await?;
+        if found.is_none() {
+            self.changes.send_modify(|changes| *changes += 1);
+        }
+        Ok(found)
+    }
+
+    pub(crate) async fn dismiss_waiting(&self, job_id: &str) -> CoreResult<()> {
+        let body = json!({ "job_id": job_id });
+        self.post("/api/downloads/waiting/dismiss", body).await
     }
 
     /// What became of files that were sent before, when the answer never came.

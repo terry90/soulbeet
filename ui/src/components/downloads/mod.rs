@@ -991,6 +991,7 @@ mod tests {
             stage,
             service: None,
             job_id: None,
+            is_album: false,
         };
         let failed = AcquireStage::Failed {
             reason: "No matching source found.".into(),
@@ -1044,6 +1045,7 @@ mod tests {
                 },
                 service: None,
                 job_id,
+                is_album: false,
             }],
         });
         assert!(html.contains("Check library again"), "{html}");
@@ -1072,6 +1074,7 @@ mod tests {
                 },
                 service: None,
                 job_id: Some("j1".into()),
+                is_album: false,
             };
             // The page forgets the old answer of a request once it asks again.
             let requests = if downloads.read().is_empty() {
@@ -1123,6 +1126,7 @@ mod tests {
                 stage,
                 service: None,
                 job_id: None,
+                is_album: false,
             };
             let html = drawer(Shown {
                 open: true,

@@ -7,14 +7,15 @@ use dioxus::prelude::*;
 use shared::download::DownloadQuery;
 use shared::metadata::CatalogAlbum;
 use shared::source_pick::{SendRequest, Unanswered};
+use shared::waiting::FoundSources;
 use ui::{
     album_failure, use_album_asks_provider, use_direct_search, use_folder_answer_provider,
     use_pick_held, use_pick_notice, use_pick_session, use_player, use_source_pick, DirectSearch,
-    FolderAnswer, LibraryAlbum, Pending,
-    PickHandle, PickHeld, PickNotice, PickServer,
+    FolderAnswer, LibraryAlbum, Pending, PickHandle, PickHeld, PickMessage, PickNotice, PickServer,
+    StudioNavSection,
 };
 
-use crate::desktop_state::{discard_error, use_desktop_studio, DesktopStudio};
+use crate::desktop_state::{discard_error, use_desktop_studio, DesktopStudio, NoSureSource};
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct SourcePicks {
@@ -23,6 +24,8 @@ pub struct SourcePicks {
     pub direct: DirectSearch,
     pub notice: PickNotice,
     pub held: Memo<Option<PickHeld>>,
+    /// Shows the sources that were found for a song or an album, or looks for some.
+    pub pick_source: Callback<DownloadQuery>,
     transfers_open: Signal<bool>,
 }
 
@@ -94,10 +97,79 @@ pub fn use_source_picks(transfers_open: Signal<bool>) -> SourcePicks {
         move || player.offline_only(),
         move || studio.list_freshness(player).holds_requests(),
     );
+    let show = use_callback(
+        move |(query, found): (DownloadQuery, Option<FoundSources>)| {
+            match found {
+                Some(found) => pick.open_found(&found.search_id, found.groups, query),
+                None => pick.open(query, Vec::new()),
+            }
+            let mut transfers_open = transfers_open;
+            transfers_open.set(false);
+            // The page is one of Search.
+            if *studio.active_section.peek() != StudioNavSection::Search {
+                studio.active_section.set(StudioNavSection::Search);
+            }
+        },
+    );
+    // Whose sources the server is asked for, so that a second press asks nothing.
+    let mut asked = use_signal(|| None::<String>);
+    let pick_source = use_callback(move |query: DownloadQuery| {
+        let t = studio.settings_translator();
+        if player.offline_only() {
+            studio.notices.show(t.modal_offline_refused().into());
+            return;
+        }
+        let known = match &query.album {
+            Some(album) => (albums.found(&album.id))
+                .map(|(search_id, groups)| FoundSources { search_id, groups }),
+            None => studio.choice_for(&query),
+        };
+        let (Some(request), None) = (studio.waiting_for(&query), &known) else {
+            show.call((query, known));
+            return;
+        };
+        let Some(core) = studio.core.peek().clone() else {
+            return;
+        };
+        if asked.peek().is_some() {
+            return;
+        }
+        asked.set(Some(request.job_id.clone()));
+        spawn(async move {
+            let found = core.waiting_sources(&request.job_id).await;
+            let is_wanted = asked.peek().as_ref() == Some(&request.job_id);
+            asked.set(None);
+            if !is_wanted || !studio.is_current_core(&core) {
+                return;
+            }
+            match found {
+                Ok(Some(found)) => show.call((query, Some(found))),
+                // It was answered on another device.
+                Ok(None) => (studio.notices).show(t.search_reason_on_its_way(request.title())),
+                Err(error) => studio.notices.show(discard_error(t, &error)),
+            }
+        });
+    });
+    // It is told here, so that its notice leads to the choice from every page.
+    use_effect(move || {
+        let Some(NoSureSource { title, choice }) = studio.no_sure_source.read().clone() else {
+            return;
+        };
+        studio.no_sure_source.set(None);
+        notice.show(PickMessage {
+            text: studio.settings_translator().search_toast_no_match(&title),
+            all_queued: false,
+            detail: None,
+            transfers: false,
+            choice: Some(choice.query),
+            opened_for: None,
+        });
+    });
     // The pages of one server mean nothing to another.
     let address = use_memo(move || studio.config.read().soulbeet_base_url.clone());
     use_effect(move || {
         address.read();
+        asked.set(None);
         session.forget();
         direct.forget();
         folder.forget();
@@ -117,6 +189,7 @@ pub fn use_source_picks(transfers_open: Signal<bool>) -> SourcePicks {
         direct,
         notice,
         held,
+        pick_source,
         transfers_open,
     })
 }

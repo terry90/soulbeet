@@ -8,12 +8,12 @@ import androidx.activity.ComponentDialog
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
@@ -64,6 +64,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
 import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.abs
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -91,14 +98,22 @@ import org.soulbeet.app.data.MatchPickerUiState
 import org.soulbeet.app.data.TransferImportController
 import org.soulbeet.app.data.TransferRefusal
 import org.soulbeet.app.data.TransferRequest
+import org.soulbeet.app.data.key
+import org.soulbeet.app.data.withLibraryImports
+import org.soulbeet.app.driftwoodCodes
+import org.soulbeet.app.edition
+import org.soulbeet.app.failedSong
+import org.soulbeet.app.importCard
+import org.soulbeet.app.importSong
+import org.soulbeet.app.libraryImports
+import org.soulbeet.app.matches
+import org.soulbeet.app.openSongs
+import org.soulbeet.app.recording
 import org.soulbeet.app.theme.BeetBorderSubtle
 import org.soulbeet.app.theme.BeetSurface
-import org.soulbeet.app.data.key
-import org.soulbeet.app.edition
-import org.soulbeet.app.matches
-import org.soulbeet.app.recording
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.screens.TransfersSheet
+import org.soulbeet.app.waitingGroup
 import org.soulbeet.core.FfiCheckOffer
 import org.soulbeet.core.FfiDiagnosis
 import org.soulbeet.core.FfiDiagnosisAttempt
@@ -108,13 +123,17 @@ import org.soulbeet.core.FfiDiagnosisSearch
 import org.soulbeet.core.FfiDiagnosisStage
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiFreshness
+import org.soulbeet.core.FfiImportCard
 import org.soulbeet.core.FfiImportChoice
+import org.soulbeet.core.FfiImportReason
+import org.soulbeet.core.FfiImportTags
 import org.soulbeet.core.FfiLibraryCheck
 import org.soulbeet.core.FfiLookEnd
-import org.soulbeet.core.FfiImportTags
 import org.soulbeet.core.FfiMatchChoices
 import org.soulbeet.core.FfiMatchKind
 import org.soulbeet.core.FfiNotListed
+import org.soulbeet.core.FfiOpenKind
+import org.soulbeet.core.FfiPickTarget
 import org.soulbeet.core.FfiRejectedFile
 import org.soulbeet.core.FfiRejectedFor
 import org.soulbeet.core.FfiRetryAdvice
@@ -131,22 +150,6 @@ import org.soulbeet.core.FfiTransferSection
 import org.soulbeet.core.FfiTransferSnapshot
 import org.soulbeet.core.FfiTransferState
 import org.soulbeet.corebindings.CoreClient
-import java.time.Duration
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
-import kotlin.math.abs
-import java.io.File
-import org.soulbeet.app.data.withLibraryImports
-import org.soulbeet.app.failedSong
-import org.soulbeet.app.importCard
-import org.soulbeet.app.importSong
-import org.soulbeet.app.libraryImports
-import org.soulbeet.app.openSongs
-import org.soulbeet.core.FfiImportCard
-import org.soulbeet.core.FfiImportReason
-import org.soulbeet.core.FfiOpenKind
 
 internal val noTransferDetails = FfiTransferDetails(
     results = emptyList(), service = null, sources = emptyList(), sizeBytes = 0uL, speedBps = 0.0,
@@ -307,6 +310,10 @@ class TransfersSheetTest {
         check = FfiLibraryCheck(missing = 1u, items = listOf("Brass Orchard.flac"), offer = offer, ended = null),
     )
 
+    private val lanternRoad =
+        waitingGroup("job-1", FfiPickTarget.Song("Lantern Road (Live at the Old Mill)", "Mira Vale", null, null, 231u))
+    private val driftwood = waitingGroup("job-2", driftwoodCodes)
+
     private fun listing(vararg groups: FfiTransferGroup): AppUiState {
         val items = groups.flatMap { it.items }
         return AppUiState(
@@ -340,6 +347,9 @@ class TransfersSheetTest {
                     imports?.findMatches(it)
                 },
                 onCheckLibrary = { asked += "look $it" },
+                onPickSource = { asked += "pick ${it.jobId}" },
+                onAskAgain = { asked += "again ${it.jobId}" },
+                onDismissWaiting = { asked += "forget ${it.jobId}" },
                 onCloseMatchPicker = { asked += "hide $it" },
                 onEditMatchDraft = { item, change ->
                     val pickers = state.value.matchPickers
@@ -524,6 +534,75 @@ class TransfersSheetTest {
         }
         compose.onNodeWithText("raw words", substring = true).assertDoesNotExist()
     }
+
+    @Test
+    fun whatWaitsForASourceIsAboveEverythingAndOffersTheChoice() {
+        show(lanternRoad, driftwood, nightGarden, quietAntenna, paperLanterns)
+        compose.saveScreen("source")
+        val order = tops("Needs a source", "Lantern Road (Live at the Old Mill)", "Driftwood Codes", "Needs a match")
+        assertEquals(order.sorted(), order)
+        compose.onNodeWithText("Pick where to download this song from.", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("0 tracks", substring = true).assertDoesNotExist()
+
+        compose.onNodeWithContentDescription("Pick source: Driftwood Codes").assertHeightIsAtLeast(48.dp).performClick()
+        for ((label, asks) in listOf("Try again" to "again job-1", "Remove from list" to "forget job-1")) {
+            compose.onNodeWithContentDescription("More options for Lantern Road (Live at the Old Mill)").performClick()
+            compose.focusSheet()
+            compose.saveScreen("source-menu")
+            compose.onNodeWithText(label).performClick()
+            compose.runOnIdle { assertEquals(asks, asked.last()) }
+        }
+        compose.runOnIdle { assertEquals("pick job-2", asked.first()) }
+    }
+
+    @Test
+    fun theDetailsOfWhatWaitsForASourceOpen() {
+        show(lanternRoad)
+        compose.onNodeWithContentDescription("More options for Lantern Road (Live at the Old Mill)").performClick()
+        compose.focusSheet()
+        compose.onNodeWithText("Details").performClick()
+        compose.focusSheet()
+        compose.saveScreen("source-details")
+        compose.runOnIdle { assertEquals("only what the server knows of it", listOf("diagnose job-1"), asked) }
+    }
+
+    /** As many taps as one likes on the choice of the last row do nothing to the row that takes its place. */
+    @Test
+    fun aTapOnAChoiceNeverMeetsTheNextOne() {
+        val saltChoir = waitingGroup("job-1", FfiPickTarget.Song("Salt Choir", "Nora Vance", null, null, null))
+        show(saltChoir, driftwood, byTouch = true)
+        val place = placeOf(compose.onNodeWithContentDescription("Pick source: Driftwood Codes"))
+        assertEquals(listOf("pick job-2"), press(place))
+        assertHeldAt(place, listing(saltChoir), "pick job-1")
+    }
+
+    private fun assertChoiceIsWhole(button: String, name: String) {
+        show(lanternRoad, driftwood, quietAntenna, byTouch = true)
+        compose.saveScreen("source-$name")
+        for (choice in listOf(lanternRoad, driftwood)) {
+            compose.onNodeWithContentDescription("$button: ${choice.title}").performScrollTo().assertHeightIsAtLeast(48.dp)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "de-w390dp-h844dp-xhdpi")
+    fun germanChoicesStayWhole() = assertChoiceIsWhole("Quelle wählen", "de-390")
+
+    @Test
+    @Config(qualifiers = "ru-w390dp-h844dp-xhdpi")
+    fun russianChoicesStayWhole() = assertChoiceIsWhole("Выбрать источник", "ru-390")
+
+    @Test
+    @Config(qualifiers = "en-w320dp-h640dp-xhdpi")
+    fun choicesStayWholeOnANarrowPhone() = assertChoiceIsWhole("Pick source", "en-320")
+
+    @Test
+    @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun germanChoicesStayWholeOnANarrowPhone() = assertChoiceIsWhole("Quelle wählen", "de-320")
+
+    @Test
+    @Config(qualifiers = "ru-w320dp-h640dp-xhdpi")
+    fun russianChoicesStayWholeOnANarrowPhone() = assertChoiceIsWhole("Выбрать источник", "ru-320")
 
     @Test
     fun clearHistoryTakesWhatIsUnderCompletedAndNothingElse() {
