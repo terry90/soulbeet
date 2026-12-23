@@ -450,9 +450,9 @@ class DevicesSheetTest {
         for ((what, now) in states) {
             turn { state.value = now }
             asked.clear()
-            row("This phone").performClick()
-            compose.onNodeWithContentDescription("More for This phone").performClick()
-            compose.onNodeWithText("Stop controlling Kitchen").performClick()
+            row("This phone").press()
+            compose.onNodeWithContentDescription("More for This phone").press()
+            compose.onNodeWithText("Stop controlling Kitchen").press()
             compose.runOnIdle { assertEquals(what, listOf("move phone null", "control null"), asked) }
         }
     }

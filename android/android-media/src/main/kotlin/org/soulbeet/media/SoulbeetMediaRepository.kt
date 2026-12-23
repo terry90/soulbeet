@@ -172,9 +172,9 @@ class SoulbeetMediaRepository {
     val mixesSyncVersion: StateFlow<Long> = _mixesSyncVersion.asStateFlow()
 
     // Only an open app can show it, so a late reader gets nothing.
-    private val _skippedToSaved = MutableSharedFlow<SkippedSong>(extraBufferCapacity = 1)
+    private var _skippedToSaved = MutableSharedFlow<SkippedSong>(extraBufferCapacity = 1)
     /** A song that was left for a saved one. */
-    val skippedToSaved: SharedFlow<SkippedSong> = _skippedToSaved.asSharedFlow()
+    val skippedToSaved: SharedFlow<SkippedSong> get() = _skippedToSaved.asSharedFlow()
 
     private val _localeVersion = MutableStateFlow(0L)
     val localeVersion: StateFlow<Long> = _localeVersion.asStateFlow()
@@ -617,6 +617,8 @@ class SoulbeetMediaRepository {
     }
 
     fun reset() {
+        // A listener left from before that never runs again would hold the only place for good.
+        _skippedToSaved = MutableSharedFlow(extraBufferCapacity = 1)
         endlessGeneration.incrementAndGet()
         sequentialTrackId = null
         sourceLost = false

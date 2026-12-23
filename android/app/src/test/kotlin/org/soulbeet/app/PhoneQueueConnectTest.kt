@@ -49,15 +49,17 @@ import org.soulbeet.media.SoulbeetMediaRepository
 class PhoneQueueConnectTest {
     private suspend fun awaitMain(condition: () -> Boolean) {
         var rounds = 0
-        withTimeoutOrNull(30_000) {
+        val reached = withTimeoutOrNull(30_000) {
             while (!condition()) {
                 rounds++
                 shadowOf(Looper.getMainLooper()).idle()
                 delay(1)
             }
+            true
         }
-        // One round can last longer than the limit on a busy machine.
-        assertTrue("$rounds rounds: ${SoulbeetMediaRepository.shared.playbackState.value}", condition())
+        // One round can last longer than the limit on a busy machine. What was reached is not asked
+        // again: a song that is read this fast stops and goes on all the time.
+        assertTrue("$rounds rounds: ${SoulbeetMediaRepository.shared.playbackState.value}", reached == true || condition())
     }
 
     private val phoneIds = listOf("first", "second")

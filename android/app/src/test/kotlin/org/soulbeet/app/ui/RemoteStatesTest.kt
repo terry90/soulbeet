@@ -130,7 +130,7 @@ class RemoteStatesTest {
 
         draw("away", there(song, away = true))
         assertEquals("nothing moves", listOf(drop, keep), listOf(place(R.string.player_drop), place(R.string.player_keep)))
-        compose.onNodeWithContentDescription(word(R.string.player_connect_reconnecting, "Living room")).assertIsDisplayed()
+        says(word(R.string.player_connect_reconnecting, "Living room"))
 
         val refused = word(R.string.player_connect_not_reached, "Living room")
         draw("refused", there(song, away = true).copy(notice = UiNotice(refused, isError = true)))
