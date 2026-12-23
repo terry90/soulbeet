@@ -150,8 +150,8 @@ fn take_answer(
     fail_without_server(bootstrap, player_state);
 }
 
-/// A song that found no music server waits for Play like any other once there is one, also when
-/// this browser controls another device meanwhile.
+/// A song that found no music server waits for Play like any other once there is one. While this
+/// browser controls another device that includes its own song, which no late answer starts.
 pub(super) fn forget_missing_server(
     bootstrap: Signal<Option<ClientBootstrap>>,
     mut player_state: Signal<PlayerState>,
@@ -160,20 +160,20 @@ pub(super) fn forget_missing_server(
     if !connected(&bootstrap.read()) {
         return;
     }
-    let failed =
-        |state: &PlayerState| state.status == PlaybackStatus::Error(PlaybackFailure::NoServer);
-    if failed(&player_state.peek()) {
+    if player_state.peek().status == PlaybackStatus::Error(PlaybackFailure::NoServer) {
         player_state
             .write()
             .forget_failure(PlaybackFailure::NoServer);
     }
-    if local_backup
+    let kept = local_backup
         .peek()
         .as_ref()
-        .is_some_and(|backup| failed(&backup.state))
-    {
-        if let Some(backup) = local_backup.write().as_mut() {
-            backup.state.forget_failure(PlaybackFailure::NoServer);
+        .map(|backup| backup.state.status.clone());
+    for missing in [PlaybackFailure::NoServer, PlaybackFailure::Server] {
+        if kept == Some(PlaybackStatus::Error(missing)) {
+            if let Some(backup) = local_backup.write().as_mut() {
+                backup.state.forget_failure(missing);
+            }
         }
     }
 }
@@ -281,6 +281,35 @@ mod tests {
                 forget_missing_server(bootstrap, player, backup);
                 assert_eq!(player.peek().status, left);
                 assert_eq!(backup.peek().as_ref().unwrap().state.status, left);
+            }
+        });
+    }
+
+    #[test]
+    fn a_known_server_ends_the_reason_of_the_song_kept_during_control() {
+        in_dom(|| {
+            let missing = PlaybackStatus::Error(PlaybackFailure::Missing);
+            for (failed, left) in [
+                (
+                    PlaybackStatus::Error(PlaybackFailure::Server),
+                    PlaybackStatus::Paused,
+                ),
+                (missing.clone(), missing),
+            ] {
+                let shown = Signal::new(song(PlaybackStatus::Playing));
+                let kept = Signal::new(Some(LocalPlaybackBackup {
+                    state: song(failed.clone()),
+                    position_secs: 12.0,
+                    duration_secs: 200.0,
+                }));
+                let mut bootstrap = Signal::new(None);
+                forget_missing_server(bootstrap, shown, kept);
+                assert_eq!(kept.peek().as_ref().unwrap().state.status, failed);
+
+                bootstrap.set(Some(answer(true)));
+                forget_missing_server(bootstrap, shown, kept);
+                assert_eq!(kept.peek().as_ref().unwrap().state.status, left);
+                assert_eq!(shown.peek().status, PlaybackStatus::Playing);
             }
         });
     }
