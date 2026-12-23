@@ -327,9 +327,9 @@ export async function downloadSource(page: Page, source: Locator): Promise<void>
     .click();
 }
 
-/** Opens the status line under the search bar, which lists each service. */
+/** Opens the status line in the account settings, which lists each service. */
 export async function openServiceStatus(page: Page): Promise<void> {
-  await openSoulseekSearch(page);
+  await page.goto('/settings?tab=account');
   await page
     .locator('summary')
     .filter({ hasText: /attention|online|Checking/ })

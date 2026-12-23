@@ -47,7 +47,7 @@ readinessProbe:
 
 ## Service status
 
-Open **Settings > Account > Service status** to check why playback, downloads or imports are unavailable. The web app reads `GET /api/system/readiness`.
+Open **Settings > Account > Service status** to check why playback, downloads or imports are unavailable. The web app reads `GET /api/system/readiness`. The line below the checklist lists each service with its state.
 
 - **Clear severities (`Ready`, `Optional`, `Attention`, `ActionNeeded`):** Optional capabilities (such as optional download sources or `:full` audio analysis on lean tiers) never falsely degrade your overall health status.
 - **Actionable guidance:** Each item explains what works, what is affected, and how to fix it, with direct links to the relevant Settings tab. Admin-only technical details are surfaced strictly to admin accounts.
