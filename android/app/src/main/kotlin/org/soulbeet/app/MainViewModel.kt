@@ -1537,6 +1537,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        // The widget shows and controls the same device as the player of the app.
+        viewModelScope.launch {
+            _uiState.map { if (it.isRemoteControlling) it.effectivePlayback.copy(positionMs = 0L) else null }
+                .distinctUntilChanged()
+                .collect { there ->
+                    ControlledPlayer.show(
+                        there?.let { ControlledPlayer(it, ::togglePlayPause, ::skipNext, decisions::decide) },
+                    )
+                }
+        }
+
         // Mirror local playback position when not in Remote Control Mode.
         viewModelScope.launch {
             mediaBridge.playbackPositionMs.collect { pos ->
@@ -1876,6 +1887,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         undoHost.flush()
         linkDeviceController.close()
         SoulbeetMediaRepository.shared.setRemoteControlling(false)
+        ControlledPlayer.show(null)
         if (mediaBridge.onMusicChosen === musicChosen) mediaBridge.onMusicChosen = null
         // Keep SoulbeetApplication's Connect listener & MediaControllerBridge alive in the background!
         // Only tear down when MainViewModel created standalone instances (e.g. unit tests).

@@ -171,6 +171,12 @@ On Android, reopening the app brings back the phone's queue and your place in th
 - Tap the phone's name or **Use local** to return to that queue. The other player keeps playing until you start playback on your phone.
 - **Play here** and **Play on this phone** bring the active device's queue to your phone, replacing the phone's queue. **Transfer** sends the current queue to another device.
 
+While you control another device, on every client:
+
+- **Drop**, **Favorite & keep**, **Keep**, the favorite and the stars are about the song that plays there. Undo brings a dropped song back on that device, as the next one in its queue.
+- If the connection breaks, the player shows **Reconnecting to** with the name of the device, and the buttons for that song wait. Control ends when the device stays away for a minute, and a message says so.
+- If a **Drop** cannot reach the device, nothing is dropped and a message says so.
+
 ### 1-Tap Acquire & Play and quality upgrades
 
 From Studio Search, clicking play on a track you do not yet own runs the 1-tap Acquire & Play flow:
@@ -319,7 +325,7 @@ On first play, Navidrome can send audio before it knows the byte length. Android
 - **Album-grouped Artist Detail & Shuffle:** Artist views group releases into clickable albums alongside top tracks and one-tap **Shuffle**.
 - **Service-hosted Sleep Timer:** Set a countdown or **End of Track** from Now Playing; `SleepTimerController` runs inside the media service with a gentle volume fade-out before pausing so it stays accurate even when the screen is off.
 - **Lockscreen & Quick Settings media controls:** Context-aware 2-slot notification actions adapt automatically: the first button is **Keep** for a pending Discovery track and the heart for a library track. The second follows **Android Auto shortcut** in Settings, also in the car. With **1★ & Skip** it is **Drop** for a Discovery track and **1★ & Skip** for a library track. With **Track Radio** it is **Skip** for a Discovery track and **Track Radio** for a library track. A Drop from there has no Undo.
-- **4x2 Glance Home Screen Widget:** Control playback, view current track artwork and metadata, and jump straight into Now Playing from your launcher.
+- **4x2 Glance Home Screen Widget:** Control playback, view current track artwork and metadata, and jump straight into Now Playing from your launcher. While the phone controls another device, the widget shows and controls the song that plays there, and the notification hides the buttons for the song that is paused on the phone.
 
 ### Playback quality, offline sync and credential storage
 

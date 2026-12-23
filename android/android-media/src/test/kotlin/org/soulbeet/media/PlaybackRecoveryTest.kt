@@ -55,6 +55,7 @@ class PlaybackRecoveryTest {
     private val repository get() = SoulbeetMediaRepository.shared
     private val notice get() = repository.playbackState.value.notice
     private val unreachable = FfiException.Http("secret.example refused")
+    private lateinit var session: MediaSession
 
     private fun wav(seconds: Int = 40): File = folder.newFile().apply {
         val size = 8_000 * 2 * seconds
@@ -108,7 +109,8 @@ class PlaybackRecoveryTest {
             val caller = MediaSession.ControllerInfo.createTestOnlyControllerInfo(
                 service.get().packageName, 1, 1, 1, 1, true, Bundle.EMPTY,
             )
-            val player = requireNotNull(service.get().onGetSession(caller)).player
+            session = requireNotNull(service.get().onGetSession(caller))
+            val player = session.player
             service.get().restorePhoneQueue()
             player.prepare()
             player.play()
@@ -277,6 +279,26 @@ class PlaybackRecoveryTest {
         assertNull(repository.playbackState.value.notice)
         repository.setNotice(PlaybackNotice.Failed(PlaybackFailure.LOAD))
         assertNull(repository.playbackState.value.notice)
+    }
+
+    @Test
+    fun theNotificationDecidesNothingAboutTheSongHereWhileAnotherDevicePlays() {
+        val file = wav()
+        core.playbackSourceHandler = { _, _ -> FfiPlaybackSource.LocalFile(file.path, "wav", null) }
+        playing("a") { player ->
+            fun buttons() = session.customLayout.map { it.displayName.toString() }
+            waitFor { player.isPlaying && buttons().isNotEmpty() }
+            val own = listOf("Add to favorites", "Track Radio")
+            assertEquals(own, buttons())
+
+            player.pause()
+            repository.setRemoteControlling(true)
+            waitFor { buttons().isEmpty() }
+            assertEquals(emptyList<String>(), buttons())
+            repository.setRemoteControlling(false)
+            waitFor { buttons() == own }
+            assertEquals(own, buttons())
+        }
     }
 
     @Test

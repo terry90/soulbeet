@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiTrack
+import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.SongDecisionLock
 
 /** What a press on the buttons of a song asks for. */
@@ -54,6 +55,15 @@ data class DecisionSong(
             isStarred = track.starred,
         )
 
+        /** The song a player shows. */
+        fun of(shown: MediaPlaybackUiState) = DecisionSong(
+            trackId = shown.currentTrackId.orEmpty(),
+            title = shown.title,
+            artist = shown.artist,
+            isDiscovery = shown.isPendingDiscovery,
+            isStarred = shown.isStarred,
+        )
+
         /** A song that waits in Discovery. */
         fun of(pick: FfiDiscoveryTrack) = DecisionSong(
             trackId = pick.songId.orEmpty(),
@@ -70,14 +80,7 @@ val AppUiState.playingSong: DecisionSong?
     get() {
         val shown = effectivePlayback
         val id = shown.currentTrackId ?: return null
-        return DecisionSong(
-            trackId = id,
-            title = shown.title,
-            artist = shown.artist,
-            discoveryTrackId = effectiveDiscoveryInfo?.takeIf { it.songId == id }?.id,
-            isDiscovery = shown.isPendingDiscovery,
-            isStarred = shown.isStarred,
-        )
+        return DecisionSong.of(shown).copy(discoveryTrackId = effectiveDiscoveryInfo?.takeIf { it.songId == id }?.id)
     }
 
 /** A kept song that the server has not confirmed yet, and the screen before. */

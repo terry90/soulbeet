@@ -22,6 +22,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.soulbeet.app.ControlledPlayer
+import org.soulbeet.app.DecisionSong
+import org.soulbeet.app.SongDecision
 import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.AutoBrowseTree
@@ -53,6 +56,13 @@ private suspend fun withWidgetMediaController(
     }
 }
 
+/** Presses a button of the device under control. False when this phone plays for itself. */
+private suspend fun pressedThere(press: ControlledPlayer.() -> Unit): Boolean {
+    val there = ControlledPlayer.current.value ?: return false
+    withContext(Dispatchers.Main) { there.press() }
+    return true
+}
+
 class WidgetPlayPauseAction : ActionCallback {
     @OptIn(UnstableApi::class)
     override suspend fun onAction(
@@ -60,6 +70,7 @@ class WidgetPlayPauseAction : ActionCallback {
         glanceId: GlanceId,
         parameters: ActionParameters,
     ) {
+        if (pressedThere { togglePlayPause() }) return
         val handled = withWidgetMediaController(context) { controller ->
             if (controller.isPlaying || controller.playWhenReady) {
                 controller.pause()
@@ -117,6 +128,7 @@ class WidgetNextAction : ActionCallback {
         glanceId: GlanceId,
         parameters: ActionParameters,
     ) {
+        if (pressedThere { next() }) return
         withWidgetMediaController(context) { controller ->
             val nextIdx = controller.nextMediaItemIndex
             if (nextIdx != C.INDEX_UNSET) {
@@ -148,6 +160,7 @@ class WidgetContextAction : ActionCallback {
             glanceId = glanceId,
             songId = songId,
             command = if (pending) AutoCustomActions.COMMAND_KEEP_DISCOVERY else AutoCustomActions.COMMAND_STAR_TOGGLE,
+            decision = if (pending) SongDecision.KEEP else SongDecision.FAVORITE,
             stillAsShown = { it.isPendingDiscovery == pending && (pending || it.isStarred == starred) },
             mutation = { discoveryId ->
                 when {
@@ -174,6 +187,7 @@ class WidgetDropAction : ActionCallback {
             glanceId = glanceId,
             songId = songId,
             command = AutoCustomActions.COMMAND_DROP_DISCOVERY,
+            decision = SongDecision.DROP,
             stillAsShown = { it.isPendingDiscovery },
             // Without its row in Discovery the song is decided already.
             mutation = { discoveryId ->
@@ -191,11 +205,17 @@ private suspend fun decideFromWidget(
     glanceId: GlanceId,
     songId: String,
     command: SessionCommand,
+    decision: SongDecision,
     stillAsShown: (MediaPlaybackUiState) -> Boolean,
     mutation: (discoveryId: String?) -> FfiOutboxMutation?,
     after: (WidgetPlaybackSnapshot) -> WidgetPlaybackSnapshot,
 ) {
     if (songId.isBlank()) return
+    val decidedThere = pressedThere {
+        val song = playback.takeIf { it.currentTrackId == songId && stillAsShown(it) } ?: return@pressedThere
+        decide(DecisionSong.of(song), decision)
+    }
+    if (decidedThere) return
     val live = SoulbeetMediaRepository.shared.playbackState.value
     if (!live.currentTrackId.isNullOrBlank()) {
         if (live.currentTrackId != songId || !stillAsShown(live)) return

@@ -1,6 +1,10 @@
 package org.soulbeet.app
 
 import android.app.Application
+import androidx.glance.GlanceId
+import androidx.glance.action.ActionParameters
+import androidx.glance.action.actionParametersOf
+import androidx.glance.appwidget.action.ActionCallback
 import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import java.time.Duration
@@ -26,6 +30,12 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
+import org.soulbeet.app.widget.SoulbeetWidgetUpdater
+import org.soulbeet.app.widget.WidgetContextAction
+import org.soulbeet.app.widget.WidgetNextAction
+import org.soulbeet.app.widget.WidgetPlayPauseAction
+import org.soulbeet.app.widget.WidgetPlaybackSnapshot
+import org.soulbeet.app.widget.WidgetSong
 import org.soulbeet.core.FfiConnectCommand
 import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectQueueItem
@@ -46,13 +56,14 @@ import org.soulbeet.media.SongDecisionLock.Companion.NEXT_SONG_LOCK_MS
 @Config(sdk = [34])
 class RemoteDecisionTest {
     private val testDispatcher = StandardTestDispatcher()
+    private val app = ApplicationProvider.getApplicationContext<Application>()
     private lateinit var vm: MainViewModel
     private lateinit var core: ConnectRemoteControlTest.StubCoreClient
 
     @Before
     fun setUp() {
         Dispatchers.setMain(testDispatcher)
-        vm = MainViewModel(ApplicationProvider.getApplicationContext<Application>())
+        vm = MainViewModel(app)
         core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
@@ -61,6 +72,7 @@ class RemoteDecisionTest {
 
     @After
     fun tearDown() {
+        ControlledPlayer.show(null)
         Dispatchers.resetMain()
     }
 
@@ -535,5 +547,73 @@ class RemoteDecisionTest {
         vm.removeQueueItemAt(1)
         runCurrent()
         assertEquals(listOf("tv" to FfiConnectCommand.RemoveFromQueue(1u, "b")), sent)
+    }
+
+    private suspend fun pressWidget(action: ActionCallback, vararg song: ActionParameters.Pair<out Any>) =
+        action.onAction(app, object : GlanceId {}, actionParametersOf(*song))
+
+    @Test
+    fun theWidgetShowsAndMovesTheTv() = controlling {
+        val here = MediaPlaybackUiState(currentTrackId = "mine", title = "mine", isPendingDiscovery = true)
+        assertEquals("mine", SoulbeetWidgetUpdater.shownPlayback(here, ControlledPlayer.current.value)?.title)
+        controlTv(snapshot(listOf("a", "b"), pending = false))
+        runCurrent()
+        val shown = checkNotNull(SoulbeetWidgetUpdater.shownPlayback(here, ControlledPlayer.current.value))
+        val widget = SoulbeetWidgetUpdater.mapPlaybackState(shown, isSignedIn = true)
+        assertEquals("a", widget.trackId)
+        assertEquals("Living room", widget.deviceName)
+        assertTrue(widget.isPlaying)
+
+        pressWidget(WidgetNextAction())
+        pressWidget(WidgetPlayPauseAction())
+        runCurrent()
+        assertEquals(listOf(FfiConnectCommand.Next, FfiConnectCommand.TogglePlay), sent.map { it.second })
+
+        vm.switchToLocalControl()
+        runCurrent()
+        assertEquals("mine", SoulbeetWidgetUpdater.shownPlayback(here, ControlledPlayer.current.value)?.title)
+        assertNull(
+            "nobody knows yet what plays there",
+            SoulbeetWidgetUpdater.shownPlayback(here.copy(isRemoteControlling = true), null),
+        )
+    }
+
+    @Test
+    fun theWidgetDecidesAboutTheSongThatPlaysThere() = controlling {
+        controlTv(snapshot(listOf("a", "b")))
+        runCurrent()
+        val pending = WidgetSong.PENDING to true
+        pressWidget(WidgetContextAction(), WidgetSong.TRACK_ID to "mine", pending)
+        pressWidget(WidgetContextAction(), WidgetSong.TRACK_ID to "b", pending)
+        passes(NEXT_SONG_LOCK_MS)
+        assertTrue("another song is left alone", core.enqueuedMutations.isEmpty())
+
+        pressWidget(WidgetContextAction(), WidgetSong.TRACK_ID to "a", pending)
+        pressWidget(WidgetContextAction(), WidgetSong.TRACK_ID to "a", pending)
+        waitFor { core.enqueuedMutations.isNotEmpty() }
+        passes(NEXT_SONG_LOCK_MS)
+        val keep = FfiOutboxMutation.Keep("a", discoveryTrackId = null, targetFolderId = null)
+        assertEquals(listOf<FfiOutboxMutation>(keep), core.enqueuedMutations)
+        assertTrue(sent.isEmpty())
+        assertFalse(checkNotNull(ControlledPlayer.current.value).playback.isPendingDiscovery)
+
+        vm.onConnectStateUpdated(FfiConnectState(false, emptyList(), null, emptyMap()))
+        runCurrent()
+        assertEquals("a", ControlledPlayer.current.value?.playback?.currentTrackId)
+        pressWidget(WidgetNextAction())
+        pressWidget(WidgetContextAction(), WidgetSong.TRACK_ID to "a", WidgetSong.STARRED to false)
+        passes(NEXT_SONG_LOCK_MS)
+        assertTrue("nothing goes to a device that is away", sent.isEmpty())
+        assertEquals(1, core.enqueuedMutations.size)
+    }
+
+    @Test
+    fun aSongFromTheOtherDeviceDoesNotStayOnTheWidget() {
+        val nothing = WidgetPlaybackSnapshot(isSignedIn = true)
+        val there = nothing.copy(trackId = "a", title = "a", deviceName = "Living room")
+        fun next(before: WidgetPlaybackSnapshot) =
+            SoulbeetWidgetUpdater.resolveMergedSnapshot(before, nothing, preserveTrackIfEmpty = true).trackId
+        assertEquals("", next(there))
+        assertEquals("a", next(there.copy(deviceName = "")))
     }
 }

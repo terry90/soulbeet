@@ -15,8 +15,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.soulbeet.app.ControlledPlayer
 import org.soulbeet.app.SoulbeetApplication
 import org.soulbeet.app.data.AppPreferencesStore
 import org.soulbeet.corebindings.SoulbeetCoreProvider
@@ -46,6 +48,8 @@ data class WidgetPlaybackSnapshot(
     val offersDrop: Boolean = false,
     val sleepTimerBadge: String = "",
     val notice: PlaybackNotice? = null,
+    /** The device under control that plays the song. Empty for this phone. */
+    val deviceName: String = "",
 )
 
 object SoulbeetWidgetPrefs {
@@ -61,6 +65,7 @@ object SoulbeetWidgetPrefs {
     val KEY_OFFERS_DROP: Preferences.Key<Boolean> = booleanPreferencesKey("widget_offers_drop")
     val KEY_SLEEP_TIMER_BADGE: Preferences.Key<String> = stringPreferencesKey("widget_sleep_timer_badge")
     val KEY_NOTICE: Preferences.Key<String> = stringPreferencesKey("widget_notice")
+    val KEY_DEVICE_NAME: Preferences.Key<String> = stringPreferencesKey("widget_device_name")
 
     private const val TRYING = "trying"
     private const val RETRYING = "retrying"
@@ -91,6 +96,7 @@ object SoulbeetWidgetPrefs {
         offersDrop = prefs[KEY_OFFERS_DROP] ?: false,
         sleepTimerBadge = prefs[KEY_SLEEP_TIMER_BADGE].orEmpty(),
         notice = notice(prefs[KEY_NOTICE]),
+        deviceName = prefs[KEY_DEVICE_NAME].orEmpty(),
     )
 }
 
@@ -131,6 +137,7 @@ object SoulbeetWidgetUpdater {
             offersDrop = state.librarySecondaryAction == LibrarySecondaryAction.DISLIKE_SKIP,
             sleepTimerBadge = sleepBadge,
             notice = state.notice,
+            deviceName = state.sourceLabel.orEmpty().takeIf { state.isRemoteControlling }.orEmpty(),
         )
     }
 
@@ -139,7 +146,9 @@ object SoulbeetWidgetUpdater {
         incoming: WidgetPlaybackSnapshot,
         preserveTrackIfEmpty: Boolean,
     ): WidgetPlaybackSnapshot {
-        if (preserveTrackIfEmpty && incoming.isSignedIn && incoming.trackId.isBlank() && existing.trackId.isNotBlank()) {
+        // This phone cannot go on with a song that played on another device.
+        val playedHere = existing.trackId.isNotBlank() && existing.deviceName.isBlank()
+        if (preserveTrackIfEmpty && incoming.isSignedIn && incoming.trackId.isBlank() && playedHere) {
             return existing.copy(
                 isSignedIn = true,
                 isPlaying = false,
@@ -163,17 +172,13 @@ object SoulbeetWidgetUpdater {
             combine(
                 isConfiguredFlow.distinctUntilChanged(),
                 repository.playbackState,
-            ) { isSignedIn, state ->
-                val artId = state.coverArtId.orEmpty()
-                val artPath = if (isSignedIn && artId.isNotBlank()) {
-                    runCatching { SoulbeetCoreProvider.getOrNull()?.coverArtLocalPathSync(artId) }
-                        .getOrNull()
-                        .orEmpty()
-                } else {
-                    ""
+                ControlledPlayer.current,
+            ) { isSignedIn, here, there ->
+                shownPlayback(here, there)?.let {
+                    mapPlaybackState(state = it, isSignedIn = isSignedIn, coverArtPath = coverPath(it, isSignedIn))
                 }
-                mapPlaybackState(state = state, isSignedIn = isSignedIn, coverArtPath = artPath)
             }
+                .filterNotNull()
                 .distinctUntilChanged()
                 .collect { snapshot ->
                     pushSnapshot(
@@ -183,6 +188,20 @@ object SoulbeetWidgetUpdater {
                     )
                 }
         }
+    }
+
+    /** Null for the moment in which control begins and nobody knows yet what plays there. */
+    internal fun shownPlayback(here: MediaPlaybackUiState, there: ControlledPlayer?): MediaPlaybackUiState? =
+        there?.playback ?: here.takeUnless { it.isRemoteControlling }
+
+    private suspend fun coverPath(state: MediaPlaybackUiState, isSignedIn: Boolean): String {
+        val artId = state.coverArtId.orEmpty()
+        if (!isSignedIn || artId.isBlank()) return ""
+        return runCatching {
+            val core = SoulbeetCoreProvider.getOrNull()
+            // The player here fetches its covers itself.
+            core?.coverArtLocalPathSync(artId) ?: core?.takeIf { state.isRemoteControlling }?.coverArtLocalPath(artId)
+        }.getOrNull().orEmpty()
     }
 
     suspend fun pushCurrentStateOnce(
@@ -198,19 +217,11 @@ object SoulbeetWidgetUpdater {
                 AppPreferencesStore(appContext).getSnapshot().isConfigured
             }
         }.getOrDefault(false)
-        val state = repository.playbackState.value
-        val artId = state.coverArtId.orEmpty()
-        val artPath = if (isSignedIn && artId.isNotBlank()) {
-            runCatching { SoulbeetCoreProvider.getOrNull()?.coverArtLocalPathSync(artId) }
-                .getOrNull()
-                .orEmpty()
-        } else {
-            ""
-        }
+        val state = shownPlayback(repository.playbackState.value, ControlledPlayer.current.value) ?: return
         val snapshot = mapPlaybackState(
             state = state,
             isSignedIn = isSignedIn,
-            coverArtPath = artPath,
+            coverArtPath = coverPath(state, isSignedIn),
         )
         pushSnapshot(
             context = appContext,
@@ -261,6 +272,7 @@ object SoulbeetWidgetUpdater {
                                 this[SoulbeetWidgetPrefs.KEY_OFFERS_DROP] = effective.offersDrop
                                 this[SoulbeetWidgetPrefs.KEY_SLEEP_TIMER_BADGE] = effective.sleepTimerBadge
                                 this[SoulbeetWidgetPrefs.KEY_NOTICE] = SoulbeetWidgetPrefs.noticeKey(effective.notice)
+                                this[SoulbeetWidgetPrefs.KEY_DEVICE_NAME] = effective.deviceName
                             }
                         }
                     }

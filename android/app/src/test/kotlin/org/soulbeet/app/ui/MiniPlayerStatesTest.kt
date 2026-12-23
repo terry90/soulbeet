@@ -27,6 +27,7 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onFirst
@@ -93,6 +94,7 @@ class MiniPlayerStatesTest {
     private val width = mutableStateOf(390.dp)
     private val position = MutableStateFlow(45_000L)
     private val taps = mutableListOf<String>()
+    private val decidedAbout = mutableListOf<Set<String>>()
     private lateinit var view: View
     private lateinit var input: InputModeManager
 
@@ -100,7 +102,10 @@ class MiniPlayerStatesTest {
         RuntimeEnvironment.setFontScale(fontScale)
         cachePlayerTestArtwork()
         var tinted = false
-        val decisions = SongDecisions { _, decision -> taps += decision.name }
+        val decisions = SongDecisions { song, decision ->
+            taps += decision.name
+            decidedAbout += song.ids
+        }
         compose.setContent {
             view = LocalView.current
             input = LocalInputModeManager.current
@@ -271,6 +276,36 @@ class MiniPlayerStatesTest {
         compose.onNodeWithContentDescription("Play").performTouchInput { click(center) }
         compose.onNodeWithText("Library").performTouchInput { click(center) }
         compose.runOnIdle { assertEquals(listOf("FAVORITE", "toggle", "devices", "toggle", "LIBRARY"), taps) }
+    }
+
+    @Test
+    fun theButtonsAreAboutTheSongOfTheOtherDeviceAndWaitWithIt() {
+        val waiting = song.copy(currentTrackId = "there", isPendingDiscovery = true)
+        val there = remote(FfiDevicePlatform.ANDROID, "Living room", waiting)
+        val names = listOf("Drop", "Keep")
+        fun places() = names.map { compose.onNodeWithContentDescription(it).getUnclippedBoundsInRoot() }
+        fun decide() = names.forEach { compose.onNodeWithContentDescription(it).performTouchInput { click(center) } }
+        showPanel()
+        render("remote-decide", there, "Listening on Living room")
+        val before = places()
+        decide()
+        compose.runOnIdle {
+            assertEquals(listOf("DROP", "KEEP"), taps)
+            assertEquals(listOf(setOf("there"), setOf("there")), decidedAbout)
+        }
+
+        val gone = there.copy(
+            connectState = FfiConnectState(false, emptyList(), null, emptyMap()),
+            awayDevice = there.controlledDevice,
+        )
+        render("remote-away", gone, "Reconnecting to Living room…")
+        assertEquals("nothing moves", before, places())
+        decide()
+        render("remote-dropped", there.copy(droppedThere = "there"), "Listening on Living room")
+        assertEquals("nothing moves", before, places())
+        decide()
+        compose.runOnIdle { assertEquals("a button that is off does nothing", 2, taps.size) }
+        render("remote-away-narrow", gone, "Reconnecting to Living room…", 320)
     }
 
     private fun press(name: String, description: String) {
