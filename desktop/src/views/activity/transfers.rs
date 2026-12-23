@@ -8,7 +8,7 @@ use dioxus::prelude::*;
 use shared::download::{JobDiagnostics, MatchChoices};
 use ui::{
     use_hosted_list, use_i18n, use_player, AcquireHandlers, DiscardAnswer, DiscardRequests,
-    HostedList, HostedTransfers, ImportRequest, TransferRequests, TransfersDrawer,
+    HostedList, HostedTransfers, ImportRequest, RefusedRequest, TransferRequests, TransfersDrawer,
     TransfersEmptyState,
 };
 
@@ -41,7 +41,7 @@ fn use_desktop_transfers() -> DesktopTransfers {
             },
         ),
         import: use_callback(
-            move |request: ImportRequest| -> Pin<Box<dyn Future<Output = Result<(), String>>>> {
+            move |request: ImportRequest| -> Pin<Box<dyn Future<Output = Result<(), RefusedRequest>>>> {
                 Box::pin(studio.resolve_transfer_match(request))
             },
         ),
@@ -151,8 +151,8 @@ mod tests {
             }),
             import: use_callback(move |_| {
                 let answer = answer.call(());
-                Box::pin(async move { Err(answer.await) })
-                    as Pin<Box<dyn Future<Output = Result<(), String>>>>
+                Box::pin(async move { Err(answer.await.into()) })
+                    as Pin<Box<dyn Future<Output = Result<(), RefusedRequest>>>>
             }),
             discard: DiscardRequests {
                 preview: use_callback(|_| Box::pin(std::future::pending()) as DiscardAnswer),
@@ -196,13 +196,14 @@ mod tests {
 
     /// Answers as a server does that keeps nothing of the download any more.
     async fn nothing_kept(notices: ui::Notices) -> String {
+        let account = ui::TransferAccount::now();
         let answer = ANSWER.take().unwrap();
         answer.await.unwrap();
         let refusal = CoreError::TransferRefused {
             reason: TransferRefusal::FilesGone,
             gone: true,
         };
-        transfer_refusal(ui::Translator(ui::Locale::En), notices, &refusal)
+        transfer_refusal(account, ui::Translator(ui::Locale::En), notices, &refusal)
     }
 
     /// One download that waits for a match, on a server that has lost it.
@@ -300,6 +301,21 @@ mod tests {
             }
         }
         assert_eq!(unread, []);
+    }
+
+    #[tokio::test]
+    async fn nobody_hears_why_the_download_of_the_last_account_is_gone() {
+        let (answer, wait) = oneshot::channel();
+        ANSWER.set(Some(wait));
+        let mut dom = lost_download();
+        let button = clickable(dom.rebuild_to_vec()).nth(1).unwrap();
+        click(&mut dom, button);
+        assert!(ANSWER.with_borrow(Option::is_none), "asked nothing");
+        dom.in_scope(ScopeId::ROOT, ui::forget_transfers);
+        let _ = answer.send(());
+        settle(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains("are gone or have changed"), "{html}");
     }
 
     #[test]

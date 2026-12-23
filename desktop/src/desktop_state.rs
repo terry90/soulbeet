@@ -2717,18 +2717,34 @@ fn triage_guard_keys(disc_id: Option<&str>, song_id: &str) -> Vec<String> {
     keys
 }
 
-/// Why a request about a download failed, for the card that asked. A card whose files are gone
-/// starts over with what is left to do and cannot say it, so a notice does.
+/// Why a request about a download of `account` failed, for the card that asked. A card whose files
+/// are gone starts over with what is left to do and cannot say it, so a notice does.
 pub(crate) fn transfer_refusal(
+    account: ui::TransferAccount,
     t: ui::Translator,
     notices: ui::Notices,
     error: &CoreError,
 ) -> String {
     let reason = refusal_reason(t, error);
-    if matches!(error, CoreError::TransferRefused { gone: true, .. }) {
+    let is_gone = matches!(error, CoreError::TransferRefused { gone: true, .. });
+    if is_gone && account.is_current() {
         notices.show(reason.clone());
     }
     reason
+}
+
+fn refused_import(reason: String, error: &CoreError) -> ui::RefusedRequest {
+    let is_for_another = matches!(
+        error,
+        CoreError::TransferRefused {
+            reason: shared::transfers::TransferRefusal::Changed,
+            ..
+        }
+    );
+    ui::RefusedRequest {
+        reason,
+        is_for_another,
+    }
 }
 
 fn refusal_reason(t: ui::Translator, error: &CoreError) -> String {
@@ -5527,29 +5543,36 @@ impl DesktopStudio {
 
     /// Stops the downloads of these items. The error says why the server refused one of them.
     pub async fn cancel_server_transfers(self, items: Vec<String>) -> Result<(), String> {
-        let core = self.transfers_core()?;
+        let (core, account) = (self.transfers_core()?, ui::TransferAccount::now());
         let stopped = core.stop_downloads(&items).await;
-        stopped.map_err(|e| transfer_refusal(self.settings_translator(), self.notices, &e))
+        stopped.map_err(|e| self.transfer_refusal(account, &e))
     }
 
     pub async fn fetch_transfer_match_choices(self, item: String) -> Result<MatchChoices, String> {
-        let core = self.transfers_core()?;
+        let (core, account) = (self.transfers_core()?, ui::TransferAccount::now());
         let choices = core.fetch_import_choices(&item).await;
-        choices.map_err(|e| transfer_refusal(self.settings_translator(), self.notices, &e))
+        choices.map_err(|e| self.transfer_refusal(account, &e))
     }
 
-    pub async fn resolve_transfer_match(self, request: ImportRequest) -> Result<(), String> {
-        let core = self.transfers_core()?;
+    pub async fn resolve_transfer_match(
+        self,
+        request: ImportRequest,
+    ) -> Result<(), ui::RefusedRequest> {
+        let (core, account) = (self.transfers_core()?, ui::TransferAccount::now());
         let ImportRequest { item, choice, job } = request;
         let accepted = core.resolve_import_choice(&item, choice, job).await;
-        accepted.map_err(|e| transfer_refusal(self.settings_translator(), self.notices, &e))
+        accepted.map_err(|e| refused_import(self.transfer_refusal(account, &e), &e))
+    }
+
+    fn transfer_refusal(self, account: ui::TransferAccount, error: &CoreError) -> String {
+        transfer_refusal(account, self.settings_translator(), self.notices, error)
     }
 
     /// What the server recorded about a download.
     pub async fn job_diagnostics(self, job_id: String) -> Result<JobDiagnostics, String> {
-        let core = self.transfers_core()?;
+        let (core, account) = (self.transfers_core()?, ui::TransferAccount::now());
         let recorded = core.job_diagnostics(&job_id).await;
-        recorded.map_err(|e| transfer_refusal(self.settings_translator(), self.notices, &e))
+        recorded.map_err(|e| self.transfer_refusal(account, &e))
     }
 
     /// Takes finished songs off the list of transfers. The server is not asked.

@@ -25,9 +25,14 @@ pub use discard::{
     read_discard, read_preview, DiscardAnswer, DiscardRequests, DiscardReview, DiscardTarget,
 };
 use list::ACCOUNT;
-pub use list::{forget_transfers, ImportHandler, ListHandlers, StopHandler, TransferList};
+pub use list::{
+    forget_transfers, ImportHandler, ListHandlers, RefusedRequest, StopHandler, TransferAccount,
+    TransferList,
+};
 use picker::job_of;
-pub use picker::{edit_draft as edit_match_draft, ChoicesLoader, MatchPicker, PickerBody, Reload};
+pub use picker::{
+    edit_draft as edit_match_draft, ChoicesLoader, MatchPicker, PickerBody, Reason, Reload,
+};
 pub use rows::{
     problem_text, refusal_text, transfer_row, AcquireStage, AcquireTransferRow, ImportTarget,
     ListRow, RowEnd,
@@ -69,7 +74,8 @@ pub struct ImportRequest {
     pub job: Option<String>,
 }
 
-type ImportRequester = Callback<ImportRequest, Pin<Box<dyn Future<Output = Result<(), String>>>>>;
+type ImportRequester =
+    Callback<ImportRequest, Pin<Box<dyn Future<Output = Result<(), RefusedRequest>>>>>;
 
 /// What a list asks the server, in the way of its client.
 #[derive(Clone, Copy, PartialEq)]
@@ -170,8 +176,26 @@ pub fn use_hosted_list(
     }
 }
 
+type ServerAnswer<T> = Pin<Box<dyn Future<Output = Result<T, ServerFnError>>>>;
+
+/// The server functions behind an import.
+#[derive(Clone, Copy)]
+struct ImportServer {
+    import: fn(ImportRequest) -> ServerAnswer<()>,
+    choices: fn(String) -> ServerAnswer<MatchChoices>,
+}
+
+const PAGE_SERVER: ImportServer = ImportServer {
+    import: |ImportRequest { item, choice, job }| Box::pin(api::retry_import(item, choice, job)),
+    choices: |item| Box::pin(api::import_choices(item)),
+};
+
 /// The requests of the web, which go to the server of the page.
-fn use_page_requests(mut downloads: Panel) -> TransferRequests {
+fn use_page_requests(downloads: Panel) -> TransferRequests {
+    use_requests_to(PAGE_SERVER, downloads)
+}
+
+fn use_requests_to(server: ImportServer, mut downloads: Panel) -> TransferRequests {
     let t = use_i18n();
     let auth = try_use_context::<Auth>();
     let notices = try_use_context::<Notices>();
@@ -215,29 +239,40 @@ fn use_page_requests(mut downloads: Panel) -> TransferRequests {
         reason
     };
     let import = use_callback(
-        move |request: ImportRequest| -> Pin<Box<dyn Future<Output = Result<(), String>>>> {
-            let ImportRequest { item, choice, job } = request;
+        move |request: ImportRequest| -> Pin<Box<dyn Future<Output = Result<(), RefusedRequest>>>> {
+            let account = TransferAccount::now();
+            let (item, choice) = (request.item.clone(), request.choice.clone());
             Box::pin(async move {
                 // One that is on its way already says what becomes of it.
                 if !(downloads.try_write()).is_ok_and(|mut rows| begin_import(&mut rows, &item)) {
                     return Ok(());
                 }
-                let answer = api::retry_import(item.clone(), choice.clone(), job);
-                call_with_auth(auth, answer).await.map_err(|error| {
+                let answer = call_with_auth(auth, (server.import)(request)).await;
+                // The rows are those of another listener by now.
+                if !account.is_current() {
+                    return Ok(());
+                }
+                answer.map_err(|error| {
                     if let Ok(mut rows) = downloads.try_write() {
                         undo_import(&mut rows, &item);
                     }
-                    refused(&item, &choice, &error)
+                    RefusedRequest {
+                        reason: refused(&item, &choice, &error),
+                        is_for_another: refusal_of(&error) == Some(TransferRefusal::Changed),
+                    }
                 })
             })
         },
     );
     let load_choices = use_callback(
         move |item: String| -> Pin<Box<dyn Future<Output = Result<MatchChoices, String>>>> {
+            let account = TransferAccount::now();
             Box::pin(async move {
-                call_with_auth(auth, api::import_choices(item.clone()))
-                    .await
-                    .map_err(|error| refused(&item, &ImportChoice::Auto, &error))
+                let answer = call_with_auth(auth, (server.choices)(item.clone())).await;
+                answer.map_err(|error| match account.is_current() {
+                    true => refused(&item, &ImportChoice::Auto, &error),
+                    false => transfer_refusal(&error, t),
+                })
             })
         },
     );
@@ -624,6 +659,18 @@ fn kept_after(error: &ServerFnError) -> Option<KeptImport> {
     }
 }
 
+/// Why the server refused. None when it did not, as when it cannot be reached.
+fn refusal_of(error: &ServerFnError) -> Option<TransferRefusal> {
+    match error {
+        ServerFnError::ServerError {
+            code: api::REFUSAL_CODE,
+            details,
+            ..
+        } => Some((details.as_ref()).map_or(TransferRefusal::Other, TransferRefusal::of)),
+        _ => None,
+    }
+}
+
 /// Why a request about a download failed.
 pub fn transfer_refusal(error: &ServerFnError, t: Translator) -> String {
     import_refusal(error, &ImportChoice::Auto, t)
@@ -646,15 +693,10 @@ fn refusal_with(
 ) -> String {
     // It also logs the error itself.
     let friendly = friendly_error_in(error, t);
+    if let Some(refusal) = refusal_of(error) {
+        return refusal_text(t, of_request(refusal)).to_string();
+    }
     match error {
-        ServerFnError::ServerError {
-            code: api::REFUSAL_CODE,
-            details,
-            ..
-        } => {
-            let refusal = (details.as_ref()).map_or(TransferRefusal::Other, TransferRefusal::of);
-            refusal_text(t, of_request(refusal)).to_string()
-        }
         ServerFnError::ServerError { code, .. } if *code != 401 => t.errors_try_again().to_string(),
         _ => friendly,
     }
@@ -1135,7 +1177,9 @@ mod tests {
         }
         let mut dom = VirtualDom::new(|| {
             let import = use_callback(
-                |request: ImportRequest| -> Pin<Box<dyn Future<Output = Result<(), String>>>> {
+                |request: ImportRequest| -> Pin<
+                    Box<dyn Future<Output = Result<(), RefusedRequest>>>,
+                > {
                     ASKED.with_borrow_mut(|asked| asked.push(request));
                     Box::pin(async { Ok(()) })
                 },
@@ -1201,11 +1245,11 @@ mod tests {
                     },
                 );
                 let import = use_callback(
-                    |_: ImportRequest| -> Pin<Box<dyn Future<Output = Result<(), String>>>> {
+                    |_: ImportRequest| -> Pin<Box<dyn Future<Output = Result<(), RefusedRequest>>>> {
                         let answer = ANSWER.take().unwrap();
                         Box::pin(async move {
                             answer.await.unwrap();
-                            Err("That link does not fit.".to_string())
+                            Err("That link does not fit.".to_string().into())
                         })
                     },
                 );
@@ -1229,6 +1273,8 @@ mod tests {
             crate::settle_and_find(&mut dom, "click");
             let (server, answer) = oneshot::channel();
             ANSWER.set(Some(answer));
+            // Its listener reads the matches first.
+            std::thread::sleep(std::time::Duration::from_millis(500));
             for target in picker {
                 crate::click(&mut dom, target);
             }
@@ -1255,6 +1301,80 @@ mod tests {
                 !page.contains("typed by A") && !page.contains(refused),
                 "{page}"
             );
+        }
+    }
+
+    // A notice stays for as long as the timer of a runtime says.
+    #[tokio::test]
+    async fn only_the_account_that_asked_is_told_that_nothing_is_kept() {
+        type Handlers = (ImportRequester, ChoicesLoader);
+        thread_local! {
+            static ANSWER: RefCell<Option<oneshot::Receiver<ServerFnError>>> =
+                const { RefCell::new(None) };
+            static HANDLERS: RefCell<Option<Handlers>> = const { RefCell::new(None) };
+        }
+        async fn refuse<T>() -> Result<T, ServerFnError> {
+            Err(ANSWER.take().unwrap().await.unwrap())
+        }
+        const SERVER: ImportServer = ImportServer {
+            import: |_| Box::pin(refuse()),
+            choices: |_| Box::pin(refuse()),
+        };
+        for (imports, is_left) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut dom = VirtualDom::new(|| {
+                let notices = crate::use_notices();
+                let downloads = use_signal(|| panel(vec![kept("a")]));
+                let requests = use_requests_to(SERVER, downloads);
+                use_hook(|| {
+                    LIST.set(Some(downloads));
+                    HANDLERS.set(Some((requests.import, requests.load_choices)));
+                });
+                rsx! { crate::FloatingNotice { notices } }
+            });
+            dom.rebuild_in_place();
+            let (server, answer) = oneshot::channel();
+            ANSWER.set(Some(answer));
+            dom.in_scope(ScopeId::ROOT, || {
+                let (import, load) = HANDLERS.with_borrow(|handlers| handlers.unwrap());
+                spawn(async move {
+                    if imports {
+                        let request = ImportRequest {
+                            item: "a".into(),
+                            choice: ImportChoice::Auto,
+                            job: None,
+                        };
+                        let _ = import.call(request).await;
+                    } else {
+                        let _ = load.call("a".into()).await;
+                    }
+                });
+            });
+            crate::settle_and_find(&mut dom, "click");
+            assert!(ANSWER.with_borrow(Option::is_none), "asked nothing");
+            if is_left {
+                dom.in_scope(ScopeId::ROOT, || {
+                    forget_transfers();
+                    // The next one keeps something of the same name.
+                    let mut rows = LIST.with_borrow(|list| list.unwrap());
+                    rows.set(panel(vec![kept("a")]));
+                });
+            }
+            let gone = refused(
+                FailureCode::ImportFilesGone,
+                "The kept files are gone",
+                KeptImport::Gone,
+            );
+            assert!(server.send(gone).is_ok());
+            crate::settle_and_find(&mut dom, "click");
+            let page = dioxus_ssr::render(&dom);
+            let is_told = page.contains("are gone or have changed");
+            assert_eq!(is_told, !is_left, "imports {imports}: {page}");
+            let is_kept = dom.in_runtime(|| {
+                let rows = LIST.with_borrow(|list| list.unwrap());
+                let is_kept = rows.peek()["a"].retryable;
+                is_kept
+            });
+            assert_eq!(is_kept, is_left, "imports {imports}");
         }
     }
 

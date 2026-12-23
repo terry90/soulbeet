@@ -1,13 +1,16 @@
+use std::rc::Rc;
+
 use dioxus::prelude::*;
 use shared::download::{AsIsTagOverrides, MatchKind};
 use shared::matching::{ImportWay, MatchDraft};
 use soulbeet_i18n::{use_i18n, Translator};
 
 use super::super::focus;
-use super::{edit_draft, ImportButton, Locks, PickerNotice};
+use super::{edit_draft, ImportButton, Locks, PickerNotice, Reason};
+use super::{use_import_place, Above};
 use crate::{
-    show_whole, ChangingWords, FieldLook, IconChevronDown, IconChevronUp, IconLink, IconMusic,
-    IconPencil, TextInput,
+    show_whole, use_press_place, ChangingWords, FieldLook, IconChevronDown, IconChevronUp,
+    IconLink, IconMusic, IconPencil, TextInput,
 };
 
 /// The field or the fields of a way, with the button that imports it.
@@ -21,22 +24,38 @@ pub(super) fn WayForm(
     locks: Locks,
     working: bool,
     wide: bool,
-    autofocus: bool,
-    refusal: Option<String>,
+    above: Above,
+    /// Set while the first thing to choose is to take the keyboard focus.
+    #[props(default)]
+    focused: Option<Signal<Option<usize>>>,
+    refusal: Option<Reason>,
     on_import: Callback<ImportWay>,
     on_change: Callback<()>,
 ) -> Element {
     let t = use_i18n();
     let kind = (draft.found.as_ref()).map_or(MatchKind::Album, |found| found.kind);
     let is_ready = draft.choice(way).is_some();
-    let submit = use_callback(move |()| on_import.call(way));
+    // Enter pressed twice on the button that brought the field here must not import.
+    let mut typed_in = use_press_place();
+    let submit = use_callback(move |()| {
+        if typed_in.press() {
+            on_import.call(way);
+        }
+    });
     // The focus alone shows no more than the field, at the edge of the window without its button.
     let id = use_hook(|| format!("match-way-{}", dioxus::core::current_scope_id().0));
+    let first = use_signal(|| None::<Rc<MountedData>>);
     use_effect({
         let id = id.clone();
         move || {
-            if autofocus {
+            let Some(mut focused) = focused.filter(|focused| focused.read().is_some()) else {
+                return;
+            };
+            if let Some(field) = first.read().clone() {
+                focused.set(None);
+                typed_in.press();
                 show_whole(&id);
+                focus(Some(field));
             }
         }
     });
@@ -53,7 +72,7 @@ pub(super) fn WayForm(
                 p { class: "mb-[12px] text-[13px] leading-[19px] text-beet-text-secondary", "{hint}" }
             }
             if way == ImportWay::Tags {
-                TagFields { item: item.clone(), kind, tags: draft.tags.clone(), locked: locks.busy, wide, autofocus, submit, on_change }
+                TagFields { item: item.clone(), kind, tags: draft.tags.clone(), locked: locks.busy, wide, first, submit, on_change }
             } else {
                 Field {
                     label: match kind {
@@ -62,7 +81,7 @@ pub(super) fn WayForm(
                     },
                     value: draft.link.clone(),
                     locked: locks.busy,
-                    autofocus,
+                    mounted: first,
                     is_code: true,
                     submit,
                     oninput: {
@@ -81,14 +100,15 @@ pub(super) fn WayForm(
                 locks,
                 working,
                 wide,
+                above,
                 class: match (leads, wide) {
                     (false, _) => "mt-[12px]",
                     (true, false) => "mt-[14px]",
                     (true, true) => "mt-[16px]",
                 },
-                onclick: move |()| submit.call(()),
+                onclick: move |()| on_import.call(way),
             }
-            PickerNotice { text: refusal }
+            PickerNotice { reason: refusal }
         }
     }
 }
@@ -105,7 +125,9 @@ fn Field(
     label: &'static str,
     value: String,
     locked: bool,
-    #[props(default)] autofocus: bool,
+    /// Where it leaves its element.
+    #[props(default)]
+    mounted: Option<Signal<Option<Rc<MountedData>>>>,
     /// No words, so a keyboard must not correct them.
     #[props(default)]
     is_code: bool,
@@ -121,8 +143,6 @@ fn Field(
         typed.set(value);
     }
     let (made, starts_with) = start.peek().clone();
-    // Only what is there when the picker opens takes the focus.
-    let takes_focus = use_hook(|| autofocus) && made == 0;
     rsx! {
         label { class: "grid gap-[4px] content-start text-[13px] leading-[19px] text-beet-text-secondary",
             span { "{label}" }
@@ -140,8 +160,8 @@ fn Field(
                     },
                     on_enter: move |()| submit.call(()),
                     onmounted: move |e: MountedEvent| {
-                        if takes_focus {
-                            focus(Some(e.data()));
+                        if let Some(mut mounted) = mounted {
+                            mounted.set(Some(e.data()));
                         }
                     },
                 }
@@ -157,7 +177,7 @@ fn TagFields(
     tags: AsIsTagOverrides,
     locked: bool,
     wide: bool,
-    autofocus: bool,
+    first: Signal<Option<Rc<MountedData>>>,
     submit: Callback<()>,
     on_change: Callback<()>,
 ) -> Element {
@@ -180,7 +200,7 @@ fn TagFields(
     };
     rsx! {
         div { class: if wide { "grid grid-cols-2 gap-[12px]" } else { "grid gap-[12px]" },
-            Field { label: artist, value: tags.artist, locked, autofocus, submit, oninput: move |text| set.call((|tags| &mut tags.artist, text)) }
+            Field { label: artist, value: tags.artist, locked, mounted: first, submit, oninput: move |text| set.call((|tags| &mut tags.artist, text)) }
             if kind == MatchKind::Track {
                 Field { label: t.downloads_picker_title_req(), value: tags.title, locked, submit, oninput: move |text| set.call((|tags| &mut tags.title, text)) }
             }
@@ -230,15 +250,30 @@ pub(super) fn OtherWays(
     locks: Locks,
     working: Option<ImportWay>,
     wide: bool,
-    refusal: Option<String>,
+    above: Above,
+    refusal: Option<Reason>,
     on_import: Callback<ImportWay>,
     on_change: Callback<()>,
 ) -> Element {
     let t = use_i18n();
     let is_album = (draft.found.as_ref()).is_some_and(|found| found.kind == MatchKind::Album);
+    let ways = draft.other_ways();
+    let above_way = |way: ImportWay| {
+        let mut above = above.clone();
+        for over in ways.iter().take_while(|over| **over != way) {
+            above.extend((draft.open_way == Some(*over)).then(|| format!("{over:?}")));
+            above.extend(
+                (refusal.iter())
+                    .filter(|_| draft.asked == Some(*over))
+                    .map(|reason| reason.text.clone()),
+            );
+        }
+        above
+    };
+    let mut separately = use_import_place(above_way(ImportWay::Separately));
     rsx! {
         div { class: "pb-[8px] flex flex-col gap-[4px]",
-            for way in draft.other_ways() {
+            for way in ways.iter().copied() {
                 {
                     let is_open = draft.open_way == Some(way);
                     let refusal = refusal.clone().filter(|_| draft.asked == Some(way));
@@ -279,7 +314,8 @@ pub(super) fn OtherWays(
                                     move |_| match (locked, opens) {
                                         (true, _) => {}
                                         (false, true) => edit_draft(&item, |draft| draft.toggle_way(way)),
-                                        (false, false) => on_import.call(way),
+                                        (false, false) if separately.press() => on_import.call(way),
+                                        (false, false) => {}
                                     }
                                 },
                                 {icon}
@@ -313,7 +349,7 @@ pub(super) fn OtherWays(
                                     locks,
                                     working: is_working,
                                     wide,
-                                    autofocus: false,
+                                    above: above_way(way),
                                     refusal,
                                     on_import,
                                     on_change,
@@ -323,7 +359,7 @@ pub(super) fn OtherWays(
                                 div {
                                     class: "pl-[56px]",
                                     class: if refusal.is_some() { "-mt-[8px]" },
-                                    PickerNotice { text: refusal.clone() }
+                                    PickerNotice { reason: refusal.clone() }
                                 }
                             }
                         }

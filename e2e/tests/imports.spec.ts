@@ -383,6 +383,8 @@ test('a skipped row imports with the match picked from what beets found', async 
     data: { item: share!.remotePath, choice: 'AsIs', job: 'an import before' },
   });
   expect(late.ok()).toBeFalsy();
+  // Only the choice is refused, what is kept can still be imported.
+  expect((await late.json()).data.ServerError.details.kept).toBe('Kept');
 
   const asked = (await mbRequests()).length;
   let sent = 0;
@@ -451,6 +453,8 @@ test('a typed MusicBrainz recording link imports with it, and a release link is 
   const importButton = row.getByRole('button', { name: 'Import with this link' });
   const asked = (await mbRequests()).length;
   await field.fill(`https://musicbrainz.org/release/${thimbleHymn.releaseMbid}`);
+  // As long as a listener needs to read what just opened. A press before that does not count.
+  await page.waitForTimeout(600);
   await importButton.click();
   // The refusal shows once, beside the button. The row still needs a match.
   await expect(row.getByRole('status').filter({ hasText: 'does not fit' })).toHaveText(
@@ -462,6 +466,7 @@ test('a typed MusicBrainz recording link imports with it, and a release link is 
   // The refusal leaves the picker as it was, to correct the link.
   await expect(field).toHaveValue(`https://musicbrainz.org/release/${thimbleHymn.releaseMbid}`);
   await field.fill(`https://musicbrainz.org/recording/${linked.mbid}`);
+  await page.waitForTimeout(600);
   await importButton.click();
   await expect(inLibrary(row)).toBeVisible({ timeout: 120_000 });
   await expectFileAppears(

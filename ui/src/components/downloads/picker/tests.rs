@@ -123,11 +123,11 @@ fn picker(found: MatchChoices, shown: Shown) -> VirtualDom {
                     held_back,
                     wide,
                     reload: reload.map(|reason| Reload {
-                        reason: reason.to_string(),
+                        reason: reason.to_string().into(),
                         loading: false,
                         on_again: Callback::new(|()| ()),
                     }),
-                    refusal: refusal.map(str::to_string),
+                    refusal: refusal.map(|reason| reason.to_string().into()),
                     autofocus: opened_here,
                     on_import: |choice: ImportChoice| {
                         edit_draft("a", |draft| draft.asked = ImportWay::of(&choice));
@@ -195,7 +195,13 @@ fn button<'a>(html: &'a str, word: &str) -> &'a str {
     &html[start..at + html[at..].find("</button>").unwrap()]
 }
 
+/// Presses each of them, once the listener had the time to read what they are.
 fn press_all(dom: &mut VirtualDom, clicks: &[ElementId]) {
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    press_at_once(dom, clicks);
+}
+
+fn press_at_once(dom: &mut VirtualDom, clicks: &[ElementId]) {
     for target in clicks {
         crate::click(dom, *target);
     }
@@ -286,6 +292,84 @@ fn nothing_is_sent_before_something_is_chosen_and_then_only_that() {
     let sent = SENT.take();
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert!([pick("r1"), pick("r2")].contains(&sent[0]), "{sent:?}");
+}
+
+/// Changes the draft and returns what can be clicked since.
+fn edit_and_find(dom: &mut VirtualDom, change: impl FnOnce(&mut MatchDraft)) -> Vec<ElementId> {
+    dom.in_scope(ScopeId::ROOT, || edit_draft("a", change));
+    crate::settle_and_find(dom, "click")
+}
+
+#[test]
+fn nothing_is_sent_right_after_the_matches_opened_or_moved_its_button() {
+    let picked = |draft: &mut MatchDraft| draft.picked = Some(edition("r1", 2021, &[]).key());
+    let mut dom = picker(album(7), Shown::default());
+    let clicks = crate::listeners(&mut dom, "click");
+    edit(&mut dom, picked);
+    press_at_once(&mut dom, &clicks);
+    assert_eq!(SENT.take(), [], "right after they opened");
+    press_all(&mut dom, &clicks);
+    assert_eq!(SENT.take(), [pick("r1")], "a meant press");
+
+    for moves in ["all matches", "the reason above"] {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        match moves {
+            "all matches" => edit(&mut dom, |draft| draft.shows_all = !draft.shows_all),
+            _ => show(
+                &mut dom,
+                Shown {
+                    reload: Some(LOAD_FAILED),
+                    ..Default::default()
+                },
+            ),
+        }
+        press_at_once(&mut dom, &clicks);
+        assert_eq!(SENT.take(), [], "{moves}");
+        press_all(&mut dom, &clicks);
+        assert_eq!(SENT.take(), [pick("r1")], "{moves}");
+    }
+
+    // Its own reason comes under it, so the next press there is meant for it.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    show(
+        &mut dom,
+        Shown {
+            refusal: Some(UNFIT),
+            reload: Some(LOAD_FAILED),
+            ..Default::default()
+        },
+    );
+    press_at_once(&mut dom, &clicks);
+    assert_eq!(SENT.take(), [pick("r1")]);
+}
+
+#[test]
+fn no_other_way_is_sent_right_after_it_came() {
+    let link = "https://musicbrainz.org/release/5f8c";
+    for (open_way, sent) in [
+        (None, ImportChoice::AsSingletons),
+        (
+            Some(ImportWay::Link),
+            ImportChoice::MusicBrainz(link.into()),
+        ),
+    ] {
+        let mut dom = picker(album(2), Shown::default());
+        dom.rebuild_in_place();
+        // The last of the ways, or the button under the field.
+        let came = edit_and_find(&mut dom, |draft| {
+            draft.link = link.into();
+            draft.toggle_ways();
+        });
+        let came = match open_way {
+            Some(way) => edit_and_find(&mut dom, |draft| draft.toggle_way(way)),
+            None => came,
+        };
+        let import = *came.last().unwrap();
+        crate::click(&mut dom, import);
+        assert_eq!(SENT.take(), [], "{open_way:?}");
+        crate::click_later(&mut dom, import);
+        assert_eq!(SENT.take(), [sent], "{open_way:?}");
+    }
 }
 
 #[test]
@@ -505,8 +589,9 @@ fn a_form_that_was_just_opened_is_shown_whole_with_its_button() {
         };
         let mut dom = picker(found, shown);
         dom.provide_root_context(Rc::new(Page) as Rc<dyn Document>);
-        dom.rebuild_in_place();
-        crate::settle(&mut dom);
+        for field in crate::listeners(&mut dom, "mounted") {
+            crate::mount(&mut dom, field);
+        }
 
         let ran = RAN.take();
         assert_eq!(ran.len(), usize::from(word.is_some()), "{ran:?}");
@@ -619,6 +704,39 @@ fn a_failed_reload_keeps_the_matches_and_can_be_repeated() {
     assert!(!page.contains("Check the album"), "{page}");
     assert_eq!(page.matches("type=\"radio\"").count(), 2, "{page}");
     assert_eq!(page.matches("checked=true").count(), 1, "{page}");
+}
+
+#[test]
+fn what_stands_there_takes_the_focus_of_try_again_also_without_a_match() {
+    let failed = Shown {
+        reload: Some(LOAD_FAILED),
+        ..Default::default()
+    };
+    for found in [album(0), untagged(0)] {
+        for had_focus in [true, false] {
+            let mut dom = picker(found.clone(), failed.clone());
+            dom.provide_root_context(Rc::new(Page) as Rc<dyn Document>);
+            let edits = dom.rebuild_to_vec().edits;
+            for field in crate::listening_to(&edits, "mounted") {
+                crate::mount(&mut dom, field);
+            }
+            if had_focus {
+                for button in crate::listening_to(&edits, "focusin") {
+                    crate::focus_into(&mut dom, button);
+                }
+            }
+            RAN.take();
+            // The same form stands there before and after.
+            edit(&mut dom, |draft| {
+                draft.fill(found.clone(), "a", None);
+            });
+            show(&mut dom, Shown::default());
+            let ran = RAN.take();
+            assert_eq!(ran.len(), usize::from(had_focus), "{ran:?}");
+            show(&mut dom, Shown::default());
+            assert_eq!(RAN.take(), [] as [&str; 0], "only once");
+        }
+    }
 }
 
 #[test]

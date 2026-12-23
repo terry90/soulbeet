@@ -4,8 +4,9 @@ use std::{any::Any, rc::Rc};
 
 use dioxus::core::{ElementId, Mutation};
 use dioxus::html::{
-    geometry::PixelsSize, Code, Location, PlatformEventData, SerializedFormData,
-    SerializedFormObject, SerializedKeyboardData, SerializedMouseData, SerializedResizeData,
+    geometry::PixelsSize, Code, Location, PlatformEventData, SerializedFocusData,
+    SerializedFormData, SerializedFormObject, SerializedKeyboardData, SerializedMouseData,
+    SerializedResizeData,
 };
 use dioxus::prelude::*;
 use futures::FutureExt;
@@ -50,6 +51,16 @@ fn fire(dom: &mut VirtualDom, name: &str, data: PlatformEventData, target: Eleme
 pub(crate) fn click(dom: &mut VirtualDom, target: ElementId) -> bool {
     let data = PlatformEventData::new(Box::<SerializedMouseData>::default());
     fire(dom, "click", data, target)
+}
+
+/// Tells `target` that it is in the page, or that the keyboard focus came into it.
+pub(crate) fn mount(dom: &mut VirtualDom, target: ElementId) {
+    fire(dom, "mounted", PlatformEventData::new(Box::new(())), target);
+}
+
+pub(crate) fn focus_into(dom: &mut VirtualDom, target: ElementId) {
+    let data = PlatformEventData::new(Box::<SerializedFocusData>::default());
+    fire(dom, "focusin", data, target);
 }
 
 /// Clicks `target` like `click`, once a press on that place is over.

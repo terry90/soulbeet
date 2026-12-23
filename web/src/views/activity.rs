@@ -25,7 +25,7 @@ use ui::{
     transfer_refusal, use_player, Chevron, ChoicesLoader, IconChevronRight, IconClock, IconDisc3,
     IconDownload, IconLibrary, IconLoader, IconMusic, IconPause, IconPlay, IconRefreshCw, IconX,
     ImportHandler, ImportTarget, InlineTransfers, JobDiagnosticsPanel, LibraryImportModal,
-    ListHandlers, ListRow, LiveDetails, MatchPicker, RowDetails, RowEnd, SharedMusicMessage,
+    ListHandlers, ListRow, LiveDetails, MatchPicker, RefusedRequest, RowDetails, RowEnd, SharedMusicMessage,
     StripTab, TabBadge, TabBadgeTone, TabStrip, TransferAction, TransferList, TransferSection,
 };
 
@@ -1104,8 +1104,8 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                 load_import_jobs.restart();
                 result
                     .map(|_| ())
-                    .map_err(|e| import_refusal(&e, &choice, t))
-            }) as Pin<Box<dyn Future<Output = Result<(), String>>>>
+                    .map_err(|e| import_refusal(&e, &choice, t).into())
+            }) as Pin<Box<dyn Future<Output = Result<(), RefusedRequest>>>>
         });
     let resolve_import_job =
         use_callback(move |(job_id, candidate_index): (String, Option<usize>)| {

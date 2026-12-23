@@ -9,7 +9,7 @@ use soulbeet_i18n::use_i18n;
 
 use crate::{
     button_classes, use_open_handler, use_press_place, ButtonShape, ButtonSize, ButtonVariant,
-    ChangingWords, Disclosure, DisclosureLook, RowAction,
+    ChangingWords, Disclosure, DisclosureLook, PressPlace, RowAction,
 };
 
 mod choices;
@@ -37,6 +37,30 @@ pub(super) fn peek_draft<T>(item: &str, look: impl FnOnce(&MatchDraft) -> T) -> 
     DRAFTS.peek().get(item).map(look)
 }
 
+/// What decides about the height of an open picker.
+#[derive(Clone, PartialEq)]
+pub(super) struct Shape {
+    lead: ImportWay,
+    shown: usize,
+    open: Option<Option<ImportWay>>,
+}
+
+/// The picker of each kept import whose matches were found once, followed as they come and go.
+pub(super) fn picker_shapes() -> HashMap<String, Shape> {
+    let drafts = DRAFTS.read();
+    let found = drafts.iter().filter(|(_, draft)| draft.found.is_some());
+    found
+        .map(|(item, draft)| {
+            let shape = Shape {
+                lead: draft.lead(),
+                shown: draft.shown().len(),
+                open: draft.ways_open.then_some(draft.open_way),
+            };
+            (item.clone(), shape)
+        })
+        .collect()
+}
+
 /// The import whose matches are in front of the listener, for a choice they make there.
 pub(super) fn job_of(item: &str, choice: &ImportChoice) -> Option<String> {
     ImportWay::of(choice)?;
@@ -59,10 +83,43 @@ struct Locks {
     held_back: bool,
 }
 
+/// What stands above a button that imports, in words. Once it says something else, the button
+/// stands somewhere else.
+type Above = Vec<String>;
+
+/// The place of a button that imports. A press right after it came there was meant for what stood
+/// there before.
+fn use_import_place(above: Above) -> PressPlace {
+    let mut place = use_press_place();
+    let mut stood = use_hook(|| CopyValue::new(None));
+    if stood.peek().as_ref() != Some(&above) {
+        stood.set(Some(above));
+        place.press();
+    }
+    place
+}
+
+/// Why something was refused.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reason {
+    pub text: String,
+    /// Not where another list on the page has it read out.
+    pub is_read_out: bool,
+}
+
+impl From<String> for Reason {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            is_read_out: true,
+        }
+    }
+}
+
 /// Why the matches in sight are not the newest, and what loads them again.
 #[derive(Clone, PartialEq)]
 pub struct Reload {
-    pub reason: String,
+    pub reason: Reason,
     pub loading: bool,
     pub on_again: Callback<()>,
 }
@@ -137,19 +194,20 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
             }),
             PickerBody { item, busy, wide: false, on_import: on_choose, on_change: move |()| notice.set(None) }
         }
-        PickerNotice { text: notice() }
+        PickerNotice { reason: notice().map(Reason::from) }
     }
 }
 
 /// Why the last load or import failed. It is there before it has text, so it is read out.
 #[component]
-pub(super) fn PickerNotice(text: Option<String>) -> Element {
+pub(super) fn PickerNotice(reason: Option<Reason>) -> Element {
+    let is_read_out = reason.as_ref().is_none_or(|reason| reason.is_read_out);
     rsx! {
         p {
-            class: if text.is_some() { "mt-[10px] text-[13px] leading-[19.5px] text-beet-crimson-text break-words" } else { "sr-only" },
-            role: "status",
-            aria_live: "polite",
-            if let Some(text) = &text { "{text}" }
+            class: if reason.is_some() { "mt-[10px] text-[13px] leading-[19.5px] text-beet-crimson-text break-words" } else { "sr-only" },
+            role: is_read_out.then_some("status"),
+            aria_live: if is_read_out { "polite" } else { "off" },
+            if let Some(reason) = &reason { "{reason.text}" }
         }
     }
 }
@@ -166,15 +224,21 @@ pub fn PickerBody(
     held_back: bool,
     /// Whether the list is wide enough for facts side by side.
     wide: bool,
+    /// What the row says right above it, and can stop saying.
+    #[props(default)]
+    above: Option<String>,
     /// The matches could not be loaded again.
     #[props(default)]
     reload: Option<Reload>,
     /// Why the last import that was asked for in here was refused.
     #[props(default)]
-    refusal: Option<String>,
+    refusal: Option<Reason>,
     /// Its listener just opened it, so the first thing to choose takes the keyboard focus.
     #[props(default)]
     autofocus: bool,
+    /// Whether something in it has the keyboard focus, for the row.
+    #[props(default)]
+    has_focus: Option<CopyValue<bool>>,
     on_import: Callback<ImportChoice>,
     /// Something else than what was refused is chosen or typed.
     on_change: Callback<()>,
@@ -228,6 +292,15 @@ pub fn PickerBody(
     };
     let all = found.candidates.len();
     let shown = draft.shown().len();
+    let mut above: Above = above.into_iter().collect();
+    above.push(match &reload {
+        Some(reload) => reload.reason.text.clone(),
+        None => line.to_string(),
+    });
+    above.extend(lost_refusal.iter().map(|reason| reason.text.clone()));
+    above.extend(draft.shown().iter().map(|candidate| candidate.id.clone()));
+    let mut below_lead = above.clone();
+    below_lead.extend(lead_refusal.iter().map(|reason| reason.text.clone()));
     let edit = |change: fn(&mut MatchDraft)| {
         let item = item.clone();
         move |()| edit_draft(&item, change)
@@ -237,11 +310,21 @@ pub fn PickerBody(
         div {
             class: "flex flex-col min-w-0 -mb-[14px]",
             aria_busy: busy,
+            onfocusin: move |_| {
+                if let Some(mut has_focus) = has_focus {
+                    has_focus.set(true);
+                }
+            },
+            onfocusout: move |_| {
+                if let Some(mut has_focus) = has_focus {
+                    has_focus.set(false);
+                }
+            },
             PickerLine { text: line, reload, wide, held_back, has_focus: again_has_focus }
             // An answer about a way that is not here any more has no button to stand at.
             div {
                 class: if lost_refusal.is_some() { "-mt-[9px] pb-[9px]" },
-                PickerNotice { text: lost_refusal.clone() }
+                PickerNotice { reason: lost_refusal.clone() }
             }
             if lead == ImportWay::Match {
                 Choices {
@@ -288,6 +371,7 @@ pub fn PickerBody(
                     locks,
                     working: working == Some(lead),
                     wide,
+                    above,
                     class: match (shown < all, wide) {
                         (true, _) => "",
                         (false, false) => "mt-[14px]",
@@ -295,7 +379,7 @@ pub fn PickerBody(
                     },
                     onclick: move |()| send.call(lead),
                 }
-                PickerNotice { text: lead_refusal }
+                PickerNotice { reason: lead_refusal }
             } else {
                 WayForm {
                     item: item.clone(),
@@ -305,7 +389,8 @@ pub fn PickerBody(
                     locks,
                     working: working == Some(lead),
                     wide,
-                    autofocus: autofocus || was_repeated,
+                    above,
+                    focused,
                     refusal: lead_refusal,
                     on_import: send,
                     on_change,
@@ -319,7 +404,7 @@ pub fn PickerBody(
                 onclick: edit(MatchDraft::toggle_ways),
             }
             if draft.ways_open {
-                OtherWays { item: item.clone(), draft, locks, working, wide, refusal, on_import: send, on_change }
+                OtherWays { item: item.clone(), draft, locks, working, wide, above: below_lead, refusal, on_import: send, on_change }
             }
         }
     }
@@ -344,6 +429,7 @@ fn PickerLine(
 ) -> Element {
     let t = use_i18n();
     let is_stale = reload.is_some();
+    let is_read_out = (reload.as_ref()).is_none_or(|reload| reload.reason.is_read_out);
     let mut has_focus = has_focus;
     rsx! {
         div {
@@ -351,10 +437,10 @@ fn PickerLine(
             // As high as its button needs, so nothing moves in a wide list when it comes.
             class: if wide || is_stale { "min-h-[44px]" },
             p {
-                role: "status",
+                role: is_read_out.then_some("status"),
                 class: "min-w-0 flex-1 py-[9px] [overflow-wrap:anywhere]",
                 class: if is_stale { "text-beet-crimson-text" } else { "text-beet-text-secondary" },
-                if let Some(reload) = &reload { "{reload.reason}" } else { "{text}" }
+                if let Some(reload) = &reload { "{reload.reason.text}" } else { "{text}" }
             }
             if let Some(Reload { loading, on_again, .. }) = reload {
                 button {
@@ -388,10 +474,12 @@ fn ImportButton(
     locks: Locks,
     working: bool,
     wide: bool,
+    above: Above,
     class: &'static str,
     onclick: EventHandler,
 ) -> Element {
     let t = use_i18n();
+    let mut place = use_import_place(above);
     let variant = match (ready || working, leads) {
         (false, _) => ButtonVariant::NotYet,
         (true, true) => ButtonVariant::Gold,
@@ -414,7 +502,7 @@ fn ImportButton(
             // It can be reached before it can be used, and keeps the focus while it works.
             aria_disabled: is_off,
             onclick: move |_| {
-                if !is_off {
+                if place.press() && !is_off {
                     onclick.call(());
                 }
             },

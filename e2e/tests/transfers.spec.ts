@@ -364,6 +364,71 @@ test('matches that load again by keyboard take the focus', async ({ context, pag
   await expect(card.getByRole('radio').nth(1)).toBeChecked();
 });
 
+for (const [without, found, field] of [
+  ['a match', { ...editions, candidates: [] }, 'MusicBrainz release link or ID'],
+  ['a match and tags', { ...editions, candidates: [], missing_tags: true }, 'Artist / Album Artist (required)'],
+] as const) {
+  test(`trying again by keyboard gives the focus to the field that stands there without ${without}`, async ({
+    context, page,
+  }) => {
+    const server = await answerMatches(page);
+    server.found = found;
+    (await openTransfers(context, page))(waiting);
+    const card = section(page, 'needs-match');
+    await card.getByRole('button', { name: 'Choose match' }).click();
+    await read(page);
+    await card.getByRole('button', { name: 'Hide matches' }).click();
+    server.refuses = true;
+    await read(page);
+    await card.getByRole('button', { name: 'Choose match' }).click();
+    const again = card.getByRole('button', { name: 'Try again' });
+    await again.focus();
+    server.refuses = false;
+    await page.keyboard.press('Enter');
+    await expect(again).toHaveCount(0);
+    await expect(card.getByRole('textbox', { name: field })).toBeFocused();
+  });
+}
+
+test('an import from the drawer over Activity is read out once, and so is why it was refused', async ({
+  context, page,
+}) => {
+  let answer = () => {};
+  const waits = new Promise<void>((done) => { answer = done; });
+  await page.route('**/api/downloads/retry-import', async (route) => {
+    await waits;
+    await route.fulfill({ status: 500, json: { message: 'beets timed out', code: 500, data: null } });
+  });
+  (await openTransfers(context, page))(waiting);
+  await page.getByRole('button', { name: 'Active transfers drawer' }).click();
+  const drawer = page.getByTestId('downloads-drawer-panel');
+  await drawer.locator('button[aria-haspopup="menu"]').first().click();
+  await page.getByRole('menuitem', { name: /^Import with current tags/ }).click();
+  const said = (words: string) => page.locator('[role=status], [aria-live=polite]').filter({ hasText: words });
+  await expect(said('Importing…')).toHaveCount(1);
+  await expect(drawer.getByRole('status').filter({ hasText: 'Importing…' })).toHaveCount(1);
+  answer();
+  await expect(said('Importing…')).toHaveCount(0);
+  await expect(said('Try again.')).toHaveCount(1);
+  await expect(drawer.getByRole('status').filter({ hasText: 'Try again.' })).toHaveCount(1);
+});
+
+test('an import that comes back closes its matches and leaves the focus on the button', async ({ context, page }) => {
+  const server = await answerMatches(page);
+  const send = await openTransfers(context, page);
+  send(waiting);
+  const card = section(page, 'needs-match');
+  await card.getByRole('button', { name: 'Choose match' }).click();
+  await card.locator('[role=radiogroup] label').first().click();
+  await read(page);
+  await card.getByRole('button', { name: 'Import selected edition' }).press('Enter');
+  await expect.poll(() => server.sent.length).toBe(1);
+  // The connection was lost over what became of it.
+  send(waiting);
+  await expect(card.getByRole('radiogroup')).toHaveCount(0);
+  await expect(card.getByRole('button', { name: 'Choose match' })).toBeFocused();
+});
+
 for (const width of [390, 1280]) {
   test(`the other ways to import stand as far apart as on the other clients at ${width} px`, async ({ context, page }) => {
     await page.setViewportSize({ width, height: 1000 });
@@ -487,6 +552,7 @@ for (const [locale, width] of [['en', 1280], ['de', 320], ['ru', 390]] as const)
       await card.locator('[role=radiogroup] label').nth(1).click();
       await expect(choice).toBeChecked();
       expect(await places(card)).toEqual(open);
+      await read(page);
       await button('picker_import_edition').dblclick();
       await expect(button('importing')).toBeVisible();
       expect(await places(card)).toEqual(open);
