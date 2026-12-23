@@ -33,6 +33,14 @@ impl Removal {
         }
     }
 
+    /// What Undo did. A song that is not in the queue again is told where it is instead.
+    pub fn undone(self, t: Translator, title: &str, in_queue: bool) -> String {
+        match self {
+            Self::Drop if !in_queue => t.undo_back_in_discover(title),
+            Self::Drop | Self::Delete | Self::Hide => t.undo_restored(title),
+        }
+    }
+
     pub fn failure(self, t: Translator, title: &str, error: &str) -> String {
         match self {
             Self::Drop => t.undo_drop_failed(title, error),
@@ -140,6 +148,8 @@ pub(super) fn is_off(player: PlayerContext, track: &PlayerTrack) -> bool {
 pub struct OtherDevice {
     pub id: String,
     pub name: String,
+    /// How often the song stands in its queue.
+    pub copies: usize,
 }
 
 /// Drops and deletions of songs, each with five seconds to take it back.
@@ -156,22 +166,24 @@ impl SongRemovals {
         let state = self.player.state_signal();
         let state = state.peek();
         let id = state.remote_device_id.clone()?;
-        (!state.copies_of(&item.song_id).is_empty()).then(|| OtherDevice {
+        let copies = state.copies_of(&item.song_id).len();
+        (copies > 0).then(|| OtherDevice {
             id,
             name: state.remote_device_name.clone().unwrap_or_default(),
+            copies,
         })
     }
 
     /// Hides the song and takes it out of the queue. False, and nothing happens, if it already
-    /// waits. One of `undone`, `commit` and `leave` runs, once. `commit` gets what left the queue,
-    /// `undone` the other device whose queue it left: there it has to be brought back by the
-    /// caller, whichever device is controlled by then.
+    /// waits. One of `undone`, `commit` and `leave` runs, once. `commit` gets what left the queue.
+    /// `undone` hears whether the song is in the queue here again, or gets the other device whose
+    /// queue it left: there the caller has to bring it back, whichever is controlled by then.
     pub fn offer<F: Future<Output = ()> + 'static>(
         mut self,
         item: &PendingDropItem,
         removal: Removal,
         t: Translator,
-        undone: impl FnOnce(Option<OtherDevice>) + 'static,
+        undone: impl FnOnce(bool, Option<OtherDevice>) + 'static,
         commit: impl FnOnce(Option<QueueCut>) -> F + 'static,
         leave: impl FnOnce() + 'static,
     ) -> bool {
@@ -186,10 +198,11 @@ impl SongRemovals {
         let offer = UndoOffer::new(item.undo_key(), removal.notice(t, &item.title))
             .on_undo(move || {
                 self.waiting.write().show(&back);
-                if let Some(cut) = cut {
-                    self.player.restore_to_queue(cut);
-                }
-                undone(there);
+                // While another device is controlled, the queue here is kept out of sight.
+                let elsewhere = self.player.state_signal().peek().remote_device_id.is_some();
+                let in_queue =
+                    cut.is_some_and(|cut| self.player.restore_to_queue(cut).is_some() || elsewhere);
+                undone(in_queue, there);
             })
             .on_commit(move || commit(left))
             .on_leave(leave);
@@ -275,9 +288,13 @@ mod tests {
             &item(id, None),
             removal,
             Translator::default(),
-            move |there| {
-                let device = there.map(|device| format!(" on {}", device.id)).unwrap_or_default();
-                undone.borrow_mut().push(format!("undo {a}{device}"))
+            move |in_queue, there| {
+                let place = match there {
+                    Some(device) => format!(" on {}, {} times", device.id, device.copies),
+                    None if in_queue => String::new(),
+                    None => " outside the queue".into(),
+                };
+                undone.borrow_mut().push(format!("undo {a}{place}"));
             },
             move |_| async move { sent.borrow_mut().push(format!("send {b}")) },
             move || left.borrow_mut().push(format!("leave {c}")),
@@ -342,8 +359,34 @@ mod tests {
             assert!(remove(songs, &log, "a", Removal::Drop));
             state.write().remote_device_id = Some("attic".into());
             assert!(undo.undo("remove:a"));
-            assert_eq!(*log.borrow(), ["undo b on kitchen", "undo elsewhere", "undo a"]);
+            assert_eq!(
+                *log.borrow(),
+                ["undo b on kitchen, 2 times", "undo elsewhere outside the queue", "undo a"]
+            );
         });
+    }
+
+    #[test]
+    fn undo_tells_when_the_queue_of_the_song_is_gone() {
+        let log = with_host(|undo, log, _| async move {
+            let player = listening_to(&["a", "b"]);
+            let songs = SongRemovals { player, undo, waiting: Signal::new(Default::default()) };
+            remove(songs, &log, "b", Removal::Drop);
+            player.play_queue(vec![PlayerTrack { id: "c".into(), ..Default::default() }], 0);
+            assert!(undo.undo("remove:b"));
+            assert_eq!(queue_of(player), "c");
+
+            remove(songs, &log, "c", Removal::Drop);
+            assert_eq!(queue_of(player), "");
+            assert!(undo.undo("remove:c"));
+            assert_eq!(queue_of(player), "c");
+        });
+        assert_eq!(log, ["undo b outside the queue", "undo c"]);
+
+        let t = Translator::default();
+        assert_eq!(Removal::Drop.undone(t, "Quiet Antenna", false), "“Quiet Antenna” is back in Discover");
+        assert_eq!(Removal::Drop.undone(t, "Quiet Antenna", true), "Restored “Quiet Antenna”");
+        assert_eq!(Removal::Delete.undone(t, "Quiet Antenna", false), "Restored “Quiet Antenna”");
     }
 
     #[test]

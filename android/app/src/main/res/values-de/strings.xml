@@ -1438,10 +1438,10 @@
     <string name="share_recipients_failed">Empfänger konnten nicht geladen werden</string>
     <string name="share_target_label">In Soulbeet importieren</string>
     <string name="share_title_album">Album teilen</string>
+    <string name="undo_back_in_discover">„%1$s“ ist wieder unter Entdecken</string>
     <string name="undo_deleting">„%1$s“ wird aus der Mediathek gelöscht</string>
     <string name="undo_dropped">„%1$s“ verworfen</string>
     <string name="undo_hiding">„%1$s“ wird aus deinen Mixen ausgeblendet</string>
-    <string name="undo_restore_failed">„%1$s“ ließ sich auf %2$s nicht zurückholen</string>
     <string name="undo_restored">„%1$s“ wiederhergestellt</string>
     <string name="vibe_energy_and_up">Ab %1$s</string>
     <string name="vibe_energy_any">Jede Energie</string>

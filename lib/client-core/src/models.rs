@@ -999,6 +999,10 @@ pub enum ConnectCommandDto {
     },
     EnqueueNext {
         song_ids: Vec<String>,
+        /// How many copies of each song this device was just told to remove. They return to their
+        /// places. An older sender leaves it out, an older receiver plays the songs next.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        taken_out: Option<usize>,
     },
     EnqueueLast {
         song_ids: Vec<String>,
@@ -1266,6 +1270,7 @@ mod tests {
             ConnectCommandDto::JumpToQueueIndex { index: 2 },
             ConnectCommandDto::EnqueueNext {
                 song_ids: vec!["a".into()],
+                taken_out: Some(2),
             },
             ConnectCommandDto::EnqueueLast {
                 song_ids: vec!["b".into()],

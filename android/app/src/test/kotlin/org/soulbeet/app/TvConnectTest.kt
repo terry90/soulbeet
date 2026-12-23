@@ -310,6 +310,24 @@ class TvConnectTest {
         assertEquals(listOf(3 to "song", 3 to null), bridge.removals)
     }
 
+    @Test
+    fun aSongThatComesBackReturnsToItsPlaceAndPlaysNextWhenThatIsGone() = withTv {
+        val listener = requireNotNull(stub.capturedEventListener)
+        bridge.places = setOf("song")
+        listener.onConnectEvent(FfiConnectEvent.Command("web", FfiConnectCommand.EnqueueNext(listOf("song"), takenOut = 2u)))
+        runCurrent()
+        assertEquals(listOf("song" to 2), bridge.returned)
+        assertEquals(emptyList<List<String>>(), bridge.enqueueCalls)
+
+        for ((places, copies) in listOf(emptySet<String>() to 2u, setOf("song") to null)) {
+            bridge.places = places
+            listener.onConnectEvent(FfiConnectEvent.Command("web", FfiConnectCommand.EnqueueNext(listOf("song"), copies)))
+            runCurrent()
+        }
+        assertEquals(1, bridge.returned.size)
+        assertEquals(listOf(listOf("song"), listOf("song")), bridge.enqueueCalls)
+    }
+
     private fun plays(songId: String, queue: List<String>, playing: Boolean) {
         repository.updateActiveTrack(
             trackId = songId, title = songId, artist = "Artist", album = "Album", coverArtId = null,

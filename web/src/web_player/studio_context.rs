@@ -1122,7 +1122,7 @@ impl WebStudioContext {
     pub fn send_connect(&self, msg: ConnectClientMessage) {
         let queued = match &msg {
             ConnectClientMessage::SendCommand {
-                command: shared::client::ConnectCommand::EnqueueNext { song_ids }, ..
+                command: shared::client::ConnectCommand::EnqueueNext { song_ids, .. }, ..
             } => Some(self.notices.pending_queue(true, song_ids.len())),
             ConnectClientMessage::SendCommand {
                 command: shared::client::ConnectCommand::EnqueueLast { song_ids }, ..
@@ -1140,13 +1140,14 @@ impl WebStudioContext {
         self.connect_outbound.peek().as_ref().is_some_and(|tx| tx.unbounded_send(msg).is_ok())
     }
 
-    /// Undo brings a song back as the next one on the device it left.
+    /// Undo brings a song back where it was on the device it left.
     pub(super) fn bring_back(&self, song_id: &str, device: &OtherDevice) -> bool {
         self.reaches_device(&device.id)
             && self.pass_on(ConnectClientMessage::SendCommand {
                 target_device_id: device.id.clone(),
                 command: shared::client::ConnectCommand::EnqueueNext {
                     song_ids: vec![song_id.to_string()],
+                    taken_out: Some(device.copies),
                 },
             })
     }

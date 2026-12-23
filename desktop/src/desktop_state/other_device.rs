@@ -6,7 +6,7 @@ use client_core::models::ConnectCommandDto;
 use client_core::SoulbeetCore;
 use dioxus::prelude::*;
 use shared::client::PlaybackSnapshot;
-use ui::{DeviceBreak, OtherDevice, PlayerContext, PlayerState, PlayerTrack};
+use ui::{DeviceBreak, OtherDevice, PlayerCommand, PlayerContext, PlayerState, PlayerTrack, Removal};
 
 use super::DesktopStudio;
 
@@ -170,26 +170,52 @@ impl DesktopStudio {
         });
     }
 
-    /// Undo brings a song back as the next one on the device it left.
+    /// Another device takes a row out of the queue here and may ask for it back.
+    pub(super) fn remove_here(&mut self, player: PlayerContext, row: usize) {
+        if self.controlled_device_id.peek().is_none() {
+            player.remove_for_other(self.connect_queue_edits, row);
+        } else {
+            self.apply_local_player_command(player, PlayerCommand::RemoveFromQueue(row));
+        }
+    }
+
+    /// The Undo of another device: its song returns to its place. What is left to do is returned.
+    pub(super) fn bring_back_here(
+        &self,
+        player: PlayerContext,
+        cmd: ConnectCommandDto,
+    ) -> ConnectCommandDto {
+        match cmd {
+            ConnectCommandDto::EnqueueNext { song_ids, taken_out: Some(copies) }
+                if self.controlled_device_id.peek().is_none() =>
+            {
+                let song_ids = player.bring_back(self.connect_queue_edits, song_ids, copies);
+                ConnectCommandDto::EnqueueNext { song_ids, taken_out: None }
+            }
+            cmd => cmd,
+        }
+    }
+
+    /// Undo brings a song back where it was on the device it left.
     pub(super) fn bring_back(
         self,
         core: Arc<SoulbeetCore>,
         track: PlayerTrack,
         device: OtherDevice,
+        removal: Removal,
     ) {
         let reached = self.reaches_device(&device.id) && !core.is_offline_only();
         spawn(async move {
-            let command = ConnectCommandDto::EnqueueNext { song_ids: vec![track.id] };
+            let command = ConnectCommandDto::EnqueueNext {
+                song_ids: vec![track.id],
+                taken_out: Some(device.copies),
+            };
             let sent = reached && core.connect_send_command(device.id, command).await.is_ok();
             if !self.is_current_core(&core) {
                 return;
             }
             let t = self.settings_translator();
-            self.notices.show(if sent {
-                t.undo_restored(&track.title)
-            } else {
-                t.undo_restore_failed(&track.title, &device.name)
-            });
+            self.notices.show(removal.undone(t, &track.title, sent));
         });
     }
 }

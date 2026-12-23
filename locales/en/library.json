@@ -32,7 +32,7 @@
   "undo.deleting": "Deleting “{title}” from Library",
   "undo.hiding": "Hiding “{title}” from your mixes",
   "undo.restored": "Restored “{title}”",
-  "undo.restore_failed": "Couldn’t bring “{title}” back on {device}",
+  "undo.back_in_discover": "“{title}” is back in Discover",
   "undo.drop_failed": "Couldn’t drop “{title}”: {error}",
   "undo.delete_failed": "Couldn’t delete “{title}”: {error}",
   "undo.hide_failed": "Couldn’t hide “{title}”: {error}",

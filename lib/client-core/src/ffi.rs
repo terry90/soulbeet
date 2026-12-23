@@ -1791,6 +1791,8 @@ pub enum FfiConnectCommand {
     },
     EnqueueNext {
         song_ids: Vec<String>,
+        /// How many copies of each song return to their places. Null for songs that are new there.
+        taken_out: Option<u32>,
     },
     EnqueueLast {
         song_ids: Vec<String>,
@@ -1845,7 +1847,10 @@ impl TryFrom<FfiConnectCommand> for ConnectCommandDto {
             FfiConnectCommand::JumpToQueueIndex { index } => Ok(Self::JumpToQueueIndex {
                 index: index as usize,
             }),
-            FfiConnectCommand::EnqueueNext { song_ids } => Ok(Self::EnqueueNext { song_ids }),
+            FfiConnectCommand::EnqueueNext { song_ids, taken_out } => Ok(Self::EnqueueNext {
+                song_ids,
+                taken_out: taken_out.map(|copies| copies as usize),
+            }),
             FfiConnectCommand::EnqueueLast { song_ids } => Ok(Self::EnqueueLast { song_ids }),
             FfiConnectCommand::RemoveFromQueue { index, song_id } => Ok(Self::RemoveFromQueue {
                 index: index as usize,
@@ -1891,7 +1896,10 @@ impl From<ConnectCommandDto> for FfiConnectCommand {
             ConnectCommandDto::JumpToQueueIndex { index } => Self::JumpToQueueIndex {
                 index: u32::try_from(index).unwrap_or(u32::MAX),
             },
-            ConnectCommandDto::EnqueueNext { song_ids } => Self::EnqueueNext { song_ids },
+            ConnectCommandDto::EnqueueNext { song_ids, taken_out } => Self::EnqueueNext {
+                song_ids,
+                taken_out: taken_out.map(|copies| u32::try_from(copies).unwrap_or(u32::MAX)),
+            },
             ConnectCommandDto::EnqueueLast { song_ids } => Self::EnqueueLast { song_ids },
             ConnectCommandDto::RemoveFromQueue { index, song_id } => Self::RemoveFromQueue {
                 index: u32::try_from(index).unwrap_or(u32::MAX),

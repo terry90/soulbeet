@@ -1,5 +1,9 @@
-use crate::{PlayerCommand, PlayerTrack};
+use crate::{PlayerCommand, PlayerContext, PlayerTrack, QueueCut};
+use dioxus::prelude::*;
 use std::collections::VecDeque;
+
+/// More than one listener takes out while Undo is offered.
+const CUTS_KEPT: usize = 20;
 
 /// Metadata requests may finish in any order. Reserve a place at receipt time,
 /// then release each contiguous run only after the destination queue is known.
@@ -9,9 +13,29 @@ pub struct ConnectQueueEdits {
     loading: bool,
     next_ticket: u64,
     pending: VecDeque<(u64, Option<PlayerCommand>)>,
+    /// What other devices took out of the queue here, the newest last.
+    cuts: VecDeque<QueueCut>,
 }
 
 impl ConnectQueueEdits {
+    fn keep_cut(&mut self, cut: QueueCut) {
+        if self.cuts.len() == CUTS_KEPT {
+            self.cuts.pop_front();
+        }
+        self.cuts.push_back(cut);
+    }
+
+    /// The last `copies` of the song that were taken out, the newest first.
+    fn take_cuts(&mut self, song_id: &str, copies: usize) -> Vec<QueueCut> {
+        let mut taken = Vec::new();
+        for i in (0..self.cuts.len()).rev() {
+            if taken.len() < copies && self.cuts[i].first().is_some_and(|song| song.id == song_id) {
+                taken.extend(self.cuts.remove(i));
+            }
+        }
+        taken
+    }
+
     pub fn cancel(&mut self) {
         self.loading = false;
         self.pending.clear();
@@ -147,9 +171,35 @@ impl ConnectQueueEdits {
     }
 }
 
+impl PlayerContext {
+    /// Another device removes a row here. Its Undo asks for the song with [`Self::bring_back`].
+    pub fn remove_for_other(self, mut edits: Signal<ConnectQueueEdits>, row: usize) {
+        if let Some(cut) = self.remove_from_queue(row) {
+            edits.write().keep_cut(cut);
+        }
+    }
+
+    /// Puts songs another device took out back where they were. The ones whose place is gone are
+    /// returned, to be played next.
+    pub fn bring_back(
+        self,
+        mut edits: Signal<ConnectQueueEdits>,
+        mut song_ids: Vec<String>,
+        copies: usize,
+    ) -> Vec<String> {
+        song_ids.retain(|id| {
+            let cuts = edits.write().take_cuts(id, copies);
+            let returned = cuts.into_iter().filter(|cut| self.restore_to_queue(cut.clone()).is_some());
+            returned.count() == 0
+        });
+        song_ids
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::undo::tests::with_host;
     use crate::{PlaybackStatus, PlayerState};
 
     fn track(id: &str) -> PlayerTrack {
@@ -158,6 +208,74 @@ mod tests {
             duration_secs: Some(180),
             ..Default::default()
         }
+    }
+
+    /// `*` marks the playing song.
+    fn listening_to(queue: &str) -> PlayerContext {
+        let mut state = Signal::new(PlayerState::default());
+        let (pos, dur) = (Signal::new(0.0), Signal::new(0.0));
+        let apply = Callback::new(move |cmd: PlayerCommand| {
+            state.write().apply_local_command(&cmd, &mut 0.0, &mut 0.0);
+        });
+        let player = PlayerContext::new(state, pos, dur, Memo::new(|| false), apply);
+        let at = queue.split(' ').position(|id| id.ends_with('*')).unwrap();
+        player.play_queue(queue.split(' ').map(|id| track(id.trim_end_matches('*'))).collect(), at);
+        player
+    }
+
+    fn queue_of(player: PlayerContext) -> String {
+        let state = player.state_signal();
+        let state = state.peek();
+        let mark = |(i, t): (usize, &PlayerTrack)| {
+            format!("{}{}", t.id, if state.queue_index == Some(i) { "*" } else { "" })
+        };
+        state.queue.iter().enumerate().map(mark).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn a_song_another_device_took_out_returns_to_its_places() {
+        with_host(|_, _, _| async move {
+            let edits = Signal::new(ConnectQueueEdits::default());
+            let back = |player: PlayerContext, id: &str, copies| {
+                player.bring_back(edits, vec![id.to_string()], copies)
+            };
+            for (queue, rows, left) in [
+                ("a b c* d e", vec![3], "a b c* e"),
+                ("a b c* d e", vec![2], "a b d* e"),
+                ("a x b* x c", vec![3, 1], "a b* c"),
+                ("a* b c d a", vec![4, 0], "b* c d"),
+            ] {
+                let player = listening_to(queue);
+                let id = player.state_signal().peek().song_in_row(rows[0]).unwrap();
+                let copies = rows.len();
+                rows.into_iter().for_each(|row| player.remove_for_other(edits, row));
+                assert_eq!(queue_of(player), left);
+                assert!(back(player, &id, copies).is_empty(), "{queue}");
+                assert_eq!(queue_of(player).replace('*', ""), queue.replace('*', ""));
+                let plays = |queue: &str| queue.split(' ').find(|id| id.ends_with('*')).map(str::to_string);
+                assert_eq!(plays(&queue_of(player)), plays(left), "what plays goes on");
+                assert_eq!(back(player, &id, copies), [id.clone()], "it returns once");
+            }
+
+            // A copy that was only taken out of the queue does not return with the Drop of another.
+            let player = listening_to("a* x b x");
+            player.remove_for_other(edits, 1);
+            player.remove_for_other(edits, 2);
+            assert!(back(player, "x", 1).is_empty());
+            assert_eq!(queue_of(player), "a* b x");
+        });
+    }
+
+    #[test]
+    fn a_song_whose_queue_is_gone_is_left_for_play_next() {
+        with_host(|_, _, _| async move {
+            let edits = Signal::new(ConnectQueueEdits::default());
+            let player = listening_to("a* b");
+            player.remove_for_other(edits, 1);
+            player.play_queue(vec![track("other")], 0);
+            assert_eq!(player.bring_back(edits, vec!["b".into(), "c".into()], 1), ["b", "c"]);
+            assert_eq!(queue_of(player), "other*");
+        });
     }
 
     #[test]

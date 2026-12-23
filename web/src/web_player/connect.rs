@@ -1232,6 +1232,7 @@ pub(super) fn dispatch_remote_player_command(
                     target_device_id: target_id,
                     command: ConnectCommand::EnqueueNext {
                         song_ids: vec![track.id],
+                        taken_out: None,
                     },
                 });
             }
@@ -1255,7 +1256,7 @@ pub(super) fn dispatch_remote_player_command(
             if !song_ids.is_empty() {
                 studio.send_connect(ConnectClientMessage::SendCommand {
                     target_device_id: target_id,
-                    command: ConnectCommand::EnqueueNext { song_ids },
+                    command: ConnectCommand::EnqueueNext { song_ids, taken_out: None },
                 });
             }
         }
@@ -2847,6 +2848,13 @@ fn apply_remote_connect_command(
         return;
     }
 
+    let command = match command {
+        ConnectCommand::EnqueueNext { song_ids, taken_out: Some(copies) } => {
+            let song_ids = player.bring_back(studio.connect_queue_edits, song_ids, copies);
+            ConnectCommand::EnqueueNext { song_ids, taken_out: None }
+        }
+        command => command,
+    };
     let enqueue_next = matches!(&command, ConnectCommand::EnqueueNext { .. });
     match command {
         ConnectCommand::Play => {
@@ -2889,7 +2897,7 @@ fn apply_remote_connect_command(
         ConnectCommand::RemoveFromQueue { index, song_id } => {
             let row = player.state_signal().peek().row_to_remove(index, song_id.as_deref());
             if let Some(row) = row {
-                player.remove_from_queue(row);
+                player.remove_for_other(studio.connect_queue_edits, row);
             }
         }
         ConnectCommand::SetEndless { enabled } => {
@@ -2933,7 +2941,7 @@ fn apply_remote_connect_command(
                 });
             }
         }
-        ConnectCommand::EnqueueNext { song_ids } | ConnectCommand::EnqueueLast { song_ids } => {
+        ConnectCommand::EnqueueNext { song_ids, .. } | ConnectCommand::EnqueueLast { song_ids } => {
             if song_ids.is_empty() {
                 return;
             }

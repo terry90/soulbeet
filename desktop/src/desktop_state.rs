@@ -3976,6 +3976,7 @@ impl DesktopStudio {
                     target_id,
                     ConnectCommandDto::EnqueueNext {
                         song_ids: vec![track.id],
+                        taken_out: None,
                     },
                 );
             }
@@ -4001,7 +4002,7 @@ impl DesktopStudio {
                 }
                 self.send_remote_connect_command(
                     target_id,
-                    ConnectCommandDto::EnqueueNext { song_ids },
+                    ConnectCommandDto::EnqueueNext { song_ids, taken_out: None },
                 );
             }
             PlayerCommand::EnqueueLastBatch(tracks) => {
@@ -5948,13 +5949,13 @@ impl DesktopStudio {
             &item,
             removal,
             self.settings_translator(),
-            move |there| {
+            move |in_queue, there| {
                 studio.push_mini_snapshot(player);
                 match there {
-                    Some(device) => studio.bring_back(home, track, device),
+                    Some(device) => studio.bring_back(home, track, device, removal),
                     None => {
                         let t = studio.settings_translator();
-                        studio.notices.show(t.undo_restored(&track.title));
+                        studio.notices.show(removal.undone(t, &track.title, in_queue));
                     }
                 }
             },
@@ -7399,7 +7400,7 @@ impl DesktopStudio {
 
     pub fn send_remote_connect_command(&self, target_device_id: String, cmd: ConnectCommandDto) {
         let queued = match &cmd {
-            ConnectCommandDto::EnqueueNext { song_ids } => Some(self.notices.pending_queue(true, song_ids.len())),
+            ConnectCommandDto::EnqueueNext { song_ids, .. } => Some(self.notices.pending_queue(true, song_ids.len())),
             ConnectCommandDto::EnqueueLast { song_ids } => Some(self.notices.pending_queue(false, song_ids.len())),
             _ => None,
         };
@@ -9198,9 +9199,10 @@ fn apply_connect_command(
     // `tokio::select!` loop with a generation guard and mid-await Remote Control Mode check.
     // Crucially, `saved_local_player` and `remote_device_id` are NOT dropped until hydration
     // succeeds with non-empty tracks and passes the staleness/remote-mode guard.
+    let cmd = studio.bring_back_here(player, cmd);
     let enqueue_next = matches!(&cmd, ConnectCommandDto::EnqueueNext { .. });
     match cmd {
-        ConnectCommandDto::EnqueueNext { song_ids }
+        ConnectCommandDto::EnqueueNext { song_ids, .. }
         | ConnectCommandDto::EnqueueLast { song_ids } => {
             if song_ids.is_empty() {
                 return;
@@ -9528,7 +9530,7 @@ fn apply_connect_command(
                 ConnectCommandDto::RemoveFromQueue { index, song_id } => {
                     let row = player.state_signal().peek().row_to_remove(index, song_id.as_deref());
                     if let Some(row) = row {
-                        studio.apply_local_player_command(player, PlayerCommand::RemoveFromQueue(row));
+                        studio.remove_here(player, row);
                     }
                 }
                 ConnectCommandDto::SetEndless { enabled } => {

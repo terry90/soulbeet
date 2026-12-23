@@ -291,7 +291,7 @@ class RemoteDecisionTest {
                 FfiConnectCommand.RemoveFromQueue(2u, "a"),
                 FfiConnectCommand.RemoveFromQueue(0u, "a"),
                 FfiConnectCommand.Next,
-                FfiConnectCommand.EnqueueNext(listOf("later")),
+                FfiConnectCommand.EnqueueNext(listOf("later"), null),
             ),
             sent.map { it.second },
         )
@@ -316,7 +316,7 @@ class RemoteDecisionTest {
                 listOf(
                     "tv" to FfiConnectCommand.RemoveFromQueue(2u, "a"),
                     "tv" to FfiConnectCommand.RemoveFromQueue(0u, "a"),
-                    "tv" to FfiConnectCommand.EnqueueNext(listOf("a")),
+                    "tv" to FfiConnectCommand.EnqueueNext(listOf("a"), takenOut = 2u),
                 ),
                 sent,
             )
@@ -337,8 +337,7 @@ class RemoteDecisionTest {
             trouble()
             undo()
             runCurrent()
-            assertEquals("Couldn’t bring “a” back on Living room", notice?.message)
-            assertTrue(notice?.isError == true)
+            assertEquals("“a” is back in Discover", notice?.message)
             assertEquals("it stays in Discovery", emptyList<Any>(), vm.uiState.value.removals)
             passes(20_000)
         }
@@ -353,7 +352,7 @@ class RemoteDecisionTest {
         undo()
         runCurrent()
         assertEquals(emptyList<Any>(), sent)
-        assertEquals("Restored “Elsewhere”", notice?.message)
+        assertEquals("“Elsewhere” is back in Discover", notice?.message)
     }
 
     private val offline = FfiConnectState(false, emptyList(), null, emptyMap())

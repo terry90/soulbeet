@@ -181,7 +181,7 @@ async function openTwoWindows(browser: Browser, context: BrowserContext, page: P
   return { kitchen, library, room, roomThere, there };
 }
 
-test('a double press on Drop drops one song, and Undo brings it back where it played', async ({ baseURL, browser, context, page }) => {
+test('a double press on Drop drops one song, and Undo brings it back to its place', async ({ baseURL, browser, context, page }) => {
   const { kitchen, library, room, there } = await openTwoWindows(browser, context, page, baseURL!);
   try {
     await drop(page).dblclick();
@@ -192,8 +192,13 @@ test('a double press on Drop drops one song, and Undo brings it back where it pl
 
     await page.getByRole('button', { name: 'Undo', exact: true }).click();
     await expect(page.getByText('Restored “Song 1”')).toBeVisible();
-    await expect.poll(() => room.commands.at(-1)).toEqual({ type: 'enqueue_next', song_ids: ['s1'] });
-    await inPlayer(page, 'Next track').click();
+    await expect.poll(() => room.commands.at(-1)).toEqual({ type: 'enqueue_next', song_ids: ['s1'], taken_out: 1 });
+    for (const window of [there, page]) await expect(player(window)).toContainText('Song 2');
+    // The first press starts the song again if it has played for a while.
+    await expect(async () => {
+      await inPlayer(page, 'Previous track').click();
+      await expect(player(there)).toContainText('Song 1', { timeout: 1_000 });
+    }).toPass();
     for (const window of [there, page]) {
       await expect(player(window)).toContainText('Song 1');
       await expect(drop(window)).toBeVisible();

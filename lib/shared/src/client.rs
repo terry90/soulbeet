@@ -547,6 +547,10 @@ pub enum ConnectCommand {
     },
     EnqueueNext {
         song_ids: Vec<String>,
+        /// How many copies of each song this device was just told to remove. They return to their
+        /// places. An older sender leaves it out, an older receiver plays the songs next.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        taken_out: Option<usize>,
     },
     EnqueueLast {
         song_ids: Vec<String>,
@@ -828,6 +832,28 @@ mod tests {
     }
 
     #[test]
+    fn a_song_that_returns_is_played_next_by_an_older_device() {
+        let returns = r#"{"type":"enqueue_next","song_ids":["a"],"taken_out":2}"#;
+        let plain = r#"{"type":"enqueue_next","song_ids":["a"]}"#;
+        for (json, copies) in [(returns, Some(2)), (plain, None)] {
+            let command: ConnectCommand = serde_json::from_str(json).unwrap();
+            assert_eq!(serde_json::to_string(&command).unwrap(), json);
+            assert_eq!(command, ConnectCommand::EnqueueNext { song_ids: vec!["a".into()], taken_out: copies });
+        }
+
+        /// The command as clients before the places read it.
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "type", rename_all = "snake_case")]
+        enum Old {
+            EnqueueNext { song_ids: Vec<String> },
+        }
+        for json in [returns, plain] {
+            let old = Old::EnqueueNext { song_ids: vec!["a".into()] };
+            assert_eq!(serde_json::from_str::<Old>(json).unwrap(), old);
+        }
+    }
+
+    #[test]
     fn connect_2_commands_and_messages_roundtrip_serde() {
         let cmds = vec![
             ConnectCommand::SetMute { muted: true },
@@ -838,6 +864,7 @@ mod tests {
             ConnectCommand::JumpToQueueIndex { index: 3 },
             ConnectCommand::EnqueueNext {
                 song_ids: vec!["a".into(), "b".into()],
+                taken_out: None,
             },
             ConnectCommand::EnqueueLast {
                 song_ids: vec!["c".into()],

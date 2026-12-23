@@ -1138,7 +1138,7 @@ impl ConnectHub {
                     }
                 }
             }
-            ConnectCommand::EnqueueNext { song_ids }
+            ConnectCommand::EnqueueNext { song_ids, .. }
             | ConnectCommand::EnqueueLast { song_ids }
             | ConnectCommand::ReplaceUpcoming { song_ids } => {
                 song_ids.truncate(MAX_QUEUE_SONG_IDS);
@@ -2238,11 +2238,12 @@ mod tests {
 
         let mut next = ConnectCommand::EnqueueNext {
             song_ids: (0..700).map(|i| format!("s-{i}")).collect(),
+            taken_out: Some(1),
         };
         ConnectHub::sanitize_command(&mut next);
         match next {
-            ConnectCommand::EnqueueNext { song_ids } => {
-                assert_eq!(song_ids.len(), MAX_QUEUE_SONG_IDS);
+            ConnectCommand::EnqueueNext { song_ids, taken_out } => {
+                assert_eq!((song_ids.len(), taken_out), (MAX_QUEUE_SONG_IDS, Some(1)));
             }
             other => panic!("unexpected: {other:?}"),
         }

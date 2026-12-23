@@ -63,8 +63,11 @@ internal fun AppUiState.removalsThere(songIds: List<String>): List<FfiConnectCom
         .map { (index, id) -> FfiConnectCommand.RemoveFromQueue(index, id) }
 }
 
-/** A song was taken out of the queue of another device. [sent] says whether the commands left this phone. */
-internal class TakenThere(val device: FfiConnectDevice, val sent: Deferred<Boolean>)
+/**
+ * So many [copies] of a song were taken out of the queue of another device. [sent] says whether the
+ * commands left this phone.
+ */
+internal class TakenThere(val device: FfiConnectDevice, val copies: Int, val sent: Deferred<Boolean>)
 
 /** The song stands in the queue of a device that cannot be reached. */
 internal fun AppUiState.waitsForDeviceOf(ids: Set<String>): Boolean {

@@ -3977,7 +3977,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (_uiState.value.isRemoteControlling) {
             val songIds = ready.mapNotNull { it.songId?.trim()?.takeIf(String::isNotEmpty) }
-            remoteCommandSender(FfiConnectCommand.EnqueueNext(songIds))
+            remoteCommandSender(FfiConnectCommand.EnqueueNext(songIds, null))
             return
         }
         val mySessionGen = sessionGen.get()
@@ -4104,7 +4104,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val songId = track.songId?.trim()?.takeIf { it.isNotEmpty() } ?: return
         if (track.status != FfiShareBatchTrackStatus.READY) return
         if (_uiState.value.isRemoteControlling) {
-            remoteCommandSender(FfiConnectCommand.EnqueueNext(listOf(songId)))
+            remoteCommandSender(FfiConnectCommand.EnqueueNext(listOf(songId), null))
             return
         }
         val mySessionGen = sessionGen.get()
@@ -4669,7 +4669,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun enqueueTracksNext(tracks: List<FfiTrack>, sourceLabel: String = "Up Next") {
         if (tracks.isEmpty()) return
         if (_uiState.value.isRemoteControlling) {
-            remoteCommandSender(FfiConnectCommand.EnqueueNext(tracks.map { it.id }))
+            remoteCommandSender(FfiConnectCommand.EnqueueNext(tracks.map { it.id }, null))
         } else {
             enqueueTracksNextLocalAction(tracks, _uiState.value.offlineTrackIds, sourceLabel)
             confirmQueueAction(tracks.size, playNext = true)
@@ -6556,14 +6556,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val device = state.controlledDevice ?: return null
         val removals = state.removalsThere(listOf(songId))
         if (removals.isEmpty()) return null
-        return TakenThere(device, remoteCommands.send(device.deviceId, removals))
+        return TakenThere(device, removals.size, remoteCommands.send(device.deviceId, removals))
     }
 
-    /** Undo puts the song next in the queue of the device it left, whichever is controlled by then. */
+    /** Undo puts the song back where it was on the device it left, whichever is controlled by then. */
     private suspend fun bringBackThere(there: TakenThere, songId: String): Boolean {
         if (!there.sent.await()) return true
         if (!_uiState.value.connectState.shows(there.device.deviceId)) return false
-        return remoteCommands.send(there.device.deviceId, listOf(FfiConnectCommand.EnqueueNext(listOf(songId)))).await()
+        val back = FfiConnectCommand.EnqueueNext(listOf(songId), takenOut = there.copies.toUInt())
+        return remoteCommands.send(there.device.deviceId, listOf(back)).await()
     }
 
     private fun showAgain(action: PendingDropAction) {
@@ -6577,18 +6578,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun undoRemoval(action: PendingDropAction, there: TakenThere?) {
+        // The player forgets the place when another queue takes over.
+        val returnsHere = action.undoKey in queueCuts.openCuts.value
         showAgain(action)
         if (there == null) {
-            showNotice(savedLanguageString(R.string.undo_restored, action.title))
-            return
+            showUndone(action, returnsHere)
+        } else {
+            viewModelScope.launch { showUndone(action, bringBackThere(there, action.trackId)) }
         }
-        viewModelScope.launch {
-            if (bringBackThere(there, action.trackId)) {
-                showNotice(savedLanguageString(R.string.undo_restored, action.title))
-            } else {
-                showNotice(savedLanguageString(R.string.undo_restore_failed, action.title, there.device.name), isError = true)
-            }
+    }
+
+    private fun showUndone(action: PendingDropAction, inQueue: Boolean) {
+        val message = if (action.mode == PendingDropMode.DropDiscovery && !inQueue) {
+            R.string.undo_back_in_discover
+        } else {
+            R.string.undo_restored
         }
+        showNotice(savedLanguageString(message, action.title))
     }
 
     fun undo(key: String) {

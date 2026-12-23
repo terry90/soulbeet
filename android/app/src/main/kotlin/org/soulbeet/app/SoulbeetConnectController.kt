@@ -128,6 +128,9 @@ internal interface ConnectPlaybackBridge {
     fun setEndlessEnabled(enabled: Boolean)
     fun playQueueIndex(index: Int)
     fun removeQueueItemAt(index: Int, songId: String?)
+
+    /** Puts the last [copies] of a removed song back where they were. False when their places are gone. */
+    fun bringBack(songId: String, copies: Int): Boolean
     fun removeUpcomingTrackFromQueue(trackId: String)
     fun enqueueNext(
         tracks: List<FfiTrack>,
@@ -180,6 +183,7 @@ private class MediaControllerConnectBridge(
     override fun setEndlessEnabled(enabled: Boolean) = delegate.setEndlessEnabled(enabled)
     override fun playQueueIndex(index: Int) = delegate.playQueueIndex(index)
     override fun removeQueueItemAt(index: Int, songId: String?) = delegate.removeQueueItemAt(index, songId)
+    override fun bringBack(songId: String, copies: Int) = delegate.bringBack(songId, copies)
     override fun removeUpcomingTrackFromQueue(trackId: String) = delegate.removeUpcomingTrackFromQueue(trackId)
     override fun enqueueNext(tracks: List<FfiTrack>, offlineIds: Set<String>, sourceLabel: String?) =
         delegate.enqueueNext(tracks = tracks, offlineIds = offlineIds, sourceLabel = sourceLabel)
@@ -1202,7 +1206,12 @@ class SoulbeetConnectController internal constructor(
                     scheduleSnapshotPublish()
                 }
                 is FfiConnectCommand.EnqueueNext -> {
-                    editRemoteQueue(cmd.songIds, generation, playbackBridge::enqueueNext)
+                    val copies = cmd.takenOut?.toInt() ?: 0
+                    val rest = withContext(mainDispatcher) {
+                        cmd.songIds.filterNot { copies > 0 && playbackBridge.bringBack(it, copies) }
+                    }
+                    if (rest.size < cmd.songIds.size) scheduleSnapshotPublish()
+                    editRemoteQueue(rest, generation, playbackBridge::enqueueNext)
                 }
                 is FfiConnectCommand.EnqueueLast -> {
                     editRemoteQueue(cmd.songIds, generation, playbackBridge::enqueueLast)

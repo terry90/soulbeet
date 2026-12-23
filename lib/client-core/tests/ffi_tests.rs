@@ -1780,6 +1780,15 @@ fn ffi_connect_endless_snapshot_and_command_roundtrip() {
         assert_eq!(FfiConnectCommand::from(dto_cmd), ffi_cmd);
     }
 
+    for copies in [None, Some(2)] {
+        let song_ids = vec!["song-e1".to_string()];
+        let ffi_cmd = FfiConnectCommand::EnqueueNext { song_ids: song_ids.clone(), taken_out: copies };
+        let dto_cmd: ConnectCommandDto = ffi_cmd.clone().try_into().unwrap();
+        let taken_out = copies.map(|copies| copies as usize);
+        assert_eq!(dto_cmd, ConnectCommandDto::EnqueueNext { song_ids, taken_out });
+        assert_eq!(FfiConnectCommand::from(dto_cmd), ffi_cmd);
+    }
+
     let ffi_cmd = FfiConnectCommand::SetEndless { enabled: true };
     let dto_cmd: ConnectCommandDto = ffi_cmd.clone().try_into().unwrap();
     assert_eq!(dto_cmd, ConnectCommandDto::SetEndless { enabled: true });
