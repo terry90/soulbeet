@@ -108,10 +108,8 @@ import org.soulbeet.app.data.deletionLooks
 import org.soulbeet.app.data.deletionWords
 import org.soulbeet.app.data.formatShareError
 import org.soulbeet.app.data.parseAudioQualityProfile
-import org.soulbeet.app.data.parseNotificationEpochSec
 import org.soulbeet.app.data.sameDisplayMixes
 import org.soulbeet.app.data.serverIsAway
-import org.soulbeet.app.data.toCachedSharePayload
 import org.soulbeet.app.data.withTransfers
 import org.soulbeet.app.data.words
 import org.soulbeet.app.tv.TvHandoff
@@ -731,13 +729,6 @@ data class SaveQueueUi(
     val error: String? = null,
 )
 
-data class NotificationsInboxUiState(
-    val isOpen: Boolean = false,
-    val isLoading: Boolean = false,
-    val items: List<FfiUserNotification> = emptyList(),
-    val error: String? = null,
-)
-
 data class SharedBatchUiState(
     val isOpen: Boolean = false,
     val batchId: String = "",
@@ -750,14 +741,6 @@ data class SharedBatchUiState(
     val isNotFound: Boolean = false,
     val isHydratingAction: Boolean = false,
     val indexingPollActive: Boolean = false,
-)
-
-data class ForegroundShareBannerUi(
-    val notificationId: String,
-    val batchId: String,
-    val title: String,
-    val body: String,
-    val coalescedCount: Int = 1,
 )
 
 data class AppUiState(
@@ -890,10 +873,7 @@ data class AppUiState(
     val acceptSharesLoading: Boolean = false,
     val acceptSharesSaving: Boolean = false,
     val acceptSharesError: String? = null,
-    val unreadNotificationCount: Int = 0,
-    val notificationsInbox: NotificationsInboxUiState = NotificationsInboxUiState(),
     val sharedBatch: SharedBatchUiState = SharedBatchUiState(),
-    val foregroundShareBanner: ForegroundShareBannerUi? = null,
     val shareNotificationsEnabled: Boolean = true,
     val shareNotificationPreferenceLoaded: Boolean = false,
     val notice: UiNotice? = null,
@@ -1383,20 +1363,27 @@ class MainViewModel @JvmOverloads constructor(
     private val localAcquireRequestIds = ConcurrentHashMap.newKeySet<String>()
     private val pendingAutoDownloadEvents = ConcurrentHashMap<String, MutableList<BufferedAutoDownloadEvent>>()
     val sourcePicks = SourcePicks(viewModelScope) { of, songs -> _uiState.update { it.downloading(of, songs) } }
+    val shareInbox = ShareInbox(
+        scope = viewModelScope,
+        context = appContext,
+        io = { ioDispatcher },
+        store = { shareNotificationStateStore },
+        core = {
+            val cfg = _uiState.value.config
+            coreClientProvider()?.takeIf { cfg.isConfigured && !cfg.offlineOnly && !it.isOfflineOnly() }
+        },
+    )
     private var lastForegroundedAtMs: Long = System.currentTimeMillis()
     private var lastObservedDomainRefreshEpoch: Long = 0L
     private var lastObservedNotificationsRefreshEpoch: Long = 0L
     @Volatile
     internal var pendingShareRoute: IncomingRoute? = null
     private var pendingDeepLinkSaveJob: Job? = null
-    private var notificationsFetchJob: Job? = null
-    private val notificationsFetchGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var sharedBatchJob: Job? = null
     private val sharedBatchGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var sharedBatchActionJob: Job? = null
     private val sharedBatchActionGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var sharedBatchPollJob: Job? = null
-    private var foregroundBannerJob: Job? = null
     private var bannerClearJob: Job? = null
     private var discoveryMetaJob: Job? = null
     private var discoverRefreshJob: Job? = null
@@ -1779,10 +1766,7 @@ class MainViewModel @JvmOverloads constructor(
             connectController.pendingNotificationsRefreshEpoch.collect { epoch ->
                 if (epoch > lastObservedNotificationsRefreshEpoch) {
                     lastObservedNotificationsRefreshEpoch = epoch
-                    val snap = _uiState.value
-                    if (!snap.isBooting && snap.config.isConfigured && !snap.config.offlineOnly) {
-                        refreshNotifications(forceList = snap.notificationsInbox.isOpen)
-                    }
+                    if (!_uiState.value.isBooting) shareInbox.reload()
                 }
             }
         }
@@ -1991,7 +1975,7 @@ class MainViewModel @JvmOverloads constructor(
                             runCatching { cancelShareNotificationWorkAction() }
                         }
                         scheduleCoreDomainSync(delayMs = 300L)
-                        refreshNotifications(forceList = false)
+                        shareInbox.reload()
                         viewModelScope.launch {
                             refreshBootstrapFromCore(
                                 core = readyCore,
@@ -2012,10 +1996,8 @@ class MainViewModel @JvmOverloads constructor(
     override fun onCleared() {
         // Flush any in-flight 5-second Undo drop on application scope using identical PendingDropMode logic.
         stopDiscoveryProgressPolling()
-        notificationsFetchJob?.cancel()
         sharedBatchJob?.cancel()
         sharedBatchPollJob?.cancel()
-        foregroundBannerJob?.cancel()
         shareController.cancelAll()
         pinOperationJobs.values.forEach { it.cancel() }
         pinOperationJobs.clear()
@@ -2238,6 +2220,7 @@ class MainViewModel @JvmOverloads constructor(
                     }.getOrDefault(false)
                 }
                 if (switchedAccount) {
+                    shareInbox.reset()
                     runCatching { ShareNotificationManager.cancelAllShareNotifications(appContext) }
                 }
                 val shareNotifsEnabled = withContext(ioDispatcher) {
@@ -2249,7 +2232,7 @@ class MainViewModel @JvmOverloads constructor(
                     } else {
                         runCatching { cancelShareNotificationWorkAction() }
                     }
-                    refreshNotifications(forceList = false)
+                    shareInbox.reload()
                 } else {
                     runCatching { cancelShareNotificationWorkAction() }
                 }
@@ -2323,9 +2306,7 @@ class MainViewModel @JvmOverloads constructor(
             val priorSaveDeepLinkJob = pendingDeepLinkSaveJob
             pendingDeepLinkSaveJob = null
             priorSaveDeepLinkJob?.cancel()
-            notificationsFetchJob?.cancel()
-            notificationsFetchJob = null
-            notificationsFetchGen.incrementAndGet()
+            shareInbox.reset()
             sharedBatchJob?.cancel()
             sharedBatchJob = null
             sharedBatchGen.incrementAndGet()
@@ -2334,8 +2315,6 @@ class MainViewModel @JvmOverloads constructor(
             sharedBatchActionGen.incrementAndGet()
             sharedBatchPollJob?.cancel()
             sharedBatchPollJob = null
-            foregroundBannerJob?.cancel()
-            foregroundBannerJob = null
             containerDetailJob?.cancel()
             containerDetailJob = null
             containerDetailGeneration.incrementAndGet()
@@ -2607,12 +2586,9 @@ class MainViewModel @JvmOverloads constructor(
             pendingImportedTitles.clear()
             setControlledDeviceInternal(null, clearDismissed = true)
             connectController.cancelDialJobs(clearConnectState = true)
-            notificationsFetchJob?.cancel()
-            notificationsFetchJob = null
+            shareInbox.hideCard()
             sharedBatchPollJob?.cancel()
             sharedBatchPollJob = null
-            foregroundBannerJob?.cancel()
-            foregroundBannerJob = null
             shareController.onEnterOfflineMode()
         }
         _uiState.update { state ->
@@ -2649,7 +2625,6 @@ class MainViewModel @JvmOverloads constructor(
                 remoteArtistDetail = if (next) null else state.remoteArtistDetail,
                 trackAcquireStates = if (next) emptyMap() else state.trackAcquireStates,
                 albumDownloadStates = if (next) emptyMap() else state.albumDownloadStates,
-                foregroundShareBanner = if (next) null else state.foregroundShareBanner,
                 sharedBatch = if (next) state.sharedBatch.copy(indexingPollActive = false) else state.sharedBatch,
             )
         }
@@ -2681,7 +2656,7 @@ class MainViewModel @JvmOverloads constructor(
                     runCatching { SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(appContext) }
                     runCatching { startKeptDownloadsAction() }
                     scheduleCoreDomainSync(delayMs = 500L)
-                    refreshNotifications(forceList = _uiState.value.notificationsInbox.isOpen)
+                    shareInbox.reload()
                     shareController.onReturnOnline()
                 }
             }
@@ -3392,16 +3367,8 @@ class MainViewModel @JvmOverloads constructor(
     fun setAcceptShares(enabled: Boolean) = shareController.setAcceptShares(enabled)
 
     fun setShareNotificationsEnabled(enabled: Boolean): Job {
-        _uiState.update {
-            it.copy(
-                shareNotificationsEnabled = enabled,
-                foregroundShareBanner = if (!enabled) null else it.foregroundShareBanner,
-            )
-        }
-        if (!enabled) {
-            foregroundBannerJob?.cancel()
-            foregroundBannerJob = null
-        }
+        _uiState.update { it.copy(shareNotificationsEnabled = enabled) }
+        if (!enabled) shareInbox.hideCard()
         return viewModelScope.launch(ioDispatcher) {
             runCatching { shareNotificationStateStore.setNotificationsEnabled(enabled) }
             if (!enabled) {
@@ -3417,253 +3384,12 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     // =========================================================================
-    // Notifications Inbox & Non-Hijacking Shared Batch Preview
+    // Shared music
     // =========================================================================
 
-    fun openNotificationsInbox() {
-        _uiState.update {
-            it.copy(
-                notificationsInbox = it.notificationsInbox.copy(
-                    isOpen = true,
-                    isLoading = true,
-                    error = null,
-                ),
-            )
-        }
-        refreshNotifications(forceList = true)
-    }
-
-    fun closeNotificationsInbox() {
-        _uiState.update {
-            it.copy(notificationsInbox = it.notificationsInbox.copy(isOpen = false))
-        }
-    }
-
-    fun refreshNotifications(forceList: Boolean = true) {
-        val cfg = _uiState.value.config
-        if (!cfg.isConfigured) return
-        if (cfg.offlineOnly) {
-            if (forceList) {
-                _uiState.update {
-                    it.copy(
-                        notificationsInbox = it.notificationsInbox.copy(
-                            isLoading = false,
-                            error = if (it.notificationsInbox.items.isEmpty()) {
-                                "Connect to your server to view notifications."
-                            } else {
-                                null
-                            },
-                        ),
-                    )
-                }
-            }
-            return
-        }
-        val gen = notificationsFetchGen.incrementAndGet()
-        val mySessionGen = sessionGen.get()
-        notificationsFetchJob?.cancel()
-        if (forceList) {
-            _uiState.update {
-                it.copy(
-                    notificationsInbox = it.notificationsInbox.copy(
-                        isLoading = true,
-                        error = null,
-                    ),
-                )
-            }
-        }
-        notificationsFetchJob = viewModelScope.launch {
-            val core = coreClientProvider()
-            if (core == null || core.isOfflineOnly()) {
-                if (notificationsFetchGen.get() == gen && forceList) {
-                    _uiState.update {
-                        it.copy(
-                            notificationsInbox = it.notificationsInbox.copy(
-                                isLoading = false,
-                                error = "Connect to your server to view notifications.",
-                            ),
-                        )
-                    }
-                }
-                return@launch
-            }
-            val shouldFetchFull = forceList || _uiState.value.notificationsInbox.isOpen
-            val result = withContext(ioDispatcher) {
-                runCatching {
-                    if (shouldFetchFull) {
-                        core.listNotifications(limit = 50u, offset = 0u, unreadOnly = false)
-                    } else {
-                        core.listNotifications(limit = 20u, offset = 0u, unreadOnly = true)
-                    }
-                }
-            }
-            if (notificationsFetchGen.get() != gen || sessionGen.get() != mySessionGen) return@launch
-            result.onSuccess { page ->
-                val unreadIds = page.items
-                    .filter { it.readAt == null }
-                    .map { it.id.trim() }
-                    .filter { it.isNotEmpty() }
-                    .toSet()
-                val cachedPayloads = page.items.mapNotNull { it.toCachedSharePayload() }
-                val baselineEntries = LinkedHashMap<String, String>()
-                for (item in page.items) {
-                    val batchId = item.sharePayload?.batchId?.trim().orEmpty()
-                    if (item.id.isNotBlank() && batchId.isNotEmpty()) {
-                        baselineEntries[item.id.trim()] = batchId
-                    }
-                }
-                val maxCreatedAt = page.items
-                    .mapNotNull { parseNotificationEpochSec(it.createdAt) }
-                    .maxOrNull()
-                    ?: 0L
-                withContext(ioDispatcher) {
-                    if (cachedPayloads.isNotEmpty()) {
-                        runCatching { shareNotificationStateStore.cachePayloads(cachedPayloads) }
-                    }
-                    val snap = runCatching { shareNotificationStateStore.getSnapshot() }.getOrNull()
-                    if (snap != null && !snap.baselineInitialized) {
-                        runCatching {
-                            shareNotificationStateStore.markBaselineInitialized(
-                                entries = baselineEntries,
-                                lastCreatedAtEpochSec = maxCreatedAt,
-                            )
-                        }
-                    }
-                    if (ShareNotificationManager.shouldReconcileUnreadPage(
-                            unreadCount = page.unreadCount,
-                            fetchedUnreadCount = unreadIds.size,
-                            unreadOnly = !shouldFetchFull,
-                            nextCursor = page.nextCursor,
-                        )
-                    ) {
-                        runCatching {
-                            ShareNotificationManager.reconcileActiveNotifications(appContext, unreadIds)
-                        }
-                    }
-                }
-                if (notificationsFetchGen.get() != gen || sessionGen.get() != mySessionGen) return@launch
-                _uiState.update { state ->
-                    state.copy(
-                        unreadNotificationCount = page.unreadCount.toInt().coerceAtLeast(0),
-                        notificationsInbox = if (shouldFetchFull) {
-                            state.notificationsInbox.copy(
-                                isLoading = false,
-                                items = page.items,
-                                error = null,
-                            )
-                        } else {
-                            state.notificationsInbox
-                        },
-                    )
-                }
-            }.onFailure { err ->
-                if (forceList) {
-                    _uiState.update { state ->
-                        state.copy(
-                            notificationsInbox = state.notificationsInbox.copy(
-                                isLoading = false,
-                                error = formatShareError(err),
-                            ),
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    fun markNotificationRead(notificationId: String) {
-        val cleanId = notificationId.trim()
-        if (cleanId.isEmpty()) return
-        val wasUnread = _uiState.value.notificationsInbox.items
-            .firstOrNull { it.id == cleanId }
-            ?.let { it.readAt == null }
-        val nowIso = java.time.Instant.now().toString()
-        _uiState.update { state ->
-            val updatedItems = state.notificationsInbox.items.map { item ->
-                if (item.id == cleanId && item.readAt == null) item.copy(readAt = nowIso) else item
-            }
-            val nextUnread = when {
-                wasUnread == true -> (state.unreadNotificationCount - 1).coerceAtLeast(0)
-                wasUnread == false -> state.unreadNotificationCount
-                else -> (state.unreadNotificationCount - 1).coerceAtLeast(0)
-            }
-            state.copy(
-                unreadNotificationCount = nextUnread,
-                notificationsInbox = state.notificationsInbox.copy(items = updatedItems),
-            )
-        }
-        val mySessionGen = sessionGen.get()
-        viewModelScope.launch(ioDispatcher) {
-            val core = coreClientProvider() ?: return@launch
-            if (core.isOfflineOnly()) return@launch
-            runCatching { core.markNotificationsRead(listOf(cleanId), all = false) }
-            if (sessionGen.get() != mySessionGen) return@launch
-            runCatching {
-                ShareNotificationManager.cancelForNotificationId(appContext, cleanId)
-            }
-        }
-    }
-
-    fun markAllNotificationsRead() {
-        val nowIso = java.time.Instant.now().toString()
-        _uiState.update { state ->
-            state.copy(
-                unreadNotificationCount = 0,
-                notificationsInbox = state.notificationsInbox.copy(
-                    items = state.notificationsInbox.items.map { item ->
-                        if (item.readAt == null) item.copy(readAt = nowIso) else item
-                    },
-                ),
-            )
-        }
-        viewModelScope.launch(ioDispatcher) {
-            runCatching { ShareNotificationManager.cancelAllShareNotifications(appContext) }
-            val core = coreClientProvider() ?: return@launch
-            if (core.isOfflineOnly()) return@launch
-            runCatching { core.markNotificationsRead(emptyList(), all = true) }
-        }
-    }
-
-    fun dismissNotification(notificationId: String) {
-        val cleanId = notificationId.trim()
-        if (cleanId.isEmpty()) return
-        val existing = _uiState.value.notificationsInbox.items.firstOrNull { it.id == cleanId }
-        val wasUnread = existing?.readAt == null
-        _uiState.update { state ->
-            state.copy(
-                unreadNotificationCount = if (wasUnread) {
-                    (state.unreadNotificationCount - 1).coerceAtLeast(0)
-                } else {
-                    state.unreadNotificationCount
-                },
-                notificationsInbox = state.notificationsInbox.copy(
-                    items = state.notificationsInbox.items.filterNot { it.id == cleanId },
-                ),
-            )
-        }
-        viewModelScope.launch(ioDispatcher) {
-            existing?.sharePayload?.batchId?.takeIf { it.isNotBlank() }?.let { batchId ->
-                runCatching { ShareNotificationManager.cancelForBatch(appContext, batchId) }
-            }
-            val core = coreClientProvider() ?: return@launch
-            if (core.isOfflineOnly()) return@launch
-            runCatching { core.dismissNotifications(listOf(cleanId), all = false) }
-        }
-    }
-
     fun openNotification(notification: FfiUserNotification) {
-        val batchId = notification.sharePayload?.batchId?.trim().orEmpty()
-        if (batchId.isEmpty()) {
-            if (notification.readAt == null) {
-                markNotificationRead(notification.id)
-            }
-            return
-        }
-        openSharedBatch(
-            batchId = batchId,
-            notificationId = notification.id,
-            recipientUserId = null,
-        )
+        val batchId = notification.sharePayload?.batchId ?: return
+        openSharedBatch(batchId = batchId, notificationId = notification.id)
     }
 
     fun openSharedBatchFromHistory(entry: FfiShareHistoryEntry) {
@@ -3682,20 +3408,9 @@ class MainViewModel @JvmOverloads constructor(
         )
     }
 
-    fun dismissForegroundShareBanner() {
-        foregroundBannerJob?.cancel()
-        foregroundBannerJob = null
-        _uiState.update { it.copy(foregroundShareBanner = null) }
-    }
-
-    fun onClickForegroundShareBanner() {
-        val banner = _uiState.value.foregroundShareBanner ?: return
-        dismissForegroundShareBanner()
-        if (banner.coalescedCount > 1) {
-            openNotificationsInbox()
-        } else {
-            openSharedBatch(batchId = banner.batchId, notificationId = banner.notificationId)
-        }
+    fun openShareCard() {
+        val card = shareInbox.state.value.card ?: return
+        if (card.count > 1) shareInbox.open() else openNotification(card.last)
     }
 
     internal fun onForegroundNotificationReceived(notification: FfiUserNotification, rev: ULong) {
@@ -3713,62 +3428,10 @@ class MainViewModel @JvmOverloads constructor(
         if (rev > baseRevs.notifications) {
             appliedRevisions = baseRevs.copy(notifications = rev)
         }
-        var isNewItem = false
-        _uiState.update { state ->
-            val alreadyPresent = state.notificationsInbox.items.any { it.id == notification.id }
-            isNewItem = !alreadyPresent
-            val updatedItems = if (alreadyPresent) {
-                state.notificationsInbox.items.map { if (it.id == notification.id) notification else it }
-            } else {
-                listOf(notification) + state.notificationsInbox.items
-            }
-            val nextUnread = if (!alreadyPresent && notification.readAt == null) {
-                state.unreadNotificationCount + 1
-            } else {
-                state.unreadNotificationCount
-            }
-            state.copy(
-                unreadNotificationCount = nextUnread,
-                notificationsInbox = state.notificationsInbox.copy(items = updatedItems),
-            )
-        }
-        if (!_uiState.value.shareNotificationPreferenceLoaded || !_uiState.value.shareNotificationsEnabled) return
-        val batchId = notification.sharePayload?.batchId?.trim().orEmpty()
-        if (batchId.isEmpty()) return
-        if (!isNewItem && _uiState.value.foregroundShareBanner?.notificationId == notification.id) return
-
-        val existing = _uiState.value.foregroundShareBanner
-        val banner = if (existing != null) {
-            val nextCount = existing.coalescedCount + 1
-            val sender = notification.sharePayload?.senderUsername?.takeIf { it.isNotBlank() } ?: "Household"
-            ForegroundShareBannerUi(
-                notificationId = notification.id,
-                batchId = batchId,
-                title = "$nextCount new shared items",
-                body = "Latest from $sender · Tap to view",
-                coalescedCount = nextCount,
-            )
-        } else {
-            ForegroundShareBannerUi(
-                notificationId = notification.id,
-                batchId = batchId,
-                title = notification.title,
-                body = notification.body,
-                coalescedCount = 1,
-            )
-        }
-        _uiState.update { it.copy(foregroundShareBanner = banner) }
-        foregroundBannerJob?.cancel()
-        foregroundBannerJob = viewModelScope.launch {
-            delay(FOREGROUND_SHARE_BANNER_DURATION_MS)
-            _uiState.update { state ->
-                if (state.foregroundShareBanner == banner) {
-                    state.copy(foregroundShareBanner = null)
-                } else {
-                    state
-                }
-            }
-        }
+        shareInbox.arrived(
+            notification,
+            showCard = _uiState.value.shareNotificationPreferenceLoaded && _uiState.value.shareNotificationsEnabled,
+        )
     }
 
     fun openSharedBatch(
@@ -3788,19 +3451,10 @@ class MainViewModel @JvmOverloads constructor(
         val gen = sharedBatchGen.incrementAndGet()
         val mySessionGen = sessionGen.get()
 
-        val matchedNotifId = notificationId?.trim()?.takeIf { it.isNotEmpty() }
-            ?: _uiState.value.notificationsInbox.items
-                .firstOrNull { it.readAt == null && it.sharePayload?.batchId == cleanBatchId }
-                ?.id
-
+        shareInbox.close()
+        shareInbox.hideCard()
         _uiState.update { state ->
             state.copy(
-                notificationsInbox = state.notificationsInbox.copy(isOpen = false),
-                foregroundShareBanner = if (state.foregroundShareBanner?.batchId == cleanBatchId) {
-                    null
-                } else {
-                    state.foregroundShareBanner
-                },
                 addToPlaylist = null,
                 sharedBatch = SharedBatchUiState(
                     isOpen = true,
@@ -3809,11 +3463,6 @@ class MainViewModel @JvmOverloads constructor(
                     isLoading = true,
                 ),
             )
-        }
-
-        runCatching { ShareNotificationManager.cancelForBatch(appContext, cleanBatchId) }
-        if (matchedNotifId != null) {
-            markNotificationRead(matchedNotifId)
         }
 
         val cfg = _uiState.value.config
@@ -3862,6 +3511,7 @@ class MainViewModel @JvmOverloads constructor(
             if (sharedBatchGen.get() != gen || sessionGen.get() != mySessionGen) return@launch
 
             fetchResult.onSuccess { detail ->
+                shareInbox.opened(cleanBatchId, notificationId?.trim()?.takeIf { it.isNotEmpty() })
                 val shouldPoll = detail.indexingCount > 0u
                 _uiState.update { state ->
                     state.copy(
@@ -4385,7 +4035,7 @@ class MainViewModel @JvmOverloads constructor(
             }
             closeSharedBatch()
             closeShareHistory()
-            closeNotificationsInbox()
+            shareInbox.close()
             setShowSettingsSheet(false)
             openAlbumDetail(resolvedAlbum)
         }
@@ -4408,7 +4058,7 @@ class MainViewModel @JvmOverloads constructor(
                     batchId = inMemory.batchId,
                     notificationId = inMemory.notificationId,
                 )
-                IncomingRoute.OpenNotificationsInbox -> openNotificationsInbox()
+                IncomingRoute.OpenNotificationsInbox -> shareInbox.open()
                 else -> Unit
             }
             return
@@ -4506,7 +4156,7 @@ class MainViewModel @JvmOverloads constructor(
         }
         val stateSnap = _uiState.value
         if (missedNotifChange || elapsedSinceLastForegroundMs > 5_000L) {
-            refreshNotifications(forceList = stateSnap.notificationsInbox.isOpen)
+            shareInbox.reload()
         }
         if (latestRevs != null && missedEpochOrRev) {
             onRevisionsSync(latestRevs.serverEpoch, latestRevs.revisions)
@@ -4992,7 +4642,7 @@ class MainViewModel @JvmOverloads constructor(
                 if (stateSnap.isBooting || !stateSnap.config.isConfigured) {
                     pendingShareRoute = route
                 } else {
-                    openNotificationsInbox()
+                    shareInbox.open()
                 }
             }
         }
@@ -10318,7 +9968,7 @@ class MainViewModel @JvmOverloads constructor(
             lastServerEpoch = serverEpoch
             appliedRevisions = revisions
             scheduleCoreDomainSync(delayMs = 300L)
-            refreshNotifications(forceList = _uiState.value.notificationsInbox.isOpen)
+            shareInbox.reload()
             return
         }
         lastServerEpoch = serverEpoch
@@ -10329,7 +9979,7 @@ class MainViewModel @JvmOverloads constructor(
             clearOrphanedInFlightStatesAfterRestart()
             scheduleCoreDomainSync()
             scheduleMixesDomainRefresh(alsoSyncCore = false)
-            refreshNotifications(forceList = _uiState.value.notificationsInbox.isOpen)
+            shareInbox.reload()
             return
         }
         val needsCoreSync = revisions.library > prevRevs.library ||
@@ -10348,7 +9998,7 @@ class MainViewModel @JvmOverloads constructor(
             scheduleMixesDomainRefresh(alsoSyncCore = !needsCoreSync)
         }
         if (notificationsAdvanced) {
-            refreshNotifications(forceList = _uiState.value.notificationsInbox.isOpen)
+            shareInbox.reload()
         }
     }
 
@@ -10460,7 +10110,7 @@ class MainViewModel @JvmOverloads constructor(
                 refreshRemoteDiscoveryData(cfg)
             }
             "mixes", "discovery" -> scheduleMixesDomainRefresh(alsoSyncCore = true)
-            "notifications" -> refreshNotifications(forceList = _uiState.value.notificationsInbox.isOpen)
+            "notifications" -> shareInbox.reload()
         }
     }
 
@@ -11762,7 +11412,6 @@ class MainViewModel @JvmOverloads constructor(
         private const val MAX_BUFFERED_AUTO_DOWNLOAD_EVENTS = 16
         private const val ORPHAN_ACTIVE_TRANSFER_TIMEOUT_MS = 20_000L
         private const val ORPHAN_INFLIGHT_MAX_TIMEOUT_MS = 15L * 60L * 1_000L
-        private const val FOREGROUND_SHARE_BANNER_DURATION_MS = 6_000L
         private const val SHARED_BATCH_POLL_INTERVAL_MS = 3_000L
         private const val SHARED_BATCH_POLL_MAX_ATTEMPTS = 10
     }
