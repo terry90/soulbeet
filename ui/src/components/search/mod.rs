@@ -10,7 +10,8 @@ use catalog::{CatalogDetailHead, CatalogKind, CatalogLegend, CatalogRow, SearchM
 mod catalog_view;
 pub use catalog_view::{
     bare_album, song_state, ArtistAvatar, CatalogActions, CatalogAlbumPage,
-    CatalogArtistPage, CatalogResults, CatalogSongPage, CatalogState, SearchFilter, SearchTabs,
+    CatalogArtistPage, CatalogResults, CatalogSongPage, CatalogState, ReleaseKind, SearchFilter,
+    SearchTabs,
 };
 
 pub mod context;

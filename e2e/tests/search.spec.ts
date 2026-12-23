@@ -437,11 +437,17 @@ test('an album whose last message was lost is free after the connection came bac
 });
 
 test('the focus comes back to what opened a page, one page at a time', async ({ context, page }) => {
+  const name = 'Blue Öyster Cult';
+  await page.route('**/api/metadata/artist', async (route) => {
+    const response = await route.fetch();
+    const catalog = (await response.json()) as { albums: object[] };
+    catalog.albums.push(record('Driftwood Single', { artist: name, release_types: ['Single'] }));
+    return route.fulfill({ response, json: catalog });
+  });
   await freshSession(context, page, 'search-focus');
   await performSearch(page, 'Blue oyster', 'ALL');
   const row = catalogRow(page, 'Agents of Fortune');
   const back = page.getByRole('button', { name: 'Back to results' });
-  const name = 'Blue Öyster Cult';
 
   // The tile of an artist, and from their page an album and the way back to them.
   const tile = catalogSection(page).getByRole('button', { name: new RegExp(`^${name}`) }).first();
@@ -454,6 +460,17 @@ test('the focus comes back to what opened a page, one page at a time', async ({ 
   await expect(page.getByRole('heading', { name: 'Agents of Fortune', exact: true })).toBeVisible();
   await page.getByRole('button', { name: `Back to ${name}` }).click();
   await expect(release).toBeFocused();
+
+  // The tab they were going through is still chosen.
+  const singles = page.getByRole('tab', { name: 'Singles' });
+  await singles.click();
+  const single = page.getByRole('list', { name: 'Albums, EPs & Singles' }).getByRole('button', {
+    name: 'Driftwood Single', exact: true,
+  });
+  await single.click();
+  await page.getByRole('button', { name: `Back to ${name}` }).click();
+  await expect(singles).toHaveAttribute('aria-selected', 'true');
+  await expect(single).toBeFocused();
   await back.click();
   await expect(tile).toBeFocused();
 

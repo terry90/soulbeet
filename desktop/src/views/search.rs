@@ -21,6 +21,7 @@ use shared::standing::OnItsWay;
 use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
     bare_album, use_player, CatalogActions, CatalogAlbumPage, CatalogArtistPage, CatalogResults, CatalogSlot,
+    ReleaseKind,
     CatalogSongPage, DownloadOptions, FolderCheck, IconSearch, SearchBack, SearchCommandSet,
     SearchField, SearchFilter, SearchHead, SearchMixes, SearchTabs, StudioNavSection,
 };
@@ -40,6 +41,8 @@ struct Page {
     request: u64,
     /// The row that gets the focus back.
     opened_by: Option<String>,
+    /// The tab chosen on the page of an artist.
+    releases: Option<ReleaseKind>,
     error: Option<String>,
     shows: PageOf,
 }
@@ -110,6 +113,7 @@ impl SearchPlace {
         pages.write().push(Page {
             request,
             opened_by: row,
+            releases: None,
             error: None,
             shows,
         });
@@ -628,7 +632,7 @@ pub fn SearchView() -> Element {
                 aria_labelledby: "search-{filter().as_slug()}-tab",
                 class: "pt-[20px] sm:pt-[24px] space-y-[24px] sm:space-y-[32px]",
                 match page {
-                    Some(Page { request, error, shows, .. }) => match shows {
+                    Some(Page { request, releases, error, shows, .. }) => match shows {
                         PageOf::LibraryArtist { id, name } => rsx! {
                             LibraryArtistPage {
                                 key: "{request}",
@@ -670,6 +674,13 @@ pub fn SearchView() -> Element {
                                 back,
                                 on_back,
                                 on_retry: move |()| place.ask.call(request),
+                                releases,
+                                on_releases: move |kind| {
+                                    let mut pages = place.pages;
+                                    if let Some(page) = pages.write().last_mut() {
+                                        page.releases = kind;
+                                    }
+                                },
                             }
                         },
                         PageOf::Album { album, tracks } => rsx! {

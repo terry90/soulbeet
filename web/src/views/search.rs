@@ -29,7 +29,7 @@ use ui::{
     bare_album, friendly_error, use_album_asks, use_folder_answer, use_player, use_search_commands,
     use_system_health, search_for_album, AlbumEditionsPickerModal, CatalogActions, CatalogAlbumPage,
     CatalogArtistPage, CatalogResults, CatalogSlot, CatalogSongPage, DownloadOptions, FolderCheck,
-    IconCheck, IconMusic, IconSearch, PlayerTrack, SearchBack, SearchCommandSet, SearchField,
+    IconCheck, IconMusic, IconSearch, PlayerTrack, ReleaseKind, SearchBack, SearchCommandSet, SearchField,
     SearchFilter, SearchHead, SearchPrefill, SearchReset, SearchTabs, SystemStatus,
 };
 
@@ -222,6 +222,8 @@ struct Page {
     request: u64,
     /// The row that gets the focus back.
     opened_by: String,
+    /// The tab chosen on the page of an artist.
+    releases: Option<ReleaseKind>,
     error: Option<String>,
     shows: PageOf,
 }
@@ -978,6 +980,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         pages.write().push(Page {
             request,
             opened_by: pressed.take().unwrap_or(row),
+            releases: None,
             error: None,
             shows,
         });
@@ -1606,7 +1609,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                         aria_labelledby: "search-{active_filter.as_slug()}-tab",
                         class: "pt-[20px] sm:pt-[24px] space-y-[24px] sm:space-y-[32px]",
                         match page {
-                            Some(Page { request, error, shows, .. }) => rsx! {
+                            Some(Page { request, releases, error, shows, .. }) => rsx! {
                                 match shows {
                                     PageOf::Artist { name, catalog, .. } => rsx! {
                                         CatalogArtistPage {
@@ -1617,6 +1620,12 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                             back,
                                             on_back: go_back,
                                             on_retry: move |()| ask_page.call(request),
+                                            releases,
+                                            on_releases: move |kind| {
+                                                if let Some(page) = pages.write().last_mut() {
+                                                    page.releases = kind;
+                                                }
+                                            },
                                         }
                                     },
                                     PageOf::Album { album, tracks } => rsx! {
