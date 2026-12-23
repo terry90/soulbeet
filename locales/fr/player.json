@@ -96,6 +96,7 @@
   "player.devices_pauses_this_phone": "Ce téléphone se met en pause et contrôle {device}.",
   "player.devices_nothing_here": "Aucune lecture ici",
   "player.devices_nothing": "Aucune lecture",
+  "player.devices_nothing_on": "Aucune lecture sur {device}",
   "player.devices_leaves": "Quitte {device} pour aller là-bas.",
   "player.devices_comes_from": "Quitte {device} pour venir ici.",
   "player.devices_replaces": "Remplace {song} et sa file d’attente.",

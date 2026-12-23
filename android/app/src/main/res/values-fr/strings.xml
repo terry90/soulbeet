@@ -1075,6 +1075,7 @@
     <string name="player_devices_none_hint">Ouvrez Soulbeet sur un téléphone, un ordinateur ou une TV avec le même compte. L’appareil apparaîtra ici.</string>
     <string name="player_devices_nothing">Aucune lecture</string>
     <string name="player_devices_nothing_here">Aucune lecture ici</string>
+    <string name="player_devices_nothing_on">Aucune lecture sur %1$s</string>
     <string name="player_devices_offline">Mode hors ligne activé</string>
     <string name="player_devices_offline_hint">Désactivez-le dans les Paramètres pour voir vos appareils.</string>
     <string name="player_devices_own_queue">Sa propre file d’attente</string>
