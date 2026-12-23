@@ -132,6 +132,7 @@ import org.soulbeet.core.FfiTransferNote
 import org.soulbeet.core.FfiTransferProblem
 import org.soulbeet.core.FfiTransferSection
 import org.soulbeet.core.FfiTransferState
+import org.soulbeet.core.FfiWaiting
 
 /** From this width on, the main button of a row fits beside its text. */
 internal val WideList = 560.dp
@@ -162,6 +163,10 @@ internal class TransferListActions(
     val stop: (items: List<FfiTransferItem>) -> Unit,
     val clearHistory: () -> Unit,
     val remove: (items: List<String>) -> Unit,
+    /** For what waits for a source. */
+    val pickSource: (FfiWaiting) -> Unit,
+    val askAgain: (FfiWaiting) -> Unit,
+    val dismissWaiting: (FfiWaiting) -> Unit,
     val reviewDiscard: (item: String, title: String) -> Unit,
     val findMatches: (item: String) -> Unit,
     val closeMatches: (item: String) -> Unit,
@@ -181,6 +186,15 @@ private fun TransferListActions.start(
     song: FfiTransferItem? = null,
 ) {
     val kept = if (song == null) group.keptItem else song.item
+    group.waiting?.let { waiting ->
+        return when (action) {
+            FfiTransferAction.PICK_SOURCE -> pickSource(waiting)
+            FfiTransferAction.TRY_AGAIN -> askAgain(waiting)
+            FfiTransferAction.REMOVE_FROM_LIST -> dismissWaiting(waiting)
+            FfiTransferAction.DETAILS -> showDetails(group.groupId)
+            else -> Unit
+        }
+    }
     when (action) {
         FfiTransferAction.TRY_AGAIN, FfiTransferAction.MATCH_AGAIN -> kept?.let { import(it, FfiImportChoice.Auto) }
         // The matches open together with the tags to type.
@@ -191,8 +205,8 @@ private fun TransferListActions.start(
         FfiTransferAction.DETAILS -> showDetails(song?.item ?: group.groupId)
         FfiTransferAction.REMOVE_FROM_LIST -> remove(song?.let { listOf(it.item) } ?: group.removable)
         FfiTransferAction.DISCARD -> kept?.let { reviewDiscard(it, group.title) }
-        // Picked in Search.
-        FfiTransferAction.PICK_SOURCE -> {}
+        // Only what waits for a source has it.
+        FfiTransferAction.PICK_SOURCE -> Unit
     }
 }
 
@@ -512,7 +526,9 @@ private fun TransferRow(
     val matchPicker = kept?.let { state.matchPickers[it] }
     val isFinding = matchPicker?.isFinding == true
     val openDraft = matchPicker?.draft?.takeIf { matchPicker.isOpen }
-    val songsOpen = group.isAlbum && group.groupId in state.openAlbums
+    // An album that waits for a source has no songs yet.
+    val hasSongs = group.isAlbum && group.items.isNotEmpty()
+    val songsOpen = hasSongs && group.groupId in state.openAlbums
     val isWide = listWidth >= WideList
     val margin = cardMargin(isWide)
     val rowWidth = listWidth - margin * 2
@@ -602,7 +618,7 @@ private fun TransferRow(
                         .heldAfterMoves(rememberHold())
                         .then(
                             when {
-                                group.isAlbum -> Modifier.opensBelow(songsOpen) {
+                                hasSongs -> Modifier.opensBelow(songsOpen) {
                                     actions.showSongs(group.groupId, it)
                                 }
                                 group.opensDetails -> Modifier
@@ -621,11 +637,11 @@ private fun TransferRow(
                         )
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             if (group.artist.isNotBlank()) {
-                                val artist = if (group.isAlbum) "${group.artist}\u00a0·" else group.artist
-                                val gap = if (group.isAlbum) 0.dp else markGap
+                                val artist = if (hasSongs) "${group.artist}\u00a0·" else group.artist
+                                val gap = if (hasSongs) 0.dp else markGap
                                 Text(artist, Modifier.padding(end = gap), style = line, color = colors.textSecondary)
                             }
-                            if (group.isAlbum) {
+                            if (hasSongs) {
                                 Row(Modifier.padding(end = markGap), verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         text = pluralStringResource(

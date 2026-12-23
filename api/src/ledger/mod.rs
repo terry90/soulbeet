@@ -26,6 +26,7 @@ use tracing::{info, warn};
 
 pub mod store;
 pub mod transfer_book;
+pub(crate) mod waiting;
 mod writer;
 
 use writer::{Inbox, Reply, Write};
@@ -792,6 +793,15 @@ pub struct ClaimedJob {
     pub import_mode: ImportMode,
 }
 
+/// What a pick of sources gets.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Claim {
+    /// The job it continues, or none when a new one is to be made.
+    pub job: Option<ClaimedJob>,
+    /// The slots of the picks that are on their way already, which nothing is sent for.
+    pub on_their_way: Vec<u32>,
+}
+
 /// A ledger write that could not be made: the database's error, or the writer stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedgerError(pub String);
@@ -1161,25 +1171,31 @@ impl Ledger {
         .await
     }
 
-    /// The oldest job of `user` waiting for a source from `search_id` into
-    /// `folder_id`, now queued with `picked` as its slots; None when there is
-    /// none. One conditional write in the writer, so of two claims only one
-    /// gets the job. When `override_import_mode` is `Some`, `jobs.import_mode`
-    /// is updated atomically in the same transaction.
+    /// Takes `picked`, found by `search_id` for `wanted`, for the job of `user` that waits for a
+    /// source for it in `folder_id`: the oldest one of that search, else the one of the same
+    /// song or album. It is queued then with what is not on its way yet as its slots. One
+    /// conditional write in the writer, so of two claims only one gets the job. When
+    /// `override_import_mode` is `Some`, `jobs.import_mode` is updated in the same transaction.
     pub async fn claim_source_choice(
         &self,
         user: &UserId,
         search_id: &str,
         folder_id: &str,
+        wanted: &DownloadQuery,
         picked: Vec<(u32, DownloadableItem)>,
         override_import_mode: Option<ImportMode>,
-    ) -> Result<Option<ClaimedJob>, LedgerError> {
-        let (user, search_id, folder_id) =
-            (user.clone(), search_id.to_string(), folder_id.to_string());
+    ) -> Result<Claim, LedgerError> {
+        let (user, search_id, folder_id, wanted) = (
+            user.clone(),
+            search_id.to_string(),
+            folder_id.to_string(),
+            Box::new(wanted.clone()),
+        );
         self.write(|reply| Write::ClaimSourceChoice {
             user,
             search_id,
             folder_id,
+            wanted,
             picked,
             override_import_mode,
             reply,
@@ -1593,11 +1609,14 @@ mod tests {
             .unwrap();
         let user = UserId::new("alice");
         let picked = || vec![(0, item("peer_a", "One", "a/01.flac"))];
+        let wanted = DownloadQuery::new(vec![]);
         let (a, b) = tokio::join!(
-            ledger.claim_source_choice(&user, "s1", &alice, picked(), None),
-            ledger.claim_source_choice(&user, "s1", &alice, picked(), None)
+            ledger.claim_source_choice(&user, "s1", &alice, &wanted, picked(), None),
+            ledger.claim_source_choice(&user, "s1", &alice, &wanted, picked(), None)
         );
         let (a, b) = (a.unwrap(), b.unwrap());
+        assert_eq!([&a.on_their_way[..], &b.on_their_way[..]].concat(), [0]);
+        let (a, b) = (a.job, b.job);
         let mode = a
             .iter()
             .chain(b.iter())
@@ -1659,15 +1678,29 @@ mod tests {
             .unwrap();
         assert_eq!(
             ledger
-                .claim_source_choice(&UserId::new("bob"), "s1", &bob, vec![], None)
+                .claim_source_choice(
+                    &UserId::new("bob"),
+                    "s1",
+                    &bob,
+                    &DownloadQuery::new(vec![]),
+                    vec![],
+                    None
+                )
                 .await,
-            Ok(None)
+            Ok(Claim::default())
         );
         assert_eq!(
             ledger
-                .claim_source_choice(&UserId::new("alice"), "s1", &bob, vec![], None)
+                .claim_source_choice(
+                    &UserId::new("alice"),
+                    "s1",
+                    &bob,
+                    &DownloadQuery::new(vec![]),
+                    vec![],
+                    None
+                )
                 .await,
-            Ok(None)
+            Ok(Claim::default())
         );
         assert_eq!(
             store::job_state(&db, "j1").await,
@@ -2372,9 +2405,16 @@ mod tests {
             .unwrap();
         assert_eq!(
             ledger
-                .claim_source_choice(&UserId::new("alice"), "s1", "f1", vec![], None)
+                .claim_source_choice(
+                    &UserId::new("alice"),
+                    "s1",
+                    "f1",
+                    &DownloadQuery::new(vec![]),
+                    vec![],
+                    None
+                )
                 .await,
-            Ok(None)
+            Ok(Claim::default())
         );
         assert_eq!(ledger.prune(0).await, Ok(Pruned::default()));
         ledger.settled().await;
@@ -2911,12 +2951,22 @@ mod tests {
             async move {
                 let picked = vec![(0, item("peer_a", "Two", "02.flac"))];
                 ledger
-                    .claim_source_choice(&user, "s1", &alice, picked, None)
+                    .claim_source_choice(
+                        &user,
+                        "s1",
+                        &alice,
+                        &DownloadQuery::new(vec![]),
+                        picked,
+                        None,
+                    )
                     .await
             }
         })
         .await;
-        assert_eq!(claimed.map(|c| c.map(|c| c.id)), Ok(Some("j2".to_string())));
+        assert_eq!(
+            claimed.map(|c| c.job.map(|c| c.id)),
+            Ok(Some("j2".to_string()))
+        );
     }
 
     #[tokio::test]

@@ -7,6 +7,7 @@ use shared::transfers::{
     is_active, problem, song_key, song_status, CheckOffer, LookEnd, SongStatus, TransferAction,
     TransferCard, TransferNote, TransferProblem, TransferRefusal, TransferSection,
 };
+use shared::waiting::{WAITING_MAIN, WAITING_MENU, WAITING_SECTION};
 use soulbeet_i18n::format::format_number;
 use soulbeet_i18n::Translator;
 
@@ -283,6 +284,7 @@ pub struct AcquireTransferRow {
     /// The service it comes from, once one was picked.
     pub service: Option<String>,
     pub job_id: Option<String>,
+    pub is_album: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -312,11 +314,7 @@ impl AcquireTransferRow {
     /// The download on the list that was made for this request. The two are one row.
     pub(super) fn listed<'a>(&self, cards: &'a [TransferCard]) -> Option<&'a TransferCard> {
         let job = self.job_id.as_deref()?;
-        (cards.iter()).find(|card| {
-            card.rows
-                .iter()
-                .any(|row| row.job_id.as_deref() == Some(job))
-        })
+        cards.iter().find(|card| card.is_of_job(job))
     }
 
     /// Whether the request stands for the two: only it can start over once the download failed and
@@ -325,9 +323,7 @@ impl AcquireTransferRow {
         matches!(
             self.stage,
             AcquireStage::Failed { .. } | AcquireStage::NeedsSource
-        ) && card.section() == TransferSection::Failed
-            && card.kept().is_none()
-            && card.rows.iter().all(|row| row.job_id == self.job_id)
+        ) && (self.job_id.as_deref()).is_some_and(|job| card.came_to_nothing(job))
     }
 
     pub(super) fn details(&self) -> RowDetails {
@@ -377,10 +373,10 @@ pub(super) fn acquire_row(t: Translator, item: &AcquireTransferRow) -> ListRow {
     use TransferAction as Action;
     let (section, note, main, menu) = match &item.stage {
         AcquireStage::NeedsSource => (
-            TransferSection::NeedsSource,
+            WAITING_SECTION,
             None,
-            Some(Action::PickSource),
-            vec![Action::TryAgain, Action::Details, Action::RemoveFromList],
+            Some(WAITING_MAIN),
+            WAITING_MENU.to_vec(),
         ),
         AcquireStage::Failed {
             reason,
@@ -424,7 +420,7 @@ pub(super) fn acquire_row(t: Translator, item: &AcquireTransferRow) -> ListRow {
             _ => RowEnd::None,
         },
         section,
-        is_album: false,
+        is_album: item.is_album,
         title: item.title.clone(),
         artist: item.artist.clone(),
         note: note.into_iter().collect(),
@@ -611,6 +607,7 @@ mod tests {
             stage,
             service: None,
             job_id: Some("j1".into()),
+            is_album: false,
         }
     }
 

@@ -3466,6 +3466,7 @@ mod tests {
             stage,
             service: None,
             job_id: None,
+            is_album: false,
         };
         let handlers = ListHandlers {
             on_action: use_callback(|(key, action): (String, TransferAction)| {

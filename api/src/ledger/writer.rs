@@ -3,9 +3,9 @@
 
 use super::store::CONTINUED;
 use super::{
-    items_label, job_state, recording_keys, Admitted, BatchOrigin, ClaimedJob, ImportDone,
-    IndexWait, JobEvent, JobState, KeyReservation, LedgerError, LiveRows, LookedAgain, NewJob,
-    NewJobBatch, NewSearch, OrderEntry, Pruned, RecordingKeys, RequestKey, SearchOutcome,
+    items_label, job_state, recording_keys, waiting, Admitted, BatchOrigin, Claim, ClaimedJob,
+    ImportDone, IndexWait, JobEvent, JobState, KeyReservation, LedgerError, LiveRows, LookedAgain,
+    NewJob, NewJobBatch, NewSearch, OrderEntry, Pruned, RecordingKeys, RequestKey, SearchOutcome,
     SlotResult, Transition, Transitioned, FILLABLE_SQL, JOB_KEPT_SECS, KEY_KEPT_SECS,
     MCP_UNFINISHED_JOBS_PER_USER, SEARCH_KEPT_SECS, TERMINAL_SQL,
 };
@@ -94,9 +94,10 @@ pub(super) enum Write {
         user: UserId,
         search_id: String,
         folder_id: String,
+        wanted: Box<DownloadQuery>,
         picked: Vec<(u32, DownloadableItem)>,
         override_import_mode: Option<ImportMode>,
-        reply: Reply<Option<ClaimedJob>>,
+        reply: Reply<Claim>,
     },
     Prune {
         now: i64,
@@ -436,6 +437,7 @@ impl Writer {
                 user,
                 search_id,
                 folder_id,
+                wanted,
                 picked,
                 override_import_mode,
                 reply,
@@ -445,7 +447,8 @@ impl Writer {
                         &user,
                         &search_id,
                         &folder_id,
-                        &picked,
+                        &wanted,
+                        picked,
                         override_import_mode,
                     )
                     .await;
@@ -616,6 +619,8 @@ impl Writer {
             JobEvent::NeedsSourceChoice { job } => {
                 self.set_job(&mut tx, &job, JobState::NeedsSourceChoice)
                     .await?;
+                let entry = Entry::at(JobState::NeedsSourceChoice, waiting::WAITED);
+                append(&mut tx, &job, entry).await?;
             }
             JobEvent::Picked { job, items } => {
                 self.pick_slots(&mut tx, &job, &items).await?;
@@ -1502,7 +1507,7 @@ impl Writer {
             }
             Transition::AwaitChoice { .. } => {
                 let to = JobState::NeedsSourceChoice;
-                (to, vec![Entry::at(to, "waiting_for_source_choice")])
+                (to, vec![Entry::at(to, waiting::WAITED)])
             }
             Transition::SearchAgain { search_id, .. } => {
                 sqlx::query("UPDATE jobs SET search_id = ? WHERE id = ?")
@@ -1766,38 +1771,64 @@ impl Writer {
         user: &UserId,
         search_id: &str,
         folder_id: &str,
-        picked: &[(u32, DownloadableItem)],
+        wanted: &DownloadQuery,
+        mut picked: Vec<(u32, DownloadableItem)>,
         override_import_mode: Option<ImportMode>,
-    ) -> Result<Option<ClaimedJob>, LedgerError> {
+    ) -> Result<Claim, LedgerError> {
         let mut tx = begin(&self.db).await?;
-        // created_at has one-second resolution: insertion order breaks its ties.
-        let claimed: Option<(String, String)> = sqlx::query_as(
-            "SELECT id, import_mode FROM jobs \
-             WHERE user_id = ? AND search_id = ? AND folder_id = ? AND state = ? \
-             ORDER BY created_at, rowid LIMIT 1",
-        )
-        .bind(user.to_string())
-        .bind(search_id)
-        .bind(folder_id)
-        .bind(JobState::NeedsSourceChoice.as_str())
-        .fetch_optional(&mut *tx)
-        .await?;
-        let Some((id, mode)) = claimed else {
-            return Ok(None);
-        };
-        let stored_mode = import_mode_named(&mode)?;
-        let import_mode = override_import_mode.unwrap_or(stored_mode);
-        if import_mode != stored_mode {
-            sqlx::query("UPDATE jobs SET import_mode = ? WHERE id = ?")
-                .bind(import_mode_name(import_mode))
-                .bind(&id)
-                .execute(&mut *tx)
-                .await?;
+        let recent = waiting::recent_jobs(&mut tx, user, now()).await?;
+        let of_search = |job: &waiting::RecentJob| job.search_id.as_deref() == Some(search_id);
+        let related: Vec<&waiting::RecentJob> = (recent.iter())
+            .filter(|job| of_search(job) || job.is_for(wanted))
+            .collect();
+        if !related.iter().any(|job| job.waited) {
+            return Ok(Claim::default());
         }
-        self.pick_slots(&mut tx, &id, picked).await?;
-        self.set_job(&mut tx, &id, JobState::Queued).await?;
+        let taken = waiting::on_their_way(&mut tx, &related, search_id, wanted, &picked).await?;
+        let (gone, left): (Vec<_>, Vec<_>) =
+            (picked.drain(..).zip(taken)).partition(|(_, is_taken)| *is_taken);
+        let on_their_way: Vec<u32> = gone.into_iter().map(|((slot, _), _)| slot).collect();
+        let picked: Vec<_> = left.into_iter().map(|(pick, _)| pick).collect();
+        let nothing_left = picked.is_empty() && !on_their_way.is_empty();
+        // The runner of a playlist or an assistant sends for its own jobs.
+        let can_take = |job: &&&waiting::RecentJob| {
+            job.waits && job.origin == BatchOrigin::Ui && job.folder_id == folder_id
+        };
+        let of_this_search = related.iter().filter(|job| of_search(job)).filter(can_take);
+        let job = match oldest(&mut tx, of_this_search.map(|job| job.id.as_str())).await? {
+            Some(id) => related.iter().find(|job| job.id == id),
+            None => related.iter().find(can_take),
+        };
+        let Some(job) = job.filter(|_| !nothing_left) else {
+            return Ok(Claim {
+                job: None,
+                on_their_way,
+            });
+        };
+        let import_mode = override_import_mode.unwrap_or(job.import_mode);
+        if job.state == JobState::NeedsSourceChoice && !has_waited(&mut tx, &job.id).await? {
+            // It began to wait before the timeline told of it.
+            append(&mut tx, &job.id, Entry::at(job.state, waiting::WAITED)).await?;
+        }
+        self.pick_slots(&mut tx, &job.id, &picked).await?;
+        sqlx::query(
+            "UPDATE jobs SET import_mode = ?, search_id = ?, cancel_requested = 0, failure = NULL \
+             WHERE id = ?",
+        )
+        .bind(import_mode_name(import_mode))
+        .bind(search_id)
+        .bind(&job.id)
+        .execute(&mut *tx)
+        .await?;
+        forget_send(&mut tx, &job.id).await?;
+        self.pending.marks.push(Mark::Reopen(job.id.clone()));
+        self.set_job(&mut tx, &job.id, JobState::Queued).await?;
         tx.commit().await?;
-        Ok(Some(ClaimedJob { id, import_mode }))
+        let id = job.id.clone();
+        Ok(Claim {
+            job: Some(ClaimedJob { id, import_mode }),
+            on_their_way,
+        })
     }
 
     async fn prune(&mut self, now: i64) -> Result<Pruned, LedgerError> {
@@ -2274,6 +2305,28 @@ async fn attach_search_rejections(
     Ok(())
 }
 
+/// The one of `jobs` that was made first.
+async fn oldest<'a>(
+    tx: &mut SqliteConnection,
+    jobs: impl Iterator<Item = &'a str>,
+) -> Result<Option<String>, LedgerError> {
+    let ids = serde_json::to_string(&jobs.collect::<Vec<_>>())?;
+    // created_at has one-second resolution: insertion order breaks its ties.
+    Ok(sqlx::query_scalar(
+        "SELECT id FROM jobs WHERE id IN (SELECT value FROM json_each(?)) \
+         ORDER BY created_at, rowid LIMIT 1",
+    )
+    .bind(ids)
+    .fetch_optional(tx)
+    .await?)
+}
+
+async fn has_waited(tx: &mut SqliteConnection, job: &str) -> Result<bool, LedgerError> {
+    let told = "SELECT EXISTS (SELECT 1 FROM job_events WHERE job_id = ? AND event = ?)";
+    let told = sqlx::query_scalar(told).bind(job).bind(waiting::WAITED);
+    Ok(told.fetch_one(tx).await?)
+}
+
 /// Appends `entry` to `job`'s timeline under its next number. Selected from the job, so a
 /// deleted job's entry adds nothing.
 async fn append(tx: &mut SqliteConnection, job: &str, entry: Entry) -> Result<(), LedgerError> {
@@ -2483,10 +2536,17 @@ mod tests {
             .await
             .unwrap();
         let claimed = ledger
-            .claim_source_choice(&UserId::new("alice"), "s1", &folder, vec![], None)
+            .claim_source_choice(
+                &UserId::new("alice"),
+                "s1",
+                &folder,
+                &DownloadQuery::new(vec![]),
+                vec![],
+                None,
+            )
             .await
             .unwrap();
-        assert_eq!(claimed.map(|c| c.id), Some("second".to_string()));
+        assert_eq!(claimed.job.map(|c| c.id), Some("second".to_string()));
         assert_eq!(
             store::job_state(&db, "first").await,
             Some(JobState::NeedsSourceChoice)
@@ -2535,11 +2595,13 @@ mod tests {
                 &UserId::new("alice"),
                 "s-override",
                 &folder,
+                &DownloadQuery::new(vec![]),
                 picked,
                 Some(ImportMode::Singleton),
             )
             .await
             .unwrap()
+            .job
             .expect("job should be claimed");
 
         assert_eq!(claimed.id, "album-job");

@@ -37,4 +37,5 @@ pub mod standing;
 pub mod system;
 pub mod transfers;
 pub mod vibe;
+pub mod waiting;
 pub mod ytdlp;

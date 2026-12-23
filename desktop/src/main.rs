@@ -696,6 +696,7 @@ fn DesktopShell() -> Element {
                 PickNoticeCard {
                     notice: picks.notice,
                     on_view_transfers: move |_| picks.view_transfers(),
+                    on_pick_source: move |query| picks.pick_source.call(query),
                 }
             }
 

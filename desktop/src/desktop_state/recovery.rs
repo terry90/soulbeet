@@ -451,7 +451,7 @@ mod tests {
                 discovery_generating discovery_progress_label discovery_progress_pct
                 discovery_refresh_error discovery_poll_gen acquiring_tracks
                 active_acquire_requests pending_acquire_events albums_asked
-                acquired_tracks acquire_choices downloads_only auto_downloads
+                acquired_tracks acquire_choices no_sure_source downloads_only auto_downloads
                 transfers_snapshot connect_devices controlled_device_id saved_local_player
                 remote_queue_offset told_curation left_devices last_seen_device
                 guard_modal_track guard_modal_found guard_preview guard_loading

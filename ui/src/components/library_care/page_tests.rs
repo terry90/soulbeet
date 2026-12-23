@@ -553,7 +553,7 @@ fn the_second_tap_of_a_double_tap_does_not_stop_the_run() {
             ..run("job", BackfillJobState::Running)
         })))
     });
-    assert!(page.says("Stopping..."));
+    assert!(page.says("Stopping…"));
     // Pressed again while the current song is finished.
     page.press("Stop");
     assert_eq!(page.server.stopped.get(), 1);

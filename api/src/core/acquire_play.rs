@@ -40,6 +40,7 @@ use crate::core::folders;
 use crate::core::index::{NavidromeOf, ServerNavidrome};
 use crate::core::library::{self, MatchKind, Reference};
 use crate::core::sources::{self, Searched};
+use crate::core::waiting::{refuse_second, ONE_AT_A_TIME};
 use crate::globals::{get_or_create_user_channel, send_user_event};
 use crate::ledger::{
     store, DuplicateRule, JobEvent, JobKind, JobState, Ledger, NewJob, NewSearch, SlotResult,
@@ -270,6 +271,8 @@ pub(crate) async fn acquire_and_play_in(
     };
     let query = DownloadQuery::new(vec![track.clone()]);
 
+    let one_request = ONE_AT_A_TIME.lock().await;
+    refuse_second(db, ledger, ctx, &query).await?;
     ledger
         .create(
             NewJob {
@@ -294,6 +297,7 @@ pub(crate) async fn acquire_and_play_in(
         )
         .await
         .map_err(|e| database_failure(Stage::SourceSearch, e))?;
+    drop(one_request);
 
     // Ensure channel exists and keep it alive for the duration of the background pipeline.
     let _ = get_or_create_user_channel(&ctx.id()).await;
@@ -1713,6 +1717,73 @@ mod tests {
             }
             other => panic!("expected AcquireAndPlay Ready event, got {other:?}"),
         }
+    }
+
+    /// Two devices press Try again at once, and a third one after a source was picked.
+    #[tokio::test]
+    async fn a_song_that_waits_is_asked_for_again_only_once_at_a_time() {
+        let db = test_db::migrated().await;
+        let (ctx, folder, _dir) = seed_user(&db, "again-user").await;
+        let ledger = Ledger::start(db.clone());
+        let track = shared::metadata::Track {
+            id: String::new(),
+            title: "Wake Up".into(),
+            artist: "Kowloon".into(),
+            album_id: None,
+            album_title: None,
+            release_date: None,
+            duration: None,
+            mbid: None,
+            release_mbid: None,
+        };
+        let waits = NewJob {
+            id: "waits".into(),
+            user: ctx.id(),
+            folder_id: folder.id.clone(),
+            wanted: DownloadQuery::new(vec![track]),
+            import_mode: ImportMode::Singleton,
+            state: JobState::NeedsSourceChoice,
+            search_id: None,
+            picked: vec![],
+            kind: JobKind::Track,
+            options: None,
+        };
+        ledger.create(waits, None).await.unwrap();
+
+        let stub = StubBackend::new(vec![]);
+        let backends = StubBackends::default().with(DEFAULT_DOWNLOAD_BACKEND, stub);
+        let ask = || async {
+            let wanted = AcquireAndPlayRequest {
+                artist: "Kowloon".into(),
+                title: "Wake Up".into(),
+                album: None,
+                recording_mbid: None,
+                release_mbid: None,
+                duration_s: None,
+                prefer_fast: true,
+                play_now: None,
+            };
+            let navidrome = Arc::new(StubNavidrome(None));
+            let slskd = [&shared::backends::SLSKD];
+            let asked = acquire_and_play_in(
+                &db, &ledger, navidrome, &backends, &slskd, None, &ctx, wanted,
+            );
+            asked.await.map(|_| ()).map_err(|failure| failure.code)
+        };
+        let (one, two) = tokio::join!(ask(), ask());
+        assert_eq!(
+            [&one, &two]
+                .into_iter()
+                .filter(|asked| asked.is_ok())
+                .count(),
+            1
+        );
+        assert_eq!(ask().await, Err(FailureCode::AlreadyRunning));
+        let jobs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM jobs")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(jobs, 2);
     }
 
     #[tokio::test]

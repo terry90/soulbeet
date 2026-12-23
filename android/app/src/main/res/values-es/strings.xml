@@ -1833,6 +1833,7 @@
     <string name="search_state_not_confirmed">Sin confirmar</string>
     <string name="search_state_not_sent">Sin enviar</string>
     <string name="search_state_not_shared">Ya no se comparte</string>
+    <string name="search_toast_no_match">Sin coincidencia fiable para %1$s.</string>
     <string name="search_view_transfer">Ver transferencia</string>
     <string name="search_view_transfers">Ver transferencias</string>
     <string name="settings_advanced_changed">Mostrar ajustes modificados</string>

@@ -8,14 +8,17 @@ use client_core::TransferSnapshot;
 use dioxus::prelude::*;
 use shared::download::{JobDiagnostics, MatchChoices};
 use shared::freshness::Freshness;
+use shared::metadata::CatalogProvider;
 use shared::transfers::TransferCard;
 use ui::{
-    use_freshness, use_hosted_list, use_i18n, use_player, AcquireHandlers, DiscardAnswer,
-    DiscardRequests, HostedList, HostedTransfers, ImportRequest, NoTransfers, OfflineMessage,
-    RefusedRequest, TransferRequests, TransfersDrawer, Translator, SECTION_TITLE, TRANSFERS_TITLE,
+    bare_album, use_album_asks, use_freshness, use_hosted_list, use_i18n, use_player,
+    AcquireHandlers, DiscardAnswer, DiscardRequests, HostedList, HostedTransfers, ImportRequest,
+    NoTransfers, OfflineMessage, RefusedRequest, TransferRequests, TransfersDrawer, Translator,
+    SECTION_TITLE, TRANSFERS_TITLE,
 };
 
 use crate::desktop_state::use_desktop_studio;
+use crate::source_picks::SourcePicks;
 
 /// The downloads of the server, or why there are none.
 struct DesktopTransfers {
@@ -94,22 +97,33 @@ fn use_desktop_transfers(heading: &'static str, is_covered: bool) -> DesktopTran
         true => studio.acquire_rows(),
         false => vec![],
     };
+    let (albums, picks) = (use_album_asks(), use_context::<SourcePicks>());
     let ask_again = use_callback(move |key: String| {
         let mut studio = studio;
-        let refused = studio.refused_acquires.peek().get(&key).cloned();
-        if let Some(refused) = refused {
-            let plays = !studio.downloads_only.peek().contains(&key);
-            studio.acquire_remote(player, refused.remote, plays);
+        if studio.ask_again(player, &key) || studio.holds_request(player) {
+            return;
+        }
+        if let Some(album) = studio.wanted_of(&key).and_then(|wanted| wanted.album) {
+            let provider = match album.id.starts_with("deezer:") {
+                true => CatalogProvider::Deezer,
+                false => CatalogProvider::Musicbrainz,
+            };
+            albums.get(bare_album(album.id, album.title, album.artist, provider));
+        }
+    });
+    let pick_source = use_callback(move |key: String| {
+        if let Some(wanted) = studio.wanted_of(&key) {
+            picks.pick_source.call(wanted);
         }
     });
     let dismiss = use_callback(move |key: String| {
         let mut studio = studio;
-        studio.dismiss_refused_acquire(&key);
+        studio.dismiss_asked(&key);
     });
     let handlers = AcquireHandlers {
+        on_pick_source: Some(pick_source),
         on_retry: Some(ask_again),
         on_dismiss: Some(dismiss),
-        ..AcquireHandlers::default()
     };
     let list = use_hosted_list(cards, asked, handlers, requests);
     let empty = match use_freshness() {

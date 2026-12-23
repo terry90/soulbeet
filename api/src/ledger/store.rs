@@ -311,7 +311,7 @@ fn job_of(row: JobRow) -> Result<JobRecord, sqlx::Error> {
     })
 }
 
-fn kind_named(name: &str) -> Result<JobKind, sqlx::Error> {
+pub(super) fn kind_named(name: &str) -> Result<JobKind, sqlx::Error> {
     match name {
         "track" => Ok(JobKind::Track),
         "album" => Ok(JobKind::Album),
@@ -600,14 +600,14 @@ struct SlotRow {
     pick_n: u32,
 }
 
-fn state_named(name: &str) -> Result<JobState, sqlx::Error> {
+pub(super) fn state_named(name: &str) -> Result<JobState, sqlx::Error> {
     JobState::parse(name)
         .ok_or_else(|| sqlx::Error::Decode(format!("unknown job state {name:?}").into()))
 }
 
 /// A batch's stored origin. Every job has its batch: the writer makes one with every job, and
 /// the migration gave each earlier job one of its own.
-fn origin_named(name: &str) -> Result<BatchOrigin, sqlx::Error> {
+pub(super) fn origin_named(name: &str) -> Result<BatchOrigin, sqlx::Error> {
     match name {
         "mcp" => Ok(BatchOrigin::Mcp),
         "ui" => Ok(BatchOrigin::Ui),

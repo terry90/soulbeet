@@ -124,6 +124,7 @@ pub(crate) fn acquire_transfer_rows(
                     _ => None,
                 },
                 job_id: item.job_id.clone(),
+                is_album: false,
             })
         })
         .collect();

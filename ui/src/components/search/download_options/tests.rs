@@ -447,6 +447,7 @@ async fn a_retry_sends_only_the_song_its_source_was_too_busy_for() {
         all_queued: true,
         detail: None,
         transfers: true,
+        choice: None,
         opened_for: Some(DownloadQuery::new(vec![])),
     };
     assert_eq!(messages(), [message]);
@@ -556,6 +557,7 @@ async fn a_page_left_too_early_still_says_what_became_of_its_songs() {
         all_queued: false,
         detail: Some("Rust and Salt is no longer shared.".into()),
         transfers: true,
+        choice: None,
         opened_for: Some(DownloadQuery::new(vec![])),
     };
     assert_eq!(messages(), [message]);
@@ -808,6 +810,7 @@ async fn a_message_links_to_transfers_only_where_those_show_something() {
                 all_queued: transfers,
                 detail: None,
                 transfers,
+                choice: None,
                 opened_for: None,
             },
         );
@@ -816,6 +819,36 @@ async fn a_message_links_to_transfers_only_where_those_show_something() {
     };
     assert_eq!(said("Nothing was queued", false), ["Nothing was queued"]);
     assert_eq!(said("1 queued", true), ["1 queued", "View transfers"]);
+}
+
+#[tokio::test]
+async fn a_message_without_a_sure_source_leads_to_the_choice() {
+    let said = |leads: bool| {
+        let mut dom = VirtualDom::new_with_props(
+            |leads: bool| {
+                let notice = use_pick_notice();
+                use_hook(|| {
+                    notice.show(PickMessage {
+                        text: "No confident match".into(),
+                        all_queued: false,
+                        detail: None,
+                        transfers: false,
+                        choice: Some(DownloadQuery::new(vec![])),
+                        opened_for: None,
+                    });
+                });
+                let on_pick_source = leads.then(|| EventHandler::new(|_| {}));
+                rsx! {
+                    PickNoticeCard { notice, on_view_transfers: |_| {}, on_pick_source }
+                }
+            },
+            leads,
+        );
+        dom.rebuild_in_place();
+        texts_in(&html(&dom))
+    };
+    assert_eq!(said(true), ["No confident match", "Pick source"]);
+    assert_eq!(said(false), ["No confident match"]);
 }
 
 const RESULT: [&str; 2] = [
@@ -1389,6 +1422,7 @@ async fn the_message_of_a_page_goes_when_the_page_comes_into_sight() {
         all_queued: true,
         detail: None,
         transfers: true,
+        choice: None,
         opened_for: Some(album("Another Album")),
     };
     dom.in_scope(ScopeId::ROOT, || shown().show(other));

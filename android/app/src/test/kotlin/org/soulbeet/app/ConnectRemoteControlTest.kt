@@ -1678,6 +1678,10 @@ class ConnectRemoteControlTest {
         private val onSongSync: (suspend () -> Unit)? = null,
     ) : CoreClient {
         val picks = FakeSourcePicks()
+
+        /** The sources the server found for what waits, by its job. */
+        val waitingFound = mutableMapOf<String, FfiPickFound>()
+        val askedOfWaiting = mutableListOf<String>()
         val syncedSongIds = mutableListOf<String>()
         var capturedEventListener: CoreEventListener? = null
         var getTracksByIdsCalls: Int = 0
@@ -1723,6 +1727,13 @@ class ConnectRemoteControlTest {
         override suspend fun missesSongsOf(album: FfiOnlineAlbumMatch, songs: List<FfiOnlineTrackMatch>) = false
         override suspend fun forgetLooks() = Unit
         override suspend fun followRequest(requestId: String, jobId: String, artist: String, title: String) = Unit
+        override suspend fun waitingSources(jobId: String): FfiPickFound? {
+            askedOfWaiting += "sources $jobId"
+            return waitingFound[jobId]
+        }
+        override suspend fun dismissWaiting(jobId: String) {
+            askedOfWaiting += "dismiss $jobId"
+        }
         override suspend fun changePassword(currentPassword: String, newPassword: String): String? = null
         override fun clearEventListener() { capturedEventListener = null }
         override suspend fun clearNavidromeCredentials() = Unit

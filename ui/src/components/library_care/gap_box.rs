@@ -786,7 +786,7 @@ mod tests {
 
         now.stopping = true;
         let shown = facts(Some(gaps(3, 12)), Some(now)).show(EN);
-        assert_eq!(shown.note, "Stopping...");
+        assert_eq!(shown.note, "Stopping…");
         assert_eq!(shown.act, Some((Act::Stop, false)));
 
         let scanning = run(BackfillJobState::Scanning);

@@ -1833,6 +1833,7 @@
     <string name="search_state_not_confirmed">Nicht bestätigt</string>
     <string name="search_state_not_sent">Nicht gesendet</string>
     <string name="search_state_not_shared">Nicht mehr geteilt</string>
+    <string name="search_toast_no_match">Kein sicherer Treffer für %1$s.</string>
     <string name="search_view_transfer">Transfer anzeigen</string>
     <string name="search_view_transfers">Transfers anzeigen</string>
     <string name="settings_advanced_changed">Geänderte Einstellungen anzeigen</string>

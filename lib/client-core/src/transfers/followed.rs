@@ -19,6 +19,7 @@ use super::connection::Feed;
 use super::{transfer_refused, TransferEvent, TransfersInner};
 use crate::error::{CoreError, CoreResult};
 use crate::models::SoulbeetAuth;
+use crate::sources::SourcesClient;
 
 /// How many ends are remembered. A request is answered soon after its own.
 const ENDS_KEPT: usize = 32;
@@ -37,6 +38,7 @@ pub(super) struct Records {
     pub(super) http: Client,
     pub(super) url: String,
     pub(super) auth: Arc<RwLock<Option<SoulbeetAuth>>>,
+    pub(super) sources: SourcesClient,
 }
 
 impl Records {
