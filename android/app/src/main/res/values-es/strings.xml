@@ -172,7 +172,7 @@
     <string name="android_guard_active_upper">PROTECCIÓN ACTIVA</string>
     <string name="android_guard_album_blocked_body">Este álbum no se puede eliminar ahora. Todos los archivos permanecen intactos.</string>
     <string name="android_guard_album_delete_all_body">Confirmar eliminará permanentemente %1$s de %2$s canciones%3$s del disco y de Beets. Esto no se puede deshacer.</string>
-    <string name="android_guard_album_delete_all_title">¿Eliminar álbum permanentemente?</string>
+    <string name="android_guard_album_delete_all_title">¿Eliminar el álbum para siempre?</string>
     <string name="android_guard_album_delete_partial_body">Confirmar eliminará %1$s de %2$s canciones%3$s del disco y de Beets. Las compartidas o no disponibles quedarán intactas.</string>
     <string name="android_guard_album_delete_partial_title">¿Eliminar canciones del álbum?</string>
     <string name="android_guard_album_shared_title">Álbum compartido</string>

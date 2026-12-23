@@ -24,7 +24,6 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.text.style.Hyphens
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
@@ -183,48 +182,66 @@ class RemovalSheetsTest {
         compose.runOnIdle { assertEquals(listOf("leave"), done) }
     }
 
-    /** Every word on screen ends its line whole, or with a hyphen when no line has room for it. */
-    private fun assertWholeWords(what: String) {
+    /** Texts with a word that is wider than its room, as "before|after". On a phone only a hyphen could help them. */
+    private fun brokenWords(): List<String> {
         val texts = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult))
-        val torn = texts.fetchSemanticsNodes().flatMap { node ->
+        return texts.fetchSemanticsNodes().flatMap { node ->
             val layouts = mutableListOf<TextLayoutResult>()
             node.config[SemanticsActions.GetTextLayoutResult].action!!(layouts)
             val layout = layouts.single()
             val text = layout.layoutInput.text.text
-            val broken = (0 until layout.lineCount - 1).map { layout.getLineEnd(it) }
+            (0 until layout.lineCount - 1).map { layout.getLineEnd(it) }
                 .filter { text[it - 1] != ' ' && text[it - 1] != '-' }
-            val hyphens = layout.layoutInput.style.hyphens == Hyphens.Auto
-            broken.filterNot { hyphens }.map { "${text.substring(0, it)}|${text.substring(it)}" }
+                .map { "${text.substring(0, it)}|${text.substring(it)}" }
         }
-        assertEquals(what, emptyList<String>(), torn)
     }
 
-    private fun <T> wordsStayWhole(name: String, answers: List<Pair<String?, T>>, sheet: @Composable (T?) -> Unit) {
+    /** On the smallest phone with the largest text. */
+    private fun wordsStayWhole(language: String) {
         RuntimeEnvironment.setFontScale(2f)
-        val found = mutableStateOf<T?>(null)
-        compose.setContent { SoulbeetTheme { sheet(found.value) } }
-        compose.focusSheet()
-        for (answer in listOf(null) + answers.map { it.second }) {
-            compose.runOnIdle { found.value = answer }
-            compose.waitForIdle()
-            assertWholeWords("$answer")
-            compose.saveScreen("$name-${answers.indexOfFirst { it.second == answer }}")
+        val album = mutableStateOf(AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines"))
+        val song = mutableStateOf<SongRemovalUi?>(null)
+        compose.setContent {
+            SoulbeetTheme {
+                song.value?.let { MultiListenerGuardSheet(it, {}, {}) } ?: AlbumDeleteGuardSheet(album.value, {}, {})
+            }
         }
+        compose.focusSheet()
+        val found = albumAnswers.map { it.second } + album(deletable = 20).copy(pendingDiscoveryTracks = 4)
+        val albums = listOf(album.value) + found.flatMap {
+            val asked = album.value.copy(preview = it)
+            listOf(asked, asked.copy(busy = true), asked.copy(busy = true, looking = true))
+        }
+        val songs = (listOf(null) + songAnswers.map { it.second }).map { SongRemovalUi("s1", "Cold Frame", "Hollow Pines", it) }
+        val broken = mutableSetOf<String>()
+        for ((index, shown) in (albums + songs).withIndex()) {
+            compose.runOnIdle { if (shown is AlbumDeletionUi) album.value = shown else song.value = shown as SongRemovalUi }
+            compose.waitForIdle()
+            broken += brokenWords()
+            compose.saveScreen("removal-$language-$index")
+        }
+        assertEquals(emptySet<String>(), broken)
     }
 
     @Test
-    @Config(sdk = [34], qualifiers = "de-w320dp-h640dp-xhdpi")
-    fun noGermanWordOfAnAlbumIsTornApart() = wordsStayWhole(
-        "album-removal-de", albumAnswers + (null to album(deletable = 20).copy(pendingDiscoveryTracks = 4)),
-    ) { found ->
-        AlbumDeleteGuardSheet(AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", found), {}, {})
-    }
+    @Config(sdk = [34], qualifiers = "en-w320dp-h640dp-xhdpi")
+    fun noEnglishWordIsTornApart() = wordsStayWhole("en")
 
     @Test
     @Config(sdk = [34], qualifiers = "de-w320dp-h640dp-xhdpi")
-    fun noGermanWordOfASongIsTornApart() = wordsStayWhole("song-removal-de", songAnswers) { found ->
-        MultiListenerGuardSheet(SongRemovalUi("s1", "Cold Frame", "Hollow Pines", found), {}, {})
-    }
+    fun noGermanWordIsTornApart() = wordsStayWhole("de")
+
+    @Test
+    @Config(sdk = [34], qualifiers = "fr-w320dp-h640dp-xhdpi")
+    fun noFrenchWordIsTornApart() = wordsStayWhole("fr")
+
+    @Test
+    @Config(sdk = [34], qualifiers = "es-w320dp-h640dp-xhdpi")
+    fun noSpanishWordIsTornApart() = wordsStayWhole("es")
+
+    @Test
+    @Config(sdk = [34], qualifiers = "ru-w320dp-h640dp-xhdpi")
+    fun noRussianWordIsTornApart() = wordsStayWhole("ru")
 
     private fun onlyTheNameIsCut() {
         val name = "The Rise and Fall of the Red Kite Island"

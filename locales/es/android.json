@@ -791,7 +791,7 @@
   "android_guard_check_failed": "No se pudo comprobar si otros oyentes usan esta canción.",
   "android_guard_drop_track_btn": "Descartar canción",
   "android_guard_delete_track_btn": "Eliminar canción",
-  "android_guard_album_delete_all_title": "¿Eliminar álbum permanentemente?",
+  "android_guard_album_delete_all_title": "¿Eliminar el álbum para siempre?",
   "android_guard_album_delete_partial_title": "¿Eliminar canciones del álbum?",
   "android_guard_album_shared_title": "Álbum compartido",
   "android_guard_album_unavailable_title": "Eliminación no disponible",
