@@ -1552,7 +1552,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     override fun onCreate() {
         super.onCreate()
         repository.transferClock = scrobbleTracker::freezeTransfer
-        setMediaNotificationProvider(SoulbeetMediaNotificationProvider(this))
+        setMediaNotificationProvider(LateCoverNotifications(this, SoulbeetMediaNotificationProvider(this)))
 
         val monitor = NetworkQualityMonitor(this) { isUnmetered ->
             repository.setIsUnmeteredNetwork(isUnmetered)
@@ -1909,8 +1909,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
 
     /** One player in the notification: the one the listener has in the hand. */
     override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
-        if (session === (elsewhere?.session ?: mediaLibrarySession)) {
-            super.onUpdateNotification(session, startInForegroundRequired)
+        if (session !== (elsewhere?.session ?: mediaLibrarySession)) return
+        ifForegroundIsRefused({ super.onUpdateNotification(session, startInForegroundRequired) }) {
+            super.onUpdateNotification(session, false)
         }
     }
 
