@@ -328,6 +328,8 @@ sealed interface TrackAcquireState {
         val jobId: String? = null,
         val batchId: String? = null,
         val trackedTransferKeys: Set<String> = emptySet(),
+        /** The transfers that ran before it was asked for, so none of them is its own. */
+        val earlierTransfers: Set<String> = emptySet(),
         val artist: String,
         val title: String,
         val album: String? = null,
@@ -1169,6 +1171,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** The requests made here whose answer is still open. */
     private val askedSongs = ConcurrentHashMap<String, AskedSong>()
+
+    /** The requests whose end was heard last. It can come before the server answered the request. */
+    private val heardEnds = ArrayDeque<String>()
     private val pendingAutoDownloadEvents = ConcurrentHashMap<String, MutableList<BufferedAutoDownloadEvent>>()
     val sourcePicks = SourcePicks(viewModelScope) { of, songs -> _uiState.update { it.downloading(of, songs) } }
     private var lastForegroundedAtMs: Long = System.currentTimeMillis()
@@ -7515,8 +7520,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val albumName = match.album.trim().takeIf { it.isNotEmpty() }
         val mbid = match.mbid.trim().takeIf { it.isNotEmpty() }
         val durationSecs = match.durationSecs.toLong().takeIf { it > 0L }
+        val running = _uiState.value.transferSnapshot?.items.orEmpty().filter { it.isActive }
         val optimistic = TrackAcquireState.InFlight(
             stageLabel = "Acquiring…",
+            earlierTransfers = running.mapTo(HashSet()) { it.item },
             artist = match.artist,
             title = match.title,
             album = albumName,
@@ -7563,17 +7570,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     is AcquireAndPlayOutcome.Started -> {
                         val reqId = outcome.requestId.trim()
                         if (reqId.isNotEmpty()) {
-                            if (_uiState.value.trackAcquireStates[key] is TrackAcquireState.InFlight) {
-                                askedSongs.values.removeAll { it.key == key }
-                                askedSongs[reqId] = AskedSong(key, outcome.jobId)
-                            }
+                            askedSongs.values.removeAll { it.key == key }
+                            if (reqId !in heardEnds) askedSongs[reqId] = AskedSong(key, outcome.jobId)
                             outcome.jobId?.let { jobId ->
                                 runCatching { core?.followRequest(reqId, jobId, match.artist, match.title) }
                             }
                         }
                         _uiState.update { state ->
-                            val current = state.trackAcquireStates[key]
-                            if (current is TrackAcquireState.InFlight) {
+                            val current = state.trackAcquireStates[key] as? TrackAcquireState.InFlight
+                                ?: optimistic.takeIf { askedSongs.containsKey(reqId) }
+                            if (current != null) {
                                 state.copy(
                                     trackAcquireStates = state.trackAcquireStates + (
                                         key to current.copy(
@@ -7632,7 +7638,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             is FfiAcquireAndPlayStage.Ready,
             is FfiAcquireAndPlayStage.NeedsManualChoice,
             is FfiAcquireAndPlayStage.Failed,
-            -> askedSongs.remove(reqId)
+            -> {
+                askedSongs.remove(reqId)
+                heardEnds.addLast(reqId)
+                if (heardEnds.size > HEARD_ENDS_KEPT) heardEnds.removeFirst()
+            }
             else -> Unit
         }
 
@@ -7988,7 +7998,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 (batchId != null && item.batchId == batchId) ||
                     (jobId != null && item.id == jobId) ||
                     (trackedKeys.isNotEmpty() && (item.id in trackedKeys || item.item in trackedKeys)) ||
-                    (batchId == null && jobId == null && normArtist.isNotEmpty() && normTitle.isNotEmpty() &&
+                    (batchId == null && jobId == null && item.isActive && item.item !in value.earlierTransfers &&
+                        normArtist.isNotEmpty() && normTitle.isNotEmpty() &&
                         normalizeOwnershipToken(item.artist) == normArtist &&
                         normalizeOwnershipToken(item.title) == normTitle)
             }
@@ -11247,6 +11258,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private const val MAX_DISCOVERY_PROGRESS_POLL_ERRORS = 3
         private const val AUTO_DOWNLOAD_BUFFER_TTL_MS = 30_000L
         private const val MAX_BUFFERED_AUTO_DOWNLOAD_EVENTS = 16
+        private const val HEARD_ENDS_KEPT = 32
         private const val ORPHAN_ACTIVE_TRANSFER_TIMEOUT_MS = 20_000L
         private const val ORPHAN_INFLIGHT_MAX_TIMEOUT_MS = 15L * 60L * 1_000L
         private const val FOREGROUND_SHARE_BANNER_DURATION_MS = 6_000L
