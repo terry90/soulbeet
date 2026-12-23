@@ -368,8 +368,11 @@ async fn without_an_answer_the_listener_decides_where_it_plays() {
 #[test]
 fn escape_ends_the_renaming_first_and_then_closes_devices_alone() {
     let mut sheet = Sheet::new(Case::default());
+    let room = |sheet: &Sheet| dioxus_ssr::render(&sheet.dom).matches("min-w-0 invisible").count();
+    let before = room(&sheet);
     sheet.press_on("Rename this device");
     assert!(sheet.html().contains("<input"), "{}", sheet.html());
+    assert!(room(&sheet) > before, "the card keeps its height");
     sheet.escape();
     assert!(done().is_empty(), "Devices stays open");
     assert!(!sheet.html().contains("<input"));

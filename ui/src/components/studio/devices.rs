@@ -131,7 +131,6 @@ impl Places {
     }
 
     /// `asked_here`: this device is in the card and needs a row for its question.
-
     fn rows(
         &self,
         names: &DeviceNames,
@@ -671,7 +670,8 @@ fn PlaceRow(
     };
     let quiet = matches!(place.mark, PlaceMark::Quiet(_));
     let playing = matches!(place.mark, PlaceMark::Device { playing: true, .. });
-    let can_say: Vec<Said> = can_say.into_iter().filter(|say| (&say.line, &say.detail) != (&place.line, &place.detail)).collect();
+    let is_said = |say: &Said| !renames && (&say.line, &say.detail) == (&place.line, &place.detail);
+    let can_say: Vec<Said> = can_say.into_iter().filter(|say| !is_said(say)).collect();
     rsx! {
         div { class: "relative flex min-h-[64px] items-center gap-[12px] py-[8px] {INSIDE}",
             span { class: "{TILE} {tile}",
@@ -682,14 +682,14 @@ fn PlaceRow(
                     PlaceMark::Warning => rsx! { IconAlertTriangle { size: 20 } },
                 }
             }
-            if renames {
-                RenameField { name: own_name, on_done: on_rename }
-            } else {
-                div { class: "grid min-w-0 flex-1 items-center",
+            div { class: "grid min-w-0 flex-1 items-center",
+                if renames {
+                    RenameField { name: own_name, on_done: on_rename }
+                } else {
                     PlaceWords { line: place.line, detail: place.detail, tone: line, bars: !quiet, playing, narrow: can_rename }
-                    for (index, say) in can_say.into_iter().enumerate() {
-                        PlaceWords { key: "{index}", hidden: true, line: say.line, detail: say.detail, bars: true, narrow: say.narrow }
-                    }
+                }
+                for (index, say) in can_say.into_iter().enumerate() {
+                    PlaceWords { key: "{index}", hidden: true, line: say.line, detail: say.detail, bars: true, narrow: say.narrow }
                 }
             }
             if can_rename && !renames {
@@ -759,7 +759,7 @@ fn RenameField(name: String, on_done: Callback<Option<String>>) -> Element {
         }
     });
     rsx! {
-        div { class: "flex min-w-0 flex-1 items-center -mr-[14px]",
+        div { class: "col-start-1 row-start-1 flex min-w-0 flex-1 items-center -mr-[14px]",
             div { class: "min-w-0 flex-1",
                 TextInput {
                     look: FieldLook::Tall,
