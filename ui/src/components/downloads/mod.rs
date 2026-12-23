@@ -837,6 +837,9 @@ fn note_refusal(
 }
 
 #[cfg(test)]
+pub(crate) use status::testing as list_that_is;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use dioxus::core::ElementId;

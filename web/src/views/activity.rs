@@ -230,7 +230,11 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
     use_effect(move || imports.show(active_tab() == ActivityTab::Imports));
     use_drop(move || imports.show(false));
     let mut import_modal_open = use_signal(|| false);
-    let playlists = use_playlist_imports(auth.user_id(), use_playlist_requests());
+    let playlists = use_playlist_imports(
+        auth.user_id(),
+        studio.list_freshness.lists(),
+        use_playlist_requests(),
+    );
 
     let mut retrying_upgrade_id = use_signal(|| None::<String>);
 

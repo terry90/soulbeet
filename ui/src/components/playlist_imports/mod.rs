@@ -8,6 +8,7 @@ use std::pin::Pin;
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use shared::download::{ImportChoice, MatchChoices};
+use shared::freshness::Freshness;
 use shared::playlist_import::ImportJobSummary;
 use soulbeet_i18n::use_i18n;
 
@@ -16,7 +17,9 @@ mod rows;
 mod tests;
 use rows::{import_details, import_job_row, is_on_its_way, needs_its_listener};
 
-use crate::components::downloads::{as_request, use_held, Request, HELD_LOOK, WIDE_LIST_PX};
+use crate::components::downloads::{
+    as_request, use_freshness, use_held, ListByItself, Request, HELD_LOOK, WIDE_LIST_PX,
+};
 use crate::components::library_imports::{own_width, LoadFailed};
 use crate::health_context::is_document_hidden;
 use crate::{
@@ -80,6 +83,8 @@ pub struct PlaylistImports {
     /// The song whose details are open.
     shown: Signal<Option<String>>,
     list: Resource<()>,
+    /// Something may have changed that nobody heard of, and the list with it did not come yet.
+    loads_again: bool,
     on_action: Callback<(String, TransferAction)>,
     pick_source: Callback<(String, Option<usize>)>,
     load_choices: ChoicesLoader,
@@ -88,9 +93,10 @@ pub struct PlaylistImports {
 }
 
 /// `account` is whose imports they are. Those of another one are forgotten. None while there is
-/// nobody to ask for.
+/// nobody to ask for. `lists` counts the complete lists of transfers that came.
 pub fn use_playlist_imports<A: Clone + PartialEq + 'static>(
     account: Option<A>,
+    lists: u32,
     requests: PlaylistRequests,
 ) -> PlaylistImports {
     let t = use_i18n();
@@ -133,11 +139,33 @@ pub fn use_playlist_imports<A: Clone + PartialEq + 'static>(
             list.restart();
         }
     });
+    // What changed before a complete list may have been missed, also after a sleep. The first one
+    // says nothing new, unless it came late.
+    let freshness = use_freshness();
+    let mut loaded_at = use_signal(|| lists.max(1));
+    let mut is_loading_again = use_signal(|| false);
+    use_effect(use_reactive!(|(freshness, lists)| {
+        if freshness == Freshness::Unanswered {
+            loaded_at.set(0);
+        } else if lists > 0 && lists != *loaded_at.peek() {
+            loaded_at.set(lists);
+            is_loading_again.set(true);
+            list.restart();
+        }
+    }));
+    use_effect(move || {
+        let is_loading = *list.state().read() == UseResourceState::Pending;
+        if is_loading_again() && !is_loading {
+            is_loading_again.set(false);
+        }
+    });
+    let is_behind = lists > 0 && lists != loaded_at();
+    let loads_again = freshness == Freshness::Live && (is_behind || is_loading_again());
     use_future(move || async move {
         loop {
             sleep_ms(ASKS_AGAIN_MS).await;
             // Without the list after its answer, a song would wait for ever.
-            let changes = !*is_known.peek()
+            let changes = refused.peek().is_some()
                 || !answered.peek().is_empty()
                 || jobs.peek().iter().any(is_on_its_way);
             if changes && !is_document_hidden() && !list.pending() {
@@ -218,6 +246,7 @@ pub fn use_playlist_imports<A: Clone + PartialEq + 'static>(
         is_clearing,
         shown,
         list,
+        loads_again,
         on_action,
         pick_source,
         load_choices: requests.load_choices,
@@ -274,70 +303,72 @@ pub fn PlaylistImportsSection(
         }
     });
     rsx! {
-        section {
-            class: "space-y-[12px]",
-            onresize: move |e: Event<ResizeData>| {
-                let is_wide = own_width(&e).is_some_and(|width| width >= WIDE_LIST_PX);
-                if is_wide != *wide.peek() {
-                    wide.set(is_wide);
-                }
-            },
-            div { class: "flex items-center justify-between gap-[12px]",
-                h2 { class: "min-w-0 text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] text-beet-text-primary [overflow-wrap:anywhere]",
-                    "{t.activity_playlist_imports()}"
-                }
-                RefreshIcon {
-                    name: t.activity_refresh_playlist_imports(),
-                    busy: is_asking,
-                    held: is_offline.then(|| t.downloads_reconnecting()),
-                    onclick: move |()| list.restart(),
-                }
-            }
-            if is_known() && refused.is_some() && !is_offline {
-                p {
-                    role: "status",
-                    class: "text-[13px] leading-[1.5] text-beet-text-secondary -mt-[6px]",
-                    "{t.activity_refresh_failed()}"
-                }
-            }
-            TransferList {
-                rows: (jobs.read().iter())
-                    .map(|job| import_job_row(t, job, ASKED_JOBS.read().contains_key(&job.job_id)))
-                    .collect::<Vec<_>>(),
-                empty: Some(match refused {
-                    _ if is_known() => rsx! {
-                        ImportsMessage { text: none }
-                    },
-                    Some(reason) => rsx! {
-                        LoadFailed {
-                            wide: wide(),
-                            reason,
-                            busy: is_asking,
-                            on_again: move |()| list.restart(),
-                        }
-                    },
-                    None => rsx! {
-                        ImportsMessage { text: t.activity_loading_playlist_imports(), loading: true }
-                    },
-                }),
-                handlers: ListHandlers {
-                    on_action: imports.on_action,
-                    stop: None,
-                    check: None,
-                    load_choices: imports.load_choices,
-                    import: imports.import,
-                    sources: Some(sources),
+        ListByItself { loads_again: imports.loads_again,
+            section {
+                class: "space-y-[12px]",
+                onresize: move |e: Event<ResizeData>| {
+                    let is_wide = own_width(&e).is_some_and(|width| width >= WIDE_LIST_PX);
+                    if is_wide != *wide.peek() {
+                        wide.set(is_wide);
+                    }
                 },
-                on_clear: move |()| imports.clear.call(()),
-                clearing: (imports.is_clearing)(),
-                nested: true,
-            }
-            if let Some(job) = shown() {
-                LiveDetails {
-                    key: "{job}",
-                    details: (jobs.read().iter()).find(|now| now.job_id == job).map(|job| import_details(t, job)),
-                    load_diagnostics,
-                    on_close: move |()| shown.set(None),
+                div { class: "flex items-center justify-between gap-[12px]",
+                    h2 { class: "min-w-0 text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] text-beet-text-primary [overflow-wrap:anywhere]",
+                        "{t.activity_playlist_imports()}"
+                    }
+                    RefreshIcon {
+                        name: t.activity_refresh_playlist_imports(),
+                        busy: is_asking,
+                        held: is_offline.then(|| t.downloads_reconnecting()),
+                        onclick: move |()| list.restart(),
+                    }
+                }
+                if is_known() && refused.is_some() && !is_offline {
+                    p {
+                        role: "status",
+                        class: "text-[13px] leading-[1.5] text-beet-text-secondary -mt-[6px]",
+                        "{t.activity_refresh_failed()}"
+                    }
+                }
+                TransferList {
+                    rows: (jobs.read().iter())
+                        .map(|job| import_job_row(t, job, ASKED_JOBS.read().contains_key(&job.job_id)))
+                        .collect::<Vec<_>>(),
+                    empty: Some(match refused {
+                        _ if is_known() => rsx! {
+                            ImportsMessage { text: none }
+                        },
+                        Some(reason) => rsx! {
+                            LoadFailed {
+                                wide: wide(),
+                                reason,
+                                busy: is_asking,
+                                on_again: move |()| list.restart(),
+                            }
+                        },
+                        None => rsx! {
+                            ImportsMessage { text: t.activity_loading_playlist_imports(), loading: true }
+                        },
+                    }),
+                    handlers: ListHandlers {
+                        on_action: imports.on_action,
+                        stop: None,
+                        check: None,
+                        load_choices: imports.load_choices,
+                        import: imports.import,
+                        sources: Some(sources),
+                    },
+                    on_clear: move |()| imports.clear.call(()),
+                    clearing: (imports.is_clearing)(),
+                    nested: true,
+                }
+                if let Some(job) = shown() {
+                    LiveDetails {
+                        key: "{job}",
+                        details: (jobs.read().iter()).find(|now| now.job_id == job).map(|job| import_details(t, job)),
+                        load_diagnostics,
+                        on_close: move |()| shown.set(None),
+                    }
                 }
             }
         }

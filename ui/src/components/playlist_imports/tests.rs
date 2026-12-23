@@ -6,6 +6,7 @@ use shared::playlist_import::{ImportJobCandidate, HISTORY_STATES};
 use soulbeet_i18n::{Locale, Translator};
 
 use super::*;
+use crate::components::downloads::list_that_is::{becomes, use_list_that_is};
 use crate::{RowEnd, TransferSection};
 
 fn job(id: &str, state: &str) -> ImportJobSummary {
@@ -144,6 +145,7 @@ thread_local! {
     static SERVER: RefCell<Server> = RefCell::default();
     static ACCOUNT: RefCell<Option<Signal<&'static str>>> = const { RefCell::new(None) };
     static IS_LEFT: RefCell<Option<Signal<bool>>> = const { RefCell::new(None) };
+    static LISTS: RefCell<Option<Signal<u32>>> = const { RefCell::new(None) };
     static ANSWERS: Cell<bool> = const { Cell::new(true) };
     static TAKES: Cell<bool> = const { Cell::new(false) };
     static SHOWN: RefCell<Option<PlaylistImports>> = const { RefCell::new(None) };
@@ -173,7 +175,7 @@ fn refused<T: 'static>(what: String) -> PlaylistAnswer<T> {
 }
 
 #[component]
-fn Activity(account: &'static str) -> Element {
+fn Activity(account: &'static str, lists: u32) -> Element {
     let requests = PlaylistRequests {
         list: use_callback(|()| {
             let list = SERVER.with(|server| server.borrow().list.clone());
@@ -192,7 +194,7 @@ fn Activity(account: &'static str) -> Element {
         remove: use_callback(|job| refused(format!("remove {job}"))),
         clear: use_callback(|()| refused("clear".into())),
     };
-    let imports = use_playlist_imports(Some(account.to_string()), requests);
+    let imports = use_playlist_imports(Some(account.to_string()), lists, requests);
     SHOWN.with(|shown| shown.replace(Some(imports)));
     rsx! {
         PlaylistImportsSection {
@@ -214,11 +216,14 @@ fn page_with_buttons() -> (VirtualDom, Vec<ElementId>) {
         crate::use_notices();
         let account = use_signal(|| "one");
         let is_left = use_signal(|| false);
+        let lists = use_signal(|| 1);
+        use_list_that_is(Freshness::Live);
         ACCOUNT.with(|slot| slot.replace(Some(account)));
         IS_LEFT.with(|slot| slot.replace(Some(is_left)));
+        LISTS.with(|slot| slot.replace(Some(lists)));
         rsx! {
             if !is_left() {
-                Activity { account: account() }
+                Activity { account: account(), lists: lists() }
             }
         }
     });
@@ -380,7 +385,9 @@ async fn matching_again_keeps_what_was_typed_for_a_song() {
             let (mut dom, items) = menu(nth)?;
             asked();
             crate::click(&mut dom, *items.get(item)?);
-            asked().contains(&"import j1 Auto".to_string()).then_some(dom)
+            asked()
+                .contains(&"import j1 Auto".to_string())
+                .then_some(dom)
         })
         .expect("a menu that looks again");
     let mut list = SHOWN.with(|shown| shown.borrow().expect("a page")).list;
@@ -390,4 +397,50 @@ async fn matching_again_keeps_what_was_typed_for_a_song() {
         crate::settle(&mut dom);
     }
     assert_eq!(link(&dom, None), "typed");
+}
+
+#[tokio::test]
+async fn what_ended_while_the_page_slept_is_right_once_the_connection_is_back() {
+    const WAITS: &str = "Checking transfers…";
+    serves(Ok(vec![job("j1", "downloading"), job("j2", "failed")]));
+    let mut dom = page();
+    becomes(&mut dom, Freshness::Stale);
+    assert_eq!(asked(), ["list"]);
+
+    // The song ended, and its list takes a while to come.
+    serves(Ok(vec![job("j1", "done"), job("j2", "failed")]));
+    ANSWERS.with(|answers| answers.set(false));
+    set(&mut dom, LISTS.with(|slot| *slot.borrow()), 2);
+    becomes(&mut dom, Freshness::Live);
+    assert_eq!(asked(), ["list"]);
+    let html = dioxus_ssr::render(&dom);
+    assert!(
+        html.contains("Downloading") && html.contains(WAITS),
+        "{html}"
+    );
+
+    ANSWERS.with(|answers| answers.set(true));
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    crate::settle(&mut dom);
+    let html = dioxus_ssr::render(&dom);
+    assert!(html.contains("Completed"), "{html}");
+    assert!(
+        !html.contains("Downloading") && !html.contains(WAITS),
+        "{html}"
+    );
+    assert_eq!(asked(), [""; 0]);
+}
+
+#[tokio::test]
+async fn the_first_list_loads_the_imports_again_only_when_it_came_late() {
+    serves(Ok(vec![job("j1", "failed")]));
+    for (first, loads) in [(Freshness::Asking, 0), (Freshness::Unanswered, 1)] {
+        let mut dom = page();
+        set(&mut dom, LISTS.with(|slot| *slot.borrow()), 0);
+        becomes(&mut dom, first);
+        asked();
+        set(&mut dom, LISTS.with(|slot| *slot.borrow()), 1);
+        becomes(&mut dom, Freshness::Live);
+        assert_eq!(asked().len(), loads, "{first:?}");
+    }
 }

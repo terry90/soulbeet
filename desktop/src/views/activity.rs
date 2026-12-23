@@ -152,7 +152,11 @@ pub fn ActivityView(drawer_is_open: bool) -> Element {
     let imports = use_context::<DesktopImports>();
     let server = studio.server.read().clone();
     let is_asked = server.base_url.is_some() && !server.offline_only;
-    let playlists = use_playlist_imports(is_asked.then_some(server), use_playlist_requests());
+    let playlists = use_playlist_imports(
+        is_asked.then_some(server),
+        studio.transfers_snapshot.read().lists,
+        use_playlist_requests(),
+    );
     let tab = (studio.activity_tab)();
     let (tabs, has_rows) = {
         let (active, needs_attention) = studio.transfer_counts();

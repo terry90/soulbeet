@@ -111,6 +111,8 @@ pub struct TransferSnapshot {
     pub connected: bool,
     /// How far `items` and `cards` can be trusted.
     pub freshness: Freshness,
+    /// How many complete lists came. Whatever changed before the last one may have been missed.
+    pub lists: u32,
     pub items: Vec<TransferItem>,
     /// The same downloads as the list shows them, in its order.
     pub cards: Vec<TransferCard>,
@@ -171,6 +173,7 @@ struct TransfersInner {
     unconfirmed: HashSet<String>,
     /// The requests whose end was heard of last, also those of other devices.
     ended: VecDeque<String>,
+    lists: u32,
 }
 
 impl TransfersInner {
@@ -198,6 +201,7 @@ impl TransfersInner {
         TransferSnapshot {
             connected: self.connected,
             freshness,
+            lists: self.lists,
             active_count: count(items.iter().filter(|item| item.is_active).count()),
             needs_attention_count: count(attention_count(&cards)),
             items,
@@ -781,6 +785,7 @@ async fn hear(event: DownloadEvent, feed: &Feed, gen: u64) {
             feed.hear_rows(gen, |st| {
                 apply_snapshot(&mut st.raw_rows, rows);
                 st.watch.listed();
+                st.lists = st.lists.wrapping_add(1);
             })
             .await;
             return;

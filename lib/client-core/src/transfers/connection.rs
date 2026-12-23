@@ -796,6 +796,7 @@ mod tests {
             Freshness::Live,
             "nobody notices a short gap"
         );
+        assert_eq!(known.lists, 1);
         assert_eq!(becomes(&client, Freshness::Stale).await, old);
 
         let mut socket = server.socket().await;
@@ -810,6 +811,7 @@ mod tests {
         say(&mut socket, list(&[("a.flac", 77.0)])).await;
         let new = becomes(&client, Freshness::Live).await;
         assert_eq!(new, [("a.flac".to_string(), 77)]);
+        assert_eq!(client.snapshot().await.lists, 2);
     }
 
     #[tokio::test]
