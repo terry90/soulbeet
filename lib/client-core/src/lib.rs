@@ -8,6 +8,7 @@ mod discovery_play;
 pub mod endless;
 pub mod error;
 pub mod ffi;
+mod ffi_moves;
 mod history;
 pub mod locale;
 mod mixes;

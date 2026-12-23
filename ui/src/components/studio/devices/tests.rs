@@ -27,6 +27,10 @@ fn device(id: &str, name: &str, snapshot: Option<PlaybackSnapshot>) -> ConnectDe
     }
 }
 
+fn end(id: &str) -> MoveEnd {
+    MoveEnd { device_id: id.into(), name: "Living room".into() }
+}
+
 fn kitchen(playing: bool, away: bool) -> Elsewhere {
     let (id, name) = ("k".into(), "Kitchen".into());
     Elsewhere { id, name, platform: DevicePlatform::Android, playing, away }
@@ -125,7 +129,7 @@ fn app(first: Case) -> Element {
             on_act: move |act| {
                 if let DeviceAct::MoveTo { device_id, .. } = &act {
                     let held = holds("s9", "Night Bus", false);
-                    moves.ask_which(Some(MoveQuestion { device_id: device_id.clone(), held }));
+                    moves.ask_which(Some(MoveQuestion { device: end(device_id), held }));
                 }
                 note(format!("{act:?}"));
             },
@@ -244,7 +248,7 @@ fn a_double_tap_moves_the_music_once() {
 #[test]
 fn a_device_with_its_own_music_asks_which_one_should_play() {
     let held = holds("s9", "Night Bus", false);
-    let question = Some(MoveQuestion { device_id: "l".into(), held: held.clone() });
+    let question = Some(MoveQuestion { device: end("l"), held: held.clone() });
     let row = |sheet: &Sheet| sheet.rows()[1].1.clone();
     let mut sheet = Sheet::new(Case { question: question.clone(), ..Case::default() });
     let html = row(&sheet);

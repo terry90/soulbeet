@@ -1674,6 +1674,7 @@ fn core_snapshot_to_shared(s: &PlaybackSnapshotDto) -> PlaybackSnapshot {
         updated_at_unix: s.updated_at_unix,
         updated_at_ms: s.updated_at_ms,
         receipt: s.receipt.clone(),
+        moved_away: s.moved_away,
         shuffle: s.shuffle,
         repeat_mode: core_repeat_to_shared(s.repeat_mode),
         muted: s.muted,
@@ -1720,6 +1721,7 @@ fn shared_snapshot_to_core(s: &PlaybackSnapshot) -> PlaybackSnapshotDto {
         updated_at_unix: s.updated_at_unix,
         updated_at_ms: s.updated_at_ms,
         receipt: s.receipt.clone(),
+        moved_away: s.moved_away,
         shuffle: s.shuffle,
         repeat_mode: shared_repeat_to_core(s.repeat_mode),
         muted: s.muted,
@@ -1835,6 +1837,7 @@ pub fn build_connect_snapshot_from_state(
         updated_at_unix: now_ms / 1000,
         updated_at_ms: now_ms,
         receipt: None,
+        moved_away: false,
         shuffle: st.shuffle,
         repeat_mode: ui_repeat_to_core(st.repeat),
         muted: st.muted,
@@ -9275,7 +9278,7 @@ fn apply_connect_command(
                 }
             });
         }
-        ConnectCommandDto::TransferPlayback { snapshot, .. } => {
+        ConnectCommandDto::TransferPlayback { snapshot, move_id, .. } => {
             let connect_gen_arc = studio.connect_gen.peek().clone();
             let cmd_gen_arc = studio.connect_cmd_gen.peek().clone();
             let my_cmd_gen = cmd_gen_arc.fetch_add(1, Ordering::SeqCst) + 1;
@@ -9327,9 +9330,10 @@ fn apply_connect_command(
                     }
                 }
                 let current = queue.get(idx).cloned();
-                let start_pos =
-                    snapshot.interpolated_position_ms(Utc::now().timestamp_millis()) as f64
-                        / 1000.0;
+                let start_pos = core_snapshot_to_shared(&snapshot)
+                    .starts_at_ms(move_id.as_deref(), Utc::now().timestamp_millis())
+                    as f64
+                    / 1000.0;
                 let dur = if snapshot.duration_ms > 0 {
                     snapshot.duration_ms as f64 / 1000.0
                 } else {
@@ -10830,6 +10834,7 @@ pub(crate) mod tests {
                 updated_at_unix: 1_000,
                 updated_at_ms: 1_000_000,
                 receipt: None,
+                moved_away: false,
                 shuffle: false,
                 repeat_mode: SharedConnectRepeatMode::Off,
                 muted: false,
@@ -11031,6 +11036,8 @@ pub(crate) mod tests {
 
     #[test]
     fn auto_enter_remote_control_ignores_idle_or_empty_sibling_devices() {
+        use shared::device_move::MoveReceipt;
+
         let idle_empty = ConnectDevice {
             device_id: "web-1".into(),
             name: "Browser".into(),
@@ -11058,6 +11065,7 @@ pub(crate) mod tests {
                 updated_at_unix: 100,
                 updated_at_ms: 100_000,
                 receipt: None,
+                moved_away: false,
                 shuffle: false,
                 repeat_mode: SharedConnectRepeatMode::Off,
                 muted: false,
@@ -11078,6 +11086,20 @@ pub(crate) mod tests {
             ),
             None
         );
+
+        // Another client has just sent music there. Nobody knows yet whether it plays.
+        for (settled, expected) in
+            [(Some(false), None), (Some(true), Some("web-1")), (None, Some("web-1"))]
+        {
+            let mut sent = idle_empty.clone();
+            let snapshot = sent.snapshot.as_mut().unwrap();
+            snapshot.song_id = Some("s1".into());
+            snapshot.is_playing = true;
+            snapshot.receipt = settled.map(|settled| MoveReceipt { move_id: "m1".into(), settled });
+            let entered =
+                should_auto_enter_remote_control(&[sent], Some("web-1"), "desk-1", false, None);
+            assert_eq!(entered.as_deref(), expected, "{settled:?}");
+        }
 
         let no_snap = ConnectDevice {
             snapshot: None,
@@ -11176,6 +11198,7 @@ pub(crate) mod tests {
             updated_at_unix: 1_700_000_000,
             updated_at_ms: 0,
             receipt: None,
+            moved_away: false,
             shuffle: false,
             repeat_mode: SharedConnectRepeatMode::Off,
             muted: false,

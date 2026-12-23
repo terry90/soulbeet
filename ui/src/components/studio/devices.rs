@@ -396,7 +396,7 @@ pub fn DevicesSheet(
                                             own_name: own_name.clone(),
                                             has_music,
                                             moves,
-                                            question: question.clone().filter(|open| open.device_id == row.id),
+                                            question: question.clone().filter(|open| open.device.device_id == row.id),
                                             words: words.clone(),
                                             arrives: goes_to.as_deref() == Some(row.id.as_str()),
                                             disabled: goes_to.is_some(),

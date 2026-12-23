@@ -1,5 +1,7 @@
 //! Music that moves from one device to another, as the room sees it.
 
+use shared::device_move::{on_device_tap, DeviceTap};
+
 use super::tests::{recv_for, sample_snapshot};
 use super::*;
 
@@ -52,6 +54,33 @@ impl Room {
         self.hub
             .transfer_to_conn(&self.user, from, conn, from, DevicePlatform::Web, to, sent, id)
             .await;
+    }
+
+    async fn claims(&self, device: &'static str) {
+        let conn = self.conns[device];
+        self.hub
+            .claim_active_conn(&self.user, device, conn, device, DevicePlatform::Web)
+            .await;
+    }
+
+    async fn heartbeat(&self, device: &'static str) -> ConnStatus {
+        let conn = self.conns[device];
+        self.hub.heartbeat_conn(&self.user, device, conn, device, DevicePlatform::Web).await
+    }
+
+    /// Nobody has said a word for so long that the list is empty. The connections stay open.
+    async fn falls_asleep(&self) {
+        self.hub.prune_stale(-1).await;
+    }
+
+    /// Whether another song may only replace the music of `device` after a question.
+    async fn asks(&self, device: &str) -> bool {
+        let devices = self.hub.devices_for(&self.user).await;
+        match on_device_tap(device, &devices, Some("another song")) {
+            DeviceTap::Ask => true,
+            DeviceTap::Move => false,
+            other => panic!("{device}: {other:?}"),
+        }
     }
 
     async fn of(&self, device: &str) -> ConnectDevice {
@@ -233,4 +262,223 @@ async fn two_clients_that_move_at_once_leave_one_device_playing() {
         .map(|d| d.device_id)
         .collect();
     assert_eq!(playing, ["tv"]);
+}
+
+/// The kitchen is slow. The listener takes the music back, and then wants it there after all.
+#[tokio::test]
+async fn an_answer_to_an_earlier_move_does_not_stop_the_one_that_was_asked_since() {
+    let (room, mut inboxes) = Room::new(&["browser", "kitchen"]).await;
+    room.moves("browser", "kitchen", Some("m1"), sample_snapshot("a", true)).await;
+    room.says("browser", sample_snapshot("a", false)).await;
+    room.says("browser", sample_snapshot("a", true)).await;
+    assert_eq!(told(&mut inboxes[1], "kitchen"), ["play a (m1)", "pause"]);
+
+    room.moves("browser", "kitchen", Some("m3"), sample_snapshot("a", true)).await;
+    room.says("kitchen", answers("m1", false, sample_snapshot("a", false))).await;
+    room.says("kitchen", answers("m1", true, sample_snapshot("a", true))).await;
+    assert_eq!(told(&mut inboxes[1], "kitchen"), ["play a (m3)"]);
+    room.says("kitchen", answers("m3", true, sample_snapshot("a", true))).await;
+    assert!(room.of("kitchen").await.snapshot.unwrap().is_heard());
+}
+
+#[tokio::test]
+async fn music_that_no_device_has_answered_for_goes_on_where_it_was_paused() {
+    let (room, mut inboxes) = Room::new(&["browser", "kitchen", "phone"]).await;
+    let position = |inbox: &mut Inbox| {
+        let sent = recv_for(inbox, "phone").into_iter().find_map(|event| match event {
+            ConnectServerEvent::Command {
+                command: ConnectCommand::TransferPlayback { snapshot, move_id, .. }, ..
+            } => Some(snapshot.starts_at_ms(move_id.as_deref(), ConnectHub::now_ms())),
+            _ => None,
+        });
+        sent.expect("the music arrives")
+    };
+    // The song was paused at 42 s, long ago.
+    room.moves("browser", "kitchen", Some("m1"), sample_snapshot("a", true)).await;
+    room.claims("phone").await;
+    let start = position(&mut inboxes[2]);
+    assert!((42_000..43_000).contains(&start), "nobody has heard what lies between: {start}");
+}
+
+#[tokio::test]
+async fn a_device_that_fell_asleep_comes_back_with_the_music_it_holds() {
+    let (mut room, _inboxes) = Room::new(&["browser", "kitchen"]).await;
+    room.says("kitchen", sample_snapshot("b", false)).await;
+    assert!(room.asks("kitchen").await);
+    room.falls_asleep().await;
+    assert!(room.hub.devices_for(&room.user).await.is_empty());
+    assert_eq!(room.heartbeat("browser").await, ConnStatus::ReRegistered);
+    assert_eq!(room.heartbeat("kitchen").await, ConnStatus::ReRegistered);
+    assert!(room.asks("kitchen").await, "one tap would replace its queue");
+    assert!(!room.of("browser").await.snapshot.unwrap().is_playing, "nobody knows that it plays");
+
+    // What was kept ends with the connection.
+    room.falls_asleep().await;
+    room.leave("kitchen").await;
+    let _inbox = room.join("kitchen").await;
+    assert_eq!(room.of("kitchen").await.snapshot, None);
+}
+
+/// The browser moved its music to the kitchen, which is slow. Then the phone moved it to the TV.
+#[tokio::test]
+async fn an_answer_to_a_move_that_was_overtaken_confirms_nothing() {
+    for playing in [true, false] {
+        let (room, mut inboxes) = Room::new(&["browser", "kitchen", "phone", "tv"]).await;
+        room.moves("browser", "kitchen", Some("m1"), sample_snapshot("a", playing)).await;
+        room.moves("phone", "tv", Some("m2"), sample_snapshot("a", playing)).await;
+        recv_for(&mut inboxes[0], "browser");
+        for state in [playing, false] {
+            room.says("kitchen", answers("m1", true, sample_snapshot("a", state))).await;
+            let kept = room.of("kitchen").await.snapshot.unwrap().receipt;
+            assert!(kept.is_none_or(|receipt| !receipt.settled), "playing: {playing}");
+        }
+        let heard = heard(&mut inboxes[0], "browser", "kitchen");
+        assert!(heard.iter().flatten().all(|receipt| !receipt.settled), "{heard:?}");
+        assert!(!heard.contains(&None), "an older device answers without a receipt: {heard:?}");
+        assert!(room.of("tv").await.is_active);
+    }
+}
+
+/// `browser` has moved its music to `kitchen`, or `kitchen` has given it back.
+async fn moved(home: bool, answered: bool) -> (Room, Vec<Inbox>, &'static str) {
+    let (room, inboxes) = Room::new(&["browser", "kitchen", "phone"]).await;
+    room.moves("browser", "kitchen", Some("m1"), sample_snapshot("a", true)).await;
+    room.says("browser", sample_snapshot("a", false)).await;
+    if home || answered {
+        room.says("kitchen", answers("m1", true, sample_snapshot("a", true))).await;
+    }
+    if !home {
+        return (room, inboxes, "browser");
+    }
+    room.claims("browser").await;
+    room.says("kitchen", answers("m1", true, sample_snapshot("a", false))).await;
+    if answered {
+        room.says("browser", sample_snapshot("a", true)).await;
+    }
+    (room, inboxes, "kitchen")
+}
+
+#[tokio::test]
+async fn music_that_was_moved_away_is_replaced_without_a_question_until_somebody_chooses_there() {
+    let paused = || sample_snapshot("a", false);
+    for home in [false, true] {
+        for (event, asks) in [
+            ("nothing", false),
+            ("the next state", false),
+            ("a state further on in the song", false),
+            ("a heartbeat", false),
+            ("a break of the connection", false),
+            ("a break, and an empty player at first", false),
+            ("taken off the list and back", false),
+            ("another song", true),
+            ("another queue", true),
+            ("play", true),
+            ("play and pause", true),
+            ("no answer", true),
+            ("overtaken before the answer", true),
+        ] {
+            let answered = !["no answer", "overtaken before the answer"].contains(&event);
+            let (mut room, mut inboxes, left) = moved(home, answered).await;
+            match event {
+                "the next state" => room.says(left, paused()).await,
+                "a state further on in the song" => {
+                    room.says(left, PlaybackSnapshot { position_ms: 90_000, ..paused() }).await;
+                }
+                "a heartbeat" => assert_eq!(room.heartbeat(left).await, ConnStatus::Active),
+                "a break of the connection" => {
+                    room.leave(left).await;
+                    inboxes.push(room.join(left).await);
+                    room.says(left, paused()).await;
+                }
+                "a break, and an empty player at first" => {
+                    room.leave(left).await;
+                    inboxes.push(room.join(left).await);
+                    let empty = PlaybackSnapshot {
+                        song_id: None,
+                        queue_song_ids: Vec::new(),
+                        ..paused()
+                    };
+                    room.says(left, empty).await;
+                    room.says(left, paused()).await;
+                }
+                "taken off the list and back" => {
+                    room.falls_asleep().await;
+                    room.heartbeat(left).await;
+                    room.says(left, paused()).await;
+                }
+                "another song" => room.says(left, sample_snapshot("b", false)).await,
+                "another queue" => {
+                    let queue_song_ids = vec!["a".into(), "c".into()];
+                    room.says(left, PlaybackSnapshot { queue_song_ids, ..paused() }).await;
+                }
+                "play" => room.says(left, sample_snapshot("a", true)).await,
+                "play and pause" => {
+                    room.says(left, sample_snapshot("a", true)).await;
+                    room.says(left, paused()).await;
+                }
+                "overtaken before the answer" => {
+                    room.says("phone", sample_snapshot("b", true)).await;
+                    let late = if home { "browser" } else { "kitchen" };
+                    room.says(late, answers("m1", true, sample_snapshot("a", true))).await;
+                }
+                _ => {}
+            }
+            assert_eq!(room.asks(left).await, asks, "{event}, on the way home: {home}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_older_device_needs_no_receipt_to_free_the_way_home() {
+    let (room, _inboxes) = Room::new(&["browser", "kitchen"]).await;
+    room.moves("browser", "kitchen", None, sample_snapshot("a", true)).await;
+    room.says("browser", sample_snapshot("a", false)).await;
+    room.says("kitchen", sample_snapshot("a", false)).await;
+    assert!(room.asks("browser").await, "it still loads");
+    room.says("kitchen", sample_snapshot("a", true)).await;
+    assert!(!room.asks("browser").await);
+}
+
+#[tokio::test]
+async fn music_of_a_third_device_frees_the_device_it_came_from() {
+    // The phone controls the kitchen and sends its music on to the TV.
+    let (room, _inboxes) = Room::new(&["browser", "kitchen", "phone", "tv"]).await;
+    room.says("phone", sample_snapshot("p", false)).await;
+    room.says("kitchen", sample_snapshot("k", true)).await;
+    room.moves("phone", "tv", Some("m1"), sample_snapshot("k", true)).await;
+    room.says("kitchen", sample_snapshot("k", false)).await;
+    room.says("tv", answers("m1", true, sample_snapshot("k", true))).await;
+    assert!(!room.asks("kitchen").await);
+    assert!(room.asks("phone").await, "its own music has not moved");
+}
+
+#[tokio::test]
+async fn a_queue_that_is_longer_than_a_message_stays_the_music_of_its_device() {
+    for (songs, asks) in [(499, false), (500, true), (3_000, true)] {
+        let (room, _inboxes) = Room::new(&["browser", "kitchen"]).await;
+        let queue: Vec<String> = (0..songs).map(|n| format!("s{n}")).collect();
+        let long = |playing| PlaybackSnapshot {
+            queue_song_ids: queue.clone(),
+            ..sample_snapshot("s0", playing)
+        };
+        room.says("browser", long(true)).await;
+        room.moves("browser", "kitchen", Some("m1"), long(true)).await;
+        room.says("browser", long(false)).await;
+        room.says("kitchen", answers("m1", true, long(true))).await;
+        assert_eq!(room.asks("browser").await, asks, "{songs} songs");
+        // Not even for the same song.
+        let devices = room.hub.devices_for(&room.user).await;
+        let same = on_device_tap("browser", &devices, Some("s0"));
+        assert_eq!(same == DeviceTap::Ask, asks, "{songs} songs");
+    }
+}
+
+#[tokio::test]
+async fn only_the_server_says_that_music_was_moved_away() {
+    let (room, _inboxes) = Room::new(&["browser", "kitchen"]).await;
+    let claims = PlaybackSnapshot { moved_away: true, ..sample_snapshot("b", false) };
+    room.says("kitchen", claims.clone()).await;
+    assert!(room.asks("kitchen").await);
+    room.moves("browser", "kitchen", Some("m1"), claims).await;
+    assert!(!room.of("kitchen").await.snapshot.unwrap().moved_away);
 }
