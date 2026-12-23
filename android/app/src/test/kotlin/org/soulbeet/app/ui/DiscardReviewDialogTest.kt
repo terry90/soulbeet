@@ -229,6 +229,8 @@ class DiscardReviewDialogTest {
             val red = confirm(4)
             press(red.center)
             go(DiscardStep.Deleting(files(4)))
+            // The answer takes longer than a press has to wait, which counts from the answer.
+            ShadowSystemClock.advanceBy(Duration.ofMillis(700))
             go(last)
             asked.clear()
             val close = keep()
