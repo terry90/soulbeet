@@ -196,6 +196,22 @@ class TransferCleanupControllerTest {
     }
 
     @Test
+    fun whatTheServerTookIsForgottenOnceItIsUnsureAgain() {
+        val sent = MatchDraft.of(matches(edition("r1"))).copy(picked = edition("r1").key, isSent = true)
+        val state = AppUiState(matchPickers = mapOf("k.flac" to MatchPickerUiState(sent, isOpen = true)))
+        val unsure = song("k").copy(state = FfiTransferState.NEEDS_MATCH)
+        fun pickers(importSent: Boolean) = state.withTransfers(
+            FfiTransferSnapshot(
+                connected = true, items = listOf(unsure), history = emptyList(),
+                groups = listOf(transferGroup(unsure, "k.flac").copy(importSent = importSent)),
+                activeCount = 0u, needsAttentionCount = 0u,
+            ),
+        ).matchPickers
+        assertEquals("still on its way", state.matchPickers, pickers(importSent = true))
+        assertEquals(emptyMap<String, MatchPickerUiState>(), pickers(importSent = false))
+    }
+
+    @Test
     fun aDiscardWaitsForItsReviewAndGoesOutOnce() = runTest {
         val h = Harness(this)
         h.reply(review("s1"), FfiDiscardReply.Discarded(deleted = 2u, left = emptyList()))

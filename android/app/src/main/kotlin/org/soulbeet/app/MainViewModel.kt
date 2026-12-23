@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -1413,6 +1414,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch {
                 history.revision.collect { refreshResume(sync = false) }
             }
+        }
+
+        viewModelScope.launch {
+            SoulbeetMediaRepository.shared.localeVersion.drop(1)
+                .collect { transferImportController.languageChanged() }
         }
 
         // Observe shared playback state from SoulbeetMediaLibraryService.

@@ -344,6 +344,26 @@ test('a second press on Hide matches imports nothing', async ({ context, page })
   expect(JSON.stringify(server.sent)).not.toContain('night-garden');
 });
 
+test('matches that load again by keyboard take the focus', async ({ context, page }) => {
+  const server = await answerMatches(page);
+  (await openTransfers(context, page))(waiting);
+  const card = section(page, 'needs-match');
+  await card.getByRole('button', { name: 'Choose match' }).click();
+  await card.locator('[role=radiogroup] label').nth(1).click();
+  await read(page);
+  await card.getByRole('button', { name: 'Hide matches' }).click();
+  server.refuses = true;
+  await read(page);
+  await card.getByRole('button', { name: 'Choose match' }).click();
+  const again = card.getByRole('button', { name: 'Try again' });
+  await again.focus();
+  server.refuses = false;
+  await page.keyboard.press('Enter');
+  await expect(again).toHaveCount(0);
+  await expect(card.getByRole('radio').nth(1)).toBeFocused();
+  await expect(card.getByRole('radio').nth(1)).toBeChecked();
+});
+
 for (const width of [390, 1280]) {
   test(`the other ways to import stand as far apart as on the other clients at ${width} px`, async ({ context, page }) => {
     await page.setViewportSize({ width, height: 1000 });

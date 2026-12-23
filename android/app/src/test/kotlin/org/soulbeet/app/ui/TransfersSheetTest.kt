@@ -24,6 +24,7 @@ import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -33,6 +34,7 @@ import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
@@ -75,6 +77,7 @@ import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.screens.TransfersSheet
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiImportChoice
+import org.soulbeet.core.FfiImportTags
 import org.soulbeet.core.FfiMatchChoices
 import org.soulbeet.core.FfiMatchKind
 import org.soulbeet.core.FfiSongOffer
@@ -995,6 +998,65 @@ class TransfersSheetTest {
     }
 
     @Test
+    fun aChoiceThatIsGoneWithEveryMatchIsSaidUnderTheFirstLine() {
+        show(nightGarden)
+        val left = opened(editions) { it.copy(picked = editions.candidates[1].key).refill(matches()) }
+        val reason = "That match does not fit these files."
+        compose.runOnIdle {
+            state.value = state.value.copy(
+                matchPickers = mapOf("Cold Frame.flac" to left),
+                transferRefusals = mapOf("Cold Frame.flac" to TransferRefusal(TransferRequest.IMPORT, reason)),
+            )
+        }
+        save("transfers-choice-gone")
+        val said = compose.onNodeWithText(reason).performScrollTo().assertIsDisplayed().getUnclippedBoundsInRoot()
+        val first = compose.onNodeWithText("No automatic matches found.").getUnclippedBoundsInRoot()
+        val label = compose.onNodeWithContentDescription("MusicBrainz release link or ID").getUnclippedBoundsInRoot()
+        assertTrue("$first $said $label", first.top < said.top && said.bottom < label.top)
+    }
+
+    @Test
+    fun theCardEndsAsFarBelowItsLastLineAfterARefusal() {
+        show(nightGarden, lowWater)
+        val chosen = opened(editions) { it.copy(picked = editions.candidates[1].key, asked = ImportWay.MATCH) }
+        fun under(): Float {
+            // The words of the row, and the heading 28 dp below the card.
+            val next = compose.onNodeWithText("Failed", useUnmergedTree = true).performScrollTo().getUnclippedBoundsInRoot()
+            val words = compose.onNodeWithText("Other ways to import", useUnmergedTree = true).getUnclippedBoundsInRoot()
+            return (next.top - words.bottom).value - 28f
+        }
+        picker(chosen)
+        val before = under()
+        val refusal = TransferRefusal(TransferRequest.IMPORT, "That match does not fit these files.")
+        compose.runOnIdle { state.value = state.value.copy(transferRefusals = mapOf("Cold Frame.flac" to refusal)) }
+        compose.onNodeWithText(refusal.reason).performScrollTo().assertIsDisplayed()
+        assertEquals(before, under(), 0.5f)
+    }
+
+    @Test
+    fun theKeyOfTheKeyboardGoesToWhatIsMissingAndThenImports() {
+        show(nightGarden)
+        fun edited(change: (MatchDraft) -> MatchDraft) = picker(opened(editions) { change(it.copy(waysOpen = true)) })
+        val whole = FfiImportTags("Hollow Pines", "", "Night Garden", "2021")
+        fun year() = compose.onNodeWithContentDescription("Year (optional)").performScrollTo()
+        edited { it.copy(openWay = ImportWay.TAGS, tags = whole.copy(album = " ")) }
+        year().performClick().assertIsFocused().performImeAction()
+        compose.onNodeWithContentDescription("Album title (required)").assertIsFocused()
+        edited { it.copy(openWay = ImportWay.TAGS, tags = whole.copy(artist = "", album = null)) }
+        year().performClick().performImeAction()
+        compose.onNodeWithContentDescription("Artist / Album Artist (required)").assertIsFocused()
+        edited { it.copy(openWay = ImportWay.LINK) }
+        val link = compose.onNodeWithContentDescription("MusicBrainz release link or ID").performScrollTo()
+        link.performClick().performImeAction()
+        link.assertIsFocused()
+        compose.runOnIdle { assertEquals(emptyList<String>(), asked) }
+
+        edited { it.copy(openWay = ImportWay.TAGS, tags = whole) }
+        year().performClick().performImeAction()
+        compose.runOnIdle { assertEquals(1, asked.size) }
+    }
+
+    @Test
     fun aRecordingWithoutMatchesAsksForALinkFirst() {
         val single = group(
             "Low Water", FfiTransferSection.NEEDS_MATCH, item("Low Water", "Tidal Glass", FfiTransferState.NEEDS_MATCH),
@@ -1172,19 +1234,53 @@ class TransfersSheetTest {
         assertTrue("$name $word", name.right <= word.left)
     }
 
-    @Test
-    @Config(qualifiers = "ru-w320dp-h640dp-xhdpi")
-    fun thePickerFitsANarrowRussianPhone() {
+    /** Every word of the card is whole and ends where its card ends, with the tags open. */
+    private fun assertPickerFits(name: String, import: String, fontScale: Float = 1f) {
+        RuntimeEnvironment.setFontScale(fontScale)
         show(nightGarden)
         picker(
             opened(editions) {
                 it.copy(picked = editions.candidates[1].key, waysOpen = true, openWay = ImportWay.TAGS)
             },
         )
-        save("transfers-picker-ru-320")
-        compose.onNodeWithText("Импортировать выбранное").performScrollTo().assertHeightIsAtLeast(48.dp)
-        save("transfers-picker-ru-320-button")
+        save("transfers-picker-$name")
+        val width = drawn().width / 2f
+        val isWord = SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult) and !hasSetTextAction()
+        val words = compose.onAllNodes(isWord, useUnmergedTree = true)
+        val title = compose.onAllNodesWithText("Night Garden", useUnmergedTree = true)[0].getUnclippedBoundsInRoot()
+        val lines = mutableMapOf<String, Int>()
+        repeat(words.fetchSemanticsNodes().size) { nth ->
+            val node = words[nth].fetchSemanticsNode()
+            val text = node.config[SemanticsProperties.Text].joinToString()
+            val bounds = words[nth].getUnclippedBoundsInRoot()
+            if (bounds.top < title.top) return@repeat
+            assertTrue("$text ends at ${bounds.right} of $width", bounds.right.value <= width - 34f + 0.5f)
+            assertTrue("$text starts at ${bounds.left}", bounds.left.value >= 34f - 0.5f)
+            val layouts = mutableListOf<TextLayoutResult>()
+            node.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+            val layout = layouts.single()
+            val longest = (0 until layout.lineCount).maxOf { layout.getLineRight(it) - layout.getLineLeft(it) }
+            assertTrue("$text is cut: $longest of ${layout.size}", longest <= layout.size.width + 1f && !layout.didOverflowHeight)
+            lines[text] = layout.lineCount
+        }
+        assertTrue("${lines.keys}", lines.size > 15)
+        if (fontScale == 1f) assertEquals(import, 1, lines[import])
+        compose.onNodeWithText(import).performScrollTo().assertHeightIsAtLeast(48.dp)
+        save("transfers-picker-$name-button")
     }
+
+    @Test
+    @Config(qualifiers = "ru-w320dp-h640dp-xhdpi")
+    fun thePickerFitsANarrowRussianPhone() = assertPickerFits("ru-320", "Импортировать выбранное")
+
+    @Test
+    @Config(qualifiers = "ru-w320dp-h640dp-xhdpi")
+    fun thePickerFitsANarrowRussianPhoneWithLargeText() =
+        assertPickerFits("ru-320-large", "Импортировать выбранное", fontScale = 2f)
+
+    @Test
+    @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun thePickerFitsANarrowGermanPhone() = assertPickerFits("de-320", "Auswahl importieren")
 
     @Test
     fun anImportThatIsOnItsWayIsNotSentAgain() {

@@ -182,11 +182,7 @@ pub fn PickerBody(
     let t = use_i18n();
     let locks = Locks { busy, held_back };
     let draft = DRAFTS.read().get(&item).cloned().unwrap_or_default();
-    let mut focused = use_signal(|| {
-        let picked =
-            (draft.shown().iter()).position(|candidate| Some(candidate.key()) == draft.picked);
-        autofocus.then_some(picked.unwrap_or(0))
-    });
+    let mut focused = use_signal(|| autofocus.then_some(picked_place(&draft)));
     let send = {
         let item = item.clone();
         use_callback(move |way: ImportWay| {
@@ -204,11 +200,19 @@ pub fn PickerBody(
         has_grown.set(is_too_soon);
         is_too_soon
     });
+    // What loads the matches again goes once it worked, and one of them takes its focus.
+    let mut again_has_focus = use_hook(|| CopyValue::new(false));
+    let was_repeated = reload.is_none() && *again_has_focus.peek();
+    if was_repeated {
+        again_has_focus.set(false);
+        focused.set(Some(picked_place(&draft)));
+    }
     let Some(found) = draft.found.clone() else {
         return rsx! {};
     };
 
     let lead = draft.lead();
+    let lost_refusal = refusal.clone().filter(|_| draft.has_lost_way());
     let working = busy.then(|| draft.working_way());
     let lead_refusal = refusal.clone().filter(|_| draft.asked == Some(lead));
     // A reason brings air of its own.
@@ -233,7 +237,12 @@ pub fn PickerBody(
         div {
             class: "flex flex-col min-w-0 -mb-[14px]",
             aria_busy: busy,
-            PickerLine { text: line, reload, wide, held_back }
+            PickerLine { text: line, reload, wide, held_back, has_focus: again_has_focus }
+            // An answer about a way that is not here any more has no button to stand at.
+            div {
+                class: if lost_refusal.is_some() { "-mt-[9px] pb-[9px]" },
+                PickerNotice { text: lost_refusal.clone() }
+            }
             if lead == ImportWay::Match {
                 Choices {
                     kind: found.kind,
@@ -296,7 +305,7 @@ pub fn PickerBody(
                     locks,
                     working: working == Some(lead),
                     wide,
-                    autofocus,
+                    autofocus: autofocus || was_repeated,
                     refusal: lead_refusal,
                     on_import: send,
                     on_change,
@@ -316,11 +325,26 @@ pub fn PickerBody(
     }
 }
 
+/// Where the match that is chosen stands, else the first one.
+fn picked_place(draft: &MatchDraft) -> usize {
+    (draft.shown().iter())
+        .position(|candidate| Some(candidate.key()) == draft.picked)
+        .unwrap_or(0)
+}
+
 /// What to do, or why the matches below it are old.
 #[component]
-fn PickerLine(text: &'static str, reload: Option<Reload>, wide: bool, held_back: bool) -> Element {
+fn PickerLine(
+    text: &'static str,
+    reload: Option<Reload>,
+    wide: bool,
+    held_back: bool,
+    /// Whether what loads the matches again has the keyboard focus.
+    has_focus: CopyValue<bool>,
+) -> Element {
     let t = use_i18n();
     let is_stale = reload.is_some();
+    let mut has_focus = has_focus;
     rsx! {
         div {
             class: "flex items-center gap-[12px] text-[13px] leading-[19px]",
@@ -339,6 +363,8 @@ fn PickerLine(text: &'static str, reload: Option<Reload>, wide: bool, held_back:
                     class: if held_back { "aria-disabled:opacity-50" },
                     aria_busy: loading,
                     aria_disabled: loading || held_back,
+                    onfocusin: move |_| has_focus.set(true),
+                    onfocusout: move |_| has_focus.set(false),
                     onclick: move |_| {
                         if !loading && !held_back {
                             on_again.call(());

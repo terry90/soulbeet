@@ -178,6 +178,11 @@ impl MatchDraft {
         ways
     }
 
+    /// Whether the last answer is about a way that is not here any more, as the matches are gone.
+    pub fn has_lost_way(&self) -> bool {
+        (self.asked).is_some_and(|way| way != self.lead() && !self.other_ways().contains(&way))
+    }
+
     /// The way whose button says that an import is on its way: the one that asked while it is in
     /// sight, else the one the picker is about.
     pub fn working_way(&self) -> ImportWay {
@@ -363,7 +368,21 @@ mod tests {
         assert_eq!(draft.picked, None);
         assert_eq!(draft.asked, Some(ImportWay::Match), "says so at its button");
         assert_eq!(draft.choice(ImportWay::Match), None);
+        assert!(!draft.has_lost_way());
         assert!(!draft.fill(found(MatchKind::Album, &["r1"]), "", None));
+
+        // Without any match there is no button left to say it at.
+        for none in [
+            found(MatchKind::Album, &[]),
+            untagged(MatchKind::Album, &[]),
+        ] {
+            let mut draft = filled(found(MatchKind::Album, &["r1", "r2"]));
+            draft.picked = Some(edition("MusicBrainz", "r2").key());
+            assert!(draft.fill(none, "", None));
+            assert!(draft.has_lost_way());
+            draft.asked = Some(ImportWay::Link);
+            assert!(!draft.has_lost_way());
+        }
     }
 
     #[test]

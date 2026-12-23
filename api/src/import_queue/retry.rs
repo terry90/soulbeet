@@ -143,7 +143,7 @@ impl ImportJob {
     /// None when a folder stands for files nobody counted.
     fn file_count(&self) -> Option<u32> {
         let are_files = !self.files.is_empty() && self.files.iter().all(|file| !file.is_dir());
-        (are_files.then(|| self.files.len())).and_then(|count| u32::try_from(count).ok())
+        (are_files.then_some(self.files.len())).and_then(|count| u32::try_from(count).ok())
     }
 
     /// The matches it can pick from.

@@ -49,6 +49,14 @@ class TransferImportController(
         }
     }
 
+    /** The server words a match in the language of the app, so the ones in front of the listener load again. */
+    fun languageChanged() {
+        readState().matchPickers.filterValues { it.isOpen || it.isFinding }.keys.forEach { item ->
+            finding.remove(item)?.cancel()
+            findMatches(item)
+        }
+    }
+
     private fun show(item: String, found: FfiMatchChoices) = updateState { state ->
         val old = state.matchPickers[item]?.draft
         val draft = old?.refill(found) ?: MatchDraft.of(found)

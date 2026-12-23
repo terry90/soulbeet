@@ -96,6 +96,9 @@ data class MatchDraft(
         get() = listOf(ImportWay.LINK, ImportWay.TAGS).filter { it != lead } +
             listOfNotNull(ImportWay.SEPARATELY.takeIf { found.canSeparate })
 
+    /** Whether the last answer is about a way that is not here any more, as the matches are gone. */
+    val hasLostWay: Boolean get() = asked != null && asked != lead && asked !in otherWays
+
     /**
      * The way whose button says that an import is on its way: the one that asked while it is in
      * sight, else the one the picker is about.

@@ -394,6 +394,30 @@ fn a_refusal_stands_under_the_button_and_takes_nothing_away() {
 }
 
 #[test]
+fn a_choice_that_is_gone_with_every_match_is_said_under_the_first_line() {
+    let refused = Shown {
+        refusal: Some(UNFIT),
+        ..Default::default()
+    };
+    for (left, first) in [
+        (album(0), "No automatic matches found."),
+        (untagged(0), "Some files have no tags."),
+    ] {
+        let mut dom = picker(album(2), refused.clone());
+        dom.rebuild_in_place();
+        edit(&mut dom, |draft| {
+            draft.picked = Some(edition("r2", 2022, &[]).key());
+            assert!(draft.fill(left, "a", None));
+        });
+        let page = html(&dom);
+        let seen = texts(&page);
+        assert_eq!(seen[1], UNFIT, "{seen:?}");
+        assert!(seen[0].starts_with(first), "{seen:?}");
+        assert_eq!(page.matches(UNFIT).count(), 1, "{page}");
+    }
+}
+
+#[test]
 fn a_refused_link_says_so_at_its_own_button_and_stays_typed() {
     let mut dom = picker(album(2), Shown::default());
     dom.rebuild_in_place();

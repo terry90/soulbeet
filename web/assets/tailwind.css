@@ -600,6 +600,9 @@
   .-mt-\[8px\] {
     margin-top: calc(8px * -1);
   }
+  .-mt-\[9px\] {
+    margin-top: calc(9px * -1);
+  }
   .mt-0\.5 {
     margin-top: calc(var(--spacing) * 0.5);
   }
@@ -3393,6 +3396,9 @@
   }
   .pb-\[8px\] {
     padding-bottom: 8px;
+  }
+  .pb-\[9px\] {
+    padding-bottom: 9px;
   }
   .pb-\[16px\] {
     padding-bottom: 16px;

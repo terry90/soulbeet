@@ -42,9 +42,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -62,6 +65,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.soulbeet.app.R
@@ -74,6 +78,7 @@ import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.ChangingWords
 import org.soulbeet.app.ui.components.PressPlace
+import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiImportTags
 import org.soulbeet.core.FfiMatchCandidate
@@ -134,6 +139,10 @@ internal fun MatchPicker(
             isWide = isWide,
             onAgain = actions.loadAgain,
         )
+        // An answer about a way that is not here any more has no button to stand at.
+        if (draft.hasLostWay) {
+            refusal?.let { TransferReason(it, Modifier.raised(9.dp).padding(bottom = 9.dp)) }
+        }
         if (lead == ImportWay.MATCH) {
             Choices(draft, isLocked = locks.busy, isWide = isWide) { key ->
                 if (grown?.press() != false) {
@@ -172,7 +181,7 @@ internal fun MatchPicker(
             open = draft.waysOpen,
             isLocked = locks.busy,
             // A reason brings air of its own.
-            modifier = if (leadRefusal != null) Modifier.offset(y = (-5).dp) else Modifier,
+            modifier = if (leadRefusal != null) Modifier.raised(5.dp) else Modifier,
         ) { actions.edit { it.copy(waysOpen = !it.waysOpen) } }
         if (draft.waysOpen) {
             Column(
@@ -198,6 +207,13 @@ internal fun MatchPicker(
             }
         }
     }
+}
+
+/** Moves this up, and all that follows it. */
+private fun Modifier.raised(by: Dp) = layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints)
+    val up = by.roundToPx()
+    layout(placeable.width, placeable.height - up) { placeable.place(0, -up) }
 }
 
 /** Where the text of a match starts, inside its box: the circle of 20 dp and 24 dp of air. */
@@ -526,6 +542,9 @@ private fun WayForm(
     edit: ((MatchDraft) -> MatchDraft) -> Unit,
     onImport: () -> Unit,
 ) {
+    // The key of the keyboard goes to what is missing before it imports.
+    val missing = remember { FocusRequester() }
+    val onDone = { if (draft.choice(way) == null) missing.requestFocusIfPresent() else false.also { onImport() } }
     Column(if (leads) Modifier else Modifier.padding(top = 4.dp, bottom = 12.dp)) {
         if (way == ImportWay.TAGS && !leads && draft.found.missingTags) {
             Text(
@@ -536,7 +555,9 @@ private fun WayForm(
             )
         }
         if (way == ImportWay.TAGS) {
-            TagFields(draft.tags, draft.found.kind, locks.busy, isWide, onImport) { tags -> edit { it.copy(tags = tags) } }
+            TagFields(draft.tags, draft.found.kind, locks.busy, isWide, missing, onDone) { tags ->
+                edit { it.copy(tags = tags) }
+            }
         } else {
             Field(
                 label = when (draft.found.kind) {
@@ -546,7 +567,8 @@ private fun WayForm(
                 value = draft.link,
                 isLocked = locks.busy,
                 keyboard = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
-                onDone = onImport,
+                onDone = onDone,
+                modifier = Modifier.focusRequester(missing),
             ) { link -> edit { it.copy(link = link) } }
         }
         ImportButton(
@@ -571,10 +593,14 @@ private fun TagFields(
     kind: FfiMatchKind,
     isLocked: Boolean,
     isWide: Boolean,
-    onDone: () -> Unit,
+    /** Goes to the first field that needs something and is empty. */
+    missing: FocusRequester,
+    onDone: () -> Boolean,
     onChange: (FfiImportTags) -> Unit,
 ) {
     val isAlbum = kind == FfiMatchKind.ALBUM
+    // The two that need something come first.
+    val empty = listOf(tags.artist, if (isAlbum) tags.album.orEmpty() else tags.title).indexOfFirst { it.isBlank() }
     val names = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next)
     val fields = listOfNotNull<@Composable (Modifier) -> Unit>(
         { width ->
@@ -598,9 +624,11 @@ private fun TagFields(
         },
     )
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        fields.chunked(if (isWide) 2 else 1).forEach { row ->
+        fields.withIndex().chunked(if (isWide) 2 else 1).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                row.forEach { it(Modifier.weight(1f)) }
+                row.forEach { (nth, field) ->
+                    field(Modifier.weight(1f).then(if (nth == empty) Modifier.focusRequester(missing) else Modifier))
+                }
                 if (isWide && row.size == 1) Spacer(Modifier.weight(1f))
             }
         }
@@ -613,7 +641,8 @@ private fun Field(
     value: String,
     isLocked: Boolean,
     keyboard: KeyboardOptions,
-    onDone: () -> Unit,
+    /** Whether the focus went to another field. */
+    onDone: () -> Boolean,
     modifier: Modifier = Modifier,
     onChange: (String) -> Unit,
 ) {
@@ -637,7 +666,7 @@ private fun Field(
             textStyle = type.body.copy(fontWeight = FontWeight.Normal, color = colors.textPrimary),
             cursorBrush = SolidColor(colors.leafSolid),
             keyboardOptions = keyboard,
-            keyboardActions = KeyboardActions(onDone = { onDone() }),
+            keyboardActions = KeyboardActions(onDone = { if (!onDone()) defaultKeyboardAction(ImeAction.Done) }),
             modifier = Modifier
                 .fillMaxWidth()
                 .onFocusChanged { isFocused = it.isFocused }

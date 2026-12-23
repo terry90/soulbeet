@@ -242,6 +242,40 @@ class TransferImportControllerTest {
     }
 
     @Test
+    fun aChoiceThatIsGoneWithEveryMatchIsSaidToo() = runTest {
+        val h = Harness(this)
+        h.choose()
+        h.finds += suspend { matches() }
+        h.controller.findMatches(kept)
+        advanceUntilIdle()
+        assertTrue(h.draft!!.hasLostWay)
+        assertEquals(mapOf(kept to TransferRefusal(TransferRequest.IMPORT, "no fit")), h.refusals)
+    }
+
+    @Test
+    fun matchesInFrontOfTheListenerLoadAgainInAnotherLanguage() = runTest {
+        val h = Harness(this)
+        fun inWords(words: String) = matches(edition("r1", difference = words))
+        val old = CompletableDeferred<FfiMatchChoices>()
+        h.choose(other)
+        h.controller.close(other)
+        h.choose(found = inWords("Year differs"))
+        h.finds += suspend { old.await() }
+        h.controller.findMatches(kept)
+        advanceUntilIdle()
+        h.asked.clear()
+        // What is still on its way was asked for in the old language.
+        h.finds += suspend { inWords("Das Jahr weicht ab") }
+        h.controller.languageChanged()
+        old.complete(inWords("Year differs"))
+        advanceUntilIdle()
+        assertEquals(listOf("find $kept"), h.asked)
+        assertEquals("Das Jahr weicht ab", h.draft?.found?.candidates?.single()?.difference)
+        assertEquals(edition("r1").key, h.draft?.picked)
+        assertTrue(h.picker!!.isOpen)
+    }
+
+    @Test
     fun twoCardsAreImportedAtOnceAndEachKeepsItsOwnReason() = runTest {
         val h = Harness(this)
         val late = CompletableDeferred<Unit>()

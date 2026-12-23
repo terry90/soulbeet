@@ -29,6 +29,19 @@ class MatchDraftTest {
         val other = draft.refill(matches(r1, edition("r2", source = "Discogs")))
         assertNull(other.choice(ImportWay.MATCH))
         assertEquals("says so at its button", ImportWay.MATCH, other.asked)
+        assertFalse(other.hasLostWay)
+    }
+
+    @Test
+    fun aPickThatIsGoneWithEveryMatchHasNoButtonLeftToSayItAt() {
+        val picked = MatchDraft.of(matches(r1, r2)).copy(picked = r2.key)
+        for (none in listOf(matches(), matches(missingTags = true))) {
+            val left = picked.refill(none)
+            assertEquals(null to ImportWay.MATCH, left.picked to left.asked)
+            assertTrue(left.hasLostWay)
+            assertFalse("about a way that is here", left.copy(asked = ImportWay.LINK).hasLostWay)
+        }
+        assertFalse(MatchDraft.of(matches()).hasLostWay)
     }
 
     @Test

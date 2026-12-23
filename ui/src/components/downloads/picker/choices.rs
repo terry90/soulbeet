@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use dioxus::prelude::*;
 use shared::download::{MatchCandidate, MatchKind};
 use shared::matching::MatchKey;
@@ -76,6 +79,17 @@ pub(super) fn Choices(
     let t = use_i18n();
     // The drawer and Activity can show the same download at once.
     let group = dioxus::core::current_scope_id().0;
+    let mut focused = focused;
+    let mut radios = use_hook(|| CopyValue::new(HashMap::<MatchKey, Rc<MountedData>>::new()));
+    let keys: Vec<MatchKey> = candidates.iter().map(MatchCandidate::key).collect();
+    // One that is not built yet takes the focus itself, once it is.
+    use_effect(use_reactive((&keys,), move |(keys,)| {
+        let radio = focused().and_then(|nth| radios.peek().get(keys.get(nth)?).cloned());
+        if radio.is_some() {
+            focused.set(None);
+            focus(radio);
+        }
+    }));
     rsx! {
         div {
             role: "radiogroup",
@@ -112,11 +126,14 @@ pub(super) fn Choices(
                                 name: "matches-{group}",
                                 checked: is_picked,
                                 disabled: locked,
-                                onmounted: move |e: MountedEvent| {
-                                    let mut focused = focused;
-                                    if *focused.peek() == Some(nth) {
-                                        focused.set(None);
-                                        focus(Some(e.data()));
+                                onmounted: {
+                                    let key = key.clone();
+                                    move |e: MountedEvent| {
+                                        radios.write().insert(key.clone(), e.data());
+                                        if *focused.peek() == Some(nth) {
+                                            focused.set(None);
+                                            focus(Some(e.data()));
+                                        }
                                     }
                                 },
                                 onchange: move |_| on_pick.call(key.clone()),
