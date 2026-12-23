@@ -59,9 +59,9 @@ internal fun BarWords(view: FfiPickView, @StringRes held: Int?, result: FocusReq
         }
         is FfiPickBar.Choose -> {
             val said = when {
-                bar.folderMissing && !view.nothingFound -> stringResource(R.string.search_no_folder_download)
+                bar.folderMissing && !view.isEmpty -> stringResource(R.string.search_no_folder_download)
                 why != null -> why
-                bar.nameServices && !view.nothingFound -> bar.services.joinToString()
+                bar.nameServices && !view.isEmpty -> bar.services.joinToString()
                 else -> null
             }
             said?.let { Reason(it) }
@@ -119,7 +119,7 @@ internal fun BarButtons(
             }
         }
         is FfiPickBar.Choose -> BarActions(hasLink = false) {
-            if (view.nothingFound) {
+            if (view.isEmpty) {
                 BarButton(
                     label = stringResource(R.string.android_search_search_again),
                     isMain = true,
@@ -155,6 +155,9 @@ internal fun BarButtons(
         }
     }
 }
+
+/** The search is over and there is no source to choose from. */
+private val FfiPickView.isEmpty get() = nothingFound || noAnswer != null && !searching
 
 /** A locked button takes the touch for itself and tells nobody, so this looks before it does. */
 private fun Modifier.onTap(action: () -> Unit) = pointerInput(Unit) {

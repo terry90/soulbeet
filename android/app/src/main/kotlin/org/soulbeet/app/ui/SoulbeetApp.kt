@@ -109,12 +109,14 @@ import org.soulbeet.app.LibraryTracksQueue
 import org.soulbeet.app.MainViewModel
 import org.soulbeet.app.PlaybackOrigin
 import org.soulbeet.app.R
+import org.soulbeet.app.SearchFilter
 import org.soulbeet.app.data.DiscoverStudioMode
 import org.soulbeet.app.withoutLeavingSongs
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.theme.SoulbeetTheme
+import org.soulbeet.app.ui.components.CatalogActions
 import org.soulbeet.app.ui.components.CompactStarBadge
 import org.soulbeet.app.ui.components.AlbumDeleteGuardSheet
 import org.soulbeet.app.ui.components.LocalPageEnd
@@ -138,6 +140,8 @@ import org.soulbeet.app.ui.screens.AddToPlaylistSheet
 import org.soulbeet.app.ui.screens.AlbumEditionsSheet
 import org.soulbeet.app.ui.screens.ConnectDevicesSheet
 import org.soulbeet.app.ui.screens.ContainerDetailSheet
+import org.soulbeet.app.ui.screens.DirectSearchActions
+import org.soulbeet.app.ui.screens.DirectSearchPage
 import org.soulbeet.app.ui.screens.DiscoverScreen
 import org.soulbeet.app.ui.screens.DiscoveryMixSettings
 import org.soulbeet.app.ui.screens.DownloadOptionsSheet
@@ -161,6 +165,7 @@ import org.soulbeet.app.ui.screens.ShareHistorySheet
 import org.soulbeet.app.ui.screens.SharedBatchSheet
 import org.soulbeet.app.ui.screens.TrackSoundSheet
 import org.soulbeet.app.ui.screens.TransfersSheet
+import org.soulbeet.app.ui.screens.whyHeld
 import org.soulbeet.media.FailureAction
 import kotlin.math.abs
 
@@ -336,6 +341,10 @@ private fun MainStudioShell(
     val hasMiniPlayer = state.effectivePlayback.currentTrackId != null || state.isRemoteControlling
     val sourcePick by viewModel.sourcePicks.shown.collectAsStateWithLifecycle()
     val pickNotice by viewModel.sourcePicks.notice.collectAsStateWithLifecycle()
+    val direct by viewModel.direct.ui.collectAsStateWithLifecycle()
+    val isDirect = direct.isOpen && state.selectedTab == AppTab.SEARCH
+    // The bar of Direct search, which nothing may cover.
+    var directBar by remember { mutableStateOf(0.dp) }
     val viewTransfers = { viewModel.setShowTransfersSheet(true) }
     val hasOpenOverlay = vibeStudioState.hasOpenModal ||
         sourcePick != null ||
@@ -557,7 +566,28 @@ private fun MainStudioShell(
                     onRetryYourSoundPortrait = viewModel::retryYourSoundPortrait,
                 )
 
-                AppTab.SEARCH -> SearchScreen(
+                AppTab.SEARCH -> if (isDirect) {
+                    val found by viewModel.direct.picks.shown.collectAsStateWithLifecycle()
+                    LaunchedEffect(Unit) { viewModel.direct.picks.cameIntoSight() }
+                    DirectSearchPage(
+                        direct = direct,
+                        words = state.searchQuery,
+                        shown = found,
+                        held = whyHeld("direct", state.transferSnapshot?.connected == true, state.config.offlineOnly),
+                        actions = DirectSearchActions(
+                            onWords = viewModel::setDirectSearchWords,
+                            onClear = viewModel::clearDirectSearch,
+                            onSearch = viewModel::searchDirect,
+                            onScope = viewModel.direct::setScope,
+                            onService = viewModel.direct::toggle,
+                            onViewTransfers = viewTransfers,
+                            onBack = viewModel::leaveDirectSearch,
+                        ),
+                        pageEnd = contentPadding.calculateBottomPadding(),
+                        takesBack = !hasOpenOverlay,
+                        onBarHeight = { directBar = it },
+                    )
+                } else SearchScreen(
                     state = state,
                     artAuthority = viewModel.artAuthority,
                     bottomContentPadding = contentPadding,
@@ -582,6 +612,14 @@ private fun MainStudioShell(
                     onOpenRemoteAlbum = { album -> viewModel.openRemoteAlbum(album) },
                     onOpenRemoteArtist = viewModel::openRemoteArtist,
                     onSearchDeepCatalog = viewModel::searchDeepCatalogMusicBrainz,
+                    catalogActions = CatalogActions(
+                        onTryAgain = viewModel::askCatalogAgain,
+                        onMusicBrainz = viewModel::askMusicBrainzInstead,
+                        onDefault = viewModel::askUsualCatalog,
+                        onChooseSource = viewModel::openDirectSearch,
+                        onSettings = { viewModel.setShowSettingsSheet(true) },
+                        onShowAll = { viewModel.setSearchFilter(SearchFilter.ALL) },
+                    ),
                     onOpenMix = viewModel::openMixDetail,
                     onPlayMix = viewModel::playContextualMix,
                 )
@@ -644,7 +682,9 @@ private fun MainStudioShell(
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
                 // The message stands above, so that it never covers or moves what can be taken back.
                 Column(
-                    modifier = Modifier.undoNoticePlace(contentPadding),
+                    modifier = Modifier
+                        .undoNoticePlace(contentPadding)
+                        .padding(bottom = if (isDirect) directBar else 0.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
@@ -1055,6 +1095,11 @@ private fun MainStudioShell(
             onDownloadAlbum = { viewModel.downloadRemoteAlbum(remoteAlbum.album) },
             onDownloadOptions = { viewModel.openDownloadOptions(remoteAlbum.album) },
             onAcquireTrack = viewModel::acquireAndPlayTrack,
+            onTryAgain = viewModel::retryRemoteAlbum,
+            onSettings = {
+                viewModel.closeRemoteAlbum()
+                viewModel.setShowSettingsSheet(true)
+            },
             pickNotice = noticeInSheet,
         )
     } else if (remoteArtist != null) {
@@ -1068,6 +1113,11 @@ private fun MainStudioShell(
             onOpenAlbum = { album ->
                 val currentArtist = remoteArtist.detail?.artist ?: remoteArtist.artist
                 viewModel.openRemoteAlbum(album, returnToArtist = currentArtist)
+            },
+            onTryAgain = viewModel::retryRemoteArtist,
+            onSettings = {
+                viewModel.closeRemoteArtist()
+                viewModel.setShowSettingsSheet(true)
             },
             pickNotice = noticeInSheet,
         )

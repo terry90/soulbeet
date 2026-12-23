@@ -5,6 +5,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -68,6 +69,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -78,6 +81,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -103,9 +108,13 @@ import org.soulbeet.app.formatRemoteAlbumMeta
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.CatalogActions
+import org.soulbeet.app.ui.components.CatalogNotice
+import org.soulbeet.app.ui.components.CatalogPageNotice
 import org.soulbeet.app.ui.components.EqualWidthActions
 import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.SheetList
+import org.soulbeet.app.ui.components.SpokenEnd
 import org.soulbeet.app.ui.components.sheetSection
 import org.soulbeet.app.ui.localizedLabel
 import org.soulbeet.app.ui.components.ArtworkFallbackKind
@@ -114,6 +123,8 @@ import org.soulbeet.app.ui.components.SeamLightBar
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.TrackIndexCell
 import org.soulbeet.app.ui.components.TrackRow
+import org.soulbeet.app.ui.components.catalogSpoken
+import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.app.ui.components.tabIcon
 import org.soulbeet.app.ui.components.tabListPadding
 import org.soulbeet.core.FfiAlbum
@@ -122,6 +133,7 @@ import org.soulbeet.core.FfiOnlineAlbumMatch
 import org.soulbeet.core.FfiOnlineArtistMatch
 import org.soulbeet.core.FfiOnlineTrackMatch
 import org.soulbeet.core.FfiPlaylist
+import org.soulbeet.core.FfiSearchResults
 import org.soulbeet.core.FfiTrack
 import java.util.Locale
 
@@ -152,6 +164,7 @@ fun SearchScreen(
     onOpenRemoteAlbum: (FfiOnlineAlbumMatch) -> Unit,
     onOpenRemoteArtist: (FfiOnlineArtistMatch) -> Unit,
     onSearchDeepCatalog: () -> Unit,
+    catalogActions: CatalogActions,
     onOpenMix: (ContextualMixUi) -> Unit = {},
     onPlayMix: (ContextualMixUi) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -167,6 +180,20 @@ fun SearchScreen(
                 trimmedQuery.startsWith(rq, ignoreCase = true) ||
                 rq.startsWith(trimmedQuery, ignoreCase = true)
             )
+    }
+
+    val catalog = state.catalog
+    // Held back until the library has answered, so that the card never moves.
+    val isWaitingForLibrary = state.isSearching || results == null && catalog.ask == null
+    val catalogEnd = catalog.end(state.searchFilter).takeUnless { isWaitingForLibrary || state.config.offlineOnly }
+    val catalogHeading = remember { FocusRequester() }
+    // A press on the card, whose button goes away once there are rows.
+    var pressedFor by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(catalog, trimmedQuery) {
+        if (pressedFor == null || catalog.isRunning) return@LaunchedEffect
+        val isSame = pressedFor == trimmedQuery
+        pressedFor = null
+        if (isSame && catalogEnd == null) catalogHeading.requestFocusIfPresent()
     }
 
     var queryFocused by remember { mutableStateOf(false) }
@@ -277,6 +304,15 @@ fun SearchScreen(
         }
 
         SeamLightBar(active = state.isSearching)
+        SpokenEnd(
+            catalogSpoken(
+                isWaiting = trimmedQuery.isEmpty() || state.config.offlineOnly || isWaitingForLibrary || catalog.isRunning,
+                end = catalogEnd,
+                found = results?.onlineRows(state.searchFilter) ?: 0,
+                tab = state.searchFilter,
+                query = catalog.ask?.query.orEmpty(),
+            ).takeIf { catalogEnd != null || catalog.outcomes != null },
+        )
     }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
@@ -413,7 +449,7 @@ fun SearchScreen(
                                 results.elapsedMs.toString(),
                                 localTotal.toString(),
                             )
-                            state.isSearchingRemote -> stringResource(
+                            catalog.isRunning -> stringResource(
                                 R.string.android_search_telemetry_searching,
                                 results.elapsedMs.toString(),
                                 localTotal.toString(),
@@ -672,7 +708,9 @@ fun SearchScreen(
                 // =============================================================
                 // Section 2: Remote Catalog (debounced Deezer / MusicBrainz)
                 // =============================================================
-                if (!isWaitingForQueryResults && showCatalog && (state.isSearchingRemote || hasCatalogHits || state.remoteSearchError != null)) {
+                // The card stands for the heading when there are no rows, also while it is asked again.
+                val hasHeading = hasCatalogHits || catalog.isRunning && catalogEnd == null
+                if (!isWaitingForQueryResults && showCatalog && hasHeading) {
                     item(key = "header_remote_catalog") {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             if (hasLibraryHits) {
@@ -694,8 +732,12 @@ fun SearchScreen(
                                         text = stringResource(R.string.android_search_catalog),
                                         style = type.titleMd,
                                         color = colors.textPrimary,
+                                        modifier = Modifier
+                                            .focusRequester(catalogHeading)
+                                            .focusable()
+                                            .semantics { heading() },
                                     )
-                                    results?.remoteProvider?.takeIf { it.isNotBlank() && !state.isSearchingRemote }?.let { provider ->
+                                    results?.remoteProvider?.takeIf { it.isNotBlank() && !catalog.isRunning }?.let { provider ->
                                         Surface(
                                             color = colors.surfaceHigh,
                                             shape = SoulbeetShapes.full,
@@ -711,7 +753,7 @@ fun SearchScreen(
                                     }
                                 }
 
-                                if (state.isSearchingRemote) {
+                                if (catalog.isRunning) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -730,30 +772,11 @@ fun SearchScreen(
                                 }
                             }
 
-                            if (hasCatalogHits && !state.isSearchingRemote) {
+                            if (hasCatalogHits && !catalog.isRunning) {
                                 Text(
                                     text = stringResource(R.string.android_search_catalog_hint),
                                     style = type.bodySm,
                                     color = colors.textMuted,
-                                )
-                            }
-                        }
-                    }
-
-                    if (!state.remoteSearchError.isNullOrBlank() && !state.isSearchingRemote) {
-                        item(key = "remote_search_error") {
-                            Surface(
-                                color = colors.crimsonSurface,
-                                shape = SoulbeetShapes.md,
-                                border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.35f)),
-                            ) {
-                                Text(
-                                    text = state.remoteSearchError,
-                                    style = type.bodySm,
-                                    color = colors.crimsonText,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(14.dp),
                                 )
                             }
                         }
@@ -852,16 +875,20 @@ fun SearchScreen(
                     }
                 }
 
-                // Empty state only when both local and remote have settled with 0 shown results
-                val totalShown = localArtists.size +
-                    localTracks.size +
-                    localAlbums.size +
-                    matchingPlaylists.size +
-                    onlineArtists.size +
-                    onlineTracks.size +
-                    onlineAlbums.size
+                if (catalogEnd != null) {
+                    item(key = "catalog_notice") {
+                        CatalogNotice(
+                            end = catalogEnd,
+                            tab = state.searchFilter,
+                            query = catalog.ask?.query.orEmpty(),
+                            actions = catalogActions.pressing { pressedFor = trimmedQuery },
+                            // With the space between the rows it is 24 below them and 20 below the tabs.
+                            modifier = Modifier.padding(top = if (hasLibraryHits || hasCatalogHits) 10.dp else 6.dp),
+                        )
+                    }
+                }
 
-                if (totalShown == 0 && !state.isSearching && !state.isSearchingRemote) {
+                if (state.config.offlineOnly && !hasLibraryHits && !state.isSearching) {
                     item(key = "no_results") {
                         Surface(
                             color = colors.surface,
@@ -881,7 +908,7 @@ fun SearchScreen(
                 }
 
                 // Deep Catalog MusicBrainz Footer
-                if (showCatalog && !state.isSearchingRemote && results != null) {
+                if (showCatalog && !catalog.isRunning && hasCatalogHits && results != null) {
                     val isMusicBrainz = results.remoteProvider.equals("musicbrainz", ignoreCase = true)
                     item(key = "deep_catalog_footer") {
                         if (results.remoteFallbackUsed || isMusicBrainz) {
@@ -1348,6 +1375,8 @@ internal fun RemoteAlbumDetailSheet(
     onDownloadAlbum: () -> Unit,
     onDownloadOptions: () -> Unit,
     onAcquireTrack: (FfiOnlineTrackMatch) -> Unit,
+    onTryAgain: () -> Unit,
+    onSettings: () -> Unit,
     pickNotice: @Composable () -> Unit = {},
 ) {
     val colors = LocalSoulbeetColors.current
@@ -1674,6 +1703,11 @@ internal fun RemoteAlbumDetailSheet(
             }
 
             when {
+                detail.miss != null -> item(key = "miss") {
+                    val above = Modifier.padding(top = 12.dp)
+                    CatalogPageNotice(detail.miss, album.title, detail.isLoading, onTryAgain, onSettings, above)
+                }
+
                 detail.isLoading -> item {
                     Row(
                         modifier = Modifier
@@ -1692,23 +1726,6 @@ internal fun RemoteAlbumDetailSheet(
                             text = stringResource(R.string.android_search_loading_tracklist),
                             style = type.bodySm,
                             color = colors.textSecondary,
-                        )
-                    }
-                }
-
-                detail.error != null -> item {
-                    Surface(
-                        color = colors.crimsonSurface,
-                        shape = SoulbeetShapes.md,
-                        border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.35f)),
-                    ) {
-                        Text(
-                            text = detail.error,
-                            style = type.bodySm,
-                            color = colors.crimsonText,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
                         )
                     }
                 }
@@ -1750,6 +1767,8 @@ internal fun RemoteArtistDetailSheet(
     onSelectDisambiguationArtist: (FfiOnlineArtistMatch) -> Unit,
     onAcquireTrack: (FfiOnlineTrackMatch) -> Unit,
     onOpenAlbum: (FfiOnlineAlbumMatch) -> Unit,
+    onTryAgain: () -> Unit,
+    onSettings: () -> Unit,
     pickNotice: @Composable () -> Unit = {},
 ) {
     val colors = LocalSoulbeetColors.current
@@ -1826,6 +1845,11 @@ internal fun RemoteArtistDetailSheet(
             }
 
             when {
+                detail.miss != null -> item(key = "miss") {
+                    val above = Modifier.padding(top = 12.dp)
+                    CatalogPageNotice(detail.miss, artist.name, detail.isLoading, onTryAgain, onSettings, above)
+                }
+
                 detail.isLoading -> item {
                     Row(
                         modifier = Modifier
@@ -1844,23 +1868,6 @@ internal fun RemoteArtistDetailSheet(
                             text = stringResource(R.string.android_search_loading_artist),
                             style = type.bodySm,
                             color = colors.textSecondary,
-                        )
-                    }
-                }
-
-                detail.error != null -> item {
-                    Surface(
-                        color = colors.crimsonSurface,
-                        shape = SoulbeetShapes.md,
-                        border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.35f)),
-                    ) {
-                        Text(
-                            text = detail.error,
-                            style = type.bodySm,
-                            color = colors.crimsonText,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
                         )
                     }
                 }
@@ -2003,3 +2010,20 @@ internal fun RemoteArtistDetailSheet(
         }
     }
 }
+
+private fun FfiSearchResults.onlineRows(tab: SearchFilter): Int = when (tab) {
+    SearchFilter.ALL -> onlineTracks.size + onlineAlbums.size + onlineArtists.size
+    SearchFilter.TRACKS -> onlineTracks.size
+    SearchFilter.ALBUMS -> onlineAlbums.size
+    SearchFilter.ARTISTS -> onlineArtists.size
+}
+
+/** The same with [note] before each press. */
+private fun CatalogActions.pressing(note: () -> Unit) = CatalogActions(
+    onTryAgain = { note(); onTryAgain() },
+    onMusicBrainz = { note(); onMusicBrainz() },
+    onDefault = { note(); onDefault() },
+    onChooseSource = onChooseSource,
+    onSettings = onSettings,
+    onShowAll = { note(); onShowAll() },
+)

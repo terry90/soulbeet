@@ -16,6 +16,7 @@ import org.soulbeet.core.FfiPickCard
 import org.soulbeet.core.FfiPickHeading
 import org.soulbeet.core.FfiPickLeftOut
 import org.soulbeet.core.FfiPickMissing
+import org.soulbeet.core.FfiPickNoAnswer
 import org.soulbeet.core.FfiPickQueued
 import org.soulbeet.core.FfiPickReason
 import org.soulbeet.core.FfiPickResult
@@ -101,11 +102,27 @@ internal fun nothingFoundDetail(view: FfiPickView): String? {
         if (others == 0) return null
         return pluralStringResource(R.plurals.search_others_queued, others, others)
     }
-    return when (view.leftOut) {
-        FfiPickLeftOut.LOSSY -> stringResource(R.string.search_lossy_hidden_note)
-        FfiPickLeftOut.NO_DIRECT_SEARCH -> stringResource(R.string.search_no_direct_source)
-        null -> null
+    return whyLeftOut(view)
+}
+
+@Composable
+private fun whyLeftOut(view: FfiPickView): String? = when (view.leftOut) {
+    FfiPickLeftOut.LOSSY -> stringResource(R.string.search_lossy_hidden_note)
+    FfiPickLeftOut.NO_DIRECT_SEARCH -> stringResource(R.string.search_no_direct_source)
+    FfiPickLeftOut.NONE_ON -> stringResource(R.string.search_no_source_on_detail)
+    null -> null
+}
+
+/** Title and sentence of a page where nobody could say whether there are sources. */
+@Composable
+internal fun noAnswerWords(view: FfiPickView, why: FfiPickNoAnswer): Pair<String, String> {
+    val title = when (why) {
+        FfiPickNoAnswer.NONE_ON -> R.string.search_no_source_on
+        FfiPickNoAnswer.NONE_FITS -> R.string.search_no_source_fits
+        FfiPickNoAnswer.TIMED_OUT -> R.string.search_direct_too_long
+        FfiPickNoAnswer.FAILED -> R.string.search_direct_failed
     }
+    return stringResource(title) to (whyLeftOut(view) ?: stringResource(R.string.search_direct_retry))
 }
 
 /** What a source has: the songs, when some are missing, the quality, the size and the speed. */

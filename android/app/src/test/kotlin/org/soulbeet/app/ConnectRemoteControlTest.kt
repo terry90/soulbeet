@@ -38,6 +38,7 @@ import org.soulbeet.core.FfiConnectQueueItem
 import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiDevicePlatform
+import org.soulbeet.core.FfiDirectService
 import org.soulbeet.core.FfiDiscardReply
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiDownloadOutcome
@@ -1709,6 +1710,7 @@ class ConnectRemoteControlTest {
             found: FfiPickFound?,
             listener: SourcePickListener,
         ): SourcePickHandle = picks.open(target, found, listener)
+        override suspend fun directSearchServices(): List<FfiDirectService> = emptyList()
 
         override suspend fun outboxSummary(): FfiOutboxSummary = throw UnsupportedOperationException()
         override suspend fun pendingOutbox(): List<FfiOutboxRow> = emptyList()

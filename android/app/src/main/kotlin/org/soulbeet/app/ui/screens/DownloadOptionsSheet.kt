@@ -110,10 +110,14 @@ import org.soulbeet.app.ui.components.Menu
 import org.soulbeet.app.ui.components.MenuChoice
 import org.soulbeet.app.ui.components.MenuDivider
 import org.soulbeet.app.ui.components.MenuTitle
+import org.soulbeet.app.ui.components.NoticeButton
+import org.soulbeet.app.ui.components.NoticeCard
+import org.soulbeet.app.ui.components.SpokenEnd
 import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.core.FfiPickBar
 import org.soulbeet.core.FfiPickLeftOut
 import org.soulbeet.core.FfiPickMissing
+import org.soulbeet.core.FfiPickNoAnswer
 import org.soulbeet.core.FfiPickSort
 import org.soulbeet.core.FfiPickView
 import org.soulbeet.core.SourcePickHandleInterface
@@ -140,15 +144,13 @@ internal fun DownloadOptionsSheet(
 ) {
     val colors = LocalSoulbeetColors.current
     val isLow = LocalConfiguration.current.run { screenHeightDp < LowWindow * fontScale }
+    val held = whyHeld(shown.of.key, isLive, offlineOnly)
     val details = rememberSaveable(shown.of.key) { mutableStateOf<String?>(null) }
-    // Lost, and not only on its way, once it was there.
-    var wasLive by rememberSaveable(shown.of.key) { mutableStateOf(isLive) }
-    LaunchedEffect(isLive) { if (isLive) wasLive = true }
-    val held = when {
-        offlineOnly -> R.string.search_held_offline
-        wasLive && !isLive -> R.string.search_held_no_connection
-        else -> null
-    }
+    val frame = PickFrame(
+        above = if (isLow) 16.dp else 56.dp,
+        modifier = Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
+        buttons = Modifier.navigationBarsPadding(),
+    )
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -157,45 +159,84 @@ internal fun DownloadOptionsSheet(
         scrimColor = colors.scrim,
     ) {
         FloatingNotice(notice, onDismissNotice)
-        key(shown.of.key) { Page(shown, isLow, held, details, onViewTransfers, onDismiss) }
+        key(shown.of.key) { PickPage(shown, frame, held, onViewTransfers, onDismiss, details) }
     }
 }
 
+/** Why nothing can be searched for or sent now. */
 @Composable
-private fun Page(
-    shown: SourcePickUi,
-    /** The sheet stands higher. */
-    isLow: Boolean,
+@StringRes
+internal fun whyHeld(key: String?, isLive: Boolean, offlineOnly: Boolean): Int? {
+    // Lost, and not only on its way, once it was there.
+    var wasLive by rememberSaveable(key) { mutableStateOf(isLive) }
+    LaunchedEffect(isLive) { if (isLive) wasLive = true }
+    return when {
+        offlineOnly -> R.string.search_held_offline
+        wasLive && !isLive -> R.string.search_held_no_connection
+        else -> null
+    }
+}
+
+/** What differs between the sheet of Download options and the page of Direct search. */
+internal class PickFrame(
+    @StringRes val title: Int = R.string.search_download_options,
+    /** From the page to its edges. */
+    val side: Dp = PageSide,
+    /** What stays in sight above a sheet. */
+    val above: Dp = 0.dp,
+    /** How far the player and the tabs stand in front of the page. The bar ends above them. */
+    val pageEnd: Dp = 0.dp,
+    val modifier: Modifier = Modifier,
+    /** For the buttons of the bar. */
+    val buttons: Modifier = Modifier,
+    val titleFocus: FocusRequester? = null,
+    /** Nothing else is open in front of it. */
+    val takesBack: Boolean = true,
+    /** Below the title, and part of the head. */
+    val controls: (@Composable () -> Unit)? = null,
+    /** Stands where the sources would, before anything was searched for. */
+    val idle: @Composable () -> Unit = {},
+    /** Told how high the bar is, for what stands above it. */
+    val onBarHeight: (Dp) -> Unit = {},
+)
+
+@Composable
+internal fun PickPage(
+    /** Null before anything was searched for. */
+    shown: SourcePickUi?,
+    frame: PickFrame,
     /** Why nothing can be searched for or sent now. */
     @StringRes held: Int?,
-    /** The key of the source whose technical side is shown. */
-    details: MutableState<String?>,
     onViewTransfers: () -> Unit,
     onDismiss: () -> Unit,
+    /** The key of the source whose technical side is shown. */
+    details: MutableState<String?> = rememberSaveable(shown?.of?.key) { mutableStateOf(null) },
 ) {
-    val (of, view, pick) = shown
-    val isOther = view.otherSource != null
-    val hasReason = of.reason != null && !isOther
-    var unavailableOpen by rememberSaveable { mutableStateOf(false) }
-    val hasUnavailable = !isOther && unavailableOpen && !view.searching && view.unavailable.isNotEmpty()
+    val key = shown?.of?.key
+    val now = shown?.view
+    val isOther = now?.otherSource != null
+    val hasReason = shown?.of?.reason != null && !isOther
+    var unavailableOpen by rememberSaveable(key) { mutableStateOf(false) }
+    val hasUnavailable = now != null && !isOther && unavailableOpen && !now.searching && now.unavailable.isNotEmpty()
     // The song that opened the choice of another source.
-    var opener by remember { mutableStateOf<String?>(null) }
-    val leaveOther = { opener = pick.leaveOtherSource() }
-    BackHandler(enabled = isOther, onBack = leaveOther)
+    var opener by remember(key) { mutableStateOf<String?>(null) }
+    val leaveOther = { opener = shown?.pick?.leaveOtherSource() }
+    BackHandler(enabled = isOther && frame.takesBack, onBack = leaveOther)
     val sources = rememberSourceList()
     val otherSources = key(isOther) { rememberSourceList() }
 
-    val title = remember { FocusRequester() }
+    val title = frame.titleFocus ?: remember { FocusRequester() }
     val result = remember { FocusRequester() }
-    var returnTo by remember { mutableStateOf<String?>(null) }
-    var was by remember { mutableStateOf(isOther to view.sending) }
+    var returnTo by remember(key) { mutableStateOf<String?>(null) }
+    val isSending = now?.sending == true
+    var was by remember(key) { mutableStateOf(isOther to isSending) }
     // The one place that moves the focus. An answer can leave the other source as well, and comes first.
-    LaunchedEffect(isOther, view.sending) {
+    LaunchedEffect(key, isOther, isSending) {
         val (wasOther, wasSending) = was
-        was = isOther to view.sending
+        was = isOther to isSending
         returnTo = null
-        val isAnswered = wasSending && !view.sending && view.bar is FfiPickBar.Result
-        val nth = view.cards.indexOfFirst { card -> card.open && card.songs.any { it.key == opener } }
+        val isAnswered = wasSending && !isSending && now?.bar is FfiPickBar.Result
+        val nth = now?.cards.orEmpty().indexOfFirst { card -> card.open && card.songs.any { it.key == opener } }
         when {
             isAnswered -> result.requestFocusIfPresent()
             isOther == wasOther -> {}
@@ -213,34 +254,52 @@ private fun Page(
         }
     }
 
-    val hasBar = isOther || !view.nothingFound
+    val hasBar = now != null && (isOther || !now.nothingFound && now.noAnswer == null)
     val onBack = if (isOther) leaveOther else onDismiss
     PageLayout(
-        Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
-        above = if (isLow) 16.dp else 56.dp,
+        frame,
+        scrollsHead = frame.controls != null && !isOther,
         list = if (isOther) otherSources else sources,
-        head = { Head(view, pick, title, onBack) },
-        words = { if (hasBar) BarWords(view, held, result) },
+        head = { Head(now, shown?.pick, title, frame, onBack) },
+        words = { if (now != null && hasBar) BarWords(now, held, result) },
         buttons = {
-            if (hasBar) {
-                BarButtons(view, pick, isHeld = held != null, onCancel = leaveOther, onViewTransfers = onViewTransfers)
+            if (shown != null && hasBar) {
+                BarButtons(
+                    view = shown.view,
+                    pick = shown.pick,
+                    isHeld = held != null,
+                    onCancel = leaveOther,
+                    onViewTransfers = onViewTransfers,
+                )
             }
         },
     ) { list ->
         LazyColumn(
             state = list.state,
-            contentPadding = PaddingValues(start = PageSide, end = PageSide, bottom = 16.dp),
+            contentPadding = PaddingValues(
+                start = frame.side,
+                end = frame.side,
+                bottom = if (hasBar) 16.dp else 16.dp + frame.pageEnd,
+            ),
             modifier = Modifier.fillMaxSize(),
         ) {
             item(key = "head") {
                 Spacer(Modifier.layout { _, constraints -> layout(constraints.maxWidth, list.headRoom.intValue) {} })
             }
+            if (shown == null) {
+                item(key = "idle") { frame.idle() }
+                return@LazyColumn
+            }
+            val (of, view, pick) = shown
             if (hasReason) {
                 item(key = "reason") { Note(manualReason(of.reason!!), Modifier.padding(top = 4.dp)) }
             }
             item(key = "sources") {
                 when (val missing = view.otherSource) {
-                    null -> SourcesLine(view, unavailableOpen, onToggle = { unavailableOpen = !unavailableOpen })
+                    // The card says it when nobody answered.
+                    null -> if (view.noAnswer == null) {
+                        SourcesLine(view, unavailableOpen, onToggle = { unavailableOpen = !unavailableOpen })
+                    }
                     else -> ForSongs(missing)
                 }
             }
@@ -265,11 +324,14 @@ private fun Page(
                     )
                 }
             }
-            if (view.nothingFound) {
+            val noAnswer = view.noAnswer
+            if (noAnswer != null) {
+                item(key = "missed") { NobodyAnswered(view, noAnswer, held, onSearch = pick::searchAgain) }
+            } else if (view.nothingFound) {
                 item(key = "nothing") { NothingFound(view, held, onSearch = pick::searchAgain) }
             }
             // Below the sources, so that none of them moves when a search ends.
-            if (isOther && (view.searching || view.unavailable.isNotEmpty())) {
+            if (isOther && noAnswer == null && (view.searching || view.unavailable.isNotEmpty())) {
                 item(key = "still") {
                     val above = Modifier.padding(top = if (view.cards.isEmpty() && !view.nothingFound) 0.dp else 12.dp)
                     if (view.searching) Searching(above) else Unavailable(view, held == null, above, pick::askAgain)
@@ -277,7 +339,7 @@ private fun Page(
             }
             if (view.earlier.isNotEmpty()) {
                 item(key = "earlier") {
-                    val above = if (view.nothingFound) 20.dp else 0.dp
+                    val above = if (view.nothingFound || noAnswer != null) 20.dp else 0.dp
                     Note(
                         stringResource(R.string.android_search_previous_matches),
                         Modifier.padding(top = above, bottom = 12.dp),
@@ -287,17 +349,17 @@ private fun Page(
                     EarlierCard(card, Modifier.padding(top = if (card == view.earlier.first()) 0.dp else 12.dp))
                 }
             }
-            if (view.leftOut == FfiPickLeftOut.LOSSY && !view.searching && (isOther || !view.nothingFound)) {
+            if (view.leftOut == FfiPickLeftOut.LOSSY && !view.searching && noAnswer == null && (isOther || !view.nothingFound)) {
                 item(key = "hidden") {
                     Note(stringResource(R.string.search_lossy_hidden_note), Modifier.padding(top = 12.dp))
                 }
             }
-            if (!isOther && !view.searching && !view.nothingFound) {
+            if (!isOther && !view.searching && !view.nothingFound && noAnswer == null) {
                 item(key = "again") { SearchAgain(held == null && !view.sending, onClick = pick::searchAgain) }
             }
         }
     }
-    view.cards.find { it.key == details.value }?.let { SourceDetailsDialog(it, onClose = { details.value = null }) }
+    now?.cards?.find { it.key == details.value }?.let { SourceDetailsDialog(it, onClose = { details.value = null }) }
 }
 
 /** The sources and the room they leave for a head that scrolls with them. */
@@ -329,14 +391,14 @@ private fun rememberSourceList(): SourceList {
 
 /**
  * The bar stands at the lower edge, whatever the page says. The head stands still while two songs
- * fit below it, else it scrolls with the [sources]. Where a window is too low for its text, [words]
- * scroll too, so that all [buttons] and one and a half songs stay in sight.
+ * fit below it, else it scrolls with the [sources], as one that [scrollsHead] always does. Where a
+ * window is too low for its text, [words] scroll too, so that all [buttons] and one and a half songs
+ * stay in sight.
  */
 @Composable
 private fun PageLayout(
-    modifier: Modifier,
-    /** What stays in sight of the page below the sheet. */
-    above: Dp,
+    frame: PickFrame,
+    scrollsHead: Boolean,
     list: SourceList,
     head: @Composable () -> Unit,
     words: @Composable ColumnScope.() -> Unit,
@@ -353,26 +415,28 @@ private fun PageLayout(
                 Box(contentAlignment = Alignment.TopCenter) { HorizontalDivider(color = colors.borderDefault) }
             }
         },
-        { Column(Modifier.verticalScroll(scroll).padding(horizontal = PageSide), content = words) },
-        { Box(Modifier.navigationBarsPadding().padding(horizontal = PageSide)) { buttons() } },
+        { Column(Modifier.verticalScroll(scroll).padding(horizontal = frame.side), content = words) },
+        { Box(frame.buttons.padding(horizontal = frame.side)) { buttons() } },
     )
     // What is scrolled away does not show above the page.
     val clipped = Modifier.graphicsLayer { clip = list.headTop() != 0 }
-    Layout(parts, modifier.then(clipped)) { (heads, lists, grounds, said, actions), constraints ->
+    Layout(parts, frame.modifier.then(clipped)) { (heads, lists, grounds, said, actions), constraints ->
         val width = constraints.maxWidth
         val gap = 12.dp.roundToPx()
-        val height = (constraints.maxHeight - above.roundToPx()).coerceAtLeast(0)
-        val loose = constraints.copy(minWidth = width, minHeight = 0, maxHeight = height)
+        val full = (constraints.maxHeight - frame.above.roundToPx()).coerceAtLeast(0)
+        val loose = constraints.copy(minWidth = width, minHeight = 0, maxHeight = full)
         val top = heads.first().measure(loose)
         // The name of a song, and its state on two lines.
         val song = gap + lineOf(14, 19f) + lineOf(13, 18f) * 2
         val button = actions.first().measure(loose)
         val hasButton = button.height > 0
+        // Without a bar the sources go on behind what is in front of the page.
+        val height = if (hasButton) (full - frame.pageEnd.roundToPx()).coerceAtLeast(0) else full
         val natural = said.first().maxIntrinsicHeight(width)
         val gaps = if (!hasButton) 0 else if (natural > 0) gap * 3 else gap * 2
         val room = height - button.height - gaps
         val leastWords = minOf(natural, lineOf(17, 22f) * 3 / 2)
-        val isStill = room - top.height - leastWords >= song * 2
+        val isStill = !scrollsHead && room - top.height - leastWords >= song * 2
         val songs = if (isStill) top.height + song * 2 else (song * 1.55f).toInt()
         val text = said.first().measure(
             Constraints.fixed(width, (room - songs).coerceIn(leastWords, maxOf(natural, leastWords))),
@@ -381,8 +445,9 @@ private fun PageLayout(
         list.leaveRoom(if (isStill) 0 else top.height)
         val listTop = if (isStill) top.height else 0
         val listed = lists.first().measure(Constraints.fixed(width, (barTop - listTop).coerceAtLeast(0)))
-        val ground = grounds.first().measure(Constraints.fixed(width, (height - barTop).coerceAtLeast(0)))
-        layout(width, height) {
+        val ground = grounds.first().measure(Constraints.fixed(width, (full - barTop).coerceAtLeast(0)))
+        frame.onBarHeight(if (hasButton) (height - barTop).toDp() else 0.dp)
+        layout(width, full) {
             // It comes first for the keyboard, and lies over the room in the list.
             list.headTop()?.let { top.place(0, it, zIndex = 1f) }
             listed.place(0, listTop)
@@ -417,20 +482,39 @@ private fun Note(text: String, modifier: Modifier = Modifier) {
 
 @Composable
 private fun Head(
-    view: FfiPickView,
-    pick: SourcePickHandleInterface,
+    view: FfiPickView?,
+    pick: SourcePickHandleInterface?,
     focus: FocusRequester,
+    frame: PickFrame,
     onBack: () -> Unit,
 ) {
-    val isOther = view.otherSource != null
-    val title = stringResource(if (isOther) R.string.search_choose_other_source else R.string.search_download_options)
+    val isOther = view?.otherSource != null
+    val title = stringResource(if (isOther) R.string.search_choose_other_source else frame.title)
+    // They are for the sources of the page, not for those of a missing song.
+    val hasFilters = view != null && !isOther && (view.cards.isNotEmpty() || view.activeFilters > 0u)
+    Column {
+        TitleRow(title, focus, frame.side, onBack) { room ->
+            if (view != null && pick != null && hasFilters) Filters(view, pick, room)
+        }
+        // They are for the search of the page, not for that of a missing song.
+        if (!isOther) frame.controls?.invoke()
+    }
+}
+
+/** [end] gets the room beside the title. */
+@Composable
+private fun TitleRow(
+    title: String,
+    focus: FocusRequester,
+    side: Dp,
+    onBack: () -> Unit,
+    end: @Composable (Dp) -> Unit,
+) {
     val colors = LocalSoulbeetColors.current
     // A name with a hyphen breaks there, and not inside a word.
     val style = pickText(20, 24f, FontWeight.Bold).copy(letterSpacing = (-0.015).em, hyphens = Hyphens.Auto)
-    // They are for the sources of the page, not for those of a missing song.
-    val hasFilters = !isOther && (view.cards.isNotEmpty() || view.activeFilters > 0u)
     Box(Modifier.fillMaxWidth()) {
-        IconButton(onClick = onBack, modifier = Modifier.offset(x = 3.33.dp).size(48.dp)) {
+        IconButton(onClick = onBack, modifier = Modifier.offset(x = side - 16.67.dp).size(48.dp)) {
             Icon(
                 imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
                 contentDescription = stringResource(R.string.modal_back),
@@ -438,7 +522,7 @@ private fun Head(
                 modifier = Modifier.size(22.dp),
             )
         }
-        BoxWithConstraints(Modifier.padding(start = 46.dp, end = PageSide)) {
+        BoxWithConstraints(Modifier.padding(start = side + 26.dp, end = side)) {
             val room = maxWidth
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -455,10 +539,7 @@ private fun Head(
                         .focusable()
                         .semantics { heading() },
                 )
-                if (hasFilters) {
-                    val titleWidth = measured(title, style)
-                    Filters(view, pick, room = room - titleWidth - 8.dp)
-                }
+                end(room - measured(title, style) - 8.dp)
             }
         }
     }
@@ -687,6 +768,24 @@ internal fun WordButton(word: String, name: String, enabled: Boolean = true, onC
             color = LocalSoulbeetColors.current.textSecondary,
             softWrap = false,
         )
+    }
+}
+
+/** Nobody could say whether there are sources, which is not the same as none. */
+@Composable
+private fun NobodyAnswered(view: FfiPickView, why: FfiPickNoAnswer, @StringRes held: Int?, onSearch: () -> Unit) {
+    val (title, detail) = noAnswerWords(view, why)
+    // With another source to choose the button is in the bar.
+    val button = NoticeButton.TryAgain(view.searching, onSearch).takeIf { view.otherSource == null }
+    Box {
+        NoticeCard(
+            title = title,
+            detail = detail,
+            isAway = true,
+            button = button,
+            held = held?.takeIf { button != null }?.let { stringResource(it) },
+        )
+        SpokenEnd("$title. $detail".takeUnless { view.searching })
     }
 }
 

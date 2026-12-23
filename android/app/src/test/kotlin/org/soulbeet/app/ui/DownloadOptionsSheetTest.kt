@@ -85,6 +85,7 @@ import org.soulbeet.core.FfiPickBar
 import org.soulbeet.core.FfiPickHeading
 import org.soulbeet.core.FfiPickLeftOut
 import org.soulbeet.core.FfiPickMissing
+import org.soulbeet.core.FfiPickNoAnswer
 import org.soulbeet.core.FfiPickService
 import org.soulbeet.core.FfiPickSongState
 import org.soulbeet.core.FfiPickView
@@ -296,6 +297,22 @@ class DownloadOptionsSheetTest {
         compose.onNodeWithText("Driftwood Codes").assertIsDisplayed()
         button("Download").assertDoesNotExist()
         button("Search again").assertHeightIsAtLeast(48.dp).performClick()
+        assertEquals(listOf("search"), pick.asked)
+    }
+
+    @Test
+    fun servicesThatDidNotAnswerAreNotToldAsNothing() {
+        val missed = pickView(emptyList(), noAnswer = FfiPickNoAnswer.TIMED_OUT)
+        show(missed)
+        compose.saveScreen("options-no-answer")
+        compose.onNodeWithText("Sources took too long").assertIsDisplayed()
+        compose.onNodeWithText("No results found").assertDoesNotExist()
+        button("Try again").assertHeightIsAtLeast(48.dp).performClick()
+        assertEquals(listOf("search"), pick.asked)
+        // The card stays while they are asked again, and takes no second press.
+        turnTo(missed.copy(searching = true))
+        compose.mainClock.autoAdvance = false
+        button("Try again").performClick()
         assertEquals(listOf("search"), pick.asked)
     }
 

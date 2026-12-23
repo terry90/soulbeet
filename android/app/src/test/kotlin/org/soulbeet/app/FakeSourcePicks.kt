@@ -8,6 +8,7 @@ import org.soulbeet.core.FfiPickFound
 import org.soulbeet.core.FfiPickHeading
 import org.soulbeet.core.FfiPickLeftOut
 import org.soulbeet.core.FfiPickMissing
+import org.soulbeet.core.FfiPickNoAnswer
 import org.soulbeet.core.FfiPickQueued
 import org.soulbeet.core.FfiPickReason
 import org.soulbeet.core.FfiPickResult
@@ -135,6 +136,7 @@ internal fun pickView(
     searching: Boolean = false,
     nothingFound: Boolean = false,
     leftOut: FfiPickLeftOut? = null,
+    noAnswer: FfiPickNoAnswer? = null,
     service: String? = null,
     activeFilters: Int = 0,
     earlier: List<FfiPickCard> = emptyList(),
@@ -143,6 +145,7 @@ internal fun pickView(
     hasOpenSongs: Boolean = sending || bar is FfiPickBar.Result,
 ) = FfiPickView(
     otherSource = otherSource, searching = searching, nothingFound = nothingFound, leftOut = leftOut,
+    noAnswer = noAnswer,
     sources = sources.toUInt(), unavailable = unavailable, asked = listOf("Soulseek", "Internet Archive", "Qobuz"),
     hasOpenSongs = hasOpenSongs, sort = FfiPickSort.BEST_MATCH, service = service,
     services = listOf(FfiPickService("slskd", "Soulseek", 1u), FfiPickService("archive", "Internet Archive", 1u)),

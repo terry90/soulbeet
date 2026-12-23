@@ -45,12 +45,25 @@ sealed interface PickNotice {
     data class Missing(val result: FfiPickResult) : PickNotice
 }
 
+/** The last word of all pages, since there is one place for it. */
+internal class PickNotices {
+    val shown = MutableStateFlow<PickNotice?>(null)
+
+    /** The key of the page it is from. */
+    var of: String? = null
+}
+
 private const val STILL_IN_SIGHT_MS = 1_000L
 
 /** The Download options pages. One that is put away comes back as it was. */
 class SourcePicks internal constructor(
     /** Runs on the main thread, as does everything here. */
     private val scope: CoroutineScope,
+    /** A page stays open once everything is queued. */
+    private val stays: Boolean = false,
+    /** Whether the page that is open can be seen. */
+    private val isInSight: () -> Boolean = { true },
+    private val notices: PickNotices = PickNotices(),
     private val onQueued: (SourcePickFor, FfiPickQueued) -> Unit,
 ) {
     private inner class Page(val of: SourcePickFor) : SourcePickListener {
@@ -64,21 +77,19 @@ class SourcePicks internal constructor(
             scope.launch {
                 if (pages[of.key] !== this@Page) return@launch
                 val bar = pick.view().bar
-                when {
-                    queued != null -> {
-                        drop(this@Page)
-                        tell(PickNotice.Queued(queued))
-                        onQueued(of, queued)
-                    }
-                    isShown() -> show()
-                    bar is FfiPickBar.Result -> tell(PickNotice.Missing(bar.result))
+                if (queued != null && !stays) drop(this@Page) else if (isShown()) show()
+                if (queued != null) {
+                    tell(PickNotice.Queued(queued))
+                    onQueued(of, queued)
+                } else if (bar is FfiPickBar.Result && !(isShown() && isInSight())) {
+                    tell(PickNotice.Missing(bar.result))
                 }
             }
         }
 
         private fun tell(news: PickNotice) {
-            noticeOf = of.key
-            currentNotice.value = news
+            notices.of = of.key
+            notices.shown.value = news
         }
 
         private fun isShown() = pages[of.key] === this && current.value?.of == of
@@ -93,12 +104,10 @@ class SourcePicks internal constructor(
 
     private val pages = mutableMapOf<String, Page>()
     private val current = MutableStateFlow<SourcePickUi?>(null)
-    private val currentNotice = MutableStateFlow<PickNotice?>(null)
-    private var noticeOf: String? = null
 
     /** The page in sight. */
     val shown: StateFlow<SourcePickUi?> = current.asStateFlow()
-    val notice: StateFlow<PickNotice?> = currentNotice.asStateFlow()
+    val notice: StateFlow<PickNotice?> = notices.shown.asStateFlow()
 
     /** A page that opens [byItself] starts anew, and never takes the place of one in sight. */
     internal fun open(core: CoreClient, of: SourcePickFor, byItself: Boolean = false) {
@@ -113,9 +122,13 @@ class SourcePicks internal constructor(
             it.pick = core.openSourcePick(of.target, found, it)
             pages[of.key] = it
         }
-        // The page says it itself.
-        if (noticeOf == of.key) dismissNotice()
         page.show()
+        cameIntoSight()
+    }
+
+    /** What a message said of the page is on the page itself. */
+    internal fun cameIntoSight() {
+        if (notices.of == current.value?.of?.key) dismissNotice()
     }
 
     fun hide() {
@@ -123,7 +136,7 @@ class SourcePicks internal constructor(
     }
 
     fun dismissNotice() {
-        currentNotice.value = null
+        notices.shown.value = null
     }
 
     private fun drop(page: Page) {
@@ -140,7 +153,7 @@ class SourcePicks internal constructor(
 
     internal fun clear() {
         pages.values.toList().forEach(::drop)
-        currentNotice.value = null
+        notices.shown.value = null
     }
 }
 
@@ -171,4 +184,5 @@ internal fun AppUiState.downloading(of: SourcePickFor, songs: FfiPickQueued): Ap
                 )
                 ),
         )
+        is FfiPickTarget.Words -> this
     }

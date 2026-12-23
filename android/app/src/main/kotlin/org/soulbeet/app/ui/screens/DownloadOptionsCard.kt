@@ -389,7 +389,7 @@ private fun SongColumns(
 }
 
 @Composable
-private fun TickBox(state: ToggleableState, isLocked: Boolean) {
+internal fun TickBox(state: ToggleableState, isLocked: Boolean) {
     val colors = LocalSoulbeetColors.current
     val shape = SoulbeetShapes.xs
     Box(

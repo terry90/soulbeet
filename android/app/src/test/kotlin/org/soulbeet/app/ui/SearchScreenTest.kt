@@ -36,8 +36,10 @@ import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.CultureSteeringOption
+import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.theme.BeetCanvas
 import org.soulbeet.app.theme.SoulbeetTheme
+import org.soulbeet.app.ui.components.CatalogActions
 import org.soulbeet.app.ui.screens.SearchScreen
 import java.io.File
 
@@ -51,6 +53,7 @@ class SearchScreenTest {
     private val query = mutableStateOf("")
     private var mixes = emptyList<ContextualMixUi>()
     private val opened = mutableListOf<String>()
+    private var offlineOnly = false
     private lateinit var view: View
     private val list
         get() = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
@@ -60,7 +63,11 @@ class SearchScreenTest {
             SoulbeetTheme {
                 view = LocalView.current
                 SearchScreen(
-                    state = AppUiState(searchQuery = query.value, contextualMixes = mixes),
+                    state = AppUiState(
+                        searchQuery = query.value,
+                        contextualMixes = mixes,
+                        config = PersistedAppConfig(offlineOnly = offlineOnly),
+                    ),
                     artAuthority = "test",
                     bottomContentPadding = PaddingValues(bottom = inset.value),
                     onQueryChange = { query.value = it },
@@ -69,6 +76,7 @@ class SearchScreenTest {
                     onOpenAlbum = {}, onOpenArtist = {}, onOpenPlaylist = {},
                     onAcquireTrack = {}, onOpenRemoteAlbum = {}, onOpenRemoteArtist = {},
                     onSearchDeepCatalog = {},
+                    catalogActions = CatalogActions({}, {}, {}, {}, {}, {}),
                     onOpenMix = { opened += "open ${it.slug}" },
                     onPlayMix = { opened += "play ${it.slug}" },
                     modifier = Modifier.height(height),
@@ -97,6 +105,7 @@ class SearchScreenTest {
     fun wideShortWindowsKeepFiltersBesideTheQuery() {
         inset.value = 196.dp
         query.value = "Moon"
+        offlineOnly = true
         showSearch()
         val field = compose.onNode(hasSetTextAction()).fetchSemanticsNode().boundsInRoot
         val filter = compose.onNodeWithText("Tracks").fetchSemanticsNode().boundsInRoot
@@ -110,6 +119,7 @@ class SearchScreenTest {
     fun filtersAndLastResultScrollAboveThePlayerInShortWindows() {
         inset.value = 224.dp
         query.value = "Moon"
+        offlineOnly = true
         showSearch()
         val panelTop = list.fetchSemanticsNode().boundsInRoot.bottom - with(compose.density) { inset.value.toPx() }
         list.performSemanticsAction(SemanticsActions.ScrollBy) { scroll ->

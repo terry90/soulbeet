@@ -171,6 +171,14 @@ On Android, reopening the app brings back the phone's queue and your place in th
 - Tap the phone's name or **Use local** to return to that queue. The other player keeps playing until you start playback on your phone.
 - **Play here** and **Play on this phone** bring the active device's queue to your phone, replacing the phone's queue. **Transfer** sends the current queue to another device.
 
+### When the catalog does not answer
+
+Search asks Deezer, and MusicBrainz when Deezer has nothing or is down. One card says how that ended, on the web, in the desktop app and on Android: the catalog could not be reached, it took longer than 12 seconds, no server is connected, it has no matches, or you already own them all. Songs from your library stay above it and play as usual.
+
+- **Try again** sends the same words to the same catalog once.
+- **Search MusicBrainz** appears only when MusicBrainz has not been asked yet.
+- **Choose a source** opens **Direct search** with your words. It looks for files by artist, album, track or filename without the catalog, in the services you tick, once you press **Search sources**. When some services do not answer, the files of the others stay, and **Try again** asks only the missing ones.
+
 ### 1-Tap Acquire & Play and quality upgrades
 
 From Studio Search, clicking play on a track you do not yet own runs the 1-tap Acquire & Play flow:

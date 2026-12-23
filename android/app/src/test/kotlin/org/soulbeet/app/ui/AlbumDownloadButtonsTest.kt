@@ -71,6 +71,8 @@ class AlbumDownloadButtonsTest {
                     onDownloadAlbum = { asked += "album" },
                     onDownloadOptions = { asked += "options" },
                     onAcquireTrack = {},
+                    onTryAgain = {},
+                    onSettings = {},
                     pickNotice = { PickNoticePopup(notice, onViewTransfers = {}, onDismiss = {}) },
                 )
             }

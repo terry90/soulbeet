@@ -70,6 +70,25 @@ class SourcePicksTest {
     }
 
     @Test
+    fun `a page that stays keeps its sources once every song is queued`() = test { _ ->
+        var isInSight = true
+        val picks = SourcePicks(this, stays = true, isInSight = { isInSight }) { of, songs -> queued += of.key to songs }
+        picks.open(core, driftwood)
+        pages[0].answers(oneNotShared, allQueued)
+        runCurrent()
+        assertEquals(oneNotShared, picks.shown.value?.view)
+        assertEquals(PickNotice.Queued(allQueued), picks.notice.value)
+        assertEquals(listOf("driftwood" to allQueued), queued)
+
+        isInSight = false
+        pages[0].answers(oneNotShared)
+        runCurrent()
+        assertTrue("open, but in another tab", picks.notice.value is PickNotice.Missing)
+        picks.cameIntoSight()
+        assertNull(picks.notice.value)
+    }
+
+    @Test
     fun `a song without a source stays on the page and gives no message`() = test { picks ->
         picks.open(core, driftwood)
         pages[0].answers(oneNotShared)

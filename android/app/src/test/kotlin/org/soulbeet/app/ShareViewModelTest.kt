@@ -33,6 +33,7 @@ import org.soulbeet.core.FfiCacheStats
 import org.soulbeet.core.FfiClientBootstrap
 import org.soulbeet.core.FfiConnectCommand
 import org.soulbeet.core.FfiConnectState
+import org.soulbeet.core.FfiDirectService
 import org.soulbeet.core.FfiDiscardReply
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiDownloadOutcome
@@ -1040,6 +1041,7 @@ class ShareViewModelTest {
             found: FfiPickFound?,
             listener: SourcePickListener,
         ): SourcePickHandle = throw UnsupportedOperationException()
+        override suspend fun directSearchServices(): List<FfiDirectService> = emptyList()
 
         override suspend fun outboxSummary(): FfiOutboxSummary = FfiOutboxSummary(0uL, 0uL, null, null)
         override suspend fun pendingOutbox(): List<FfiOutboxRow> = emptyList()

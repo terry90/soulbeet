@@ -34,6 +34,8 @@ import org.soulbeet.app.ui.components.normalizeMixSlug
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.app.ui.components.seasonalHeroScrimSpec
 import org.soulbeet.core.FfiAudioQualityProfile
+import org.soulbeet.core.FfiCatalogOutcome
+import org.soulbeet.core.FfiCatalogOutcomes
 import org.soulbeet.core.FfiPlaylist
 import org.soulbeet.core.FfiTrackSort
 
@@ -864,6 +866,7 @@ class FormattingAndThemeTest {
             tracks = listOf(remoteTrack),
             albums = emptyList(),
             artists = emptyList(),
+            outcomes = FfiCatalogOutcome.FOUND.let { found -> FfiCatalogOutcomes(found, found, found, found) },
         )
 
         // Local arrives first, then remote merges in while keeping local tracks.

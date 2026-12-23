@@ -125,6 +125,7 @@ import org.soulbeet.core.FfiClientBootstrap
 import org.soulbeet.core.FfiNavidromeCredentials
 import org.soulbeet.core.FfiAutoDownloadEvent
 import org.soulbeet.core.FfiCacheStats
+import org.soulbeet.core.FfiCatalogMiss
 import org.soulbeet.core.FfiConnectCommand
 import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectRepeatMode
@@ -356,7 +357,8 @@ data class RemoteAlbumDetailUi(
     val album: FfiOnlineAlbumMatch,
     val tracks: List<FfiOnlineTrackMatch> = emptyList(),
     val isLoading: Boolean = true,
-    val error: String? = null,
+    /** Why the songs are not there. It stays while they are asked for again. */
+    val miss: CatalogTrouble? = null,
     val isDownloading: Boolean = false,
     val downloadMessage: String? = null,
     val downloadIsError: Boolean = false,
@@ -367,7 +369,8 @@ data class RemoteArtistDetailUi(
     val artist: FfiOnlineArtistMatch,
     val detail: FfiRemoteArtistDetail? = null,
     val isLoading: Boolean = true,
-    val error: String? = null,
+    /** Why the page is empty. It stays while the artist is asked for again. */
+    val miss: CatalogTrouble? = null,
 )
 
 sealed interface TrackAcquireState {
@@ -705,8 +708,7 @@ data class AppUiState(
     val searchFilter: SearchFilter = SearchFilter.ALL,
     val searchResults: FfiSearchResults? = null,
     val isSearching: Boolean = false,
-    val isSearchingRemote: Boolean = false,
-    val remoteSearchError: String? = null,
+    val catalog: CatalogSearch = CatalogSearch(),
     val trackAcquireStates: Map<String, TrackAcquireState> = emptyMap(),
     val ownedRemoteTrackIds: Map<String, String> = emptyMap(),
     val albumDownloadStates: Map<String, AlbumDownloadState> = emptyMap(),
@@ -1242,7 +1244,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val acquireRequestJobs = ConcurrentHashMap<String, Job>()
     private val localAcquireRequestIds = ConcurrentHashMap.newKeySet<String>()
     private val pendingAutoDownloadEvents = ConcurrentHashMap<String, MutableList<BufferedAutoDownloadEvent>>()
-    val sourcePicks = SourcePicks(viewModelScope) { of, songs -> _uiState.update { it.downloading(of, songs) } }
+    private val pickNotices = PickNotices()
+    val sourcePicks = SourcePicks(viewModelScope, notices = pickNotices) { of, songs ->
+        _uiState.update { it.downloading(of, songs) }
+    }
+    val direct = DirectSearch(
+        scope = viewModelScope,
+        dispatcher = { ioDispatcher },
+        core = { coreClientProvider() },
+        isInFront = { _uiState.value.selectedTab == AppTab.SEARCH },
+        notices = pickNotices,
+    )
     private var lastForegroundedAtMs: Long = System.currentTimeMillis()
     private var lastObservedDomainRefreshEpoch: Long = 0L
     private var lastObservedNotificationsRefreshEpoch: Long = 0L
@@ -1865,6 +1877,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         remotePositionTickerJob?.cancel()
         remotePositionTickerJob = null
         sourcePicks.clear()
+        direct.clear()
         undoHost.flush()
         linkDeviceController.close()
         SoulbeetMediaRepository.shared.setRemoteControlling(false)
@@ -2151,6 +2164,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             localAcquireRequestIds.clear()
             pendingAutoDownloadEvents.clear()
             sourcePicks.clear()
+            direct.clear()
             lastObservedDomainRefreshEpoch = 0L
             lastObservedNotificationsRefreshEpoch = 0L
             pendingShareRoute = null
@@ -2405,6 +2419,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             localAcquireRequestIds.clear()
             pendingAutoDownloadEvents.clear()
             sourcePicks.clear()
+            direct.clear()
             discoveryMetaJob?.cancel()
             discoveryMetaJob = null
             discoverRefreshJob?.cancel()
@@ -2471,8 +2486,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 stoppingTransfers = if (next) emptySet() else state.stoppingTransfers,
                 transferRefusals = if (next) emptyMap() else state.transferRefusals,
                 discardReview = if (next) null else state.discardReview,
-                isSearchingRemote = if (next) false else state.isSearchingRemote,
-                remoteSearchError = if (next) null else state.remoteSearchError,
+                catalog = if (next) CatalogSearch() else state.catalog,
                 remoteAlbumDetail = if (next) null else state.remoteAlbumDetail,
                 remoteArtistDetail = if (next) null else state.remoteArtistDetail,
                 trackAcquireStates = if (next) emptyMap() else state.trackAcquireStates,
@@ -7205,6 +7219,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // =========================================================================
 
     fun onSearchQueryChanged(query: String) {
+        direct.leave()
         val trimmed = query.trim()
         if (trimmed.isEmpty()) {
             localSearchJob?.cancel()
@@ -7216,8 +7231,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     searchQuery = query,
                     searchResults = null,
                     isSearching = false,
-                    isSearchingRemote = false,
-                    remoteSearchError = null,
+                    catalog = CatalogSearch(),
                 )
             }
             return
@@ -7232,6 +7246,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun submitSearch(query: String = _uiState.value.searchQuery) {
+        direct.leave()
         val trimmed = query.trim()
         if (trimmed.isEmpty()) {
             localSearchJob?.cancel()
@@ -7243,8 +7258,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     searchQuery = trimmed,
                     searchResults = null,
                     isSearching = false,
-                    isSearchingRemote = false,
-                    remoteSearchError = null,
+                    catalog = CatalogSearch(),
                 )
             }
             return
@@ -7267,6 +7281,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(searchFilter = filter) }
     }
 
+    /** Opens Direct search with the words of Search. */
+    fun openDirectSearch() {
+        if (_uiState.value.config.offlineOnly) return
+        direct.open()
+    }
+
+    /** What is typed on the page of Direct search is not for the catalog. */
+    fun setDirectSearchWords(words: String) {
+        _uiState.update { it.copy(searchQuery = words) }
+        direct.typed()
+    }
+
+    fun clearDirectSearch() {
+        setDirectSearchWords("")
+        direct.search("")
+    }
+
+    fun searchDirect() = direct.search(_uiState.value.searchQuery)
+
+    /** Back with the same words Search still has what was found for them. */
+    fun leaveDirectSearch() {
+        direct.leave()
+        val state = _uiState.value
+        val asked = state.catalog.ask?.query.orEmpty()
+        if (asked != state.searchQuery.trim()) onSearchQueryChanged(state.searchQuery)
+    }
+
     fun searchDeepCatalogMusicBrainz() {
         val trimmed = _uiState.value.searchQuery.trim()
         if (trimmed.isEmpty()) return
@@ -7274,11 +7315,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             showNotice("Connect online to search MusicBrainz")
             return
         }
+        askCatalog(_uiState.value.catalog.begin(CatalogAsk(trimmed, MUSICBRAINZ)))
+    }
+
+    /** Puts the same words to the same catalog. */
+    fun askCatalogAgain() {
+        _uiState.value.catalog.again()?.let(::askCatalog)
+    }
+
+    fun askMusicBrainzInstead() {
+        _uiState.value.catalog.askMusicBrainz()?.let(::askCatalog)
+    }
+
+    /** Puts the words to the usual catalog after MusicBrainz alone was asked. */
+    fun askUsualCatalog() {
+        val catalog = _uiState.value.catalog
+        catalog.ask?.takeIf { !catalog.isRunning }?.let { askCatalog(catalog.begin(CatalogAsk(it.query))) }
+    }
+
+    /** What was on its way before has no place to land any more. */
+    private fun askCatalog(next: CatalogSearch, delayMs: Long = 0L) {
+        val ask = next.running ?: return
         remoteSearchJob?.cancel()
-        val rGen = remoteSearchGen.incrementAndGet()
-        _uiState.update { it.copy(isSearchingRemote = true, remoteSearchError = null) }
+        val gen = remoteSearchGen.incrementAndGet()
+        _uiState.update { it.copy(catalog = next) }
         remoteSearchJob = viewModelScope.launch {
-            runRemoteSearch(query = trimmed, provider = "musicbrainz", gen = rGen, isOfflineOnly = false)
+            if (delayMs > 0L) delay(delayMs)
+            runRemoteSearch(ask, gen)
         }
     }
 
@@ -7292,7 +7355,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         localSearchJob?.cancel()
         remoteSearchJob?.cancel()
         val lGen = localSearchGen.incrementAndGet()
-        val rGen = remoteSearchGen.incrementAndGet()
+        remoteSearchGen.incrementAndGet()
 
         _uiState.update { state ->
             val prevResults = state.searchResults
@@ -7303,22 +7366,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             val nextResults = when {
                 !keepPreviousResults -> null
-                isOfflineOnly -> prevResults.copy(
-                    offlineOnly = true,
-                    onlineTracks = emptyList(),
-                    onlineAlbums = emptyList(),
-                    onlineArtists = emptyList(),
-                    remoteProvider = null,
-                    remoteFallbackUsed = false,
-                )
+                isOfflineOnly -> prevResults.withoutCatalog().copy(offlineOnly = true)
                 else -> prevResults
             }
             state.copy(
                 searchQuery = displayQuery ?: state.searchQuery,
                 searchResults = nextResults,
                 isSearching = true,
-                isSearchingRemote = !isOfflineOnly,
-                remoteSearchError = null,
+                catalog = if (isOfflineOnly) CatalogSearch() else state.catalog.begin(CatalogAsk(query)),
             )
         }
 
@@ -7327,12 +7382,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             runLocalSearch(query = query, gen = lGen, isOfflineOnly = isOfflineOnly)
         }
 
-        if (!isOfflineOnly) {
-            remoteSearchJob = viewModelScope.launch {
-                if (remoteDelayMs > 0L) delay(remoteDelayMs)
-                runRemoteSearch(query = query, provider = null, gen = rGen, isOfflineOnly = false)
-            }
-        }
+        if (!isOfflineOnly) askCatalog(_uiState.value.catalog, remoteDelayMs)
     }
 
     private suspend fun runLocalSearch(query: String, gen: Long, isOfflineOnly: Boolean) {
@@ -7352,9 +7402,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } catch (_: Exception) {
             null
         }
-        if (localSearchGen.get() != gen || !_uiState.value.searchQuery.trim().equals(query, ignoreCase = true)) {
-            return
-        }
+        if (localSearchGen.get() != gen) return
         _uiState.update { state ->
             state.copy(
                 searchResults = if (local != null) {
@@ -7371,47 +7419,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun runRemoteSearch(query: String, provider: String?, gen: Long, isOfflineOnly: Boolean) {
-        val core = SoulbeetCoreProvider.getOrNull()
-        if (core == null || isOfflineOnly) {
-            if (remoteSearchGen.get() == gen) {
-                _uiState.update { it.copy(isSearchingRemote = false) }
-            }
-            return
-        }
+    private suspend fun runRemoteSearch(ask: CatalogAsk, gen: Long) {
         try {
+            val core = coreClientProvider() ?: throw FfiCatalogMiss.Failed(false)
             val remote = withContext(ioDispatcher) {
-                core.searchRemote(query = query, provider = provider, limit = 20u)
+                core.searchRemote(query = ask.query, provider = ask.provider, limit = 20u)
             }
-            if (remoteSearchGen.get() != gen || !_uiState.value.searchQuery.trim().equals(query, ignoreCase = true)) {
-                return
-            }
+            if (remoteSearchGen.get() != gen) return
             val resolvedOwned = withContext(ioDispatcher) {
                 resolveOwnedRemoteTracks(core, remote.tracks, _uiState.value.searchResults?.localTracks.orEmpty())
             }
-            if (remoteSearchGen.get() != gen || !_uiState.value.searchQuery.trim().equals(query, ignoreCase = true)) {
-                return
-            }
+            if (remoteSearchGen.get() != gen) return
             _uiState.update { state ->
                 state.copy(
                     searchResults = mergeRemoteCatalogResults(
                         current = state.searchResults,
-                        query = query,
+                        query = ask.query,
                         remote = remote,
                     ),
                     ownedRemoteTrackIds = state.ownedRemoteTrackIds + resolvedOwned,
-                    isSearchingRemote = false,
-                    remoteSearchError = null,
+                    catalog = state.catalog.answered(remote.outcomes),
                 )
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (remoteSearchGen.get() != gen) return
-            _uiState.update {
-                it.copy(
-                    isSearchingRemote = false,
-                    remoteSearchError = e.localizedMessage ?: "Catalog search failed",
+            _uiState.update { state ->
+                val catalog = state.catalog.missed(catalogMiss(e))
+                state.copy(
+                    catalog = catalog,
+                    // Rows of other words go with them.
+                    searchResults = when (catalog.outcomes) {
+                        null -> state.searchResults?.withoutCatalog()
+                        else -> state.searchResults
+                    },
                 )
             }
         }
@@ -7422,38 +7464,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             showNotice("Connect online to view catalog album")
             return
         }
+        _uiState.update {
+            it.copy(remoteAlbumDetail = RemoteAlbumDetailUi(album = album, returnToArtist = returnToArtist))
+        }
+        loadRemoteAlbum(album)
+    }
+
+    fun retryRemoteAlbum() {
+        val shown = _uiState.value.remoteAlbumDetail?.takeUnless { it.isLoading } ?: return
+        _uiState.update { it.copy(remoteAlbumDetail = shown.copy(isLoading = true)) }
+        loadRemoteAlbum(shown.album)
+    }
+
+    private fun loadRemoteAlbum(album: FfiOnlineAlbumMatch) {
         remoteAlbumJob?.cancel()
         val gen = remoteAlbumGen.incrementAndGet()
-        _uiState.update {
-            it.copy(
-                remoteAlbumDetail = RemoteAlbumDetailUi(
-                    album = album,
-                    tracks = emptyList(),
-                    isLoading = true,
-                    error = null,
-                    isDownloading = false,
-                    downloadMessage = null,
-                    downloadIsError = false,
-                    returnToArtist = returnToArtist,
-                ),
-            )
-        }
         remoteAlbumJob = viewModelScope.launch {
-            val core = SoulbeetCoreProvider.getOrNull()
-            if (core == null) {
-                if (remoteAlbumGen.get() == gen) {
-                    _uiState.update { state ->
-                        state.copy(
-                            remoteAlbumDetail = state.remoteAlbumDetail?.copy(
-                                isLoading = false,
-                                error = "Still connecting to your library. Try again in a moment.",
-                            ),
-                        )
-                    }
-                }
-                return@launch
-            }
             try {
+                val core = coreClientProvider() ?: throw FfiCatalogMiss.Failed(false)
                 val detail: FfiRemoteAlbumDetail = withContext(ioDispatcher) {
                     core.getRemoteAlbum(album.id)
                 }
@@ -7469,7 +7497,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             album = detail.album,
                             tracks = detail.tracks,
                             isLoading = false,
-                            error = null,
+                            miss = null,
                         ),
                         ownedRemoteTrackIds = state.ownedRemoteTrackIds + ownedTracks,
                     )
@@ -7483,7 +7511,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     state.copy(
                         remoteAlbumDetail = current.copy(
                             isLoading = false,
-                            error = e.localizedMessage ?: "Failed to load album tracks",
+                            miss = catalogMiss(e).trouble,
                         ),
                     )
                 }
@@ -7669,35 +7697,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         remoteAlbumJob?.cancel()
         remoteAlbumGen.incrementAndGet()
+        _uiState.update {
+            it.copy(remoteAlbumDetail = null, remoteArtistDetail = RemoteArtistDetailUi(artist = artist))
+        }
+        loadRemoteArtist(artist)
+    }
+
+    fun retryRemoteArtist() {
+        val shown = _uiState.value.remoteArtistDetail?.takeUnless { it.isLoading } ?: return
+        _uiState.update { it.copy(remoteArtistDetail = shown.copy(isLoading = true)) }
+        loadRemoteArtist(shown.artist)
+    }
+
+    private fun loadRemoteArtist(artist: FfiOnlineArtistMatch) {
         remoteArtistJob?.cancel()
         val gen = remoteArtistGen.incrementAndGet()
-        _uiState.update {
-            it.copy(
-                remoteAlbumDetail = null,
-                remoteArtistDetail = RemoteArtistDetailUi(
-                    artist = artist,
-                    detail = null,
-                    isLoading = true,
-                    error = null,
-                ),
-            )
-        }
         remoteArtistJob = viewModelScope.launch {
-            val core = coreClientProvider()
-            if (core == null) {
-                if (remoteArtistGen.get() == gen) {
-                    _uiState.update { state ->
-                        state.copy(
-                            remoteArtistDetail = state.remoteArtistDetail?.copy(
-                                isLoading = false,
-                                error = "Still connecting to your library. Try again in a moment.",
-                            ),
-                        )
-                    }
-                }
-                return@launch
-            }
             try {
+                val core = coreClientProvider() ?: throw FfiCatalogMiss.Failed(false)
                 val detail = withContext(ioDispatcher) {
                     core.getRemoteArtist(artistId = artist.id, name = artist.name)
                 }
@@ -7718,7 +7735,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 artist = detail.artist,
                                 detail = detail,
                                 isLoading = false,
-                                error = null,
+                                miss = null,
                             ),
                             ownedRemoteTrackIds = state.ownedRemoteTrackIds + ownedTracks,
                         )
@@ -7726,7 +7743,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         state.copy(
                             remoteArtistDetail = current.copy(
                                 isLoading = false,
-                                error = "Artist details were not found in the catalog",
+                                miss = CatalogTrouble.NOT_THERE,
                             ),
                         )
                     }
@@ -7740,7 +7757,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     state.copy(
                         remoteArtistDetail = current.copy(
                             isLoading = false,
-                            error = e.localizedMessage ?: "Failed to load artist details",
+                            miss = catalogMiss(e).trouble,
                         ),
                     )
                 }
@@ -11559,6 +11576,14 @@ internal fun mergeLocalSearchResults(
         local.copy(offlineOnly = isOfflineOnly)
     }
 }
+
+private fun FfiSearchResults.withoutCatalog() = copy(
+    onlineTracks = emptyList(),
+    onlineAlbums = emptyList(),
+    onlineArtists = emptyList(),
+    remoteProvider = null,
+    remoteFallbackUsed = false,
+)
 
 internal fun mergeRemoteCatalogResults(
     current: FfiSearchResults?,
