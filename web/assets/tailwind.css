@@ -6462,6 +6462,9 @@
     .max-md\:min-h-\[44px\] {
       min-height: 44px;
     }
+    .max-md\:min-h-\[48px\] {
+      min-height: 48px;
+    }
     .max-md\:max-w-\[46\%\] {
       max-width: 46%;
     }
