@@ -70,6 +70,9 @@ sealed interface LinkPhase {
     data class Failed(val failure: PairingFailure) : LinkPhase
 }
 
+/** The last news, which a screen reader hears by itself. None of it comes twice. */
+enum class LinkNews { CREATING, READY, LAST_SECONDS, UNCHECKED, OVER, NOTHING }
+
 /** What the sheet shows now. */
 data class LinkDeviceView(
     val phase: LinkPhase,
@@ -82,10 +85,16 @@ data class LinkDeviceView(
     val unchecked: Boolean = false,
     /** The listener asked for that check. */
     val asking: Boolean = false,
+    val news: LinkNews = LinkNews.NOTHING,
 )
 
 /** One code from its request to its end, by the rules of the dialog on the web. */
-class LinkDeviceSession private constructor(private var phase: LinkPhase, now: ClockReading) {
+class LinkDeviceSession private constructor(
+    private var phase: LinkPhase,
+    private var news: LinkNews,
+    /** When something happened last. Everything shown is from then. */
+    private var now: ClockReading,
+) {
     private var code: PairingCode? = null
 
     /** The id of a code whose end the server has not told yet. */
@@ -99,56 +108,80 @@ class LinkDeviceSession private constructor(private var phase: LinkPhase, now: C
     private var heard = now
     private var misses = 0
     private var byHand = false
+    private var lastSecsSaid = false
 
     /** Whether time or the server can still change something. */
-    fun runs(now: ClockReading): Boolean = open != null || leftMs(now) > 0
+    val runs: Boolean get() = open != null || leftMs > 0
 
-    private fun leftMs(now: ClockReading): Long = (lastsMs - now.since(from)).coerceAtLeast(0)
+    private val leftMs: Long get() = (lastsMs - now.since(from)).coerceAtLeast(0)
 
-    fun view(now: ClockReading): LinkDeviceView {
-        val unchecked = when (phase) {
+    private val leftSecs: Long get() = (leftMs + 999) / 1_000
+
+    private val unchecked: Boolean
+        get() = when (phase) {
             LinkPhase.Live -> misses > QUIET_MISSES
             LinkPhase.Checking -> misses > 0
             else -> false
         }
+
+    fun view(): LinkDeviceView {
         val counts = phase == LinkPhase.Live || phase is LinkPhase.Failed
         return LinkDeviceView(
             phase = phase,
             code = code.takeIf { phase == LinkPhase.Live },
-            leftSecs = if (counts) (leftMs(now) + 999) / 1_000 else 0,
+            leftSecs = if (counts) leftSecs else 0,
             lastsSecs = lastsSecs,
             unchecked = unchecked,
             asking = unchecked && byHand,
+            news = news,
         )
+    }
+
+    private fun missed() {
+        val before = unchecked
+        misses += 1
+        byHand = false
+        if (unchecked && !before) news = LinkNews.UNCHECKED
+    }
+
+    private fun heardAgain() {
+        misses = 0
+        byHand = false
+        if (news == LinkNews.UNCHECKED) news = LinkNews.NOTHING
     }
 
     /** Lets time pass. Says whether the server must be asked about the code now. */
     fun tick(now: ClockReading): Boolean {
         val jumped = now.jumpedSince(ticked)
         ticked = now
+        this.now = now
         if (jumped && (phase == LinkPhase.Live || phase == LinkPhase.Checking)) {
             phase = LinkPhase.Checking
-            misses = 0
+            heardAgain()
             return ask(now)
         }
         if (asked?.let { now.since(it) >= ANSWER_WAIT_MS } == true) {
             asked = null
             heard = now
-            misses += 1
-            byHand = false
+            missed()
         }
-        if (leftMs(now) == 0L) {
-            if (phase == LinkPhase.Live) {
+        when {
+            phase == LinkPhase.Live && leftSecs == 0L -> {
                 end(LinkPhase.Expired)
                 return ask(now)
             }
-            if (phase == LinkPhase.Checking && misses > 0) end(LinkPhase.Expired)
+            phase == LinkPhase.Live && leftSecs <= LAST_SECS && !lastSecsSaid -> {
+                lastSecsSaid = true
+                if (leftSecs >= LAST_SECS_SAID_UNTIL) news = LinkNews.LAST_SECONDS
+            }
+            phase == LinkPhase.Checking && leftSecs == 0L && misses > 0 -> end(LinkPhase.Expired)
         }
         return asked == null && now.since(heard) >= POLL_MS && ask(now)
     }
 
     /** The listener wants to know now. */
     fun checkAgain(now: ClockReading): Boolean {
+        this.now = now
         byHand = true
         return ask(now)
     }
@@ -160,6 +193,7 @@ class LinkDeviceSession private constructor(private var phase: LinkPhase, now: C
     }
 
     private fun end(phase: LinkPhase) {
+        if (this.phase != phase) news = LinkNews.OVER
         this.phase = phase
         code = null
         misses = 0
@@ -178,6 +212,7 @@ class LinkDeviceSession private constructor(private var phase: LinkPhase, now: C
      */
     fun answered(sent: ClockReading, now: ClockReading, answer: PairingAnswer<PairingStatus>): Boolean {
         if (open == null) return false
+        this.now = now
         val latest = asked == sent
         if (latest) {
             asked = null
@@ -192,16 +227,15 @@ class LinkDeviceSession private constructor(private var phase: LinkPhase, now: C
                 // One from before the last question knows nothing about a jump since then.
                 PairingState.PENDING -> when {
                     expired -> return true
-                    latest -> stillWorks(sent, answer.value.expiresInSecs, now)
+                    latest -> stillWorks(sent, answer.value.expiresInSecs)
                 }
             }
             is PairingAnswer.Refused -> when (answer.failure) {
                 PairingFailure.SignedOut -> settle(LinkPhase.Failed(PairingFailure.SignedOut))
                 PairingFailure.Gone ->
-                    settle(if (expired || leftMs(now) == 0L) LinkPhase.Expired else LinkPhase.Cancelled)
+                    settle(if (expired || leftMs == 0L) LinkPhase.Expired else LinkPhase.Cancelled)
                 else -> if (latest) {
-                    misses += 1
-                    byHand = false
+                    missed()
                     if (expired && misses > QUIET_MISSES) {
                         open = null
                         return true
@@ -212,21 +246,24 @@ class LinkDeviceSession private constructor(private var phase: LinkPhase, now: C
         return false
     }
 
-    private fun stillWorks(sent: ClockReading, expiresInSecs: Long?, now: ClockReading) {
-        misses = 0
-        byHand = false
+    private fun stillWorks(sent: ClockReading, expiresInSecs: Long?) {
+        heardAgain()
         if (expiresInSecs != null) {
             val left = lifetimeMs(expiresInSecs)
-            val sooner = left - now.since(sent) < leftMs(now)
+            val sooner = left - now.since(sent) < leftMs
             if (phase == LinkPhase.Checking || sooner) {
                 from = sent
                 lastsMs = left
             }
         }
-        if (phase == LinkPhase.Checking && leftMs(now) > 0) phase = LinkPhase.Live
+        if (phase == LinkPhase.Checking && leftMs > 0) phase = LinkPhase.Live
     }
 
     companion object {
+        const val LAST_SECS = 30L
+
+        /** Later than this, 30 seconds would not be true any longer. */
+        private const val LAST_SECS_SAID_UNTIL = 28L
         private const val POLL_MS = 2_000L
         private const val ANSWER_WAIT_MS = 5_000L
 
@@ -238,16 +275,16 @@ class LinkDeviceSession private constructor(private var phase: LinkPhase, now: C
 
         private fun lifetimeMs(secs: Long): Long = (secs * 1_000 - ROUNDING_MS).coerceAtLeast(0)
 
-        fun creating(now: ClockReading) = LinkDeviceSession(LinkPhase.Creating, now)
+        fun creating(now: ClockReading) = LinkDeviceSession(LinkPhase.Creating, LinkNews.CREATING, now)
 
         fun failed(failure: PairingFailure, now: ClockReading) =
-            LinkDeviceSession(LinkPhase.Failed(failure), now).apply {
+            LinkDeviceSession(LinkPhase.Failed(failure), LinkNews.OVER, now).apply {
                 if (failure is PairingFailure.TooMany) lastsMs = failure.seconds * 1_000
             }
 
         /** Counts from when the code was asked for, because the way back takes time too. */
         fun created(code: PairingCode, sent: ClockReading, now: ClockReading) =
-            LinkDeviceSession(LinkPhase.Live, now).apply {
+            LinkDeviceSession(LinkPhase.Live, LinkNews.READY, now).apply {
                 this.code = code
                 open = code.id
                 from = sent

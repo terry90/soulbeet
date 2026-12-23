@@ -10,18 +10,19 @@ use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
     format_duration, use_player, DecisionSong, FailureAction, IconCar, IconCheck, IconDiscover,
-    IconHeart, IconInfo, IconLaptop, IconListMusic, IconMic2, IconMonitor, IconMusic, IconPencil,
-    IconPictureInPicture2, IconPlay, IconRadio, IconRepeat, IconRepeatOne, IconShare2, IconShuffle,
-    IconSkipBack, IconSkipForward, IconSmartphone, IconStar, IconThumbsDown, IconTrash2,
+    IconInfo, IconLaptop, IconMonitor, IconMusic, IconPencil, IconPictureInPicture2, IconPlay,
+    IconRepeat, IconRepeatOne, IconShuffle, IconSkipBack, IconSkipForward, IconSmartphone, IconStar,
     IconVolume1, IconVolume2, IconVolumeX, IconX, PlaybackNotice, PlayerTrack, RepeatMode,
     SongDecision, StarStrip, StarStripSize,
 };
 
 use super::discovery_decision::DecisionRuler;
 use super::now_playing::NowPlayingSheet;
+use super::palette_key::{use_palette_key, PaletteKey};
 use super::playback_failure::{
     PlayButton, PlaybackActionPill, PlaybackFailureAnnouncer, PlaybackNoticeLine,
 };
+use super::wide_bar::{action_width, BarRuler, DrawerButtons, GivenUp, SongMenu, CHOICES, COLUMNS};
 use super::{is_off, DecisionSize, DiscoveryDecision, DrawerTab};
 
 pub(super) fn repeat_aria_label(mode: RepeatMode, t: Translator) -> &'static str {
@@ -333,9 +334,14 @@ pub(super) fn PlayerScrubber(
                         }
                     }
                 }
-            } else if let Some(badge) = codec_badge.as_deref().filter(|b| !b.trim().is_empty()) {
-                span { class: "hidden md:inline-flex items-center px-1.5 py-0.5 rounded-[6px] bg-beet-surface-high border border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[11px] font-semibold tracking-wider shrink-0",
-                    "{badge}"
+            } else if !full_width {
+                // Kept while the format is not known, so that the rail keeps its length.
+                span { class: "hidden @min-[330px]:inline-flex w-[100px] shrink-0",
+                    if let Some(badge) = codec_badge.as_deref().filter(|b| !b.trim().is_empty()) {
+                        span { class: "px-1.5 py-0.5 rounded-[6px] bg-beet-surface-high border border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[11px] font-semibold whitespace-nowrap",
+                            {badge.replace(" · ", " ")}
+                        }
+                    }
                 }
             }
         }
@@ -542,7 +548,7 @@ pub enum ConnectHubStatus {
 
 /// Renders the matching platform icon for a Soulbeet Connect device.
 #[component]
-pub(super) fn DevicePlatformIcon(
+pub fn DevicePlatformIcon(
     platform: DevicePlatform,
     #[props(default = 15)] size: u32,
     #[props(into, default)] class: String,
@@ -557,10 +563,10 @@ pub(super) fn DevicePlatformIcon(
 
 /// Subtle 3-bar equalizer pulse shown when a Connect device is actively playing.
 #[component]
-pub(super) fn ConnectEqBars() -> Element {
+pub fn ConnectEqBars(#[props(default = "h-3")] height: &'static str) -> Element {
     rsx! {
         span {
-            class: "inline-flex items-end gap-[2px] h-3 shrink-0",
+            class: "inline-flex items-end gap-[2px] {height} shrink-0",
             aria_hidden: "true",
             span { class: "w-[2px] h-full rounded-full bg-beet-leaf-glow beet-eq-bar" }
             span {
@@ -938,6 +944,8 @@ pub fn StudioPlayerBar(
     #[props(default)] route_key: Option<String>,
     #[props(default)] initial_mobile_sheet_open: bool,
     #[props(default)] initial_connect_open: bool,
+    /// Opens Devices from outside the bar.
+    #[props(default)] devices_open: Option<Signal<bool>>,
     #[props(default)] controlled_device_id: Option<String>,
     #[props(default)] on_control_device: Option<EventHandler<Option<String>>>,
     #[props(default)] on_rename_device: Option<EventHandler<String>>,
@@ -960,24 +968,26 @@ pub fn StudioPlayerBar(
                 .is_some_and(|seconds| (1..30).contains(&seconds))
         }
     });
-    let mut connect_open = use_signal(move || initial_connect_open);
+    let own_connect_open = use_signal(move || initial_connect_open);
+    let mut connect_open = devices_open.unwrap_or(own_connect_open);
     let mut now_playing_open = use_signal(move || initial_mobile_sheet_open);
     let own_lyrics_open = use_signal(|| false);
     let mut rating_popover_open = use_signal(|| false);
+    let mut song_menu_open = use_signal(|| false);
+    let palette_key = use_palette_key().unwrap_or(PaletteKey::Unknown);
+    let mut bar_width = use_signal(|| f64::INFINITY);
+    let mut words_width = use_signal(|| 0.0);
+    let mut choices_width = use_signal(|| CHOICES);
+    let has_mini_player = on_toggle_mini_player.is_some();
+    let given_up = use_memo(use_reactive!(|has_mini_player| {
+        GivenUp::for_width(bar_width(), words_width(), choices_width(), has_mini_player)
+    }));
     let mut last_route_key = use_signal(|| route_key.clone());
     if *last_route_key.peek() != route_key {
         last_route_key.set(route_key.clone());
         if *now_playing_open.peek() {
             now_playing_open.set(false);
         }
-        if *rating_popover_open.peek() {
-            rating_popover_open.set(false);
-        }
-    }
-    let current_track_id = state.current_track.as_ref().map(|t| t.id.clone());
-    let mut last_rated_track_id = use_signal(|| current_track_id.clone());
-    if *last_rated_track_id.peek() != current_track_id {
-        last_rated_track_id.set(current_track_id);
         if *rating_popover_open.peek() {
             rating_popover_open.set(false);
         }
@@ -1036,7 +1046,27 @@ pub fn StudioPlayerBar(
     let notice = state.playback_notice().filter(|_| !is_remote_mode);
     let song_tools = !notice.is_some_and(PlaybackNotice::hides_song_tools);
     let action_beside_song = notice.is_some_and(PlaybackNotice::has_action);
+    // What is open for a song goes with it, so that nothing chosen there reaches another one.
+    let shown_song = current.as_ref().map(|t| (t.id.clone(), t.is_discovery, song_tools));
+    let mut last_song = use_signal(|| shown_song.clone());
+    if *last_song.peek() != shown_song {
+        last_song.set(shown_song);
+        if *rating_popover_open.peek() {
+            rating_popover_open.set(false);
+        }
+        if *song_menu_open.peek() {
+            song_menu_open.set(false);
+        }
+    }
     let song_title = current.as_ref().map(|t| t.title.clone()).unwrap_or_default();
+    let decide = {
+        let track = current.clone();
+        use_callback(move |decision: SongDecision| {
+            if let Some(track) = track.clone() {
+                on_decide.call((track, decision));
+            }
+        })
+    };
     let recover = use_callback(move |action: FailureAction| {
         player.recover_playback(action);
         if action == FailureAction::OpenSettings {
@@ -1132,7 +1162,13 @@ pub fn StudioPlayerBar(
 
             // Main Player Bar Container
             div {
-                class: "relative pl-[calc(14px+env(safe-area-inset-left,0px))] pr-[calc(14px+env(safe-area-inset-right,0px))] sm:pl-[calc(1.25rem+env(safe-area-inset-left,0px))] sm:pr-[calc(1.25rem+env(safe-area-inset-right,0px))] py-[10px] sm:pt-2 sm:pb-2.5 md:py-0 md:h-[84px] lg:h-[calc(84px+env(safe-area-inset-bottom,0px))] lg:pb-[env(safe-area-inset-bottom,0px)] flex flex-col md:flex-row md:items-center md:justify-between gap-1.5 md:gap-3",
+                class: "relative pl-[calc(14px+env(safe-area-inset-left,0px))] pr-[calc(14px+env(safe-area-inset-right,0px))] sm:pl-[calc(1.25rem+env(safe-area-inset-left,0px))] sm:pr-[calc(1.25rem+env(safe-area-inset-right,0px))] py-[10px] sm:pt-2 sm:pb-2.5 md:py-0 md:h-[84px] lg:h-[calc(84px+env(safe-area-inset-bottom,0px))] lg:pb-[env(safe-area-inset-bottom,0px)] flex flex-col gap-1.5 md:items-center {COLUMNS} {given_up().song_class()}",
+                onresize: move |e: Event<ResizeData>| {
+                    e.stop_propagation();
+                    if let Ok(size) = e.get_content_box_size() {
+                        bar_width.set(size.width);
+                    }
+                },
 
             // Signature Soulbeet 2px seam-light sweep when buffering / loading / acquiring
             if is_busy {
@@ -1177,21 +1213,15 @@ pub fn StudioPlayerBar(
                             p { class: "text-[14px] font-semibold text-beet-text-primary truncate leading-tight",
                                 "{track.title}"
                             }
-                            PlaybackNoticeLine { notice, class: "text-[12px] leading-tight",
-                                div { class: "flex items-center gap-1.5 min-w-0 mt-0.5",
-                                    p { class: "text-[12px] text-beet-text-secondary truncate leading-tight min-w-0",
-                                        "{track.artist}"
-                                    }
-                                    if track.is_discovery {
-                                        span {
-                                            class: "hidden min-[380px]:inline-flex items-center gap-0.5 text-beet-accent-text tabular-nums-mono text-[11px] font-semibold shrink-0",
-                                            role: "img",
-                                            title: "{preview_hint}",
-                                            aria_label: "{preview_hint}",
-                                            IconDiscover { size: 10 }
-                                            "{t.player_preview_badge()}"
-                                        }
-                                    }
+                            PlaybackNoticeLine {
+                                notice,
+                                class: if notice.is_some() {
+                                    "text-[12px] leading-tight max-[410px]:overflow-visible"
+                                } else {
+                                    "text-[12px] leading-tight"
+                                },
+                                p { class: "mt-0.5 text-[12px] text-beet-text-secondary truncate leading-tight",
+                                    "{track.artist}"
                                 }
                             }
                         }
@@ -1220,6 +1250,8 @@ pub fn StudioPlayerBar(
                         } else {
                             "relative size-[40px] rounded-full before:absolute before:content-[''] before:-inset-x-[4px] before:-inset-y-[2px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high active:scale-95 transition-colors cursor-pointer"
                         },
+                        // On a narrow phone the message needs this place too.
+                        class: if notice.is_some() { "max-[410px]:invisible" },
                         onclick: move |_| connect_open.toggle(),
                         if let Some((_, rplatform, _)) = remote_banner_info {
                             DevicePlatformIcon { platform: rplatform, size: 18 }
@@ -1337,8 +1369,8 @@ pub fn StudioPlayerBar(
             // TABLET & DESKTOP CONTROLS ROW (hidden on < sm; dissolved via md:contents on md+)
             // ================================================================
             div { class: "hidden sm:flex items-center justify-between gap-2 w-full md:contents",
-            // LEFT (30-32%): Artwork, Title/Artist, compact Discovery pill, Context-Aware Curation
-            div { class: "flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1 md:w-[30%] lg:w-[32%] md:flex-none",
+            // LEFT: Artwork, Title/Artist, decision or heart, rating and the song menu
+            div { class: "flex items-center gap-[12px] min-w-0 flex-1",
                 // Cover Art (44px on tablet, 52px on desktop)
                 button {
                     r#type: "button",
@@ -1381,30 +1413,108 @@ pub fn StudioPlayerBar(
                 // Track Meta
                 if let Some(track) = current.clone() {
                     {
-                        let track_keep = track.clone();
-                        let track_drop = track.clone();
-                        let track_star = track.clone();
                         let track_rate_inline = track.clone();
-                        let track_radio = track.clone();
                         let artist_for_click = track.artist.clone();
-                        let track_share = track.clone();
-                        let is_starred = track.starred;
                         let rating_open = rating_popover_open();
 
                         rsx! {
-                            // The message claims its width first, the title takes what is there.
-                            div { class: if action_beside_song { "min-w-0 flex-auto" } else { "min-w-0 flex-1" },
-                                div {
-                                    class: if action_beside_song {
-                                        "flex items-center gap-1.5 w-0 min-w-full"
+                            div { class: "@container min-w-0 flex-1",
+                                p {
+                                    class: "text-[14px] font-semibold text-beet-text-primary truncate leading-tight",
+                                    title: "{track.title}",
+                                    "{track.title}"
+                                }
+                                PlaybackNoticeLine {
+                                    notice,
+                                    // Without the tools the whole line is there for the message.
+                                    class: if song_tools {
+                                        "text-[13px] leading-[18px]"
                                     } else {
-                                        "flex items-center gap-1.5 min-w-0"
+                                        "text-[13px] leading-[18px] max-lg:overflow-visible"
                                     },
-                                    p { class: "text-[14px] font-semibold text-beet-text-primary truncate leading-tight",
-                                        "{track.title}"
+                                    div { class: "flex items-center gap-1.5 min-w-0 mt-0.5 text-[12px] text-beet-text-secondary",
+                                        if let Some(artist_cb) = on_artist_click {
+                                            button {
+                                                r#type: "button",
+                                                title: "{track.artist}",
+                                                class: "min-w-0 truncate text-left hover:text-beet-text-primary hover:underline cursor-pointer",
+                                                onclick: move |_| artist_cb.call(artist_for_click.clone()),
+                                                "{track.artist}"
+                                            }
+                                        } else {
+                                            span { title: "{track.artist}", class: "min-w-0 truncate",
+                                                "{track.artist}"
+                                            }
+                                        }
+                                        if track.is_discovery {
+                                            {
+                                                let disc_label = format_discovery_badge_localized(track.days_remaining, t);
+                                                rsx! {
+                                                    span {
+                                                        role: "img",
+                                                        title: "{preview_hint}",
+                                                        aria_label: "{preview_hint}",
+                                                        class: "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/30 text-beet-accent-text tabular-nums-mono text-[11px] font-semibold shrink-0 leading-none",
+                                                        IconDiscover { size: 10 }
+                                                        span { class: "hidden @min-[300px]:inline whitespace-nowrap", "{disc_label}" }
+                                                    }
+                                                }
+                                            }
+                                        } else if let Some(alb) = track.album.as_deref().filter(|a| !a.trim().is_empty()) {
+                                            span { class: "hidden @min-[180px]:inline text-beet-text-disabled shrink-0", "·" }
+                                            if let Some(album_cb) = on_album_click {
+                                                {
+                                                    let alb_for_click = alb.to_string();
+                                                    rsx! {
+                                                        button {
+                                                            r#type: "button",
+                                                            title: "{alb}",
+                                                            class: "hidden @min-[180px]:inline min-w-0 truncate text-left text-beet-text-tertiary hover:text-beet-text-primary hover:underline cursor-pointer",
+                                                            onclick: move |_| album_cb.call(alb_for_click.clone()),
+                                                            "{alb}"
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                span { title: "{alb}", class: "hidden @min-[180px]:inline min-w-0 truncate text-beet-text-tertiary",
+                                                    "{alb}"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            div { class: "grid shrink-0 items-center justify-items-end",
+                                if let Some(notice) = notice.filter(|_| action_beside_song) {
+                                    div {
+                                        class: "col-start-1 row-start-1 z-10 hidden lg:flex justify-end {action_width(notice, track.is_discovery)}",
+                                        PlaybackActionPill {
+                                            notice,
+                                            song: track.title.clone(),
+                                            on_action: recover,
+                                            onfocus: move |_| action_focused.set(true),
+                                            onblur: move |_| {
+                                                // The browser also reports the focus of a removed button as lost.
+                                                if player.state_signal().peek().playback_notice().is_some() {
+                                                    action_focused.set(false);
+                                                }
+                                            },
+                                        }
+                                    }
+                                }
+                                div {
+                                    class: "col-start-1 row-start-1 flex items-center gap-[8px]",
+                                    class: if !song_tools { "invisible" },
+                                    DiscoveryDecision {
+                                        song: DecisionSong::from(&track),
+                                        size: DecisionSize::Pointer { heart: given_up() < GivenUp::ThirdChoice },
+                                        shortcuts: true,
+                                        off,
+                                        on_decide: decide,
                                     }
                                     div {
-                                        class: "relative hidden sm:inline-flex shrink-0",
+                                        class: "relative inline-flex shrink-0",
                                         onkeydown: move |evt: KeyboardEvent| {
                                             if evt.key() == Key::Escape && *rating_popover_open.peek() {
                                                 evt.stop_propagation();
@@ -1425,9 +1535,9 @@ pub fn StudioPlayerBar(
                                                 t.player_rate_track_tooltip().to_string()
                                             },
                                             class: if track.rating > 0 {
-                                                "inline-flex items-center gap-0.5 min-h-[28px] px-1.5 py-0.5 rounded-[6px] bg-beet-gold-surface border border-beet-gold/30 hover:border-beet-gold/60 text-beet-gold tabular-nums-mono text-[11px] font-semibold cursor-pointer transition-colors"
+                                                "inline-flex items-center justify-center gap-0.5 w-[28px] h-[28px] rounded-[6px] bg-beet-gold-surface border border-beet-gold/30 hover:border-beet-gold/60 text-beet-gold tabular-nums-mono text-[11px] font-semibold cursor-pointer transition-colors"
                                             } else {
-                                                "inline-flex items-center justify-center min-w-[28px] min-h-[28px] rounded-[6px] border border-transparent hover:border-beet-border-default hover:bg-beet-surface-high text-beet-text-tertiary hover:text-beet-gold cursor-pointer transition-colors"
+                                                "inline-flex items-center justify-center w-[28px] h-[28px] rounded-[6px] border border-transparent hover:border-beet-border-default hover:bg-beet-surface-high text-beet-text-tertiary hover:text-beet-gold cursor-pointer transition-colors"
                                             },
                                             onclick: move |evt| {
                                                 evt.stop_propagation();
@@ -1465,145 +1575,15 @@ pub fn StudioPlayerBar(
                                             }
                                         }
                                     }
-                                }
-                                PlaybackNoticeLine { notice, class: "text-[13px] leading-[18px]",
-                                    div { class: "flex items-center gap-1.5 min-w-0 mt-0.5 text-[12px] text-beet-text-secondary",
-                                        if let Some(artist_cb) = on_artist_click {
-                                            button {
-                                                r#type: "button",
-                                                class: "min-w-0 truncate text-left hover:text-beet-text-primary hover:underline cursor-pointer",
-                                                onclick: move |_| artist_cb.call(artist_for_click.clone()),
-                                                "{track.artist}"
-                                            }
-                                        } else {
-                                            span { class: "min-w-0 truncate",
-                                                "{track.artist}"
-                                            }
-                                        }
-                                        if track.is_discovery {
-                                            {
-                                                let disc_label = format_discovery_badge_localized(track.days_remaining, t);
-                                                rsx! {
-                                                    span {
-                                                        role: "img",
-                                                        title: "{preview_hint}",
-                                                        aria_label: "{preview_hint}",
-                                                        class: "inline-flex items-center gap-1 max-w-[110px] truncate px-1.5 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/30 text-beet-accent-text tabular-nums-mono text-[11px] font-semibold shrink-0 leading-none",
-                                                        IconDiscover { size: 10 }
-                                                        span { class: "min-w-0 truncate", "{disc_label}" }
-                                                    }
-                                                }
-                                            }
-                                        } else if let Some(alb) = track.album.as_deref().filter(|a| !a.trim().is_empty()) {
-                                            span { class: "hidden xl:inline text-beet-text-disabled shrink-0", "·" }
-                                            if let Some(album_cb) = on_album_click {
-                                                {
-                                                    let alb_for_click = alb.to_string();
-                                                    rsx! {
-                                                        button {
-                                                            r#type: "button",
-                                                            class: "hidden xl:inline min-w-0 truncate text-left text-beet-text-tertiary hover:text-beet-text-primary hover:underline cursor-pointer",
-                                                            onclick: move |_| album_cb.call(alb_for_click.clone()),
-                                                            "{alb}"
-                                                        }
-                                                    }
-                                                }
-                                            } else {
-                                                span { class: "hidden xl:inline min-w-0 truncate text-beet-text-tertiary",
-                                                    "{alb}"
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            if let Some(notice) = notice.filter(|_| action_beside_song) {
-                                PlaybackActionPill {
-                                    notice,
-                                    song: track.title.clone(),
-                                    on_action: recover,
-                                    onfocus: move |_| action_focused.set(true),
-                                    onblur: move |_| {
-                                        // The browser also reports the focus of a removed button as lost.
-                                        if player.state_signal().peek().playback_notice().is_some() {
-                                            action_focused.set(false);
-                                        }
-                                    },
-                                }
-                            }
-
-                            // Context-Aware Quick Curation (calm & compact so title never crushes)
-                            div {
-                                class: if !song_tools {
-                                    "hidden"
-                                } else if track.is_discovery {
-                                    "hidden sm:flex items-center gap-3 shrink-0"
-                                } else {
-                                    "hidden sm:flex items-center gap-1.5 shrink-0"
-                                },
-                                if track.is_discovery {
-                                    button {
-                                        r#type: "button",
-                                        title: "{t.player_drop_from_discovery_shortcut()}",
-                                        aria_label: "{t.player_drop_discovery_aria()}",
-                                        aria_disabled: off.then_some("true"),
-                                        class: "aria-disabled:opacity-40 aria-disabled:pointer-events-none w-8 h-8 rounded-full inline-flex items-center justify-center bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-beet-text-primary cursor-pointer transition-colors",
-                                        onclick: move |_| on_decide.call((track_drop.clone(), SongDecision::Drop)),
-                                        IconThumbsDown { size: 14 }
-                                    }
-                                    button {
-                                        r#type: "button",
-                                        title: "{t.player_keep_in_permanent_shortcut()}",
-                                        aria_label: "{t.player_keep_discovery_aria()}",
-                                        aria_disabled: off.then_some("true"),
-                                        class: "aria-disabled:opacity-40 aria-disabled:pointer-events-none w-8 h-8 2xl:w-auto 2xl:px-3 rounded-full inline-flex items-center justify-center gap-1.5 bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold hover:brightness-105 cursor-pointer transition-[filter]",
-                                        onclick: move |_| on_decide.call((track_keep.clone(), SongDecision::Keep)),
-                                        IconCheck { size: 14 }
-                                        span { class: "hidden 2xl:inline", "{t.player_keep()}" }
-                                    }
-                                } else {
-                                    button {
-                                        r#type: "button",
-                                        aria_pressed: if is_starred { "true" } else { "false" },
-                                        title: if is_starred { t.player_unfavorite_track_shortcut() } else { t.player_favorite_track_shortcut() },
-                                        aria_label: if is_starred { t.player_unfavorite_track() } else { t.player_favorite_track() },
-                                        aria_disabled: off.then_some("true"),
-                                        class: if is_starred {
-                                            "aria-disabled:opacity-40 aria-disabled:pointer-events-none w-8 h-8 rounded-[8px] inline-flex items-center justify-center text-beet-accent-text hover:bg-beet-accent-surface cursor-pointer transition-colors"
-                                        } else {
-                                            "aria-disabled:opacity-40 aria-disabled:pointer-events-none w-8 h-8 rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-accent-text hover:bg-beet-surface-high cursor-pointer transition-colors"
-                                        },
-                                        onclick: move |_| on_decide.call((track_star.clone(), SongDecision::Favorite(!is_starred))),
-                                        IconHeart { size: 16, filled: is_starred }
-                                    }
-                                    button {
-                                        r#type: "button",
-                                        title: "{t.player_start_track_radio_shortcut()}",
-                                        aria_label: "{t.player_start_track_radio()}",
-                                        class: "hidden xl:inline-flex w-8 h-8 rounded-[8px] items-center justify-center text-beet-text-tertiary hover:text-beet-accent-text hover:bg-beet-surface-high cursor-pointer transition-colors",
-                                        onclick: move |_| on_decide.call((track_radio.clone(), SongDecision::Radio)),
-                                        IconRadio { size: 15 }
-                                    }
-                                    if !track.is_discovery && !track.id.is_empty() {
-                                        if let Some(share_cb) = on_share {
-                                            button {
-                                                r#type: "button",
-                                                title: "{t.player_share_track()}",
-                                                aria_label: "{t.player_share_track()}",
-                                                class: "hidden xl:inline-flex w-8 h-8 rounded-[8px] items-center justify-center text-beet-text-tertiary hover:text-beet-leaf-text hover:bg-beet-surface-high cursor-pointer transition-colors",
-                                                onclick: move |_| share_cb.call(track_share.clone()),
-                                                IconShare2 { size: 15 }
-                                            }
-                                        }
-                                    }
-                                    button {
-                                        r#type: "button",
-                                        title: "{t.player_remove_from_library_shortcut()}",
-                                        aria_label: "{t.player_remove_track_from_library_aria()}",
-                                        class: "hidden 2xl:inline-flex w-8 h-8 rounded-[8px] items-center justify-center text-beet-text-tertiary hover:text-beet-crimson-text hover:bg-beet-crimson-surface cursor-pointer transition-colors",
-                                        onclick: move |_| on_decide.call((track_drop.clone(), SongDecision::Remove)),
-                                        IconTrash2 { size: 15 }
+                                    SongMenu {
+                                        track: track.clone(),
+                                        open: song_menu_open,
+                                        given_up: given_up(),
+                                        off,
+                                        on_decide: decide,
+                                        on_share,
+                                        on_add_to_playlist,
+                                        on_inspect: move |()| open_inspector(),
                                     }
                                 }
                             }
@@ -1615,15 +1595,15 @@ pub fn StudioPlayerBar(
                             "{t.player_ready_to_listen()}"
                         }
                         p { class: "text-[12px] text-beet-text-tertiary truncate",
-                            "{t.player_desktop_idle_hint()}"
+                            "{palette_key.idle_hint(t)}"
                         }
                     }
                 }
             }
 
             // CENTER: Transport + Isolated Scrubber (scrubber shown inline on md+; full-width row on mobile)
-            div { class: "flex flex-col items-center justify-center gap-1 shrink-0 md:flex-1 md:max-w-xl",
-                div { class: "flex items-center gap-1.5 sm:gap-2.5",
+            div { class: "flex flex-col items-center justify-center gap-1 shrink-0 md:w-full md:max-w-xl md:justify-self-center",
+                div { class: "flex items-center gap-1.5 sm:gap-2.5 md:gap-0 md:justify-between md:w-full md:max-w-[208px]",
                     button {
                         r#type: "button",
                         aria_pressed: if state.shuffle { "true" } else { "false" },
@@ -1648,16 +1628,17 @@ pub fn StudioPlayerBar(
                         IconSkipBack { size: 16 }
                     }
 
-                    // While the action stands beside the song this place stays, empty.
+                    // Below 1024 px this is the action. Above it stands beside the song, and this
+                    // place stays, empty.
                     PlayButton {
                         status: state.status.clone(),
-                        notice: notice.filter(|_| !action_beside_song),
+                        notice,
                         song: song_title.clone(),
                         icon: 17,
                         tooltip: t.player_play_pause_shortcut(),
                         disabled: !has_track && state.queue.is_empty(),
                         class: if action_beside_song {
-                            "min-w-[40px] min-h-[40px] w-10 h-10 invisible"
+                            "min-w-[40px] min-h-[40px] w-10 h-10 rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 cursor-pointer transition-[filter,transform] lg:invisible"
                         } else {
                             "min-w-[40px] min-h-[40px] w-10 h-10 rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter,transform]"
                         },
@@ -1694,7 +1675,7 @@ pub fn StudioPlayerBar(
                     }
                 }
 
-                div { class: "hidden md:flex w-full justify-center",
+                div { class: "@container hidden md:flex w-full justify-center",
                     PlayerScrubber {
                         track_id: current.as_ref().map(|t| t.id.clone()),
                         has_track,
@@ -1704,38 +1685,15 @@ pub fn StudioPlayerBar(
             }
 
             // RIGHT: Drawer Toggles, Connect Switcher, Volume (visible from md+ 768px)
-            div { class: "flex items-center justify-end gap-1.5 sm:gap-2.5 md:w-[30%] lg:w-[28%] shrink-0",
-                // Lyrics Toggle
-                button {
-                    r#type: "button",
-                    aria_pressed: if active_drawer_tab == Some(DrawerTab::Lyrics) { "true" } else { "false" },
-                    aria_label: "{t.player_toggle_lyrics()}",
-                    title: "{t.player_lyrics_shortcut()}",
-                    class: drawer_toggle_class(active_drawer_tab == Some(DrawerTab::Lyrics), "inline-flex"),
-                    onclick: move |_| on_toggle_drawer.call(DrawerTab::Lyrics),
-                    IconMic2 { size: 16 }
+            div { class: "flex items-center justify-end gap-[4px] shrink-0",
+                BarRuler {
+                    on_words: move |width| words_width.set(width),
+                    on_choices: move |width| choices_width.set(width),
                 }
-
-                // Queue Toggle
-                button {
-                    r#type: "button",
-                    aria_pressed: if active_drawer_tab == Some(DrawerTab::Queue) { "true" } else { "false" },
-                    aria_label: "{t.player_toggle_queue()}",
-                    title: "{t.player_queue_shortcut()}",
-                    class: drawer_toggle_class(active_drawer_tab == Some(DrawerTab::Queue), "inline-flex"),
-                    onclick: move |_| on_toggle_drawer.call(DrawerTab::Queue),
-                    IconListMusic { size: 16 }
-                }
-
-                // Inspector Toggle
-                button {
-                    r#type: "button",
-                    aria_pressed: if active_drawer_tab == Some(DrawerTab::Inspector) { "true" } else { "false" },
-                    aria_label: "{t.player_toggle_inspector()}",
-                    title: "{t.player_inspector_shortcut()}",
-                    class: drawer_toggle_class(active_drawer_tab == Some(DrawerTab::Inspector), "hidden sm:inline-flex"),
-                    onclick: move |_| on_toggle_drawer.call(DrawerTab::Inspector),
-                    IconInfo { size: 16 }
+                DrawerButtons {
+                    active: active_drawer_tab,
+                    given_up: given_up(),
+                    on_toggle: on_toggle_drawer,
                 }
 
                 // Connect Device Switcher
@@ -1808,7 +1766,7 @@ pub fn StudioPlayerBar(
                 }
 
                 // Volume Control (reachable from md+ 768px)
-                div { class: "hidden md:flex items-center gap-1.5 pl-1.5 border-l border-beet-border-subtle",
+                div { class: "group/volume relative hidden md:flex items-center gap-[4px] pl-[4px] border-l border-beet-border-subtle",
                     button {
                         r#type: "button",
                         aria_label: if state.muted { t.player_unmute() } else { t.player_mute() },
@@ -1823,10 +1781,15 @@ pub fn StudioPlayerBar(
                             IconVolume2 { size: 16 }
                         }
                     }
-                    PlayerVolumeSlider {
-                        volume: state.volume,
-                        muted: state.muted,
-                        on_change: move |v| player.set_volume(v),
+                    div {
+                        class: if given_up() == GivenUp::Slider {
+                            "absolute z-50 bottom-full right-0 mb-[8px] px-[14px] py-[8px] rounded-[10px] bg-beet-surface-high border border-beet-border-strong shadow-xl opacity-0 pointer-events-none before:absolute before:inset-x-0 before:top-full before:h-[8px] group-hover/volume:opacity-100 group-hover/volume:pointer-events-auto group-focus-within/volume:opacity-100 group-focus-within/volume:pointer-events-auto transition-opacity"
+                        },
+                        PlayerVolumeSlider {
+                            volume: state.volume,
+                            muted: state.muted,
+                            on_change: move |v| player.set_volume(v),
+                        }
                     }
                 }
 
@@ -1921,14 +1884,6 @@ pub fn StudioPlayerBar(
                 }
             }
         }
-    }
-}
-
-fn drawer_toggle_class(active: bool, display: &str) -> String {
-    if active {
-        format!("{display} w-8 h-8 rounded-[8px] items-center justify-center bg-beet-accent-surface border border-beet-accent/30 text-beet-accent-text hover:bg-beet-surface-high hover:border-beet-accent/50 hover:brightness-110 cursor-pointer transition-[color,background-color,border-color,filter]")
-    } else {
-        format!("{display} w-8 h-8 rounded-[8px] items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer transition-colors")
     }
 }
 
@@ -2136,7 +2091,7 @@ mod tests {
     }
 
     #[test]
-    fn preview_hint_explains_the_active_play_in_all_player_sizes() {
+    fn preview_hint_explains_the_active_play_in_the_wide_bar_and_the_full_player() {
         let can = "This preview can count in your listening history.";
         let cannot = "This preview won’t count in your listening history.";
         for (can_count, duration_secs, hint) in [
@@ -2153,8 +2108,8 @@ mod tests {
                 ..Default::default()
             };
             let html = render_player_bar(track, true, can_count);
-            assert_eq!(html.matches(&format!(r#"title="{hint}""#)).count(), 3);
-            assert_eq!(html.matches(&format!("{hint}\"")).count(), 6, "{html}");
+            assert_eq!(html.matches(&format!(r#"title="{hint}""#)).count(), 2);
+            assert_eq!(html.matches(&format!("{hint}\"")).count(), 4, "{html}");
         }
     }
 

@@ -1,5 +1,7 @@
 package org.soulbeet.app.data
 
+import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.test.runTest
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -11,12 +13,14 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import java.io.IOException
+import org.soulbeet.app.ui.screens.isCleartextNonPrivateUrl
+import org.soulbeet.core.isLoopbackAddress
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -73,10 +77,14 @@ class PairingServerTest {
     fun aRefusalBecomesAReasonAndNeverTheServersText() = runTest {
         val wait = """{"message":"Too many","data":{"ServerError":{"message":"Too many","code":429,
             "details":{"reason":"wait","seconds":42}}}}"""
+        val choose = """{"message":"No","data":{"ServerError":{"message":"No","code":403,
+            "details":{"reason":"choose_password"}}}}"""
         val cases = mapOf(
             (429 to wait) to PairingFailure.TooMany(42),
             (429 to "slow down") to PairingFailure.TooMany(60),
-            (403 to "Change it") to PairingFailure.ChoosePassword,
+            (403 to choose) to PairingFailure.ChoosePassword,
+            (403 to "The account alice still has the default password. Choose your own.") to PairingFailure.ChoosePassword,
+            (403 to "Not allowed") to PairingFailure.Other,
             (401 to "") to PairingFailure.SignedOut,
             (409 to "{}") to PairingFailure.Gone,
             (502 to "<html>") to PairingFailure.Other,
@@ -88,5 +96,22 @@ class PairingServerTest {
         }
         val silent = server { throw IOException("music.example.com: no route") }.create() as PairingAnswer.Refused
         assertEquals(PairingFailure.Unreachable, silent.failure)
+    }
+
+    /** The server and the clients in Rust read the same list. */
+    @Test
+    fun everyClientWarnsAboutTheSameAddresses() {
+        val groups = JSONObject(File("../../lib/shared/tests/server_addresses.json").readText())
+        for (group in listOf("protected", "this_computer", "open")) {
+            val addresses = groups.getJSONArray(group)
+            assertTrue(group, addresses.length() > 0)
+            for (address in List(addresses.length(), addresses::getString)) {
+                assertEquals(address, group == "open", isCleartextNonPrivateUrl(" $address "))
+                assertEquals(address, group == "this_computer", isLoopbackAddress(address))
+            }
+        }
+        for (typing in listOf("", "h", "http:/", "http://", "music.example.com")) {
+            assertFalse(typing, isCleartextNonPrivateUrl(typing))
+        }
     }
 }

@@ -1,6 +1,7 @@
 // A TCP forwarder the suite can switch off: "Navidrome down" for the app, which
 // dials the proxy while the real Navidrome keeps running behind it. Down closes
 // the listener and destroys every open socket, so clients get ECONNREFUSED.
+// Silent keeps listening and never answers: a Navidrome that hangs.
 
 import { createServer, connect } from 'node:net';
 import type { Server, Socket } from 'node:net';
@@ -8,6 +9,7 @@ import type { Server, Socket } from 'node:net';
 export class TcpProxy {
   private server: Server | null = null;
   private readonly sockets = new Set<Socket>();
+  private silent = false;
 
   constructor(
     private readonly listenPort: number,
@@ -48,7 +50,22 @@ export class TcpProxy {
     }
   }
 
+  /** Silent: new connections are taken and get nothing. Open ones, kept for reuse, are closed. */
+  setSilent(silent: boolean): void {
+    this.silent = silent;
+    for (const socket of this.sockets) {
+      socket.destroy();
+    }
+  }
+
   private forward(client: Socket): void {
+    if (this.silent) {
+      this.sockets.add(client);
+      client.on('close', () => this.sockets.delete(client));
+      client.on('error', () => client.destroy());
+      client.resume();
+      return;
+    }
     const upstream = connect(this.upstreamPort, this.upstreamHost);
     for (const socket of [client, upstream]) {
       this.sockets.add(socket);

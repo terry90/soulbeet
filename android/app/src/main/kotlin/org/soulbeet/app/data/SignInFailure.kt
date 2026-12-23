@@ -51,13 +51,18 @@ sealed class SignInFailure(@StringRes private val text: Int) {
     data object SsoFailed : SignInFailure(R.string.errors_sso_failed)
     data object SsoDenied : SignInFailure(R.string.auth_sso_denied)
 
-    /** One answer whether or not an account of that name exists. */
+    /** One answer whether or not the name is taken. */
     data object SsoLinkFirst : SignInFailure(R.string.auth_sso_link_first)
-    data object SsoConflict : SignInFailure(R.string.auth_sso_conflict)
     data object SsoDisabled : SignInFailure(R.string.auth_sso_disabled)
 
     /** The browser came back too late or without a usable answer. */
     data object BrowserStopped : SignInFailure(R.string.auth_browser_stopped)
+
+    /** Whether a server took the sign-in and turned it down. If none did, the address is what to look at. */
+    val answered: Boolean get() = this != NoAnswer && this != Address
+
+    /** Whether a server judged what was typed. If none did, a password stays in its field. */
+    val turnedDown: Boolean get() = answered && this != Unavailable
 
     @Composable
     fun message(): String {
@@ -91,8 +96,8 @@ sealed class SignInFailure(@StringRes private val text: Int) {
         /** The failure a browser sign-in came back with, by the server's code for it. */
         fun ofSsoCode(code: String): SignInFailure = when (code.trim()) {
             "denied" -> SsoDenied
-            "not_registered", "account_exists" -> SsoLinkFirst
-            "conflict" -> SsoConflict
+            // Older servers send a code of its own for a name that is taken.
+            "not_registered", "account_exists", "conflict" -> SsoLinkFirst
             "disabled" -> SsoDisabled
             "password_change_required" -> DefaultPassword
             else -> SsoFailed

@@ -90,8 +90,15 @@ mod tests {
             let loaded = use_signal(|| true);
             use_context_provider(|| Settings::new(state, loaded));
             let saver = use_setting_saver();
-            let mut draft = use_signal(|| Some("New name"));
-            let mut notified = use_signal(|| false);
+            use_context_provider(|| saver);
+            rsx! {}
+        });
+        dom.rebuild_in_place();
+        // Dioxus catches a failed assertion while a component is drawn.
+        dom.in_scope(ScopeId::APP, || {
+            let saver = consume_context::<SettingSaver>();
+            let mut draft = Signal::new(Some("New name"));
+            let mut notified = Signal::new(false);
             let on_saved = move |_: UserSettings| {
                 draft.set(None);
                 notified.set(true);
@@ -114,8 +121,6 @@ mod tests {
             assert!(notified());
             assert!((saver.saved)());
             assert!((saver.error)().is_empty());
-            rsx! {}
         });
-        dom.rebuild_in_place();
     }
 }

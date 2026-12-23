@@ -103,6 +103,13 @@ internal fun MoodFilterCard(
                     low = (filter.energyMin ?: ENERGY.first).coerceIn(ENERGY),
                     high = (filter.energyMax ?: ENERGY.last).coerceIn(ENERGY),
                     leastApart = 4,
+                    ends = RangeEnd(
+                        stringResource(R.string.vibe_mood_min_energy_aria),
+                        localizedEnergyWord(filter.energyMin ?: ENERGY.first),
+                    ) to RangeEnd(
+                        stringResource(R.string.vibe_mood_max_energy_aria),
+                        localizedEnergyWord(filter.energyMax ?: ENERGY.last),
+                    ),
                     words = stringResource(R.string.vibe_energy_quiet) to stringResource(R.string.vibe_energy_electric),
                     onChange = { low, high ->
                         onFilterChange(
@@ -124,6 +131,13 @@ internal fun MoodFilterCard(
                     low = (filter.bpmMin ?: PACE.first).coerceIn(PACE),
                     high = (filter.bpmMax ?: PACE.last).coerceIn(PACE),
                     leastApart = 6,
+                    ends = RangeEnd(
+                        stringResource(R.string.vibe_mood_min_pace_aria),
+                        stringResource(R.string.android_mood_bpm_single, (filter.bpmMin ?: PACE.first).toString()),
+                    ) to RangeEnd(
+                        stringResource(R.string.vibe_mood_max_pace_aria),
+                        stringResource(R.string.android_mood_bpm_single, (filter.bpmMax ?: PACE.last).toString()),
+                    ),
                     words = stringResource(R.string.vibe_pace_slow) to stringResource(R.string.vibe_pace_fast),
                     onChange = { low, high ->
                         onFilterChange(
@@ -247,6 +261,7 @@ private fun EraRow(
                 }
             },
             most = 3,
+            whole = true,
         )
     }
 }

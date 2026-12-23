@@ -171,6 +171,15 @@ pub fn rate_limited_error<E: std::fmt::Display>(e: E) -> ServerFnError {
     }
 }
 
+/// Nothing is wrong with the request; something it needs does not answer now.
+pub fn unavailable_error<E: std::fmt::Display>(e: E) -> ServerFnError {
+    ServerFnError::ServerError {
+        message: e.to_string(),
+        code: 503,
+        details: None,
+    }
+}
+
 /// A sign-in on hold for `wait` after too many attempts. The seconds go along
 /// as `details`, so a client can name them without showing the message.
 #[cfg(feature = "server")]

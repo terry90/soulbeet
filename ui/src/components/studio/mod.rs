@@ -10,6 +10,7 @@ pub mod i18n;
 pub mod lyrics;
 pub mod menu;
 pub mod now_playing;
+mod palette_key;
 pub mod playback_failure;
 pub mod player_bar;
 mod queue_move;
@@ -22,11 +23,12 @@ pub mod shared_music;
 pub mod shell;
 pub mod shortcuts_modal;
 pub mod undo_queue;
+mod wide_bar;
 
 pub use collection_actions::{CollectionActions, CollectionCircle};
 pub use command_palette::{
-    filter_palette_commands, should_ignore_shortcut_target, CommandPalette, PaletteCategory,
-    PaletteCommand,
+    filter_palette_commands, is_undo_chord, should_ignore_shortcut_target, CommandPalette,
+    PaletteCategory, PaletteCommand,
 };
 pub use cover_image::{ArtFallbackKind, CoverImage, PlaylistArtwork};
 pub use discovery_decision::{DecisionSize, DiscoveryDecision};
@@ -49,7 +51,7 @@ pub use menu::{
 pub use playback_failure::{
     playback_failure_detail, playback_notice_label, PlayButton, PlaybackNoticeLine,
 };
-pub use player_bar::{ConnectHubStatus, StudioPlayerBar};
+pub use player_bar::{ConnectEqBars, ConnectHubStatus, DevicePlatformIcon, StudioPlayerBar};
 pub use right_drawer::{use_is_overlay_viewport, DrawerTab, StudioRightDrawer};
 pub use share_modal::{ShareButton, ShareModal, ShareModalTarget};
 pub use share_people::{ShareOutcome, SharePeople, SharePeopleState, SharePerson};

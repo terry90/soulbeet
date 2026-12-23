@@ -11,10 +11,12 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -44,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -56,6 +59,8 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
@@ -73,12 +78,13 @@ sealed interface SignInMessage {
 
     data class Failure(override val text: String) : SignInMessage
     data class Warning(override val text: String) : SignInMessage
-    data class Hint(override val text: String) : SignInMessage
+    data class Hint(override val text: String, val centered: Boolean = false) : SignInMessage
 }
 
 /**
  * The place above a sign-in button. It is always as high as the longest message of [room], so
- * nothing moves when one comes or goes.
+ * nothing moves when one comes or goes. A screen reader knows it as one thing that is always there:
+ * it reads out a change of its words, not a message that comes into being.
  */
 @Composable
 fun SignInMessagePlace(shown: SignInMessage?, room: List<SignInMessage>, modifier: Modifier = Modifier) {
@@ -87,7 +93,11 @@ fun SignInMessagePlace(shown: SignInMessage?, room: List<SignInMessage>, modifie
         modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 8.dp)
-            .heightIn(min = 52.dp),
+            .heightIn(min = 52.dp)
+            .clearAndSetSemantics {
+                if (shown !is SignInMessage.Hint) liveRegion = LiveRegionMode.Polite
+                if (shown != null) text = AnnotatedString(shown.text)
+            },
     ) {
         val style = LocalSoulbeetTypography.current.bodySm
         val (hints, boxed) = (room - setOfNotNull(shown)).partition { it is SignInMessage.Hint }
@@ -95,13 +105,11 @@ fun SignInMessagePlace(shown: SignInMessage?, room: List<SignInMessage>, modifie
         ChangingWords(
             words = boxed.map { it.text },
             showing = "",
-            modifier = Modifier.clearAndSetSemantics {}.padding(start = 36.dp, top = 8.dp, end = 12.dp, bottom = 8.dp),
+            modifier = Modifier.padding(start = 36.dp, top = 8.dp, end = 12.dp, bottom = 8.dp),
             style = style,
         )
-        ChangingWords(words = hints.map { it.text }, showing = "", modifier = Modifier.clearAndSetSemantics {}, style = style)
-        if (shown != null) {
-            Box(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) { MessageBox(shown) }
-        }
+        ChangingWords(words = hints.map { it.text }, showing = "", style = style)
+        if (shown != null) MessageBox(shown)
     }
 }
 
@@ -114,7 +122,7 @@ private fun MessageBox(message: SignInMessage) {
             text = message.text,
             style = style,
             color = colors.textSecondary,
-            textAlign = TextAlign.Center,
+            textAlign = if (message.centered) TextAlign.Center else TextAlign.Start,
             modifier = Modifier.fillMaxWidth(),
         )
         return
@@ -145,17 +153,6 @@ private fun MessageBox(message: SignInMessage) {
     }
 }
 
-@Composable
-private fun ButtonWords(text: String, ink: Color, lead: (@Composable () -> Unit)? = null) {
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (lead != null) Box(Modifier.size(18.dp)) { lead() }
-        Text(text = text, style = LocalSoulbeetTypography.current.body, color = ink, textAlign = TextAlign.Center)
-    }
-}
-
 /**
  * A full-width button that starts a sign-in. Its size never follows its words, and while it works
  * it stays whole and takes no second press.
@@ -182,7 +179,6 @@ fun SignInButton(
         filled -> colors.leafInk
         else -> accent ?: colors.textPrimary
     }
-    val again = stringResource(R.string.auth_try_again)
     Button(
         onClick = { if (working == null) onClick() },
         enabled = enabled,
@@ -190,33 +186,30 @@ fun SignInButton(
         border = if (filled) null else BorderStroke(1.dp, accent?.copy(alpha = 0.55f) ?: colors.borderDefault),
         colors = ButtonDefaults.buttonColors(
             containerColor = if (filled) colors.leafSolid else Color.Transparent,
+            contentColor = ink,
+            disabledContentColor = ink,
             disabledContainerColor = if (filled) colors.surfaceHigh else Color.Transparent,
         ),
         elevation = null,
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 52.dp),
+            .heightIn(min = 52.dp)
+            .semantics { if (working != null) liveRegion = LiveRegionMode.Polite },
     ) {
+        val again = failed && working == null
+        val style = LocalSoulbeetTypography.current.body.copy(color = ink, textAlign = TextAlign.Center)
         Box(contentAlignment = Alignment.Center) {
-            val style = LocalSoulbeetTypography.current.body
-            val (besideIcon, alone) = (workingLabels + label + again - (working ?: if (failed) again else label))
-                .partition { it in workingLabels || (it == label && icon != null) }
-            ChangingWords(besideIcon, "", Modifier.clearAndSetSemantics {}.padding(start = 26.dp), style = style)
-            ChangingWords(alone, "", Modifier.clearAndSetSemantics {}, style = style)
-            when {
-                working != null -> ButtonWords(working, ink) {
-                    CircularProgressIndicator(color = ink, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                }
-                failed -> ButtonWords(again, ink)
-                else -> ButtonWords(
-                    text = label,
-                    ink = ink,
-                    lead = icon?.let {
-                        { Icon(imageVector = it, contentDescription = null, tint = ink, modifier = Modifier.size(18.dp)) }
-                    },
-                )
-            }
+            // The shared part has the icon before all its words, "Try again" has none.
+            ChangingWords(
+                words = workingLabels + label,
+                showing = working ?: label,
+                modifier = if (again) Modifier.alpha(0f).clearAndSetSemantics {} else Modifier,
+                working = working ?: workingLabels.firstOrNull(),
+                style = style,
+                icon = icon,
+            )
+            if (again) Text(text = stringResource(R.string.auth_try_again), style = style)
         }
     }
 }
@@ -267,15 +260,19 @@ fun SignInOptionsRow(loading: Boolean, failed: Boolean, onRetry: () -> Unit, mod
                         .size(16.dp),
                 )
             }
-            if (loading || failed) {
-                Text(
-                    text = if (loading) loadingText else failedText,
-                    style = type.bodySm,
-                    color = colors.textSecondary,
-                    modifier = Modifier
-                        .weight(1f)
-                        .semantics { liveRegion = LiveRegionMode.Polite },
-                )
+            val said = if (loading) loadingText else if (failed) failedText else null
+            Box(
+                contentAlignment = Alignment.CenterStart,
+                // Always there, so that a screen reader hears its words change.
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clearAndSetSemantics {
+                        liveRegion = LiveRegionMode.Polite
+                        if (said != null) text = AnnotatedString(said)
+                    },
+            ) {
+                if (said != null) Text(text = said, style = type.bodySm, color = colors.textSecondary)
             }
             if (failed) {
                 TooltipBox(
@@ -304,7 +301,10 @@ fun SignInOptionsRow(loading: Boolean, failed: Boolean, onRetry: () -> Unit, mod
                                 imageVector = Icons.Filled.Refresh,
                                 contentDescription = null,
                                 tint = colors.textPrimary,
-                                modifier = Modifier.size(18.dp),
+                                // The arrow ends 3 dp inside its icon, so alone it is moved to the line.
+                                modifier = Modifier
+                                    .offset(x = if (withWords) 0.dp else 3.dp)
+                                    .size(18.dp),
                             )
                         }
                         if (withWords) Text(text = retry, style = retryStyle, color = colors.textPrimary)

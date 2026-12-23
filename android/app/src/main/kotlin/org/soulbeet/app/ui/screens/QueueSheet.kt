@@ -70,6 +70,7 @@ import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.ListMessage
 import org.soulbeet.app.ui.components.UndoNoticeBar
+import org.soulbeet.app.ui.components.requestFocusIfPresent
 
 /** An index is the place in the queue itself. [onMove] alone counts in the order the songs play. */
 class QueueActions(
@@ -227,7 +228,7 @@ private class QueueFocus {
         onRemove = before.at != null
         key = if (before.at == null) order.firstOrNull { it !in before.order } else order.getOrNull(before.at) ?: order.lastOrNull()
         withFrameNanos {}
-        runCatching { requester.requestFocus() }
+        requester.requestFocusIfPresent()
     }
 
     fun onRow(row: QueueRow) = if (key == row.key && !onRemove) Modifier.focusRequester(requester) else Modifier
@@ -293,7 +294,7 @@ private fun QueueList(
     val edge = with(LocalDensity.current) { 32.dp.toPx() }
     LaunchedEffect(drag.row) { drag.scrollAtEdges(edge) }
 
-    var asked by remember { mutableStateOf<String?>(null) }
+    var asked by rememberSaveable { mutableStateOf<String?>(null) }
     var spoken by remember { mutableStateOf("") }
     val placeWords = stringResource(R.string.player_song_place)
 

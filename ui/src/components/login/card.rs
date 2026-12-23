@@ -1,7 +1,7 @@
 use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 
-use crate::{ChangingWords, IconLoader, Logo};
+use crate::{ChangingWords, Logo};
 
 const BUTTON_CLASS: &str = "group w-full min-h-[44px] px-[16px] py-[8px] rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink font-semibold text-[14px] leading-[20px] tracking-wide grid place-items-center hover:brightness-105 active:scale-[0.98] aria-busy:pointer-events-none disabled:opacity-60 disabled:pointer-events-none transition-[color,background-color,border-color,filter,transform] cursor-pointer";
 
@@ -24,7 +24,7 @@ pub fn SignInCard(
                     h1 { class: "text-[22px] leading-[28px] md:text-[24px] font-bold tracking-tight text-beet-text-primary",
                         "{title}"
                     }
-                    p { class: "mt-[4px] text-[13px] leading-[18px] text-beet-text-secondary", "{text}" }
+                    p { class: "mt-[4px] text-[13px] leading-[18px] text-balance text-beet-text-secondary", "{text}" }
                 }
                 {children}
             }
@@ -54,12 +54,26 @@ pub fn SignInButton(
     onclick: Option<EventHandler<()>>,
 ) -> Element {
     let t = use_i18n();
-    // Try again is the shortest and never needs a second line.
-    let others = match (working, failed) {
-        (true, _) => vec![label.clone()],
-        (false, true) => vec![label.clone(), working_label.clone()],
-        (false, false) => vec![working_label.clone()],
+    // The shared part has the same icon before all its words. "Try again" has none and an arrow
+    // stands behind its word, so these two lie over it.
+    let has_arrow = trailing.is_some();
+    let over = match (working, failed, trailing) {
+        (true, ..) | (false, false, None) => None,
+        (false, true, _) => Some(rsx! {
+            span { "{t.auth_try_again()}" }
+        }),
+        (false, false, Some(arrow)) => Some(rsx! {
+            span { "{label}" }
+            {arrow}
+        }),
     };
+    let showing = match (working, failed) {
+        (true, _) => working_label.clone(),
+        (false, false) if has_arrow => String::new(),
+        (false, _) => label.clone(),
+    };
+    let lies_over = over.is_some();
+    let held = if working { vec![label] } else { vec![] };
     rsx! {
         button {
             id,
@@ -73,21 +87,14 @@ pub fn SignInButton(
                     onclick.call(());
                 }
             },
-            // As wide as the words are beside their icon.
-            span { class: "[grid-area:1/1] pl-[24px]",
-                ChangingWords { words: others, showing: "" }
+            span {
+                class: "[grid-area:1/1]",
+                class: if lies_over { "invisible" },
+                aria_hidden: lies_over.then_some("true"),
+                ChangingWords { words: held, showing, working: working_label, icon: leading }
             }
-            span { class: "[grid-area:1/1] flex justify-center items-center gap-[8px]",
-                if working {
-                    IconLoader { size: 16 }
-                    span { "{working_label}" }
-                } else if failed {
-                    span { "{t.auth_try_again()}" }
-                } else {
-                    {leading}
-                    span { "{label}" }
-                    {trailing}
-                }
+            if let Some(over) = over {
+                span { class: "[grid-area:1/1] flex justify-center items-center gap-[8px]", {over} }
             }
         }
     }
@@ -97,18 +104,30 @@ pub fn SignInButton(
 mod tests {
     use super::*;
 
+    const LABEL: &str = "Sign in with a long provider name";
+    const WORKING: &str = "Signing in...";
+
     fn render(working: bool, failed: bool) -> String {
+        render_with(working, failed, None, None)
+    }
+
+    fn render_with(
+        working: bool,
+        failed: bool,
+        leading: Option<Element>,
+        trailing: Option<Element>,
+    ) -> String {
         let mut dom = VirtualDom::new_with_props(
             SignInButton,
             SignInButtonProps {
                 id: None,
-                label: "Sign in with a long provider name".into(),
-                working_label: "Signing in...".into(),
+                label: LABEL.into(),
+                working_label: WORKING.into(),
                 working,
                 failed,
                 disabled: false,
-                leading: None,
-                trailing: None,
+                leading,
+                trailing,
                 onclick: None,
             },
         );
@@ -116,22 +135,51 @@ mod tests {
         dioxus_ssr::render(&dom)
     }
 
+    /// Whether one of the elements around `word` keeps it from being seen and read.
+    fn is_hidden(html: &str, word: &str) -> bool {
+        let before = &html[..html.find(&format!("{word}</span>")).unwrap()];
+        let mut open: Vec<bool> = Vec::new();
+        for tag in before.split('<').skip(1) {
+            if tag.starts_with("/span") {
+                open.pop();
+            } else if tag.starts_with("span") {
+                let tag = &tag[..tag.find('>').unwrap()];
+                open.push(tag.contains("invisible") && tag.contains("aria-hidden"));
+            }
+        }
+        open.contains(&true)
+    }
+
     #[test]
     fn the_button_keeps_the_room_of_all_its_words() {
-        for (working, failed, seen) in [
-            (false, false, "Sign in with a long provider name"),
-            (true, false, "Signing in..."),
-            (false, true, "Try again"),
-        ] {
-            let html = render(working, failed);
-            for word in ["Sign in with a long provider name", "Signing in..."] {
-                assert_eq!(html.matches(word).count(), 1, "{word} in {html}");
-                let end = html.find(&format!("{word}</span>")).unwrap();
-                let tag = &html[html[..end].rfind("<span").unwrap()..end];
-                assert_eq!(tag.contains("aria-hidden"), word != seen, "{html}");
+        for trailing in [false, true] {
+            for (working, failed, seen) in [
+                (false, false, LABEL),
+                (true, false, WORKING),
+                (false, true, "Try again"),
+            ] {
+                let arrow = trailing.then(|| rsx! { i { "arrow" } });
+                let html = render_with(working, failed, None, arrow);
+                for word in [LABEL, WORKING] {
+                    assert_eq!(html.matches(word).count(), 1, "{word} in {html}");
+                    assert_eq!(is_hidden(&html, word), word != seen, "{word} in {html}");
+                }
+                assert!(html.contains(&format!("{seen}</span>")), "{html}");
+                assert_eq!(html.contains("arrow"), trailing && seen == LABEL, "{html}");
             }
-            assert!(html.contains(&format!("{seen}</span>")), "{html}");
         }
+    }
+
+    #[test]
+    fn try_again_stands_alone_and_the_label_keeps_its_icon() {
+        let icon = || Some(rsx! { i { "icon" } });
+        assert!(!is_hidden(&render_with(false, false, icon(), None), LABEL));
+        let failed = render_with(false, true, icon(), None);
+        assert!(is_hidden(&failed, LABEL), "{failed}");
+        assert!(!is_hidden(&failed, "Try again"), "{failed}");
+        // The icon is held with the label, so the room is the same as before.
+        assert!(failed.find("icon").unwrap() < failed.find(LABEL).unwrap());
+        assert!(failed.find(LABEL).unwrap() < failed.find("Try again").unwrap());
     }
 
     #[test]

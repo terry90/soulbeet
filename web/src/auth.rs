@@ -177,7 +177,7 @@ mod tests {
             dom.rebuild_in_place();
             dioxus::ssr::render(&dom)
         };
-        for (checking, action) in [(false, "Retry"), (true, "Checking...")] {
+        for (checking, action) in [(false, "Retry"), (true, "Checking…")] {
             let html = shown(checking);
             assert!(html.contains("Could not reach Soulbeet"), "{html}");
             assert!(html.contains(&format!("{action}</span>")), "{html}");

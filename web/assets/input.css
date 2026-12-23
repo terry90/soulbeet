@@ -313,6 +313,16 @@
         animation: beet-countdown var(--beet-countdown-duration, 5000ms) linear forwards;
     }
 
+    /* The same five seconds as a line along the edge of a cover */
+    .beet-countdown-edge {
+        stroke-dasharray: 100;
+        animation: beet-countdown-edge var(--beet-countdown-duration, 5000ms) linear forwards;
+    }
+
+    .beet-undo-out {
+        animation: beet-undo-out 150ms ease-out forwards;
+    }
+
     /* Subtle 3-bar active playing equalizer */
     .beet-eq-bar {
         transform-origin: bottom center;
@@ -345,6 +355,11 @@
 
     .studio-scrollbar::-webkit-scrollbar-thumb:hover {
         background-color: rgba(158, 142, 179, 0.42);
+    }
+
+    /* When a pairing code has ended, only its outcome is left to see. */
+    .studio-scrollbar:has([data-link-ended]) {
+        overflow: hidden;
     }
 
     .no-scrollbar::-webkit-scrollbar {
@@ -467,6 +482,18 @@ input[type="search"]::-webkit-search-results-decoration {
     }
     to {
         transform: scaleX(0);
+    }
+}
+
+@keyframes beet-countdown-edge {
+    to {
+        stroke-dashoffset: 100;
+    }
+}
+
+@keyframes beet-undo-out {
+    to {
+        opacity: 0;
     }
 }
 
@@ -641,11 +668,16 @@ input[type="search"]::-webkit-search-results-decoration {
     padding-right: calc(var(--mood-side, 14px) + env(safe-area-inset-right, 0px));
 }
 
+.beet-mood {
+    display: flow-root;
+    margin-top: var(--mood-above, 0px);
+}
+
 /* The bar cannot rise above the view it belongs to. The view reaches up behind the page above it,
    so the bar stays in the window when notices push the view down. */
 @media (max-width: 63.99rem) {
     .beet-mood {
-        margin-top: -100vh;
+        margin-top: calc(var(--mood-above, 0px) - 100vh);
         padding-top: 100vh;
         pointer-events: none;
     }
@@ -681,8 +713,13 @@ input[type="search"]::-webkit-search-results-decoration {
         background-size: 100% 100%;
     }
 
-    .beet-countdown-rail {
+    .beet-countdown-rail,
+    .beet-countdown-edge {
         animation: none;
+    }
+
+    .beet-undo-out {
+        display: none;
     }
 
     .beet-eq-bar {

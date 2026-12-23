@@ -218,7 +218,7 @@ fn PickCard(
                     p { class: "mt-[4px] min-h-[36px] flex items-start gap-[6px] text-[13px] leading-[18px] text-beet-text-secondary",
                         if let Some(reason) = reason {
                             IconDiscover { size: 14, class: "mt-[2px] shrink-0 text-beet-accent-text" }
-                            span { class: "min-w-0 wrap-anywhere", "{reason}" }
+                            span { class: "min-w-0 wrap-anywhere line-clamp-2", title: "{reason}", "{reason}" }
                         }
                     }
                 }

@@ -1,16 +1,19 @@
 //! What the filters match and what can be done with it: the bar of narrow windows, the panel of
 //! wide ones and the songs shown as examples.
 
+use std::{cell::Cell, rc::Rc};
+
 use dioxus::prelude::*;
 use shared::recommendation::ContextualMixTrack;
+use shared::vibe::AudioAnalysisTier;
 use soulbeet_i18n::{format::format_number, use_i18n, Translator};
 
-use super::mood_controls::text_width;
-use super::mood_preview::{MoodStage, MOOD_PLAY_LIMIT};
+use super::mood_controls::{text_width, two_line_width};
+use super::mood_preview::{MoodStage, NoAnswer, StartedWith, MOOD_PLAY_LIMIT};
 use super::CoverArtMode;
 use crate::{
-    format_duration, ArtFallbackKind, ChangingWords, CoverImage, IconListPlus, IconLoader,
-    IconPlay, IconRefreshCw,
+    format_duration, use_press_place, ArtFallbackKind, ChangingWords, CoverImage, IconCloudOff,
+    IconGlobe, IconListPlus, IconLoader, IconPlay, IconRefreshCw,
 };
 
 const SAMPLE_ROWS: usize = 6;
@@ -21,29 +24,62 @@ pub(super) enum MainAction {
     Play { ready: bool, starting: bool },
     Retry { keeps_filters: bool },
     Reset,
-    /// Nothing helps right now, the button keeps its place.
+    GoOnline,
+    /// The first answer is on its way. What stood here before stays, held back, except Play mix.
+    Wait,
+    /// Nothing on this page helps.
     None,
 }
 
 impl MainAction {
-    pub(super) fn of(stage: MoodStage, online: bool, starting: bool) -> Self {
+    pub(super) fn of(stage: MoodStage, starting: Option<StartedWith>) -> Self {
         match stage {
-            _ if starting => Self::Play { ready: false, starting: true },
+            _ if starting == Some(StartedWith::PlayMix) => Self::Play { ready: false, starting: true },
             MoodStage::Match { .. } => Self::Play { ready: true, starting: false },
             MoodStage::Updating { .. } => Self::Play { ready: false, starting: false },
             MoodStage::NoMatch => Self::Reset,
-            MoodStage::FirstFailed if online => Self::Retry { keeps_filters: false },
-            MoodStage::Stale { .. } if online => Self::Retry { keeps_filters: true },
-            MoodStage::FirstFailed | MoodStage::Stale { .. } | MoodStage::Checking => Self::None,
+            MoodStage::EmptyLibrary => Self::Retry { keeps_filters: false },
+            MoodStage::Checking => Self::Wait,
+            MoodStage::FirstFailed(why) => Self::without_answer(why, false),
+            MoodStage::Stale { why, .. } => Self::without_answer(why, true),
+        }
+    }
+
+    fn without_answer(why: NoAnswer, keeps_filters: bool) -> Self {
+        match why {
+            NoAnswer::Failed | NoAnswer::SignedOut => Self::Retry { keeps_filters },
+            NoAnswer::OfflineOnly => Self::GoOnline,
+            NoAnswer::NoServer => Self::None,
+        }
+    }
+
+    /// What stays while the first answer is asked for again. There is no mix to play then.
+    fn held_back(self) -> Self {
+        match self {
+            Self::Play { .. } => Self::None,
+            other => other,
         }
     }
 }
 
+/// What the place of the main button shows, and whether it is held back until an answer comes. A
+/// button that went away would take the keyboard focus with it.
+fn use_standing(action: MainAction) -> (MainAction, bool) {
+    let stood = use_hook(|| Rc::new(Cell::new(MainAction::None)));
+    if action == MainAction::Wait {
+        return (stood.get().held_back(), true);
+    }
+    stood.set(action);
+    (action, false)
+}
+
+#[derive(Default)]
 struct Words {
     title: String,
     line: String,
     warns: bool,
     busy: bool,
+    offline: bool,
 }
 
 fn share_percent(count: u32, total: u32) -> String {
@@ -63,50 +99,87 @@ fn last_preview(count: u32, t: Translator) -> String {
     t.vibe_mood_last_preview(count, format_number(t.0, count))
 }
 
-fn bar_words(stage: MoodStage, t: Translator) -> Words {
+fn last_count(count: u32, t: Translator) -> String {
+    t.vibe_mood_last_count(format_number(t.0, u64::from(count)))
+}
+
+/// `None` for a failure, which has words of its own on every occasion.
+fn words_without_answer(why: NoAnswer, t: Translator) -> Option<Words> {
+    let (title, line) = match why {
+        NoAnswer::Failed => return None,
+        NoAnswer::SignedOut => (t.errors_session_expired(), ""),
+        NoAnswer::OfflineOnly => (t.modal_offline_only(), t.vibe_mood_offline_line()),
+        NoAnswer::NoServer => (t.activity_shares_no_server(), t.vibe_mood_connect_in_settings()),
+    };
+    Some(Words {
+        title: title.to_string(),
+        line: line.to_string(),
+        warns: why == NoAnswer::SignedOut,
+        offline: why == NoAnswer::OfflineOnly,
+        busy: false,
+    })
+}
+
+fn bar_words(stage: MoodStage, tier: AudioAnalysisTier, t: Translator) -> Words {
+    if let MoodStage::FirstFailed(why) | MoodStage::Stale { why, .. } = stage {
+        if let Some(words) = words_without_answer(why, t) {
+            return words;
+        }
+    }
     let (title, line) = match stage {
         MoodStage::Checking => (t.vibe_mood_checking_library().to_string(), String::new()),
-        MoodStage::FirstFailed => (
+        MoodStage::FirstFailed(_) => (
             t.vibe_mood_load_failed().to_string(),
             t.vibe_mood_check_connection().to_string(),
         ),
-        MoodStage::Updating { last } => (
-            t.vibe_mood_updating_short().to_string(),
-            last_preview(last, t),
-        ),
+        MoodStage::Updating { last } => {
+            (t.vibe_mood_updating_short().to_string(), last_count(last, t))
+        }
         MoodStage::Stale { .. } => (
             t.vibe_mood_changes_kept().to_string(),
             t.vibe_mood_preview_failed_short().to_string(),
         ),
         MoodStage::Match { count, .. } => (
             songs_match(count, t),
-            if count > u32::from(MOOD_PLAY_LIMIT) {
-                t.vibe_mood_plays_up_to(MOOD_PLAY_LIMIT)
-            } else {
-                t.vibe_mood_plays_all().to_string()
+            match count {
+                1 => String::new(),
+                _ if count > u32::from(MOOD_PLAY_LIMIT) => t.vibe_mood_plays_up_to(MOOD_PLAY_LIMIT),
+                _ => t.vibe_mood_plays_all().to_string(),
             },
         ),
         MoodStage::NoMatch => (
             t.vibe_mood_no_match().to_string(),
-            t.vibe_mood_widen_short().to_string(),
+            match tier {
+                AudioAnalysisTier::LibraryOnly => t.vibe_mood_loosen_short(),
+                AudioAnalysisTier::BasicAudio | AudioAnalysisTier::FullAudio => t.vibe_mood_widen_short(),
+            }
+            .to_string(),
+        ),
+        MoodStage::EmptyLibrary => (
+            t.vibe_mood_empty_library().to_string(),
+            t.vibe_mood_fill_library_short().to_string(),
         ),
     };
     Words {
         title,
         line,
-        warns: matches!(stage, MoodStage::FirstFailed | MoodStage::Stale { .. }),
+        warns: matches!(stage, MoodStage::FirstFailed(_) | MoodStage::Stale { .. }),
         busy: matches!(stage, MoodStage::Checking | MoodStage::Updating { .. }),
+        offline: false,
     }
 }
 
 /// Width inside the panel at its narrowest.
 const PANEL_INSIDE: f32 = 282.0;
 
-fn panel_words(stage: MoodStage, t: Translator) -> Words {
-    let mut words = bar_words(stage, t);
+fn panel_words(stage: MoodStage, tier: AudioAnalysisTier, t: Translator) -> Words {
+    let mut words = bar_words(stage, tier, t);
     match stage {
-        MoodStage::Updating { .. } => words.title = t.vibe_mood_updating().to_string(),
-        MoodStage::Stale { last } => {
+        MoodStage::Updating { last } => {
+            words.title = t.vibe_mood_updating().to_string();
+            words.line = last_preview(last, t);
+        }
+        MoodStage::Stale { last, why: NoAnswer::Failed } => {
             let last = last_preview(last, t);
             // A title of two lines leaves room for one line below it.
             words.line = if text_width(&words.title, 20.0) > PANEL_INSIDE {
@@ -117,25 +190,33 @@ fn panel_words(stage: MoodStage, t: Translator) -> Words {
         }
         MoodStage::Match { count, total } => {
             let share = share_percent(count, total);
-            words.line = if count > u32::from(MOOD_PLAY_LIMIT) {
-                t.vibe_mood_share_plays_up_to(share, MOOD_PLAY_LIMIT)
-            } else {
-                t.vibe_mood_share_plays_all(share)
-            };
+            match count {
+                1 => {}
+                _ if count > u32::from(MOOD_PLAY_LIMIT) => {
+                    words.line = t.vibe_mood_share_plays_up_to(share, MOOD_PLAY_LIMIT);
+                }
+                _ => words.line = t.vibe_mood_share_plays_all(share),
+            }
         }
-        MoodStage::NoMatch => words.line = t.vibe_mood_widen().to_string(),
-        MoodStage::Checking | MoodStage::FirstFailed => {}
+        MoodStage::NoMatch => match tier {
+            AudioAnalysisTier::FullAudio => words.line = t.vibe_mood_widen().to_string(),
+            AudioAnalysisTier::LibraryOnly => words.line = t.vibe_mood_loosen().to_string(),
+            // There is no Feel to take off.
+            AudioAnalysisTier::BasicAudio => {}
+        },
+        MoodStage::EmptyLibrary => words.line = t.vibe_mood_fill_library().to_string(),
+        MoodStage::Checking | MoodStage::FirstFailed(_) | MoodStage::Stale { .. } => {}
     }
     words
 }
 
 /// What a screen reader hears once a change has settled.
-pub(super) fn spoken_result(stage: MoodStage, t: Translator) -> String {
-    let words = panel_words(stage, t);
-    if words.busy {
-        String::new()
-    } else {
-        format!("{}. {}", words.title, words.line)
+pub(super) fn spoken_result(stage: MoodStage, tier: AudioAnalysisTier, t: Translator) -> String {
+    let words = panel_words(stage, tier, t);
+    match (words.busy, words.line.is_empty()) {
+        (true, _) => String::new(),
+        (false, true) => words.title,
+        (false, false) => format!("{}. {}", words.title, words.line),
     }
 }
 
@@ -148,16 +229,27 @@ fn spinner(size: u32) -> Element {
     }
 }
 
+fn cloud(size: u32) -> Element {
+    rsx! {
+        IconCloudOff { size, class: "inline align-[-3px] mr-[2px] text-beet-text-secondary".to_string() }
+    }
+}
+
 #[component]
 fn MainButton(
     action: MainAction,
+    /// It stays, but an answer has to come first.
+    held: bool,
     wide: bool,
     class: String,
     on_play: EventHandler<()>,
     on_retry: EventHandler<()>,
     on_reset: EventHandler<()>,
+    on_go_online: EventHandler<()>,
 ) -> Element {
     let t = use_i18n();
+    // Play mix comes where Reset filters and Retry stood.
+    let mut place = use_press_place();
     let (look, able, name) = match action {
         MainAction::Play { starting, .. } if starting => (
             "bg-beet-leaf-solid text-beet-leaf-ink cursor-default",
@@ -173,23 +265,29 @@ fn MainButton(
             ready,
             t.vibe_mood_play_mix(),
         ),
-        MainAction::Retry { .. } | MainAction::Reset => (
-            "border border-beet-border-default bg-beet-surface-high text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer",
-            true,
+        MainAction::Retry { .. } | MainAction::Reset | MainAction::GoOnline => (
+            if held {
+                "border border-beet-border-default bg-beet-surface-high text-beet-text-primary opacity-50 cursor-wait"
+            } else {
+                "border border-beet-border-default bg-beet-surface-high text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer"
+            },
+            !held,
             match action {
                 MainAction::Reset => t.vibe_mood_reset_filters(),
+                MainAction::GoOnline => t.player_go_online(),
                 MainAction::Retry { keeps_filters: true } if wide => t.vibe_mood_retry_filters(),
                 _ => t.vibe_mood_retry(),
             },
         ),
-        MainAction::None => ("invisible", false, t.vibe_mood_play_mix()),
+        MainAction::Wait | MainAction::None => ("invisible", false, t.vibe_mood_play_mix()),
     };
     let starting = matches!(action, MainAction::Play { starting: true, .. });
-    let recovers = matches!(action, MainAction::Retry { .. } | MainAction::Reset);
-    let icon = if recovers {
-        rsx! { IconRefreshCw { size: 16 } }
-    } else {
-        rsx! { IconPlay { size: 16, filled: true } }
+    let recovers =
+        matches!(action, MainAction::Retry { .. } | MainAction::Reset | MainAction::GoOnline);
+    let icon = match action {
+        MainAction::Retry { .. } | MainAction::Reset => rsx! { IconRefreshCw { size: 16 } },
+        MainAction::GoOnline => rsx! { IconGlobe { size: 16 } },
+        _ => rsx! { IconPlay { size: 16, filled: true } },
     };
     rsx! {
         button {
@@ -197,14 +295,20 @@ fn MainButton(
             "data-testid": "mood-main",
             aria_label: "{name}",
             title: if wide { None } else { Some(name) },
-            aria_busy: starting,
+            aria_busy: starting || held,
             aria_disabled: !able,
             class: "h-[48px] shrink-0 rounded-full inline-flex items-center justify-center text-[15px] font-bold leading-[20px] whitespace-nowrap transition-colors {look} {class}",
-            onclick: move |_| match action {
-                MainAction::Play { ready: true, starting: false } => on_play.call(()),
-                MainAction::Retry { .. } => on_retry.call(()),
-                MainAction::Reset => on_reset.call(()),
-                MainAction::Play { .. } | MainAction::None => {}
+            onclick: move |_| {
+                if !place.press() || !able {
+                    return;
+                }
+                match action {
+                    MainAction::Play { .. } => on_play.call(()),
+                    MainAction::Retry { .. } => on_retry.call(()),
+                    MainAction::Reset => on_reset.call(()),
+                    MainAction::GoOnline => on_go_online.call(()),
+                    MainAction::Wait | MainAction::None => {}
+                }
             },
             span { class: "beet-mood-pill-words",
                 ChangingWords {
@@ -226,7 +330,7 @@ fn MainButton(
 }
 
 #[component]
-fn SaveButton(editing: bool, ready: bool, held_back: bool, wide: bool, on_save: EventHandler<()>) -> Element {
+fn SaveButton(editing: bool, ready: bool, shown: bool, wide: bool, on_save: EventHandler<()>) -> Element {
     let t = use_i18n();
     let name = if editing { t.vibe_mood_update_living_mix() } else { t.vibe_mood_save_living_mix() };
     let shape = if wide {
@@ -234,10 +338,10 @@ fn SaveButton(editing: bool, ready: bool, held_back: bool, wide: bool, on_save: 
     } else {
         "w-[48px] bg-beet-surface-highest"
     };
-    let look = match (held_back, ready) {
-        (true, _) => "invisible",
-        (false, true) => "text-beet-text-primary hover:brightness-125 cursor-pointer",
-        (false, false) => "text-beet-text-disabled cursor-not-allowed",
+    let look = match (shown, ready) {
+        (false, _) => "invisible",
+        (true, true) => "text-beet-text-primary hover:brightness-125 cursor-pointer",
+        (true, false) => "text-beet-text-disabled cursor-not-allowed",
     };
     rsx! {
         button {
@@ -266,41 +370,89 @@ fn SaveButton(editing: bool, ready: bool, held_back: bool, wide: bool, on_save: 
 #[derive(Clone, PartialEq, Props)]
 pub(super) struct MoodResultProps {
     pub stage: MoodStage,
-    pub online: bool,
-    pub starting: bool,
+    /// What the filters on this page can be, and with it what can be advised.
+    pub tier: AudioAnalysisTier,
+    pub starting: Option<StartedWith>,
     pub editing: bool,
     pub on_play: EventHandler<()>,
     pub on_retry: EventHandler<()>,
     pub on_reset: EventHandler<()>,
+    pub on_go_online: EventHandler<()>,
     pub on_save: EventHandler<()>,
 }
 
-/// Sides, gaps and the save button beside the words and the main button.
-const BAR_AROUND: f32 = 28.0 + 8.0 + 48.0 + 8.0;
+/// Sides of the bar and the gap before its last button.
+const BAR_AROUND: f32 = 28.0 + 8.0;
+/// The save button and the gap before it.
+const SAVE_ROOM: f32 = 48.0 + 8.0;
+/// The gap, the spinner or cloud beside a title.
+const BESIDE_TITLE: f32 = 5.0 + 18.0;
 
-/// From which width of the bar its main button has room for its words. It depends on the language
-/// alone, so the button never changes shape between two states.
-fn pill_thresholds(t: Translator) -> (f32, f32) {
-    let pill = |words: &str| 56.0 + text_width(words, 15.0) * 1.01;
-    let play = pill(t.vibe_mood_play_mix()).max(pill(t.vibe_mood_starting()));
-    let count = text_width(&songs_match(142, t), 17.0) * 1.01;
-    let recover = pill(t.vibe_mood_retry()).max(pill(t.vibe_mood_reset_filters()));
-    let title = [t.vibe_mood_no_match(), t.vibe_mood_changes_kept()]
-        .map(|title| text_width(title, 17.0) / 2.0 + 17.0)
-        .into_iter()
-        .fold(0.0, f32::max);
-    (BAR_AROUND + count + play, 36.0 + title + recover)
+/// The room `words` need: the title on `lines` lines, the line below it on one.
+fn words_width(words: &Words, lines: u8) -> f32 {
+    let beside = if words.busy || words.offline { BESIDE_TITLE } else { 0.0 };
+    let title = if lines == 1 { text_width(&words.title, 17.0) } else { two_line_width(&words.title, 17.0) };
+    (title * 1.02 + beside).max(text_width(&words.line, 13.0) * 1.02)
+}
+
+/// From which width of the bar its main button has room for its words beside everything the bar can
+/// say with that button. It depends on the language alone, so the button never changes shape
+/// between two states.
+fn pill_threshold(action: MainAction, t: Translator) -> f32 {
+    let pill = |words: &str| 56.0 + text_width(words, 15.0);
+    let tier = AudioAnalysisTier::FullAudio;
+    let room = |stages: &[MoodStage], lines: u8| {
+        stages
+            .iter()
+            .map(|stage| words_width(&bar_words(*stage, tier, t), lines))
+            .fold(0.0, f32::max)
+    };
+    let (words, button) = match action {
+        MainAction::Play { .. } => (
+            SAVE_ROOM
+                + room(
+                    &[
+                        MoodStage::Match { count: 142, total: 2_384 },
+                        MoodStage::Match { count: 42, total: 2_384 },
+                        MoodStage::Updating { last: 2_384 },
+                    ],
+                    1,
+                ),
+            pill(t.vibe_mood_play_mix()).max(pill(t.vibe_mood_starting())),
+        ),
+        MainAction::Reset => (
+            room(&[MoodStage::NoMatch], 2)
+                .max(words_width(&bar_words(MoodStage::NoMatch, AudioAnalysisTier::LibraryOnly, t), 2)),
+            pill(t.vibe_mood_reset_filters()),
+        ),
+        MainAction::GoOnline => (
+            room(&[MoodStage::FirstFailed(NoAnswer::OfflineOnly)], 2),
+            pill(t.player_go_online()),
+        ),
+        MainAction::Retry { .. } | MainAction::Wait | MainAction::None => (
+            room(
+                &[
+                    MoodStage::FirstFailed(NoAnswer::Failed),
+                    MoodStage::FirstFailed(NoAnswer::SignedOut),
+                    MoodStage::Stale { last: 142, why: NoAnswer::Failed },
+                    MoodStage::EmptyLibrary,
+                ],
+                2,
+            ),
+            pill(t.vibe_mood_retry()),
+        ),
+    };
+    BAR_AROUND + words + button
 }
 
 /// The result on a narrow window, pinned to the end of the page.
 #[component]
 pub(super) fn MoodBar(props: MoodResultProps) -> Element {
     let t = use_i18n();
-    let words = bar_words(props.stage, t);
-    let action = MainAction::of(props.stage, props.online, props.starting);
+    let words = bar_words(props.stage, props.tier, t);
+    let (action, held) = use_standing(MainAction::of(props.stage, props.starting));
     let plays = matches!(action, MainAction::Play { .. });
-    let (play_from, recover_from) = pill_thresholds(t);
-    let from = if plays { play_from } else { recover_from };
+    let from = pill_threshold(action, t);
     rsx! {
         div { class: "beet-mood-bar lg:hidden", "data-testid": "mood-bar",
             style {
@@ -309,30 +461,39 @@ pub(super) fn MoodBar(props: MoodResultProps) -> Element {
             div { class: "beet-mood-bar-row flex items-center gap-[8px] h-[72px] border-t border-beet-border-default bg-beet-surface-high",
                 div { class: "min-w-0 flex-1",
                     p { class: if words.warns { "text-[17px] font-bold leading-[22px] text-beet-gold" } else { "text-[17px] font-bold leading-[22px] text-beet-text-primary" },
+                        if words.offline {
+                            {cloud(18)}
+                            " "
+                        }
                         "{words.title}"
                         if words.busy {
                             " "
                             {spinner(14)}
                         }
                     }
-                    p { class: "h-[17px] text-[13px] leading-[17px] truncate text-beet-text-secondary", "{words.line}" }
+                    // Empty for a single song, whose count stays on its line all the same.
+                    if !words.line.is_empty() || !words.warns {
+                        p { class: "h-[17px] text-[13px] leading-[17px] truncate text-beet-text-secondary", "{words.line}" }
+                    }
                 }
                 if plays {
                     SaveButton {
                         editing: props.editing,
-                        ready: props.stage.playable() && !props.starting,
-                        held_back: false,
+                        ready: props.stage.playable() && props.starting.is_none(),
+                        shown: true,
                         wide: false,
                         on_save: props.on_save,
                     }
                 }
                 MainButton {
                     action,
+                    held,
                     wide: false,
                     class: "beet-mood-pill px-[16px]",
                     on_play: props.on_play,
                     on_retry: props.on_retry,
                     on_reset: props.on_reset,
+                    on_go_online: props.on_go_online,
                 }
             }
         }
@@ -343,8 +504,8 @@ pub(super) fn MoodBar(props: MoodResultProps) -> Element {
 #[component]
 pub(super) fn MoodPanel(props: MoodResultProps) -> Element {
     let t = use_i18n();
-    let words = panel_words(props.stage, t);
-    let action = MainAction::of(props.stage, props.online, props.starting);
+    let words = panel_words(props.stage, props.tier, t);
+    let (action, held) = use_standing(MainAction::of(props.stage, props.starting));
     let counts = matches!(props.stage, MoodStage::Match { .. });
     let title_class = match (counts, words.warns) {
         (true, _) => "text-[24px] tracking-[-0.02em] text-beet-text-primary",
@@ -355,6 +516,10 @@ pub(super) fn MoodPanel(props: MoodResultProps) -> Element {
         div { class: "hidden lg:block", "data-testid": "mood-panel",
             div { class: "h-[72px]",
                 p { class: "min-h-[31px] pt-[2.5px] text-[24px] font-bold leading-[26px]",
+                    if words.offline {
+                        {cloud(20)}
+                        " "
+                    }
                     span { class: "{title_class}", "{words.title}" }
                     if words.busy {
                         " "
@@ -366,16 +531,18 @@ pub(super) fn MoodPanel(props: MoodResultProps) -> Element {
             div { class: "mt-[16px] grid gap-[8px]",
                 MainButton {
                     action,
+                    held,
                     wide: true,
                     class: "w-full px-[16px]",
                     on_play: props.on_play,
                     on_retry: props.on_retry,
                     on_reset: props.on_reset,
+                    on_go_online: props.on_go_online,
                 }
                 SaveButton {
                     editing: props.editing,
-                    ready: props.stage.playable() && !props.starting,
-                    held_back: !matches!(action, MainAction::Play { .. }),
+                    ready: props.stage.playable() && props.starting.is_none(),
+                    shown: action != MainAction::None,
                     wide: true,
                     on_save: props.on_save,
                 }
@@ -398,15 +565,20 @@ pub(super) fn MoodSamples(
     let look = match stage {
         MoodStage::Match { .. } | MoodStage::Checking => "",
         MoodStage::Updating { .. } | MoodStage::Stale { .. } => "opacity-45",
-        MoodStage::NoMatch | MoodStage::FirstFailed => "invisible",
+        MoodStage::NoMatch | MoodStage::FirstFailed(_) | MoodStage::EmptyLibrary => "invisible",
     };
+    let all_shown = matches!(stage, MoodStage::Match { count, .. } if count as usize <= SAMPLE_ROWS);
     rsx! {
         div { class: "lg:mt-[16px] {look}", "data-testid": "mood-samples",
             h3 { class: "h-[32px] text-[14px] font-semibold leading-[20px] text-beet-text-secondary",
                 if waiting {
                     span { class: "beet-mood-blank w-[96px] h-[12px]" }
                 } else {
-                    "{t.vibe_mood_samples()}"
+                    if all_shown {
+                        "{t.vibe_mood_in_this_mix()}"
+                    } else {
+                        "{t.vibe_mood_samples()}"
+                    }
                 }
             }
             ul { class: "min-h-[336px]",
@@ -474,74 +646,173 @@ mod tests {
     use super::*;
     use soulbeet_i18n::Locale;
 
+    const FULL: AudioAnalysisTier = AudioAnalysisTier::FullAudio;
+    const LANGUAGES: [Locale; 5] = [Locale::En, Locale::De, Locale::Fr, Locale::Es, Locale::Ru];
+
     #[test]
     fn only_a_settled_count_can_be_played() {
         let ready = MainAction::Play { ready: true, starting: false };
         let found = MoodStage::Match { count: 142, total: 2_384 };
-        assert_eq!(MainAction::of(found, true, false), ready);
-        assert_ne!(MainAction::of(found, true, true), ready);
+        assert_eq!(MainAction::of(found, None), ready);
+        assert_ne!(MainAction::of(found, Some(StartedWith::PlayMix)), ready);
         for stage in [
             MoodStage::Checking,
-            MoodStage::FirstFailed,
+            MoodStage::FirstFailed(NoAnswer::Failed),
             MoodStage::Updating { last: 142 },
-            MoodStage::Stale { last: 142 },
+            MoodStage::Stale { last: 142, why: NoAnswer::Failed },
             MoodStage::NoMatch,
+            MoodStage::EmptyLibrary,
         ] {
-            assert_ne!(MainAction::of(stage, true, false), ready, "{stage:?}");
+            assert_ne!(MainAction::of(stage, None), ready, "{stage:?}");
         }
     }
 
     #[test]
-    fn retry_is_offered_only_with_a_connection() {
-        for (stage, keeps_filters) in [(MoodStage::FirstFailed, false), (MoodStage::Stale { last: 142 }, true)] {
-            assert_eq!(MainAction::of(stage, true, false), MainAction::Retry { keeps_filters });
-            assert_eq!(MainAction::of(stage, false, false), MainAction::None);
+    fn a_mix_started_on_a_mood_card_leaves_play_mix_as_it_is() {
+        let updating = MoodStage::Updating { last: 142 };
+        let card = MainAction::of(updating, Some(StartedWith::MoodCard));
+        assert_eq!(card, MainAction::of(updating, None));
+        let bar = MainAction::of(updating, Some(StartedWith::PlayMix));
+        assert_eq!(bar, MainAction::Play { ready: false, starting: true });
+    }
+
+    #[test]
+    fn play_mix_goes_away_while_the_first_answer_is_asked_for_again() {
+        for (ready, starting) in [(true, false), (false, true), (false, false)] {
+            assert_eq!(MainAction::Play { ready, starting }.held_back(), MainAction::None);
         }
+        assert_eq!(MainAction::Reset.held_back(), MainAction::Reset);
+    }
+
+    #[test]
+    fn every_reason_for_no_answer_has_its_own_words_and_its_own_way_on() {
+        let first = MoodStage::FirstFailed;
+        let later = |why| MoodStage::Stale { last: 142, why };
+        let action = |stage| MainAction::of(stage, None);
+        assert_eq!(action(first(NoAnswer::Failed)), MainAction::Retry { keeps_filters: false });
+        assert_eq!(action(later(NoAnswer::Failed)), MainAction::Retry { keeps_filters: true });
+        assert_eq!(action(first(NoAnswer::SignedOut)), MainAction::Retry { keeps_filters: false });
+        assert_eq!(action(MoodStage::EmptyLibrary), MainAction::Retry { keeps_filters: false });
+        for stage in [first, later] {
+            assert_eq!(action(stage(NoAnswer::OfflineOnly)), MainAction::GoOnline);
+            assert_eq!(action(stage(NoAnswer::NoServer)), MainAction::None);
+        }
+        for locale in LANGUAGES {
+            let t = Translator(locale);
+            let words = |why| bar_words(first(why), FULL, t);
+            let offline = words(NoAnswer::OfflineOnly);
+            assert!(offline.offline && !offline.warns);
+            let titles = [
+                words(NoAnswer::Failed).title,
+                words(NoAnswer::SignedOut).title,
+                offline.title,
+                words(NoAnswer::NoServer).title,
+                bar_words(MoodStage::EmptyLibrary, FULL, t).title,
+                bar_words(MoodStage::NoMatch, FULL, t).title,
+            ];
+            let different: std::collections::HashSet<_> = titles.iter().collect();
+            assert_eq!(different.len(), titles.len(), "{locale:?}: {titles:?}");
+        }
+        let line = bar_words(first(NoAnswer::NoServer), FULL, Translator(Locale::En)).line;
+        assert!(line.contains("Settings"));
     }
 
     #[test]
     fn the_words_say_how_much_will_play() {
         let t = Translator(Locale::En);
         let many = MoodStage::Match { count: 142, total: 2_384 };
-        assert_eq!(bar_words(many, t).title, "142 songs match");
+        assert_eq!(bar_words(many, FULL, t).title, "142 songs match");
         assert_eq!(songs_match(2384, t), "2,384 songs match");
         assert_eq!(last_preview(2384, Translator(Locale::De)), "Letzte Vorschau: 2.384 Titel");
-        assert_eq!(bar_words(many, t).line, "Plays up to 50");
-        assert_eq!(panel_words(many, t).line, "5% of your library. Plays up to 50.");
+        assert_eq!(bar_words(many, FULL, t).line, "Plays up to 50");
+        assert_eq!(panel_words(many, FULL, t).line, "5% of your library. Plays up to 50.");
         let few = MoodStage::Match { count: 9, total: 2_384 };
-        assert_eq!(bar_words(few, t).line, "Plays all of them");
-        assert_eq!(panel_words(few, t).line, "<1% of your library. Plays all of them.");
-        let stale = MoodStage::Stale { last: 142 };
+        assert_eq!(bar_words(few, FULL, t).line, "Plays all of them");
+        assert_eq!(panel_words(few, FULL, t).line, "<1% of your library. Plays all of them.");
+        let stale = MoodStage::Stale { last: 142, why: NoAnswer::Failed };
         assert_eq!(
-            panel_words(stale, t).line,
+            panel_words(stale, FULL, t).line,
             "The preview could not load. Last preview: 142 songs."
         );
         assert_eq!(
-            panel_words(stale, Translator(Locale::Ru)).title,
+            panel_words(stale, FULL, Translator(Locale::Ru)).title,
             Translator(Locale::Ru).vibe_mood_changes_kept()
         );
     }
 
     #[test]
+    fn one_song_is_not_called_all_of_them() {
+        for locale in LANGUAGES {
+            let one = MoodStage::Match { count: 1, total: 2_384 };
+            for words in [bar_words, panel_words] {
+                assert_eq!(words(one, FULL, Translator(locale)).line, "", "{locale:?}");
+            }
+            assert!(!spoken_result(one, FULL, Translator(locale)).contains('.'));
+        }
+    }
+
+    #[test]
+    fn advice_names_only_what_this_library_offers() {
+        let t = Translator(Locale::En);
+        let line = |tier| panel_words(MoodStage::NoMatch, tier, t).line;
+        assert!(line(FULL).contains("range") && line(FULL).contains("feel"));
+        assert!(line(AudioAnalysisTier::BasicAudio).contains("range"));
+        assert!(!line(AudioAnalysisTier::BasicAudio).contains("feel"));
+        let metadata = [panel_words, bar_words]
+            .map(|words| words(MoodStage::NoMatch, AudioAnalysisTier::LibraryOnly, t).line);
+        for line in metadata {
+            assert!(!line.contains("range") && !line.contains("feel"), "{line}");
+            assert!(line.contains("style") && line.contains("era"), "{line}");
+        }
+    }
+
+    #[test]
     fn nothing_is_spoken_while_a_count_is_on_its_way() {
         let t = Translator(Locale::En);
-        assert_eq!(spoken_result(MoodStage::Checking, t), "");
-        assert_eq!(spoken_result(MoodStage::Updating { last: 142 }, t), "");
-        assert!(spoken_result(MoodStage::NoMatch, t).starts_with("No songs match."));
+        assert_eq!(spoken_result(MoodStage::Checking, FULL, t), "");
+        assert_eq!(spoken_result(MoodStage::Updating { last: 142 }, FULL, t), "");
+        assert!(spoken_result(MoodStage::NoMatch, FULL, t).starts_with("No songs match."));
     }
 
     #[test]
     fn play_mix_keeps_its_words_from_the_usual_phone_width() {
-        for (locale, from) in [
-            (Locale::En, 356.0),
-            (Locale::Fr, 323.0),
-            (Locale::De, 379.0),
-            (Locale::Es, 385.0),
-            (Locale::Ru, 435.0),
-        ] {
-            let (play, _) = pill_thresholds(Translator(locale));
-            assert!((play - from).abs() < 14.0, "{locale:?}: {play}");
+        let ready = MainAction::Play { ready: true, starting: false };
+        let from = |locale| pill_threshold(ready, Translator(locale));
+        for locale in [Locale::En, Locale::Fr] {
+            assert!(from(locale) < 360.0, "{locale:?}: {}", from(locale));
         }
-        assert!(pill_thresholds(Translator(Locale::En)).0 < 360.0);
+        assert!(from(Locale::De) < 390.0, "{}", from(Locale::De));
+        for locale in [Locale::Es, Locale::Ru] {
+            assert!(from(locale) > 390.0, "{locale:?}: {}", from(locale));
+        }
+    }
+
+    #[test]
+    fn beside_a_button_with_words_nothing_the_bar_says_is_cut() {
+        for locale in LANGUAGES {
+            let t = Translator(locale);
+            for stage in [
+                MoodStage::Match { count: 142, total: 2_384 },
+                MoodStage::Updating { last: 142 },
+                MoodStage::Stale { last: 142, why: NoAnswer::Failed },
+                MoodStage::FirstFailed(NoAnswer::Failed),
+                MoodStage::FirstFailed(NoAnswer::SignedOut),
+                MoodStage::FirstFailed(NoAnswer::OfflineOnly),
+                MoodStage::NoMatch,
+                MoodStage::EmptyLibrary,
+            ] {
+                let action = MainAction::of(stage, None);
+                let button = match action {
+                    MainAction::Play { .. } => SAVE_ROOM + 56.0 + text_width(t.vibe_mood_play_mix(), 15.0),
+                    MainAction::Reset => 56.0 + text_width(t.vibe_mood_reset_filters(), 15.0),
+                    MainAction::GoOnline => 56.0 + text_width(t.player_go_online(), 15.0),
+                    _ => 56.0 + text_width(t.vibe_mood_retry(), 15.0),
+                };
+                let room = pill_threshold(action, t) - BAR_AROUND - button;
+                let words = bar_words(stage, FULL, t);
+                assert!(two_line_width(&words.title, 17.0) <= room, "{locale:?}: {}", words.title);
+                assert!(text_width(&words.line, 13.0) <= room, "{locale:?}: {}", words.line);
+            }
+        }
     }
 }

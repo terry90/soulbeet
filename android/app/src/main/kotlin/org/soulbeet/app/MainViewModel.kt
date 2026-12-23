@@ -184,6 +184,7 @@ import org.soulbeet.media.MAX_ENDLESS_TRIGGER_REMAINING
 import org.soulbeet.media.MIN_ENDLESS_BATCH_SIZE
 import org.soulbeet.media.MIN_ENDLESS_TRIGGER_REMAINING
 import org.soulbeet.app.data.MoodStart
+import org.soulbeet.app.data.moodTrouble
 import org.soulbeet.app.ui.titleRes
 import org.soulbeet.media.ReplayGainCalculator
 import org.soulbeet.media.ReplayGainMode
@@ -286,6 +287,7 @@ data class ContainerDetailUi(
     val subtitle: String,
     /** Of an album, without the year [subtitle] adds. */
     val artist: String = "",
+    val year: Long? = null,
     val comment: String? = null,
     val coverArtId: String?,
     val pinTarget: FfiPinTarget?,
@@ -1126,18 +1128,21 @@ data class AppUiState(
  * Unified ViewModel for the Jetpack Compose mobile app, backed by [SoulbeetCoreProvider],
  * [SoulbeetMediaRepository.shared], [MediaControllerBridge], and [AppPreferencesStore].
  */
-class MainViewModel(application: Application) : AndroidViewModel(application) {
+class MainViewModel @JvmOverloads constructor(
+    application: Application,
+    private val apiClient: SoulbeetApiClient = SoulbeetApiClient(),
+    preferencesStore: AppPreferencesStore? = null,
+) : AndroidViewModel(application) {
 
     private val soulbeetApp: SoulbeetApplication? = application as? SoulbeetApplication
     private val appContext = application.applicationContext
     private val appScope: CoroutineScope =
         soulbeetApp?.appScope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prefsStore: AppPreferencesStore =
-        soulbeetApp?.preferencesStore ?: AppPreferencesStore(appContext)
+        preferencesStore ?: soulbeetApp?.preferencesStore ?: AppPreferencesStore(appContext)
     internal var shareNotificationStateStore: ShareNotificationStateStore =
         soulbeetApp?.shareNotificationStateStore ?: ShareNotificationStateStore(appContext)
     private val discoveryCache = DiscoveryCacheStore(application)
-    internal var apiClient = SoulbeetApiClient()
     private val ownsMediaAndConnect: Boolean = soulbeetApp == null
     private val mediaBridge: MediaControllerBridge =
         soulbeetApp?.mediaBridge ?: MediaControllerBridge(appContext)
@@ -1190,6 +1195,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         { config, name, songIds ->
             apiClient.createPlaylist(config = config, name = name, songIds = songIds).map { it.name }
         }
+    internal var openCoreAction: suspend (PersistedAppConfig) -> CoreClient =
+        { SoulbeetCoreProvider.open(it.toFfiClientConfig(appContext), prefsStore.audioStorage) }
     internal var removeTrackFromQueueAction: (String) -> Unit = { mediaBridge.removeTrackFromQueue(it) }
     internal var removeUpcomingTrackFromQueueAction: (String) -> Unit = {
         mediaBridge.removeUpcomingTrackFromQueue(it)
@@ -1229,11 +1236,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         sync = { triggerManualSync(aboveTracks = true) },
     )
 
-    /** Every start passes here, on this phone or on a device it controls. */
+    /** Every start and every change of the queue passes here, on this phone or on a device it controls. */
     private val musicChosen: () -> Unit = {
+        if (_controlledDeviceId.value != null) deviceMusic.chosenFromHere(System.currentTimeMillis())
+        otherMusicPlays()
+    }
+    private val musicChoices = java.util.concurrent.atomic.AtomicLong(0L)
+    private val deviceMusic = DeviceMusic()
+
+    private fun otherMusicPlays() {
         libraryTracks.dropQueue()
+        musicChoices.incrementAndGet()
         connectController.moves.forget()
     }
+
+    /** Compare two of them around a wait: once they differ, the listener has moved on meanwhile. */
+    internal fun musicChoice(): Pair<Long, String?> = musicChoices.get() to _controlledDeviceId.value
+
     internal val discoveryMixEditor = DiscoveryMixEditor(
         viewModelScope,
         dispatcher = { ioDispatcher },
@@ -1422,6 +1441,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         mediaBridge.onMusicChosen = musicChosen
+        SoulbeetMediaRepository.shared.onMusicChosen = musicChosen
         mediaBridge.connect()
         viewModelScope.launch {
             val offline = SoulbeetMediaRepository.shared.playbackState.map { it.offlineOnly }.distinctUntilChanged()
@@ -1906,6 +1926,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         linkDeviceController.close()
         connectController.controlled.goOnWithoutScreen()
         if (mediaBridge.onMusicChosen === musicChosen) mediaBridge.onMusicChosen = null
+        if (SoulbeetMediaRepository.shared.onMusicChosen === musicChosen) {
+            SoulbeetMediaRepository.shared.onMusicChosen = null
+        }
         // Keep SoulbeetApplication's Connect listener & MediaControllerBridge alive in the background!
         // Only tear down when MainViewModel created standalone instances (e.g. unit tests).
         if (ownsMediaAndConnect) {
@@ -1932,6 +1955,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val failed = FailedSignIn(place, failure, attempt = signInAttempts.incrementAndGet())
         _uiState.update { it.copy(connecting = null, failedSignIn = failed) }
     }
+
+    /** The address a failure was about has been changed. */
+    fun forgetSignInFailure() = _uiState.update { it.copy(failedSignIn = null) }
+
+    fun forgetPairingFailure() = devicePairingController.forgetFailure()
 
     fun connectWithPassword(serverUrl: String, username: String, password: String) {
         if (_uiState.value.connecting != null) return
@@ -2003,10 +2031,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             var resolvedRoleFromBoot = role
             val (core, resolvedUserFromBoot, resolvedNavidrome) = withContext(Dispatchers.IO) {
                 SoulbeetCoreProvider.clear(closeExisting = true)
-                val opened = SoulbeetCoreProvider.open(
-                    candidateConfig.toFfiClientConfig(appContext),
-                    prefsStore.audioStorage,
-                )
+                val opened = openCoreAction(candidateConfig)
                 opened.setActiveLocale(
                     LocalizedContext.effectiveBcp47(appContext, candidateConfig.localePreference),
                 )
@@ -2056,6 +2081,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         role = resolvedRole,
                     )
                     sessionSaved = true
+                    runCatching { nativeOidcController.giveUp() }
                 } catch (e: Exception) {
                     withContext(Dispatchers.IO) {
                         runCatching { core.shutdown() }
@@ -3161,8 +3187,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun closeLinkDevice() = linkDeviceController.close()
 
     fun linkDeviceAgain() = linkDeviceController.again()
-
-    fun finishLinkDevice() = linkDeviceController.done()
 
     fun checkLinkCodeAgain() = linkDeviceController.checkAgain()
 
@@ -4794,8 +4818,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             is IncomingRoute.DevicePairingUri -> {
                 viewModelScope.launch {
+                    // A phone that is just being disconnected is signed out in a moment.
+                    disconnectSessionJob?.join()
                     val cfg = if (_uiState.value.isBooting) prefsStore.getSnapshot() else _uiState.value.config
-                    if (!cfg.isConfigured) {
+                    if (cfg.isConfigured) {
+                        val name = cfg.username.ifBlank { savedLanguageString(R.string.android_settings_connected_account) }
+                        // Until then only the logo is drawn.
+                        _uiState.first { !it.isBooting }
+                        showNotice(savedLanguageString(R.string.android_qr_already_signed_in, name), isError = true)
+                    } else if (!pairingState.value.isRedeeming) {
                         devicePairingController.openSheet()
                         onQrScanned(route.rawUri)
                     }
@@ -4804,18 +4835,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             is IncomingRoute.OidcCallback -> {
                 viewModelScope.launch {
-                    val deviceName = prefsStore.getSnapshot().deviceName
+                    val saved = prefsStore.getSnapshot()
+                    if (saved.isConfigured || isSigningIn()) return@launch
                     val result = nativeOidcController.handleCallback(
                         code = route.code,
                         error = route.error,
                         returnedState = route.state,
-                        deviceName = deviceName,
+                        deviceName = saved.deviceName,
                     )
                     result.fold(
                         onSuccess = { (serverUrl, exchange) ->
                             finishNativeAuthExchange(SignInPlace.BROWSER, serverUrl, exchange)
                         },
-                        onFailure = { signInFailed(SignInPlace.BROWSER, SignInFailure.of(it)) },
+                        onFailure = ::browserSignInFailed,
                     )
                 }
             }
@@ -4869,41 +4901,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissQrScanner() = devicePairingController.closeSheet()
 
-    fun onQrScanned(rawPayload: String) {
-        viewModelScope.launch {
-            val deviceName = prefsStore.getSnapshot().deviceName
-            val outcome = devicePairingController.handleScannedQrPayload(
-                rawQr = rawPayload,
-                deviceName = deviceName,
-            ) ?: return@launch
-            outcome.onSuccess { (serverUrl, exchange) ->
-                finishNativeAuthExchange(SignInPlace.PAIRING, serverUrl, exchange)
-            }
-        }
-    }
+    fun onQrScanned(rawPayload: String) = pair { handleScannedQrPayload(rawPayload, deviceName = it) }
 
-    fun confirmCleartextQrRedemption() {
-        viewModelScope.launch {
-            val deviceName = prefsStore.getSnapshot().deviceName
-            val outcome = devicePairingController.confirmCleartextRedemption(deviceName) ?: return@launch
-            outcome.onSuccess { (serverUrl, exchange) ->
-                finishNativeAuthExchange(SignInPlace.PAIRING, serverUrl, exchange)
-            }
-        }
-    }
+    fun confirmCleartextQrRedemption() = pair { confirmCleartextRedemption(it) }
 
     fun dismissCleartextQrRedemption() = devicePairingController.dismissCleartextConfirm()
 
-    fun redeemManualPairingCode(serverUrl: String, manualCode: String) {
+    fun redeemManualPairingCode(serverUrl: String, manualCode: String) =
+        pair { redeemManualCode(serverUrl, manualCode, deviceName = it) }
+
+    /** Signs in with the code [send] sends for the device's name, unless another sign-in is running. */
+    private fun pair(send: suspend DevicePairingController.(String) -> Result<Pair<String, NativeAuthExchangeResult>>?) {
         viewModelScope.launch {
-            val deviceName = prefsStore.getSnapshot().deviceName
-            val outcome = devicePairingController.redeemManualCode(
-                serverUrl = serverUrl,
-                rawCode = manualCode,
-                deviceName = deviceName,
-            )
-            outcome.onSuccess { (resolvedServerUrl, exchange) ->
-                finishNativeAuthExchange(SignInPlace.PAIRING, resolvedServerUrl, exchange)
+            val saved = prefsStore.getSnapshot()
+            // The sheet already tells about a code on its way.
+            if (saved.isConfigured || pairingState.value.isRedeeming) return@launch
+            if (isSigningIn()) {
+                devicePairingController.refuseWhileBusy()
+                return@launch
+            }
+            devicePairingController.send(saved.deviceName)?.onSuccess { (serverUrl, exchange) ->
+                finishNativeAuthExchange(SignInPlace.PAIRING, serverUrl, exchange)
             }
         }
     }
@@ -4920,14 +4938,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun startNativeSsoSignIn(serverUrl: String, onLaunchUrl: (String) -> Unit) {
+    /** [onLaunchUrl] opens a browser and says whether one came. */
+    fun startNativeSsoSignIn(serverUrl: String, onLaunchUrl: (String) -> Boolean) {
+        if (_uiState.value.connecting != null) return
         _uiState.update { it.copy(failedSignIn = null) }
         viewModelScope.launch {
-            nativeOidcController.startSignIn(serverUrl).fold(
-                onSuccess = onLaunchUrl,
-                onFailure = { signInFailed(SignInPlace.BROWSER, SignInFailure.of(it)) },
-            )
+            nativeOidcController.startSignIn(serverUrl, onLaunchUrl).onFailure(::browserSignInFailed)
         }
+    }
+
+    /** Whether a password, a key, the browser or a code is signing in now. */
+    private fun isSigningIn() =
+        _uiState.value.connecting != null || oidcState.value.isExchanging || pairingState.value.isRedeeming
+
+    private fun browserSignInFailed(error: Throwable) {
+        // What another sign-in says stands.
+        if (isSigningIn() || _uiState.value.config.isConfigured) return
+        signInFailed(SignInPlace.BROWSER, SignInFailure.of(error))
     }
 
     private suspend fun finishNativeAuthExchange(
@@ -4935,6 +4962,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         serverUrl: String,
         exchange: NativeAuthExchangeResult,
     ) {
+        // The listener is signing in or did so another way since.
+        if (_uiState.value.connecting != null || _uiState.value.config.isConfigured) {
+            if (place == SignInPlace.PAIRING && pairingState.value.isRedeeming) devicePairingController.refuseWhileBusy()
+            return
+        }
         beginSignIn(place)
         completeSessionSetup(
             place = place,
@@ -5078,8 +5110,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun playMood(preset: VibePresetUi? = null) {
         viewModelScope.launch {
-            val plays = playsStarted
-            val stillWanted = { plays == playsStarted }
+            val pressed = musicChoice()
+            val stillWanted = { pressed == musicChoice() }
             when (val start = vibeStudioController.startMood(_uiState.value.config, preset, stillWanted)) {
                 is MoodStart.Play -> {
                     val resolved = resolveMixTracksToFfi(start.tracks)
@@ -5095,8 +5127,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun playMoodPreviewTrack(track: ContextualMixTrackUi) {
-        val online = _uiState.value.config.run { isConfigured && !offlineOnly }
-        if (!vibeStudioState.value.moodStage(online).playable) return
+        if (!vibeStudioState.value.moodStage(_uiState.value.config.moodTrouble()).playable) return
         viewModelScope.launch {
             val resolved = resolveMixTracksToFfi(listOf(track)).firstOrNull() ?: return@launch
             playTrack(resolved, sourceLabel = "Play a Mood")
@@ -5412,16 +5443,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile
     private var pendingOriginDispatch: PendingOriginDispatch? = null
 
-    /** Counts what the listener starts, so a mix that took long to load does not replace it. */
-    private var playsStarted = 0L
-
     private fun recordPlaybackDispatch(
         origin: PlaybackOrigin,
         expectedSourceLabel: String? = null,
         expectedQueueIds: List<String>? = null,
         commitImmediately: Boolean = true,
     ) {
-        playsStarted++
         pendingOriginDispatch = PendingOriginDispatch(
             origin = origin,
             expectedSourceLabel = expectedSourceLabel?.trim()?.takeIf { it.isNotEmpty() },
@@ -5586,9 +5613,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             val startIndex = allDeck.indexOfFirst { it.id == selected.id }
             if (startIndex >= 0) {
-                playQueue(tracks = allDeck, startIndex = startIndex, sourceLabel = "Discovery Triage")
+                playQueue(tracks = allDeck, startIndex = startIndex, sourceLabel = AutoBrowseTree.NEW_PICKS_LABEL)
             } else {
-                playTrack(selected, sourceLabel = "Discovery Triage")
+                playTrack(selected, sourceLabel = AutoBrowseTree.NEW_PICKS_LABEL)
             }
             return
         }
@@ -5600,10 +5627,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (currentState.playback.currentTrackId == selected.id) {
             if (currentState.playback.isPlaying) {
-                mediaBridge.togglePlayPause()
+                mediaBridge.leavePicks()
                 return
             }
-            if (currentState.playback.sourceLabel == "Discovery Triage" &&
+            if (currentState.playback.sourceLabel == AutoBrowseTree.NEW_PICKS_LABEL &&
                 (currentState.queueTracks.size > 1 || playableDeck.size <= 1)
             ) {
                 mediaBridge.togglePlayPause()
@@ -5614,19 +5641,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (currentState.config.offlineOnly) {
                 showNotice("No songs in this list are downloaded yet.")
             } else {
-                playTrack(selected, sourceLabel = "Discovery Triage")
+                playTrack(selected, sourceLabel = AutoBrowseTree.NEW_PICKS_LABEL)
             }
             return
         }
         val startIndex = playableDeck.indexOfFirst { it.id == selected.id }
         if (startIndex < 0) {
-            playTrack(selected, sourceLabel = "Discovery Triage")
+            playTrack(selected, sourceLabel = AutoBrowseTree.NEW_PICKS_LABEL)
             return
         }
         playQueue(
             tracks = playableDeck,
             startIndex = startIndex,
-            sourceLabel = "Discovery Triage",
+            sourceLabel = AutoBrowseTree.NEW_PICKS_LABEL,
         )
     }
 
@@ -6573,6 +6600,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val device = state.controlledDevice ?: return null
         val removals = state.removalsThere(listOf(songId))
         if (removals.isEmpty()) return null
+        musicChosen()
         return TakenThere(device, removals.size, remoteCommands.send(device.deviceId, removals))
     }
 
@@ -6601,6 +6629,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (there == null) {
             showUndone(action, returnsHere)
         } else {
+            if (there.device.deviceId == _controlledDeviceId.value) musicChosen()
             viewModelScope.launch { showUndone(action, bringBackThere(there, action.trackId)) }
         }
     }
@@ -8889,6 +8918,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     title = album.name,
                     subtitle = subtitle,
                     artist = album.artistName,
+                    year = album.year,
                     coverArtId = album.coverArtId,
                     pinTarget = target,
                     isPinned = state.pinnedTargets.any { it.target == target },
@@ -8924,6 +8954,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         title = album.name,
                         subtitle = subtitle,
                         artist = album.artistName,
+                        year = album.year,
                         coverArtId = album.coverArtId,
                         pinTarget = target,
                         isPinned = state.pinnedTargets.any { it.target == target },
@@ -9667,10 +9698,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (targetOverride == null && saysDeviceIsAway()) return true
         when (command) {
             FfiConnectCommand.Play,
+            FfiConnectCommand.Pause,
             FfiConnectCommand.TogglePlay,
             FfiConnectCommand.Next,
             FfiConnectCommand.Previous,
             is FfiConnectCommand.JumpToQueueIndex,
+            is FfiConnectCommand.EnqueueNext,
+            is FfiConnectCommand.EnqueueLast,
+            is FfiConnectCommand.RemoveFromQueue,
+            is FfiConnectCommand.ReplaceUpcoming,
             -> musicChosen()
             else -> Unit
         }
@@ -9699,7 +9735,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val targetId = targetOverride ?: _controlledDeviceId.value ?: return false
         if (targetOverride == null && !_uiState.value.isRemoteControlling) return false
         if (targetOverride == null && saysDeviceIsAway()) return true
-        playsStarted++
         // An album or a playlist was chosen when it was pressed, before its songs were looked up.
         if (targetOverride == null) musicChosen()
         val safeIdx = startIndex.coerceIn(0, songIds.lastIndex)
@@ -9773,6 +9808,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        if (nextControlled != null && deviceMusic.report(nextControlled, nextSnap, System.currentTimeMillis())) {
+            otherMusicPlays()
+        }
         if (nextControlled != prevControlled) {
             automaticRemote = nextControlled != null
             _controlledDeviceId.value = nextControlled
@@ -10391,6 +10429,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             openContainer.copy(
                                 title = al.name,
                                 subtitle = subtitle,
+                                artist = al.artistName,
+                                year = al.year,
                                 coverArtId = al.coverArtId,
                                 tracks = alTracks,
                             )

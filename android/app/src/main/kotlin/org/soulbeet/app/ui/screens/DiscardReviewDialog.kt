@@ -2,11 +2,13 @@ package org.soulbeet.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -38,14 +41,27 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import org.soulbeet.app.R
 import org.soulbeet.app.data.DiscardReviewUiState
 import org.soulbeet.app.data.DiscardStep
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.ChangingWords
 
-/** Shows exactly what a discard would delete. Nothing goes before its listener says so. */
+/** The height of what is said and listed, which grows with the text size. */
+private val BodyHeight = 232.sp
+
+/** One of each plural form, the last as wide as a number gets. */
+private val Counts = listOf(1, 2, 5, 999)
+
+/**
+ * Shows exactly what a discard would delete. Nothing goes before its listener says so.
+ *
+ * It has one size in every state, so that the red button never comes up under a finger that is
+ * about to press another.
+ */
 @Composable
 fun DiscardReviewDialog(
     review: DiscardReviewUiState,
@@ -63,28 +79,35 @@ fun DiscardReviewDialog(
         is DiscardStep.Deleting -> step.files
         else -> null
     }
+    val none = stringResource(R.string.downloads_discard_none_title, review.title)
+    val heading = stringResource(R.string.downloads_discard_heading)
+    val titleOf = @Composable { count: Int ->
+        pluralStringResource(R.plurals.downloads_discard_title, count, count, review.title)
+    }
+    val leftOf = @Composable { count: Int ->
+        pluralStringResource(R.plurals.downloads_discard_left_title, count, count)
+    }
 
     AlertDialog(
         onDismissRequest = onClose,
         containerColor = colors.surfaceHigh,
         title = {
-            Text(
-                text = when {
-                    files != null && files.isEmpty() ->
-                        stringResource(R.string.downloads_discard_none_title, review.title)
-                    files != null ->
-                        pluralStringResource(R.plurals.downloads_discard_title, files.size, files.size, review.title)
-                    step is DiscardStep.Left ->
-                        pluralStringResource(R.plurals.downloads_discard_left_title, step.files.size, step.files.size)
-                    else -> stringResource(R.string.downloads_discard_heading)
+            ChangingWords(
+                words = listOf(heading, none) + Counts.map { titleOf(it) } + Counts.map { leftOf(it) },
+                showing = when {
+                    files != null && files.isEmpty() -> none
+                    files != null -> titleOf(files.size)
+                    step is DiscardStep.Left -> leftOf(step.files.size)
+                    else -> heading
                 },
-                style = type.titleMd,
-                color = colors.textPrimary,
+                style = type.titleMd.copy(color = colors.textPrimary),
+                contentAlignment = Alignment.TopStart,
             )
         },
         text = {
             Column(
                 modifier = Modifier
+                    .height(with(LocalDensity.current) { BodyHeight.toDp() })
                     .verticalScroll(rememberScrollState())
                     .semantics { liveRegion = LiveRegionMode.Polite },
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -113,6 +136,19 @@ fun DiscardReviewDialog(
                     },
                     colors.textSecondary,
                 )
+                // Not beside "Keep files": the red button comes up there.
+                if (step is DiscardStep.Unconfirmed || step is DiscardStep.Refused) {
+                    OutlinedButton(
+                        onClick = {
+                            keep.requestFocus()
+                            onCheckAgain()
+                        },
+                        shape = SoulbeetShapes.full,
+                        border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.5f)),
+                        contentPadding = ButtonPadding,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Label(stringResource(R.string.downloads_discard_check_again), colors.accentText) }
+                }
                 val named = if (step is DiscardStep.Left) step.files else files.orEmpty()
                 if (named.isNotEmpty()) {
                     Surface(
@@ -137,58 +173,53 @@ fun DiscardReviewDialog(
             }
         },
         confirmButton = {
-            val closing = stringResource(
-                if (files != null || step == DiscardStep.Checking) {
-                    R.string.downloads_discard_keep
-                } else {
-                    R.string.android_common_close
-                },
-            )
-            val other = when {
-                files != null && files.isEmpty() -> stringResource(R.string.downloads_discard_none_confirm)
-                files != null -> pluralStringResource(R.plurals.downloads_discard_confirm, files.size, files.size)
-                step is DiscardStep.Unconfirmed || step is DiscardStep.Refused ->
-                    stringResource(R.string.downloads_discard_check_again)
-                else -> null
+            val keepFiles = stringResource(R.string.downloads_discard_keep)
+            val close = stringResource(R.string.android_common_close)
+            val stop = stringResource(R.string.downloads_discard_none_confirm)
+            val confirmOf = @Composable { count: Int ->
+                pluralStringResource(R.plurals.downloads_discard_confirm, count, count)
             }
             Buttons(
-                first = closing,
-                second = other,
+                first = listOf(keepFiles, close),
+                second = listOf(stop) + Counts.map { confirmOf(it) },
                 style = type.body.copy(fontWeight = FontWeight.SemiBold),
-            ) { isFirst, label, width ->
-                when {
-                    isFirst -> {
-                        CloseButton(label, onClose, width.focusRequester(keep), enabled = !deleting)
-                        LaunchedEffect(deleting) { if (!deleting) keep.requestFocus() }
-                    }
-                    files != null -> Button(
-                        onClick = onConfirm,
+            ) { isFirst, words, width ->
+                if (isFirst) {
+                    CloseButton(
+                        label = if (files != null || step == DiscardStep.Checking) keepFiles else close,
+                        onClick = onClose,
+                        modifier = width.focusRequester(keep),
                         enabled = !deleting,
-                        shape = SoulbeetShapes.full,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.crimsonSolid,
-                            contentColor = Color.White,
-                        ),
-                        contentPadding = ButtonPadding,
-                        modifier = width.heightIn(min = 48.dp),
-                    ) {
-                        if (deleting) {
-                            CircularProgressIndicator(
-                                color = colors.textMuted,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        } else {
-                            Label(label, Color.White)
+                        words = words,
+                    )
+                    LaunchedEffect(deleting) { if (!deleting) keep.requestFocus() }
+                } else {
+                    Box(width) {
+                        Box(Modifier.heightIn(min = 48.dp).padding(ButtonPadding)) { Label("", Color.White, words) }
+                        if (files != null) {
+                            Button(
+                                onClick = onConfirm,
+                                enabled = !deleting,
+                                shape = SoulbeetShapes.full,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.crimsonSolid,
+                                    contentColor = Color.White,
+                                ),
+                                contentPadding = ButtonPadding,
+                                modifier = Modifier.matchParentSize(),
+                            ) {
+                                if (deleting) {
+                                    CircularProgressIndicator(
+                                        color = colors.textMuted,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                } else {
+                                    Label(if (files.isEmpty()) stop else confirmOf(files.size), Color.White)
+                                }
+                            }
                         }
                     }
-                    else -> OutlinedButton(
-                        onClick = onCheckAgain,
-                        shape = SoulbeetShapes.full,
-                        border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.5f)),
-                        contentPadding = ButtonPadding,
-                        modifier = width.heightIn(min = 48.dp),
-                    ) { Label(label, colors.accentText) }
                 }
             }
         },
@@ -196,7 +227,14 @@ fun DiscardReviewDialog(
 }
 
 @Composable
-internal fun CloseButton(label: String, onClick: () -> Unit, modifier: Modifier, enabled: Boolean = true) {
+internal fun CloseButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier,
+    enabled: Boolean = true,
+    /** What else it can say, which it has room for. */
+    words: List<String> = emptyList(),
+) {
     val colors = LocalSoulbeetColors.current
     OutlinedButton(
         onClick = onClick,
@@ -205,7 +243,7 @@ internal fun CloseButton(label: String, onClick: () -> Unit, modifier: Modifier,
         border = BorderStroke(1.dp, colors.borderDefault),
         contentPadding = ButtonPadding,
         modifier = modifier.heightIn(min = 48.dp),
-    ) { Label(label, if (enabled) colors.textPrimary else colors.textMuted) }
+    ) { Label(label, if (enabled) colors.textPrimary else colors.textMuted, words) }
 }
 
 @Composable
@@ -216,36 +254,42 @@ private fun Line(text: String, color: Color) {
 private val ButtonPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
 
 @Composable
-private fun Label(text: String, color: Color) {
-    Text(
-        text = text,
-        style = LocalSoulbeetTypography.current.body.copy(fontWeight = FontWeight.SemiBold),
-        color = color,
-        textAlign = TextAlign.Center,
+private fun Label(text: String, color: Color, words: List<String> = emptyList()) {
+    ChangingWords(
+        words = words,
+        showing = text,
+        style = LocalSoulbeetTypography.current.body.copy(
+            fontWeight = FontWeight.SemiBold,
+            color = color,
+            textAlign = TextAlign.Center,
+        ),
     )
 }
 
-/** Side by side where both labels fit on their line, else the first above the second. */
+/**
+ * Side by side where the longest words of both fit on their line, else the first above the second.
+ * Both have their room from the start.
+ */
 @Composable
 private fun Buttons(
-    first: String,
-    second: String?,
+    first: List<String>,
+    second: List<String>,
     style: TextStyle,
-    button: @Composable (isFirst: Boolean, label: String, width: Modifier) -> Unit,
+    button: @Composable (isFirst: Boolean, words: List<String>, width: Modifier) -> Unit,
 ) {
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
-    val needs = { label: String ->
-        with(density) { measurer.measure(label, style, softWrap = false).size.width.toDp() } + 36.dp
+    val needs = { words: List<String> ->
+        with(density) { words.maxOf { measurer.measure(it, style, softWrap = false).size.width }.toDp() } + 36.dp
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        when {
-            second == null -> button(true, first, Modifier.fillMaxWidth())
-            needs(first) + needs(second) + 10.dp <= maxWidth -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (needs(first) + needs(second) + 10.dp <= maxWidth) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 button(true, first, Modifier.weight(needs(first).value))
                 button(false, second, Modifier.weight(needs(second).value))
             }
-            else -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 button(true, first, Modifier.fillMaxWidth())
                 button(false, second, Modifier.fillMaxWidth())
             }

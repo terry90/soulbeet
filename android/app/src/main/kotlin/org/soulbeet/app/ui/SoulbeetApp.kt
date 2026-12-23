@@ -107,6 +107,7 @@ import org.soulbeet.app.MainViewModel
 import org.soulbeet.app.PlaybackOrigin
 import org.soulbeet.app.R
 import org.soulbeet.app.data.DiscoverStudioMode
+import org.soulbeet.app.data.moodTrouble
 import org.soulbeet.app.isDecisionOff
 import org.soulbeet.app.playingSong
 import org.soulbeet.app.ui.components.DecisionSize
@@ -168,7 +169,7 @@ import kotlin.math.abs
 @Composable
 fun SoulbeetApp(
     viewModel: MainViewModel,
-    onLaunchCustomTab: (String) -> Unit = {},
+    onLaunchCustomTab: (String) -> Boolean = { false },
     onPromptNotificationPermissionOnce: () -> Unit = {},
 ) {
     val everything by viewModel.uiState.collectAsStateWithLifecycle()
@@ -227,6 +228,8 @@ fun SoulbeetApp(
                     oidcState = oidcState,
                     hasPendingSharedLink = shareCaptureState.pendingSharedTextWhileSignedOut != null,
                     onServerUrlChanged = viewModel::probeServerSsoOptions,
+                    onAddressEdited = viewModel::forgetSignInFailure,
+                    onPairingEdited = viewModel::forgetPairingFailure,
                     onRetryOptions = viewModel::retrySignInOptions,
                     onOpenQrScanner = { _ -> viewModel.openQrScanner() },
                     onDismissQrScanner = viewModel::dismissQrScanner,
@@ -413,7 +416,6 @@ private fun MainStudioShell(
             )
         },
         bottomBar = {
-            val online = state.config.isConfigured && !state.config.offlineOnly
             val shapingMood = state.selectedTab == AppTab.DISCOVER &&
                 vibeStudioState.discoverMode == DiscoverStudioMode.PLAY_A_MOOD
             Column(Modifier.fillMaxWidth()) {
@@ -431,13 +433,14 @@ private fun MainStudioShell(
                 }
                 if (shapingMood) {
                     MoodBar(
-                        stage = vibeStudioState.moodStage(online),
-                        online = online,
-                        starting = vibeStudioState.startingMood != null,
+                        stage = vibeStudioState.moodStage(state.config.moodTrouble()),
+                        tier = vibeStudioState.capabilities?.tier,
+                        starting = vibeStudioState.startingMood,
                         editing = vibeStudioState.tuningMix != null,
                         onPlay = { viewModel.playMood() },
                         onRetry = viewModel::retryMood,
                         onReset = viewModel::resetMoodFilter,
+                        onGoOnline = viewModel::toggleOfflineOnly,
                         onSave = viewModel::openSaveLivingMixSheet,
                         modifier = Modifier.windowInsetsPadding(safeEdges),
                     )
@@ -737,6 +740,7 @@ private fun MainStudioShell(
         )
     }
 
+    val linkDevice by viewModel.linkDeviceState.collectAsStateWithLifecycle()
     if (state.showSettingsSheet) {
         val history by viewModel.discoveryHistory.collectAsStateWithLifecycle()
         SettingsSheet(
@@ -778,6 +782,7 @@ private fun MainStudioShell(
             onOpenShareHistory = viewModel::openShareHistory,
             onToggleShareNotifications = viewModel::setShareNotificationsEnabled,
             onOpenChangePassword = viewModel::openChangePasswordDialog,
+            linkDeviceOpen = linkDevice != null,
             onOpenLinkDevice = viewModel::openLinkDevice,
             onDismissChangePassword = viewModel::dismissChangePasswordDialog,
             onSubmitChangePassword = viewModel::submitChangePassword,
@@ -790,14 +795,14 @@ private fun MainStudioShell(
         )
     }
 
-    val linkDevice by viewModel.linkDeviceState.collectAsStateWithLifecycle()
     linkDevice?.let { link ->
         LinkDeviceSheet(
             state = link,
             onClose = viewModel::closeLinkDevice,
             onAgain = viewModel::linkDeviceAgain,
-            onDone = viewModel::finishLinkDevice,
             onCheck = viewModel::checkLinkCodeAgain,
+            notice = state.notice,
+            onDismissNotice = viewModel::dismissNotice,
         )
     }
 

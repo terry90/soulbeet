@@ -82,6 +82,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -385,7 +386,7 @@ fun NowPlayingSheet(
             if (state.notice != null) onDismissNotice()
         }
     }
-    var showSleepTimerSheet by remember { mutableStateOf(false) }
+    var showSleepTimerSheet by rememberSaveable { mutableStateOf(false) }
     val sleepTimer = state.playback.sleepTimer
 
     val activeTrackId = pb.currentTrackId
@@ -1721,8 +1722,8 @@ fun ConnectDevicesSheet(
     val hasOtherActive = connect?.activeDeviceId != null && connect.activeDeviceId != selfId
     val shortScreen = LocalConfiguration.current.screenHeightDp < 360
 
-    var editingSelfName by remember { mutableStateOf(false) }
-    var draftDeviceName by remember(state.config.deviceName) { mutableStateOf(state.config.deviceName) }
+    var editingSelfName by rememberSaveable { mutableStateOf(false) }
+    var draftDeviceName by rememberSaveable(state.config.deviceName) { mutableStateOf(state.config.deviceName) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,

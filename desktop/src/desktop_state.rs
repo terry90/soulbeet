@@ -651,6 +651,14 @@ fn has_song(track: &PlayerTrack) -> bool {
     !track.id.is_empty() && track.discovery_track_id.as_deref() != Some(track.id.as_str())
 }
 
+/// Whether the pressed pick can play, or any of them when all were asked for.
+fn picks_can_play(picks: &[PlayerTrack], pressed: Option<usize>) -> bool {
+    match pressed {
+        Some(index) => picks.get(index).is_some_and(has_song),
+        None => picks.iter().any(has_song),
+    }
+}
+
 /// Live reactive snapshot pushed from the main Studio window to the `360×110` Mini-Player.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct MiniPlayerSnapshot {
@@ -662,11 +670,27 @@ pub struct MiniPlayerSnapshot {
     pub away: bool,
     pub status: PlaybackStatus,
     pub notice: Option<ui::PlaybackNotice>,
+    pub device: Option<MiniDevice>,
+    pub undo: Option<MiniUndo>,
     pub position_secs: f64,
     pub duration_secs: f64,
     pub oled_mode: bool,
     pub offline_only: bool,
     pub locale: ui::Locale,
+}
+
+/// Another device that plays while this computer controls it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MiniDevice {
+    pub name: String,
+    pub platform: SharedDevicePlatform,
+}
+
+/// The Drop that can still be taken back, with the deadline of the one Undo host.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MiniUndo {
+    pub notice: ui::UndoNotice,
+    pub title: String,
 }
 
 /// User actions sent from the floating Mini-Player window back to the main Studio controller.
@@ -678,7 +702,10 @@ pub enum MiniPlayerAction {
     Previous,
     Seek(f64),
     Decide(Box<PlayerTrack>, SongDecision),
+    /// The key says which Drop the button stood for, so a late press cannot meet the next one.
+    Undo(String),
     RestoreStudio,
+    ShowDevices,
     Closed(u64),
 }
 
@@ -2523,6 +2550,7 @@ pub struct DesktopStudio {
     pub active_drawer: Signal<Option<DrawerTab>>,
     pub inspected_track: Signal<Option<PlayerTrack>>,
     pub cmdk_open: Signal<bool>,
+    pub devices_open: Signal<bool>,
     pub mini_player_open: Signal<bool>,
     pub mini_window: Signal<Option<DesktopContext>>,
     pub mini_gen: Signal<Arc<AtomicU64>>,
@@ -3375,15 +3403,23 @@ impl DesktopStudio {
         pressed: Option<usize>,
     ) {
         let t = ui::i18n::active_translator();
-        let ready = match pressed {
-            Some(index) => picks.get(index).is_some_and(has_song),
-            None => picks.iter().any(has_song),
-        };
-        if ready {
-            self.play_collection(player, picks, pressed.unwrap_or(0), t.discover_new_picks_heading());
+        if picks_can_play(&picks, pressed) {
+            player.preview(|| {
+                self.play_collection(player, picks, pressed.unwrap_or(0), t.discover_new_picks_heading());
+            });
         } else {
             self.notices.show(t.discover_preview_pending().to_string());
         }
+    }
+
+    /// Whether `track` has a song by now. Says so when it has none, and what plays goes on.
+    pub fn has_song_to_play(&self, track: &PlayerTrack) -> bool {
+        let ready = has_song(track);
+        if !ready {
+            let notices = self.notices;
+            notices.show(ui::i18n::active_translator().discover_preview_pending().to_string());
+        }
+        ready
     }
 
     /// Shuffles `tracks` (respecting `player.offline_only()`) and starts playback from the top.
@@ -3445,6 +3481,19 @@ impl DesktopStudio {
             current_track: st.current_track.clone(),
             status: st.status.clone(),
             notice: st.playback_notice(),
+            device: st
+                .remote_device_id
+                .is_some()
+                .then(|| st.remote_device_name.clone())
+                .flatten()
+                .map(|name| MiniDevice {
+                    name,
+                    platform: st.remote_device_platform.unwrap_or(SharedDevicePlatform::Web),
+                }),
+            undo: self.pending_drops.peek().open_drop(self.undo).map(|(notice, title)| MiniUndo {
+                notice,
+                title: title.to_string(),
+            }),
             position_secs: pos,
             duration_secs: dur,
             oled_mode,
@@ -4528,7 +4577,7 @@ impl DesktopStudio {
             let st_sig = player.state_signal();
             let st = st_sig.peek();
             if !st.endless
-                || st.endless_held
+                || st.endless_waits()
                 || st.repeat != RepeatMode::Off
                 || st.remote_device_id.is_some()
                 || (!waiting_eof && matches!(st.status, PlaybackStatus::Idle | PlaybackStatus::Error(_)))
@@ -6068,6 +6117,7 @@ impl DesktopStudio {
             self.show_notice("Cannot start radio for a track without metadata.");
             return;
         }
+        player.music_chosen();
         let radio_gen_arc = self.radio_req_gen.peek().clone();
         let my_gen = radio_gen_arc.fetch_add(1, Ordering::SeqCst) + 1;
         let seed_id_at_start = seed.id.trim().to_string();
@@ -7571,6 +7621,7 @@ impl DesktopStudio {
         mut player: PlayerContext,
         device: &ConnectDevice,
     ) {
+        ui::note_device_report(device);
         let now_ms = Utc::now().timestamp_millis();
         if let Some(ref snap) = device.snapshot {
             let (mut queue, queue_index, mut current_track, offset) =
@@ -9034,6 +9085,10 @@ fn note_connect_choice(player: PlayerContext, cmd: &ConnectCommandDto) {
             | ConnectCommandDto::JumpToQueueIndex { .. }
             | ConnectCommandDto::LoadQueue { .. }
             | ConnectCommandDto::TransferPlayback { .. }
+            | ConnectCommandDto::EnqueueNext { .. }
+            | ConnectCommandDto::EnqueueLast { .. }
+            | ConnectCommandDto::RemoveFromQueue { .. }
+            | ConnectCommandDto::ReplaceUpcoming { .. }
     ) {
         player.music_chosen();
     }
@@ -9513,6 +9568,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let active_drawer = use_signal(|| None::<DrawerTab>);
     let inspected_track = use_signal(|| None::<PlayerTrack>);
     let cmdk_open = use_signal(|| false);
+    let devices_open = use_signal(|| false);
     let mini_player_open = use_signal(|| false);
     let mini_window = use_signal(|| None::<DesktopContext>);
     let mini_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
@@ -9698,6 +9754,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         active_drawer,
         inspected_track,
         cmdk_open,
+        devices_open,
         mini_player_open,
         mini_window,
         mini_gen,
@@ -9847,6 +9904,12 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
 
     use_effect(move || {
         let _ = (studio.preview_can_count)();
+        studio.push_mini_snapshot(player_ctx);
+    });
+
+    // A Drop, its Undo and its end change the cover of the mini player.
+    use_effect(move || {
+        let _ = (undo.latest(), pending_drops.read());
         studio.push_mini_snapshot(player_ctx);
     });
 
@@ -10072,7 +10135,15 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                     MiniPlayerAction::Decide(track, decision) => {
                         st.decide(p_ctx, *track, decision);
                     }
+                    MiniPlayerAction::Undo(key) => {
+                        st.undo.undo(&key);
+                    }
                     MiniPlayerAction::RestoreStudio => {
+                        st.close_mini_player();
+                        dioxus_desktop::window().set_focus();
+                    }
+                    MiniPlayerAction::ShowDevices => {
+                        st.devices_open.set(true);
                         st.close_mini_player();
                         dioxus_desktop::window().set_focus();
                     }
@@ -10149,6 +10220,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
 
     // Publish the configured player, including the listener's queue feedback.
     use_context_provider(|| player_ctx);
+    ui::use_queue_after_preview(player_ctx);
     rsx! { {children} }
 }
 
@@ -10213,7 +10285,7 @@ pub fn remote_album_download_key(album: &RemoteCatalogAlbum) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -11697,7 +11769,7 @@ mod tests {
         assert!(core_snapshot_to_shared(&core_on).endless);
     }
 
-    fn test_client_config(dir: &Path) -> ClientConfig {
+    pub(crate) fn test_client_config(dir: &Path) -> ClientConfig {
         ClientConfig {
             db_path: dir.join("desktop-test.db"),
             cache_dir: dir.join("cache"),
@@ -12379,7 +12451,13 @@ mod tests {
 
         assert_eq!(picks.iter().map(has_song).collect::<Vec<_>>(), [false, true, false, true]);
         assert_eq!(collection_queue(picks.clone(), false, 3), (ready.clone(), 1));
-        assert_eq!(collection_queue(picks, false, 0), (ready, 0));
+        assert_eq!(collection_queue(picks.clone(), false, 0), (ready, 0));
+
+        // A press on a pick that waits for its song starts no other one.
+        let can_play = [0, 1, 2, 3, 4].map(|index| picks_can_play(&picks, Some(index)));
+        assert_eq!(can_play, [false, true, false, true, false]);
+        assert!(picks_can_play(&picks, None));
+        assert!(!picks_can_play(&picks[2..3], None));
     }
 
     #[tokio::test]
@@ -12563,12 +12641,14 @@ mod tests {
                 },
                 ConnectCommandDto::JumpToQueueIndex { index: 2 },
                 ConnectCommandDto::Next,
+                ConnectCommandDto::EnqueueLast { song_ids },
+                ConnectCommandDto::RemoveFromQueue { index: 1, song_id: None },
             ] {
                 assert!(chosen(&|| note_connect_choice(player, &cmd)), "{cmd:?}");
             }
             for cmd in [
                 ConnectCommandDto::SetVolume { volume: 0.4 },
-                ConnectCommandDto::EnqueueLast { song_ids },
+                ConnectCommandDto::SetEndless { enabled: true },
             ] {
                 assert!(!chosen(&|| note_connect_choice(player, &cmd)), "{cmd:?}");
             }

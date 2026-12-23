@@ -1,6 +1,9 @@
 //! Home reads local library data while account bookmarks sync in the background.
 
+use std::sync::Arc;
+
 use client_core::models::PinTarget;
+use client_core::SoulbeetCore;
 use dioxus::prelude::*;
 use ui::{
     use_i18n, use_player, DecisionSong, IconCloudCheck, IconDiscover, IconDownload, IconLibrary,
@@ -9,11 +12,12 @@ use ui::{
 };
 
 use crate::desktop_state::{
-    desktop_cover_art_url, filter_tracks_for_offline_play, load_home_snapshot, load_tracks_for_album,
-    load_tracks_for_playlist, use_desktop_studio, DesktopStudio, HomeSnapshot, StarredPlay,
+    desktop_cover_art_url, filter_tracks_for_offline_play, load_home_snapshot,
+    load_library_starred_tracks, load_tracks_for_album, load_tracks_for_playlist, use_desktop_studio,
+    DesktopStudio, HomeSnapshot, StarredPlay,
 };
-use ui::resume::{Card, ResumeCard};
-use ui::PlayerContext;
+use ui::resume::{use_late_starts, Card, ResumeCard};
+use ui::{PlayerContext, PlayerTrack};
 use crate::local_album::{play_local_album, LocalAlbumCard};
 
 #[derive(Clone, Copy)]
@@ -103,6 +107,45 @@ fn use_resume_cards(studio: DesktopStudio, player: PlayerContext) -> Vec<Card> {
     items().unwrap_or_default()
 }
 
+enum HomeStart {
+    Card(Box<Card>),
+    Starred(StarredPlay),
+}
+
+/// Reads the songs behind a button of Home and hands them to `play`, unless the listener chose
+/// other music meanwhile.
+fn use_home_starts(
+    core: Signal<Option<Arc<SoulbeetCore>>>,
+    player: PlayerContext,
+    mut play: impl FnMut(HomeStart, Vec<PlayerTrack>) + 'static,
+) -> Callback<HomeStart> {
+    let late = use_late_starts(player);
+    let play = use_callback(move |(what, tracks)| play(what, tracks));
+    use_callback(move |what: HomeStart| {
+        let wanted = late.press();
+        if matches!(&what, HomeStart::Card(card) if card.toggle_current(player)) {
+            return;
+        }
+        let Some(core) = core.peek().clone() else {
+            return;
+        };
+        spawn(async move {
+            let tracks = match &what {
+                HomeStart::Starred(_) => load_library_starred_tracks(&core).await,
+                HomeStart::Card(card) if card.point.playlist => {
+                    load_tracks_for_playlist(&core, &card.point.collection_id).await
+                }
+                HomeStart::Card(card) => {
+                    load_tracks_for_album(&core, &card.point.collection_id).await
+                }
+            };
+            if wanted() {
+                play.call((what, tracks));
+            }
+        });
+    })
+}
+
 #[component]
 pub fn HomeView() -> Element {
     let t = use_i18n();
@@ -125,31 +168,9 @@ pub fn HomeView() -> Element {
     });
 
     let cards = use_resume_cards(studio, player);
-    let mut play_request = use_signal(|| 0u64);
-    let play_card = use_callback(move |card: Card| {
-        let request = play_request.peek().wrapping_add(1);
-        play_request.set(request);
-        if card.toggle_current(player) {
-            return;
-        }
-        let Some(core) = studio.core.peek().clone() else {
-            return;
-        };
-        let generation = player.state_signal().peek().queue_generation;
-        let device = player.remote_device_id();
-        spawn(async move {
-            let id = &card.point.collection_id;
-            let tracks = if card.point.playlist {
-                load_tracks_for_playlist(&core, id).await
-            } else {
-                load_tracks_for_album(&core, id).await
-            };
-            if request != *play_request.peek()
-                || generation != player.state_signal().peek().queue_generation
-                || device != player.remote_device_id()
-            {
-                return;
-            }
+    let start = use_home_starts(studio.core, player, move |what, tracks| match what {
+        HomeStart::Starred(action) => studio.play_starred(player, tracks, action, t),
+        HomeStart::Card(card) => {
             let tracks = filter_tracks_for_offline_play(tracks, player.offline_only());
             if tracks.is_empty() {
                 studio.notices.show(if card.point.playlist {
@@ -160,30 +181,15 @@ pub fn HomeView() -> Element {
                 return;
             }
             player.resume_collection(tracks, &card.point);
+            let id = card.point.collection_id;
             if card.point.playlist {
-                player.set_playback_source(card.slug, Some(id.clone()));
+                player.set_playback_source(card.slug, Some(id));
             } else {
-                player.set_album_source(Some(id.clone()));
+                player.set_album_source(Some(id));
             }
-        });
+        }
     });
-
-    let play_starred = use_callback(move |action: StarredPlay| {
-        let Some(core) = studio.core.peek().clone() else { return };
-        let request = play_request.peek().wrapping_add(1);
-        play_request.set(request);
-        let generation = player.state_signal().peek().queue_generation;
-        let device = player.remote_device_id();
-        spawn(async move {
-            let tracks = crate::desktop_state::load_library_starred_tracks(&core).await;
-            if request == *play_request.peek()
-                && generation == player.state_signal().peek().queue_generation
-                && device == player.remote_device_id()
-            {
-                studio.play_starred(player, tracks, action, t);
-            }
-        });
-    });
+    let play_starred = move |action| start.call(HomeStart::Starred(action));
 
     let mut data = snapshot.read().clone().unwrap_or_default();
     data.starred_tracks = studio.without_leaving(data.starred_tracks);
@@ -261,7 +267,7 @@ pub fn HomeView() -> Element {
                                     ResumeCard {
                                         key: "{playlist}-{item.point.collection_id}",
                                         card: item.clone(),
-                                        on_play: move |_| play_card.call(play.clone()),
+                                        on_play: move |_| start.call(HomeStart::Card(Box::new(play.clone()))),
                                         button {
                                             r#type: "button", title: item.title.clone(),
                                             class: "block w-full text-left text-[14px] font-semibold text-beet-text-primary truncate rounded-[4px] after:absolute after:inset-0 after:rounded-[14px] cursor-pointer",
@@ -353,14 +359,14 @@ pub fn HomeView() -> Element {
                             button {
                                 r#type: "button",
                                 class: "inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[12px] font-semibold cursor-pointer",
-                                onclick: move |_| play_starred.call(StarredPlay::All),
+                                onclick: move |_| play_starred(StarredPlay::All),
                                 IconPlay { size: 12, filled: true }
                                 span { "{t.home_desktop_play_all()}" }
                             }
                             button {
                                 r#type: "button",
                                 class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 text-[12px] font-medium cursor-pointer",
-                                onclick: move |_| play_starred.call(StarredPlay::Shuffle),
+                                onclick: move |_| play_starred(StarredPlay::Shuffle),
                                 IconShuffle { size: 12 }
                                 span { "{t.player_shuffle()}" }
                             }
@@ -393,7 +399,7 @@ pub fn HomeView() -> Element {
                                                 codec_badge: track.codec_badge.clone(),
                                                 is_playing: row_playing,
                                                 state: row_state,
-                                                on_play: move |_| play_starred.call(StarredPlay::Track(song_id.clone())),
+                                                on_play: move |_| play_starred(StarredPlay::Track(song_id.clone())),
                                                 song: DecisionSong::from(track),
                                                 on_decide: move |decision| studio.decide(player, t_decide.clone(), decision),
                                                 on_drop: move |_| studio.decide(player, t_drop.clone(), SongDecision::Remove),
@@ -478,6 +484,87 @@ pub fn HomeView() -> Element {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop_state::tests::test_client_config;
+    use std::{cell::RefCell, time::Duration};
+    use ui::{PlayerCommand, PlayerState};
+
+    thread_local! {
+        static HOME: RefCell<Option<(PlayerContext, Callback<HomeStart>)>> = const { RefCell::new(None) };
+        static STARTED: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn page(core: Arc<SoulbeetCore>) -> Element {
+        let mut state = use_signal(|| {
+            let mut state = PlayerState::default();
+            let songs = ["a", "b"].map(|id| PlayerTrack { id: id.into(), ..Default::default() });
+            state.hydrate_restored_session(songs.into(), 0, ui::PlaybackStatus::Playing);
+            state
+        });
+        let (position, duration) = (use_signal(|| 0.0), use_signal(|| 0.0));
+        let offline = ui::use_offline_only_memo(state);
+        let dispatch = use_callback(move |command: PlayerCommand| {
+            state.write().apply_local_command(&command, &mut 0.0, &mut 0.0);
+        });
+        let player = PlayerContext::new(state, position, duration, offline, dispatch);
+        let core = use_signal(|| Some(core));
+        let start = use_home_starts(core, player, |what, _| {
+            STARTED.with_borrow_mut(|started| {
+                started.push(match what {
+                    HomeStart::Card(_) => "card",
+                    HomeStart::Starred(_) => "starred",
+                });
+            });
+        });
+        HOME.set(Some((player, start)));
+        rsx! {}
+    }
+
+    #[tokio::test]
+    async fn songs_that_come_late_never_replace_what_was_chosen_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = SoulbeetCore::init(test_client_config(dir.path())).await.unwrap();
+        let mut dom = VirtualDom::new_with_props(page, Arc::new(core));
+        dom.rebuild_in_place();
+        let (player, start) = HOME.take().unwrap();
+        let card = |playlist| {
+            HomeStart::Card(Box::new(Card {
+                point: shared::resume::ResumePoint { playlist, ..Default::default() },
+                title: "Evening".into(),
+                subtitle: String::new(),
+                cover: None,
+                slug: None,
+            }))
+        };
+        for (what, name) in [
+            (card as fn(bool) -> HomeStart, "card"),
+            (|_| HomeStart::Starred(StarredPlay::All), "starred"),
+        ] {
+            for playlist in [false, true] {
+                for paused in [false, true] {
+                    dom.in_scope(ScopeId::APP, || {
+                        start.call(what(playlist));
+                        if paused {
+                            player.toggle_play_pause();
+                        }
+                    });
+                    let patience = Duration::from_millis(if paused { 300 } else { 10_000 });
+                    let _ = tokio::time::timeout(patience, async {
+                        while STARTED.with_borrow(Vec::is_empty) {
+                            dom.wait_for_work().await;
+                            dom.render_immediate(&mut dioxus::core::NoOpMutations);
+                        }
+                    })
+                    .await;
+                    assert_eq!(STARTED.take(), if paused { vec![] } else { vec![name] });
                 }
             }
         }

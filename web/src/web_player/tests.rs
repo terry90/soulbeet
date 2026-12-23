@@ -2235,6 +2235,34 @@ fn offline_only_memo_follows_player_state_writes_from_web_dispatchers() {
     assert_eq!((probe.renders.get(), probe.offline.get()), (3, false));
 }
 
+#[test]
+fn songs_from_another_device_count_before_they_are_fetched() {
+    use dioxus::prelude::*;
+    use shared::client::ConnectCommand;
+
+    let dom = VirtualDom::new(|| rsx! {});
+    dom.in_scope(ScopeId::ROOT, || {
+        let player = ui::PlayerContext::new(
+            Signal::new(PlayerState::default()),
+            Signal::new(0.0),
+            Signal::new(0.0),
+            Memo::new(|| false),
+            Callback::new(|_| ()),
+        );
+        let chooses = |command: ConnectCommand| {
+            let before = player.music_choice();
+            note_connect_choice(player, &command);
+            player.music_choice() != before
+        };
+        let song_ids = || vec!["moth".to_string()];
+        assert!(chooses(ConnectCommand::EnqueueLast { song_ids: song_ids() }));
+        assert!(chooses(ConnectCommand::ReplaceUpcoming { song_ids: song_ids() }));
+        assert!(chooses(ConnectCommand::JumpToQueueIndex { index: 2 }));
+        assert!(!chooses(ConnectCommand::SetVolume { volume: 0.4 }));
+        assert!(!chooses(ConnectCommand::SetEndless { enabled: true }));
+    });
+}
+
 fn songs(ids: &str) -> Vec<PlayerTrack> {
     ids.split_whitespace()
         .map(|id| PlayerTrack { id: id.into(), title: id.into(), ..Default::default() })

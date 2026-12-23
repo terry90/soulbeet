@@ -458,14 +458,6 @@ fn StudioShellContent() -> Element {
         });
     }
 
-    let culture_badge = {
-        let prof = studio.culture_profile.read();
-        prof.effective_country().map(|cc| {
-            let pct = (prof.local_culture_ratio.clamp(0.0, 1.0) * 100.0).round() as u8;
-            t.library_culture_local_pct(cc.to_ascii_uppercase(), pct)
-        })
-    };
-
     let palette_open = (studio.cmdk_open)();
     let palette_commands = if palette_open {
         let account_edits = settings
@@ -566,13 +558,6 @@ fn StudioShellContent() -> Element {
                         on_logout: move |_| do_logout(),
                         active_transfers_count: active_transfers,
                         needs_attention_count: needs_attention,
-                        culture_badge,
-                        culture_tooltip: Some(t.nav_open_taste_weather().to_string()),
-                        on_open_culture: Some(EventHandler::new(move |_| {
-                            nav.push(Route::DiscoverPage {
-                                panel: Some("taste".to_string()),
-                            });
-                        })),
                         hide_search_bar: hide_topbar_search,
                     }
 
@@ -659,14 +644,20 @@ fn StudioShellContent() -> Element {
                     },
                     on_share: move |track| studio.open_share_track(&track),
                     on_play_inspected: Some(EventHandler::new(move |track: ui::PlayerTrack| {
-                        player.play_track(track);
+                        if studio.has_song_to_play(&track) {
+                            player.play_track(track);
+                        }
                     })),
                     on_play_next_inspected: Some(EventHandler::new(move |track: ui::PlayerTrack| {
-                        player.enqueue_next(track);
+                        if studio.has_song_to_play(&track) {
+                            player.enqueue_next(track);
+                        }
                     })),
                     on_add_to_queue_inspected: Some(EventHandler::new(
                         move |track: ui::PlayerTrack| {
-                            player.enqueue_last(track);
+                            if studio.has_song_to_play(&track) {
+                                player.enqueue_last(track);
+                            }
                         },
                     )),
                     on_fix_metadata: Some(EventHandler::new(move |track: ui::PlayerTrack| {

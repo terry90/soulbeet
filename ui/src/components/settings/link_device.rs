@@ -14,26 +14,29 @@ use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use serde_json::Value;
 use shared::handoff::{
-    format_manual_code, is_public_http_address, CreatePairingResponse, PairingRefusal,
-    PairingStatusResponse,
+    format_manual_code, is_loopback_address, is_public_http_address, CreatePairingResponse,
+    PairingRefusal, PairingStatusResponse,
 };
 
 use self::session::{Phase, Reading, Session, View};
 use self::view::LinkDeviceView;
 use super::panel::{SettingList, SettingRow, SettingsSection, SECONDARY_BUTTON_CLASS};
 use crate::auth::{use_auth, Auth};
-use crate::components::error_display::current_translator;
 use crate::components::mcp_access::copy_text_to_clipboard;
 use crate::{sleep_ms, use_i18n, IconQrCode};
 
 const TICK_MS: u32 = 250;
 const COPIED_MS: u32 = 2_000;
-/// A finger on its way to a button when the dialog changed under it.
-const STRAY_PRESS_MS: i64 = 600;
+/// The second press of a double click makes no second code.
+const DOUBLE_PRESS_MS: i64 = 500;
 /// The window in which the server counts codes, for one that names no time.
 const USUAL_WAIT_SECS: u32 = 60;
-const RING_RADIUS: f64 = 16.0;
+/// With its stroke the ring fills its 40 px.
+const RING_RADIUS: f64 = 18.4;
 const RING_CIRCUMFERENCE: f64 = 2.0 * std::f64::consts::PI * RING_RADIUS;
+
+/// How a server that names no reason refuses an account with the password it was given.
+const OLD_PASSWORD_REFUSAL: &str = "still has the default password";
 
 /// Why a request about a code failed, for the listener's own language.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +45,8 @@ pub enum PairingFailure {
     TooMany { seconds: u32 },
     /// The account still has the password it was given.
     ChoosePassword,
+    /// The page names another account than the one signed in now.
+    OtherAccount,
     SignedOut,
     Unreachable,
     /// The server does not know this code.
@@ -50,32 +55,32 @@ pub enum PairingFailure {
 }
 
 impl PairingFailure {
-    /// The meaning of an answer with this status and its `details`.
-    pub fn from_status(status: u16, details: Option<&Value>) -> Self {
-        match status {
-            401 => Self::SignedOut,
-            403 => Self::ChoosePassword,
-            404 | 409 => Self::Gone,
-            429 => {
-                let refusal = details.and_then(|it| serde_json::from_value(it.clone()).ok());
-                match refusal {
-                    Some(PairingRefusal::Wait { seconds }) => Self::TooMany { seconds },
-                    None => Self::TooMany {
-                        seconds: USUAL_WAIT_SECS,
-                    },
-                }
-            }
-            _ => Self::Other,
+    /// The meaning of an answer with this status, its `details` and its text.
+    pub fn from_answer(status: u16, details: Option<&Value>, text: &str) -> Self {
+        let refusal = details.and_then(|it| serde_json::from_value(it.clone()).ok());
+        match (refusal, status) {
+            (Some(PairingRefusal::Wait { seconds }), _) => Self::TooMany { seconds },
+            (Some(PairingRefusal::OtherAccount), _) => Self::OtherAccount,
+            (Some(PairingRefusal::ChoosePassword), _) => Self::ChoosePassword,
+            (None, 401) => Self::SignedOut,
+            (None, 403) if text.contains(OLD_PASSWORD_REFUSAL) => Self::ChoosePassword,
+            (None, 404 | 409) => Self::Gone,
+            (None, 429) => Self::TooMany {
+                seconds: USUAL_WAIT_SECS,
+            },
+            (None, _) => Self::Other,
         }
     }
 
     fn from_error(error: &ServerFnError) -> Self {
         match error {
-            ServerFnError::ServerError { code, details, .. } => {
-                Self::from_status(*code, details.as_ref())
-            }
-            ServerFnError::Request(dioxus::fullstack::RequestError::Status(_, code)) => {
-                Self::from_status(*code, None)
+            ServerFnError::ServerError {
+                code,
+                details,
+                message,
+            } => Self::from_answer(*code, details.as_ref(), message),
+            ServerFnError::Request(dioxus::fullstack::RequestError::Status(text, code)) => {
+                Self::from_answer(*code, None, text)
             }
             ServerFnError::Request(_) => Self::Unreachable,
             _ => Self::Other,
@@ -122,7 +127,7 @@ fn answer<T: 'static>(
 
 impl PairingRequests for WebPairing {
     fn create(&self) -> PairingAnswer<CreatePairingResponse> {
-        answer(self.0, create_pairing_code())
+        answer(self.0, create_pairing_code(self.0.peek_user_id()))
     }
 
     fn status(&self, id: String) -> PairingAnswer<PairingStatusResponse> {
@@ -147,12 +152,15 @@ enum CopyState {
 struct Place {
     address: String,
     is_open: bool,
+    /// Only the computer the server runs on can reach it.
+    is_loopback: bool,
 }
 
 impl Place {
     fn new(address: String) -> Self {
         Self {
             is_open: is_public_http_address(&address),
+            is_loopback: is_loopback_address(&address),
             address,
         }
     }
@@ -160,15 +168,14 @@ impl Place {
     fn named_by(&self, code: &CreatePairingResponse) -> Self {
         Self {
             is_open: self.is_open || code.is_cleartext_public_http,
+            is_loopback: is_loopback_address(&code.server_url),
             address: code.server_url.clone(),
         }
     }
 }
 
-fn format_countdown(secs: u64) -> String {
-    let mins = secs / 60;
-    let rem = secs % 60;
-    current_translator().settings_link_device_countdown_remaining(format!("{mins:02}:{rem:02}"))
+fn minutes(secs: u64) -> String {
+    format!("{}:{:02}", secs / 60, secs % 60)
 }
 
 fn countdown_stroke_offset(remaining_secs: u64, ttl_secs: u64) -> f64 {
@@ -231,7 +238,7 @@ pub fn LinkDevicePanel() -> Element {
 
     rsx! {
         SettingsSection {
-            title: t.player_devices(),
+            title: t.settings_link_device_section(),
             SettingList {
                 SettingRow {
                     p { class: "min-w-0 flex-1 text-[13px] leading-[1.45] text-beet-text-secondary [overflow-wrap:anywhere]",
@@ -279,7 +286,8 @@ struct Driver {
     /// Counts the codes asked for. What belongs to an earlier one is ignored.
     run: Rc<Cell<u64>>,
     session: Rc<RefCell<Session>>,
-    changed: Rc<Cell<Reading>>,
+    /// The last press on the button that makes a code.
+    pressed: Rc<Cell<Option<Reading>>>,
     view: Signal<View>,
     place: Signal<Place>,
     copy: Signal<CopyState>,
@@ -302,6 +310,14 @@ impl Driver {
         });
     }
 
+    fn again(&self) {
+        let now = Reading::now();
+        let last = self.pressed.replace(Some(now));
+        if last.is_none_or(|last| now.since(last) >= DOUBLE_PRESS_MS) {
+            self.start();
+        }
+    }
+
     fn start(&self) {
         let run = self.stop();
         self.show(Session::creating(Reading::now()));
@@ -315,8 +331,8 @@ impl Driver {
                 }
                 return;
             }
-            let now = Reading::now();
-            me.show(match answer {
+            let mut now = Reading::now();
+            let mut session = match answer {
                 Ok(code) => {
                     let named = me.place.peek().named_by(&code);
                     let mut place = me.place;
@@ -326,18 +342,24 @@ impl Driver {
                 // The session is fine, only this request was not understood.
                 Err(PairingFailure::Gone) => Session::failed(PairingFailure::Other, now),
                 Err(failure) => Session::failed(failure, now),
-            });
-            while me.session.borrow().runs(Reading::now()) {
+            };
+            // Before anything is shown, because the code may have ended on its way.
+            let mut must_ask = session.tick(now);
+            me.show(session);
+            loop {
+                if must_ask {
+                    me.ask(now);
+                }
+                if !me.session.borrow().runs() {
+                    return;
+                }
                 sleep_ms(TICK_MS).await;
                 if me.run.get() != run {
                     return;
                 }
-                let now = Reading::now();
-                let must_ask = me.session.borrow_mut().tick(now);
-                me.refresh(now);
-                if must_ask {
-                    me.ask(now);
-                }
+                now = Reading::now();
+                must_ask = me.session.borrow_mut().tick(now);
+                me.refresh();
             }
         });
     }
@@ -356,7 +378,7 @@ impl Driver {
             if me.session.borrow_mut().answered(sent, now, answer) {
                 me.revoke(id);
             }
-            me.refresh(now);
+            me.refresh();
         });
     }
 
@@ -365,7 +387,7 @@ impl Driver {
         if self.session.borrow_mut().check_again(now) {
             self.ask(now);
         }
-        self.refresh(now);
+        self.refresh();
     }
 
     fn show(&self, session: Session) {
@@ -374,23 +396,15 @@ impl Driver {
         if *copy.peek() != CopyState::Idle {
             copy.set(CopyState::Idle);
         }
-        self.refresh(Reading::now());
+        self.refresh();
     }
 
-    fn refresh(&self, now: Reading) {
-        let view = self.session.borrow().view(now);
+    fn refresh(&self) {
+        let view = self.session.borrow().view();
         let mut shown = self.view;
-        if shown.peek().phase != view.phase {
-            self.changed.set(now);
-        }
         if *shown.peek() != view {
             shown.set(view);
         }
-    }
-
-    /// Whether the buttons have been what they are for long enough to be meant.
-    fn is_meant(&self) -> bool {
-        Reading::now().since(self.changed.get()) >= STRAY_PRESS_MS
     }
 
     fn copy_code(&self, code: String) {
@@ -403,10 +417,14 @@ impl Driver {
             }
             let mut copy = me.copy;
             copy.set(if copied { CopyState::Copied } else { CopyState::Failed });
+            me.session.borrow_mut().copied(copied);
+            me.refresh();
             if copied {
                 sleep_ms(COPIED_MS).await;
                 if is_shown() && *copy.peek() == CopyState::Copied {
                     copy.set(CopyState::Idle);
+                    me.session.borrow_mut().copied_over();
+                    me.refresh();
                 }
             }
         });
@@ -421,16 +439,15 @@ pub fn LinkDeviceModal(
     address: String,
     on_close: EventHandler<()>,
 ) -> Element {
-    let view = use_signal(|| Session::creating(Reading::now()).view(Reading::now()));
+    let view = use_signal(|| Session::creating(Reading::now()).view());
     let place = use_signal(|| Place::new(address));
     let copy = use_signal(|| CopyState::Idle);
     let driver = use_hook(|| {
-        let now = Reading::now();
         let driver = Driver {
             server,
             run: Rc::default(),
-            session: Rc::new(RefCell::new(Session::creating(now))),
-            changed: Rc::new(Cell::new(now)),
+            session: Rc::new(RefCell::new(Session::creating(Reading::now()))),
+            pressed: Rc::default(),
             view,
             place,
             copy,
@@ -445,18 +462,21 @@ pub fn LinkDeviceModal(
         });
     }
 
-    let phase = use_memo(move || view.read().phase.clone());
+    let controls = use_memo(move || {
+        let view = view.read();
+        (view.phase.clone(), view.unchecked)
+    });
     use_effect(move || {
-        phase.read();
-        // The button that had focus can be gone with the code.
+        controls.read();
+        // The button that had focus can be gone.
         document::eval(
             r#"if (document.activeElement === document.body) {
-                document.querySelector("dialog[open] [data-link-next]")?.focus({ preventScroll: true });
+                document.querySelector("dialog[open] [data-link-heading]")?.focus({ preventScroll: true });
             }"#,
         );
     });
 
-    let (again, done, check, copier) = (driver.clone(), driver.clone(), driver.clone(), driver);
+    let (again, check, copier) = (driver.clone(), driver.clone(), driver);
     rsx! {
         LinkDeviceView {
             view: view(),
@@ -464,8 +484,7 @@ pub fn LinkDeviceModal(
             place: place(),
             copy: copy(),
             on_close,
-            on_again: move |_| if again.is_meant() { again.start() },
-            on_done: move |_| if done.is_meant() { on_close.call(()) },
+            on_again: move |_| again.again(),
             on_check: move |_| check.check_again(),
             on_copy: move |code| copier.copy_code(code),
         }
@@ -474,6 +493,7 @@ pub fn LinkDeviceModal(
 
 #[cfg(test)]
 mod tests {
+    use super::session::News;
     use super::*;
 
     fn sample_pairing() -> CreatePairingResponse {
@@ -497,11 +517,13 @@ mod tests {
             lasts_secs: 90,
             unchecked: false,
             asking: false,
+            news: News::Ready,
         }
     }
 
     fn without_code(phase: Phase) -> View {
         View {
+            news: if phase == Phase::Creating { News::Creating } else { News::Over },
             phase,
             code: None,
             left_secs: 0,
@@ -520,7 +542,6 @@ mod tests {
                     copy,
                     on_close: |_| {},
                     on_again: |_| {},
-                    on_done: |_| {},
                     on_check: |_| {},
                     on_copy: |_| {},
                 }
@@ -606,9 +627,9 @@ mod tests {
 
     #[test]
     fn countdown_and_svg_helpers_handle_boundaries() {
-        assert_eq!(format_countdown(90), "01:30 remaining");
-        assert_eq!(format_countdown(5), "00:05 remaining");
-        assert_eq!(format_countdown(0), "00:00 remaining");
+        assert_eq!(minutes(90), "1:30");
+        assert_eq!(minutes(5), "0:05");
+        assert_eq!(minutes(0), "0:00");
         assert_eq!(display_manual_code("K7P4M9X2"), "K7P4-M9X2");
         assert_eq!(display_manual_code("K7P4-M9X2"), "K7P4-M9X2");
 
@@ -630,17 +651,18 @@ mod tests {
         let shown = seen(&html);
         for expected in [
             "Open Soulbeet on a phone, computer or TV and scan or type this code",
-            "01:24 remaining",
+            "1:24 remaining",
             "Waiting for your device",
-            "K7P4-M9X2",
             "https://music.example.com",
             "src=\"data:image/svg+xml;utf8,%3Csvg",
             "alt=\"Device pairing QR code\"",
-            "It works once.",
+            "It works once and until you make a new one.",
+            "K 7 P 4 M 9 X 2",
             "aria-label=\"Copy\"",
         ] {
             assert!(shown.contains(expected), "missing {expected:?} in {shown}");
         }
+        assert!(html.contains(">K7P4-M9X2<"), "{html}");
         assert!(
             !html.contains("<rect width=\"1\" height=\"1\""),
             "QR SVG must be isolated in an img data URI rather than raw inline DOM: {html}"
@@ -665,9 +687,11 @@ mod tests {
             };
             let html = render_at_home(live(code, 45));
             let shown = seen(&html);
-            assert!(shown.contains("Use the 8-character code instead."), "{shown}");
+            assert!(shown.contains("Use the 8\u{2011}character code instead."), "{shown}");
             assert!(shown.contains("and type this code"), "{shown}");
             assert!(!shown.contains("scan or type"), "{shown}");
+            assert!(!shown.contains("No camera?"), "{shown}");
+            assert!(shown.contains("It works once and until you make a new one."), "{shown}");
             assert!(!html.contains("data:image/svg+xml"));
         }
     }
@@ -699,17 +723,31 @@ mod tests {
     }
 
     #[test]
+    fn an_address_no_other_device_can_reach_is_named_until_the_code_names_a_better_one() {
+        let here = "http://localhost:9765";
+        let shown = seen(&render_dialog(
+            without_code(Phase::Creating),
+            here,
+            CopyState::Idle,
+        ));
+        assert!(shown.contains("works only on the computer Soulbeet runs on"), "{shown}");
+        assert!(!shown.contains("unencrypted HTTP connection"), "{shown}");
+        let named = Place::new(here.into()).named_by(&sample_pairing());
+        assert!(!named.is_loopback && !named.is_open);
+    }
+
+    #[test]
     fn redeemed_and_expired_modal_states_render_expected_copy() {
         for (phase, words, buttons) in [
             (
                 Phase::Linked(Some("Pixel 8".into())),
                 ["Device linked", "Connected to Pixel 8", "This code can\u{27}t be used again."],
-                ["Link another device", "Done"],
+                ["Done", "Link another device"],
             ),
             (
                 Phase::Linked(None),
                 ["Device linked", "Connected to your new device", "signed in as"],
-                ["Link another device", "Done"],
+                ["Done", "Link another device"],
             ),
             (
                 Phase::Expired,
@@ -733,8 +771,10 @@ mod tests {
                 assert!(shown.contains(expected), "missing {expected:?} in {shown}");
             }
             assert_eq!(footer(&html), buttons, "{phase:?}");
+            // The device is linked, so there is no next step.
+            let is_next = !matches!(phase, Phase::Linked(_));
             let green = "bg-beet-leaf-solid border-transparent";
-            assert_eq!(shown.matches(green).count(), 1, "{phase:?}");
+            assert_eq!(shown.contains(green), is_next, "{phase:?}");
             for gone in ["remaining", "Waiting for your device", "No camera?", "<img", "scan or type", "Copy"] {
                 assert!(!shown.contains(gone), "{gone:?} after {phase:?} in {shown}");
             }
@@ -798,12 +838,13 @@ mod tests {
     fn a_check_that_failed_is_named_where_the_dialog_waited() {
         let view = View {
             unchecked: true,
+            news: News::Unchecked,
             ..live(sample_pairing(), 45)
         };
         let shown = seen(&render_at_home(view)).replace("&#39;", "'");
         assert!(shown.contains("aria-label=\"Check again\""), "{shown}");
         assert!(shown.contains("check this code."), "{shown}");
-        assert!(shown.contains("K7P4-M9X2"), "its time is not over: {shown}");
+        assert!(shown.contains("K 7 P 4 M 9 X 2"), "its time is not over: {shown}");
         assert!(!shown.contains("Waiting for your device"), "{shown}");
     }
 
@@ -817,22 +858,30 @@ mod tests {
         let shown = seen(&html);
         assert!(shown.contains("Select and copy the code manually."), "{shown}");
         assert!(!shown.contains("No camera?"), "{shown}");
-        assert!(shown.contains("select-all"), "{shown}");
+        assert!(html.contains("select-all"), "{html}");
     }
 
     #[test]
-    fn a_failure_is_told_by_its_status_and_never_in_the_words_of_the_server() {
+    fn a_failure_is_told_by_its_reason_and_never_in_the_words_of_the_server() {
         let wait = serde_json::json!({"reason": "wait", "seconds": 42});
-        for (status, details, failure) in [
-            (401, None, PairingFailure::SignedOut),
-            (403, None, PairingFailure::ChoosePassword),
-            (404, None, PairingFailure::Gone),
-            (409, None, PairingFailure::Gone),
-            (429, Some(&wait), PairingFailure::TooMany { seconds: 42 }),
-            (429, None, PairingFailure::TooMany { seconds: 60 }),
-            (500, None, PairingFailure::Other),
+        let other = serde_json::json!({"reason": "other_account"});
+        let password = serde_json::json!({"reason": "choose_password"});
+        // How a server that names no reason yet says it.
+        let old = "HTTP 403: This account still has the default password. Choose a new one first.";
+        for (status, details, text, failure) in [
+            (403, Some(&other), "", PairingFailure::OtherAccount),
+            (403, Some(&password), "", PairingFailure::ChoosePassword),
+            (403, None, old, PairingFailure::ChoosePassword),
+            // A proxy, or a request from another site.
+            (403, None, "<html>Forbidden</html>", PairingFailure::Other),
+            (401, None, "", PairingFailure::SignedOut),
+            (404, None, "", PairingFailure::Gone),
+            (409, None, "", PairingFailure::Gone),
+            (429, Some(&wait), "", PairingFailure::TooMany { seconds: 42 }),
+            (429, None, "", PairingFailure::TooMany { seconds: 60 }),
+            (500, None, "", PairingFailure::Other),
         ] {
-            assert_eq!(PairingFailure::from_status(status, details), failure);
+            assert_eq!(PairingFailure::from_answer(status, details, text), failure, "{status} {text}");
         }
         let lost = dioxus::fullstack::RequestError::Request("refused".into());
         assert_eq!(

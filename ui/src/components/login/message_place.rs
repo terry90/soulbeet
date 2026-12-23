@@ -99,6 +99,9 @@ pub fn SignInMessagePlace(
     /// Read out while the sign-in runs. The button shows it.
     #[props(default)]
     pending: Option<String>,
+    /// What fills the place while there is nothing to say.
+    #[props(default)]
+    rest: Option<Element>,
 ) -> Element {
     let others = room
         .into_iter()
@@ -108,6 +111,8 @@ pub fn SignInMessagePlace(
             {room_of(others)}
             if let Some(message) = &shown {
                 {message.shown()}
+            } else if let Some(rest) = rest {
+                div { class: "[grid-area:1/1] self-center", {rest} }
             }
             span { role: "status", class: "sr-only", {pending.unwrap_or_default()} }
         }

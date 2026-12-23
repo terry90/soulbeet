@@ -3500,6 +3500,18 @@ pub fn default_cache_policy() -> FfiCachePolicy {
     CachePolicy::default().into()
 }
 
+/// Whether others can read what is sent to this server address.
+#[uniffi::export]
+pub fn is_public_http_address(address: String) -> bool {
+    shared::handoff::is_public_http_address(&address)
+}
+
+/// Whether this address leads to the computer it is opened on, wherever that is.
+#[uniffi::export]
+pub fn is_loopback_address(address: String) -> bool {
+    shared::handoff::is_loopback_address(&address)
+}
+
 /// The row a `RemoveFromQueue` means in the queue as it is now. None when the named song is gone.
 #[uniffi::export]
 pub fn connect_row_to_remove(

@@ -6,8 +6,7 @@ use dioxus::core::{AttributeValue, ElementId, Mutation};
 use dioxus::html::{
     geometry::PixelsSize, Code, Location, PlatformEventData, SerializedFocusData,
     SerializedFormData, SerializedFormObject, SerializedKeyboardData, SerializedMouseData,
-    SerializedPointerData,
-    SerializedResizeData,
+    SerializedPointerData, SerializedResizeData,
 };
 use dioxus::prelude::*;
 use futures::FutureExt;

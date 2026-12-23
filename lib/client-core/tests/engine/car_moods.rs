@@ -14,6 +14,7 @@ struct MoodSong {
     plays: i64,
     played_days_ago: Option<i64>,
     sound: Option<(f64, f64)>,
+    downloaded: bool,
 }
 
 impl MoodSong {
@@ -27,6 +28,7 @@ impl MoodSong {
             plays: 1,
             played_days_ago: Some(1),
             sound: None,
+            downloaded: false,
         }
     }
 
@@ -62,6 +64,20 @@ async fn car_with(songs: Vec<MoodSong>) -> (TempDir, SoulbeetCore) {
         .execute(core.pool())
         .await
         .unwrap();
+        if song.downloaded {
+            let file = dir.path().join(song.id);
+            std::fs::write(&file, [0; 64]).unwrap();
+            sqlx::query(
+                "INSERT INTO offline_downloads (track_id, local_path, format, size_bytes,
+                                                downloaded_at, last_accessed_at)
+                 VALUES (?, ?, 'flac', 64, 1, 1)",
+            )
+            .bind(song.id)
+            .bind(file.to_str().unwrap())
+            .execute(core.pool())
+            .await
+            .unwrap();
+        }
         if let Some((energy, bpm)) = song.sound {
             sqlx::query("INSERT INTO track_sonic_meta (song_id, bpm, energy) VALUES (?, ?, ?)")
                 .bind(song.id)
@@ -75,20 +91,35 @@ async fn car_with(songs: Vec<MoodSong>) -> (TempDir, SoulbeetCore) {
     (dir, core)
 }
 
-async fn mood_queue(core: &SoulbeetCore, mood: &str) -> Vec<String> {
-    core.auto_browse()
-        .children(&format!("radio:mood:{mood}"), false)
+async fn songs_of(core: &SoulbeetCore, mood: &str, offline: bool) -> Vec<String> {
+    let mut ids: Vec<String> = core
+        .auto_browse()
+        .children(&format!("radio:mood:{mood}"), offline)
         .await
         .unwrap()
         .into_iter()
         .map(|node| node.id.trim_start_matches("track:").to_string())
-        .collect()
+        .collect();
+    ids.sort();
+    ids
 }
 
 async fn mood_songs(core: &SoulbeetCore, mood: &str) -> Vec<String> {
-    let mut ids = mood_queue(core, mood).await;
-    ids.sort();
-    ids
+    songs_of(core, mood, false).await
+}
+
+/// The moods on the car's screen, each with whether all its songs are downloaded.
+async fn offered(core: &SoulbeetCore, offline: bool) -> Vec<(String, bool)> {
+    core.auto_browse()
+        .children(AUTO_TAB_RADIO, offline)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter_map(|node| {
+            let mood = node.id.strip_prefix("radio:mood:")?;
+            Some((mood.to_string(), node.is_offline_ready))
+        })
+        .collect()
 }
 
 #[tokio::test]
@@ -96,6 +127,12 @@ async fn the_car_offers_the_same_four_moods_as_the_app() {
     let songs = || {
         vec![
             MoodSong::new("calm").sound(0.2, 80.0),
+            MoodSong::new("bright").sound(0.9, 130.0),
+            MoodSong {
+                plays: 9,
+                played_days_ago: Some(200),
+                ..MoodSong::new("long-ago")
+            },
             MoodSong {
                 genre: Some("Ambient"),
                 ..MoodSong::new("wordless")
@@ -133,6 +170,8 @@ async fn the_car_offers_the_same_four_moods_as_the_app() {
     ]
     .map(|(id, title, sleeve)| (format!("radio:mood:{id}"), title.into(), sleeve.into()));
     assert_eq!(moods(&radio), expected);
+    let ids: Vec<String> = shared::vibe::quick_moods().iter().map(|mood| mood.id.clone()).collect();
+    assert_eq!(expected.map(|mood| mood.0.replace("radio:mood:", "")).to_vec(), ids);
 
     core.set_active_locale("ru".into());
     let radio = core
@@ -278,24 +317,13 @@ async fn deep_cuts_in_the_car_are_songs_not_played_for_a_season() {
     );
 
     let (_dir, core) = car_with(vec![
-        MoodSong {
-            rating: 5,
-            ..played("weeks-ago", 40, Some(80))
-        },
-        MoodSong {
-            rating: 5,
-            ..played("yesterday", 40, Some(1))
-        },
-        MoodSong {
-            rating: 0,
-            ..played("never", 0, None)
-        },
+        played("weeks-ago", 40, Some(80)),
+        played("yesterday", 40, Some(1)),
+        played("never", 0, None),
     ])
     .await;
-    assert_eq!(
-        mood_queue(&core, "deep_cuts").await,
-        ["never", "weeks-ago", "yesterday"]
-    );
+    assert_eq!(offered(&core, false).await, [], "nothing was left alone for a season");
+    assert!(mood_songs(&core, "deep_cuts").await.is_empty());
 }
 
 #[tokio::test]
@@ -308,4 +336,120 @@ async fn a_station_saved_by_an_older_car_screen_still_plays() {
     assert_eq!(mood_songs(&core, "upbeat").await, ["bright"]);
     assert_eq!(mood_songs(&core, "chill").await, ["calm"]);
     assert_eq!(mood_songs(&core, "late_night").await, ["calm"]);
+}
+
+#[tokio::test]
+async fn songs_nobody_measured_are_found_behind_hundreds_of_favourites() {
+    let of = |id, genre| MoodSong {
+        genre: Some(genre),
+        ..MoodSong::new(id)
+    };
+    let mut songs = vec![
+        of("ambient", "Ambient"),
+        of("folk", "Indie Folk"),
+        of("chill", "Chillout"),
+        MoodSong {
+            gain: Some(-9.0),
+            ..of("loud-jazz", "Jazz")
+        },
+    ];
+    for i in 0..510 {
+        let id: &'static str = Box::leak(format!("favourite{i}").into_boxed_str());
+        songs.push(MoodSong {
+            rating: 5,
+            plays: 90,
+            ..of(id, "Rock").sound(0.9, 140.0)
+        });
+    }
+    let (_dir, core) = car_with(songs).await;
+    assert_eq!(
+        mood_songs(&core, "late_night_calm").await,
+        ["ambient", "chill", "folk"]
+    );
+}
+
+#[tokio::test]
+async fn a_half_scanned_library_plays_only_songs_that_fit() {
+    let (_dir, core) = car_with(vec![
+        MoodSong::new("measured-calm").sound(0.2, 80.0),
+        MoodSong::new("measured-loud").sound(0.9, 140.0),
+        MoodSong {
+            gain: Some(-1.0),
+            ..MoodSong::new("soft")
+        },
+        MoodSong {
+            gain: Some(-9.0),
+            ..MoodSong::new("loud")
+        },
+        MoodSong {
+            genre: Some("Folk"),
+            ..MoodSong::new("folk")
+        },
+        MoodSong {
+            genre: Some("Punk"),
+            ..MoodSong::new("punk")
+        },
+        MoodSong::new("unknown"),
+    ])
+    .await;
+    assert_eq!(
+        mood_songs(&core, "late_night_calm").await,
+        ["folk", "measured-calm", "soft"]
+    );
+    assert_eq!(
+        mood_songs(&core, "upbeat_sunny").await,
+        ["loud", "measured-loud", "punk"]
+    );
+}
+
+#[tokio::test]
+async fn a_scan_without_a_tempo_falls_back_to_the_loudness() {
+    let (_dir, core) = car_with(vec![
+        MoodSong {
+            gain: Some(-8.0),
+            ..MoodSong::new("loud")
+        },
+        MoodSong {
+            gain: Some(-0.5),
+            ..MoodSong::new("soft")
+        },
+    ])
+    .await;
+    sqlx::query("INSERT INTO track_sonic_meta (song_id, bpm) SELECT id, 0.0 FROM tracks")
+        .execute(core.pool())
+        .await
+        .unwrap();
+    assert_eq!(mood_songs(&core, "upbeat_sunny").await, ["loud"]);
+    assert_eq!(mood_songs(&core, "late_night_calm").await, ["soft"]);
+}
+
+#[tokio::test]
+async fn the_car_offers_a_mood_only_with_a_song_that_fits() {
+    let songs = || {
+        vec![
+            MoodSong {
+                downloaded: true,
+                ..MoodSong::new("calm").sound(0.2, 80.0)
+            },
+            MoodSong::new("calm-online").sound(0.3, 70.0),
+            MoodSong::new("bright-online").sound(0.9, 130.0),
+            MoodSong {
+                rating: 2,
+                downloaded: true,
+                ..MoodSong::new("disliked").sound(0.9, 130.0)
+            },
+        ]
+    };
+    let mood = |id: &str, saved| (id.to_string(), saved);
+    let (_dir, core) = car_with(songs()).await;
+    assert_eq!(
+        offered(&core, false).await,
+        [mood("late_night_calm", false), mood("upbeat_sunny", false)]
+    );
+    assert_eq!(offered(&core, true).await, [mood("late_night_calm", false)]);
+    assert_eq!(songs_of(&core, "late_night_calm", true).await, ["calm"]);
+    assert!(songs_of(&core, "upbeat_sunny", true).await.is_empty());
+
+    let (_dir, core) = car_with(songs().into_iter().take(1).collect()).await;
+    assert_eq!(offered(&core, true).await, [mood("late_night_calm", true)]);
 }

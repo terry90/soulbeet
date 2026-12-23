@@ -272,6 +272,10 @@ pub fn DiscoveryDecision(
         }
         shown.song = song.clone();
         if waiting {
+            // Refused after it was kept: the choices come back under the finger.
+            if let Some(decisions) = decisions.filter(|_| shown.kept) {
+                decisions.place_changed(&song, &song);
+            }
             shown.waited = true;
             shown.kept = false;
         } else if std::mem::take(&mut shown.waited) {
@@ -447,7 +451,7 @@ fn DecisionButtons(
                                     evt.stop_propagation();
                                     press.call((at, face, off));
                                 },
-                                Inside { face, size, form, busy, words: says }
+                                Inside { face, size, form, busy, words: says, alone: stands_alone(size, stage) }
                             }
                         }
                     }
@@ -470,6 +474,12 @@ fn is_running(stage: DecisionStage, face: Face, faces: Faces) -> bool {
         DecisionStage::Saving(_) => face == Face::Keep,
         _ => false,
     }
+}
+
+/// The heart of a library song in the mini player, with nothing beside it: larger, and its ink ends
+/// where the other buttons end.
+fn stands_alone(size: DecisionSize, stage: DecisionStage) -> bool {
+    size == DecisionSize::Mini && stage == DecisionStage::Own
 }
 
 fn circle_size(size: DecisionSize) -> &'static str {
@@ -512,8 +522,14 @@ fn button_class(size: DecisionSize, form: WordForm, stage: DecisionStage, face: 
                 _ if bare => "border-transparent",
                 _ => face.surface(),
             };
+            // The shared ring would be cut off by the edge of the window.
+            let alone = if stands_alone(size, stage) {
+                "-me-[6px] focus-visible:shadow-[inset_0_0_0_2px_var(--beet-leaf-solid)]"
+            } else {
+                ""
+            };
             format!(
-                "group/place {REACH} {reach} {circle} shrink-0 inline-grid place-items-center rounded-full border transition-colors {surface}"
+                "group/place {REACH} {reach} {circle} {alone} shrink-0 inline-grid place-items-center rounded-full border transition-colors {surface}"
             )
         }
     }
@@ -526,11 +542,13 @@ fn Inside(
     form: WordForm,
     busy: bool,
     words: Vec<String>,
+    alone: bool,
 ) -> Element {
     let t = use_i18n();
     let color = face.word_color();
     let (px, class) = match size {
         DecisionSize::Pointer { .. } => (16, "pointer-coarse:size-[18px]"),
+        DecisionSize::Mini if alone => (16, ""),
         DecisionSize::Mini => (14, ""),
         DecisionSize::Finger => (18, ""),
         _ if form == WordForm::Beside => (16, ""),
@@ -584,12 +602,13 @@ pub(crate) fn DecisionRuler() -> Element {
         div {
             class: "fixed left-0 top-0 w-screen h-0 overflow-hidden invisible pointer-events-none",
             aria_hidden: "true",
-            onresize: move |e| decisions.measure(|m| m.window = width(&e)),
+            // Nothing measured stands in another one: the desktop app tells a size to all around it.
+            div { class: "h-px", onresize: move |e| decisions.measure(|m| m.window = width(&e)) }
             // The room in the card on Discover: 14 beside the card, its line and 14 inside. The full
             // player on its side has less beside the cover.
             div { class: "safe-x",
                 div {
-                    class: "mx-[29px] max-sm:landscape:ml-0 max-sm:landscape:w-[calc((100%-40px)*0.55-2px)] h-px",
+                    class: "mx-[29px] max-sm:landscape:ml-0 max-sm:landscape:w-[calc((100%-40px)*0.62-2px)] h-px",
                     onresize: move |e| decisions.measure(|m| m.page = width(&e)),
                 }
             }
@@ -615,13 +634,13 @@ pub(crate) fn DecisionRuler() -> Element {
                     }
                 }
             }
+            // The widest word there is, for three equal places. In plain lines, as WebKit finds no
+            // smallest width for words in a grid. A low phone on its side has no height for them.
             div {
-                class: "grid w-max grid-cols-3 gap-[8px]",
-                onresize: move |e| decisions.measure(|m| m.below = width(&e)),
-                for (at, words) in places.iter().enumerate() {
-                    span { key: "{at}", class: "w-min text-[12px] font-semibold",
-                        ChangingWords { words: words.clone(), showing: "" }
-                    }
+                class: "w-min max-sm:landscape:[@media(max-height:360px)]:min-w-[100vw] text-[12px] font-semibold",
+                onresize: move |e| decisions.measure(|m| m.below = width(&e).map(|word| 3.0 * word + 16.0)),
+                for (at, word) in places.iter().flatten().enumerate() {
+                    div { key: "{at}", "{word}" }
                 }
             }
         }
@@ -864,6 +883,30 @@ mod tests {
         }
     }
 
+    /// The desktop app tells a size to the elements around the measured one too.
+    #[test]
+    fn a_wide_window_stays_wide_when_the_words_are_measured() {
+        let mut dom = VirtualDom::new(|| {
+            let decisions = use_decisions_provider();
+            rsx! {
+                LocaleProvider {
+                    initial_locale: Locale::En,
+                    initial_preference: Some(Locale::En),
+                    DecisionRuler {}
+                    if decisions.on_phone() { "a phone" }
+                }
+            }
+        });
+        let measured = testing::listeners(&mut dom, "resize");
+        let widths = [1360.0, 1302.0, 260.0, 310.0, 250.0];
+        assert_eq!(measured.len(), widths.len());
+        for (at, width) in measured.into_iter().zip(widths) {
+            testing::resize(&mut dom, at, width);
+        }
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains("a phone"), "{html}");
+    }
+
     #[test]
     fn a_song_that_was_always_in_the_library_shows_only_its_heart_in_circles() {
         for size in SIZES.into_iter().filter(|size| !size.has_words()) {
@@ -1072,6 +1115,29 @@ mod tests {
         }
         place.click(1);
         assert_eq!(place.asked(), [("a".to_string(), SongDecision::FavoriteAndKeep)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn choices_that_come_back_later_take_no_press_for_a_moment() {
+        let mut place = Place::new(DecisionSize::Page).await;
+        place.change(|_, decisions| decisions.begin(&["a".into()], SongDecision::Keep));
+        place.change(|mut song, decisions| {
+            decisions.end_kept(&["a".into()]);
+            song.write().discovery = false;
+        });
+        place.wait(3_000).await;
+        assert_eq!(tooltips(&place.html()), ["Remove", "Favorite", "Radio"]);
+
+        place.change(|mut song, decisions| {
+            decisions.end_refused(&["a".into()]);
+            song.write().discovery = true;
+        });
+        assert_eq!(tooltips(&place.html()), ["Drop", "Favorite & keep", "Keep"]);
+        place.click(0);
+        assert_eq!(place.asked(), [], "Remove stood here a moment ago");
+        place.wait(NEXT_SONG_LOCK_MS).await;
+        place.click(2);
+        assert_eq!(place.asked(), [("a".to_string(), SongDecision::Keep)]);
     }
 
     #[tokio::test(start_paused = true)]

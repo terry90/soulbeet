@@ -4,23 +4,19 @@ import android.app.Application
 import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import java.time.Duration
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -40,11 +36,8 @@ class SongDecisionsTest {
     private val pick = DecisionSong("song-a", "Paper Lanterns", "Static Harbor", "pick-a", isDiscovery = true)
     private val next = DecisionSong("song-b", "Moth Lantern", "Hollow Pines", "pick-b", isDiscovery = true)
 
-    @Before
-    fun setUp() = Dispatchers.setMain(testDispatcher)
-
-    @After
-    fun tearDown() = Dispatchers.resetMain()
+    @get:Rule
+    val models = MainViewModelRule(testDispatcher)
 
     @Test
     fun oneDecisionAtATimeAndNoneRightAfterAnother() {
@@ -89,7 +82,7 @@ class SongDecisionsTest {
     }
 
     private fun TestScope.playing(song: DecisionSong): Screen {
-        val vm = MainViewModel(ApplicationProvider.getApplicationContext<Application>())
+        val vm = models.own(MainViewModel(ApplicationProvider.getApplicationContext<Application>()))
         val core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
@@ -129,6 +122,20 @@ class SongDecisionsTest {
         )
         assertNull("the button says it", screen.notice)
         assertNull(screen.vm.decisions.running(pick))
+    }
+
+    @Test
+    fun aPickTheLibraryDoesNotKnowYetIsDecidedByItsDiscoveryId() = runTest(testDispatcher) {
+        val screen = playing(next)
+        screen.vm.decisions.decide(pick.copy(trackId = ""), SongDecision.KEEP)
+        advanceUntilIdle()
+        passes(NEXT_SONG_LOCK_MS)
+        screen.vm.decisions.decide(pick.copy(trackId = "", discoveryTrackId = "pick-c"), SongDecision.DROP)
+        val keep = FfiOutboxMutation.Keep("", "pick-a", null)
+        assertEquals(listOf<FfiOutboxMutation>(keep), screen.core.enqueuedMutations)
+        val drop = FfiOutboxMutation.Drop("", "pick-c", confirmDelete = false)
+        assertEquals(listOf<FfiOutboxMutation>(drop), screen.vm.uiState.value.removals.single().toMutations())
+        screen.close()
     }
 
     @Test

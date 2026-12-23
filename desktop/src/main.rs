@@ -519,14 +519,6 @@ fn DesktopShell() -> Element {
                         // What the drawer lists. Changes that wait for the server are on the page.
                         active_transfers_count: transfers_snap.active_count as usize,
                         needs_attention_count: needs_attention_badge,
-                        culture_badge: Some(t.library_desktop_volume_badge(
-                            localized_replaygain_label(cfg.replaygain, t),
-                        )),
-                        culture_tooltip: Some(t.library_desktop_volume_tooltip().to_string()),
-                        on_open_culture: Some(EventHandler::new(move |_| {
-                            settings_target.set(Some(SettingsTarget::Volume));
-                            studio.active_section.set(StudioNavSection::Settings);
-                        })),
                     }
 
                     main { class: "flex-1 overflow-y-auto studio-scrollbar",
@@ -577,14 +569,20 @@ fn DesktopShell() -> Element {
                     on_start_radio: move |track| studio.start_local_radio(player, track),
                     on_share: move |track| studio.open_share_track(&track),
                     on_play_inspected: Some(EventHandler::new(move |track: ui::PlayerTrack| {
-                        player.play_track(track);
+                        if studio.has_song_to_play(&track) {
+                            player.play_track(track);
+                        }
                     })),
                     on_play_next_inspected: Some(EventHandler::new(move |track: ui::PlayerTrack| {
-                        player.enqueue_next(track);
+                        if studio.has_song_to_play(&track) {
+                            player.enqueue_next(track);
+                        }
                     })),
                     on_add_to_queue_inspected: Some(EventHandler::new(
                         move |track: ui::PlayerTrack| {
-                            player.enqueue_last(track);
+                            if studio.has_song_to_play(&track) {
+                                player.enqueue_last(track);
+                            }
                         },
                     )),
                     on_artist_click: Some(EventHandler::new(move |artist: String| {
@@ -680,6 +678,7 @@ fn DesktopShell() -> Element {
                     studio.open_album_by_name(album);
                 })),
                 connect_devices,
+                devices_open: studio.devices_open,
                 connect_status: (studio.connect_status)(),
                 local_device_id: cfg.device_id.clone(),
                 controlled_device_id: controlled_device_id.clone(),
@@ -687,6 +686,7 @@ fn DesktopShell() -> Element {
                 on_decide: move |(track, decision)| studio.decide(player, track, decision),
                 on_rate: move |(track, rating)| studio.rate_track(player, track, rating),
                 on_share: move |track| studio.open_share_track(&track),
+                on_add_to_playlist: move |track| studio.open_add_to_playlist(track),
                 on_claim_active_device: Some(EventHandler::new(move |_| {
                     studio.moving(player).bring_here(None);
                 })),

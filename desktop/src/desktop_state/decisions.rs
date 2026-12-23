@@ -1,5 +1,7 @@
 //! What the listener decides about a song: Drop, Keep, the heart and Remove.
 
+use client_core::db::upsert_discovery_track;
+use client_core::error::CoreResult;
 use client_core::models::OutboxMutation;
 use client_core::SoulbeetCore;
 use dioxus::prelude::*;
@@ -7,6 +9,7 @@ use ui::{
     song_ids, DecisionSong, PendingDropItem, PlayerContext, PlayerTrack, Removal, SongDecision,
 };
 
+use super::silent_sync::sync_silently;
 use super::{discard_error, fail_closed_guard_preview, spawn_studio_task, DesktopStudio};
 
 impl DesktopStudio {
@@ -83,10 +86,22 @@ impl DesktopStudio {
             studio.decisions.end_kept(&ids);
             studio.decisions.say(if favorite { t.player_favorited() } else { t.player_kept() });
             studio.finish_curation(&core).await;
-            if was_refused(&core, seq).await && studio.is_current_core(&core) {
-                studio.give_back(player, &track);
-                let reason = t.errors_try_again();
-                studio.notices.show(t.player_keep_failed(&track.title, reason));
+            if !was_refused(&core, seq).await {
+                return;
+            }
+            if let Err(err) = wait_again(&core, &track, favorite).await {
+                tracing::warn!("a refused song still counts as kept until the next sync: {err}");
+            }
+            if !studio.is_current_core(&core) {
+                return;
+            }
+            studio.give_back(player, &track);
+            studio.bump_library();
+            let reason = t.errors_try_again();
+            studio.notices.show(t.player_keep_failed(&track.title, reason));
+            // The server may know more, for example that the song is gone.
+            if sync_silently(&core, studio.sync_status, || studio.is_current_core(&core)).await {
+                studio.bump_library();
             }
         });
     }
@@ -207,4 +222,109 @@ impl DesktopStudio {
 async fn was_refused(core: &SoulbeetCore, seq: i64) -> bool {
     let refused = core.dead_letter_outbox().await;
     refused.is_ok_and(|rows| rows.iter().any(|row| row.seq == seq))
+}
+
+/// This computer counts the song as kept since the decision was saved. Now it is a new song again,
+/// also where the lists are read from.
+async fn wait_again(core: &SoulbeetCore, track: &PlayerTrack, favorite: bool) -> CoreResult<()> {
+    let ids = song_ids(track.discovery_track_id.as_deref(), &track.id);
+    for mut pick in core.list_discovery_triage(false).await? {
+        if ids.contains(&pick.id) || pick.song_id.as_ref().is_some_and(|id| ids.contains(id)) {
+            pick.status = "pending".into();
+            upsert_discovery_track(core.pool(), &pick, false).await?;
+        }
+    }
+    if favorite && !track.starred {
+        sqlx::query("UPDATE tracks SET starred = 0, starred_at = NULL WHERE id = ?")
+            .bind(&track.id)
+            .execute(core.pool())
+            .await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use client_core::models::{
+        CachePolicy, ClientConfig, DevicePlatform, LocalDiscoveryTrack, SoulbeetAuth,
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+    use crate::desktop_state::load_pending_discovery_tracks;
+
+    async fn server_that_refuses() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let _ = socket.read(&mut [0u8; 4096]).await;
+                let reply = "HTTP/1.1 400 Bad Request\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+                let _ = socket.write_all(reply.as_bytes()).await;
+            }
+        });
+        base
+    }
+
+    #[tokio::test]
+    async fn a_refused_song_is_a_new_song_again_in_every_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = SoulbeetCore::init(ClientConfig {
+            db_path: dir.path().join("client.db"),
+            cache_dir: dir.path().join("audio"),
+            cover_art_dir: dir.path().join("covers"),
+            soulbeet_base_url: Some(server_that_refuses().await),
+            soulbeet_auth: Some(SoulbeetAuth::Bearer("token".into())),
+            navidrome: None,
+            device_id: "desktop-1".into(),
+            device_name: "Desktop".into(),
+            platform: DevicePlatform::Desktop,
+            offline_only: false,
+            cache_policy: CachePolicy::default(),
+        })
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO tracks (id, title, artist_name, album_name, is_discovery, updated_at) VALUES ('s1', 'Paper Lanterns', 'Static Harbor', '', 1, 1)")
+            .execute(core.pool())
+            .await
+            .unwrap();
+        let pick = LocalDiscoveryTrack {
+            id: "pick-1".into(),
+            song_id: Some("s1".into()),
+            artist: "Static Harbor".into(),
+            title: "Paper Lanterns".into(),
+            album: None,
+            folder_path: None,
+            profile_slug: Some("Balanced".into()),
+            mix_slug: None,
+            status: "pending".into(),
+            created_at: None,
+            expires_at: None,
+            reason_json: None,
+            exclude_from_core_taste: false,
+            updated_at: 1,
+        };
+        upsert_discovery_track(core.pool(), &pick, false).await.unwrap();
+        let waiting = || async {
+            let songs = load_pending_discovery_tracks(&core, false).await;
+            songs.into_iter().map(|(song, _)| song).collect::<Vec<_>>()
+        };
+        let song = waiting().await.remove(0);
+        assert!(song.is_discovery && !song.starred);
+
+        let favorite = OutboxMutation::Star {
+            song_id: "s1".into(),
+            starred: true,
+            discovery_track_id: Some("pick-1".into()),
+        };
+        let seq = core.enqueue_mutation(favorite).await.unwrap();
+        assert!(waiting().await.is_empty());
+        core.drain_outbox().await.unwrap();
+        assert!(was_refused(&core, seq).await);
+        assert!(waiting().await.is_empty(), "the refusal alone changes nothing here");
+
+        wait_again(&core, &song, true).await.unwrap();
+        assert_eq!(waiting().await, [song]);
+    }
 }

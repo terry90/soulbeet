@@ -14,7 +14,7 @@ If the connection fails before sign-in, check the proxy's TLS log for a shared k
 
 ## When a sign-in fails
 
-The web page, the desktop app and Android say why right above the button you pressed, and that button becomes **Try again**. The password is emptied, everything else stays as you typed it. An unknown username and a wrong password give the same message. After too many attempts, the message says how long to wait.
+The web page, the desktop app and Android say why right above the button you pressed, and that button becomes **Try again**. If the server turned the sign-in down, the password is emptied. If no server answered, the address is wrong or the server has a problem of its own, it stays. Everything else always stays as you typed it, except a pairing code that was refused. An unknown username and a wrong password give the same message. After too many attempts, the message says how long to wait.
 
 If the other ways to sign in could not load, choose **Retry options**. It only asks for them again. You can sign in with your password meanwhile.
 
@@ -140,6 +140,14 @@ Global shortcuts are active across both Web and Desktop whenever focus is outsid
 | `I` | Toggle Track Inspector drawer |
 | `Escape` | Close modal, Command Palette, Transfers drawer, or active right-hand drawer |
 
+The search field at the top names the keys of your computer: `Ctrl K` on Windows and Linux, `⌘K` on macOS.
+
+### Album pages and the player bar
+
+- The top of an album says what all its songs share: artist, year, number of songs, length and format. A song only says what is different, such as a guest artist or another format. A format is shown for the album when it is known for every song.
+- A Discovery song on an album has **Drop**, **Favorite & keep** and **Keep** where other songs have the heart. In a narrow row it has **Drop** and **Keep**.
+- On screens from 768 px the player bar holds every control in one line. With less room **Queue** and **Lyrics** become icons, **Favorite & keep** and the Inspector move behind **More**, and the volume slider behind the speaker button. Hold the pointer over an icon to read its name.
+
 ### Audio Normalization (ReplayGain) & Web Media Session
 
 - **Keep volume consistent** in **Settings > General** levels each song using ReplayGain. Choose a method and adjust the gain in **Advanced > Volume**. Auto uses album gain when you play an album and song gain otherwise. On same-origin streams the player applies boosts through a Web Audio `GainNode` with 20 ms ramps. Cross-origin streams and suspended audio contexts use `audio.volume`.
@@ -223,7 +231,7 @@ The desktop client (`desktop/`) is a native offline-first studio player built wi
 - **In-process `client-core`:** Local SQLite WAL library mirror, FTS5 instant search, delta-synced `track_sonic_neighbors` graph (`GET /api/client/sonic-neighbors`) for offline Endless playback and track similarity, LRU offline audio/cover-art cache, offline curation/scrobble outbox, and Soulbeet Connect WebSocket.
 - **Playback** runs on a dedicated libmpv thread with gapless preloading and ReplayGain. For authenticated audio, the desktop client handles requests and seeks and passes the audio to libmpv without setting a global session header.
 - **OS media controls (`souvlaki`):** Integrates with Linux MPRIS2 over D-Bus, macOS Now Playing (MediaPlayer framework), and Windows SMTC for hardware media keys, lock screen controls, and desktop notifications.
-- **Floating Mini-Player:** Frameless, always-on-top `360x110` secondary window with drag handle, artwork, mono codec badge, transport controls, star toggle, context-aware Discovery Keep / Drop buttons, and a seekable progress rail.
+- **Floating Mini-Player:** Frameless, always-on-top `360x110` secondary window with drag handle, artwork, mono codec badge, transport controls, a seekable progress rail, a heart for your own songs, and Drop, Favorite & keep and Keep for Discovery songs. After a Drop its cover is the Undo button for the same five seconds as in the big window. `Ctrl+Z` or `Cmd+Z` works there too. While another device plays, its name stands in place of the artist and opens the list of devices.
 - **macOS menu bar:** An app menu with Mini Player (`Shift+Cmd+M`), Edit (copy and paste), and Quit (`Cmd+Q`), plus a menu bar status item with Play/Pause, Next, Previous, Mini Player, Show Soulbeet, and Quit.
 
 ### Browsing albums and listening offline

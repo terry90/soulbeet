@@ -1101,10 +1101,9 @@ fn SessionHome(user_id: String) -> Element {
     let starred = studio.use_starred_tracks();
 
     let points = crate::web_player::resume::use_home_history(auth, player);
-    let mut resume_request = use_signal(|| 0u64);
+    let late = ui::resume::use_late_starts(player);
     let play_card = use_callback(move |card: Card| {
-        let request = resume_request.peek().wrapping_add(1);
-        resume_request.set(request);
+        let wanted = late.press();
         if card.toggle_current(player) {
             return;
         }
@@ -1121,8 +1120,6 @@ fn SessionHome(user_id: String) -> Element {
         let Some(info) = studio.navidrome_info() else {
             return;
         };
-        let generation = player.state_signal().peek().queue_generation;
-        let device = player.remote_device_id();
         spawn(async move {
             let id = point.collection_id.clone();
             let synthetic = point.playlist && id.starts_with("mix:");
@@ -1146,11 +1143,7 @@ fn SessionHome(user_id: String) -> Element {
             } else {
                 fetch_album_tracks(&info, &id).await.unwrap_or_default()
             };
-            if request != *resume_request.peek()
-                || player.offline_only()
-                || generation != player.state_signal().peek().queue_generation
-                || device != player.remote_device_id()
-            {
+            if !wanted() || player.offline_only() {
                 return;
             }
             if point.playlist && !synthetic && !tracks.is_empty() {

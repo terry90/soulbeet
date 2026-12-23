@@ -76,16 +76,16 @@ import org.soulbeet.app.ui.components.SignInMessagePlace
 import org.soulbeet.app.ui.components.SignInOptionsRow
 import org.soulbeet.app.ui.components.SignInStep
 import org.soulbeet.app.ui.components.SoulbeetPixelLogo
-import java.net.URI
-import java.util.Locale
+import org.soulbeet.app.ui.components.requestFocusIfPresent
+import org.soulbeet.core.isPublicHttpAddress
 
-/** What the browser button can say. A longer word that only comes with the return from the browser needs no room. */
 private val BrowserFailures = listOf(
     SignInFailure.SsoFailed,
     SignInFailure.SsoDenied,
-    SignInFailure.SsoConflict,
+    SignInFailure.SsoLinkFirst,
     SignInFailure.SsoDisabled,
     SignInFailure.BrowserStopped,
+    SignInFailure.DefaultPassword,
 )
 
 private val PasswordFailures = listOf(
@@ -141,6 +141,9 @@ fun OnboardingScreen(
     oidcState: NativeOidcUiState = NativeOidcUiState(),
     hasPendingSharedLink: Boolean = false,
     onServerUrlChanged: (String) -> Unit = {},
+    /** The address a failure was about has been changed. */
+    onAddressEdited: () -> Unit = {},
+    onPairingEdited: () -> Unit = {},
     onRetryOptions: (serverUrl: String) -> Unit = {},
     onOpenQrScanner: (startManual: Boolean) -> Unit = {},
     onDismissQrScanner: () -> Unit = {},
@@ -166,6 +169,7 @@ fun OnboardingScreen(
     var advancedTokenExpanded by rememberSaveable { mutableStateOf(false) }
     var startScannerManual by rememberSaveable { mutableStateOf(false) }
     var answeredAttempt by remember { mutableIntStateOf(failed?.attempt ?: 0) }
+    val addressFocus = remember { FocusRequester() }
     val usernameFocus = remember { FocusRequester() }
     val passwordFocus = remember { FocusRequester() }
 
@@ -177,12 +181,15 @@ fun OnboardingScreen(
         }
     }
 
-    // A refused password is never offered again.
+    // The cursor goes to what has to change. A password that a server turned down is never offered again.
     LaunchedEffect(failed) {
-        if (failed?.place == SignInPlace.PASSWORD && failed.attempt != answeredAttempt) {
-            answeredAttempt = failed.attempt
+        if (failed == null || failed.attempt == answeredAttempt) return@LaunchedEffect
+        answeredAttempt = failed.attempt
+        if (!failed.failure.answered) {
+            addressFocus.requestFocus()
+        } else if (failed.place == SignInPlace.PASSWORD && failed.failure.turnedDown) {
             password = ""
-            if (passwordSectionExpanded) passwordFocus.requestFocus()
+            if (passwordSectionExpanded) passwordFocus.requestFocusIfPresent()
         }
     }
 
@@ -305,11 +312,16 @@ fun OnboardingScreen(
                 style = type.titleMd,
                 color = colors.textPrimary,
             )
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(8.dp))
             SignInStep {
                 OutlinedTextField(
                     value = serverUrl,
-                    onValueChange = { serverUrl = it },
+                    onValueChange = {
+                        // What was said about another address does not hold for this one.
+                        if (it != serverUrl) onAddressEdited()
+                        serverUrl = it
+                    },
+                    readOnly = working != null,
                     label = { Text(stringResource(R.string.android_onboarding_server_address)) },
                     placeholder = { Text("https://music.example.com", color = colors.textDisabled) },
                     singleLine = true,
@@ -321,12 +333,15 @@ fun OnboardingScreen(
                         keyboardType = KeyboardType.Uri,
                         imeAction = ImeAction.Done,
                     ),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(addressFocus),
                 )
                 SignInFailurePlace(
                     failure = failureAt(SignInPlace.BROWSER),
                     own = BrowserFailures,
                     cleartext = isCleartextNonPrivateUrl(serverUrl),
+                    calm = SignInMessage.Hint(stringResource(R.string.android_onboarding_browser_hint)),
                 )
 
                 // What the server said about itself, only while its address stands above.
@@ -397,6 +412,7 @@ fun OnboardingScreen(
                     OutlinedTextField(
                         value = username,
                         onValueChange = { username = it },
+                        readOnly = working != null,
                         label = { Text(stringResource(R.string.android_onboarding_username)) },
                         singleLine = true,
                         colors = fieldColors,
@@ -415,6 +431,7 @@ fun OnboardingScreen(
                         OutlinedTextField(
                             value = password,
                             onValueChange = { password = it },
+                            readOnly = working != null,
                             label = { Text(stringResource(R.string.android_onboarding_password)) },
                             singleLine = true,
                             visualTransformation = if (showPassword) {
@@ -493,7 +510,7 @@ fun OnboardingScreen(
                                 listOf(true to accessKeyLabel, false to sessionCookieLabel).forEach { (isBearerOpt, label) ->
                                     val selected = tokenIsBearer == isBearerOpt
                                     Surface(
-                                        onClick = { tokenIsBearer = isBearerOpt },
+                                        onClick = { if (working == null) tokenIsBearer = isBearerOpt },
                                         color = if (selected) colors.leafSurface else colors.surfaceLow,
                                         shape = SoulbeetShapes.full,
                                         border = BorderStroke(
@@ -522,6 +539,7 @@ fun OnboardingScreen(
                                 OutlinedTextField(
                                     value = token,
                                     onValueChange = { token = it },
+                                    readOnly = working != null,
                                     label = { Text(if (tokenIsBearer) accessKeyLabel else sessionCookieLabel) },
                                     singleLine = true,
                                     colors = fieldColors,
@@ -562,6 +580,7 @@ fun OnboardingScreen(
             onSubmitManualCode = onRedeemManualCode,
             onConfirmCleartextQr = onConfirmCleartextQr,
             onDismissCleartextQr = onDismissCleartextQr,
+            onEdited = onPairingEdited,
         )
     }
 }
@@ -583,65 +602,10 @@ private fun OnboardingCard(content: @Composable ColumnScope.() -> Unit) {
     }
 }
 
+/** The rule of the server and all other clients, once a host is typed. */
 internal fun isCleartextNonPrivateUrl(rawUrl: String): Boolean {
-    val trimmed = rawUrl.trim()
-    if (!trimmed.startsWith("http://", ignoreCase = true)) return false
-    val host = runCatching { URI(trimmed).host }
-        .getOrNull()
-        ?.trim()
-        ?.trimStart('[')
-        ?.trimEnd(']')
-        ?.lowercase(Locale.ROOT)
-        ?: trimmed.substring(7)
-            .substringBefore('/')
-            .substringBefore('?')
-            .substringBefore('#')
-            .substringAfterLast('@')
-            .let { authority ->
-                if (authority.startsWith("[")) {
-                    authority.substringAfter('[').substringBefore(']')
-                } else {
-                    authority.substringBefore(':')
-                }
-            }
-            .trim()
-            .lowercase(Locale.ROOT)
-    if (host.isEmpty()) return false
-    if (host == "localhost" ||
-        host == "::1" ||
-        host.endsWith(".local") ||
-        host.endsWith(".lan") ||
-        host.endsWith(".home") ||
-        host.endsWith(".internal") ||
-        host.endsWith(".ts.net")
-    ) {
-        return false
-    }
-    val ipv4 = parseStrictIpv4Octets(host)
-    if (ipv4 != null) {
-        val (o0, o1) = ipv4[0] to ipv4[1]
-        val isPrivateIpv4 = o0 == 10 ||
-            o0 == 127 ||
-            (o0 == 192 && o1 == 168) ||
-            (o0 == 172 && o1 in 16..31) ||
-            (o0 == 100 && o1 in 64..127)
-        if (isPrivateIpv4) {
-            return false
-        }
-    }
-    return true
+    val typed = rawUrl.trim()
+    return typed.startsWith(HTTP, ignoreCase = true) && typed.length > HTTP.length && isPublicHttpAddress(typed)
 }
 
-private fun parseStrictIpv4Octets(host: String): IntArray? {
-    val parts = host.split('.')
-    if (parts.size != 4) return null
-    val octets = IntArray(4)
-    for (i in 0..3) {
-        val part = parts[i]
-        if (part.isEmpty() || part.length > 3 || !part.all { it in '0'..'9' }) return null
-        val value = part.toIntOrNull() ?: return null
-        if (value !in 0..255) return null
-        octets[i] = value
-    }
-    return octets
-}
+private const val HTTP = "http://"

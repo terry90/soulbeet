@@ -116,6 +116,9 @@ class SongDecisionLock(private val now: () -> Long = SystemClock::elapsedRealtim
 @OptIn(UnstableApi::class)
 object AutoCustomActions {
 
+    /** Connection hint of the controller behind the app's own screens. */
+    const val HINT_APP_SCREENS: String = "org.soulbeet.media.hint.APP_SCREENS"
+
     const val ACTION_KEEP_DISCOVERY: String = "org.soulbeet.media.action.KEEP_DISCOVERY"
     const val ACTION_SKIP_DISCOVERY: String = "org.soulbeet.media.action.SKIP_DISCOVERY"
     const val ACTION_DROP_DISCOVERY: String = "org.soulbeet.media.action.DROP_DISCOVERY"
@@ -135,6 +138,8 @@ object AutoCustomActions {
     const val ACTION_CUT_QUEUE: String = "org.soulbeet.media.action.CUT_QUEUE"
     const val ACTION_RESTORE_QUEUE_CUT: String = "org.soulbeet.media.action.RESTORE_QUEUE_CUT"
     const val ACTION_FORGET_QUEUE_CUT: String = "org.soulbeet.media.action.FORGET_QUEUE_CUT"
+    const val ACTION_HOLD_QUEUE_BEHIND_PICKS: String = "org.soulbeet.media.action.HOLD_QUEUE_BEHIND_PICKS"
+    const val ACTION_LEAVE_PICKS: String = "org.soulbeet.media.action.LEAVE_PICKS"
     const val ACTION_PREPARE_PINNED_SHUFFLE: String = "org.soulbeet.media.action.PREPARE_PINNED_SHUFFLE"
     const val ACTION_SET_SLEEP_TIMER: String = "org.soulbeet.media.action.SET_SLEEP_TIMER"
     const val ACTION_EXTEND_SLEEP_TIMER: String = "org.soulbeet.media.action.EXTEND_SLEEP_TIMER"
@@ -173,6 +178,8 @@ object AutoCustomActions {
     val COMMAND_CUT_QUEUE: SessionCommand = SessionCommand(ACTION_CUT_QUEUE, Bundle.EMPTY)
     val COMMAND_RESTORE_QUEUE_CUT: SessionCommand = SessionCommand(ACTION_RESTORE_QUEUE_CUT, Bundle.EMPTY)
     val COMMAND_FORGET_QUEUE_CUT: SessionCommand = SessionCommand(ACTION_FORGET_QUEUE_CUT, Bundle.EMPTY)
+    val COMMAND_HOLD_QUEUE_BEHIND_PICKS: SessionCommand = SessionCommand(ACTION_HOLD_QUEUE_BEHIND_PICKS, Bundle.EMPTY)
+    val COMMAND_LEAVE_PICKS: SessionCommand = SessionCommand(ACTION_LEAVE_PICKS, Bundle.EMPTY)
     val COMMAND_PREPARE_PINNED_SHUFFLE: SessionCommand = SessionCommand(ACTION_PREPARE_PINNED_SHUFFLE, Bundle.EMPTY)
     val COMMAND_SET_SLEEP_TIMER: SessionCommand = SessionCommand(ACTION_SET_SLEEP_TIMER, Bundle.EMPTY)
     val COMMAND_EXTEND_SLEEP_TIMER: SessionCommand = SessionCommand(ACTION_EXTEND_SLEEP_TIMER, Bundle.EMPTY)
@@ -197,6 +204,8 @@ object AutoCustomActions {
         COMMAND_CUT_QUEUE,
         COMMAND_RESTORE_QUEUE_CUT,
         COMMAND_FORGET_QUEUE_CUT,
+        COMMAND_HOLD_QUEUE_BEHIND_PICKS,
+        COMMAND_LEAVE_PICKS,
         COMMAND_PREPARE_PINNED_SHUFFLE,
         COMMAND_SET_SLEEP_TIMER,
         COMMAND_EXTEND_SLEEP_TIMER,

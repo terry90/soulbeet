@@ -90,7 +90,6 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.FloatingNotice
-import org.soulbeet.core.FfiPickCard
 import org.soulbeet.core.FfiPickLeftOut
 import org.soulbeet.core.FfiPickSort
 import org.soulbeet.core.FfiPickView
@@ -142,7 +141,7 @@ private fun Page(
     val (of, view, pick) = shown
     val isOther = view.otherSource != null
     var unavailableOpen by rememberSaveable { mutableStateOf(false) }
-    var details by remember { mutableStateOf<FfiPickCard?>(null) }
+    var details by rememberSaveable { mutableStateOf<String?>(null) }
     // The song that opened the choice of another source.
     var returnTo by remember { mutableStateOf<String?>(null) }
     val leaveOther = { returnTo = pick.leaveOtherSource() }
@@ -191,7 +190,7 @@ private fun Page(
                         sending = view.sending,
                         returnTo = returnTo.takeUnless { isOther },
                         onReturned = { returnTo = null },
-                        onDetails = { details = card },
+                        onDetails = { details = card.key },
                     )
                 }
             }
@@ -223,7 +222,7 @@ private fun Page(
             DownloadOptionsBar(view, pick, connected, onCancel = leaveOther, onViewTransfers = onViewTransfers)
         }
     }
-    details?.let { SourceDetailsDialog(it, onClose = { details = null }) }
+    view.cards.firstOrNull { it.key == details }?.let { SourceDetailsDialog(it, onClose = { details = null }) }
 }
 
 /** The main button keeps its place, whatever the page says. */

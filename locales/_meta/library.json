@@ -111,6 +111,11 @@
     "context": "Notice with Undo after a Discovery song was dropped",
     "android": "app"
   },
+  "undo.dropped_aria": {
+    "slot": "tooltip",
+    "max_chars": 48,
+    "context": "Tooltip and spoken name of the cover of the desktop mini player while a Drop can be taken back"
+  },
   "undo.deleting": {
     "slot": "android_toast",
     "max_chars": 64,
@@ -1344,7 +1349,8 @@
   "activity.shares_no_server": {
     "slot": "status",
     "max_chars": 40,
-    "context": "Title in place of the shares list in a desktop app without a server"
+    "context": "Title in place of the shares list in a desktop app without a server",
+    "android": "app"
   },
   "activity.archival_title": {
     "protected_terms": [
@@ -1747,6 +1753,21 @@
     "slot": "button",
     "max_chars": 10,
     "context": "Beside an arrow in the button that turns the order",
+    "android": "app"
+  },
+  "track_row.play_number_aria": {
+    "android": "app"
+  },
+  "track_row.now_playing_number_aria": {
+    "android": "app"
+  },
+  "track_row.paused_number_aria": {
+    "android": "app"
+  },
+  "track_row.not_cached_number_aria": {
+    "android": "app"
+  },
+  "track_row.not_cached_offline": {
     "android": "app"
   }
 }

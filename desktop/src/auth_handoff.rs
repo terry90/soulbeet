@@ -65,42 +65,6 @@ pub fn generate_browser_auth_params() -> BrowserAuthParams {
     }
 }
 
-/// Returns `true` when `raw_url` uses cleartext `http://` to a non-local host.
-pub fn is_cleartext_non_local_http(raw_url: &str) -> bool {
-    let Ok(parsed) = url::Url::parse(raw_url.trim()) else {
-        return false;
-    };
-    if parsed.scheme() != "http" {
-        return false;
-    }
-    let Some(host) = parsed.host_str() else {
-        return false;
-    };
-    let lower = host.trim_matches(['[', ']']).to_ascii_lowercase();
-    if lower == "localhost"
-        || lower.ends_with(".localhost")
-        || lower.ends_with(".local")
-        || lower.ends_with(".home.arpa")
-        || lower.ends_with(".lan")
-        || lower.ends_with(".internal")
-    {
-        return false;
-    }
-    if let Ok(ip) = lower.parse::<std::net::IpAddr>() {
-        return match ip {
-            std::net::IpAddr::V4(v4) => {
-                let oct = v4.octets();
-                let is_tailscale = oct[0] == 100 && (64..=127).contains(&oct[1]);
-                !(v4.is_loopback() || v4.is_private() || v4.is_link_local() || is_tailscale)
-            }
-            std::net::IpAddr::V6(v6) => {
-                !(v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00)
-            }
-        };
-    }
-    true
-}
-
 /// Normalizes a server base URL entered by the user.
 pub fn normalize_server_url(raw: &str) -> Result<String, SignInFailure> {
     let trimmed = raw.trim().trim_end_matches('/');
@@ -121,7 +85,7 @@ pub(crate) fn sign_in_client() -> Result<reqwest::Client, SignInFailure> {
 
 /// A sign-in request that got no answer. The log leaves out its address.
 pub(crate) fn unanswered(e: reqwest::Error) -> SignInFailure {
-    let failure = if e.is_connect() {
+    let failure = if e.is_connect() || e.is_timeout() {
         SignInFailure::NoAnswer
     } else {
         SignInFailure::Unavailable
@@ -679,18 +643,6 @@ mod tests {
         assert!(url.contains(&format!("client_state={}", p.client_state)));
     }
 
-    #[test]
-    fn cleartext_http_detector_distinguishes_local_and_public_hosts() {
-        assert!(!is_cleartext_non_local_http("https://music.example.com"));
-        assert!(!is_cleartext_non_local_http("http://localhost:8080"));
-        assert!(!is_cleartext_non_local_http("http://127.0.0.1:8080"));
-        assert!(!is_cleartext_non_local_http("http://192.168.1.42:8080"));
-        assert!(!is_cleartext_non_local_http("http://100.88.1.5:8080"));
-        assert!(!is_cleartext_non_local_http("http://music.home.arpa"));
-        assert!(is_cleartext_non_local_http("http://music.example.com"));
-        assert!(is_cleartext_non_local_http("http://203.0.113.10:8080"));
-    }
-
     #[tokio::test]
     async fn loopback_callback_ignores_favicon_verifies_state_and_returns_code() {
         let (listener, port) = bind_loopback_listener().await.unwrap();
@@ -975,6 +927,11 @@ mod tests {
                 "<html>",
                 SignInFailure::Unavailable,
             ),
+            (
+                "503 Service Unavailable",
+                r#"{"message":"x","code":503,"data":{"ServerError":{"message":"x","code":503}}}"#,
+                SignInFailure::Unavailable,
+            ),
             // Something else answers there: no session comes back.
             ("200 OK", "<html>", SignInFailure::Unavailable),
         ] {
@@ -993,6 +950,25 @@ mod tests {
             signed_in("music.example.com".into()).await,
             Err(SignInFailure::Address)
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sign_in_is_taken_back_at_its_limit() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let taken_back = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            assert!(stream.read(&mut request).await.unwrap() > 0);
+            // A late answer would have nobody left to go to.
+            let end = stream.read(&mut request);
+            tokio::time::timeout(std::time::Duration::from_secs(60), end).await
+        });
+        let asked = tokio::time::Instant::now();
+        let signed_in = crate::desktop_state::login_with_password(&base, "ann", "pw").await;
+        assert_eq!(signed_in, Err(SignInFailure::NoAnswer));
+        assert_eq!(asked.elapsed().as_secs(), 20);
+        assert!(matches!(taken_back.await.unwrap(), Ok(Ok(0) | Err(_))));
     }
 
     #[tokio::test]

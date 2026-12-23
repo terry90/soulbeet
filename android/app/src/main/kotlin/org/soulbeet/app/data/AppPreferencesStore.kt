@@ -481,8 +481,8 @@ class AppPreferencesStore internal constructor(
     ) {
         dataStore.edit { prefs ->
             prefs[KEY_PENDING_OIDC_SERVER_URL] = serverUrl.trim().trimEnd('/')
-            prefs[KEY_PENDING_OIDC_VERIFIER] = SecretCipher.encrypt(codeVerifier)
-            prefs[KEY_PENDING_OIDC_STATE] = SecretCipher.encrypt(clientState)
+            prefs[KEY_PENDING_OIDC_VERIFIER] = encryptSecret(codeVerifier)
+            prefs[KEY_PENDING_OIDC_STATE] = encryptSecret(clientState)
             prefs[KEY_PENDING_OIDC_CREATED_AT] = createdAtMs
         }
     }
@@ -490,8 +490,8 @@ class AppPreferencesStore internal constructor(
     suspend fun readPendingOidcFlow(): PendingOidcFlow? {
         val prefs = dataStore.data.first()
         val serverUrl = prefs[KEY_PENDING_OIDC_SERVER_URL].orEmpty()
-        val verifier = SecretCipher.decrypt(prefs[KEY_PENDING_OIDC_VERIFIER].orEmpty())
-        val state = SecretCipher.decrypt(prefs[KEY_PENDING_OIDC_STATE].orEmpty())
+        val verifier = decryptSecret(prefs[KEY_PENDING_OIDC_VERIFIER].orEmpty())
+        val state = decryptSecret(prefs[KEY_PENDING_OIDC_STATE].orEmpty())
         val createdAt = prefs[KEY_PENDING_OIDC_CREATED_AT] ?: 0L
         if (serverUrl.isBlank() || verifier.isBlank() || state.isBlank() || createdAt <= 0L) {
             return null

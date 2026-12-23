@@ -1,6 +1,7 @@
 import type { Page, Route } from '@playwright/test';
 import { expect, test } from '@playwright/test';
-import { loginViaApi, loginViaUi, registerUser, uniqueUser } from '../helpers/app.js';
+import { gapBetween, loginViaApi, loginViaUi, registerUser, uniqueUser } from '../helpers/app.js';
+import { slowConnection } from '../helpers/late-answers.js';
 
 test('unauthenticated visitors are redirected to login', async ({ page }) => {
   await page.goto('/');
@@ -83,7 +84,7 @@ const places = (page: Page) =>
       }),
     );
 
-test('a failed sign-in says why, empties the password and moves nothing', async ({ page }) => {
+test('a failed sign-in says why, empties a refused password and moves nothing', async ({ page }) => {
   const user = uniqueUser('auth-again');
   await registerUser(page.context().request, user);
   await page.goto('/login');
@@ -110,10 +111,12 @@ test('a failed sign-in says why, empties the password and moves nothing', async 
   await page.getByRole('button', { name: 'Try again', exact: true }).click();
   await expect(page.getByRole('alert')).toHaveText('Soulbeet couldn’t sign you in right now. Try again in a moment.');
   await expect(page.locator('body')).not.toContainText('SQLITE');
-  await expect(password(page)).toHaveValue('');
+  // Nobody judged the password, so it stays for the next try.
+  await expect(password(page)).toHaveValue(user.password);
   expect(await places(page)).toEqual(atRest);
 
   // An empty password asks for one instead of asking the server.
+  await password(page).fill('');
   let sent = 0;
   page.on('request', (request) => {
     if (request.url().endsWith('/api/auth/login')) sent += 1;
@@ -127,6 +130,223 @@ test('a failed sign-in says why, empties the password and moves nothing', async 
   await password(page).press('Enter');
   await expect(page).toHaveURL(/\/$/);
   expect(sent).toBe(1);
+});
+
+test('a server that does not answer leaves the password where it is', async ({ page }) => {
+  await page.clock.install();
+  await page.goto('/login');
+  await expect(page.getByRole('button', { name: 'Sign in with Stub ID' })).toBeVisible();
+  const atRest = await places(page);
+  await username(page).fill('someone');
+  await password(page).fill('something');
+  const silent = 'Soulbeet isn’t answering. Check your connection and try again.';
+
+  // No connection at all.
+  await page.route('**/api/auth/login', (route) => route.abort('connectionrefused'));
+  await password(page).press('Enter');
+  await expect(page.getByRole('alert')).toHaveText(silent);
+  await expect(password(page)).toHaveValue('something');
+  expect(await places(page)).toEqual(atRest);
+
+  // A connection that never brings an answer.
+  await page.unroute('**/api/auth/login');
+  let sent = 0;
+  await page.route('**/api/auth/login', () => {
+    sent += 1;
+  });
+  await page.getByRole('button', { name: 'Try again', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Signing in...', exact: true })).toBeVisible();
+  await expect.poll(() => sent).toBe(1);
+  await page.clock.fastForward(19_000);
+  await expect(page.getByRole('button', { name: 'Signing in...', exact: true })).toBeVisible();
+  await page.clock.fastForward(1_000);
+  await expect(page.getByRole('alert')).toHaveText(silent);
+  await expect(password(page)).toHaveValue('something');
+  await expect(page.getByRole('button', { name: 'Try again', exact: true })).toBeVisible();
+  expect(await places(page)).toEqual(atRest);
+});
+
+const signedInAs = (page: Page) =>
+  page.evaluate(async () => {
+    const response = await fetch('/api/auth/me');
+    return response.ok ? ((await response.json()) as { username: string } | null)?.username : undefined;
+  });
+
+test('an answer that comes after the page gave up signs nobody in', async ({ page }) => {
+  const user = uniqueUser('auth-late');
+  await registerUser(page.context().request, user);
+  await page.context().clearCookies();
+  const slow = await slowConnection(['/api/auth/login']);
+  try {
+    await page.clock.install();
+    await page.goto(`${slow.url}/login`);
+    await username(page).fill(user.username);
+    await password(page).fill(user.password);
+    await password(page).press('Enter');
+    const late = await slow.answer();
+    await page.clock.fastForward(20_000);
+    await expect(page.getByRole('alert')).toHaveText('Soulbeet isn’t answering. Check your connection and try again.');
+
+    await expect.poll(() => late.abandoned).toBe(true);
+    await late.release();
+    await page.waitForTimeout(500);
+    expect(await signedInAs(page)).toBeUndefined();
+    expect(await page.context().cookies()).toEqual([]);
+    // Like any other call of the page: some login proxies answer by this header.
+    expect(late.accept).toBe('*/*');
+    await expect(page).toHaveURL(/\/login$/);
+  } finally {
+    slow.close();
+  }
+});
+
+test('an answer that comes too late never replaces who signed in since', async ({ page }) => {
+  const [first, second] = [uniqueUser('auth-first'), uniqueUser('auth-second')];
+  await registerUser(page.context().request, first);
+  await registerUser(page.context().request, second);
+  await page.context().clearCookies();
+  const slow = await slowConnection(['/api/auth/login']);
+  try {
+    await page.clock.install();
+    await page.goto(`${slow.url}/login`);
+    await username(page).fill(first.username);
+    await password(page).fill(first.password);
+    await password(page).press('Enter');
+    const late = await slow.answer();
+    await page.clock.fastForward(20_000);
+    await expect(page.getByRole('alert')).toBeVisible();
+    await expect.poll(() => late.abandoned).toBe(true);
+
+    slow.speedUp();
+    await username(page).fill(second.username);
+    await password(page).fill(second.password);
+    await password(page).press('Enter');
+    await expect(page).toHaveURL(`${slow.url}/`);
+    await late.release();
+    await page.waitForTimeout(500);
+    expect(await signedInAs(page)).toBe(second.username);
+  } finally {
+    slow.close();
+  }
+});
+
+test('a sign-in ends with the page it was sent from', async ({ page }) => {
+  const user = uniqueUser('auth-left');
+  await registerUser(page.context().request, user);
+  await page.context().clearCookies();
+  const slow = await slowConnection(['/api/auth/login']);
+  try {
+    await page.goto(`${slow.url}/login/error/denied`);
+    await username(page).fill(user.username);
+    await password(page).fill(user.password);
+    await password(page).press('Enter');
+    const late = await slow.answer();
+    // Another page of the app, without loading it anew.
+    await page.evaluate(() => {
+      history.pushState(null, '', '/login');
+      dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
+    await expect.poll(() => late.abandoned).toBe(true);
+    await late.release();
+    await page.waitForTimeout(500);
+    expect(await signedInAs(page)).toBeUndefined();
+  } finally {
+    slow.close();
+  }
+});
+
+test('both reverse proxy sign-ins are taken back when no answer comes', async ({ page }) => {
+  const slow = await slowConnection(['/api/auth/proxy-login']);
+  try {
+    await page.clock.install();
+    await page.route('**/api/auth/options', (route) =>
+      route.fulfill({ json: { sso_provider: null, proxy_auth_enabled: true } }),
+    );
+    // The first starts by itself, the second with the button.
+    await page.goto(`${slow.url}/login`);
+    for (const nth of [0, 1]) {
+      const late = await slow.answer(nth);
+      await page.clock.fastForward(20_000);
+      await expect(page.getByRole('alert')).toHaveText('Soulbeet isn’t answering. Check your connection and try again.');
+      await expect.poll(() => late.abandoned).toBe(true);
+      if (nth === 0) await page.getByRole('button', { name: 'Try again', exact: true }).click();
+    }
+  } finally {
+    slow.close();
+  }
+});
+
+test('sign-in options that never come can be asked for again', async ({ page }) => {
+  await page.clock.install();
+  await page.route('**/api/auth/options', () => {});
+  await page.goto('/login');
+  await expect(page.getByText('Loading sign-in options...')).toBeVisible();
+  await page.clock.fastForward(20_000);
+  await expect(page.getByRole('button', { name: 'Retry options' })).toBeVisible();
+  await expect(page.getByRole('status').getByText('Other sign-in options couldn’t load')).toBeVisible();
+});
+
+test('a retry of the sign-in options never loses the keyboard', async ({ page }) => {
+  let answer: { status: number; json: object } = { status: 503, json: {} };
+  await page.route('**/api/auth/options', (route) => route.fulfill(answer));
+  await page.goto('/login');
+  const retry = page.getByRole('button', { name: 'Retry options' });
+  await retry.focus();
+  await page.keyboard.press('Enter');
+  await expect(retry).toBeFocused();
+
+  // There is no other way after all.
+  answer = { status: 200, json: { sso_provider: null } };
+  await page.keyboard.press('Enter');
+  await expect(retry).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeFocused();
+
+  answer = { status: 503, json: {} };
+  await page.reload();
+  await retry.focus();
+  answer = { status: 200, json: { sso_provider: 'House Login' } };
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('button', { name: 'Sign in with House Login' })).toBeFocused();
+});
+
+test('a reverse proxy signs in by itself once, and never after a password was sent', async ({ page }) => {
+  const calls: string[] = [];
+  let answerOptions = () => {};
+  const held = new Promise<void>((resolve) => (answerOptions = resolve));
+  await page.route('**/api/auth/options', async (route) => {
+    await held;
+    await route.fulfill({ json: { sso_provider: null, proxy_auth_enabled: true } });
+  });
+  await page.route('**/api/auth/login', async (route) => {
+    calls.push('login');
+    await turnedDown(401)(route);
+  });
+  await page.route('**/api/auth/proxy-login', async (route) => {
+    calls.push('proxy');
+    await turnedDown(409)(route);
+  });
+  await page.goto('/login');
+  await username(page).fill('someone');
+  await password(page).fill('something');
+  await password(page).press('Enter');
+  await expect(page.getByRole('alert')).toHaveText('Invalid username or password');
+  answerOptions();
+  const proxied = page.getByRole('button', { name: 'Sign in with Single Sign-On' });
+  await expect(proxied).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveText('Invalid username or password');
+  expect(calls).toEqual(['login']);
+
+  // On a page where nobody typed anything it does, and tells why it failed at its own button.
+  calls.length = 0;
+  await page.reload();
+  const alert = page.getByRole('alert');
+  await expect(alert).toHaveText('Soulbeet can’t sign you in here. Ask the person who runs this server.');
+  expect(calls).toEqual(['proxy']);
+  const again = page.getByRole('button', { name: 'Try again', exact: true });
+  await expect(again).toHaveCount(1);
+  await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
+  await expect.poll(() => gapBetween(alert, again)).toBe(8);
 });
 
 test('signs in once however often Enter is pressed', async ({ page }) => {
@@ -198,13 +418,16 @@ test('a link opened while signed out is kept through a failed sign-in', async ({
 test('a sign-in never leads to another site', async ({ page }) => {
   const user = uniqueUser('auth-away');
   await registerUser(page.context().request, user);
+  await page.goto('/login');
+  const home = new URL('/', page.url()).href;
   for (const target of ['https://evil.example/', '//evil.example/oauth/authorize', '/\\evil.example']) {
     await page.goto('/login/return?return_to=' + encodeURIComponent(target));
+    await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
     await expect(page.getByRole('status').getByText('Sign in to continue')).toHaveCount(0);
     await username(page).fill(user.username);
     await password(page).fill(user.password);
     await password(page).press('Enter');
-    await expect(page).toHaveURL(new URL('/', page.url()).href);
+    await expect(page).toHaveURL(home);
     await page.context().clearCookies();
   }
 });
@@ -215,11 +438,13 @@ test('only a session that ended by itself asks to sign in to continue', async ({
   await loginViaUi(page, user);
   await page.getByRole('button', { name: 'Sign out' }).click();
   await expect(page).toHaveURL(/\/login$/);
+  await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
   await expect(page.getByRole('status').getByText('Sign in to continue')).toHaveCount(0);
 
   await loginViaUi(page, user);
   await page.context().clearCookies();
-  await page.getByRole('link', { name: 'Settings' }).first().click();
+  // A request of the page itself can be faster and take the link away.
+  await page.getByRole('link', { name: 'Settings' }).first().click({ timeout: 5_000 }).catch(() => {});
   await expect(page).toHaveURL(/\/login/);
   await expect(page.getByRole('status').getByText('Sign in to continue')).toBeVisible();
 });

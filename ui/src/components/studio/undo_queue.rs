@@ -6,7 +6,7 @@ use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use soulbeet_i18n::Translator;
 
-use crate::{PlayerContext, PlayerTrack, QueueCut, UndoHost, UndoOffer};
+use crate::{PlayerContext, PlayerTrack, QueueCut, UndoHost, UndoNotice, UndoOffer};
 
 /// The next Drop sends the one before, see [`UndoOffer::alone`].
 const UNDO_DROPS: &str = "drops";
@@ -96,6 +96,13 @@ impl PendingDropQueue {
         self.0.retain(|(other, _)| other != item);
     }
 
+    /// The newest Drop that can still be taken back, also while the notice of another action lies
+    /// in front of it, and the title of its song.
+    pub fn open_drop(&self, undo: UndoHost) -> Option<(UndoNotice, &str)> {
+        let mut drops = self.0.iter().rev().filter(|(_, removal)| *removal == Removal::Drop);
+        drops.find_map(|(item, _)| Some((undo.peek(&item.undo_key())?, item.title.as_str())))
+    }
+
     /// The song, by either ID, can still be brought back or is on its way.
     pub fn waits(&self, item: &PendingDropItem) -> bool {
         item.ids().any(|id| self.is_hidden(id))
@@ -175,9 +182,10 @@ impl SongRemovals {
     }
 
     /// Hides the song and takes it out of the queue. False, and nothing happens, if it already
-    /// waits. One of `undone`, `commit` and `leave` runs, once. `commit` gets what left the queue.
-    /// `undone` hears whether the song is in the queue here again, or gets the other device whose
-    /// queue it left: there the caller has to bring it back, whichever is controlled by then.
+    /// waits or has no ID at all. One of `undone`, `commit` and `leave` runs, once. `commit` gets
+    /// what left the queue. `undone` hears whether the song is in the queue here again, or gets the
+    /// other device whose queue it left: there the caller has to bring it back, whichever is
+    /// controlled by then.
     pub fn offer<F: Future<Output = ()> + 'static>(
         mut self,
         item: &PendingDropItem,
@@ -190,14 +198,23 @@ impl SongRemovals {
         if self.waiting.peek().waits(item) {
             return false;
         }
+        // A song that is not in the library yet stands in the queue under its Discovery ID.
+        let queue = self.player.state_signal();
+        let in_queue = |id: &&str| !queue.peek().copies_of(id).is_empty();
+        let Some(id) = item.ids().find(in_queue).or_else(|| item.ids().next()) else {
+            return false;
+        };
         let there = self.plays_on(item);
-        let cut = self.player.remove_track_from_queue(&item.song_id);
+        let cut = self.player.remove_track_from_queue(id);
         self.waiting.write().hide(item.clone(), removal);
 
         let (back, left) = (item.clone(), cut.clone());
         let offer = UndoOffer::new(item.undo_key(), removal.notice(t, &item.title))
             .on_undo(move || {
                 self.waiting.write().show(&back);
+                if there.as_ref().is_some_and(|device| self.player.remote_device_id().as_ref() == Some(&device.id)) {
+                    self.player.music_chosen();
+                }
                 // While another device is controlled, the queue here is kept out of sight.
                 let elsewhere = self.player.state_signal().peek().remote_device_id.is_some();
                 let in_queue =
@@ -282,10 +299,15 @@ mod tests {
     }
 
     fn remove(songs: SongRemovals, log: &Log, id: &str, removal: Removal) -> bool {
+        remove_item(songs, log, item(id, None), removal)
+    }
+
+    fn remove_item(songs: SongRemovals, log: &Log, item: PendingDropItem, removal: Removal) -> bool {
         let (undone, sent, left) = (log.clone(), log.clone(), log.clone());
-        let (a, b, c) = (id.to_string(), id.to_string(), id.to_string());
+        let a = item.title.clone();
+        let (b, c) = (a.clone(), a.clone());
         songs.offer(
-            &item(id, None),
+            &item,
             removal,
             Translator::default(),
             move |in_queue, there| {
@@ -352,7 +374,9 @@ mod tests {
             state.write().remote_device_id = Some("kitchen".into());
             assert!(remove(songs, &log, "b", Removal::Drop));
             state.write().remote_device_id = Some("attic".into());
+            let before = player.music_choice();
             assert!(undo.undo("remove:b"));
+            assert!(player.music_choice() == before, "the queue of the attic is the same");
             assert!(remove(songs, &log, "elsewhere", Removal::Drop));
             assert!(undo.undo("remove:elsewhere"));
             state.write().remote_device_id = None;
@@ -363,6 +387,19 @@ mod tests {
                 *log.borrow(),
                 ["undo b on kitchen, 2 times", "undo elsewhere outside the queue", "undo a"]
             );
+        });
+    }
+
+    #[test]
+    fn a_song_that_returns_to_the_device_under_control_is_a_choice_of_music() {
+        with_host(|undo, log, _| async move {
+            let player = listening_to(&["a", "b"]);
+            let songs = SongRemovals { player, undo, waiting: Signal::new(Default::default()) };
+            player.state_signal().write().remote_device_id = Some("kitchen".into());
+            assert!(remove(songs, &log, "b", Removal::Drop));
+            let before = player.music_choice();
+            assert!(undo.undo("remove:b"));
+            assert!(player.music_choice() != before);
         });
     }
 
@@ -406,6 +443,75 @@ mod tests {
             sleep_ms(6_000).await;
         });
         assert_eq!(log, ["send c", "undo a", "send b", "send d"]);
+    }
+
+    #[test]
+    fn every_window_offers_the_same_undo_with_the_same_end() {
+        let log = with_host(|undo, log, _| async move {
+            let player = listening_to(&["a", "b", "c"]);
+            let songs = SongRemovals { player, undo, waiting: Signal::new(Default::default()) };
+            let shown = move || {
+                let waiting = songs.waiting.peek();
+                waiting.open_drop(undo).map(|(notice, title)| (notice, title.to_string()))
+            };
+            assert!(shown().is_none());
+            remove(songs, &log, "a", Removal::Drop);
+            let end = shown().unwrap().0.deadline_ms;
+            assert_eq!(undo.latest(), Some(shown().unwrap().0));
+
+            // A deletion lies in front of it in the big window. The small one still has the Drop.
+            sleep_ms(4_900).await;
+            remove(songs, &log, "b", Removal::Delete);
+            let (notice, title) = shown().unwrap();
+            assert_eq!((notice.key.as_str(), title.as_str(), notice.deadline_ms), ("remove:a", "a", end));
+            assert_eq!(undo.latest().unwrap().key, "remove:b");
+            assert!(undo.undo(&notice.key) && !undo.undo(&notice.key), "two windows, one press counts");
+            assert!(shown().is_none());
+            assert_eq!(queue_of(player), "a c a c");
+
+            sleep_ms(5_100).await;
+            assert!(!undo.undo(&notice.key), "a late press leaves the next song alone");
+            assert_eq!(queue_of(player), "a c a c");
+        });
+        assert_eq!(log, ["undo a", "send b"]);
+    }
+
+    #[test]
+    fn a_second_drop_ends_the_first_and_has_its_own_five_seconds() {
+        let log = with_host(|undo, log, _| async move {
+            let player = listening_to(&["a", "b"]);
+            let songs = SongRemovals { player, undo, waiting: Signal::new(Default::default()) };
+            remove(songs, &log, "a", Removal::Drop);
+            sleep_ms(1_000).await;
+            remove(songs, &log, "b", Removal::Drop);
+            assert_eq!(queue_of(player), "");
+            assert!(!undo.undo("remove:a"));
+            sleep_ms(4_900).await;
+            let key = songs.waiting.peek().open_drop(undo).unwrap().0.key;
+            assert!(undo.undo(&key));
+            assert_eq!(queue_of(player), "b b");
+            assert!(!player.state_signal().peek().status.is_playing(), "nothing starts by itself");
+        });
+        assert_eq!(log, ["send a", "undo b"]);
+    }
+
+    #[test]
+    fn a_song_without_a_library_id_leaves_the_queue_and_returns_too() {
+        let log = with_host(|undo, log, _| async move {
+            let player = listening_to(&["a"]);
+            let pick = PlayerTrack { discovery_track_id: Some("d1".into()), ..Default::default() };
+            player.enqueue_last(pick);
+            let songs = SongRemovals { player, undo, waiting: Signal::new(Default::default()) };
+            let without_song = PendingDropItem { title: "pick".into(), ..item("", Some("d1")) };
+            assert!(remove_item(songs, &log, without_song, Removal::Drop));
+            assert_eq!(queue_of(player), "a a");
+            assert!(undo.undo("remove:d1"));
+            assert_eq!(queue_of(player), "a a ");
+
+            assert!(!remove_item(songs, &log, item("", None), Removal::Drop));
+            assert!(undo.latest().is_none(), "a song that nothing names is not dropped");
+        });
+        assert_eq!(log, ["undo pick"]);
     }
 
     #[test]

@@ -1747,7 +1747,7 @@ pub(super) fn use_endless_effects(
             (
                 st.endless,
                 st.endless_feel,
-                st.endless_held,
+                st.endless_waits(),
                 st.repeat,
                 st.remote_device_id.is_some(),
                 st.offline_only,

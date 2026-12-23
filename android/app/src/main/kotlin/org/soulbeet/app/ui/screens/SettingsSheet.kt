@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -86,6 +87,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
@@ -125,6 +127,8 @@ import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.SheetContent
+import org.soulbeet.app.ui.components.TextFieldDialogProperties
+import org.soulbeet.app.ui.components.textFieldDialogWidth
 import org.soulbeet.app.ui.localizedDescription
 import org.soulbeet.app.ui.localizedLabel
 import org.soulbeet.core.FfiEndlessSync
@@ -179,6 +183,7 @@ fun SettingsSheet(
     onOpenShareHistory: () -> Unit,
     onToggleShareNotifications: (Boolean) -> Unit = {},
     onOpenChangePassword: () -> Unit,
+    linkDeviceOpen: Boolean = false,
     onOpenLinkDevice: () -> Unit,
     onDismissChangePassword: () -> Unit,
     onSubmitChangePassword: (currentPassword: String, newPassword: String) -> Unit,
@@ -194,6 +199,7 @@ fun SettingsSheet(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var showDisconnectConfirm by rememberSaveable { mutableStateOf(false) }
+    val askToDisconnect = onceUncovered(linkDeviceOpen) { showDisconnectConfirm = true }
     var restoreFolderFocus by rememberSaveable { mutableStateOf(false) }
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { result ->
         restoreFolderFocus = true
@@ -433,9 +439,8 @@ fun SettingsSheet(
                                     )
                                 }
                             }
-                            SettingsPage.Account -> AccountSettings(state, onOpenChangePassword, onOpenLinkDevice) {
-                                showDisconnectConfirm = true
-                            }
+                            SettingsPage.Account ->
+                                AccountSettings(state, onOpenChangePassword, onOpenLinkDevice, askToDisconnect)
                             SettingsPage.Advanced -> AdvancedSettings(state, history, historySummary, open)
                             SettingsPage.History -> ListeningHistory(history, state.config.offlineOnly, onChangeHistory, onRetryHistory)
                             SettingsPage.Volume -> VolumeSettings(state, onSelectReplayGainMode, onChangeReplayGainPreampDb)
@@ -624,13 +629,16 @@ internal fun SettingsLinkRow(
     icon: ImageVector? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     Surface(
         onClick = onClick,
+        enabled = enabled,
         color = if (icon != null) colors.surface else Color.Transparent,
-        shape = SoulbeetShapes.md,
+        // Round corners would cut words that start at the edge.
+        shape = if (icon != null) SoulbeetShapes.md else RectangleShape,
         border = if (icon != null) BorderStroke(1.dp, colors.borderSubtle) else null,
         modifier = modifier.fillMaxWidth().heightIn(min = 48.dp),
     ) {
@@ -655,7 +663,11 @@ internal fun SettingsLinkRow(
                     if (summary != null) SettingsDetail(summary)
                 }
             }
-            Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = colors.textSecondary)
+            if (enabled) {
+                // Without a frame the arrow, not its room, ends on the line of the rows.
+                val end = if (icon != null) Modifier else Modifier.offset(x = 8.dp)
+                Icon(Icons.Filled.ChevronRight, contentDescription = null, end, tint = colors.textSecondary)
+            }
         }
     }
 }
@@ -873,7 +885,7 @@ internal fun VolumeSettings(state: AppUiState, onSelect: (String) -> Unit, onAdj
         onCommit = onAdjust,
     )
     if (mode != ReplayGainMode.TRACK || adjustment != 0f) {
-        var confirm by remember(mode, adjustment) { mutableStateOf(false) }
+        var confirm by rememberSaveable(mode, adjustment) { mutableStateOf(false) }
         SettingsButton(R.string.settings_advanced_reset) { confirm = true }
         if (confirm) {
             ConfirmSettings(
@@ -1022,7 +1034,7 @@ internal fun QueueSettings(
         pb.endlessIncludeDiscovery, onPreviews,
     )
     if (pb.endlessBatchSize != DEFAULT_ENDLESS_BATCH_SIZE || pb.endlessTriggerRemaining != DEFAULT_ENDLESS_TRIGGER_REMAINING) {
-        var confirm by remember(pb.endlessBatchSize, pb.endlessTriggerRemaining) { mutableStateOf(false) }
+        var confirm by rememberSaveable(pb.endlessBatchSize, pb.endlessTriggerRemaining) { mutableStateOf(false) }
         SettingsButton(R.string.settings_advanced_reset) { confirm = true }
         if (confirm) {
             ConfirmSettings(
@@ -1175,14 +1187,18 @@ private fun AccountSettings(
         )
         SettingsDetail(state.config.serverUrl)
     }
-    if (!state.config.offlineOnly) {
-        SettingsButton(R.string.android_settings_change_password, onOpenChangePassword)
-        SettingsLinkRow(
-            title = stringResource(R.string.settings_link_device_title),
-            summary = stringResource(R.string.settings_link_device_row_desc, username),
-            onClick = onOpenLinkDevice,
-        )
-    }
+    val offline = state.config.offlineOnly
+    if (!offline) SettingsButton(R.string.android_settings_change_password, onOpenChangePassword)
+    SettingsLinkRow(
+        title = stringResource(R.string.settings_link_device_title),
+        summary = if (offline) {
+            stringResource(R.string.settings_desktop_offline)
+        } else {
+            stringResource(R.string.settings_link_device_row_desc, username)
+        },
+        onClick = onOpenLinkDevice,
+        enabled = !offline,
+    )
     OutlinedButton(
         onClick = onDisconnect,
         shape = SoulbeetShapes.full,
@@ -1542,6 +1558,8 @@ private fun ChangePasswordDialog(
 
     AlertDialog(
         onDismissRequest = { if (!inFlight) onDismiss() },
+        properties = TextFieldDialogProperties,
+        modifier = Modifier.textFieldDialogWidth(),
         containerColor = colors.surfaceHigh,
         titleContentColor = colors.textPrimary,
         textContentColor = colors.textSecondary,

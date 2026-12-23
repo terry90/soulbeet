@@ -3371,7 +3371,7 @@
   },
   "android_onboarding_http_warning": {
     "slot": "android_hint",
-    "max_chars": 104,
+    "max_chars": 76,
     "context": "Cleartext HTTP warning",
     "android": "app"
   },
@@ -3397,6 +3397,12 @@
     "slot": "android_button",
     "max_chars": 36,
     "context": "Generic OIDC browser sign-in button",
+    "android": "app"
+  },
+  "android_onboarding_browser_hint": {
+    "slot": "android_hint",
+    "max_chars": 72,
+    "context": "What the browser button does, above it at rest",
     "android": "app"
   },
   "android_onboarding_signin_password": {
@@ -3502,6 +3508,12 @@
     "slot": "android_empty_state",
     "max_chars": 120,
     "context": "No camera hardware message in QR scanner",
+    "android": "app"
+  },
+  "android_qr_already_signed_in": {
+    "slot": "android_toast",
+    "max_chars": 128,
+    "context": "Message after opening a pairing link in an app that is signed in; nothing else happens",
     "android": "app"
   },
   "android_qr_enter_code_instead": {
@@ -5097,12 +5109,6 @@
     "slot": "android_button",
     "max_chars": 20,
     "context": "Submit a complete pairing code from the TV keypad",
-    "android": "app"
-  },
-  "android_tv_link_error": {
-    "slot": "android_error",
-    "max_chars": 112,
-    "context": "Recover from a failed TV pairing attempt with a fresh code",
     "android": "app"
   },
   "android_tv_erase": {

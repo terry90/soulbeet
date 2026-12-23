@@ -107,7 +107,10 @@ class MediaControllerBridge(
     private val _snapshotTriggerFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
     val snapshotTriggerFlow: SharedFlow<Unit> = _snapshotTriggerFlow.asSharedFlow()
 
-    /** Told when somebody decides what this phone plays: a button, another device, a notification. */
+    /**
+     * Told when a screen of this app or another device decides what this phone plays, or changes
+     * its queue. The service tells [SoulbeetMediaRepository.onMusicChosen] about everybody else.
+     */
     @Volatile
     var onMusicChosen: (() -> Unit)? = null
 
@@ -399,7 +402,6 @@ class MediaControllerBridge(
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             val active = controller ?: return
             clearPendingSeek(updateRepo = true)
-            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) onMusicChosen?.invoke()
             _playbackPositionMs.value = effectivePositionMs(active)
             syncQueueFlows(active)
             _snapshotTriggerFlow.tryEmit(Unit)
@@ -476,6 +478,7 @@ class MediaControllerBridge(
             ComponentName(context, SoulbeetMediaLibraryService::class.java),
         )
         val future = MediaController.Builder(context, token)
+            .setConnectionHints(Bundle().apply { putBoolean(AutoCustomActions.HINT_APP_SCREENS, true) })
             .setListener(controllerListener)
             .buildAsync()
         controllerFuture = future
@@ -627,6 +630,9 @@ class MediaControllerBridge(
         }
         chooseMusic { active ->
             clearPendingSeek(updateRepo = false)
+            if (sourceLabel == AutoBrowseTree.NEW_PICKS_LABEL) {
+                active.sendCustomCommand(AutoCustomActions.COMMAND_HOLD_QUEUE_BEHIND_PICKS, Bundle.EMPTY)
+            }
             if (shuffle == true) {
                 val args = Bundle().apply {
                     putInt(AutoCustomActions.EXTRA_START_INDEX, safeIdx)
@@ -696,7 +702,7 @@ class MediaControllerBridge(
         enqueueNext: Boolean,
     ) {
         val dispatchGen = queueResetGeneration.get()
-        withControllerOrQueue {
+        chooseMusic {
             scope.launch {
                 enqueueDispatchMutex.withLock {
                     if (released || queueResetGeneration.get() != dispatchGen) return@withLock
@@ -747,7 +753,7 @@ class MediaControllerBridge(
         val args = Bundle().apply {
             putParcelableArrayList(AutoCustomActions.EXTRA_MEDIA_ITEMS, mediaItemsToBundles(mediaItems))
         }
-        withControllerOrQueue { active ->
+        chooseMusic { active ->
             active.sendCustomCommand(AutoCustomActions.COMMAND_REPLACE_UPCOMING, args)
             _snapshotTriggerFlow.tryEmit(Unit)
         }
@@ -801,7 +807,7 @@ class MediaControllerBridge(
     }
 
     fun pause() {
-        withControllerOrQueue { active ->
+        chooseMusic { active ->
             if (active.isPlaying || active.playWhenReady) {
                 active.pause()
             }
@@ -821,6 +827,15 @@ class MediaControllerBridge(
             } else {
                 prepareAndPlayFromCurrentState(active)
             }
+        }
+    }
+
+    /** The pick that plays was tapped again: the queue from before comes back, or playback pauses. */
+    fun leavePicks() {
+        chooseMusic { active ->
+            clearPendingSeek(updateRepo = true)
+            active.sendCustomCommand(AutoCustomActions.COMMAND_LEAVE_PICKS, Bundle.EMPTY)
+            _snapshotTriggerFlow.tryEmit(Unit)
         }
     }
 
@@ -851,7 +866,10 @@ class MediaControllerBridge(
             if (wasCurrent) {
                 clearPendingSeek(updateRepo = true)
             }
+            val before = active.mediaItemCount
             AutoBrowseTree.removeTrackFromQueue(active, trackId)
+            // A drop asks for this again once Undo is over, when the song has long gone.
+            if (active.mediaItemCount != before) onMusicChosen?.invoke()
             if (wasCurrent) {
                 _playbackPositionMs.value = 0L
             }
@@ -1015,7 +1033,7 @@ class MediaControllerBridge(
             putInt(AutoCustomActions.EXTRA_FROM_INDEX, fromIndex)
             putInt(AutoCustomActions.EXTRA_TO_INDEX, toIndex)
         }
-        withControllerOrQueue { active ->
+        chooseMusic { active ->
             active.sendCustomCommand(AutoCustomActions.COMMAND_MOVE_QUEUE_ITEM, args)
             _snapshotTriggerFlow.tryEmit(Unit)
         }
@@ -1035,16 +1053,17 @@ class MediaControllerBridge(
         putBoolean(AutoCustomActions.EXTRA_CUT_UP_NEXT, true)
     }
 
-    override fun restore(key: String) = sendCutCommand(AutoCustomActions.COMMAND_RESTORE_QUEUE_CUT, key)
+    override fun restore(key: String) = chooseMusic { it.sendCut(AutoCustomActions.COMMAND_RESTORE_QUEUE_CUT, key) }
 
-    override fun forget(key: String) = sendCutCommand(AutoCustomActions.COMMAND_FORGET_QUEUE_CUT, key)
+    override fun forget(key: String) =
+        withControllerOrQueue { it.sendCut(AutoCustomActions.COMMAND_FORGET_QUEUE_CUT, key) }
 
     private fun cutQueue(
         key: String,
         trackId: String,
         takesCurrent: (MediaController) -> Boolean,
         extras: Bundle.() -> Unit = {},
-    ) = withControllerOrQueue { active ->
+    ) = chooseMusic { active ->
         if (takesCurrent(active)) {
             clearPendingSeek(updateRepo = true)
             _playbackPositionMs.value = 0L
@@ -1058,8 +1077,8 @@ class MediaControllerBridge(
         _snapshotTriggerFlow.tryEmit(Unit)
     }
 
-    private fun sendCutCommand(command: SessionCommand, key: String) = withControllerOrQueue { active ->
-        active.sendCustomCommand(command, Bundle().apply { putString(AutoCustomActions.EXTRA_CUT_KEY, key) })
+    private fun MediaController.sendCut(command: SessionCommand, key: String) {
+        sendCustomCommand(command, Bundle().apply { putString(AutoCustomActions.EXTRA_CUT_KEY, key) })
         _snapshotTriggerFlow.tryEmit(Unit)
     }
 
@@ -1095,7 +1114,7 @@ class MediaControllerBridge(
         val args = Bundle().apply {
             putInt(AutoCustomActions.EXTRA_INDEX, index)
         }
-        withControllerOrQueue { active ->
+        chooseMusic { active ->
             active.sendCustomCommand(AutoCustomActions.COMMAND_PROMOTE_ENDLESS_ITEM, args)
         }
     }

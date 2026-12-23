@@ -3,22 +3,17 @@ package org.soulbeet.app
 import android.app.Application
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.test.core.app.ApplicationProvider
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -52,22 +47,15 @@ class ShareNotificationsViewModelTest {
 
     private val testDispatcher = StandardTestDispatcher()
 
-    @Before
-    fun setUp() {
-        Dispatchers.setMain(testDispatcher)
-    }
-
-    @After
-    fun tearDown() {
-        Dispatchers.resetMain()
-    }
+    @get:Rule
+    val models = MainViewModelRule(testDispatcher)
 
     private suspend fun TestScope.newViewModel(
         core: ShareBatchFakeCoreClient = ShareBatchFakeCoreClient(),
         storeFileName: String = "vm_share_notif.preferences_pb",
     ): Pair<MainViewModel, ShareNotificationStateStore> {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val vm = MainViewModel(app)
+        val vm = models.own(MainViewModel(app))
         val ds = PreferenceDataStoreFactory.create(
             scope = backgroundScope,
             produceFile = { File(tempFolder.root, storeFileName) },
@@ -328,7 +316,7 @@ class ShareNotificationsViewModelTest {
         )
         val store = ShareNotificationStateStore(data)
         store.setNotificationsEnabled(false)
-        val vm = MainViewModel(ApplicationProvider.getApplicationContext<Application>())
+        val vm = models.own(MainViewModel(ApplicationProvider.getApplicationContext<Application>()))
         vm.shareNotificationStateStore = store
         assertFalse(vm.uiState.value.shareNotificationPreferenceLoaded)
         val loaded = vm.uiState.first { it.shareNotificationPreferenceLoaded }

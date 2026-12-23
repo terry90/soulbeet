@@ -97,12 +97,12 @@ Seasonal Packs are calendar-windowed contextual collections (such as `winter_hol
 Pending discovery tracks can be triaged directly inside the Web Studio Player, Desktop app, and Android app without switching to Navidrome:
 
 - **Keep (Promote):** Moves the staged track out of `Discovery/` into your permanent library folder via beets.
-- **Drop:** Hides the track from your triage list immediately and opens a 5-second Undo bar. If you do not click Undo before the timer expires (or once another drop displaces it), Soulbeet commits the removal and records the track in `discovery_rejections` so it is not recommended again.
+- **Drop:** Hides the track from your triage list immediately and opens a 5-second Undo bar. If you do not click Undo before the timer expires (or once another drop displaces it), Soulbeet commits the removal and records the track in `discovery_rejections` so it is not recommended again. Undo puts the song back at its place in the queue without touching what plays. If you started another queue meanwhile, the song is back in Discover only, and the message says so.
 - **Favorite & keep** promotes the track and marks it as a favorite.
-
-The buttons always stand in this order: **Drop**, **Favorite & keep**, **Keep**. After a decision, **Remove**, **Favorite** and **Radio** take the same three places. The player bar and track rows show only Drop and Keep. A new track that slides under your finger after a decision takes no press for 0.6 seconds. If the server refuses a decision, the three choices come back with the days left.
-
+- **Listening to New picks** puts your queue aside. When the last pick ends, or you press the pick that plays again, the old queue comes back paused at the same song and position. A queue you started meanwhile stays, and so do songs you added. A reload or restart forgets the queue that waits.
 - **Repeated drops** count distinct songs by the same artist across your rolling profiles over the past 180 days. One drop affects only that song. Two halve the artist’s score for new suggestions, three reduce it to a quarter, and four or more stop new suggestions from that artist. Seasonal Pack drops do not count. An artist with a song you kept is exempt.
+
+The buttons always stand in this order: **Drop**, **Favorite & keep**, **Keep**. After a decision, **Remove**, **Favorite** and **Radio** take the same three places. Where there is little room, the player bar and track rows show only Drop and Keep. A new track that slides under your finger after a decision takes no press for 0.6 seconds. If the server refuses a decision, the three choices come back with the days left.
 
 These preferences also apply when Soulbeet reuses earlier suggestions to refill a playlist. They can change the order of tracks waiting for review. Music already downloaded for review stays available until you act on it or it expires.
 

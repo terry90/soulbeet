@@ -9,23 +9,22 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import java.time.Duration
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -57,14 +56,17 @@ import org.soulbeet.media.SoulbeetMediaRepository
 @Config(sdk = [34])
 class RemoteDecisionTest {
     private val testDispatcher = StandardTestDispatcher()
+
+    @get:Rule
+    val models = MainViewModelRule(testDispatcher)
+
     private val app = ApplicationProvider.getApplicationContext<Application>()
     private lateinit var vm: MainViewModel
     private lateinit var core: ConnectRemoteControlTest.StubCoreClient
 
     @Before
     fun setUp() {
-        Dispatchers.setMain(testDispatcher)
-        vm = MainViewModel(app)
+        vm = models.own(MainViewModel(app))
         core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
@@ -74,7 +76,6 @@ class RemoteDecisionTest {
     @After
     fun tearDown() {
         ControlledPlayer.show(null)
-        Dispatchers.resetMain()
     }
 
     private fun snapshot(queue: List<String>, at: Int = 0, pending: Boolean = true, playing: Boolean = true) =
@@ -302,6 +303,20 @@ class RemoteDecisionTest {
             passes(20_000)
             assertEquals("the server hears nothing", emptyList<FfiOutboxMutation>(), core.enqueuedMutations)
         }
+    }
+
+    /** Songs that are still looked up for an earlier press must not replace the queue then. */
+    @Test
+    fun aDropOnTheTvAndItsUndoAreAChoiceOfMusic() = controlling {
+        controlTv(snapshot(listOf("a", "b")))
+        val before = vm.musicChoice()
+        press(SongDecision.DROP)
+        val dropped = vm.musicChoice()
+        assertNotEquals(before, dropped)
+        runCurrent()
+        undo()
+        assertNotEquals(dropped, vm.musicChoice())
+        runCurrent()
     }
 
     @Test

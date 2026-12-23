@@ -102,7 +102,8 @@ class MainActivity : AppCompatActivity() {
         return super.dispatchKeyEvent(event)
     }
 
-    private fun launchAuthCustomTab(url: String) {
+    /** Whether a browser took [url]. */
+    private fun launchAuthCustomTab(url: String): Boolean {
         val uri = Uri.parse(url)
         val toolbarColors = CustomTabColorSchemeParams.Builder()
             .setToolbarColor(0xFF0F0518.toInt())
@@ -111,14 +112,11 @@ class MainActivity : AppCompatActivity() {
             .setDefaultColorSchemeParams(toolbarColors)
             .setShowTitle(true)
             .build()
-        try {
-            customTabsIntent.launchUrl(this, uri)
-        } catch (_: Exception) {
-            val fallback = Intent(Intent.ACTION_VIEW, uri).apply {
-                addCategory(Intent.CATEGORY_BROWSABLE)
+        return runCatching { customTabsIntent.launchUrl(this, uri) }
+            .recoverCatching {
+                startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
             }
-            runCatching { startActivity(fallback) }
-        }
+            .isSuccess
     }
 
     private fun promptNotificationPermissionOnce() {

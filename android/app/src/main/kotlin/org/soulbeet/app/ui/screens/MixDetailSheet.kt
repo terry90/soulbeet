@@ -41,6 +41,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,8 +81,10 @@ import org.soulbeet.app.ui.components.MixSleeveBackdrop
 import org.soulbeet.app.ui.components.PlaylistArtwork
 import org.soulbeet.app.ui.components.PreparingPulseDot
 import org.soulbeet.app.ui.components.PreparingStatusChip
+import org.soulbeet.app.ui.components.TextFieldDialogProperties
 import org.soulbeet.app.ui.components.TrackRow
 import org.soulbeet.app.ui.components.mixSleeveSpecFor
+import org.soulbeet.app.ui.components.textFieldDialogWidth
 import org.soulbeet.core.FfiPinTarget
 import org.soulbeet.core.FfiPlaylist
 import org.soulbeet.core.FfiTrack
@@ -139,7 +142,7 @@ internal fun MixDetailSheet(
     }
     val isPinned = state.pinnedTargets.any { it.target == pinTarget }
     val downloadProgress = state.pinningTargets[pinTarget]
-    var showSaveDialog by remember(mix.slug) { mutableStateOf(false) }
+    var showSaveDialog by rememberSaveable(mix.slug) { mutableStateOf(false) }
 
     if (showSaveDialog) {
         PlaylistFormDialog(
@@ -551,7 +554,7 @@ internal fun AddToPlaylistSheet(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var showCreateDialog by remember { mutableStateOf(false) }
+    var showCreateDialog by rememberSaveable { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -710,8 +713,8 @@ internal fun PlaylistFormDialog(
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
-    var name by remember(initialName) { mutableStateOf(initialName) }
-    var comment by remember(initialComment) { mutableStateOf(initialComment) }
+    var name by rememberSaveable(initialName) { mutableStateOf(initialName) }
+    var comment by rememberSaveable(initialComment) { mutableStateOf(initialComment) }
     val canSubmit = name.trim().isNotEmpty() && !isBusy
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
@@ -728,6 +731,8 @@ internal fun PlaylistFormDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = TextFieldDialogProperties,
+        modifier = Modifier.textFieldDialogWidth(),
         containerColor = colors.surfaceHigh,
         title = {
             Text(text = title, style = type.titleMd, color = colors.textPrimary)

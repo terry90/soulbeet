@@ -27,6 +27,15 @@ async function shareDialog(page: Page) {
     id: 'staged-album', name: 'Glass Atlas', artist: 'Static Harbor', artistId: 'staged-artist', songCount: 1, duration: 274,
     song: [{ id: 'staged-song', title: 'Paper Lanterns', artist: 'Static Harbor', album: 'Glass Atlas', albumId: 'staged-album', track: 1, duration: 274, suffix: 'flac' }],
   };
+  // The listener has a music server, whether the stack runs one or not.
+  await page.route('**/api/client/bootstrap', async (route) => {
+    const response = await route.fetch();
+    const navidrome = {
+      base_url: '/api/navidrome-proxy', username: 'ana', subsonic_salt: '', subsonic_token: '',
+      api_version: '1.16.1', client_name: 'soulbeet',
+    };
+    await route.fulfill({ response, json: { ...((await response.json()) as object), navidrome } });
+  });
   await page.route('**/rest/getAlbum?*', (route) =>
     route.fulfill({ json: { 'subsonic-response': { status: 'ok', version: '1.16.1', album } } }));
   const asked: Route[] = [];
@@ -260,11 +269,13 @@ test('what came of sharing is read once', async ({ context, page }) => {
   await open();
   await answer(people(2));
   await dialog.getByText('Listener 1').click();
-  // The region is there before its text, or a screen reader may miss it.
-  const region = (await dialog.locator('[role="status"][aria-live="polite"]').elementHandle())!;
+  // The region is there before its text, or a screen reader may miss it. An open dialog also holds
+  // the place of the notices, which stays empty here.
+  const region = (await dialog.locator('[role="status"]:not(#soulbeet-notice)').elementHandle())!;
   expect(await region.textContent()).toBe('');
   await dialog.getByRole('button', { name: 'Share', exact: true }).click();
   await expect(dialog.getByRole('button', { name: 'Done' })).toBeVisible();
   expect(await region.textContent()).toBe('Shared 1 track.');
-  await expect(dialog.locator('[role="status"], [role="alert"], [aria-live]')).toHaveText(['Shared 1 track.']);
+  const spoken = dialog.locator('[role="status"], [role="alert"], [aria-live]');
+  await expect(spoken.filter({ hasText: /\S/ })).toHaveText(['Shared 1 track.']);
 });

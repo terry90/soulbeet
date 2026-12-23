@@ -9,8 +9,8 @@ use shared::vibe::{
 use soulbeet_i18n::{use_i18n, Translator};
 
 use super::mood_controls::{
-    choice_width, counted_choice_width, MoodChoice, MoodChoices, MoodRange, MoodRow, RangeArt,
-    RangeEnd,
+    choice_width, counted_choice_width, whole_choice_width, MoodChoice, MoodChoices, MoodRange,
+    MoodRow, RangeArt, RangeEnd,
 };
 use super::{energy_word_localized, format_vibe_feel_localized, format_vibe_rotation_localized};
 use crate::IconInfo;
@@ -345,7 +345,7 @@ pub(super) fn MoodFilters(
                     open_wide: era_open.1,
                     on_toggle_narrow: move |()| OPEN_ROWS.write().toggle_narrow(Row::Era),
                     on_toggle_wide: move |()| OPEN_ROWS.write().toggle_wide(Row::Era),
-                    MoodChoices { width: choice_width(eras.iter().map(|(_, label)| label.as_str())), most: 3,
+                    MoodChoices { width: whole_choice_width(eras.iter().map(|(_, label)| label.as_str())), most: 3,
                         for (era, label) in eras.iter().cloned() {
                             {
                                 let filter = filter.clone();

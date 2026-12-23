@@ -79,8 +79,11 @@ pub fn use_notices() -> Notices {
 }
 
 impl Notices {
+    /// The player can be gone, as when an answer comes after signing out.
     fn post(mut self, message: Message) {
-        let mut slot = self.slot.write();
+        let Ok(mut slot) = self.slot.try_write() else {
+            return;
+        };
         slot.0 = slot.0.wrapping_add(1);
         slot.1 = Some(message);
     }
@@ -190,6 +193,16 @@ mod tests {
         }
     }
 
+    /// What is shown after `act`, which runs outside of a component: Dioxus catches a failed
+    /// assertion while one is drawn, and the test would pass. Without tokio a notice ends at once.
+    fn shown_after(act: impl FnOnce(Notices)) -> String {
+        let mut dom = VirtualDom::new(|| rsx! { FloatingNotice { notices: use_notices() } });
+        dom.rebuild_in_place();
+        dom.in_scope(ScopeId::APP, || act(consume_context()));
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        dioxus_ssr::render(&dom)
+    }
+
     #[test]
     fn one_queue_confirmation_per_command_including_batches() {
         let t = Translator(Locale::En);
@@ -237,47 +250,61 @@ mod tests {
     }
 
     #[test]
-    fn opening_the_picker_clears_confirmations_but_preserves_other_messages() {
+    fn an_answer_after_signing_out_is_said_nowhere() {
+        thread_local!(static KEPT: std::cell::Cell<Option<Notices>> = const { std::cell::Cell::new(None) });
+        #[component]
+        fn Player() -> Element {
+            KEPT.set(Some(use_notices()));
+            rsx! {}
+        }
         let mut dom = VirtualDom::new(|| {
-            let notices = use_notices();
-            use_hook(move || {
-                notices.queue_action(&PlayerCommand::EnqueueNext(track("one")));
-                notices.clear_confirmation();
-                assert!(notices.slot.peek().1.is_none());
-                notices.show("Connection lost".into());
-                notices.clear_confirmation();
-            });
-            rsx! { FloatingNotice { notices } }
+            let is_signed_in = use_context_provider(|| Signal::new(true));
+            rsx! {
+                if is_signed_in() {
+                    Player {}
+                }
+            }
         });
         dom.rebuild_in_place();
-        let html = dioxus_ssr::render(&dom);
+        dom.in_scope(ScopeId::APP, || consume_context::<Signal<bool>>().set(false));
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        let notices = KEPT.take().unwrap();
+        dom.in_scope(ScopeId::ROOT, || {
+            assert!(notices.slot.try_peek().is_err());
+            notices.show("Too late".into());
+        });
+    }
+
+    #[tokio::test]
+    async fn opening_the_picker_clears_confirmations_but_preserves_other_messages() {
+        let html = shown_after(|notices| {
+            notices.queue_action(&PlayerCommand::EnqueueNext(track("one")));
+            notices.clear_confirmation();
+            assert!(notices.slot.peek().1.is_none());
+            notices.show("Connection lost".into());
+            notices.clear_confirmation();
+        });
         assert!(html.contains("Connection lost"));
         assert!(!html.contains("beet-notice-check"));
     }
 
-    #[test]
-    fn only_a_current_successful_remote_send_shows_a_check() {
-        let mut dom = VirtualDom::new(|| {
-            let notices = use_notices();
-            use_hook(move || {
-                let sent = notices.pending_queue(false, 1);
-                assert!(notices.slot.peek().1.is_none());
-                sent(false);
-                assert_eq!(notices.slot.peek().1, Some(Message::Disconnected));
-                let stale = notices.pending_queue(true, 1);
-                notices.clear();
-                stale(true);
-                assert!(notices.slot.peek().1.is_none());
-                let stale = notices.pending_queue(false, 1);
-                notices.clear_confirmation();
-                stale(true);
-                assert!(notices.slot.peek().1.is_none());
-                notices.pending_queue(false, 1)(true);
-            });
-            rsx! { FloatingNotice { notices } }
+    #[tokio::test]
+    async fn only_a_current_successful_remote_send_shows_a_check() {
+        let html = shown_after(|notices| {
+            let sent = notices.pending_queue(false, 1);
+            assert!(notices.slot.peek().1.is_none());
+            sent(false);
+            assert_eq!(notices.slot.peek().1, Some(Message::Disconnected));
+            let stale = notices.pending_queue(true, 1);
+            notices.clear();
+            stale(true);
+            assert!(notices.slot.peek().1.is_none());
+            let stale = notices.pending_queue(false, 1);
+            notices.clear_confirmation();
+            stale(true);
+            assert!(notices.slot.peek().1.is_none());
+            notices.pending_queue(false, 1)(true);
         });
-        dom.rebuild_in_place();
-        let html = dioxus_ssr::render(&dom);
         assert!(html.contains("Added to queue"));
         assert_eq!(html.matches("beet-notice-check").count(), 1);
     }

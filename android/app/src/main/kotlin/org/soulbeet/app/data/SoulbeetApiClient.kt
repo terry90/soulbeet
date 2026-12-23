@@ -21,10 +21,13 @@ import org.soulbeet.core.FfiOnlineAlbumMatch
 import org.soulbeet.media.SoulbeetHttp
 import org.soulbeet.media.isSoulbeetProxyUrl
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 data class LoginResult(
     val authKind: StoredAuthKind,
@@ -385,6 +388,8 @@ class SoulbeetApiClient(
         .pingInterval(20, TimeUnit.SECONDS)
         .build(),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    /** After this a sign-in is taken back, as on the web and on the desktop. */
+    private val signInLimit: Duration = 20.seconds,
 ) {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
@@ -438,6 +443,7 @@ class SoulbeetApiClient(
     ): T {
         val reached = AtomicBoolean(false)
         val client = httpClient.newBuilder()
+            .callTimeout(signInLimit.inWholeMilliseconds, TimeUnit.MILLISECONDS)
             .eventListener(
                 object : EventListener() {
                     override fun connectionAcquired(call: Call, connection: Connection) = reached.set(true)
@@ -455,6 +461,8 @@ class SoulbeetApiClient(
             }
         } catch (e: SignInException) {
             throw e
+        } catch (e: InterruptedIOException) {
+            throw SignInException(SignInFailure.NoAnswer)
         } catch (e: IOException) {
             throw SignInException(if (reached.get()) SignInFailure.Unavailable else SignInFailure.NoAnswer)
         } catch (e: JSONException) {
@@ -1639,7 +1647,7 @@ class SoulbeetApiClient(
             httpClient.newCall(request).execute().use { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    throw IOException(extractErrorMessage(raw) ?: "Mood capabilities HTTP ${response.code}")
+                    throw HttpRefusal.from(response.code, raw)
                 }
                 parseVibeCapabilities(JSONObject(raw))
             }
@@ -1664,7 +1672,7 @@ class SoulbeetApiClient(
             httpClient.newCall(request).execute().use { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    throw IOException(extractErrorMessage(raw) ?: "Mood preview HTTP ${response.code}")
+                    throw HttpRefusal.from(response.code, raw)
                 }
                 parseVibePreviewResponse(JSONObject(raw))
             }
@@ -1687,7 +1695,7 @@ class SoulbeetApiClient(
             httpClient.newCall(request).execute().use { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    throw IOException(extractErrorMessage(raw) ?: "Save Living Mix HTTP ${response.code}")
+                    throw HttpRefusal.from(response.code, raw)
                 }
                 parseContextualMixDefinition(JSONObject(raw))
             }
@@ -1788,7 +1796,7 @@ class SoulbeetApiClient(
             httpClient.newCall(request).execute().use { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    throw IOException(extractErrorMessage(raw) ?: "Save mix definition HTTP ${response.code}")
+                    throw HttpRefusal.from(response.code, raw)
                 }
                 parseContextualMixDefinition(JSONObject(raw))
             }
@@ -2038,6 +2046,22 @@ class SoulbeetApiClient(
             return JSONObject().put("req", inner)
         }
 
+        internal fun parseVibePresets(presets: JSONArray): List<VibePresetUi> = buildList {
+            for (i in 0 until presets.length()) {
+                val item = presets.optJSONObject(i) ?: continue
+                val id = item.optNonNullString("id") ?: continue
+                val title = item.optNonNullString("title") ?: continue
+                add(
+                    VibePresetUi(
+                        id = id,
+                        title = title,
+                        subtitle = item.optNonNullString("subtitle").orEmpty(),
+                        filter = parseVibeFilter(item.optJSONObject("filter")),
+                    ),
+                )
+            }
+        }
+
         internal fun parseVibeCapabilities(obj: JSONObject): VibeCapabilitiesUi {
             val stylesArr = obj.optJSONArray("available_styles") ?: JSONArray()
             val styles = buildList {
@@ -2063,22 +2087,8 @@ class SoulbeetApiClient(
                     )
                 }
             }
-            val presetsArr = obj.optJSONArray("presets") ?: JSONArray()
-            val presets = buildList {
-                for (i in 0 until presetsArr.length()) {
-                    val item = presetsArr.optJSONObject(i) ?: continue
-                    val id = item.optNonNullString("id") ?: continue
-                    val title = item.optNonNullString("title") ?: continue
-                    add(
-                        VibePresetUi(
-                            id = id,
-                            title = title,
-                            subtitle = item.optNonNullString("subtitle").orEmpty(),
-                            filter = parseVibeFilter(item.optJSONObject("filter")),
-                        ),
-                    )
-                }
-            }.ifEmpty { defaultVibePresets() }
+            val presets = parseVibePresets(obj.optJSONArray("presets") ?: JSONArray())
+                .ifEmpty { defaultVibePresets() }
 
             return VibeCapabilitiesUi(
                 tier = AudioAnalysisTierUi.fromWire(obj.optNonNullString("tier")),

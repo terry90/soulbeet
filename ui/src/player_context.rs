@@ -1,10 +1,15 @@
 use crate::{FailureAction, PlaybackFailure, PlaybackNotice, Recovery};
 use dioxus::prelude::*;
+use shared::client::{ConnectDevice, DeviceMusic};
 use shared::endless::{EndlessFeel, QueueItemOrigin};
 use shared::replaygain::{sanitize_preamp_db, ReplayGainInfo, ReplayGainMode};
 
+mod preview;
 mod queue_cut;
+pub use preview::use_queue_after_preview;
 pub use queue_cut::QueueCut;
+
+use preview::Preview;
 
 const MAX_RECENT_ENDLESS_IDS: usize = 10;
 const MAX_SESSION_HISTORY_IDS: usize = 100;
@@ -227,7 +232,9 @@ pub enum PlayerCommand {
 }
 
 impl PlayerCommand {
-    /// The listener decides what plays from now on, or that nothing does.
+    /// Every press that starts, chooses, skips, pauses or stops music or changes the queue, also on
+    /// a media key, a headset or the lock screen. A song that ends, Endless, a pause of the system
+    /// and how the music sounds do not count.
     fn chooses_music(&self) -> bool {
         matches!(
             self,
@@ -235,12 +242,22 @@ impl PlayerCommand {
                 | Self::PlayQueue { .. }
                 | Self::LoadQueue { .. }
                 | Self::PlayCollection { .. }
+                | Self::ReplaceUpcoming { .. }
                 | Self::SelectQueueIndex(_)
                 | Self::TogglePlayPause
                 | Self::Next
                 | Self::Previous
+                | Self::EnqueueNext(_)
+                | Self::EnqueueLast(_)
+                | Self::EnqueueNextBatch(_)
+                | Self::EnqueueLastBatch(_)
+                | Self::RemoveFromQueue(_)
+                | Self::RemoveTrackFromQueue(_)
+                | Self::MoveQueueItem { .. }
+                | Self::PromoteToManual(_)
                 | Self::ClearQueue
                 | Self::ClearUpNext
+                | Self::RestoreToQueue(_)
                 | Self::SetOfflineOnly(_)
         )
     }
@@ -256,6 +273,17 @@ pub(crate) fn music_choices() -> u64 {
 
 pub(crate) fn peek_music_choices() -> u64 {
     *MUSIC_CHOICES.peek()
+}
+
+static DEVICE_MUSIC: GlobalSignal<DeviceMusic> = Signal::global(DeviceMusic::default);
+
+/// Every report of the device under control passes here. Music that somebody starts on that device
+/// itself is a choice too, and a late start from here must not replace it.
+pub fn note_device_report(device: &ConnectDevice) {
+    let now = chrono::Utc::now().timestamp_millis();
+    if DEVICE_MUSIC.write().report(&device.device_id, device.snapshot.as_ref(), now) {
+        *MUSIC_CHOICES.write() += 1;
+    }
 }
 
 /// Reactive playback state shared across navigation shells, player bars, queues,
@@ -281,8 +309,8 @@ pub struct PlayerState {
     pub endless_feel: EndlessFeel,
     pub endless_loading: bool,
     pub queue_generation: u64,
-    /// Endless adds nothing while a cleared queue can still come back.
-    pub endless_held: bool,
+    /// A cleared queue can still come back, see [`Self::endless_waits`].
+    pub(crate) endless_held: bool,
     /// Changes when another queue replaces this one, not when songs enter or leave it.
     queue_epoch: u64,
     /// Changes when the generated songs are thrown away.
@@ -315,6 +343,8 @@ pub struct PlayerState {
     shuffle_nonce: u64,
     /// Most recent shuffle order (retained across Shuffle OFF -> ON) to avoid identical re-shuffles.
     last_shuffle_order: Vec<usize>,
+    /// New picks play, and the queue from before waits.
+    preview: Option<Preview>,
 }
 
 impl Default for PlayerState {
@@ -355,6 +385,7 @@ impl Default for PlayerState {
             shuffle_cursor: None,
             shuffle_nonce: 0,
             last_shuffle_order: Vec::new(),
+            preview: None,
         }
     }
 }
@@ -795,17 +826,21 @@ impl PlayerState {
         self.autoplay_blocked = false;
         self.clear_playback_source();
 
-        if self.shuffle {
-            if let Some(order) = saved_shuffle_order.filter(|o| {
-                Self::is_valid_shuffle_permutation(o, self.queue.len(), idx)
-            }) {
-                self.shuffle_order = order.to_vec();
-                self.last_shuffle_order = self.shuffle_order.clone();
-                self.shuffle_cursor = self.shuffle_order.iter().position(|&i| i == idx);
-                return;
-            }
-        }
-        self.sync_shuffle_order();
+        self.take_shuffle_order(saved_shuffle_order);
+    }
+
+    /// Goes on with an order from before if it still fits the queue, else makes a new one.
+    fn take_shuffle_order(&mut self, saved: Option<&[usize]>) {
+        let order = saved.filter(|_| self.shuffle).zip(self.queue_index).filter(|(order, idx)| {
+            Self::is_valid_shuffle_permutation(order, self.queue.len(), *idx)
+        });
+        let Some((order, idx)) = order else {
+            self.sync_shuffle_order();
+            return;
+        };
+        self.shuffle_order = order.to_vec();
+        self.last_shuffle_order = self.shuffle_order.clone();
+        self.shuffle_cursor = self.shuffle_order.iter().position(|&i| i == idx);
     }
 
     fn is_valid_shuffle_permutation(order: &[usize], len: usize, active_idx: usize) -> bool {
@@ -868,6 +903,7 @@ impl PlayerState {
                 start_position_ms,
                 autoplay,
             } => {
+                let behind = self.take_preview_behind(tracks);
                 self.autoplay_blocked = false;
                 if tracks.is_empty() {
                     self.begin_other_queue();
@@ -891,7 +927,10 @@ impl PlayerState {
                 self.record_session_id(&tracks[idx].id);
                 self.select_queue_index(idx, next_status, position_secs, duration_secs);
                 *position_secs = *start_position_ms as f64 / 1000.0;
-                self.sync_shuffle_order();
+                match behind {
+                    Some(preview) => self.come_back(preview),
+                    None => self.sync_shuffle_order(),
+                }
             }
             PlayerCommand::SelectQueueIndex(idx) => {
                 self.autoplay_blocked = false;
@@ -1372,6 +1411,9 @@ impl PlayerState {
                 if trimmed.is_empty() {
                     return;
                 }
+                if let Some(preview) = self.preview.as_mut() {
+                    preview.forget(trimmed);
+                }
                 let matches_id = |t: &PlayerTrack| {
                     (!t.id.is_empty() && t.id == trimmed)
                         || t.discovery_track_id
@@ -1803,10 +1845,7 @@ impl PlayerState {
                         duration_secs,
                     );
                 }
-                Some(_) => {
-                    *position_secs = *duration_secs;
-                    self.status = PlaybackStatus::Paused;
-                }
+                Some(_) => self.end_of_queue(position_secs, *duration_secs),
             }
             return;
         }
@@ -1825,10 +1864,15 @@ impl PlayerState {
             Some(_) if self.repeat == RepeatMode::All => {
                 self.select_queue_index(0, PlaybackStatus::Loading, position_secs, duration_secs);
             }
-            Some(_) => {
-                *position_secs = *duration_secs;
-                self.status = PlaybackStatus::Paused;
-            }
+            Some(_) => self.end_of_queue(position_secs, *duration_secs),
+        }
+    }
+
+    fn end_of_queue(&mut self, position_secs: &mut f64, duration_secs: f64) {
+        *position_secs = duration_secs;
+        self.status = PlaybackStatus::Paused;
+        if let Some(preview) = self.preview.as_mut() {
+            preview.ended = true;
         }
     }
 
@@ -1991,6 +2035,12 @@ impl PlayerState {
         self.status = PlaybackStatus::Idle;
     }
 
+    /// The song that plays, the queue, and the queue that waits behind New picks.
+    fn all_songs(&mut self) -> impl Iterator<Item = &mut PlayerTrack> {
+        let waiting = self.preview.as_mut().map(Preview::tracks_mut).into_iter().flatten();
+        self.current_track.iter_mut().chain(&mut self.queue).chain(waiting)
+    }
+
     /// Applies curation mutations (`starred`, `rating`, discovery promotion) to `current_track`
     /// and every matching item in `queue`. Empty `song_id` values are safely ignored.
     pub fn apply_curation_update(
@@ -2022,12 +2072,7 @@ impl PlayerState {
                 t.days_remaining = None;
             }
         };
-        if let Some(ref mut cur) = self.current_track {
-            update_one(cur);
-        }
-        for item in &mut self.queue {
-            update_one(item);
-        }
+        self.all_songs().for_each(update_one);
     }
 
     /// Clears `discovery_track_id` on matching tracks ONLY after server/outbox confirmation
@@ -2056,12 +2101,7 @@ impl PlayerState {
             t.discovery_track_id = None;
             t.days_remaining = None;
         };
-        if let Some(ref mut cur) = self.current_track {
-            finalize_one(cur);
-        }
-        for item in &mut self.queue {
-            finalize_one(item);
-        }
+        self.all_songs().for_each(finalize_one);
     }
 
     /// Restores discovery staging metadata on matching tracks when an optimistic Keep or
@@ -2092,12 +2132,7 @@ impl PlayerState {
             }
             t.days_remaining = days_remaining;
         };
-        if let Some(ref mut cur) = self.current_track {
-            restore_one(cur);
-        }
-        for item in &mut self.queue {
-            restore_one(item);
-        }
+        self.all_songs().for_each(restore_one);
     }
 }
 
@@ -2374,10 +2409,13 @@ impl PlayerContext {
     /// where a device takes over a queue that another one sent.
     pub fn music_chosen(&self) {
         *MUSIC_CHOICES.write() += 1;
+        if self.state.peek().remote_device_id.is_some() {
+            DEVICE_MUSIC.write().chosen_from_here(chrono::Utc::now().timestamp_millis());
+        }
     }
 
     /// Changes with every choice of the listener and with the device that plays. Songs that are
-    /// still being collected for a press are void once it differs.
+    /// still being collected for a press are void once it differs: compare it before and after.
     pub fn music_choice(&self) -> (u64, Option<String>) {
         (MUSIC_CHOICES(), self.remote_device_id())
     }
@@ -2801,6 +2839,135 @@ mod tests {
             assert!(player.current_track().unwrap().starred);
             assert!(player.state_signal().peek().queue[0].starred);
         });
+    }
+
+    /// Whether `act` is a choice of the listener, in a queue of three songs that plays.
+    fn chooses(act: impl FnOnce(PlayerContext)) -> bool {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let mut state = PlayerState::default();
+            state.hydrate_restored_session(
+                vec![track("a", 180), track("b", 180), track("c", 180)],
+                1,
+                PlaybackStatus::Playing,
+            );
+            let mut state = Signal::new(state);
+            let player = PlayerContext::new(
+                state,
+                Signal::new(0.0),
+                Signal::new(0.0),
+                Memo::new(|| false),
+                Callback::new(move |cmd: PlayerCommand| {
+                    state.write().apply_local_command(&cmd, &mut 0.0, &mut 0.0);
+                }),
+            );
+            let before = player.music_choice();
+            act(player);
+            player.music_choice() != before
+        })
+    }
+
+    #[test]
+    fn every_change_of_the_queue_is_a_choice_of_the_listener() {
+        assert!(!chooses(|_| {}));
+        assert!(chooses(|p| p.next()));
+        assert!(chooses(|p| p.promote_to_manual(2)));
+        assert!(chooses(|p| p.move_queue_item(2, 0)));
+        assert!(chooses(|p| drop(p.clear_up_next())));
+        assert!(chooses(|p| p.replace_upcoming(vec![track("d", 180)])));
+        // The queue ends as it was, but a mix would still have come on top of a choice.
+        assert!(chooses(|p| {
+            p.enqueue_last(track("d", 180));
+            p.remove_from_queue(3);
+        }));
+        let undone = std::cell::Cell::new(false);
+        chooses(|p| {
+            let cut = p.remove_from_queue(2).unwrap();
+            let removed = p.music_choice();
+            p.restore_to_queue(cut);
+            undone.set(p.music_choice() != removed);
+        });
+        assert!(undone.get());
+    }
+
+    #[test]
+    fn music_that_goes_on_or_pauses_by_itself_is_no_choice() {
+        assert!(!chooses(|p| p.track_ended()));
+        assert!(!chooses(|p| p.set_endless_loading(true)));
+        assert!(!chooses(|p| p.dispatch(PlayerCommand::ReleaseEndless)));
+        assert!(!chooses(|p| p.dispatch(PlayerCommand::SetEndlessFeel(EndlessFeel::Tight))));
+        assert!(!chooses(|p| p.dispatch(PlayerCommand::RemoveUpcomingTrackFromQueue("c".into()))));
+    }
+
+    #[test]
+    fn every_press_on_play_pause_skip_or_stop_is_a_choice() {
+        // Media keys, a headset and the lock screen send these too.
+        for command in [
+            PlayerCommand::TogglePlayPause,
+            PlayerCommand::Next,
+            PlayerCommand::Previous,
+            PlayerCommand::ClearQueue,
+        ] {
+            assert!(chooses(|p| p.dispatch(command.clone())), "{command:?}");
+        }
+        assert!(!chooses(|p| p.dispatch(PlayerCommand::Seek(20.0))));
+        assert!(!chooses(|p| p.dispatch(PlayerCommand::SetVolume(0.2))));
+    }
+
+    #[test]
+    fn a_choice_belongs_to_the_device_it_was_made_for() {
+        let control = |player: PlayerContext, device: Option<&str>| {
+            player.state_signal().write().remote_device_id = device.map(str::to_string);
+        };
+        assert!(chooses(|p| control(p, Some("kitchen"))));
+        assert!(!chooses(|p| {
+            control(p, Some("kitchen"));
+            control(p, None);
+        }));
+    }
+
+    #[test]
+    fn music_started_on_the_device_under_control_is_a_choice() {
+        let kitchen = |song: &str, seconds: i64| {
+            let snapshot = serde_json::json!({
+                "song_id": song, "is_playing": true, "position_ms": 0, "duration_ms": 180_000,
+                "queue_song_ids": ["a", "b", song], "queue_index": 2, "volume": 1.0,
+                "updated_at_unix": 1_700_000_000 + seconds,
+            });
+            ConnectDevice {
+                device_id: "kitchen".into(),
+                name: "Kitchen".into(),
+                platform: shared::client::DevicePlatform::Web,
+                is_active: true,
+                last_seen_unix: 0,
+                snapshot: Some(serde_json::from_value(snapshot).unwrap()),
+            }
+        };
+        let control = |player: PlayerContext| {
+            player.state_signal().write().remote_device_id = Some("kitchen".into());
+            note_device_report(&kitchen("c", 0));
+        };
+        // `chooses` compares with the phone in hand, so the device is taken over before.
+        let on_kitchen = |act: &dyn Fn(PlayerContext)| {
+            let differs = std::cell::Cell::new(false);
+            chooses(|p| {
+                control(p);
+                let before = p.music_choice();
+                act(p);
+                differs.set(p.music_choice() != before);
+            });
+            differs.get()
+        };
+        assert!(!on_kitchen(&|_| note_device_report(&kitchen("c", 20))));
+        assert!(on_kitchen(&|_| note_device_report(&kitchen("other", 20))));
+        let answer = std::cell::Cell::new(0);
+        on_kitchen(&|p| {
+            p.next();
+            let pressed = p.music_choice().0;
+            note_device_report(&kitchen("d", 20));
+            answer.set(p.music_choice().0 - pressed);
+        });
+        assert_eq!(answer.get(), 0);
     }
 
     #[test]

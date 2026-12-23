@@ -99,6 +99,29 @@ pub fn use_listens(player: PlayerContext, mut save: impl FnMut(ResumePoint) + 's
     });
 }
 
+/// Buttons whose songs have to be fetched before they play.
+#[derive(Clone, Copy)]
+pub struct LateStarts {
+    player: PlayerContext,
+    presses: Signal<u64>,
+}
+
+pub fn use_late_starts(player: PlayerContext) -> LateStarts {
+    let presses = use_signal(|| 0);
+    LateStarts { player, presses }
+}
+
+impl LateStarts {
+    /// Call it at the press. The songs may play as long as the answer is yes: nobody pressed again
+    /// here or chose other music meanwhile.
+    pub fn press(mut self) -> impl Fn() -> bool {
+        let press = self.presses.peek().wrapping_add(1);
+        self.presses.set(press);
+        let choice = self.player.music_choice();
+        move || *self.presses.peek() == press && self.player.music_choice() == choice
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Card {
     pub point: ResumePoint,
@@ -245,5 +268,43 @@ mod tests {
         assert!(sampler.sample(at(8500), true).is_none());
         assert_eq!(sampler.sample(at(8700), false).unwrap().position_ms, 8700);
         assert!(sampler.sample(at(8700), false).is_none());
+    }
+
+    #[test]
+    fn a_late_start_waits_for_nobody_who_chose_other_music() {
+        let song = |id: &str| crate::PlayerTrack {
+            id: id.into(),
+            ..Default::default()
+        };
+        let plays = |meanwhile: &dyn Fn(PlayerContext, LateStarts)| {
+            let dom = VirtualDom::new(|| rsx! {});
+            dom.in_scope(ScopeId::ROOT, || {
+                let mut state = Signal::new(crate::PlayerState::default());
+                let player = PlayerContext::new(
+                    state,
+                    Signal::new(0.0),
+                    Signal::new(0.0),
+                    Memo::new(|| false),
+                    Callback::new(move |command: crate::PlayerCommand| {
+                        state.write().apply_local_command(&command, &mut 0.0, &mut 0.0);
+                    }),
+                );
+                player.play_queue(vec![song("a"), song("b")], 0);
+                let late = LateStarts { player, presses: Signal::new(0) };
+                let wanted = late.press();
+                meanwhile(player, late);
+                wanted()
+            })
+        };
+        assert!(plays(&|_, _| {}));
+        assert!(plays(&|player, _| player.track_ended()));
+        assert!(plays(&|player, _| player.seek(12.0)));
+        assert!(!plays(&|_, late| drop(late.press())));
+        assert!(!plays(&|player, _| player.toggle_play_pause()));
+        assert!(!plays(&|player, _| player.next()));
+        assert!(!plays(&|player, _| player.enqueue_last(song("c"))));
+        assert!(!plays(&|player, _| {
+            player.state_signal().write().remote_device_id = Some("kitchen".into());
+        }));
     }
 }
