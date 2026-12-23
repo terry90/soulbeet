@@ -96,14 +96,17 @@ impl DesktopStudio {
     /// Sends what waits on this computer. A Keep or a heart that the server will not take is taken
     /// back here as well, however long ago it was. True if there was one.
     pub(super) async fn send_outbox(&mut self, core: &Arc<SoulbeetCore>) -> bool {
+        self.drain_outbox(core).await;
+        self.take_refused(core).await
+    }
+
+    pub(super) async fn drain_outbox(&mut self, core: &Arc<SoulbeetCore>) {
         if let Err(err) = core.drain_outbox().await {
             tracing::warn!("outbox drain failed: {err}");
         }
-        let refused = self.take_refused(core).await;
         if self.is_current_core(core) {
             self.refresh_outbox_counts().await;
         }
-        refused
     }
 
     /// The core has given the refused songs back already. The lists, the player and the details
@@ -137,10 +140,8 @@ impl DesktopStudio {
         self.bump_library();
         let t = self.settings_translator();
         self.notices.show(match refused.as_slice() {
-            [one] if one.starred.is_some() && !one.waits_again => {
-                t.player_favorite_failed(&one.title, t.errors_try_again())
-            }
-            [one] => t.player_keep_failed(&one.title, t.errors_try_again()),
+            [one] if one.kept => t.player_keep_failed(&one.title, t.errors_try_again()),
+            [one] => t.player_favorite_failed(&one.title, t.errors_try_again()),
             _ => t.player_decisions_failed().to_string(),
         });
         true

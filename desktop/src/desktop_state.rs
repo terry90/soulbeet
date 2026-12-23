@@ -6712,7 +6712,7 @@ impl DesktopStudio {
                 studio.bootstrap.set(Some(boot));
             }
             studio.drain_preview_history(core.clone());
-            studio.send_outbox(&core).await;
+            studio.drain_outbox(&core).await;
             let sync_result = core.sync_now(force_full).await;
             if sync_result.is_ok() {
                 studio.history_fetch_failed.set(false);
@@ -6731,21 +6731,35 @@ impl DesktopStudio {
                     studio.refresh_cache_and_playlists().await;
                     studio.spawn_refresh_contextual_mixes();
                     studio.bump_library();
-                    studio.notices.show(format!(
-                        "Synced {} tracks, {} albums, {} playlists",
-                        report.tracks_synced, report.albums_synced, report.playlists_synced
-                    ));
+                    studio
+                        .end_of_sync(
+                            &core,
+                            format!(
+                                "Synced {} tracks, {} albums, {} playlists",
+                                report.tracks_synced, report.albums_synced, report.playlists_synced
+                            ),
+                        )
+                        .await;
                     studio.refresh_pinned_downloads(core, None);
                 }
                 Err(err) => {
                     studio.refresh_outbox_counts().await;
-                    let mut st = studio.sync_status.write();
-                    st.syncing = false;
-                    st.last_error = Some(err.to_string());
-                    studio.notices.show(format!("Sync failed: {err}"));
+                    {
+                        let mut st = studio.sync_status.write();
+                        st.syncing = false;
+                        st.last_error = Some(err.to_string());
+                    }
+                    studio.end_of_sync(&core, format!("Sync failed: {err}")).await;
                 }
             }
         });
+    }
+
+    /// There is one place for notices, and what was refused is told only once.
+    async fn end_of_sync(&mut self, core: &Arc<SoulbeetCore>, result: String) {
+        if !self.take_refused(core).await {
+            self.notices.show_if_free(result);
+        }
     }
 
     pub fn open_activity(&mut self, tab: ActivityTab) {
@@ -7779,6 +7793,15 @@ impl DesktopStudio {
             self.local_files_failed.set(true);
             return;
         }
+        self.start(next_config, initial_bootstrap, player);
+    }
+
+    fn start(
+        &mut self,
+        next_config: DesktopConfig,
+        initial_bootstrap: Option<ClientBootstrap>,
+        player: PlayerContext,
+    ) {
         self.prefetch_cancel.peek().store(true, Ordering::SeqCst);
         self.load_gen.peek().fetch_add(1, Ordering::SeqCst);
         self.reset_discovery_history();
@@ -7900,9 +7923,6 @@ impl DesktopStudio {
                     {
                         tracing::warn!("Failed to restore desktop playback session: {err}");
                     }
-                    // Refused just before the app was closed the last time.
-                    studio.take_refused(&core).await;
-
                     // Start supervised Connect & Transfers WS loops when online
                     if !core.is_offline_only() && next_config.soulbeet_base_url.is_some() {
                         studio.start_supervised_connect(core.clone(), player);
@@ -7910,7 +7930,10 @@ impl DesktopStudio {
                     }
 
                     // Initial background sync when online
-                    if !core.is_offline_only() {
+                    if core.is_offline_only() {
+                        // Refused just before the app was closed the last time.
+                        studio.take_refused(&core).await;
+                    } else {
                         studio.sync_now(false);
                     }
                 }

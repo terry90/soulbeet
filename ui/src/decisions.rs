@@ -139,7 +139,8 @@ pub struct Decisions {
     kept: Signal<Vec<String>>,
     /// The last song a decision was made about, and when.
     last: CopyValue<Option<(Vec<String>, u64)>>,
-    locked_until: CopyValue<u64>,
+    /// In the time of [`monotonic_ms`]. Open to the tests of the apps, which must not wait for it.
+    pub locked_until: CopyValue<u64>,
     /// The song whose Drop the listener has just undone.
     undone: CopyValue<Vec<String>>,
     measures: Signal<DecisionMeasures>,

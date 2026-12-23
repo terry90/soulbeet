@@ -8,12 +8,14 @@ use std::time::Duration;
 
 use client_core::db::{get_track, upsert_discovery_track};
 use client_core::models::{
-    CachePolicy, ClientConfig, DevicePlatform, LocalDiscoveryTrack, SoulbeetAuth,
+    CachePolicy, ClientConfig, DevicePlatform, LocalDiscoveryTrack, NavidromeCredentials,
+    SoulbeetAuth,
 };
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use ui::{FloatingNotice, NEXT_SONG_LOCK_MS};
+use tokio::sync::Semaphore;
+use ui::FloatingNotice;
 
 use super::*;
 use crate::desktop_state::{load_pending_discovery_tracks, use_studio, DesktopConfig, StudioParts};
@@ -23,11 +25,18 @@ const PICK: &str = "pick-1";
 const SONG: &str = "song-1";
 const OWN: &str = "own-1";
 const TITLE: &str = "Paper Lanterns";
+const NOT_KEPT: &str = "Couldn’t keep “Paper Lanterns”: Something went wrong. Try again.";
+const EMPTY_LIBRARY: &str = r#"{"subsonic-response":{"status":"ok","artists":{},"albumList2":{},"playlists":{},"starred2":{},"genres":{},"searchResult3":{}}}"#;
 
-/// Answers every decision with the next status, and with 200 when none is left. The check of a
-/// song named "slow" takes its time.
-#[derive(Clone, Default)]
-struct Server(Arc<Mutex<VecDeque<u16>>>);
+/// Answers every decision with the next status, and with 200 when none is left. Its music server
+/// has no songs.
+#[derive(Clone)]
+struct Server {
+    answers: Arc<Mutex<VecDeque<u16>>>,
+    /// The check of a song named "slow" waits for the first and tells the second.
+    slow_may_answer: Arc<Semaphore>,
+    slow_answered: Arc<Semaphore>,
+}
 
 impl Server {
     async fn start(self) -> String {
@@ -40,18 +49,25 @@ impl Server {
                     let mut request = [0u8; 4096];
                     let read = socket.read(&mut request).await.unwrap_or(0);
                     let request = String::from_utf8_lossy(&request[..read]).to_string();
-                    if request.contains("guard-preview/slow") {
-                        tokio::time::sleep(Duration::from_millis(300)).await;
+                    let slow = request.contains("guard-preview/slow");
+                    if slow {
+                        server.slow_may_answer.acquire().await.unwrap().forget();
                     }
-                    let status = if request.starts_with("POST /api/curation") {
-                        server.0.lock().unwrap().pop_front().unwrap_or(200)
+                    let (status, body) = if request.starts_with("POST /api/curation") {
+                        (server.answers.lock().unwrap().pop_front().unwrap_or(200), "{}")
+                    } else if request.starts_with("GET /rest/") {
+                        (200, EMPTY_LIBRARY)
                     } else {
-                        500
+                        (500, "{}")
                     };
                     let reply = format!(
-                        "HTTP/1.1 {status} X\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+                        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
                     );
                     let _ = socket.write_all(reply.as_bytes()).await;
+                    if slow {
+                        server.slow_answered.add_permits(1);
+                    }
                 });
             }
         });
@@ -103,7 +119,11 @@ struct Desk {
 impl Desk {
     async fn new() -> Self {
         let dir = Rc::new(tempfile::tempdir().unwrap());
-        let server = Server::default();
+        let server = Server {
+            answers: Arc::default(),
+            slow_may_answer: Arc::new(Semaphore::new(0)),
+            slow_answered: Arc::new(Semaphore::new(0)),
+        };
         let config = ClientConfig {
             db_path: dir.path().join("client.db"),
             cache_dir: dir.path().join("audio"),
@@ -145,32 +165,60 @@ impl Desk {
             updated_at: 1,
         };
         upsert_discovery_track(core.pool(), &pick, false).await.unwrap();
-        Self::open(core, server, config, dir)
+        let mut desk = Self::open(Arc::new(core), server, config, dir);
+        let core = desk.core.clone();
+        desk.with(|studio, _| studio.core.set(Some(core)));
+        desk
     }
 
-    fn open(core: SoulbeetCore, server: Server, config: ClientConfig, dir: Rc<TempDir>) -> Self {
-        let start = Start {
-            config: DesktopConfig {
-                soulbeet_base_url: config.soulbeet_base_url.clone(),
-                ..DesktopConfig::default()
-            },
-            handles: Rc::default(),
-        };
+    fn open(
+        core: Arc<SoulbeetCore>,
+        server: Server,
+        config: ClientConfig,
+        dir: Rc<TempDir>,
+    ) -> Self {
+        let start = Start { config: Self::signed_in(&config), handles: Rc::default() };
         let handles = start.handles.clone();
         let mut dom = VirtualDom::new_with_props(studio, start);
         dom.rebuild_in_place();
         let (studio, player) = handles.take().unwrap();
-        let core = Arc::new(core);
-        let mut signal = studio.core;
-        dom.in_scope(ScopeId::APP, || signal.set(Some(core.clone())));
         Self { dom, studio, player, core, server, config, notices: Vec::new(), _dir: dir }
     }
 
-    /// The app was closed and is opened again.
-    async fn restart(self) -> Self {
+    fn signed_in(config: &ClientConfig) -> DesktopConfig {
+        DesktopConfig {
+            soulbeet_base_url: config.soulbeet_base_url.clone(),
+            navidrome: config.navidrome.clone(),
+            offline_only: config.offline_only,
+            db_path: Some(config.db_path.clone()),
+            cache_dir: Some(config.cache_dir.clone()),
+            cover_art_dir: Some(config.cover_art_dir.clone()),
+            ..DesktopConfig::default()
+        }
+    }
+
+    fn music_server(&self) -> NavidromeCredentials {
+        NavidromeCredentials {
+            base_url: self.config.soulbeet_base_url.clone().unwrap(),
+            username: "alice".into(),
+            subsonic_salt: "salt".into(),
+            subsonic_token: "token".into(),
+            api_version: "1.16.1".into(),
+            client_name: "Soulbeet".into(),
+        }
+    }
+
+    /// The app was closed and starts again as it does for the listener.
+    async fn restart(self, change: impl FnOnce(&mut ClientConfig)) -> Self {
         self.core.pool().close().await;
-        let core = SoulbeetCore::init(self.config.clone()).await.unwrap();
-        Self::open(core, self.server, self.config, self._dir)
+        let mut config = self.config.clone();
+        change(&mut config);
+        let mut desk = Self::open(self.core, self.server, config, self._dir);
+        let config = Self::signed_in(&desk.config);
+        desk.with(|studio, player| studio.start(config, None, player));
+        desk.settle().await;
+        desk.core = desk.with(|studio, _| studio.core.peek().clone()).unwrap();
+        desk
     }
 
     fn with<T>(&mut self, act: impl FnOnce(&mut DesktopStudio, PlayerContext) -> T) -> T {
@@ -179,7 +227,7 @@ impl Desk {
     }
 
     fn answers(&self, statuses: &[u16]) {
-        self.server.0.lock().unwrap().extend(statuses);
+        self.server.answers.lock().unwrap().extend(statuses);
     }
 
     /// Lets the app work until nothing has happened for a moment.
@@ -201,9 +249,8 @@ impl Desk {
         }
     }
 
-    async fn pass_lock(&mut self) {
-        tokio::time::sleep(Duration::from_millis(NEXT_SONG_LOCK_MS)).await;
-        self.settle().await;
+    fn lock_until(&mut self, at: u64) {
+        self.with(|studio, _| studio.decisions.locked_until.set(at));
     }
 
     async fn picks(&self) -> Vec<PlayerTrack> {
@@ -241,6 +288,14 @@ impl Desk {
     }
 }
 
+fn keep() -> OutboxMutation {
+    OutboxMutation::Keep {
+        song_id: SONG.into(),
+        discovery_track_id: Some(PICK.into()),
+        target_folder_id: None,
+    }
+}
+
 fn own_song() -> PlayerTrack {
     PlayerTrack {
         id: OWN.into(),
@@ -268,6 +323,7 @@ async fn a_keep_that_is_refused_later_gives_only_the_decision_back() {
     desk.with(|studio, player| studio.rate_track(player, kept, 4));
     desk.settle().await;
 
+    desk.lock_until(0);
     desk.answers(&[409]);
     desk.send_again().await;
     for shown in desk.shown() {
@@ -280,43 +336,63 @@ async fn a_keep_that_is_refused_later_gives_only_the_decision_back() {
     assert_eq!((waiting.len(), waiting[0].rating), (1, 4));
     let ids = song_ids(Some(PICK), SONG);
     assert!(!desk.with(|studio, _| studio.decisions.leaves_picks(&ids)));
-    let told = "Couldn’t keep “Paper Lanterns”: Something went wrong. Try again.";
-    assert_eq!(desk.notices, [told]);
+    assert_eq!(desk.notices, [NOT_KEPT]);
 
+    let locked_until = desk.with(|studio, _| *studio.decisions.locked_until.peek());
+    assert!(locked_until > 0, "it only just came back");
+    desk.lock_until(u64::MAX);
     desk.with(|studio, player| studio.decide(player, pick.clone(), SongDecision::Drop));
-    assert!(!desk.can_undo(&pick), "it only just came back");
-    desk.pass_lock().await;
+    assert!(!desk.can_undo(&pick));
+    desk.lock_until(0);
     desk.with(|studio, player| studio.decide(player, pick, SongDecision::Keep));
     desk.settle().await;
     assert!(desk.picks().await.is_empty());
     assert_eq!(desk.core.pending_outbox().await.unwrap(), []);
-    assert_eq!(desk.notices, [told]);
+    assert_eq!(desk.notices, [NOT_KEPT]);
 }
 
 #[tokio::test]
 async fn a_refusal_from_before_a_restart_is_told_at_the_next_start() {
-    let desk = Desk::new().await;
-    let keep = OutboxMutation::Keep {
-        song_id: SONG.into(),
-        discovery_track_id: Some(PICK.into()),
-        target_folder_id: None,
+    let refused_before = || async {
+        let desk = Desk::new().await;
+        desk.core.enqueue_mutation(keep()).await.unwrap();
+        desk.answers(&[409]);
+        desk.core.drain_outbox().await.unwrap();
+        desk
     };
-    desk.core.enqueue_mutation(keep).await.unwrap();
-    desk.answers(&[409]);
-    desk.core.drain_outbox().await.unwrap();
-
-    let mut desk = desk.restart().await;
+    let desk = refused_before().await.restart(|config| config.offline_only = true).await;
     assert_eq!(desk.picks().await.len(), 1);
-    let core = desk.core.clone();
-    desk.with(|studio, _| {
-        let mut studio = *studio;
-        spawn(async move {
-            studio.take_refused(&core).await;
-        });
-    });
+    assert_eq!(desk.notices, [NOT_KEPT]);
+
+    // The sync of the start finds the song gone and says nothing over it.
+    let desk = refused_before().await;
+    let music = desk.music_server();
+    let desk = desk.restart(|config| config.navidrome = Some(music)).await;
+    assert!(get_track(desk.core.pool(), SONG).await.unwrap().is_none());
+    assert_eq!(desk.notices, [NOT_KEPT]);
+
+    // Without a music server that sync fails.
+    let desk = refused_before().await.restart(|_| {}).await;
+    assert_eq!(desk.notices, [NOT_KEPT]);
+}
+
+#[tokio::test]
+async fn a_sync_tells_a_refusal_and_not_how_many_songs_it_read() {
+    let mut desk = Desk::new().await;
+    desk.core.set_navidrome_credentials(desk.music_server()).await;
+    desk.with(|studio, _| studio.sync_now(false));
     desk.settle().await;
     assert_eq!(desk.notices.len(), 1);
-    assert!(desk.notices[0].contains(TITLE));
+    assert!(desk.notices[0].starts_with("Synced "));
+
+    let mut desk = Desk::new().await;
+    desk.core.set_navidrome_credentials(desk.music_server()).await;
+    desk.core.enqueue_mutation(keep()).await.unwrap();
+    desk.answers(&[409]);
+    desk.with(|studio, _| studio.sync_now(false));
+    desk.settle().await;
+    assert_eq!(desk.notices, [NOT_KEPT]);
+    assert!(!desk.with(|studio, _| studio.sync_status.peek().syncing));
 }
 
 #[tokio::test]
@@ -356,7 +432,7 @@ async fn a_second_press_never_decides_about_another_song_or_takes_the_heart_back
     assert!(!starred(OWN).await);
     assert!(desk.with(|studio, _| studio.guard_modal_track.peek().is_none()));
 
-    desk.pass_lock().await;
+    desk.lock_until(0);
     desk.with(|studio, player| studio.decide(player, own_song(), SongDecision::Remove));
     assert!(desk.with(|studio, _| studio.guard_modal_track.peek().is_some()));
 }
@@ -383,7 +459,8 @@ async fn a_late_check_of_another_song_does_not_replace_the_question() {
     desk.with(|studio, _| studio.guard_modal_track.set(None));
     desk.with(|studio, player| studio.decide(player, asks(OWN), SongDecision::Remove));
     desk.settle().await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    desk.server.slow_may_answer.add_permits(1);
+    desk.server.slow_answered.acquire().await.unwrap().forget();
     desk.settle().await;
     let checked = desk.with(|studio, _| studio.guard_preview.peek().clone()).unwrap();
     assert_eq!(checked.song_id, OWN);
