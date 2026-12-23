@@ -697,10 +697,7 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                             disabled: in_flight,
                                             class: "{secondary_btn_cls}",
                                             onclick: move |_| {
-                                                if !player.offline_only() {
-                                                    library_queued.set(true);
-                                                }
-                                                studio.trigger_acquire(
+                                                let is_asked = studio.trigger_acquire(
                                                     auth,
                                                     player,
                                                     AcquireAndPlayRequest {
@@ -716,6 +713,7 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                                     None,
                                                     false,
                                                 );
+                                                library_queued.set(is_asked);
                                             },
                                             IconDownload { size: 16 }
                                             span { "{t.share_capture_add_library()}" }

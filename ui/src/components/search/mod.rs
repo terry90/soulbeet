@@ -19,7 +19,7 @@ pub use catalog_search::{catalog_page, use_catalog_search, CatalogSearcher};
 
 mod catalog_view;
 pub use catalog_view::{
-    bare_album, song_state, ArtistAvatar, CatalogActions, CatalogAlbumPage,
+    bare_album, song_state, ArtistAvatar, AskedSong, CatalogActions, CatalogAlbumPage,
     CatalogArtistPage, CatalogResults, CatalogSongPage, CatalogState, ReleaseKind, SearchFilter,
     SearchTabs,
 };

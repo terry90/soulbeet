@@ -53,7 +53,7 @@ use ui::{
     acquire_refusal, answered_error, classify_guard_mode, classify_local_playlist_category,
     discovery_days_remaining, percent_encode_param, song_ids, withdraw_removals, AcquireRefusal,
     AcquireStage, AcquireStageBadge, AcquireTransferRow, Decisions, DrawerTab, GuardModalMode,
-    ImportRequest, LibrarySection, PendingDropItem, PendingDropQueue, PlaybackFailure,
+    ImportRequest, LibrarySection, PendingDropItem, PendingDropQueue, PickHeld, PlaybackFailure,
     PlaybackStatus, PlayerCommand, PlayerContext, PlayerState, PlayerTrack, QueueCut, Removal,
     RepeatMode, ShareModalTarget, SidebarPlaylistItem, SignInFailure, SongDecision, SongRemovals,
     StudioNavSection,
@@ -2864,16 +2864,13 @@ impl AskedSongs {
         }
     }
 
-    /// How far a song is for Search, with its job. One whose end nobody could confirm may still come.
-    /// Another download would bring it twice, so it leads to Transfers.
-    fn in_search(self, key: &str) -> Option<(AcquireStageBadge, Option<String>)> {
+    /// How far a song is, with its job, and whether nobody could confirm its end.
+    fn in_search(self, key: &str) -> Option<(AcquireStageBadge, Option<String>, bool)> {
+        let badge = self.badges.read().get(key).cloned()?;
         let active = self.active.read();
         let request = active.values().find(|request| request.row_key == key);
-        let badge = match request.is_some_and(|request| request.is_unconfirmed) {
-            true => AcquireStageBadge::NeedsAttention,
-            false => self.badges.read().get(key).cloned()?,
-        };
-        Some((badge, request.and_then(|request| request.jobs.first().cloned())))
+        let job = request.and_then(|request| request.jobs.first().cloned());
+        Some((badge, job, request.is_some_and(|request| request.is_unconfirmed)))
     }
 
     fn dismiss(mut self, key: &str) {
@@ -7097,7 +7094,7 @@ impl DesktopStudio {
         }
     }
 
-    pub fn asked_in_search(&self, key: &str) -> Option<(AcquireStageBadge, Option<String>)> {
+    pub fn asked_in_search(&self, key: &str) -> Option<(AcquireStageBadge, Option<String>, bool)> {
         self.asked_songs().in_search(key)
     }
 
@@ -7127,11 +7124,21 @@ impl DesktopStudio {
 
     /// Asks the server for a song of the catalog, once until it is there however often it is
     /// pressed. It plays then when `play` is set and nothing else was chosen in the meantime.
+    /// Whether nothing can be asked for now, and says why. While the list of transfers is old, the
+    /// song may be on its way already.
+    pub fn holds_request(&mut self, player: PlayerContext) -> bool {
+        let is_old = self.list_freshness(player).holds_requests();
+        let held = PickHeld::of(self.config.peek().offline_only || player.offline_only(), is_old);
+        if let Some(held) = held {
+            self.notices.show(held.why(self.settings_translator()).into());
+        }
+        held.is_some()
+    }
+
     pub fn acquire_remote(&mut self, player: PlayerContext, remote: RemoteCatalogTrack, play: bool) {
         let t = self.settings_translator();
         let cfg = self.config.peek().clone();
-        if cfg.offline_only {
-            self.notices.show(t.search_held_offline().into());
+        if self.holds_request(player) {
             return;
         }
         let Some(base) = cfg.soulbeet_base_url.clone() else {
@@ -11629,8 +11636,10 @@ pub(crate) mod tests {
             "stage": "ready", "navidrome_song_id": null, "codec": null, "is_lossy": false,
             "already_owned": true, "backend_id": null,
         }));
-        let (rows, badge) = lost(&|songs| {
+        let (rows, badge) = lost(&|mut songs| {
             assert_eq!(songs.follow("r1", &ready, &without_it, t), Some(SongEnd::Show));
+            assert!(!songs.ask("low"), "a press while the library is read brings it no second time");
+            songs.badges.write().remove("low");
         });
         assert_eq!((rows, badge), (vec![], None));
 
@@ -11661,9 +11670,10 @@ pub(crate) mod tests {
             songs.leave_to(&downloads_of(&["j1"]));
         });
         assert_eq!((rows, badge), (vec![], None));
-        let (rows, badge) = lost(&|songs| {
+        let (rows, badge) = lost(&|mut songs| {
             songs.doubt("r1", &without_it, t);
             assert_eq!(songs.follow("r1", &ready, &without_it, t), Some(SongEnd::Show));
+            songs.badges.write().remove("low");
         });
         assert_eq!((rows, badge), (vec![], None));
     }

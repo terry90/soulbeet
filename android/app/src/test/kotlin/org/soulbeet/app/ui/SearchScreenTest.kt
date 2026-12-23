@@ -295,6 +295,29 @@ class SearchScreenTest {
     }
 
     @Test
+    fun aSongTheLibraryDoesNotShowLeadsToTransfersAndItsMenuSaysWhy() {
+        query = "tidal"
+        val doubt = "Couldn’t confirm. Look in Transfers"
+        val missed = TrackAcquireState.NeedsAttention(askedFor())
+        val whys = listOf(
+            missed to "This song was imported, but it hasn’t appeared in your library.",
+            TrackAcquireState.NeedsAttention(askedFor().copy(isUnconfirmed = true), doubt) to doubt,
+        )
+        state = state.copy(searchResults = found(), trackAcquireStates = mapOf(acquireTrackKey(tidal) to missed))
+        show()
+        for ((asked, why) in whys) {
+            state = state.copy(trackAcquireStates = mapOf(acquireTrackKey(tidal) to asked))
+            compose.waitForIdle()
+            compose.onNodeWithContentDescription("Download and play Tidal Memory").assertDoesNotExist()
+            compose.onNodeWithContentDescription("View transfer: Tidal Memory").assertExists()
+            compose.onNodeWithContentDescription("More options for Tidal Memory").performClick()
+            compose.onNodeWithText(why).assertIsDisplayed()
+            compose.onNodeWithText("View transfer").performClick()
+            compose.waitForIdle()
+        }
+    }
+
+    @Test
     fun theMenuNamesItsSongAndSaysWhyItDidNotCome() {
         query = "tidal"
         val failed = TrackAcquireState.Failed("Nobody shares it", askedFor())

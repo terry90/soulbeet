@@ -42,6 +42,8 @@ import org.soulbeet.app.R
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.ChangingWords
+import org.soulbeet.app.ui.components.FollowPresses
+import org.soulbeet.app.ui.components.pressHeldMs
 import org.soulbeet.core.FfiPickAction
 import org.soulbeet.core.FfiPickBar
 import org.soulbeet.core.FfiPickResult
@@ -80,7 +82,8 @@ internal fun BarButtons(
 ) {
     val sending = view.sending
     // The buttons follow each other in one place, and the second tap of a double tap must do nothing.
-    val takesPress = pick::takesPress
+    FollowPresses()
+    val takesPress = { action: FfiPickAction -> pick.takesPress(action, pressHeldMs()) }
     when (val bar = view.bar) {
         is FfiPickBar.Result -> {
             val result = bar.result

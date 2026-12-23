@@ -1,6 +1,5 @@
 use dioxus::logger::tracing::warn;
 use dioxus::prelude::{try_consume_context, ReadableExt, ServerFnError, Signal};
-use serde::Deserialize;
 use shared::failure::{Failure, FailureCode, UserActionCode};
 use shared::transfers::TransferProblem;
 use soulbeet_i18n::{Locale, Translator};
@@ -281,15 +280,10 @@ pub fn album_failure(failure: &Failure, t: Translator) -> &'static str {
     }
 }
 
-/// `download_failure` from what the server sent beside its error.
-pub fn refused_song(details: Option<&serde_json::Value>, t: Translator) -> Option<String> {
-    let failure = Failure::deserialize(details?).ok()?;
-    Some(download_failure(&failure, t).to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde::Deserialize;
 
     fn server_error(code: u16, message: &str) -> ServerFnError {
         ServerFnError::ServerError {
@@ -370,24 +364,24 @@ mod tests {
                 "retry_after_seconds": null, "stage": stage,
             })
         };
-        let why =
-            |details: &serde_json::Value, locale| refused_song(Some(details), Translator(locale));
+        let why = |failure: &serde_json::Value, locale| {
+            download_failure(&Failure::deserialize(failure).unwrap(), Translator(locale))
+        };
         let broken = failure("importer_broken", "import");
         assert_eq!(
-            why(&broken, Locale::En).as_deref(),
-            Some("Could not be added to your library")
+            why(&broken, Locale::En),
+            "Could not be added to your library"
         );
         let german = Translator(Locale::De);
         assert_eq!(
-            why(&broken, Locale::De).as_deref(),
-            Some(german.downloads_problem_not_added())
+            why(&broken, Locale::De),
+            german.downloads_problem_not_added()
         );
         // Transfers has no words for this one.
         assert_eq!(
-            why(&failure("rate_limited", "input"), Locale::De).as_deref(),
-            Some(german.errors_code_rate_limited())
+            why(&failure("rate_limited", "input"), Locale::De),
+            german.errors_code_rate_limited()
         );
-        assert_eq!(why(&serde_json::Value::Null, Locale::En), None);
     }
 
     #[test]

@@ -131,15 +131,6 @@ impl AcquireTrackState {
         self.badge.is_in_flight() || self.is_unconfirmed
     }
 
-    /// A song whose end nobody could confirm may still come. Another download would bring it twice,
-    /// so Search leads to Transfers.
-    pub fn badge_in_search(&self) -> &AcquireStageBadge {
-        match self.is_unconfirmed {
-            true => &AcquireStageBadge::NeedsAttention,
-            false => &self.badge,
-        }
-    }
-
     pub(super) fn retry(&self) -> Option<Self> {
         // Transfers offers Retry for both failed downloads and manual source choices.
         (!self.badge.is_in_flight()).then(|| {

@@ -2,13 +2,14 @@
 //! but the action slot only opens something. The slot alone downloads.
 
 use dioxus::prelude::*;
+use shared::freshness::Freshness;
 use soulbeet_i18n::{use_i18n, Translator};
 
 use super::{FolderCheck, CATALOG_PAGE_TITLE_ID};
 use crate::components::song_rows::SONG_ROW;
 use crate::components::track_row::{TrackIndex, ROW_BUTTON};
 use crate::{
-    use_press_place, IconActivity, IconChevronLeft, IconChevronRight, IconCloudPlay, IconDisc3,
+    use_freshness, use_press_place, IconActivity, IconChevronLeft, IconChevronRight, IconCloudPlay, IconDisc3,
     IconDownload, IconLoader, IconMusic, IconPlay, IconRefreshCw, IconSlidersHorizontal,
     StudioMenuButton,
 };
@@ -116,11 +117,12 @@ pub enum CatalogSlot {
 }
 
 impl CatalogSlot {
-    fn label(&self, kind: CatalogKind, title: &str, t: Translator) -> String {
+    /// `is_old` while the list of transfers is not up to date: nobody knows how far it is by now.
+    fn label(&self, kind: CatalogKind, title: &str, is_old: bool, t: Translator) -> String {
         match (self, kind) {
             (Self::Get, CatalogKind::Song) => t.search_download_play_song(title),
             (Self::Get, CatalogKind::Album) => t.search_download_named(title),
-            (Self::Getting { percent }, _) => match percent {
+            (Self::Getting { percent }, _) => match percent.filter(|_| !is_old) {
                 Some(percent) => t.search_downloading_named_percent(title, percent),
                 None => t.search_downloading_named(title),
             },
@@ -132,9 +134,12 @@ impl CatalogSlot {
     }
 
     /// Takes the place of the artist.
-    fn note(&self, t: Translator) -> Option<(String, Option<&'static str>)> {
+    fn note(&self, is_old: bool, t: Translator) -> Option<(String, Option<&'static str>)> {
         match self {
             Self::Get | Self::Ready => None,
+            Self::Getting { percent } if is_old => {
+                percent.map(|percent| (t.downloads_last_update(percent), None))
+            }
             Self::Getting { .. } => Some((t.search_desktop_downloading().to_string(), None)),
             Self::Choose => Some((t.search_pick_a_source().to_string(), None)),
             Self::Failed => Some((t.search_download_failed().to_string(), Some(t.modal_retry()))),
@@ -146,6 +151,10 @@ impl CatalogSlot {
             }
         }
     }
+}
+
+fn use_is_list_old() -> bool {
+    use_freshness() == Freshness::Stale
 }
 
 /// The only place that downloads. It stays where it is while what it does changes.
@@ -164,13 +173,15 @@ fn CatalogSlotButton(
     // Nothing starts without a folder, but what is here plays or leads to Transfers.
     let is_here = matches!(slot, CatalogSlot::Ready | CatalogSlot::InTransfers { .. });
     let waits = getting || (!can_download && !is_here);
+    let is_old = use_is_list_old();
     let tone = match slot {
         CatalogSlot::Failed | CatalogSlot::Choose | CatalogSlot::InTransfers { .. } => {
             "text-beet-gold"
         }
+        CatalogSlot::Getting { .. } if is_old => "text-beet-text-secondary",
         _ => "text-beet-leaf-text",
     };
-    let label = slot.label(kind, &title, t);
+    let label = slot.label(kind, &title, is_old, t);
 
     rsx! {
         button {
@@ -193,7 +204,7 @@ fn CatalogSlotButton(
                 CatalogSlot::Getting { percent: Some(percent) } => rsx! {
                     span { class: "tabular-nums-mono text-[12px]", "{percent}%" }
                 },
-                CatalogSlot::Getting { percent: None } => rsx! { IconLoader { size: 18 } },
+                CatalogSlot::Getting { percent: None } => rsx! { IconLoader { size: 18, still: is_old } },
                 CatalogSlot::Choose => rsx! { IconSlidersHorizontal { size: 22 } },
                 CatalogSlot::Failed => rsx! { IconRefreshCw { size: 22 } },
                 CatalogSlot::InTransfers { .. } => rsx! { IconActivity { size: 22 } },
@@ -207,15 +218,19 @@ fn CatalogSlotButton(
 #[component]
 fn SlotNote(slot: CatalogSlot, can_download: bool) -> Element {
     let t = use_i18n();
-    let getting = matches!(slot, CatalogSlot::Getting { .. });
-    let Some((note, more)) = slot.note(t) else {
+    let is_old = use_is_list_old();
+    let Some((note, more)) = slot.note(is_old, t) else {
         return rsx! {};
+    };
+    let tone = match slot {
+        CatalogSlot::Getting { .. } if is_old => "text-beet-text-secondary",
+        CatalogSlot::Getting { .. } => "text-beet-leaf-text",
+        _ => "text-beet-gold",
     };
     rsx! {
         // What does not fit beside the words goes away whole.
         p {
-            class: "flex flex-wrap h-[18px] overflow-hidden text-[13px] leading-[18px]",
-            class: if getting { "text-beet-leaf-text" } else { "text-beet-gold" },
+            class: "flex flex-wrap h-[18px] overflow-hidden text-[13px] leading-[18px] {tone}",
             span { class: "whitespace-nowrap", "{note}" }
             // Without a folder nothing can be tried again.
             if let Some(more) = more.filter(|_| can_download) {
@@ -300,6 +315,7 @@ pub fn CatalogRow(
     children: Element,
 ) -> Element {
     let t = use_i18n();
+    let is_old = use_is_list_old();
     let mut failed_cover = use_signal(|| None::<String>);
     let cover = cover_url
         .map(|url| url.trim().to_string())
@@ -352,7 +368,7 @@ pub fn CatalogRow(
                 } else {
                     p { title: "{title}", class: TITLE, "{title}" }
                 }
-                if slot.note(t).is_some() {
+                if slot.note(is_old, t).is_some() {
                     SlotNote { slot: slot.clone(), can_download }
                 } else if let Some(facts) = facts {
                     p { class: "text-[13px] leading-[18px] text-beet-text-secondary truncate", "{facts}" }
@@ -403,10 +419,11 @@ pub fn CatalogRow(
                     class: "absolute bottom-0 inset-x-[9px] md:inset-x-[12px] h-[2px] rounded-full overflow-hidden",
                     if let Some(percent) = percent {
                         div {
-                            class: "h-full bg-gradient-to-r from-beet-accent-solid to-beet-leaf-solid transition-[width] duration-300 motion-reduce:transition-none",
+                            class: "h-full transition-[width] duration-300 motion-reduce:transition-none",
+                            class: if is_old { "bg-beet-text-tertiary" } else { "bg-gradient-to-r from-beet-accent-solid to-beet-leaf-solid" },
                             style: "width: {percent.min(100)}%",
                         }
-                    } else {
+                    } else if !is_old {
                         div { class: "beet-seam-light" }
                     }
                 }
@@ -439,6 +456,7 @@ pub fn CatalogDetailHead(
     children: Element,
 ) -> Element {
     let t = use_i18n();
+    let is_old = use_is_list_old();
     let mut failed_cover = use_signal(|| None::<String>);
     let cover = cover_url
         .map(|url| url.trim().to_string())
@@ -482,7 +500,7 @@ pub fn CatalogDetailHead(
                 } else {
                     p { class: "{artist_line}", "{artist}" }
                 }
-                if slot.note(t).is_some() {
+                if slot.note(is_old, t).is_some() {
                     SlotNote { slot: slot.clone(), can_download }
                     if let Some(reason) = reason.clone() {
                         p { class: "text-[13px] leading-[18px] text-beet-text-secondary [overflow-wrap:anywhere]",
@@ -548,6 +566,7 @@ pub fn SearchMusicBrainz(on_search: EventHandler<()>) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::components::downloads::list_that_is::{becomes, use_list_that_is};
     use crate::components::simple::{click, Buttons};
     use std::cell::RefCell;
 
@@ -624,6 +643,29 @@ mod tests {
         click(&mut dom, buttons.named("View transfer: Tidal Memory"));
         assert_eq!(DONE.take(), ["slot"], "what waits in Transfers is not downloaded again");
         assert!(dioxus_ssr::render(&dom).contains("Needs attention"));
+    }
+
+    #[test]
+    fn what_is_known_of_an_old_list_is_told_as_that() {
+        let mut dom = VirtualDom::new(|| {
+            use_list_that_is(Freshness::Live);
+            rsx! {
+                {row(CatalogKind::Song, CatalogSlot::Getting { percent: Some(42) }, true)}
+                {row(CatalogKind::Album, CatalogSlot::Getting { percent: None }, true)}
+            }
+        });
+        dom.rebuild_in_place();
+        let old = "Last update · 42%";
+        let live = dioxus_ssr::render(&dom);
+        assert!(live.contains("Tidal Memory, 42%") && live.contains("beet-seam-light"), "{live}");
+        assert!(!live.contains(old));
+        becomes(&mut dom, Freshness::Stale);
+        let gone = dioxus_ssr::render(&dom);
+        assert!(gone.contains(old) && gone.contains("42%</span>"), "{gone}");
+        assert!(!gone.contains("Tidal Memory, 42%") && !gone.contains("beet-seam-light"), "{gone}");
+        assert_eq!(gone.matches("aria-disabled=true").count(), 2, "{gone}");
+        becomes(&mut dom, Freshness::Live);
+        assert_eq!(dioxus_ssr::render(&dom), live);
     }
 
     #[test]

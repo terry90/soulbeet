@@ -1405,6 +1405,32 @@ async fn a_playlist_of_the_listener_named_like_a_mix_keeps_its_name_and_its_menu
 }
 
 #[tokio::test]
+async fn no_song_is_asked_for_while_the_list_of_transfers_is_old() {
+    let mut app = App::new(Library::default()).await;
+    let player = app.player;
+    let press = |app: &mut App, freshness| {
+        app.on_page(|mut studio| {
+            studio.transfers_snapshot.write().freshness = freshness;
+            let song = RemoteCatalogTrack {
+                id: "deezer:track:1".into(), mbid: String::new(), release_mbid: None, title: "Song".into(),
+                artist: "Band".into(), artist_id: None, album: "LP".into(), album_id: None, duration_secs: 60,
+                year: None, cover_url: None, variant_label: None, provider: "deezer".into(),
+            };
+            studio.acquire_remote(player, song, true);
+        });
+    };
+    let path = "/api/acquire-and-play";
+    press(&mut app, Freshness::Stale);
+    app.rest().await;
+    assert_eq!(app.server.was_asked(path), 0);
+    let why = app.t().search_held_no_connection();
+    assert!(app.html().contains(why), "{}", app.html());
+    assert!(app.on_page(|studio| studio.acquiring_tracks.peek().is_empty()), "it can be asked for later");
+    press(&mut app, Freshness::Live);
+    app.until("the song is asked for", |app| app.server.was_asked(path) == 1).await;
+}
+
+#[tokio::test]
 async fn songs_go_only_into_playlists_the_listener_owns() {
     let mut library = two_playlists();
     library.playlists.push(playlist("theirs", &["b"]));

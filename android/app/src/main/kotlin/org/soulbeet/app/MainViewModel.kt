@@ -120,6 +120,7 @@ import org.soulbeet.app.data.VibeStudioUiState
 import org.soulbeet.app.data.WaitingRemovalStore
 import org.soulbeet.app.data.WeatherConditionUi
 import org.soulbeet.app.data.allowsChanges
+import org.soulbeet.app.data.holdsRequests
 import org.soulbeet.app.data.deletionLooks
 import org.soulbeet.app.data.deletionWords
 import org.soulbeet.app.data.failureReason
@@ -498,7 +499,11 @@ sealed interface TrackAcquireState {
     ) : TrackAcquireState
 
     /** Downloaded, and what is left to do with it is on the Transfers list. */
-    data class NeedsAttention(override val request: InFlight) : TrackAcquireState
+    data class NeedsAttention(
+        override val request: InFlight,
+        /** Why nobody could say how it ended. */
+        val doubt: String? = null,
+    ) : TrackAcquireState
 
     data class Failed(
         val message: String,
@@ -8424,6 +8429,13 @@ class MainViewModel @JvmOverloads constructor(
         return !cfg.isConfigured
     }
 
+    /** Says so while the list of transfers is old. What is asked for may be on its way already. */
+    private fun isHeldByOldList(): Boolean {
+        val isHeld = _uiState.value.holdsRequests
+        if (isHeld) showNotice(localized(R.string.search_held_no_connection), isError = true)
+        return isHeld
+    }
+
     private fun setAlbumDownload(key: String, download: AlbumDownloadState) {
         _uiState.update { it.copy(albumDownloadStates = it.albumDownloadStates + (key to download)) }
     }
@@ -8449,6 +8461,7 @@ class MainViewModel @JvmOverloads constructor(
             }
             is CatalogSlot.Failed, CatalogSlot.Get -> Unit
         }
+        if (isHeldByOldList()) return
 
         val asked = AlbumDownloadState.InFlight(albumTitle = album.title, artist = album.artist, albumId = album.id)
         val core = coreClientProvider()
@@ -8605,6 +8618,7 @@ class MainViewModel @JvmOverloads constructor(
             }
             is CatalogSlot.Failed, CatalogSlot.Get -> Unit
         }
+        if (isHeldByOldList()) return
 
         val core = coreClientProvider()
         if (core != null && state.transferSnapshot?.connected != true) {
@@ -8841,9 +8855,10 @@ class MainViewModel @JvmOverloads constructor(
             FfiAcquireAndPlayStage.Unconfirmed -> {
                 val unconfirmed = request.copy(isUnconfirmed = true, plays = null)
                 if (known != null) acquireRequests[reqId] = key to unconfirmed
-                setTrackAcquire(key, TrackAcquireState.NeedsAttention(unconfirmed))
                 val look = localized(R.string.search_reason_on_its_way, request.title)
-                showNotice("${localized(R.string.search_state_not_confirmed)}. $look", isError = true)
+                val doubt = "${localized(R.string.search_state_not_confirmed)}. $look"
+                setTrackAcquire(key, TrackAcquireState.NeedsAttention(unconfirmed, doubt))
+                showNotice(doubt, isError = true)
             }
 
             is FfiAcquireAndPlayStage.Failed -> {

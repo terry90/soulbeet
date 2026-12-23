@@ -428,7 +428,7 @@ fn a_request_nobody_can_say_anything_about_is_asked_for_again_with_the_next_list
     assert!(later["1"].badge.is_in_flight(), "it goes on after all");
     // News that come late count, but the song does not start any more.
     let effect = apply_acquire_event(&mut states, ready_event("1"), None);
-    assert!(matches!(effect, Some(AcquireEffect::Toast(_))));
+    assert!(matches!(effect, Some(AcquireEffect::Added { .. })));
 }
 
 #[test]

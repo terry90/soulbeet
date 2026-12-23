@@ -689,7 +689,7 @@ class AcquireAndSyncLifecycleTest {
         for (standing in listOf(FfiStanding.NotShown, FfiStanding.NeedsMatch)) {
             arrives(standing)
             assertEquals("job-1", (vm.uiState.value.trackAcquireStates[acquireTrackKey(track)] as TrackAcquireState.NeedsAttention).request.jobId)
-            val waits = CatalogSlot.InTransfers(needsAttention = true)
+            val waits = CatalogSlot.InTransfers(needsAttention = true, needsMatch = standing == FfiStanding.NeedsMatch)
             for (press in listOf({ vm.getRemoteTrack(track, play = true) }, { vm.downloadRemoteAlbum(album) })) {
                 vm.signIn()
                 vm.updateUiStateForTest { it.copy(showTransfersSheet = false) }
@@ -709,6 +709,39 @@ class AcquireAndSyncLifecycleTest {
         arrives(null)
         assertEquals(listOf(CatalogSlot.Get, CatalogSlot.Get), slots())
         vm.signIn()
+        vm.downloadRemoteAlbum(album)
+        advanceUntilIdle()
+        assertEquals(listOf(album.title), asked)
+    }
+
+    @Test
+    fun nothingIsAskedForWhileTheListOfTransfersIsOldAndItSaysWhy() = runTest(testDispatcher) {
+        val vm = models.own(MainViewModel(ApplicationProvider.getApplicationContext<Application>()))
+        val asked = mutableListOf<String>()
+        val core = object : CoreClient by ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap()) {
+            override suspend fun downloadRemoteAlbum(album: FfiOnlineAlbumMatch): String {
+                asked += album.title
+                return "batch-2"
+            }
+        }
+        vm.coreClientProvider = { core }
+        vm.ioDispatcher = testDispatcher
+        models.started(vm)
+        vm.signIn()
+        val old = transferList().copy(freshness = FfiFreshness.STALE, holdsRequests = true)
+        val why = ApplicationProvider.getApplicationContext<Application>().getString(R.string.search_held_no_connection)
+        val album = sampleOnlineAlbum()
+        for (press in listOf({ vm.getRemoteTrack(sampleOnlineTrack(), play = true) }, { vm.downloadRemoteAlbum(album) })) {
+            vm.updateUiStateForTest { it.copy(transferSnapshot = old, notice = null) }
+            press()
+            assertEquals(why, vm.uiState.value.notice?.message)
+            advanceUntilIdle()
+        }
+        assertEquals(emptyMap<String, TrackAcquireState>(), vm.uiState.value.trackAcquireStates)
+        assertEquals(emptyMap<String, AlbumDownloadState>(), vm.uiState.value.albumDownloadStates)
+        assertEquals(emptyList<String>(), asked)
+
+        vm.updateUiStateForTest { it.copy(transferSnapshot = transferList()) }
         vm.downloadRemoteAlbum(album)
         advanceUntilIdle()
         assertEquals(listOf(album.title), asked)

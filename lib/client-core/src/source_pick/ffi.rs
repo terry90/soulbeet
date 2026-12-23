@@ -317,8 +317,9 @@ impl SourcePickHandle {
     }
 
     /// Whether a press on the bar counts. Ask it of every press, also of one on a locked button.
-    pub fn takes_press(&self, action: FfiPickAction) -> bool {
-        self.page.takes_press(action.into())
+    /// `held_ms` before now its finger or key went down.
+    pub fn takes_press(&self, action: FfiPickAction, held_ms: u64) -> bool {
+        self.page.takes_press(action.into(), held_ms)
     }
 
     /// The listener opens the page once more, maybe with what the server `found` since.

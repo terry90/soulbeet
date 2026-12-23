@@ -297,9 +297,9 @@ impl Controller {
     // Sending
 
     /// Whether a press on the bar counts. Told of every one, also where the button is locked.
-    fn takes_press(&self, action: BarAction) -> bool {
+    fn takes_press(&self, action: BarAction, held_ms: u64) -> bool {
         let now = self.now();
-        self.page().presses.takes(action, now)
+        self.page().presses.takes(action, now, held_ms)
     }
 
     fn download(self: &Arc<Self>) {
