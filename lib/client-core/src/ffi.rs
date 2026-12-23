@@ -5287,7 +5287,8 @@ impl SoulbeetCoreHandle {
         .await
     }
 
-    pub async fn set_one_star_deletion(&self, on: bool) -> Result<bool, FfiError> {
+    /// After an error `one_star_deletion_read` tells a refusal from a change nobody knows about.
+    pub async fn set_one_star_deletion(&self, on: bool) -> Result<(), FfiError> {
         let core = self.core.clone();
         self.run_async_uninterruptible(async move {
             core.set_one_star_deletion(on).await.map_err(FfiError::from)

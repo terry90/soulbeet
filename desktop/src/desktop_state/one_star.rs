@@ -4,25 +4,39 @@
 use std::future::Future;
 use std::sync::Arc;
 
+use client_core::error::CoreError;
 use client_core::{SoulbeetCore, TransferEvent};
 use dioxus::prelude::*;
 use shared::events::StateDomain;
 use tokio::sync::broadcast::error::RecvError;
 use ui::{
-    OneStarDeletion, PlayerContext, PlayerTrack, RatingEnd, RatingStep, Ratings, UndoHost,
-    UndoWarning,
+    OneStarDeletion, PlayerContext, PlayerTrack, RatingEnd, RatingStep, Ratings, Translator,
+    UndoHost, UndoWarning,
 };
 
-use super::{spawn_studio_task, DesktopStudio, OutboxMutation};
+use super::{discard_error, spawn_studio_task, DesktopStudio, OutboxMutation};
 
 /// What became of a press on the switch. It shows what the server said last.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub enum OneStarSave {
     #[default]
     Idle,
     Saving,
-    /// With what was asked for.
-    Refused(bool),
+    Refused {
+        asked: bool,
+        reason: String,
+    },
+}
+
+/// Why the server did not take a change, in the words the website has for the same answer.
+fn refusal(t: Translator, problem: &CoreError) -> String {
+    match problem {
+        CoreError::ServerHttp { status: 401, .. } => t.errors_session_expired().into(),
+        CoreError::ServerHttp { status: 500, .. } => t.errors_try_again().into(),
+        CoreError::ServerHttp { status, body } if body.is_empty() => t.errors_server_status(status),
+        CoreError::ServerHttp { body, .. } => body.clone(),
+        _ => discard_error(t, problem),
+    }
 }
 
 /// The song in the library, or the pick that has none yet.
@@ -42,13 +56,6 @@ fn mutation(track: &PlayerTrack, rating: u8) -> OutboxMutation {
     }
 }
 
-fn after_save(asked: bool, server_has: Option<bool>) -> OneStarSave {
-    match server_has {
-        Some(has) if has != asked => OneStarSave::Refused(asked),
-        // Where nobody can say, the switch says so.
-        _ => OneStarSave::Idle,
-    }
-}
 
 /// One star for the file of a song in the library, or `None`. A pick that waits in Discovery is
 /// never deleted for its stars.
@@ -113,7 +120,7 @@ impl OneStar {
     }
 
     pub fn save_state(self) -> OneStarSave {
-        *self.save.read()
+        self.save.read().clone()
     }
 
     fn is_current(self, core: &Arc<SoulbeetCore>) -> bool {
@@ -141,7 +148,8 @@ impl OneStar {
         let read = core.one_star_deletion_read();
         say(self.known, core.one_star_deletion());
         say(self.shown, read);
-        if read.is_some_and(|on| *self.save.peek() == OneStarSave::Refused(on)) {
+        let arrived = matches!(*self.save.peek(), OneStarSave::Refused { asked, .. } if read == Some(asked));
+        if arrived {
             self.save.set(OneStarSave::Idle);
         }
     }
@@ -181,14 +189,14 @@ impl OneStar {
 
     /// The listener opens the setting. What failed there the last time is over.
     pub fn open(mut self) {
-        if matches!(*self.save.peek(), OneStarSave::Refused(_)) {
+        if matches!(*self.save.peek(), OneStarSave::Refused { .. }) {
             self.save.set(OneStarSave::Idle);
         }
         self.check();
     }
 
     /// Saves the switch, also when the page is left meanwhile.
-    pub fn save(mut self, on: bool) {
+    pub fn save(mut self, t: Translator, on: bool) {
         let Some(core) = self.core.peek().clone() else {
             return;
         };
@@ -197,12 +205,18 @@ impl OneStar {
         }
         self.save.set(OneStarSave::Saving);
         spawn_studio_task(self.core, async move {
-            let server_has = core.set_one_star_deletion(on).await;
-            if let Err(err) = &server_has {
-                tracing::warn!("Nobody knows whether one-star deletion was saved: {err}");
+            let saved = core.set_one_star_deletion(on).await;
+            if let Err(err) = &saved {
+                tracing::warn!("One-star deletion was not saved: {err}");
             }
             if self.is_current(&core) {
-                self.save.set(after_save(on, server_has.ok()));
+                self.save.set(match saved {
+                    Err(problem) if core.one_star_deletion_read() == Some(!on) => {
+                        OneStarSave::Refused { asked: on, reason: refusal(t, &problem) }
+                    }
+                    // Where nobody can say, the switch says so.
+                    _ => OneStarSave::Idle,
+                });
                 self.adopt();
             }
         });
@@ -551,19 +565,40 @@ mod tests {
         let mut window = Window::open(core);
 
         *server.mood.lock().unwrap() = Mood::LosesAnswers;
-        window.run(|one_star| one_star.save(true));
+        let t = Translator::default();
+        window.run(|one_star| one_star.save(t, true));
         assert_eq!(window.run(OneStar::save_state), OneStarSave::Saving);
         window.until("an answer", |one| one.save_state() != OneStarSave::Saving).await;
         assert_eq!(window.run(OneStar::save_state), OneStarSave::Idle);
         assert_eq!(window.run(OneStar::shown), OneStarDeletion::On);
 
         *server.mood.lock().unwrap() = Mood::TakesNothing;
-        window.run(|one_star| one_star.save(false));
+        window.run(|one_star| one_star.save(t, false));
         window.until("an answer", |one| one.save_state() != OneStarSave::Saving).await;
-        assert_eq!(window.run(OneStar::save_state), OneStarSave::Refused(false));
+        let refused = OneStarSave::Refused {
+            asked: false,
+            reason: "Server error (503). Try again.".into(),
+        };
+        assert_eq!(window.run(OneStar::save_state), refused);
         assert_eq!(window.run(OneStar::shown), OneStarDeletion::On);
         window.run(OneStar::open);
         assert_eq!(window.run(OneStar::save_state), OneStarSave::Idle, "opened again");
+    }
+
+    #[test]
+    fn a_refusal_has_the_words_of_the_website() {
+        let t = Translator::default();
+        let http = |status, body: &str| CoreError::ServerHttp { status, body: body.into() };
+        for (problem, said) in [
+            (http(401, ""), t.errors_session_expired().to_string()),
+            (http(500, ""), t.errors_try_again().to_string()),
+            (http(409, "Busy"), "Busy".into()),
+            (http(502, ""), t.errors_server_status(502)),
+            (CoreError::Offline("no route".into()), t.errors_server_unreachable().into()),
+            (CoreError::InvalidInput("raw".into()), t.errors_try_again().into()),
+        ] {
+            assert_eq!(refusal(t, &problem), said, "{problem}");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -1075,6 +1075,7 @@
     <string name="errors_code_slskd_too_old">Версия slskd устарела. Обновите slskd.</string>
     <string name="errors_code_unknown_handle">Указанная ссылка не найдена.</string>
     <string name="errors_invalid_credentials">Неверное имя пользователя или пароль</string>
+    <string name="errors_server_status">Ошибка сервера (%1$s). Попробуйте ещё раз.</string>
     <string name="errors_server_unreachable">Не удалось подключиться к серверу. Проверьте соединение.</string>
     <string name="errors_session_expired">Сессия истекла. Войдите снова.</string>
     <string name="errors_sso_failed">Ошибка единого входа. Попробуйте ещё раз или войдите с паролем.</string>

@@ -33,6 +33,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.R
+import org.soulbeet.app.data.NotSaved
 import org.soulbeet.app.data.OneStarUi
 import org.soulbeet.core.FfiCacheStats
 
@@ -151,7 +152,7 @@ class DeletionPressTest {
     fun retryOfARefusedChangeFollowsTheSameRule() {
         show()
         openLibrary()
-        becomes(state.copy(oneStar = OneStarUi(enabled = false, refused = true)))
+        becomes(state.copy(oneStar = OneStarUi(enabled = false, refused = OneStarUi.Refusal(true, NotSaved.NoAnswer))))
         val at = box(retry).center
         tap(at)
         assertEquals("It has only just come", emptyList<String>(), asked)

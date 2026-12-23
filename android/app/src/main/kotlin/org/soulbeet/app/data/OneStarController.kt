@@ -1,10 +1,14 @@
 package org.soulbeet.app.data
 
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.soulbeet.app.R
+import org.soulbeet.core.FfiException
 import org.soulbeet.corebindings.CoreClient
 
 /** What the app knows about the setting that lets a rating sync delete songs rated one star. */
@@ -15,9 +19,43 @@ data class OneStarUi(
     val surelyOff: Boolean = false,
     val loading: Boolean = false,
     val saving: Boolean = false,
-    /** What was asked for when the last change was not saved. */
-    val refused: Boolean? = null,
-)
+    val refused: Refusal? = null,
+) {
+    /** The last change, which the server did not take. */
+    data class Refusal(val asked: Boolean, val why: NotSaved)
+}
+
+/** Why a setting was not saved, in the words the website has for the same answer. */
+sealed interface NotSaved {
+    data object SignedOut : NotSaved
+    data object NoAnswer : NotSaved
+    data object Other : NotSaved
+    data class Status(val code: Int) : NotSaved
+
+    /** The server gave a reason that is meant for the listener. */
+    data class Said(val words: String) : NotSaved
+
+    @Composable
+    fun message(): String = when (this) {
+        SignedOut -> stringResource(R.string.errors_session_expired)
+        NoAnswer -> stringResource(R.string.errors_server_unreachable)
+        Other -> stringResource(R.string.errors_try_again)
+        is Status -> stringResource(R.string.errors_server_status, code)
+        is Said -> words
+    }
+
+    companion object {
+        fun of(problem: Throwable?): NotSaved = when (problem) {
+            is FfiException.ServerHttp -> when (val status = problem.status.toInt()) {
+                401 -> SignedOut
+                500 -> Other
+                else -> if (problem.body.isEmpty()) Status(status) else Said(problem.body)
+            }
+            is FfiException.Http, is FfiException.Offline -> NoAnswer
+            else -> Other
+        }
+    }
+}
 
 /** Reads and writes the switch. It shows what the server said last, never what was asked for. */
 internal class OneStarController(
@@ -60,7 +98,7 @@ internal class OneStarController(
         if (read().saving) return
         val said = core.oneStarDeletionRead()
         val surelyOff = core.oneStarDeletion() == false
-        update { ui -> ui.copy(enabled = said, surelyOff = surelyOff, refused = ui.refused.takeUnless { it == said }) }
+        update { ui -> ui.copy(enabled = said, surelyOff = surelyOff, refused = ui.refused.takeUnless { it?.asked == said }) }
     }
 
     fun set(on: Boolean) {
@@ -69,10 +107,12 @@ internal class OneStarController(
         val asked = account
         update { it.copy(saving = true, refused = null) }
         scope.launch {
-            val has = attempt { core.setOneStarDeletion(on) }.getOrNull()
+            val saved = attempt { core.setOneStarDeletion(on) }
             if (asked != account || coreProvider() !== core) return@launch
             // Where nobody can say what the server has, the switch says so.
-            update { it.copy(saving = false, refused = on.takeIf { _ -> has == !on }) }
+            val refused = saved.isFailure && core.oneStarDeletionRead() == !on
+            val refusal = OneStarUi.Refusal(on, NotSaved.of(saved.exceptionOrNull())).takeIf { refused }
+            update { it.copy(saving = false, refused = refusal) }
             adopt()
             // The server told of a change meanwhile, perhaps of this one.
             if (missed) {

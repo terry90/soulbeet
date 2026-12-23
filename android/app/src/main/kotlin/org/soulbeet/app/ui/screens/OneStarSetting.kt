@@ -47,7 +47,11 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.R
@@ -130,9 +134,14 @@ internal fun OneStarSetting(
                 offline -> ({ SettingsDetail(stringResource(R.string.settings_desktop_shares_offline_hint)) })
                 ui.saving -> ({ SettingStatus(saving = true) })
                 ui.refused != null -> ({
-                    val again = rememberDeletionPress(presses, turnsOn = ui.refused)
-                    SettingStatus(stringResource(R.string.settings_common_not_saved), retryModifier = again.modifier) {
-                        if (again.counts(turnsOn = ui.refused)) onChange(ui.refused)
+                    val asked = ui.refused.asked
+                    val again = rememberDeletionPress(presses, turnsOn = asked)
+                    SettingStatus(
+                        problem = stringResource(R.string.settings_common_not_saved),
+                        reason = ui.refused.why.message(),
+                        retryModifier = again.modifier,
+                    ) {
+                        if (again.counts(turnsOn = asked)) onChange(asked)
                     }
                 })
                 known == null && ui.loading -> ({
@@ -188,16 +197,21 @@ private fun CarOneStarWarning() {
     }
 }
 
-/** What became of a changed setting. One line, so that it fits where a sentence was. */
+/** What became of a changed setting, with short words for the [problem] and why there is one. */
 @Composable
 internal fun SettingStatus(
     problem: String = "",
+    reason: String = "",
     saving: Boolean = false,
     retryModifier: Modifier = Modifier,
     onRetry: (() -> Unit)? = null,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
+    val words = if (saving) AnnotatedString(stringResource(R.string.android_settings_saving)) else buildAnnotatedString {
+        withStyle(SpanStyle(color = colors.crimsonText)) { append(problem) }
+        if (reason.isNotEmpty()) append(" $reason")
+    }
     Row(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -208,9 +222,9 @@ internal fun SettingStatus(
             Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(16.dp), tint = colors.crimsonText)
         }
         Text(
-            text = if (saving) stringResource(R.string.android_settings_saving) else problem,
+            text = words,
             style = type.bodySm,
-            color = if (saving) colors.textSecondary else colors.crimsonText,
+            color = colors.textSecondary,
             modifier = Modifier.weight(1f, fill = false).semantics { liveRegion = LiveRegionMode.Polite },
         )
         if (!saving && onRetry != null) {

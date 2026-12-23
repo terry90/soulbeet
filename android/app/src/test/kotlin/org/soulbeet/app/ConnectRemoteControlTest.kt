@@ -1563,7 +1563,7 @@ class ConnectRemoteControlTest {
         /** The connection on which the server tells about changes. */
         var oneStarLine = true
         var oneStarServer: suspend () -> Boolean? = { false }
-        var oneStarSave: suspend (Boolean) -> Boolean = { it }
+        var oneStarSave: suspend (Boolean) -> Unit = { oneStarKnown = it }
         val oneStarWrites = mutableListOf<Boolean>()
         var activeLocaleValue: String = "en"
         var localePreferenceValue: String? = null
@@ -1742,10 +1742,10 @@ class ConnectRemoteControlTest {
             oneStarKnown = runCatching { oneStarServer() }.onFailure { oneStarKnown = null }.getOrThrow()
             return oneStarDeletion()
         }
-        override suspend fun setOneStarDeletion(on: Boolean): Boolean {
+        override suspend fun setOneStarDeletion(on: Boolean) {
             oneStarWrites += on
             oneStarKnown = null
-            return oneStarSave(on).also { oneStarKnown = it }
+            oneStarSave(on)
         }
         override suspend fun setCachePolicy(policy: FfiCachePolicy) = Unit
         override fun setSharedAudioStorage(storage: org.soulbeet.core.SharedAudioStorage) = Unit

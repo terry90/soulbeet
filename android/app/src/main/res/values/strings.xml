@@ -1025,6 +1025,7 @@
     <string name="errors_code_slskd_too_old">Your slskd version is too old. Please upgrade slskd.</string>
     <string name="errors_code_unknown_handle">The requested item reference is unknown.</string>
     <string name="errors_invalid_credentials">Invalid username or password</string>
+    <string name="errors_server_status">Server error (%1$s). Try again.</string>
     <string name="errors_server_unreachable">Could not reach the server. Check your connection.</string>
     <string name="errors_session_expired">Session expired. Please log in again.</string>
     <string name="errors_sso_failed">Single sign-on failed. Try again or sign in with your password.</string>

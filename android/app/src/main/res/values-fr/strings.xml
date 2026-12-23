@@ -1025,6 +1025,7 @@
     <string name="errors_code_slskd_too_old">Votre version de slskd est trop ancienne. Veuillez mettre à jour slskd.</string>
     <string name="errors_code_unknown_handle">La référence demandée est inconnue.</string>
     <string name="errors_invalid_credentials">Nom d\'utilisateur ou mot de passe incorrect</string>
+    <string name="errors_server_status">Erreur du serveur (%1$s). Réessayez.</string>
     <string name="errors_server_unreachable">Impossible de joindre le serveur. Vérifiez votre connexion.</string>
     <string name="errors_session_expired">Session expirée. Veuillez vous reconnecter.</string>
     <string name="errors_sso_failed">Échec de la connexion unique. Réessayez ou connectez-vous avec votre mot de passe.</string>

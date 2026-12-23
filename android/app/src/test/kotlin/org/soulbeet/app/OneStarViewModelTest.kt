@@ -24,12 +24,14 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
+import org.soulbeet.app.data.NotSaved
 import org.soulbeet.app.data.OneStarUi
 import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.app.data.UndoMessage
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiCurationPatch
 import org.soulbeet.core.FfiDomainRevisions
+import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.media.SoulbeetMediaRepository
@@ -274,15 +276,20 @@ class OneStarViewModelTest {
         assertEquals(OneStarUi(enabled = true), opened.oneStar)
         assertTrue("Looking writes nothing", core.oneStarWrites.isEmpty())
 
-        val answer = CompletableDeferred<Boolean>()
-        core.oneStarSave = { answer.await() }
+        val answer = CompletableDeferred<Unit>()
+        core.oneStarSave = {
+            answer.await()
+            core.oneStarKnown = !it
+            throw FfiException.ServerHttp(503u.toUShort(), "")
+        }
         vm.setOneStarDeletion(false)
         vm.setOneStarDeletion(false)
         elapse(10)
         assertEquals(OneStarUi(enabled = true, saving = true), vm.uiState.value.oneStar)
-        answer.complete(true)
+        answer.complete(Unit)
         elapse(10)
-        assertEquals("the server still has it on", OneStarUi(enabled = true, refused = false), vm.uiState.value.oneStar)
+        val refused = OneStarUi.Refusal(asked = false, why = NotSaved.Status(503))
+        assertEquals("the server still has it on", OneStarUi(enabled = true, refused = refused), vm.uiState.value.oneStar)
         assertEquals(listOf(false), core.oneStarWrites)
 
         vm.setShowSettingsSheet(false)
@@ -292,10 +299,23 @@ class OneStarViewModelTest {
         elapse(10)
         assertEquals("nobody can say", OneStarUi(), vm.uiState.value.oneStar)
 
-        core.oneStarSave = { it }
+        core.oneStarSave = { core.oneStarKnown = it }
         vm.setOneStarDeletion(false)
         elapse(10)
         assertEquals(OneStarUi(enabled = false, surelyOff = true), vm.uiState.value.oneStar)
+    }
+
+    @Test
+    fun aRefusalIsToldInTheWordsOfTheWebsite() {
+        val http = { status: Int, body: String -> FfiException.ServerHttp(status.toUShort(), body) }
+        for ((problem, why) in listOf(
+            http(401, "") to NotSaved.SignedOut,
+            http(500, "") to NotSaved.Other,
+            http(409, "Busy") to NotSaved.Said("Busy"),
+            http(502, "") to NotSaved.Status(502),
+            FfiException.Http("raw") to NotSaved.NoAnswer,
+            FfiException.InvalidInput("raw") to NotSaved.Other,
+        )) assertEquals(why, NotSaved.of(problem))
     }
 
     @Test
@@ -356,7 +376,7 @@ class OneStarViewModelTest {
         core.oneStarSave = {
             vm.loadOneStarDeletion()
             core.oneStarServer = { false }
-            it
+            core.oneStarKnown = it
         }
         vm.setOneStarDeletion(true)
         elapse(10)

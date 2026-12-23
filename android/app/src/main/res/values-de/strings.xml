@@ -1025,6 +1025,7 @@
     <string name="errors_code_slskd_too_old">Deine slskd-Version ist zu alt. Bitte aktualisiere slskd.</string>
     <string name="errors_code_unknown_handle">Die angeforderte Referenz ist unbekannt.</string>
     <string name="errors_invalid_credentials">Ungültiger Benutzername oder falsches Passwort</string>
+    <string name="errors_server_status">Serverfehler (%1$s). Versuch es erneut.</string>
     <string name="errors_server_unreachable">Der Server ist nicht erreichbar. Prüfe deine Verbindung.</string>
     <string name="errors_session_expired">Sitzung abgelaufen. Bitte melde dich erneut an.</string>
     <string name="errors_sso_failed">Single Sign-On hat nicht geklappt. Versuch es erneut oder mit deinem Passwort.</string>

@@ -1003,7 +1003,7 @@ class ShareViewModelTest {
         override fun oneStarDeletion(): Boolean? = null
         override fun oneStarDeletionRead(): Boolean? = null
         override suspend fun refreshOneStarDeletion(): Boolean? = null
-        override suspend fun setOneStarDeletion(on: Boolean): Boolean = on
+        override suspend fun setOneStarDeletion(on: Boolean) = Unit
         override suspend fun enqueueDiscoveryPlay(play: FfiDiscoveryPlay): Boolean = false
         override suspend fun drainDiscoveryPlays(): Long? = null
         override suspend fun drainOutbox(): FfiDrainReport = FfiDrainReport(0uL, 0uL, 0uL, null)

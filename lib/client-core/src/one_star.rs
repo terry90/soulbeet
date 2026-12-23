@@ -205,9 +205,10 @@ impl SoulbeetCore {
         }
     }
 
-    /// Writes this one setting, for the account it was read from, and returns what the server has
-    /// then. An answer that got lost is asked for: it is an error only if nobody can say.
-    pub async fn set_one_star_deletion(&self, on: bool) -> CoreResult<bool> {
+    /// Writes this one setting, for the account it was read from. An answer that got lost is asked
+    /// for. After an error `one_star_deletion_read` knows whether the server refused the change,
+    /// for the reason in the error, or whether nobody can say.
+    pub async fn set_one_star_deletion(&self, on: bool) -> CoreResult<()> {
         if self.is_offline_only() {
             return Err(CoreError::Offline(
                 "one-star deletion requires a connection".into(),
@@ -225,15 +226,20 @@ impl SoulbeetCore {
         };
         let (change, user_id) = rule.change().ok_or_else(changed)?;
         let sent = self.send_one_star(base, auth, &user_id, on).await;
-        match sent {
-            Ok(()) if rule.saved(change, session, on) => return Ok(on),
+        let problem = match sent {
+            Ok(()) if rule.saved(change, session, on) => return Ok(()),
             Ok(()) => return Err(changed()),
             Err(_) if rule.rule().session != session => return Err(changed()),
-            Err(problem) => tracing::warn!("One-star deletion got no good answer: {problem}"),
-        }
+            Err(problem) => problem,
+        };
+        tracing::warn!("One-star deletion got no good answer: {problem}");
         let asked = rule.may_have_changed();
         self.request_history(None).await?;
-        rule.said_since(asked).ok_or_else(changed)
+        match rule.said_since(asked) {
+            Some(has) if has == on => Ok(()),
+            Some(_) => Err(problem),
+            None => Err(changed()),
+        }
     }
 
     async fn send_one_star(
@@ -258,18 +264,34 @@ impl SoulbeetCore {
         let response = request.send().await?;
         let status = response.status();
         if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
             return Err(CoreError::ServerHttp {
                 status: status.as_u16(),
-                body: String::new(),
+                body: words_for_the_listener(status.as_u16(), &body),
             });
         }
-        let saved = response.json::<Saved>().await?;
+        let Ok(saved) = response.json::<Saved>().await else {
+            return Err(changed());
+        };
         if saved.user_id == user_id && saved.auto_delete_enabled == on {
             Ok(())
         } else {
             Err(changed())
         }
     }
+}
+
+/// The server writes for the listener only when it refuses. Its other errors are for its log.
+fn words_for_the_listener(status: u16, body: &str) -> String {
+    if !matches!(status, 403 | 409 | 429) {
+        return String::new();
+    }
+    let answer: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    (answer.pointer("/data/ServerError/message"))
+        .or_else(|| answer.get("message"))
+        .and_then(|words| words.as_str())
+        .map(|words| words.trim().to_string())
+        .unwrap_or_default()
 }
 
 fn changed() -> CoreError {
@@ -287,6 +309,8 @@ mod tests {
     use tempfile::TempDir;
     use tokio::sync::Notify;
 
+    type Refusal = (StatusCode, Json<Value>);
+
     /// Answers with `reply` and notes what is written.
     #[derive(Default)]
     struct Server {
@@ -296,6 +320,7 @@ mod tests {
         hold: Mutex<Option<Arc<Notify>>>,
         /// It takes a change, but its answer gets lost.
         loses_answers: AtomicBool,
+        refuses: Mutex<Option<(StatusCode, Value)>>,
     }
 
     impl Server {
@@ -323,13 +348,16 @@ mod tests {
     async fn write(
         State(server): State<Arc<Server>>,
         Json(body): Json<Value>,
-    ) -> Result<Json<Value>, StatusCode> {
+    ) -> Result<Json<Value>, Refusal> {
         server.writes.lock().unwrap().push(body);
         if server.loses_answers.load(Ordering::SeqCst) {
-            return Err(StatusCode::GATEWAY_TIMEOUT);
+            return Err((StatusCode::GATEWAY_TIMEOUT, Json(Value::Null)));
+        }
+        if let Some((status, body)) = server.refuses.lock().unwrap().clone() {
+            return Err((status, Json(body)));
         }
         let reply = server.reply.lock().unwrap().clone();
-        reply.map(Json).ok_or(StatusCode::BAD_GATEWAY)
+        reply.map(Json).ok_or((StatusCode::BAD_GATEWAY, Json(Value::Null)))
     }
 
     async fn core() -> (Arc<SoulbeetCore>, Arc<Server>, TempDir) {
@@ -464,25 +492,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_refused_change_says_why_in_the_words_of_the_server() {
+        let (core, server, _dir) = core().await;
+        server.says(Some(settings(false)));
+        core.refresh_one_star_deletion().await.unwrap();
+        let body = json!({
+            "message": "error running server function: Busy (details: None)",
+            "code": 409,
+            "data": { "ServerError": { "message": "Busy", "code": 409, "details": null } }
+        });
+        for (status, words) in [(409, "Busy"), (429, "Busy"), (500, ""), (502, "")] {
+            let refusal = (StatusCode::from_u16(status).unwrap(), body.clone());
+            *server.refuses.lock().unwrap() = Some(refusal);
+            match core.set_one_star_deletion(true).await {
+                Err(CoreError::ServerHttp { status: got, body }) => {
+                    assert_eq!((got, body.as_str()), (status, words));
+                }
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(core.one_star_deletion_read(), Some(false));
+        }
+    }
+
+    #[tokio::test]
     async fn a_lost_answer_is_asked_for_and_is_no_refusal() {
         let (core, server, _dir) = core().await;
         server.says(Some(settings(false)));
         core.refresh_one_star_deletion().await.unwrap();
         server.loses_answers.store(true, Ordering::SeqCst);
         server.says(Some(settings(true)));
-        assert!(core.set_one_star_deletion(true).await.unwrap(), "it was saved");
+        core.set_one_star_deletion(true).await.expect("it was saved");
         assert_eq!(core.one_star_deletion(), Some(true));
-        assert!(core.set_one_star_deletion(false).await.unwrap(), "it was not");
+        let refused = core.set_one_star_deletion(false).await.expect_err("it was not");
+        assert!(matches!(refused, CoreError::ServerHttp { status: 504, .. }), "{refused}");
         assert_eq!(core.one_star_deletion(), Some(true));
 
         core.sync.one_star.line_lost(1);
         server.says(Some(settings(false)));
-        assert!(!core.set_one_star_deletion(false).await.unwrap());
+        core.set_one_star_deletion(false).await.unwrap();
         assert_eq!(core.one_star_deletion(), None, "saved, but nobody would tell of a change");
+        assert_eq!(core.one_star_deletion_read(), Some(false));
 
         server.says(None);
         assert!(core.set_one_star_deletion(true).await.is_err());
-        assert_eq!(core.one_star_deletion(), None, "nobody can say");
+        assert_eq!(core.one_star_deletion_read(), None, "nobody can say");
         assert_eq!(server.writes.lock().unwrap().len(), 4, "asked for, never sent twice");
     }
 
@@ -539,7 +592,7 @@ mod tests {
         server.says(Some(settings(false)));
         core.refresh_one_star_deletion().await.unwrap();
         server.says(Some(settings(true)));
-        assert!(core.set_one_star_deletion(true).await.unwrap());
+        core.set_one_star_deletion(true).await.unwrap();
         assert_eq!(core.one_star_deletion(), Some(true));
         assert_eq!(
             *server.writes.lock().unwrap(),
@@ -550,9 +603,9 @@ mod tests {
         assert!(core.set_one_star_deletion(false).await.is_err());
         assert_eq!(core.one_star_deletion(), None, "it may have been saved");
         server.says(Some(settings(false)));
-        assert!(!core.set_one_star_deletion(false).await.unwrap(), "Retry");
+        core.set_one_star_deletion(false).await.expect("Retry");
         assert_eq!(core.one_star_deletion(), Some(false));
-        assert!(!core.set_one_star_deletion(true).await.unwrap(), "not what was asked for");
+        core.set_one_star_deletion(true).await.expect_err("not what was asked for");
         assert_eq!(core.one_star_deletion(), Some(false));
     }
 

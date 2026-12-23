@@ -44,11 +44,12 @@ pub(super) fn OneStarSetting(offline: bool, highlight: bool) -> Element {
                 on_retry: move |()| one_star.check(),
             }
         }),
-        (OneStarSave::Refused(on), _) => Some(rsx! {
+        (OneStarSave::Refused { asked, reason }, _) => Some(rsx! {
             SettingStatus {
                 problem: t.settings_common_not_saved(),
-                on_retry: move |()| one_star.save(on),
-                starts_deletion: on,
+                reason,
+                on_retry: move |()| one_star.save(t, asked),
+                starts_deletion: asked,
             }
         }),
         (OneStarSave::Idle, _) => None,
@@ -61,7 +62,7 @@ pub(super) fn OneStarSetting(offline: bool, highlight: bool) -> Element {
             highlight,
             status,
             class: "rounded-b-[11px]",
-            on_change: move |on| one_star.save(on),
+            on_change: move |on| one_star.save(t, on),
         }
     }
 }

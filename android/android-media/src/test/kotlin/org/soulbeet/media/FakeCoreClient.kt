@@ -112,7 +112,6 @@ open class FakeCoreClient : CoreClient {
     var oneStarDeletionKnown: Boolean? = false
     var oneStarDeletionServer: (suspend () -> Boolean?)? = null
     val oneStarDeletionWrites = CopyOnWriteArrayList<Boolean>()
-    var setOneStarDeletionHandler: (suspend (Boolean) -> Boolean)? = null
     var endlessSettings: FfiEndlessSettings = FfiEndlessSettings(
         enabled = true,
         feel = FfiEndlessFeel.BALANCED,
@@ -626,12 +625,9 @@ open class FakeCoreClient : CoreClient {
         return oneStarDeletionKnown
     }
 
-    override suspend fun setOneStarDeletion(on: Boolean): Boolean {
+    override suspend fun setOneStarDeletion(on: Boolean) {
         oneStarDeletionWrites += on
-        oneStarDeletionKnown = null
-        val saved = setOneStarDeletionHandler?.invoke(on) ?: on
-        oneStarDeletionKnown = saved
-        return saved
+        oneStarDeletionKnown = on
     }
 
     // --- Endless Continuation, Radio & Sonic ---

@@ -52,6 +52,7 @@ import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.DiscoveryHistoryState
 import org.soulbeet.app.R
+import org.soulbeet.app.data.NotSaved
 import org.soulbeet.app.data.OneStarUi
 import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.UndoMessage
@@ -134,6 +135,10 @@ class OneStarScreensTest {
         UndoNotice("rate:$title", UndoMessage.OneStar(title, certain), SystemClock.elapsedRealtime() + 4_000)
 
     private val switch get() = compose.onNode(isToggleable() and hasText(text(R.string.settings_sharing_auto_delete_title)))
+    private val notSaved get() = compose.onNodeWithText(
+        text(R.string.settings_common_not_saved) + " " + text(R.string.errors_server_unreachable),
+        useUnmergedTree = true,
+    )
     private fun top(@StringRes id: Int) = compose.onNodeWithText(text(id), useUnmergedTree = true).getUnclippedBoundsInRoot().top
 
     @Test
@@ -173,7 +178,7 @@ class OneStarScreensTest {
             "on" to OneStarUi(enabled = true),
             "loading" to OneStarUi(loading = true),
             "saving" to OneStarUi(enabled = true, saving = true),
-            "not-saved" to OneStarUi(enabled = true, refused = false),
+            "not-saved" to OneStarUi(enabled = true, refused = OneStarUi.Refusal(false, NotSaved.NoAnswer)),
             "unknown" to OneStarUi(),
         )
         for ((name, one) in states) {
@@ -184,7 +189,10 @@ class OneStarScreensTest {
             assertEquals(name, places, rows.map(::top))
             compose.saveScreen("settings-$name")
             when (name) {
-                "not-saved", "unknown" -> compose.onNodeWithText(text(R.string.android_common_retry)).performClick()
+                "not-saved", "unknown" -> {
+                    if (name == "not-saved") notSaved.assertIsDisplayed()
+                    compose.onNodeWithText(text(R.string.android_common_retry)).performClick()
+                }
                 "loading" -> switch.assertDoesNotExist()
             }
             compose.mainClock.autoAdvance = true
@@ -283,11 +291,11 @@ class OneStarScreensTest {
     @Test
     @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
     fun theLongestWordsFitOnTheSmallestPhone() {
-        state = state.copy(oneStar = OneStarUi(enabled = true, refused = false))
+        state = state.copy(oneStar = OneStarUi(enabled = true, refused = OneStarUi.Refusal(false, NotSaved.NoAnswer)))
         showSettings()
         compose.focusSheet()
         switch.performScrollTo()
-        val reason = compose.onNodeWithText(text(R.string.settings_common_not_saved), useUnmergedTree = true)
+        val reason = notSaved
         val retry = compose.onNodeWithText(text(R.string.android_common_retry), useUnmergedTree = true)
         val warning = compose.onNodeWithText(text(R.string.settings_sharing_auto_delete_desc), useUnmergedTree = true)
         val title = compose.onNodeWithText(text(R.string.settings_sharing_auto_delete_title), useUnmergedTree = true)

@@ -42,6 +42,9 @@
   "errors.try_again": {
     "android": "app"
   },
+  "errors.server_status": {
+    "android": "app"
+  },
   "errors.server_unreachable": {
     "android": "app"
   },

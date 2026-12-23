@@ -30,6 +30,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.R
+import org.soulbeet.app.data.NotSaved
 import org.soulbeet.app.data.OneStarUi
 import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.media.LibrarySecondaryAction
@@ -97,7 +98,7 @@ class OneStarTurnedPhoneTest {
 
     @Test
     fun aSettingThatWasNotSavedStillOffersRetry() {
-        val state = AppUiState(acceptShares = true, oneStar = OneStarUi(enabled = false, refused = true))
+        val state = AppUiState(acceptShares = true, oneStar = OneStarUi(enabled = false, refused = OneStarUi.Refusal(true, NotSaved.NoAnswer)))
         val library = { compose.onNodeWithText(text(R.string.settings_tab_library)).performScrollTo().performClick() }
         turning({ SettingsOf(state, asked) }, start = { library() }) {
             compose.onNodeWithText(text(R.string.android_common_retry)).performScrollTo().assertExists()
