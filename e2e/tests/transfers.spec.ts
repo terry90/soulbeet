@@ -973,7 +973,11 @@ test.describe('in German', () => {
       await expect(sign.locator('svg')).toBeVisible();
       await expect(sign).toHaveText('');
       expect((await sign.boundingBox())!.width, `${width}`).toBe(44);
-      await expect(song.getByText(say['activity.badge_attention']!, { exact: true })).toBeVisible();
+      const words = song.getByText(say['activity.badge_attention']!, { exact: true });
+      await expect(words).toBeVisible();
+      // Not cut off by the end of its line.
+      expect(await words.evaluate((el) =>
+        el.getBoundingClientRect().right <= el.parentElement!.getBoundingClientRect().right), `${width}`).toBe(true);
     }
     await page.setViewportSize({ width: 320, height: 640 });
     // The reason stands behind the dots, in the words of Transfers.
