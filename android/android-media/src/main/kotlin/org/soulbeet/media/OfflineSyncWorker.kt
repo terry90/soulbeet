@@ -272,6 +272,8 @@ object SoulbeetWorkScheduler {
         forceFull: Boolean,
         schedule: () -> Unit,
     ): FfiSyncReport = core.syncNow(forceFull).also {
+        // It only succeeds with a music server, which can have been connected on another device.
+        SoulbeetMediaRepository.shared.forgetFailure(PlaybackFailure.NO_SERVER)
         if (!core.isOfflineOnly() && core.listPinnedTargets().isNotEmpty()) schedule()
     }
 

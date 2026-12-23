@@ -333,14 +333,16 @@ class PlaybackRecoveryTest {
         failWith(FfiException.NotConfigured("navidrome credentials"))
         playing("a") { player ->
             assertTrue(waitFor { notice is PlaybackNotice.Failed })
-            val without = object : CoreClient by core {
-                override suspend fun syncNow(forceFull: Boolean): FfiSyncReport =
-                    throw FfiException.NotConfigured("navidrome credentials")
+            fun sync(answer: () -> FfiSyncReport) = runBlocking {
+                val client = object : CoreClient by core {
+                    override suspend fun syncNow(forceFull: Boolean) = answer()
+                }
+                runCatching { SoulbeetWorkScheduler.syncAndSchedulePins(client, false) {} }
             }
-            runBlocking { runCatching { SoulbeetWorkScheduler.syncAndSchedulePins(without, false) {} } }
+            sync { throw FfiException.NotConfigured("navidrome credentials") }
             assertEquals(PlaybackNotice.Failed(PlaybackFailure.NO_SERVER), notice)
 
-            runBlocking { SoulbeetWorkScheduler.syncAndSchedulePins(core, false) {} }
+            sync { FfiSyncReport(false, 0uL, 0uL, 0uL, 0uL, 0uL, 0uL, emptyList()) }
             waitFor(500L) { false }
             assertNull(notice)
             assertFalse(player.playWhenReady)
