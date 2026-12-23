@@ -2439,12 +2439,12 @@ impl AccountTasks {
         });
     }
 
-    /// The end of the session as far as it is still running, for [`LEAVE_LIMIT`] at most.
+    /// The end of the session as far as it is still running, for [`LAST_LIMIT`] at most.
     fn ending(&self) -> impl std::future::Future<Output = ()> {
         let ending = self.ending.clone();
         async move {
             if let Some(ending) = ending {
-                let _ = tokio::time::timeout(LEAVE_LIMIT, ending).await;
+                let _ = tokio::time::timeout(LAST_LIMIT, ending).await;
             }
         }
     }
@@ -3463,7 +3463,7 @@ async fn drain_until(core: &SoulbeetCore, end: tokio::time::Instant) {
     let mut drain = std::pin::pin!(core.drain_outbox_last(&is_over));
     if tokio::time::timeout_at(end, &mut drain).await.is_err() {
         is_over.store(true, Ordering::SeqCst);
-        let _ = tokio::time::timeout(Duration::from_secs(1), drain).await;
+        let _ = tokio::time::timeout(LAST_ANSWER, drain).await;
     }
 }
 
@@ -3617,6 +3617,16 @@ async fn lost_removals(
 
 /// How long signing out and closing the app wait for the server.
 const LEAVE_LIMIT: Duration = Duration::from_millis(ui::LEAVE_MS as u64);
+
+/// How much longer what is on its way by then may take, because without its answer it would go out
+/// again.
+const LAST_ANSWER: Duration = Duration::from_secs(1);
+
+/// How long closing the app waits for a sign-out: as long as it can take, and a moment for the
+/// files on this computer.
+const LAST_LIMIT: Duration = LEAVE_LIMIT
+    .saturating_add(LAST_ANSWER)
+    .saturating_add(Duration::from_millis(500));
 
 /// Blocks until `work` is done. The window is gone by then and nothing else runs on this thread.
 fn finish_before_exit(work: impl std::future::Future<Output = ()>) {
@@ -11727,7 +11737,27 @@ pub(crate) mod tests {
         });
         let started = Instant::now();
         finish_before_exit(silent);
-        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(started.elapsed() < Duration::from_secs(4));
+
+        // The last request may start just before the limit, and its answer still counts.
+        let sent = Arc::new(AtomicBool::new(false));
+        let at_sent = sent.clone();
+        let late = dom.in_scope(ScopeId::APP, || {
+            let owner = Signal::new(AccountTasks::default());
+            let work = async move {
+                tokio::time::sleep(LEAVE_LIMIT + LAST_ANSWER).await;
+                at_sent.store(true, Ordering::SeqCst);
+            };
+            AccountTasks::finish(owner, work, |()| ());
+            let ending = owner.peek().ending();
+            ending
+        });
+        dom.process_events();
+        finish_before_exit(late);
+        assert!(
+            sent.load(Ordering::SeqCst),
+            "a decision that was on its way is not cut off"
+        );
     }
 
     #[test]
