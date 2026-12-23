@@ -2,9 +2,96 @@
 
 use dioxus::prelude::*;
 use shared::client::ClientBootstrap;
-use ui::{PlaybackFailure, PlaybackStatus, PlayerState};
+use ui::{Auth, PlaybackFailure, PlaybackStatus, PlayerState};
 
+use super::studio_context::WebStudioContext;
 use super::types::LocalPlaybackBackup;
+
+#[cfg(feature = "web")]
+const ANSWER_WITHIN_MS: u32 = 10_000;
+
+/// The question to Soulbeet where the music is. A press joins the one that is open.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ServerQuestion {
+    last: u64,
+    open: bool,
+}
+
+impl ServerQuestion {
+    fn ask(&mut self) -> Option<u64> {
+        if self.open {
+            return None;
+        }
+        self.open = true;
+        self.last += 1;
+        Some(self.last)
+    }
+
+    /// Whether `question` was still the open one.
+    fn close(&mut self, question: u64) -> bool {
+        self.last == question && std::mem::take(&mut self.open)
+    }
+
+    /// An answer after the wait only counts while no newer question is open and no server is known.
+    fn takes(&self, in_time: bool, bootstrap: &Option<ClientBootstrap>) -> bool {
+        in_time || !(self.open || connected(bootstrap))
+    }
+
+    /// For another listener.
+    pub(super) fn forget(&mut self) {
+        self.open = false;
+    }
+}
+
+/// Asks Soulbeet where the music is. The song waits a few seconds for the answer and then says
+/// that there is none. An answer that comes after all starts the song in the bar.
+pub(super) async fn ask_where_the_music_is(
+    auth: Auth,
+    mut studio: WebStudioContext,
+    player_state: Signal<PlayerState>,
+) {
+    let session = *studio.session_gen.peek();
+    let Some(question) = studio.server_question.write().ask() else {
+        return;
+    };
+    #[cfg(feature = "web")]
+    spawn(async move {
+        gloo_timers::future::TimeoutFuture::new(ANSWER_WITHIN_MS).await;
+        if studio.server_question.write().close(question) {
+            fail_without_server(studio.bootstrap, player_state);
+        }
+    });
+    let answer = auth.call(api::get_client_bootstrap()).await.ok();
+    if *studio.session_gen.peek() != session {
+        return;
+    }
+    let in_time = studio.server_question.write().close(question);
+    let takes = studio
+        .server_question
+        .peek()
+        .takes(in_time, &studio.bootstrap.peek());
+    match answer.filter(|boot| takes && auth.peek_user_id().as_ref() == Some(&boot.user_id)) {
+        Some(boot) => take_answer(boot, studio.bootstrap, player_state),
+        None if in_time => fail_without_server(studio.bootstrap, player_state),
+        None => {}
+    }
+}
+
+/// The song in the bar is the one the listener chose last, also when the answer is late.
+fn take_answer(
+    boot: ClientBootstrap,
+    mut bootstrap: Signal<Option<ClientBootstrap>>,
+    mut player_state: Signal<PlayerState>,
+) {
+    let gave_up = player_state.peek().status == PlaybackStatus::Error(PlaybackFailure::Server);
+    if gave_up && bootstrap.peek().is_none() {
+        player_state.write().status = PlaybackStatus::Loading;
+    }
+    if bootstrap.peek().as_ref() != Some(&boot) {
+        bootstrap.set(Some(boot));
+    }
+    fail_without_server(bootstrap, player_state);
+}
 
 /// A song that found no music server waits for Play like any other once there is one, also when
 /// this browser controls another device meanwhile.
@@ -35,8 +122,7 @@ pub(super) fn forget_missing_server(
 }
 
 /// Ends the wait of a song after Soulbeet answered without a music server, or not at all.
-#[cfg_attr(not(any(feature = "web", test)), allow(dead_code))]
-pub(super) fn fail_without_server(
+fn fail_without_server(
     bootstrap: Signal<Option<ClientBootstrap>>,
     mut player_state: Signal<PlayerState>,
 ) {
@@ -68,8 +154,9 @@ fn connected(bootstrap: &Option<ClientBootstrap>) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::connect::{build_connect_snapshot_from_parts, build_mirrored_player_state};
     use super::*;
-    use shared::client::{NavidromeSessionInfo, ServerCapabilities};
+    use shared::client::{ConnectDevice, DevicePlatform, NavidromeSessionInfo, ServerCapabilities};
     use ui::{PlayerTrack, Recovery};
 
     fn answer(connected: bool) -> ClientBootstrap {
@@ -185,6 +272,78 @@ mod tests {
                 let player = Signal::new(song(status));
                 fail_without_server(Signal::new(boot), player);
                 assert_eq!(player.peek().status, left);
+            }
+        });
+    }
+
+    #[test]
+    fn one_question_is_open_at_a_time_and_only_the_last_one_counts() {
+        let mut question = ServerQuestion::default();
+        let first = question.ask().unwrap();
+        assert_eq!(question.ask(), None, "a press while it is open");
+        assert!(question.close(first), "the time is up");
+        assert!(!question.close(first), "its answer comes after that");
+        assert!(question.takes(false, &None));
+        assert!(question.takes(false, &Some(answer(false))));
+        assert!(!question.takes(false, &Some(answer(true))));
+        let second = question.ask().unwrap();
+        assert!(!question.close(first), "the first answer is late");
+        assert!(!question.takes(false, &None), "the second one decides");
+        assert!(question.takes(true, &None));
+        assert_eq!(question.ask(), None, "the second one is still open");
+        question.forget();
+        assert!(!question.close(second), "the listener signed out");
+        assert!(question.ask().is_some());
+    }
+
+    #[test]
+    fn a_late_answer_starts_the_song_that_gave_up_and_no_other() {
+        in_dom(|| {
+            let gave_up = PlaybackStatus::Error(PlaybackFailure::Server);
+            let missing = PlaybackStatus::Error(PlaybackFailure::Missing);
+            for (known, connected, status, left) in [
+                (false, true, gave_up.clone(), PlaybackStatus::Loading),
+                (
+                    false,
+                    false,
+                    gave_up.clone(),
+                    PlaybackStatus::Error(PlaybackFailure::NoServer),
+                ),
+                (false, true, PlaybackStatus::Paused, PlaybackStatus::Paused),
+                (true, true, gave_up.clone(), gave_up),
+                (false, true, missing.clone(), missing),
+            ] {
+                let bootstrap = Signal::new(known.then(|| answer(true)));
+                let player = Signal::new(song(status));
+                take_answer(answer(connected), bootstrap, player);
+                assert_eq!(player.peek().status, left);
+                assert_eq!(*bootstrap.peek(), Some(answer(connected)));
+            }
+        });
+    }
+
+    #[test]
+    fn the_player_of_another_device_never_gets_a_failure() {
+        in_dom(|| {
+            let mut playing =
+                build_connect_snapshot_from_parts(&song(PlaybackStatus::Loading), 0.0, 200.0, 0);
+            let paused = playing.clone();
+            playing.is_playing = true;
+            for snapshot in [None, Some(paused), Some(playing)] {
+                let device = ConnectDevice {
+                    device_id: "kitchen".into(),
+                    name: "Kitchen".into(),
+                    platform: DevicePlatform::Desktop,
+                    is_active: true,
+                    last_seen_unix: 0,
+                    snapshot,
+                };
+                let (mirrored, ..) = build_mirrored_player_state(&device, None, 0);
+                let status = mirrored.status.clone();
+                let player = Signal::new(mirrored);
+                fail_without_server(Signal::new(None), player);
+                fail_without_server(Signal::new(Some(answer(false))), player);
+                assert_eq!(player.peek().status, status);
             }
         });
     }

@@ -138,6 +138,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
 
     let bootstrap = use_signal(|| None::<ClientBootstrap>);
     let bootstrap_loaded = use_signal(|| false);
+    let server_question = use_signal(music_server::ServerQuestion::default);
     let browse_loaded = use_signal(|| false);
     let triage_loaded = use_signal(|| false);
     let mixes_loaded = use_signal(|| false);
@@ -261,6 +262,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let studio = use_context_provider(|| WebStudioContext {
         bootstrap,
         bootstrap_loaded,
+        server_question,
         browse_loaded,
         triage_loaded,
         mixes_loaded,
@@ -599,22 +601,15 @@ pub fn WebStudioProvider(children: Element) -> Element {
             }
 
             // Bootstrap (OpenSubsonic coordinates + capabilities), then Navidrome browse data.
-            let nav_for_restore = match auth.call(api::get_client_bootstrap()).await {
-                Ok(boot) if auth.peek_user_id().as_ref() == Some(&boot.user_id) => {
-                    if *boot_gen.peek() != my_boot_gen {
-                        return;
-                    }
-                    let nav_opt = boot.navidrome.clone();
-                    studio.bootstrap.set(Some(boot));
-                    nav_opt
-                }
-                Ok(_) | Err(_) => {
-                    if *boot_gen.peek() != my_boot_gen {
-                        return;
-                    }
-                    None
-                }
-            };
+            music_server::ask_where_the_music_is(auth, studio, player_state).await;
+            if *boot_gen.peek() != my_boot_gen {
+                return;
+            }
+            let nav_for_restore = studio
+                .bootstrap
+                .peek()
+                .as_ref()
+                .and_then(|boot| boot.navidrome.clone());
             studio.bootstrap_loaded.set(true);
 
             // Initiate deferred reload audio restore as soon as Subsonic credentials arrive
@@ -637,8 +632,6 @@ pub fn WebStudioProvider(children: Element) -> Element {
                                 duration_secs,
                             );
                         }
-                    } else {
-                        music_server::fail_without_server(studio.bootstrap, player_state);
                     }
                 }
             }

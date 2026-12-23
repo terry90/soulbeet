@@ -37,6 +37,7 @@ use super::mix_context::LIVE_WEATHER_LOCATION_KEY;
 use super::mix_context::{local_browser_hour, local_browser_weekday};
 use super::sync_ws::{apply_acquire_response, AcquireEffect};
 use super::triage::{triage_press, TriagePress};
+use super::music_server::ServerQuestion;
 use super::types::{
     acquire_key, count_acquire_needs_attention, discovery_track_days_remaining,
     is_player_track_hidden_by_pending_drop, AcquireTrackState, ConnectUiAction,
@@ -49,6 +50,7 @@ use super::types::{
 pub struct WebStudioContext {
     pub bootstrap: Signal<Option<ClientBootstrap>>,
     pub bootstrap_loaded: Signal<bool>,
+    pub server_question: Signal<ServerQuestion>,
     pub browse_loaded: Signal<bool>,
     pub triage_loaded: Signal<bool>,
     pub mixes_loaded: Signal<bool>,
@@ -517,6 +519,7 @@ impl WebStudioContext {
         self.notices.clear();
         self.bootstrap.set(None);
         self.bootstrap_loaded.set(false);
+        self.server_question.write().forget();
         self.browse_loaded.set(false);
         self.triage_loaded.set(false);
         self.mixes_loaded.set(false);

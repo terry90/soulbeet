@@ -45,10 +45,11 @@ const answer = (extra: object) => ({
 /** Stages a library with one album. What the server does with the first song can change later. */
 async function stageAlbum(page: Page) {
   const server: { stream: Stream; details: Details } = { stream: 'plays', details: 'known' };
-  // How often the page asked Soulbeet where the music is.
-  const soulbeet = { failsOnce: false, questions: 0 };
+  // Whether Soulbeet says where the music is, and how often the page asked.
+  const soulbeet: { next: 'answers' | 'fails once' | 'waits'; questions: number } = { next: 'answers', questions: 0 };
   const asked: string[] = [];
   const waiting: Route[] = [];
+  const questions: Route[] = [];
   const audio = silence();
 
   // A machine without a network would call every failure its own.
@@ -64,12 +65,7 @@ async function stageAlbum(page: Page) {
     const me = (await response.json()) as Record<string, unknown>;
     return route.fulfill({ response, json: { ...me, navidrome_status: 'Connected' } });
   });
-  await page.route('**/api/client/bootstrap', async (route) => {
-    soulbeet.questions += 1;
-    if (soulbeet.failsOnce) {
-      soulbeet.failsOnce = false;
-      return route.fulfill({ status: 503, body: '' });
-    }
+  const sayWhere = async (route: Route) => {
     const response = await route.fetch();
     if (!response.ok()) return route.fulfill({ response });
     const boot = (await response.json()) as Record<string, unknown>;
@@ -79,6 +75,16 @@ async function stageAlbum(page: Page) {
       api_version: '1.16.1', client_name: 'Soulbeet', server_version: '0.55.0',
     };
     return route.fulfill({ response, json: { ...boot, navidrome } });
+  };
+  await page.route('**/api/client/bootstrap', async (route) => {
+    soulbeet.questions += 1;
+    if (soulbeet.next === 'answers') return sayWhere(route);
+    if (soulbeet.next === 'waits') {
+      questions.push(route);
+      return;
+    }
+    soulbeet.next = 'answers';
+    return route.fulfill({ status: 503, body: '' });
   });
   await page.route('**/rest/**', (route) =>
     route.fulfill(answer({ playlists: {}, albumList2: {}, starred2: {}, artists: {} })),
@@ -117,6 +123,8 @@ async function stageAlbum(page: Page) {
     soulbeet,
     /** What the page asked for since the last look. */
     asked: () => asked.splice(0),
+    /** The answers that Soulbeet still owes. */
+    sayWhere: () => Promise.all(questions.splice(0).map(sayWhere)),
     letGo: () => Promise.all(waiting.splice(0).map((route) => route.abort().catch(() => undefined))),
     letPlay: () => Promise.all(waiting.splice(0).map((route) =>
       route.fulfill({ contentType: 'audio/wav', body: audio }).catch(() => undefined))),
@@ -136,9 +144,9 @@ async function playAlbum(page: Page) {
 
 /** Opens the page again while Soulbeet does not say where the music is. */
 async function reloadWithoutAnAnswer(page: Page, stage: Awaited<ReturnType<typeof stageAlbum>>) {
-  stage.soulbeet.failsOnce = true;
+  stage.soulbeet.next = 'fails once';
   await page.reload();
-  await expect.poll(() => stage.soulbeet.failsOnce).toBe(false);
+  await expect(page.getByRole('main')).toContainText('Failed to load server configuration');
   await expect(says(page, FIRST)).toBeVisible();
 }
 
@@ -349,6 +357,62 @@ for (const press of [RETRY, 'Next track']) {
     expect(stage.soulbeet.questions, 'one question for one press').toBe(1);
   });
 }
+
+/** Longer than the page waits for an answer. */
+const AFTER_THE_WAIT = { timeout: 20_000 };
+
+for (const first of ['fails once', 'waits'] as const) {
+  test(`a question without an answer ends, and Retry asks again (the first one ${first})`, async ({ context, page }) => {
+    const stage = await stageAlbum(page);
+    await freshSession(context, page, 'playback-silent-soulbeet');
+    await playAlbum(page);
+    await expect(button(page, 'Pause')).toBeVisible();
+    if (first === 'fails once') {
+      await reloadWithoutAnAnswer(page, stage);
+      await expect(says(page, 'Server not answering')).toBeVisible();
+      stage.soulbeet.next = 'waits';
+      await button(page, RETRY).click();
+      await expect(says(page, 'Retrying…')).toBeVisible();
+    } else {
+      stage.soulbeet.next = 'waits';
+      await page.reload();
+      await expect(says(page, FIRST)).toBeVisible();
+      await expect(button(page, 'Pause')).toBeVisible();
+    }
+    await expect(says(page, 'Server not answering')).toBeVisible(AFTER_THE_WAIT);
+
+    stage.soulbeet.next = 'answers';
+    stage.soulbeet.questions = 0;
+    await button(page, RETRY).click();
+    await expect.poll(() => isSilent(page)).toBe(false);
+    await expect(button(page, 'Pause')).toBeVisible();
+    await expect(says(page, 'Static Harbor')).toBeVisible();
+    expect(stage.soulbeet.questions, 'one question for one press').toBe(1);
+
+    // The old answer comes after all and changes nothing.
+    await stage.sayWhere();
+    await expect(button(page, 'Pause')).toBeVisible();
+    expect(await isSilent(page)).toBe(false);
+  });
+}
+
+test('an answer that comes late starts the song that waited for it', async ({ context, page }) => {
+  const stage = await stageAlbum(page);
+  await freshSession(context, page, 'playback-late-soulbeet');
+  await playAlbum(page);
+  await expect(button(page, 'Pause')).toBeVisible();
+  await reloadWithoutAnAnswer(page, stage);
+  stage.soulbeet.next = 'waits';
+  await button(page, RETRY).click();
+  await expect(says(page, 'Retrying…')).toBeVisible();
+  await expect(says(page, 'Server not answering')).toBeVisible(AFTER_THE_WAIT);
+  stage.soulbeet.questions = 0;
+  await stage.sayWhere();
+  await expect.poll(() => isSilent(page)).toBe(false);
+  await expect(button(page, 'Pause')).toBeVisible();
+  await expect(says(page, 'Static Harbor')).toBeVisible();
+  expect(stage.soulbeet.questions).toBe(0);
+});
 
 test('a paused song asks Soulbeet again when Play is pressed', async ({ context, page }) => {
   const stage = await stageAlbum(page);
