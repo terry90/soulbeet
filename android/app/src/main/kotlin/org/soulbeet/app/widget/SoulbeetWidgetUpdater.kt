@@ -112,11 +112,17 @@ object SoulbeetWidgetUpdater {
     @Volatile
     private var dropDrawnAt: Long? = null
 
+    @Volatile
+    private var lastDrawn = WidgetPlaybackSnapshot()
+
     /** Whether a press on Drop in the widget counts now. */
     fun takesDrop(now: Long = SystemClock.elapsedRealtime()): Boolean =
         dropDrawnAt?.let { now - it >= DROP_WAITS_MS } ?: true
 
-    internal fun drawn(before: WidgetPlaybackSnapshot, now: WidgetPlaybackSnapshot) {
+    /** Glance draws some time after it was asked to, so only the content itself knows when. */
+    internal fun drawn(now: WidgetPlaybackSnapshot) {
+        val before = lastDrawn
+        lastDrawn = now
         val offered = before.offersDrop && before.isPendingDiscovery && before.trackId == now.trackId
         if (now.offersDrop && now.isPendingDiscovery && !offered) dropDrawnAt = SystemClock.elapsedRealtime()
     }
@@ -248,7 +254,7 @@ object SoulbeetWidgetUpdater {
                 if (ids.isEmpty()) return@runCatching
                 val widget = SoulbeetGlanceWidget()
                 for (id in ids) {
-                    var changed: Pair<WidgetPlaybackSnapshot, WidgetPlaybackSnapshot>? = null
+                    var changed = false
                     updateAppWidgetState(
                         context = appContext,
                         definition = PreferencesGlanceStateDefinition,
@@ -263,7 +269,7 @@ object SoulbeetWidgetUpdater {
                         if (effective == existing && prefs.contains(SoulbeetWidgetPrefs.KEY_IS_SIGNED_IN)) {
                             prefs
                         } else {
-                            changed = existing to effective
+                            changed = true
                             prefs.toMutablePreferences().apply {
                                 this[SoulbeetWidgetPrefs.KEY_IS_SIGNED_IN] = effective.isSignedIn
                                 this[SoulbeetWidgetPrefs.KEY_TRACK_ID] = effective.trackId
@@ -280,10 +286,7 @@ object SoulbeetWidgetUpdater {
                             }
                         }
                     }
-                    changed?.let { (before, now) ->
-                        widget.update(appContext, id)
-                        drawn(before, now)
-                    }
+                    if (changed) widget.update(appContext, id)
                 }
             }
         }
