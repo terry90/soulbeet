@@ -1307,6 +1307,7 @@
   "activity.trigger_auto": "Mejora automática",
   "activity.trigger_manual": "Reintento manual",
   "activity.err_load_more_items": "No se pudieron cargar más elementos: {err}",
+  "activity.err_start_import": "No se pudo iniciar la importación: {err}",
   "activity.err_pause_import": "No se pudo pausar la importación: {err}",
   "activity.err_resume_import": "No se pudo reanudar la importación: {err}",
   "activity.err_cancel_import": "No se pudo cancelar la importación: {err}",

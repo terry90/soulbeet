@@ -1437,6 +1437,7 @@
   "activity.trigger_auto": "Автообновление",
   "activity.trigger_manual": "Ручной повтор",
   "activity.err_load_more_items": "Не удалось загрузить еще элементы: {err}",
+  "activity.err_start_import": "Не удалось начать импорт: {err}",
   "activity.err_pause_import": "Не удалось приостановить импорт: {err}",
   "activity.err_resume_import": "Не удалось возобновить импорт: {err}",
   "activity.err_cancel_import": "Не удалось отменить импорт: {err}",

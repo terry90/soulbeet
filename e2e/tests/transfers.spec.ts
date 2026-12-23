@@ -994,6 +994,69 @@ test.describe('an answer that comes after signing out', () => {
   }
 });
 
+test.describe('a library import that is refused', () => {
+  const say = (key: string, file?: string) => texts('en', file)[key]!;
+  const refused = say('errors.try_again', 'errors');
+  const notice = say('activity.err_start_import').replace('{err}', refused);
+  const preview = {
+    source_path: '/music', target_path: '/music', in_place: true, total_units: 1, album_units: 1, singleton_units: 0,
+    total_files: 9, already_indexed_files: 0, sample_units: [],
+  };
+
+  /** Starts an import from Activity, whose answer the test gives, after a look at `before`. */
+  async function start(context: BrowserContext, page: Page, before: 'Library' | 'History') {
+    const held: (() => Promise<void>)[] = [];
+    await page.route('**/api/library-import/scan', (route) => route.fulfill({ json: preview }));
+    await page.route('**/api/library-import/start', (route) => {
+      held.push(() => route.fulfill({ status: 500, json: { message: 'no', code: 500, data: { ServerError: { message: 'no', code: 500 } } } }));
+    });
+    await freshSession(context, page, 'transfers');
+    await page.goto('/activity');
+    if (before === 'History') await page.getByRole('tab', { name: 'History' }).click();
+    else await page.getByRole('link', { name: 'Library', exact: true }).first().click();
+    await page.getByRole('link', { name: /\bActivity\b/ }).first().click();
+    await page.getByRole('tab', { name: 'Imports' }).click();
+    const open = () => page.getByRole('main').getByRole('button', { name: say('activity.import_existing') }).click();
+    await open();
+    await page.getByRole('dialog').getByRole('button', { name: say('settings.import.start_import', 'settings') }).click();
+    await expect.poll(() => held.length).toBe(1);
+    return { open, refuse: held[0]! };
+  }
+
+  test('says so in its window', async ({ context, page }) => {
+    const { refuse } = await start(context, page, 'History');
+    await refuse();
+    await expect(page.getByRole('dialog').getByText(refused, { exact: true })).toBeVisible();
+    await expect(page.getByText(notice)).toHaveCount(0);
+  });
+
+  test('says so in a notice after Back closed its window, and not in a new one', async ({ context, page }) => {
+    const { open, refuse } = await start(context, page, 'History');
+    await page.goBack();
+    await expect(page.getByRole('tab', { name: 'History' })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('dialog')).toHaveCount(0);
+    await page.goForward();
+    await open();
+    const begin = page.getByRole('dialog').getByRole('button', { name: say('settings.import.start_import', 'settings') });
+    await expect(begin).toBeEnabled();
+    await refuse();
+    await expect(page.getByText(notice)).toBeVisible();
+    await expect(page.getByRole('dialog').getByText(refused, { exact: true })).toHaveCount(0);
+    await expect(begin).toBeEnabled();
+  });
+
+  test('says so in a notice after its page was left', async ({ context, page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(String(error)));
+    const { refuse } = await start(context, page, 'Library');
+    await page.goBack();
+    await expect(page.getByRole('main').getByRole('tab', { name: 'Imports' })).toHaveCount(0);
+    await refuse();
+    await expect(page.getByText(notice)).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+});
+
 test.describe('the songs of a playlist on Imports', () => {
   const say = (key: string) => texts('en')[key]!;
   const song = (state: string, over = {}) => ({

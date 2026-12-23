@@ -1307,6 +1307,7 @@
   "activity.trigger_auto": "Auto-Upgrade",
   "activity.trigger_manual": "Manuelle Wiederholung",
   "activity.err_load_more_items": "Weitere Einträge konnten nicht geladen werden: {err}",
+  "activity.err_start_import": "Mediathek-Import konnte nicht gestartet werden: {err}",
   "activity.err_pause_import": "Mediathek-Import konnte nicht pausiert werden: {err}",
   "activity.err_resume_import": "Mediathek-Import konnte nicht fortgesetzt werden: {err}",
   "activity.err_cancel_import": "Mediathek-Import konnte nicht abgebrochen werden: {err}",
