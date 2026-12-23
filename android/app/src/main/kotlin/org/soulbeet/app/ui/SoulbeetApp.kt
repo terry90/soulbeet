@@ -134,6 +134,7 @@ import org.soulbeet.app.ui.components.SeamLightBar
 import org.soulbeet.app.ui.components.SoulbeetPixelLogo
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.FloatingNotice
+import org.soulbeet.app.ui.components.LocalOpenOneStarDeletion
 import org.soulbeet.app.ui.components.PageUndoNotice
 import org.soulbeet.app.ui.components.hidesSongTools
 import org.soulbeet.app.ui.components.playControl
@@ -272,11 +273,13 @@ fun SoulbeetApp(
             }
 
             else -> {
-                MainStudioShell(
-                    state = state,
-                    vibeStudioState = vibeStudioState,
-                    viewModel = viewModel,
-                )
+                CompositionLocalProvider(LocalOpenOneStarDeletion provides viewModel::openOneStarSetting) {
+                    MainStudioShell(
+                        state = state,
+                        vibeStudioState = vibeStudioState,
+                        viewModel = viewModel,
+                    )
+                }
             }
         }
 
@@ -625,6 +628,7 @@ private fun MainStudioShell(
                     },
                     onFindSong = { viewModel.selectTab(AppTab.SEARCH) },
                     onRetryStats = viewModel::loadLibraryInsights,
+                    onRetryOneStar = viewModel::loadOneStarDeletion,
                     onPlaySong = viewModel::playSongFromStats,
                 )
             }
@@ -788,6 +792,8 @@ private fun MainStudioShell(
             onToggleWifiOnlyAutoCache = viewModel::setWifiOnlyAutoCache,
             onToggleAcceptShares = viewModel::setAcceptShares,
             onRetryAcceptShares = viewModel::loadAcceptShares,
+            onChangeOneStar = viewModel::setOneStarDeletion,
+            onRetryOneStar = viewModel::loadOneStarDeletion,
             onOpenShareHistory = viewModel::openShareHistory,
             onToggleShareNotifications = viewModel::setShareNotificationsEnabled,
             onOpenChangePassword = viewModel::openChangePasswordDialog,
@@ -801,6 +807,7 @@ private fun MainStudioShell(
             onSignOut = viewModel::disconnectSession,
             notice = state.notice,
             onDismissNotice = viewModel::dismissNotice,
+            onUndo = viewModel::undo,
         )
     }
 
@@ -1066,6 +1073,7 @@ private fun MainStudioShell(
     state.songRemoval?.let { removal ->
         MultiListenerGuardSheet(
             removal = removal,
+            oneStarMayDelete = !state.oneStar.surelyOff,
             onDismiss = viewModel::dismissGuardSheet,
             onConfirm = { removal.preview?.let(viewModel::confirmGuardedRemoval) },
         )
@@ -1085,6 +1093,7 @@ private fun MainStudioShell(
     state.albumDeletion?.let { deletion ->
         AlbumDeleteGuardSheet(
             deletion = deletion,
+            oneStarMayDelete = !state.oneStar.surelyOff,
             onDismiss = viewModel::dismissAlbumGuardSheet,
             onConfirm = { deletion.preview?.let(viewModel::confirmAlbumDeletion) },
         )

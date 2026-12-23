@@ -563,7 +563,9 @@
     <string name="android_settings_auto_controls">Android Auto shortcut</string>
     <string name="android_settings_auto_controls_sub">1★ &amp; Skip can delete the song when one-star deletion is on. On a new pick this button is Drop. There is no Undo in the car, the notification or the widget.</string>
     <string name="android_settings_auto_download">Automatic downloads</string>
+    <string name="android_settings_auto_drop_warning">On a new pick this button is Drop. It has no Undo there either.</string>
     <string name="android_settings_auto_one_star">1★ &amp; Skip</string>
+    <string name="android_settings_auto_one_star_warning">1★ &amp; Skip can delete the song when one-star deletion is on. There is no Undo in the car or in the notification.</string>
     <string name="android_settings_auto_track_radio">Track Radio</string>
     <string name="android_settings_autopin_drive">Drive Mix</string>
     <string name="android_settings_autopin_drive_sub">Keep your daily driving mix ready offline</string>
@@ -888,6 +890,11 @@
     <string name="dashboard_no_genres_yet">No genre tags yet</string>
     <string name="dashboard_no_plays_yet">No plays yet</string>
     <string name="dashboard_no_track_plays">No track play history recorded yet.</string>
+    <string name="dashboard_one_star_checking">Checking one-star deletion…</string>
+    <string name="dashboard_one_star_manage">Manage</string>
+    <string name="dashboard_one_star_off">One-star deletion is off</string>
+    <string name="dashboard_one_star_on">One-star deletion is &lt;strong&gt;on&lt;/strong&gt;</string>
+    <string name="dashboard_one_star_unknown">Couldn’t check deletion settings</string>
     <string name="dashboard_rated_unrated">%1$s rated · %2$s unrated</string>
     <string name="dashboard_rating_dist">Rating Distribution</string>
     <string name="dashboard_rating_health">Rating Health</string>
@@ -1058,6 +1065,7 @@
     <string name="errors_code_unknown_handle">The requested item reference is unknown.</string>
     <string name="errors_invalid_credentials">Invalid username or password</string>
     <string name="errors_permission_denied">You don\'t have permission for this action.</string>
+    <string name="errors_server_status">Server error (%1$s). Try again.</string>
     <string name="errors_server_unreachable">Could not reach the server. Check your connection.</string>
     <string name="errors_session_expired">Session expired. Please log in again.</string>
     <string name="errors_sso_failed">Single sign-on failed. Try again or sign in with your password.</string>
@@ -1073,6 +1081,7 @@
     <string name="guard_checking_file">Checking library file...</string>
     <string name="guard_checking_file_body">Verifying file status and playlists...</string>
     <string name="guard_hide_from_mixes">Hide from my mixes</string>
+    <string name="guard_one_star_may_delete">While one-star deletion is on, songs with 1 star can be deleted once no other listener protects them.</string>
     <string name="guard_protected_body">The song stays in the library. You’ll remove it from your favorites and set your rating to 1 star.</string>
     <string name="library_added_to_playlist_toast">Added to \"%1$s\"</string>
     <plurals name="library_album_count">
@@ -1218,6 +1227,7 @@
     <string name="player_queue_empty_title">Queue is empty</string>
     <string name="player_queue_place">%1$s of %2$d</string>
     <string name="player_radio">Radio</string>
+    <string name="player_rating_failed">Couldn’t rate “%1$s”: %2$s</string>
     <string name="player_refresh_songs">Refresh songs</string>
     <string name="player_remove">Remove</string>
     <string name="player_remove_from_queue">Remove from queue</string>
@@ -1477,7 +1487,9 @@
     <string name="settings_advanced_volume">Volume</string>
     <string name="settings_common_copied">Copied</string>
     <string name="settings_common_copy">Copy</string>
+    <string name="settings_common_not_saved">Couldn’t save.</string>
     <string name="settings_desktop_offline">Turn off Offline Only to make changes to your account.</string>
+    <string name="settings_desktop_shares_offline_hint">Turn off Offline Only to change this setting.</string>
     <string name="settings_discovery_expires_after_label">Days to review</string>
     <string name="settings_discovery_invalid_name">Enter a playlist name of 1 to 255 characters.</string>
     <string name="settings_discovery_last_mix">To stop all mixes, turn off Discovery mixes.</string>
@@ -1543,6 +1555,9 @@
     <string name="settings_save">Save</string>
     <string name="settings_scope_account">Your account</string>
     <string name="settings_scope_device">This device</string>
+    <string name="settings_sharing_auto_delete_desc">Rating sync can permanently delete files, including songs you already rated one star. Your own favorites can be affected.</string>
+    <string name="settings_sharing_auto_delete_protected">A song stays while another listener has it in their favorites or a regular playlist, or rated it above one star.</string>
+    <string name="settings_sharing_auto_delete_title">Delete library songs I rate one star</string>
     <string name="settings_tab_account">Account</string>
     <string name="settings_tab_advanced">Advanced</string>
     <string name="settings_tab_connections">Connections</string>
@@ -1593,6 +1608,9 @@
         <item quantity="one">%1$d song wasn’t removed</item>
         <item quantity="other">%1$d songs weren’t removed</item>
     </plurals>
+    <string name="undo_one_star">One star for %1$s. Its file may be deleted at sync.</string>
+    <string name="undo_one_star_link">One-star deletion</string>
+    <string name="undo_one_star_unknown">One star for %1$s. Its file may be deleted if one-star deletion is on.</string>
     <string name="undo_restored">Restored “%1$s”</string>
     <string name="undo_unfavorited">Removed from Favorites: %1$s</string>
     <string name="vibe_energy_and_up">%1$s and up</string>

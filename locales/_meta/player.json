@@ -30,7 +30,8 @@
     "android": "app"
   },
   "player.rating_failed": {
-    "context": "The stars of a song could not be saved, they show again what they were before. {error} is a short sentence"
+    "context": "The stars of a song could not be saved, they show again what they were before. {error} is a short sentence",
+    "android": "app"
   },
   "player.decisions_failed": {
     "context": "The server refused several Keeps or hearts at once, often from a time without a connection. The songs wait for a decision again or have their old heart",

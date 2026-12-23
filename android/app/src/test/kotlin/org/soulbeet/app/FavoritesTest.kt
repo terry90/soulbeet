@@ -360,6 +360,43 @@ class FavoritesTest {
     }
 
     @Test
+    fun signingOutSendsTheHeartsThatWaitForUndoAndNeverAOneStar() = runTest(dispatcher) {
+        core.stub.oneStarKnown = true
+        val vm = viewModel()
+        vm.takeOffFavorites(songs[1])
+        playInPlayer("c", "Song c", rating = 4)
+        runCurrent()
+        vm.rateTrack("c", 1)
+        runCurrent()
+        assertEquals(setOf("c"), vm.uiState.value.waitingOneStars)
+        vm.disconnectSession()
+        vm.disconnectSessionJob?.join()
+        pass(6_000)
+        assertTrue("b off" in core.sent)
+        assertEquals(emptyList<FfiOutboxMutation>(), core.stub.enqueuedMutations.filterIsInstance<FfiOutboxMutation.Rate>())
+    }
+
+    @Test
+    fun aOneStarThatWaitsForUndoIsStoredOnceWhenTheAppCloses() = runTest(dispatcher) {
+        core.stub.oneStarKnown = true
+        val vm = viewModel()
+        playInPlayer("c", "Song c", rating = 4)
+        runCurrent()
+        vm.rateTrack("c", 1)
+        runCurrent()
+        assertEquals(emptyList<FfiOutboxMutation>(), core.stub.enqueuedMutations)
+        store.clear()
+        for (attempt in 1..200) {
+            runCurrent()
+            if (core.stub.enqueuedMutations.isNotEmpty()) break
+            Thread.sleep(10)
+        }
+        pass(6_000)
+        val stored = core.stub.enqueuedMutations.single() as FfiOutboxMutation.Rate
+        assertEquals("c" to 1, stored.songId to stored.rating.toInt())
+    }
+
+    @Test
     fun playAllShuffleAndAPressedSongLeaveOutWhatWaitsForUndo() = runTest(dispatcher) {
         val vm = viewModel()
         val kitchen = FfiConnectDevice("kitchen", "Kitchen", FfiDevicePlatform.WEB, true, 1L, null)

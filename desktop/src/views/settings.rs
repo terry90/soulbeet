@@ -2,6 +2,7 @@
 
 mod discovery;
 mod link_device;
+mod one_star;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -14,6 +15,8 @@ use ui::{
 };
 
 use self::link_device::LinkDeviceRow;
+use self::one_star::{focus_one_star, OneStarSetting};
+use ui::settings::{InPlaceOf, SettingStatus};
 use super::activity::ActivityTab;
 use crate::audio_mpv::ReplayGainMode;
 use crate::desktop_state::{use_desktop_studio, StorageSave};
@@ -45,6 +48,8 @@ pub enum SettingsTarget {
     Volume,
     Queue,
     Device,
+    /// One switch on the page of the library.
+    OneStar,
 }
 
 impl SettingsTarget {
@@ -74,6 +79,7 @@ impl SettingsTarget {
             Self::Volume => "volume",
             Self::Queue => "queue",
             Self::Device => "device",
+            Self::OneStar => "one-star",
         }
     }
 
@@ -88,6 +94,8 @@ impl SettingsTarget {
     fn page(self) -> Self {
         if Self::GROUPS.contains(&self) {
             Self::Advanced
+        } else if self == Self::OneStar {
+            Self::Library
         } else {
             self
         }
@@ -104,6 +112,7 @@ impl SettingsTarget {
             Self::Volume => t.settings_advanced_volume(),
             Self::Queue => t.settings_advanced_queue(),
             Self::Device => t.settings_desktop_device(),
+            Self::OneStar => t.settings_sharing_auto_delete_title(),
         }
     }
 }
@@ -142,6 +151,7 @@ pub(crate) fn settings_commands(
         };
         if server && page == SettingsTarget::Library {
             keywords.push(t.settings_desktop_accept_shares_label());
+            keywords.push(t.settings_sharing_auto_delete_title());
         }
         if server && page == SettingsTarget::Account {
             keywords.push(t.settings_desktop_password_title());
@@ -778,7 +788,8 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
     let mut accept_shares = use_signal(|| None::<bool>);
     let mut accept_loading = use_signal(|| false);
     let mut accept_saving = use_signal(|| false);
-    let mut accept_error = use_signal(|| None::<String>);
+    let mut accept_failed = use_signal(|| false);
+    let mut accept_refused = use_signal(|| None::<bool>);
     let mut accept_reload_nonce = use_signal(|| 0u64);
     let accept_gen = use_hook(|| Arc::new(AtomicU64::new(0)));
     let accept_gen_effect = accept_gen.clone();
@@ -796,19 +807,20 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
             accept_shares.set(None);
             accept_saving.set(false);
             accept_loading.set(false);
-            accept_error.set(None);
+            accept_failed.set(false);
             return;
         }
         if offline {
             accept_saving.set(false);
             accept_loading.set(false);
-            accept_error.set(None);
+            accept_failed.set(false);
             return;
         }
 
         accept_saving.set(false);
+        accept_refused.set(None);
         accept_loading.set(true);
-        accept_error.set(None);
+        accept_failed.set(false);
         spawn(async move {
             let res = studio.refresh_listener_settings().await;
             if gen_ref.load(Ordering::SeqCst) != gen {
@@ -817,10 +829,10 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
             match res {
                 Ok(val) => {
                     accept_shares.set(Some(val));
-                    accept_error.set(None);
+                    accept_failed.set(false);
                 }
                 Err(_) => {
-                    accept_error.set(Some(t.settings_load_failed().into()));
+                    accept_failed.set(true);
                 }
             }
             accept_loading.set(false);
@@ -828,11 +840,56 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
     });
 
     let accept_gen_toggle = accept_gen.clone();
-    let toggle_disabled = !has_server
-        || offline_only
-        || accept_loading()
-        || accept_saving()
-        || accept_shares().is_none();
+    let save_accept = use_callback(move |wanted: bool| {
+        if *accept_saving.peek() || *accept_loading.peek() || player.offline_only() {
+            return;
+        }
+        let my_gen = accept_gen_toggle.fetch_add(1, Ordering::SeqCst) + 1;
+        let gen_ref = accept_gen_toggle.clone();
+        accept_saving.set(true);
+        accept_refused.set(None);
+        spawn(async move {
+            let result = studio.set_accept_shares(wanted).await;
+            if gen_ref.load(Ordering::SeqCst) != my_gen {
+                return;
+            }
+            match result {
+                Ok(persisted) => {
+                    accept_shares.set(Some(persisted));
+                    studio.show_notice(if persisted {
+                        t.settings_desktop_shares_enabled_notice()
+                    } else {
+                        t.settings_desktop_shares_disabled_notice()
+                    });
+                }
+                Err(_) => accept_refused.set(Some(wanted)),
+            }
+            accept_saving.set(false);
+        });
+    });
+    let accept_status = if offline_only {
+        Some(rsx! { p { class: DETAIL, "{t.settings_desktop_shares_offline_hint()}" } })
+    } else if accept_saving() {
+        Some(rsx! { SettingStatus { saving: true } })
+    } else if let Some(wanted) = accept_refused() {
+        Some(rsx! {
+            SettingStatus {
+                problem: t.settings_common_not_saved(),
+                on_retry: move |()| save_accept(wanted),
+            }
+        })
+    } else if accept_failed() {
+        Some(rsx! {
+            SettingStatus {
+                problem: t.settings_load_failed(),
+                on_retry: move |()| accept_reload_nonce += 1,
+            }
+        })
+    } else if accept_shares().is_none() {
+        Some(rsx! { p { role: "status", class: DETAIL, "{t.settings_desktop_shares_loading()}" } })
+    } else {
+        None
+    };
 
     // Connect device display name form state
     let mut device_name_draft = use_signal(|| cfg.device_name.clone());
@@ -883,7 +940,9 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
 
     use_effect(move || {
         if let Some(selected) = target() {
-            if selected.page() != selected {
+            if selected == SettingsTarget::OneStar {
+                focus_one_star();
+            } else if selected.page() != selected {
                 focus_setting(&format!("settings-{}", selected.key()));
             } else if selected != SettingsTarget::Advanced {
                 let from = shortcut.peek().as_ref().copied();
@@ -993,58 +1052,33 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
                         }
                     } else if page == SettingsTarget::Library {
                         if has_server {
-                            section { class: CARD,
-                                div { class: "flex gap-4 items-center",
-                                    div { class: "min-w-0 flex-1",
-                                        p { class: LABEL, "{t.settings_desktop_accept_shares_label()}" }
-                                        p { class: DETAIL, "{t.settings_desktop_accept_shares_desc()}" }
-                                    }
-                                    if let Some(on) = accept_shares() {
+                            ui::SettingList { allow_popover: true,
+                                ui::SettingRow { stack: true,
+                                    div { class: "flex gap-4 items-center",
+                                        div { class: "min-w-0 flex-1 space-y-[4px]",
+                                            p { class: LABEL, "{t.settings_desktop_accept_shares_label()}" }
+                                            InPlaceOf {
+                                                sentence: t.settings_desktop_accept_shares_desc(),
+                                                status: accept_status,
+                                            }
+                                        }
                                         ui::Toggle {
-                                            on,
+                                            on: accept_shares() == Some(true),
+                                            unknown: accept_shares().is_none(),
                                             on_class: "bg-beet-leaf-solid",
                                             aria_label: t.settings_desktop_accept_shares_label(),
-                                            disabled: toggle_disabled,
+                                            disabled: offline_only || accept_shares().is_none(),
                                             onclick: move |_| {
-                                                if *accept_saving.peek() || !has_server || offline_only {
-                                                    return;
+                                                if let Some(on) = *accept_shares.peek() {
+                                                    save_accept(!on);
                                                 }
-                                                let my_gen = accept_gen_toggle.fetch_add(1, Ordering::SeqCst) + 1;
-                                                let gen_ref = accept_gen_toggle.clone();
-                                                accept_saving.set(true);
-                                                accept_error.set(None);
-                                                spawn(async move {
-                                                    let result = studio.set_accept_shares(!on).await;
-                                                    if gen_ref.load(Ordering::SeqCst) != my_gen { return; }
-                                                    match result {
-                                                        Ok(persisted) => {
-                                                            accept_shares.set(Some(persisted));
-                                                            studio.show_notice(if persisted {
-                                                                t.settings_desktop_shares_enabled_notice()
-                                                            } else {
-                                                                t.settings_desktop_shares_disabled_notice()
-                                                            });
-                                                        }
-                                                        Err(_) => accept_error.set(Some(t.settings_history_save_failed().into())),
-                                                    }
-                                                    accept_saving.set(false);
-                                                });
                                             },
                                         }
                                     }
                                 }
-                                if offline_only {
-                                    p { class: DETAIL, "{t.settings_desktop_shares_offline_hint()}" }
-                                } else if accept_loading() || accept_saving() {
-                                    p { role: "status", class: DETAIL,
-                                        if accept_saving() { "{t.settings_endless_saving()}" }
-                                        else { "{t.settings_desktop_shares_loading()}" }
-                                    }
-                                } else if let Some(err) = accept_error() {
-                                    div { role: "alert", class: "flex flex-wrap items-center justify-between gap-2",
-                                        p { class: ALERT, "{err}" }
-                                        button { class: ACTION, onclick: move |_| accept_reload_nonce += 1, "{t.errors_retry()}" }
-                                    }
+                                OneStarSetting {
+                                    offline: offline_only,
+                                    highlight: selection == Some(SettingsTarget::OneStar),
                                 }
                             }
                         }
@@ -1365,6 +1399,11 @@ mod tests {
                     server
                 );
             }
+            let finds_one_star = commands.iter().any(|c| {
+                let name = t.settings_sharing_auto_delete_title();
+                c.id == "settings.library" && c.keywords.iter().any(|k| k == name)
+            });
+            assert_eq!(finds_one_star, server);
             assert_eq!(
                 commands.iter().any(|c| c.id == "settings.discovery"),
                 server
@@ -1372,6 +1411,7 @@ mod tests {
             assert!(!commands.iter().any(|c| c.id == "play.replaygain"));
         }
         assert_eq!(SettingsTarget::Volume.page(), SettingsTarget::Advanced);
+        assert_eq!(SettingsTarget::OneStar.page(), SettingsTarget::Library);
         assert!(SettingsTarget::command("settings.unknown").is_none());
     }
 

@@ -38,7 +38,7 @@
   "errors.action.enable_indexing": "Navidrome-Admin-Scanner konfigurieren",
   "errors.action.add_folder": "Musikbibliotheksordner einrichten",
   "errors.action.rate_in_navidrome": "Bewertung direkt in Navidrome aktualisieren",
-  "errors.action.enable_auto_delete": "Automatisches Löschen in den Einstellungen aktivieren",
+  "errors.action.enable_auto_delete": "Löschen bei einem Stern in den Einstellungen einschalten",
   "errors.action.change_discovery_settings": "Entdecken-Einstellungen prüfen",
   "errors.action.listen_in_navidrome": "Höre zuerst Musik oder füge Favoriten in Navidrome hinzu",
   "errors.code.invalid_input": "Ungültige Eingabe.",

@@ -19,6 +19,7 @@ mod refusals;
 pub mod resume;
 pub mod models;
 pub mod notifications;
+mod one_star;
 pub mod outbox;
 pub mod playlist_import;
 pub mod search;
@@ -239,11 +240,10 @@ impl SoulbeetCore {
         .with_offline_only(offline_only.clone())
         .with_audio_storage(cache.audio_storage.clone())
         .with_locale_state(locale.clone());
-        let transfers = Arc::new(TransfersClient::new(
-            http,
-            config.soulbeet_base_url.clone(),
-            soulbeet_auth.clone(),
-        ));
+        let transfers = Arc::new(
+            TransfersClient::new(http, config.soulbeet_base_url.clone(), soulbeet_auth.clone())
+                .with_one_star(sync.one_star.clone()),
+        );
         let auto_browse = AutoBrowseEngine::new(pool.clone())
             .with_audio_storage(cache.audio_storage.clone())
             .with_locale_state(locale.clone());

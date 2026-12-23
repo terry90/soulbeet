@@ -182,6 +182,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let deleted_album_ids = use_signal(Vec::<String>::new);
     let playlist_modal = use_signal(|| None::<PlaylistModalState>);
     let undo = ui::use_undo_host();
+    let ratings = ui::use_ratings(undo);
     let decisions = ui::use_decisions_provider();
     let share_modal = use_signal(|| None::<ShareModalTarget>);
     let inspected_track = use_signal(|| None::<PlayerTrack>);
@@ -305,6 +306,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         deleted_album_ids,
         playlist_modal,
         undo,
+        ratings,
         share_modal,
         inspected_track,
         drawer_tab,
@@ -722,6 +724,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
             }
             undo.withdraw_all();
             listener.set(current_uid.clone().unwrap_or_default());
+            ratings.forget_all();
             dispatcher.call(PlayerCommand::ClearQueue);
             let mut s = studio;
             s.reset_session_slices();

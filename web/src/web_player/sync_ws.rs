@@ -231,6 +231,28 @@ pub(super) fn use_downloads_and_state_sync_ws(
     let mut ws_conn_sig = ws_connected;
     let mut completed_import_toasts = use_signal(HashSet::<String>::new);
     let settings_ctx = try_use_context::<ui::Settings>();
+    use_effect(move || {
+        let offline = player_ctx.offline_only();
+        if let Some(settings) = settings_ctx {
+            settings.set_offline(offline);
+        }
+    });
+    use_drop(move || {
+        if let Some(settings) = settings_ctx {
+            settings.line_closed();
+        }
+    });
+    // A page that slept cannot tell what it missed. While nobody sees it, it asks nothing.
+    #[cfg(feature = "web")]
+    use_future(move || async move {
+        while let Some(settings) = settings_ctx {
+            let woken = crate::websocket::sleep_or_wake_on_foreground(5_000).await;
+            let hidden = (web_sys::window().and_then(|w| w.document())).is_some_and(|d| d.hidden());
+            if !hidden {
+                settings.stay_awake(chrono::Utc::now().timestamp_millis(), woken);
+            }
+        }
+    });
 
     // Per-domain debounce generation tokens so burst invalidations coalesce cleanly into
     // one silent background refresh after ~300ms and older slow responses are discarded.
@@ -574,6 +596,9 @@ pub(super) fn use_downloads_and_state_sync_ws(
                         outdated_sig.set(true);
                         return;
                     }
+                    if let Some(settings) = settings_ctx {
+                        settings.line_opened();
+                    }
                     let mut s = studio;
                     let prev_epoch = s.server_epoch.peek().clone();
                     match prev_epoch {
@@ -608,6 +633,9 @@ pub(super) fn use_downloads_and_state_sync_ws(
                     curation_patch,
                     resource_id,
                 } => {
+                    if let Some(settings) = settings_ctx.filter(|_| domain == StateDomain::Settings) {
+                        settings.check_one_star();
+                    }
                     let mut s = studio;
                     let current_rev = s.applied_revisions.peek().get(domain);
                     if rev <= current_rev {
@@ -721,6 +749,9 @@ pub(super) fn use_downloads_and_state_sync_ws(
             }
         },
         move |connected| {
+            if let Some(settings) = settings_ctx.filter(|_| !connected) {
+                settings.line_closed();
+            }
             if *ws_conn_sig.peek() != connected {
                 ws_conn_sig.set(connected);
             }

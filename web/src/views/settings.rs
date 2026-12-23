@@ -23,7 +23,7 @@ mod audio;
 mod navigation;
 mod playback;
 
-use navigation::{destination, focus_element, SettingsNavigation};
+use navigation::{destination, focus_element, focus_in_the_middle, SettingsNavigation};
 pub(crate) use navigation::{SettingsFocus, SettingsTab};
 use playback::{use_playback_edits, AdvancedPanel, GeneralPlayback, SettingsFeedback};
 
@@ -48,6 +48,10 @@ pub fn SsoLinkResultPage(code: String) -> Element {
 }
 
 pub(crate) fn focus_settings_group(key: SettingsFocus) {
+    if key == SettingsFocus::OneStar {
+        focus_in_the_middle(ui::settings::ONE_STAR_SWITCH_ID);
+        return;
+    }
     let id = match key {
         SettingsFocus::Mixes(Some(profile)) => format!("mix-{}", profile.name()),
         _ => key.id().to_owned(),
@@ -166,6 +170,7 @@ fn SettingsWorkspace(query: crate::SettingsQuery) -> Element {
                         },
                         SettingsTab::Library if current.is_some() => rsx! {
                             LibrarySettingsPanel {
+                                highlight_one_star: focus == Some(SettingsFocus::OneStar),
                                 on_open_ratings: move |_| {
                                     nav.push(crate::Route::settings("advanced", Some("ratings")));
                                 },

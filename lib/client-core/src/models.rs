@@ -813,8 +813,9 @@ pub struct ClientBootstrapDto {
     pub capabilities: shared::client::ServerCapabilities,
     #[serde(default = "default_promote_threshold")]
     pub promote_threshold: u8,
+    /// None from a server that does not say.
     #[serde(default)]
-    pub auto_delete_enabled: bool,
+    pub auto_delete_enabled: Option<bool>,
     #[serde(default)]
     pub discovery_enabled: bool,
     #[serde(default)]

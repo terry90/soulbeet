@@ -563,7 +563,9 @@
     <string name="android_settings_auto_controls">Raccourci Android Auto</string>
     <string name="android_settings_auto_controls_sub">« 1★ et passer » peut supprimer le titre si la suppression à une étoile est activée. Sur un nouveau titre, ce bouton devient « Ignorer ». Aucune annulation dans la voiture, la notification ou le widget.</string>
     <string name="android_settings_auto_download">Téléchargements automatiques</string>
+    <string name="android_settings_auto_drop_warning">Sur un nouveau titre à trier, ce bouton devient « Ignorer », lui aussi sans annulation.</string>
     <string name="android_settings_auto_one_star">1★ et passer</string>
+    <string name="android_settings_auto_one_star_warning">« 1★ et ignorer » peut supprimer le titre quand la suppression à une étoile est activée. Pas d\'annulation possible en voiture ni dans la notification.</string>
     <string name="android_settings_auto_track_radio">Radio du titre</string>
     <string name="android_settings_autopin_drive">Mix Route</string>
     <string name="android_settings_autopin_drive_sub">Garde votre mix de trajet prêt hors ligne</string>
@@ -888,6 +890,11 @@
     <string name="dashboard_no_genres_yet">Aucun tag de genre</string>
     <string name="dashboard_no_plays_yet">Aucune écoute</string>
     <string name="dashboard_no_track_plays">Aucun historique d\'écoute de titres.</string>
+    <string name="dashboard_one_star_checking">Vérification de la suppression à une étoile…</string>
+    <string name="dashboard_one_star_manage">Gérer</string>
+    <string name="dashboard_one_star_off">La suppression à une étoile est désactivée</string>
+    <string name="dashboard_one_star_on">La suppression à une étoile est &lt;strong&gt;activée&lt;/strong&gt;</string>
+    <string name="dashboard_one_star_unknown">Impossible de vérifier la suppression</string>
     <string name="dashboard_rated_unrated">%1$s notés · %2$s non notés</string>
     <string name="dashboard_rating_dist">Répartition des notes</string>
     <string name="dashboard_rating_health">Santé des notes</string>
@@ -1058,6 +1065,7 @@
     <string name="errors_code_unknown_handle">La référence demandée est inconnue.</string>
     <string name="errors_invalid_credentials">Nom d\'utilisateur ou mot de passe incorrect</string>
     <string name="errors_permission_denied">Vous n\'avez pas l\'autorisation pour cette action.</string>
+    <string name="errors_server_status">Erreur du serveur (%1$s). Réessayez.</string>
     <string name="errors_server_unreachable">Impossible de joindre le serveur. Vérifiez votre connexion.</string>
     <string name="errors_session_expired">Session expirée. Veuillez vous reconnecter.</string>
     <string name="errors_sso_failed">Échec de la connexion unique. Réessayez ou utilisez votre mot de passe.</string>
@@ -1073,6 +1081,7 @@
     <string name="guard_checking_file">Vérification du fichier...</string>
     <string name="guard_checking_file_body">Vérification de l\'état du fichier et des playlists...</string>
     <string name="guard_hide_from_mixes">Masquer de mes mix</string>
+    <string name="guard_one_star_may_delete">Tant que la suppression à une étoile est activée, les titres à 1 étoile peuvent être supprimés dès qu’aucun autre auditeur ne les protège.</string>
     <string name="guard_protected_body">Le titre reste dans la bibliothèque. Vous le retirerez de vos favoris et lui donnerez 1 étoile.</string>
     <string name="library_added_to_playlist_toast">Ajouté à « %1$s »</string>
     <plurals name="library_album_count">
@@ -1218,6 +1227,7 @@
     <string name="player_queue_empty_title">La file d\'attente est vide</string>
     <string name="player_queue_place">%1$s sur %2$d</string>
     <string name="player_radio">Radio</string>
+    <string name="player_rating_failed">Impossible de noter « %1$s » : %2$s</string>
     <string name="player_refresh_songs">Changer les titres</string>
     <string name="player_remove">Retirer</string>
     <string name="player_remove_from_queue">Retirer de la file</string>
@@ -1477,7 +1487,9 @@
     <string name="settings_advanced_volume">Volume</string>
     <string name="settings_common_copied">Copié</string>
     <string name="settings_common_copy">Copier</string>
+    <string name="settings_common_not_saved">Non enregistré.</string>
     <string name="settings_desktop_offline">Désactivez « Hors ligne uniquement » pour modifier votre compte.</string>
+    <string name="settings_desktop_shares_offline_hint">Désactivez « Hors ligne uniquement » pour modifier ce paramètre.</string>
     <string name="settings_discovery_expires_after_label">Jours pour choisir</string>
     <string name="settings_discovery_invalid_name">Saisissez un nom de playlist de 1 à 255 caractères.</string>
     <string name="settings_discovery_last_mix">Pour arrêter tous les mix, désactivez les mix Découverte.</string>
@@ -1543,6 +1555,9 @@
     <string name="settings_save">Enregistrer</string>
     <string name="settings_scope_account">Votre compte</string>
     <string name="settings_scope_device">Cet appareil</string>
+    <string name="settings_sharing_auto_delete_desc">La synchronisation des notes peut supprimer définitivement des fichiers, y compris les titres que vous avez déjà notés une étoile. Vos propres favoris peuvent être concernés.</string>
+    <string name="settings_sharing_auto_delete_protected">Un titre est gardé tant qu’un autre auditeur l’a dans ses favoris ou dans une playlist classique, ou l’a noté plus d’une étoile.</string>
+    <string name="settings_sharing_auto_delete_title">Supprimer les titres de ma bibliothèque que je note une étoile</string>
     <string name="settings_tab_account">Compte</string>
     <string name="settings_tab_advanced">Avancé</string>
     <string name="settings_tab_connections">Connexions</string>
@@ -1593,6 +1608,9 @@
         <item quantity="one">%1$d titre n’a pas été retiré</item>
         <item quantity="other">%1$d titres n’ont pas été retirés</item>
     </plurals>
+    <string name="undo_one_star">Une étoile pour %1$s. Le fichier peut être supprimé à la synchro.</string>
+    <string name="undo_one_star_link">Suppression à une étoile</string>
+    <string name="undo_one_star_unknown">Une étoile pour %1$s. Le fichier peut être supprimé si la suppression à une étoile est activée.</string>
     <string name="undo_restored">« %1$s » rétabli</string>
     <string name="undo_unfavorited">Retiré des favoris : %1$s</string>
     <string name="vibe_energy_and_up">%1$s et plus</string>

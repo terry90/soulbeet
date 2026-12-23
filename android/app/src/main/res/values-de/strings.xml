@@ -44,7 +44,7 @@
     <string name="android_common_queued">Eingereiht</string>
     <string name="android_common_refresh">Aktualisieren</string>
     <string name="android_common_reset">Zurücksetzen</string>
-    <string name="android_common_retry">Wiederholen</string>
+    <string name="android_common_retry">Erneut versuchen</string>
     <string name="android_common_save">Speichern</string>
     <string name="android_common_save_changes">Änderungen speichern</string>
     <string name="android_common_share">Teilen</string>
@@ -563,7 +563,9 @@
     <string name="android_settings_auto_controls">Schnellzugriff in Android Auto</string>
     <string name="android_settings_auto_controls_sub">„1★ &amp; weiter“ kann den Titel löschen, wenn das Löschen bei einem Stern eingeschaltet ist. Bei einem neuen Tipp heißt diese Taste „Verwerfen“. Im Auto, in der Benachrichtigung und im Widget gibt es kein Rückgängig.</string>
     <string name="android_settings_auto_download">Automatische Downloads</string>
+    <string name="android_settings_auto_drop_warning">Bei einem neuen Tipp heißt diese Taste „Verwerfen“. Auch dort gibt es kein Rückgängig.</string>
     <string name="android_settings_auto_one_star">1★ &amp; weiter</string>
+    <string name="android_settings_auto_one_star_warning">„1★ &amp; weiter“ kann den Titel löschen, wenn „Löschen bei einem Stern“ eingeschaltet ist. Im Auto und in der Benachrichtigung gibt es kein Rückgängig.</string>
     <string name="android_settings_auto_track_radio">Titel-Radio</string>
     <string name="android_settings_autopin_drive">Auto-Mix</string>
     <string name="android_settings_autopin_drive_sub">Hält deinen täglichen Auto-Mix offline bereit</string>
@@ -888,6 +890,11 @@
     <string name="dashboard_no_genres_yet">Noch keine Genre-Tags</string>
     <string name="dashboard_no_plays_yet">Noch keine Wiedergaben</string>
     <string name="dashboard_no_track_plays">Noch kein Titel-Wiedergabeverlauf.</string>
+    <string name="dashboard_one_star_checking">Löschen bei einem Stern wird geprüft…</string>
+    <string name="dashboard_one_star_manage">Verwalten</string>
+    <string name="dashboard_one_star_off">Löschen bei einem Stern ist aus</string>
+    <string name="dashboard_one_star_on">Löschen bei einem Stern ist &lt;strong&gt;an&lt;/strong&gt;</string>
+    <string name="dashboard_one_star_unknown">Löscheinstellung ließ sich nicht prüfen</string>
     <string name="dashboard_rated_unrated">%1$s bewertet · %2$s unbewertet</string>
     <string name="dashboard_rating_dist">Bewertungsverteilung</string>
     <string name="dashboard_rating_health">Bewertungsstatus</string>
@@ -1058,6 +1065,7 @@
     <string name="errors_code_unknown_handle">Die angeforderte Referenz ist unbekannt.</string>
     <string name="errors_invalid_credentials">Ungültiger Benutzername oder falsches Passwort</string>
     <string name="errors_permission_denied">Du hast keine Berechtigung für diese Aktion.</string>
+    <string name="errors_server_status">Serverfehler (%1$s). Versuch es erneut.</string>
     <string name="errors_server_unreachable">Der Server ist nicht erreichbar. Prüfe deine Verbindung.</string>
     <string name="errors_session_expired">Sitzung abgelaufen. Bitte melde dich erneut an.</string>
     <string name="errors_sso_failed">Single Sign-On hat nicht geklappt. Versuch es erneut oder mit Passwort.</string>
@@ -1073,6 +1081,7 @@
     <string name="guard_checking_file">Mediathekdatei wird geprüft...</string>
     <string name="guard_checking_file_body">Dateistatus und Playlists werden geprüft...</string>
     <string name="guard_hide_from_mixes">Aus Mixen ausblenden</string>
+    <string name="guard_one_star_may_delete">Solange das Löschen bei einem Stern an ist, können Songs mit 1 Stern gelöscht werden, sobald kein anderer Hörer sie mehr schützt.</string>
     <string name="guard_protected_body">Der Song bleibt in der Mediathek. Du entfernst ihn aus deinen Favoriten und bewertest ihn mit 1 Stern.</string>
     <string name="library_added_to_playlist_toast">Zu „%1$s“ hinzugefügt</string>
     <plurals name="library_album_count">
@@ -1218,6 +1227,7 @@
     <string name="player_queue_empty_title">Warteschlange ist leer</string>
     <string name="player_queue_place">%1$s von %2$d</string>
     <string name="player_radio">Radio</string>
+    <string name="player_rating_failed">„%1$s“ konnte nicht bewertet werden: %2$s</string>
     <string name="player_refresh_songs">Neue Titel suchen</string>
     <string name="player_remove">Entfernen</string>
     <string name="player_remove_from_queue">Aus Warteschlange entfernen</string>
@@ -1477,7 +1487,9 @@
     <string name="settings_advanced_volume">Lautstärke</string>
     <string name="settings_common_copied">Kopiert</string>
     <string name="settings_common_copy">Kopieren</string>
+    <string name="settings_common_not_saved">Nicht gespeichert.</string>
     <string name="settings_desktop_offline">Deaktiviere den Nur-Offline-Modus, um dein Konto zu bearbeiten.</string>
+    <string name="settings_desktop_shares_offline_hint">Deaktiviere den Nur-Offline-Modus, um diese Einstellung zu ändern.</string>
     <string name="settings_discovery_expires_after_label">Tage zum Anhören</string>
     <string name="settings_discovery_invalid_name">Gib einen Playlist-Namen mit 1 bis 255 Zeichen ein.</string>
     <string name="settings_discovery_last_mix">Deaktiviere „Entdecken-Mixe“, um alle Mixe zu stoppen.</string>
@@ -1543,6 +1555,9 @@
     <string name="settings_save">Speichern</string>
     <string name="settings_scope_account">Dein Konto</string>
     <string name="settings_scope_device">Dieses Gerät</string>
+    <string name="settings_sharing_auto_delete_desc">Beim Abgleich der Bewertungen können Dateien endgültig gelöscht werden, auch von Titeln, die schon einen Stern von dir haben. Es kann auch deine eigenen Favoriten treffen.</string>
+    <string name="settings_sharing_auto_delete_protected">Ein Titel bleibt, solange ihn jemand anderes als Favorit oder in einer normalen Playlist hat oder mit mehr als einem Stern bewertet hat.</string>
+    <string name="settings_sharing_auto_delete_title">Titel aus meiner Mediathek löschen, die ich mit einem Stern bewerte</string>
     <string name="settings_tab_account">Konto</string>
     <string name="settings_tab_advanced">Erweitert</string>
     <string name="settings_tab_connections">Verbindungen</string>
@@ -1593,6 +1608,9 @@
         <item quantity="one">%1$d Titel wurde nicht entfernt</item>
         <item quantity="other">%1$d Titel wurden nicht entfernt</item>
     </plurals>
+    <string name="undo_one_star">Ein Stern für %1$s. Die Datei kann beim Abgleich gelöscht werden.</string>
+    <string name="undo_one_star_link">Löschen bei einem Stern</string>
+    <string name="undo_one_star_unknown">Ein Stern für %1$s. Die Datei kann gelöscht werden, falls das Löschen bei einem Stern an ist.</string>
     <string name="undo_restored">„%1$s“ wiederhergestellt</string>
     <string name="undo_unfavorited">Favorit entfernt: %1$s</string>
     <string name="vibe_energy_and_up">Ab %1$s</string>

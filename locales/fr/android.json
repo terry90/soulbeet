@@ -563,6 +563,8 @@
   "android_settings_clear_unpinned": "Effacer les titres temporaires",
   "android_settings_auto_controls": "Raccourci Android Auto",
   "android_settings_auto_controls_sub": "« 1★ et passer » peut supprimer le titre si la suppression à une étoile est activée. Sur un nouveau titre, ce bouton devient « Ignorer ». Aucune annulation dans la voiture, la notification ou le widget.",
+  "android_settings_auto_one_star_warning": "« 1★ et ignorer » peut supprimer le titre quand la suppression à une étoile est activée. Pas d'annulation possible en voiture ni dans la notification.",
+  "android_settings_auto_drop_warning": "Sur un nouveau titre à trier, ce bouton devient « Ignorer », lui aussi sans annulation.",
   "android_settings_auto_one_star": "1★ et passer",
   "android_settings_auto_track_radio": "Radio du titre",
   "android_settings_accept_shares": "Recevoir la musique partagée",

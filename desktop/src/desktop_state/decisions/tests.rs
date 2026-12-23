@@ -31,11 +31,17 @@ const EMPTY_LIBRARY: &str = r#"{"subsonic-response":{"status":"ok","artists":{},
 /// What Soulbeet itself says when it will not do something.
 const OWN_ERROR: &str = r#"{"message":"No","code":409,"data":{"ServerError":{"message":"No","code":409,"details":{"code":"navidrome_refused","stage":"library_check","message":"No","retry":"not_retryable"}}}}"#;
 
+/// Soulbeet answers with 409 that its music server is silent.
+const NAVIDROME_SILENT: u16 = 1409;
+const SILENT_ERROR: &str = r#"{"message":"No","code":409,"data":{"ServerError":{"message":"No","code":409,"details":{"code":"navidrome_unreachable","stage":"library_check","message":"No","retry":"same_source_later"}}}}"#;
+
 /// Answers every decision with the next status, and with 200 when none is left. 404 and 409 are
 /// its own answers. Its music server has no songs.
 #[derive(Clone)]
 struct Server {
     answers: Arc<Mutex<VecDeque<u16>>>,
+    /// The decisions it was asked for.
+    asked: Arc<Mutex<Vec<String>>>,
     /// The check of a song named "slow" waits for the first and tells the second.
     slow_may_answer: Arc<Semaphore>,
     slow_answered: Arc<Semaphore>,
@@ -57,8 +63,14 @@ impl Server {
                         server.slow_may_answer.acquire().await.unwrap().forget();
                     }
                     let (status, body) = if request.starts_with("POST /api/curation") {
+                        let path = request.split(' ').nth(1).unwrap_or_default();
+                        server.asked.lock().unwrap().push(path.into());
                         let status = server.answers.lock().unwrap().pop_front().unwrap_or(200);
-                        (status, if matches!(status, 404 | 409) { OWN_ERROR } else { "{}" })
+                        match status {
+                            NAVIDROME_SILENT => (409, SILENT_ERROR),
+                            404 | 409 => (status, OWN_ERROR),
+                            _ => (status, "{}"),
+                        }
                     } else if request.starts_with("GET /rest/") {
                         (200, EMPTY_LIBRARY)
                     } else {
@@ -118,6 +130,7 @@ impl Desk {
         let dir = Rc::new(tempfile::tempdir().unwrap());
         let server = Server {
             answers: Arc::default(),
+            asked: Arc::default(),
             slow_may_answer: Arc::new(Semaphore::new(0)),
             slow_answered: Arc::new(Semaphore::new(0)),
         };
@@ -352,6 +365,70 @@ async fn a_keep_that_is_refused_later_gives_only_the_decision_back() {
     assert!(desk.picks().await.is_empty());
     assert_eq!(desk.core.pending_outbox().await.unwrap(), []);
     assert_eq!(desk.notices, [NOT_KEPT]);
+}
+
+#[tokio::test]
+async fn a_keep_waits_while_navidrome_is_silent_and_goes_out_when_it_answers() {
+    let mut desk = Desk::new().await;
+    let pick = desk.picks().await.remove(0);
+    desk.shows(&pick);
+    desk.answers(&[NAVIDROME_SILENT, NAVIDROME_SILENT]);
+    desk.with(|studio, player| studio.decide(player, pick, SongDecision::Keep));
+    desk.settle().await;
+    desk.send_again().await;
+    assert_eq!(desk.failed(), (0, 0));
+    assert_eq!(desk.core.pending_outbox().await.unwrap().len(), 1);
+    assert!(desk.shown().iter().all(|shown| !shown.is_discovery));
+    assert_eq!(desk.notices, [""; 0]);
+
+    desk.send_again().await;
+    assert_eq!(desk.core.pending_outbox().await.unwrap(), []);
+    assert_eq!(*desk.server.asked.lock().unwrap(), ["/api/curation/keep"; 3]);
+    assert!(desk.picks().await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_out_sends_the_heart_that_waits_and_never_the_one_star() {
+    let mut desk = Desk::new().await;
+    sqlx::query("UPDATE tracks SET starred = 1, starred_at = 77 WHERE id = ?")
+        .bind(OWN)
+        .execute(desk.core.pool())
+        .await
+        .unwrap();
+    let own = PlayerTrack { starred: true, ..own_song() };
+    desk.shows(&own);
+    desk.with(|studio, player| studio.star_among_favorites(player, own.clone(), false));
+    desk.with(|studio, player| studio.rate_track(player, own, 1));
+    desk.settle().await;
+    assert_eq!((desk.shown()[0].rating, desk.shown()[0].starred), (1, false));
+    assert_eq!(*desk.server.asked.lock().unwrap(), [""; 0]);
+    desk.with(|studio, player| studio.disconnect_server(player));
+    desk.settle().await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    desk.settle().await;
+    let asked = desk.server.asked.lock().unwrap().clone();
+    assert_eq!(asked, ["/api/curation/star"]);
+    let waits = desk.core.pending_outbox().await.unwrap();
+    assert!(waits.iter().all(|row| row.kind != "rate"));
+}
+
+/// The other device has never heard of the star, and neither has the library here.
+#[tokio::test]
+async fn a_one_star_that_waits_for_undo_stays_whatever_another_device_tells() {
+    let mut desk = Desk::new().await;
+    let own = own_song();
+    desk.shows(&own);
+    desk.with(|studio, player| {
+        player.state_signal().write().remote_device_id = Some("phone".into());
+        studio.rate_track(player, own, 1);
+        studio.look_up_curation(player, vec![OWN.into()]);
+    });
+    desk.settle().await;
+    assert_eq!(desk.shown()[0].rating, 1);
+    let mut told = [PlayerTrack { rating: 4, ..own_song() }];
+    desk.with(|studio, _| studio.show_waiting_ratings(told.iter_mut()));
+    assert_eq!(told[0].rating, 1);
+    assert_eq!(desk.core.pending_outbox().await.unwrap(), []);
 }
 
 /// It says nothing about the song.

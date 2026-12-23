@@ -252,7 +252,7 @@ On shared Navidrome servers, deleting or dropping a library track runs the Multi
 
 Sometimes the server gives no clear answer, for example when a proxy stops waiting during a long deletion. Soulbeet then checks the album several times for about a minute and says so in the dialog. It never sends the deletion a second time by itself. If the album is still there after that, a message says so, and you can delete it again.
 
-When you choose **Hide from my mixes**, the music stays in the library for everyone. Soulbeet removes the song from your favorites and sets your rating to one star. If you hide an album, this applies to every song on it.
+When you choose **Hide from my mixes**, the music stays in the library for everyone. Soulbeet removes the song from your favorites and sets your rating to one star. If you hide an album, this applies to every song on it. While [one-star deletion](discovery.md#one-star-deletion) is on, a rating sync can delete hidden songs like any other song you rated one star.
 
 ## Native Desktop App (Linux, macOS & Windows)
 

@@ -626,7 +626,7 @@ pub async fn curation_keep(req: KeepTrackRequest) -> Result<CurationResult, Serv
     }
     let guard = Guard::live();
     let effects: Arc<dyn DiscoveryEffects> = Arc::new(LiveDiscovery);
-    let result = keep_track_in(&guard, &LiveCurationNavidrome, &effects, &IMPORT_QUEUE, &auth.0, &req)
+    let result = keep_track_in(&guard, &LiveCurationNavidrome(&ServerNavidrome), &effects, &IMPORT_QUEUE, &auth.0, &req)
         .await
         .map_err(failure_error)?;
     if let Some(key) = idempotency_key {
@@ -647,7 +647,7 @@ pub async fn curation_star(req: StarTrackRequest) -> Result<CurationResult, Serv
     }
     let guard = Guard::live();
     let effects: Arc<dyn DiscoveryEffects> = Arc::new(LiveDiscovery);
-    let result = star_track_in(&guard, &LiveCurationNavidrome, &effects, &IMPORT_QUEUE, &auth.0, &req)
+    let result = star_track_in(&guard, &LiveCurationNavidrome(&ServerNavidrome), &effects, &IMPORT_QUEUE, &auth.0, &req)
         .await
         .map_err(failure_error)?;
     if let Some(key) = idempotency_key {
@@ -668,7 +668,7 @@ pub async fn curation_rate(req: RateTrackRequest) -> Result<CurationResult, Serv
     }
     let guard = Guard::live();
     let effects: Arc<dyn DiscoveryEffects> = Arc::new(LiveDiscovery);
-    let result = rate_track_in(&guard, &LiveCurationNavidrome, &effects, &IMPORT_QUEUE, &auth.0, &req)
+    let result = rate_track_in(&guard, &LiveCurationNavidrome(&ServerNavidrome), &effects, &IMPORT_QUEUE, &auth.0, &req)
         .await
         .map_err(failure_error)?;
     if let Some(key) = idempotency_key {
@@ -689,7 +689,7 @@ pub async fn curation_drop(req: DropTrackRequest) -> Result<CurationResult, Serv
     }
     let guard = Guard::live();
     let outcome =
-        drop_track_with_outcome_in(&guard, &LiveCurationNavidrome, &IMPORT_QUEUE, &auth.0, &req)
+        drop_track_with_outcome_in(&guard, &LiveCurationNavidrome(&ServerNavidrome), &IMPORT_QUEUE, &auth.0, &req)
             .await
             .map_err(failure_error)?;
     if outcome.result.deleted_from_disk {
@@ -720,7 +720,7 @@ pub async fn curation_album_guard_preview(
     album_id: String,
 ) -> Result<AlbumDeleteGuardPreview, ServerFnError> {
     let guard = Guard::live();
-    album_guard_preview_in(&guard, &LiveCurationNavidrome, &auth.0, &album_id)
+    album_guard_preview_in(&guard, &LiveCurationNavidrome(&ServerNavidrome), &auth.0, &album_id)
         .await
         .map_err(failure_error)
 }
@@ -741,7 +741,7 @@ pub async fn curation_drop_album(
     let guard = Guard::live();
     let outcome = drop_album_with_outcome_in(
         &guard,
-        &LiveCurationNavidrome,
+        &LiveCurationNavidrome(&ServerNavidrome),
         &IMPORT_QUEUE,
         &auth.0,
         &req,

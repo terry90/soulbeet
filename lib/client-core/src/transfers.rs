@@ -36,6 +36,7 @@ use url::Url;
 use crate::connect::http_to_ws_url;
 use crate::error::{CoreError, CoreResult};
 use crate::models::SoulbeetAuth;
+use crate::one_star::OneStarRule;
 
 const INITIAL_RECONNECT_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_RECONNECT_BACKOFF: Duration = Duration::from_secs(30);
@@ -168,6 +169,7 @@ pub enum TransferEvent {
 struct TransfersInner {
     /// Whose downloads these are.
     account: Option<SoulbeetAuth>,
+    one_star: Arc<OneStarRule>,
     connected: bool,
     /// Asked to stay away from the server. Its rows are kept, but nobody sees them.
     is_offline: bool,
@@ -177,6 +179,15 @@ struct TransfersInner {
 }
 
 impl TransfersInner {
+    /// Forgets the downloads. The rule about one star is the one the whole app asks, so it stays.
+    fn start_over(&mut self, account: Option<SoulbeetAuth>) {
+        *self = Self {
+            account,
+            one_star: self.one_star.clone(),
+            ..Self::default()
+        };
+    }
+
     fn snapshot(&mut self) -> TransferSnapshot {
         if self.is_offline {
             return TransferSnapshot::default();
@@ -216,6 +227,7 @@ pub struct TransfersClient {
     cancel_tx: Arc<StdMutex<Option<watch::Sender<bool>>>>,
     conn_gen: Arc<AtomicU64>,
     connect_op_lock: TokioMutex<()>,
+    one_star: Arc<OneStarRule>,
 }
 
 impl TransfersClient {
@@ -237,7 +249,18 @@ impl TransfersClient {
             cancel_tx: Arc::new(StdMutex::new(None)),
             conn_gen: Arc::new(AtomicU64::new(0)),
             connect_op_lock: TokioMutex::new(()),
+            one_star: Arc::default(),
         }
+    }
+
+    /// Learns here whether a change of this setting would be heard of.
+    pub(crate) fn with_one_star(mut self, one_star: Arc<OneStarRule>) -> Self {
+        self.inner = Arc::new(RwLock::new(TransfersInner {
+            one_star: one_star.clone(),
+            ..Default::default()
+        }));
+        self.one_star = one_star;
+        self
     }
 
     pub fn subscribe_snapshot(&self) -> watch::Receiver<TransferSnapshot> {
@@ -281,10 +304,7 @@ impl TransfersClient {
             let mut st = self.inner.write().await;
             // The server sends only what is not over, so the rest stays for the same account.
             if st.account != account {
-                *st = TransfersInner {
-                    account,
-                    ..TransfersInner::default()
-                };
+                st.start_over(account);
             }
             st.connected = false;
             st.is_offline = false;
@@ -323,6 +343,7 @@ impl TransfersClient {
         let snapshot_tx = self.snapshot_tx.clone();
         let events_tx = self.events_tx.clone();
         let conn_gen = self.conn_gen.clone();
+        let one_star = self.one_star.clone();
 
         let had_initial_failure = initial_conn.is_none();
         let supervisor_task = tokio::spawn(async move {
@@ -397,6 +418,7 @@ impl TransfersClient {
                     &mut cancel_rx,
                 )
                 .await;
+                one_star.line_lost(gen);
 
                 if conn_gen.load(Ordering::SeqCst) == gen {
                     let snap = {
@@ -452,7 +474,7 @@ impl TransfersClient {
         let _op_guard = self.connect_op_lock.lock().await;
         self.abort_sync();
         let mut st = self.inner.write().await;
-        *st = TransfersInner::default();
+        st.start_over(None);
         let _ = self.snapshot_tx.send(st.snapshot());
     }
 
@@ -462,6 +484,7 @@ impl TransfersClient {
     /// `connected = false` without touching a newer `connect()` session.
     pub(crate) fn abort_sync(&self) -> u64 {
         let gen = self.conn_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        self.one_star.lines_ended(gen);
         {
             let mut guard = self
                 .cancel_tx
@@ -934,6 +957,7 @@ async fn run_single_connection(
     events_tx: &broadcast::Sender<TransferEvent>,
     cancel_rx: &mut watch::Receiver<bool>,
 ) {
+    let one_star = inner.read().await.one_star.clone();
     let (mut ws_sink, mut ws_source) = ws_stream.split();
     let mut ping_ticker = tokio::time::interval(PING_INTERVAL);
     ping_ticker.tick().await;
@@ -971,6 +995,7 @@ async fn run_single_connection(
                 read_deadline
                     .as_mut()
                     .reset(Instant::now() + READ_LIVENESS_TIMEOUT);
+                one_star.line_heard(gen);
                 match msg {
                     Message::Ping(payload) => {
                         let _ = tokio::time::timeout(
@@ -1116,6 +1141,7 @@ async fn handle_download_event(
                 st.snapshot()
             };
             let _ = snapshot_tx.send(snap);
+            inner.read().await.one_star.line_opened(gen);
             let _ = events_tx.send(TransferEvent::RevisionsSync {
                 server_epoch,
                 revisions,
@@ -1127,6 +1153,9 @@ async fn handle_download_event(
             curation_patch,
             resource_id,
         } => {
+            if domain == StateDomain::Settings {
+                inner.read().await.one_star.may_have_changed();
+            }
             let _ = events_tx.send(TransferEvent::DomainChanged {
                 domain,
                 rev,
@@ -1565,6 +1594,90 @@ mod tests {
             Some(SoulbeetAuth::SessionCookie("fresh-session-jwt-456".into()))
         );
 
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn off_is_known_only_while_the_line_is_open_and_nothing_was_told_since() {
+        fn hello() -> DownloadEvent {
+            DownloadEvent::Hello {
+                build_id: "b".into(),
+                server_epoch: "e".into(),
+                revisions: DomainRevisions::default(),
+                checks_library: true,
+            }
+        }
+        let (say, _) = broadcast::channel::<Option<DownloadEvent>>(8);
+        let app = Router::new().route(
+            "/api/downloads/updates",
+            get({
+                let say = say.clone();
+                move |ws: WebSocketUpgrade| async move {
+                    let mut said = say.subscribe();
+                    ws.on_upgrade(move |mut socket: WebSocket| async move {
+                        while let Ok(Some(event)) = said.recv().await {
+                            let text = serde_json::to_string(&event).unwrap();
+                            let _ = socket.send(AxumWsMsg::Text(text.into())).await;
+                        }
+                    })
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let rule = Arc::new(OneStarRule::default());
+        let account = Arc::new(RwLock::new(Some(SoulbeetAuth::Bearer("first".into()))));
+        let client = TransfersClient::new(
+            crate::test_http_client(),
+            Some(format!("http://{addr}")),
+            account.clone(),
+        )
+        .with_one_star(rule.clone());
+        let mut events = client.subscribe_events();
+        let read_off = || rule.answered(rule.ask(), "u1", Some(false));
+        client.connect().await.unwrap();
+        read_off();
+        assert_eq!(rule.known(), None, "the server has not greeted yet");
+
+        say.send(Some(hello())).unwrap();
+        assert!(matches!(events.recv().await, Ok(TransferEvent::RevisionsSync { .. })));
+        assert_eq!(rule.known(), None, "read before the greeting");
+        read_off();
+        assert_eq!(rule.known(), Some(false));
+
+        say.send(Some(DownloadEvent::DomainChanged {
+            domain: StateDomain::Settings,
+            rev: 1,
+            curation_patch: None,
+            resource_id: None,
+        }))
+        .unwrap();
+        assert!(matches!(events.recv().await, Ok(TransferEvent::DomainChanged { .. })));
+        assert_eq!(rule.known(), None);
+        read_off();
+        assert_eq!(rule.known(), Some(false));
+
+        say.send(None).unwrap();
+        let down = async {
+            while rule.known().is_some() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let down = tokio::time::timeout(Duration::from_secs(5), down).await;
+        assert!(down.is_ok(), "the line is down");
+
+        // Signed out and in again as somebody else.
+        client.disconnect().await;
+        *account.write().await = Some(SoulbeetAuth::Bearer("other".into()));
+        client.connect().await.unwrap();
+        say.send(Some(hello())).unwrap();
+        while !matches!(events.recv().await, Ok(TransferEvent::RevisionsSync { .. })) {}
+        read_off();
+        assert_eq!(rule.known(), Some(false), "the new line tells about changes too");
+        client.disconnect().await;
         server.abort();
     }
 

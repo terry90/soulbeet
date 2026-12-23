@@ -561,7 +561,7 @@ pub(super) fn AdvancedPanel(#[props(default)] focus: Option<SettingsFocus>) -> E
                                                 Volume => rsx! { audio::PlaybackAudioPanel {} },
                                                 Queue => rsx! { QueueEditor {} },
                                                 Ratings => rsx! { ui::settings::RatingsEditor {} },
-                                                Playback | Status | Mixes(_) => rsx! {},
+                                                Playback | Status | Mixes(_) | OneStar => rsx! {},
                                             }
                                         }
                                     }

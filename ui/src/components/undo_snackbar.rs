@@ -3,6 +3,7 @@ use std::rc::Rc;
 use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 
+use super::undo_warning::WarningSnackbar;
 use crate::{monotonic_ms, use_undo, NamedMessage, UndoNotice, UndoPlace, UNDO_MS};
 
 // With large letters Undo goes below the words before it leaves them no room.
@@ -181,6 +182,10 @@ fn UndoSnackbar(
 ) -> Element {
     let t = use_i18n();
     let elapsed = use_hook(|| notice.elapsed_ms(monotonic_ms()));
+    let host = use_undo();
+    if let Some(warning) = use_hook(|| host.warning(&notice.key)) {
+        return rsx! { WarningSnackbar { notice, warning, elapsed, on_undo } };
+    }
 
     rsx! {
         div {

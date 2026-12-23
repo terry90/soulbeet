@@ -78,6 +78,7 @@ mod decisions;
 mod hearts;
 mod history;
 pub(crate) mod lyrics;
+mod one_star;
 mod other_device;
 mod playlist_imports;
 mod recovery;
@@ -87,6 +88,7 @@ pub use collections::{Collections, OfflineCopy, PlaylistAddition};
 use collections::OfflineWork;
 use history::ScrobbleTracker;
 use other_device::ToldCuration;
+pub use one_star::{OneStar, OneStarSave};
 pub use playlist_imports::{use_import_service, ImportNotice};
 
 /// Authentication scheme persisted for Soulbeet server calls.
@@ -2762,6 +2764,7 @@ pub struct DesktopStudio {
     /// One look for refused changes at a time, so that each is told once.
     telling: Signal<Arc<tokio::sync::Mutex<()>>>,
     pub undo: ui::UndoHost,
+    pub one_star: OneStar,
     pub decisions: Decisions,
     pub discovery_generating: Signal<bool>,
     pub discovery_progress_label: Signal<Option<String>>,
@@ -5698,6 +5701,7 @@ impl DesktopStudio {
 
             let initial = snap_rx.borrow_and_update().clone();
             studio.transfers_snapshot.set(initial);
+            studio.one_star.check();
 
             let import_sync_gen = Arc::new(AtomicU64::new(0));
             let domain_sync_gen = Arc::new(AtomicU64::new(0));
@@ -5767,10 +5771,17 @@ impl DesktopStudio {
                         }
                         let snap = snap_rx.borrow_and_update().clone();
                         if *studio.transfers_snapshot.peek() != snap {
+                            let line = studio.transfers_snapshot.peek().connected;
+                            if snap.connected != line {
+                                studio.one_star.adopt();
+                            }
                             studio.transfers_snapshot.set(snap);
                         }
                     }
                     ev_res = ev_rx.recv() => {
+                        if one_star::settings_may_have_changed(&ev_res) {
+                            studio.one_star.check();
+                        }
                         match ev_res {
                             Ok(TransferEvent::Imported { title, .. }) => {
                                 if gen_arc.load(Ordering::SeqCst) != my_gen || core.is_offline_only() {
@@ -6000,6 +6011,8 @@ impl DesktopStudio {
                         }
                     }
                     _ = liveness_interval.tick() => {
+                        // A line that has gone silent does not tell about it.
+                        studio.one_star.adopt();
                         if first_answer {
                             let missed = silent_sync::missed_the_start(&studio.sync_status.peek());
                             first_answer = missed.is_none();
@@ -6355,97 +6368,6 @@ impl DesktopStudio {
         }
     }
 
-    pub fn rate_track(&mut self, player: PlayerContext, track: PlayerTrack, rating: u8) {
-        if self.says_device_is_away(player, &track) {
-            return;
-        }
-        let clamped = rating.min(5);
-        let prev_rating = track.rating;
-        let song_id = track.id.clone();
-        let disc_id = track.discovery_track_id.clone();
-        let title = track.title.clone();
-
-        // Pure 1-5 rating everywhere (never promotes or drops discovery tracks!)
-        player.state_signal().write().apply_curation_update(
-            &song_id,
-            None,
-            Some(clamped),
-            false,
-        );
-        {
-            let mut inspected = self.inspected_track.write();
-            if let Some(t) = inspected.as_mut() {
-                let matches = (!song_id.is_empty() && t.id == song_id)
-                    || (disc_id.is_some() && t.discovery_track_id == disc_id);
-                if matches {
-                    t.rating = clamped;
-                }
-            }
-        }
-        self.push_mini_snapshot(player);
-
-        let Some(core) = self.core.peek().clone() else {
-            player.state_signal().write().apply_curation_update(
-                &song_id,
-                None,
-                Some(prev_rating),
-                false,
-            );
-            {
-                let mut inspected = self.inspected_track.write();
-                if let Some(t) = inspected.as_mut() {
-                    let matches = (!song_id.is_empty() && t.id == song_id)
-                        || (disc_id.is_some() && t.discovery_track_id == disc_id);
-                    if matches {
-                        t.rating = prev_rating;
-                    }
-                }
-            }
-            self.push_mini_snapshot(player);
-            return;
-        };
-        let mut studio = *self;
-        spawn_studio_task(self.core, async move {
-            if !studio.is_current_core(&core) {
-                return;
-            }
-            let res = core
-                .enqueue_mutation(OutboxMutation::Rate {
-                    song_id: song_id.clone(),
-                    rating: clamped,
-                    discovery_track_id: disc_id.clone(),
-                })
-                .await;
-            if !studio.is_current_core(&core) {
-                return;
-            }
-            if let Err(err) = res {
-                player.state_signal().write().apply_curation_update(
-                    &song_id,
-                    None,
-                    Some(prev_rating),
-                    false,
-                );
-                {
-                    let mut inspected = studio.inspected_track.write();
-                    if let Some(t) = inspected.as_mut() {
-                        let matches = (!song_id.is_empty() && t.id == song_id)
-                            || (disc_id.is_some() && t.discovery_track_id == disc_id);
-                        if matches {
-                            t.rating = prev_rating;
-                        }
-                    }
-                }
-                studio.push_mini_snapshot(player);
-                let t = studio.settings_translator();
-                let reason = discard_error(t, &err);
-                studio.notices.show(t.player_rating_failed(&title, &reason));
-                return;
-            }
-            studio.finish_curation(&core).await;
-        });
-    }
-
     /// Hides the song and takes it out of the queue. The outbox gets it when Undo is over.
     fn remove_with_undo(&mut self, player: PlayerContext, track: PlayerTrack, removal: Removal) {
         let Some(core) = self.core.peek().clone() else {
@@ -6553,10 +6475,12 @@ impl DesktopStudio {
         }
     }
 
-    /// Without the songs whose Drop or deletion can still be undone or is on its way.
+    /// Without the songs whose Drop or deletion can still be undone or is on its way, and with the
+    /// stars that wait for Undo.
     pub fn without_leaving(self, mut tracks: Vec<PlayerTrack>) -> Vec<PlayerTrack> {
         let leaving = self.pending_drops.read();
         tracks.retain(|track| !leaving.leaves(track));
+        self.show_waiting_ratings(tracks.iter_mut());
         tracks
     }
 
@@ -8265,6 +8189,8 @@ impl DesktopStudio {
                 queue.iter_mut().chain(&mut current_track),
             );
             self.told_curation.set(told);
+            // The other device does not know the star that waits for Undo here.
+            self.show_waiting_ratings(queue.iter_mut().chain(&mut current_track));
             self.look_up_curation(player, unknown);
             for track in queue.iter_mut().chain(&mut current_track) {
                 self.decisions.settle(track);
@@ -8601,6 +8527,7 @@ impl DesktopStudio {
                     studio.kept_imports.clear();
                     withdraw_removals(studio.undo);
                     studio.undo.withdraw_group(UNDO_OFFLINE);
+                    studio.one_star.forget();
                     studio.pending_drops.set(PendingDropQueue::default());
                     studio.taken_out.write().clear();
                     studio.endless_sync.set(EndlessSync::Loading);
@@ -8723,6 +8650,8 @@ impl DesktopStudio {
         self.endless_settings_gen.peek().fetch_add(1, Ordering::SeqCst);
         let (account, left) = (self.account(), self.removal_file.peek().clone());
         let server = self.removal_server();
+        // One star that waits for Undo could delete a file, so it is not among what is sent now.
+        self.one_star.forget();
         let leaving = self.undo.leave();
         self.pending_drops.set(PendingDropQueue::default());
         self.taken_out.write().clear();
@@ -9240,7 +9169,14 @@ fn apply_desktop_remote_curation_patch(
         studio.decisions.end_kept(&[song_id.to_string()]);
     }
     let cleared_discovery = patch.kept == Some(true) || patch.dropped == Some(true);
-    let rating = patch.rating.map(|r| r.min(5));
+    if patch.dropped == Some(true) {
+        studio.one_star.ratings.forget(song_id);
+    }
+    // One star that waits for Undo is newer than what the server still has.
+    let rating = patch
+        .rating
+        .map(|r| r.min(5))
+        .filter(|rating| studio.one_star.ratings.reported(song_id, *rating));
 
     if patch.starred.is_some() || rating.is_some() || cleared_discovery {
         player.state_signal().write().apply_curation_update(
@@ -10323,6 +10259,7 @@ fn use_studio(
     let taken_out = use_signal(HashMap::new);
     let telling = use_signal(Default::default);
     let undo = ui::use_undo_host();
+    let one_star = one_star::use_one_star(core, undo);
     let decisions = ui::use_decisions_provider();
     let discovery_generating = use_signal(|| false);
     let discovery_progress_label = use_signal(|| None::<String>);
@@ -10452,6 +10389,7 @@ fn use_studio(
         taken_out,
         telling,
         undo,
+        one_star,
         decisions,
         discovery_generating,
         discovery_progress_label,
@@ -10645,6 +10583,12 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     )
     .with_queue_notices(notices, controlled_device_id);
     ui::use_queue_undo_host(player_ctx, studio.undo);
+    use_effect(move || {
+        let _ = offline_only();
+        if core.read().is_some() {
+            studio.one_star.check();
+        }
+    });
 
     // The desktop event loop exits with the last window. Drain the final SQLite
     // write here, including when Clear or a paused seek immediately preceded Close.

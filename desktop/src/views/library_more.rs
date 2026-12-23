@@ -78,6 +78,8 @@ pub(super) fn StatsPanel() -> Element {
     let t = use_i18n();
     let player = use_player();
     let mut studio = use_desktop_studio();
+    let ui::OpenOneStarDeletion(open_one_star) = use_context();
+    use_effect(move || studio.one_star.check());
     let waiting = use_waiting_songs();
     let mut again = use_signal(|| 0u32);
     let stats = use_resource(move || {
@@ -118,6 +120,9 @@ pub(super) fn StatsPanel() -> Element {
                     on_play_track: play,
                     on_refresh: move |()| again += 1,
                     refreshing,
+                    one_star: studio.one_star.shown(),
+                    on_check_one_star: move |()| studio.one_star.check(),
+                    on_manage_one_star: open_one_star,
                 }
             },
             Some(None) => rsx! {

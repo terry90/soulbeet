@@ -184,6 +184,7 @@ fun LibraryScreen(
     onTriggerSync: () -> Unit = {},
     onFindSong: () -> Unit = {},
     onRetryStats: () -> Unit = {},
+    onRetryOneStar: () -> Unit = {},
     onPlaySong: (songId: String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -685,7 +686,7 @@ fun LibraryScreen(
                 )
             }
 
-            LibraryCategory.STATS -> libraryStats(state, onRetryStats, onPlaySong)
+            LibraryCategory.STATS -> libraryStats(state, onRetryStats, onRetryOneStar, onPlaySong)
 
             LibraryCategory.DISCOVERY -> {
                 if (!isLibraryReady && state.triageDeck.isEmpty()) {

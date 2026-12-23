@@ -4,7 +4,7 @@ use dioxus::prelude::*;
 use shared::client::{AlbumDeleteGuardPreview, DeleteGuardPreview, ListenerProtectionKind};
 use soulbeet_i18n::{format as i18n_format, use_i18n, Locale, Translator};
 
-use crate::{ChangingWords, IconLoader, IconShieldAlert, IconTrash2, Modal};
+use crate::{ChangingWords, IconLoader, IconShieldAlert, IconTrash2, Modal, OneStarDeletion};
 
 /// Explicit modal decision mode derived from [`DeleteGuardPreview`] aligned with
 /// `api/src/core/curation.rs`.
@@ -186,6 +186,18 @@ fn GuardDialog(
     }
 }
 
+/// Follows what hiding does: the one star it gives can delete the song later on.
+#[component]
+fn OneStarMayDelete(one_star: OneStarDeletion) -> Element {
+    let t = use_i18n();
+    rsx! {
+        if one_star.may_delete() {
+            " "
+            span { class: "text-beet-text-primary", "{t.guard_one_star_may_delete()}" }
+        }
+    }
+}
+
 /// Accessible multi-listener deletion guard dialog powered by [`DeleteGuardPreview`].
 ///
 /// While the song is checked (`preview: None`) it offers nothing but `Cancel`, then one of the 4
@@ -197,6 +209,7 @@ fn GuardDialog(
 #[component]
 pub fn MultiListenerGuardModal(
     preview: Option<DeleteGuardPreview>,
+    one_star: OneStarDeletion,
     track_title: String,
     #[props(default)] track_artist: Option<String>,
     #[props(default)] busy: bool,
@@ -247,7 +260,7 @@ pub fn MultiListenerGuardModal(
             on_cancel,
 
             if let Some(preview) = preview {
-                SongGuardFindings { preview }
+                SongGuardFindings { preview, one_star }
             } else {
                 p { class: "text-beet-text-secondary", "{t.guard_checking_file_body()}" }
             }
@@ -256,7 +269,7 @@ pub fn MultiListenerGuardModal(
 }
 
 #[component]
-fn SongGuardFindings(preview: DeleteGuardPreview) -> Element {
+fn SongGuardFindings(preview: DeleteGuardPreview, one_star: OneStarDeletion) -> Element {
     let t = use_i18n();
     rsx! {
         match classify_guard_mode(&preview) {
@@ -285,6 +298,7 @@ fn SongGuardFindings(preview: DeleteGuardPreview) -> Element {
             GuardModalMode::ListenerProtected => rsx! {
                 p { class: "text-beet-text-secondary",
                     "{t.guard_protected_body()}"
+                    OneStarMayDelete { one_star }
                 }
                 ul {
                     class: "space-y-2",
@@ -532,6 +546,7 @@ pub fn deletion_failure_words(t: Translator, name: &str, reason: &str, still_the
 #[component]
 pub fn AlbumDeleteGuardModal(
     deletion: AlbumDeletion,
+    one_star: OneStarDeletion,
     on_confirm: EventHandler<()>,
     on_cancel: EventHandler<()>,
 ) -> Element {
@@ -599,7 +614,7 @@ pub fn AlbumDeleteGuardModal(
             if looking {
                 p { class: "text-beet-text-secondary", "{t.guard_album_still_checking()}" }
             } else if let Some(preview) = preview {
-                AlbumGuardFindings { preview }
+                AlbumGuardFindings { preview, one_star }
             } else {
                 p { class: "text-beet-text-secondary", "{t.guard_checking_album_body()}" }
             }
@@ -608,7 +623,7 @@ pub fn AlbumDeleteGuardModal(
 }
 
 #[component]
-fn AlbumGuardFindings(preview: AlbumDeleteGuardPreview) -> Element {
+fn AlbumGuardFindings(preview: AlbumDeleteGuardPreview, one_star: OneStarDeletion) -> Element {
     let t = use_i18n();
     let mode = classify_album_guard_mode(&preview);
     let removable = preview.deletable_tracks + preview.pending_discovery_tracks;
@@ -630,11 +645,15 @@ fn AlbumGuardFindings(preview: AlbumDeleteGuardPreview) -> Element {
                 AlbumGuardModalMode::PartialDelete => rsx! {
                     p { class: "text-beet-text-secondary",
                         "{t.guard_album_delete_partial_body(preview.total_tracks as u64, removable, &size_suffix)}"
+                        if preview.protected_tracks > 0 {
+                            OneStarMayDelete { one_star }
+                        }
                     }
                 },
                 AlbumGuardModalMode::ProtectAll => rsx! {
                     p { class: "text-beet-text-secondary",
                         "{t.guard_album_protected_body(preview.total_tracks as u64)}"
+                        OneStarMayDelete { one_star }
                     }
                 },
                 AlbumGuardModalMode::HardBlocked => rsx! {
@@ -764,6 +783,7 @@ mod tests {
                 rsx! {
                     MultiListenerGuardModal {
                         preview,
+                        one_star: OneStarDeletion::Off,
                         track_title: "Midnight City".to_string(),
                         track_artist: Some("M83".to_string()),
                         on_confirm: |_| {},
@@ -934,11 +954,66 @@ mod tests {
         assert_eq!(buttons(&html_checking), ["Cancel"]);
     }
 
+    #[test]
+    fn what_hides_songs_says_that_one_star_can_delete_them_unless_that_is_known_to_be_off() {
+        const SAID: &str = "While one-star deletion is on, songs with 1 star can be deleted";
+        let album = |deletable_tracks, protected_tracks| AlbumDeleteGuardPreview {
+            album_id: "al1".into(),
+            album_name: "Night Garden".into(),
+            artist: "Hollow Pines".into(),
+            total_tracks: 12,
+            deletable_tracks,
+            pending_discovery_tracks: 0,
+            protected_tracks,
+            hard_blocked_tracks: 0,
+            deletable_bytes: 0,
+            other_listeners: vec![],
+            own_playlists: vec![],
+            block_reasons: vec![],
+            tracks: vec![],
+        };
+        let song = DeleteGuardPreview {
+            song_id: "s1".into(),
+            is_pending_discovery: false,
+            discovery_track_id: None,
+            can_delete: false,
+            sole_owner: false,
+            other_listeners: vec![ListenerProtection {
+                kind: ListenerProtectionKind::OtherListenerMark,
+                summary: "Listener 2".into(),
+            }],
+            own_playlists: vec![],
+            block_reason: None,
+        };
+        let says = |found: Element| dioxus_ssr::render_element(found).contains(SAID);
+        for one_star in [
+            OneStarDeletion::On,
+            OneStarDeletion::Unknown,
+            OneStarDeletion::Checking,
+            OneStarDeletion::Off,
+        ] {
+            let may = one_star != OneStarDeletion::Off;
+            let preview = song.clone();
+            assert_eq!(says(rsx! { SongGuardFindings { preview, one_star } }), may, "{one_star:?}");
+            for (deletable, protected) in [(0, 12), (9, 3)] {
+                let preview = album(deletable, protected);
+                assert_eq!(says(rsx! { AlbumGuardFindings { preview, one_star } }), may, "{one_star:?}");
+            }
+            let preview = album(12, 0);
+            assert!(!says(rsx! { AlbumGuardFindings { preview, one_star } }), "nothing is hidden");
+        }
+    }
+
     fn render_deletion(preview: Option<AlbumDeleteGuardPreview>, step: DeletionStep) -> String {
         let mut dom = VirtualDom::new_with_props(
             |deletion: AlbumDeletion| {
                 rsx! {
-                    AlbumDeleteGuardModal { deletion, on_confirm: |_| {}, on_cancel: |_| {} }
+                    AlbumDeleteGuardModal {
+                        deletion,
+                        one_star: OneStarDeletion::Off,
+                        on_confirm: |_| {},
+                        on_cancel: |_| {},
+                    }
                 }
             },
             AlbumDeletion {

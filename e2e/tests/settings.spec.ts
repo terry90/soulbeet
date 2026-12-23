@@ -8,6 +8,7 @@ import {
   registerUser,
   shellPositions,
   uniqueUser,
+  untilDeletionCanBeTurnedOn,
   updateSettings,
   type TestUser,
 } from '../helpers/app.js';
@@ -330,7 +331,7 @@ test('one-star deletion stays visible and independent in all four ratings states
   const ratings = page.getByRole('switch', { name: 'Use ratings from other apps' });
   const deletion = page.getByRole('switch', { name: 'Delete library songs I rate one star' });
   await expect(page.getByRole('switch', { name: 'Accept shared music' })).toBeChecked();
-  await expect(deletion).toHaveAccessibleDescription(/Permanently deletes files/);
+  await expect(deletion).toHaveAccessibleDescription(/can permanently delete files/);
   await expect(deletion).not.toBeChecked();
   await expect(ratings).not.toBeChecked();
   for (const [control, sync, remove] of [
@@ -340,6 +341,7 @@ test('one-star deletion stays visible and independent in all four ratings states
     [deletion, true, true],
     [ratings, false, true],
   ] as const) {
+    if (control === deletion) await untilDeletionCanBeTurnedOn(deletion);
     expect(await save(control)).toMatchObject({
       external_rating_sync_enabled: sync,
       auto_delete_enabled: remove,
@@ -508,7 +510,8 @@ test('an older server cannot offer an unsupported preview history switch', async
   await expect(page.getByRole('switch', { name: 'Discovery mixes' })).toBeDisabled();
   await expect(page.getByRole('button', { name: historyLabel })).toHaveCount(0);
   await openLibraryTab(page);
-  await expect(page.getByRole('switch', { name: 'Delete library songs I rate one star' })).toBeDisabled();
+  // It is neither on nor off, so it is no switch yet.
+  await expect(page.getByRole('button', { name: 'Delete library songs I rate one star' })).toBeDisabled();
   expect(writes).toHaveLength(0);
 });
 

@@ -543,6 +543,9 @@
   .z-50 {
     z-index: 50;
   }
+  .z-\[1\] {
+    z-index: 1;
+  }
   .z-\[5\] {
     z-index: 5;
   }
@@ -581,6 +584,9 @@
   }
   .col-start-1 {
     grid-column-start: 1;
+  }
+  .col-start-2 {
+    grid-column-start: 2;
   }
   .row-start-1 {
     grid-row-start: 1;
@@ -731,6 +737,9 @@
   }
   .-mt-\[32px\] {
     margin-top: calc(32px * -1);
+  }
+  .-mt-px {
+    margin-top: -1px;
   }
   .mt-0\.5 {
     margin-top: calc(var(--spacing) * 0.5);
@@ -2106,6 +2115,10 @@
     --tw-translate-x: calc(var(--spacing) * 5);
     translate: var(--tw-translate-x) var(--tw-translate-y);
   }
+  .translate-x-\[10px\] {
+    --tw-translate-x: 10px;
+    translate: var(--tw-translate-x) var(--tw-translate-y);
+  }
   .translate-x-\[20px\] {
     --tw-translate-x: 20px;
     translate: var(--tw-translate-x) var(--tw-translate-y);
@@ -2290,6 +2303,9 @@
   }
   .grid-cols-\[minmax\(0\,1fr\)\] {
     grid-template-columns: minmax(0,1fr);
+  }
+  .grid-cols-\[minmax\(0\,1fr\)_auto\] {
+    grid-template-columns: minmax(0,1fr) auto;
   }
   .grid-cols-\[minmax\(0\,auto\)\] {
     grid-template-columns: minmax(0,auto);
@@ -2732,6 +2748,10 @@
   .rounded-xl {
     border-radius: var(--radius-xl);
   }
+  .rounded-t-\[8px\] {
+    border-top-left-radius: 8px;
+    border-top-right-radius: 8px;
+  }
   .rounded-t-\[11px\] {
     border-top-left-radius: 11px;
     border-top-right-radius: 11px;
@@ -2743,6 +2763,10 @@
   .rounded-t-\[16px\] {
     border-top-left-radius: 16px;
     border-top-right-radius: 16px;
+  }
+  .rounded-b-\[11px\] {
+    border-bottom-right-radius: 11px;
+    border-bottom-left-radius: 11px;
   }
   .rounded-b-\[12px\] {
     border-bottom-right-radius: 12px;
@@ -2912,6 +2936,9 @@
     @supports (color: color-mix(in lab, red, red)) {
       border-color: color-mix(in oklab, var(--color-beet-border-subtle) 70%, transparent);
     }
+  }
+  .border-beet-crimson-solid {
+    border-color: var(--color-beet-crimson-solid);
   }
   .border-beet-crimson-solid\/35 {
     border-color: color-mix(in srgb, #c81e4c 35%, transparent);
@@ -3960,6 +3987,9 @@
   .pb-12 {
     padding-bottom: calc(var(--spacing) * 12);
   }
+  .pb-\[2px\] {
+    padding-bottom: 2px;
+  }
   .pb-\[4px\] {
     padding-bottom: 4px;
   }
@@ -4046,9 +4076,6 @@
   }
   .pl-9 {
     padding-left: calc(var(--spacing) * 9);
-  }
-  .pl-14 {
-    padding-left: calc(var(--spacing) * 14);
   }
   .pl-15 {
     padding-left: calc(var(--spacing) * 15);
@@ -4711,6 +4738,16 @@
     outline-style: var(--tw-outline-style);
     outline-width: 1px;
   }
+  .outline-2 {
+    outline-style: var(--tw-outline-style);
+    outline-width: 2px;
+  }
+  .outline-offset-\[3px\] {
+    outline-offset: 3px;
+  }
+  .outline-beet-text-primary {
+    outline-color: var(--color-beet-text-primary);
+  }
   .blur {
     --tw-blur: blur(8px);
     filter: var(--tw-blur, ) var(--tw-brightness, ) var(--tw-contrast, ) var(--tw-grayscale, ) var(--tw-hue-rotate, ) var(--tw-invert, ) var(--tw-saturate, ) var(--tw-sepia, ) var(--tw-drop-shadow, );
@@ -4907,6 +4944,9 @@
     transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
     transition-duration: var(--tw-duration, var(--default-transition-duration));
   }
+  .delay-200 {
+    transition-delay: 200ms;
+  }
   .duration-75 {
     --tw-duration: 75ms;
     transition-duration: 75ms;
@@ -4934,6 +4974,9 @@
   .ease-out {
     --tw-ease: var(--ease-out);
     transition-timing-function: var(--ease-out);
+  }
+  .\[contain\:size\] {
+    contain: size;
   }
   .outline-none {
     --tw-outline-style: none;
@@ -5349,6 +5392,10 @@
     content: var(--tw-content);
     inset-block: 3px;
   }
+  .before\:top-1\/2::before {
+    content: var(--tw-content);
+    top: calc(1 / 2 * 100%);
+  }
   .before\:top-full::before {
     content: var(--tw-content);
     top: 100%;
@@ -5360,6 +5407,15 @@
   .before\:h-\[8px\]::before {
     content: var(--tw-content);
     height: 8px;
+  }
+  .before\:h-\[44px\]::before {
+    content: var(--tw-content);
+    height: 44px;
+  }
+  .before\:-translate-y-1\/2::before {
+    content: var(--tw-content);
+    --tw-translate-y: calc(calc(1 / 2 * 100%) * -1);
+    translate: var(--tw-translate-x) var(--tw-translate-y);
   }
   .before\:rounded-\[4px\]::before {
     content: var(--tw-content);
@@ -6330,8 +6386,17 @@
     .sm\:order-3 {
       order: 3;
     }
+    .sm\:col-span-1 {
+      grid-column: span 1 / span 1;
+    }
     .sm\:col-span-2 {
       grid-column: span 2 / span 2;
+    }
+    .sm\:row-span-2 {
+      grid-row: span 2 / span 2;
+    }
+    .sm\:row-start-2 {
+      grid-row-start: 2;
     }
     .sm\:-mx-5 {
       margin-inline: calc(var(--spacing) * -5);
@@ -6341,6 +6406,9 @@
     }
     .sm\:mx-6 {
       margin-inline: calc(var(--spacing) * 6);
+    }
+    .sm\:my-0 {
+      margin-block: 0px;
     }
     .sm\:-mt-0\.5 {
       margin-top: calc(var(--spacing) * -0.5);
@@ -6668,6 +6736,9 @@
     }
     .sm\:self-center {
       align-self: center;
+    }
+    .sm\:self-end {
+      align-self: flex-end;
     }
     .sm\:overflow-y-auto {
       overflow-y: auto;
@@ -7025,6 +7096,9 @@
     .md\:overflow-visible {
       overflow: visible;
     }
+    .md\:p-5 {
+      padding: calc(var(--spacing) * 5);
+    }
     .md\:p-\[16px\] {
       padding: 16px;
     }
@@ -7039,6 +7113,9 @@
     }
     .md\:px-3 {
       padding-inline: calc(var(--spacing) * 3);
+    }
+    .md\:px-5 {
+      padding-inline: calc(var(--spacing) * 5);
     }
     .md\:px-\[12px\] {
       padding-inline: 12px;
@@ -7055,6 +7132,9 @@
     .md\:py-0 {
       padding-block: 0px;
     }
+    .md\:pt-5 {
+      padding-top: calc(var(--spacing) * 5);
+    }
     .md\:pt-\[20px\] {
       padding-top: 20px;
     }
@@ -7066,6 +7146,9 @@
     }
     .md\:pb-0 {
       padding-bottom: 0px;
+    }
+    .md\:pb-\[8px\] {
+      padding-bottom: 8px;
     }
     .md\:pb-\[16px\] {
       padding-bottom: 16px;
@@ -8561,6 +8644,25 @@ body {
 @keyframes beet-wait-out {
   to {
     opacity: 0;
+  }
+}
+.beet-comes-late {
+  animation: beet-come-late 1ms 200ms both;
+}
+.beet-gives-way {
+  animation: beet-give-way 1ms 200ms both;
+}
+@keyframes beet-come-late {
+  from {
+    visibility: hidden;
+  }
+}
+@keyframes beet-give-way {
+  from {
+    visibility: visible;
+  }
+  to {
+    visibility: hidden;
   }
 }
 @keyframes beet-undo-arrive {

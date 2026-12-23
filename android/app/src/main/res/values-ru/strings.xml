@@ -599,7 +599,9 @@
     <string name="android_settings_auto_controls">Кнопка в Android Auto</string>
     <string name="android_settings_auto_controls_sub">«1★ и дальше» может удалить трек, если включено удаление по одной звезде. Для нового трека это кнопка «Убрать». В машине, уведомлении и виджете отменить нельзя.</string>
     <string name="android_settings_auto_download">Автозагрузка</string>
+    <string name="android_settings_auto_drop_warning">Для нового трека из рекомендаций это кнопка «Убрать», и отменить её там тоже нельзя.</string>
     <string name="android_settings_auto_one_star">1★ и дальше</string>
+    <string name="android_settings_auto_one_star_warning">«1★ и дальше» может удалить трек, если включено удаление за одну звезду. Отменить это в машине или в уведомлении нельзя.</string>
     <string name="android_settings_auto_track_radio">Радио по треку</string>
     <string name="android_settings_autopin_drive">Микс в дорогу</string>
     <string name="android_settings_autopin_drive_sub">Держать дорожный микс готовым офлайн</string>
@@ -930,6 +932,11 @@
     <string name="dashboard_no_genres_yet">Жанров пока нет</string>
     <string name="dashboard_no_plays_yet">Пока без прослушиваний</string>
     <string name="dashboard_no_track_plays">История прослушиваний треков пока пуста.</string>
+    <string name="dashboard_one_star_checking">Проверяем удаление за одну звезду…</string>
+    <string name="dashboard_one_star_manage">Настроить</string>
+    <string name="dashboard_one_star_off">Удаление за одну звезду выключено</string>
+    <string name="dashboard_one_star_on">Удаление за одну звезду &lt;strong&gt;включено&lt;/strong&gt;</string>
+    <string name="dashboard_one_star_unknown">Не удалось проверить удаление</string>
     <string name="dashboard_rated_unrated">%1$s с оценкой · %2$s без оценки</string>
     <string name="dashboard_rating_dist">Распределение оценок</string>
     <string name="dashboard_rating_health">Оценки треков</string>
@@ -1114,6 +1121,7 @@
     <string name="errors_code_unknown_handle">Указанная ссылка не найдена.</string>
     <string name="errors_invalid_credentials">Неверное имя пользователя или пароль</string>
     <string name="errors_permission_denied">У вас нет прав для этого действия.</string>
+    <string name="errors_server_status">Ошибка сервера (%1$s). Попробуйте ещё раз.</string>
     <string name="errors_server_unreachable">Не удалось подключиться к серверу. Проверьте соединение.</string>
     <string name="errors_session_expired">Сессия истекла. Войдите снова.</string>
     <string name="errors_sso_failed">Ошибка единого входа. Попробуйте ещё раз или войдите с паролем.</string>
@@ -1131,6 +1139,7 @@
     <string name="guard_checking_file">Проверка файла в медиатеке...</string>
     <string name="guard_checking_file_body">Проверка статуса файла и плейлистов...</string>
     <string name="guard_hide_from_mixes">Скрыть из миксов</string>
+    <string name="guard_one_star_may_delete">Пока включено удаление за одну звезду, треки с 1 звездой могут быть удалены, если их больше не защищают другие слушатели.</string>
     <string name="guard_protected_body">Трек останется в медиатеке. Вы уберёте его из избранного и поставите ему 1 звезду.</string>
     <string name="library_added_to_playlist_toast">Добавлено в «%1$s»</string>
     <plurals name="library_album_count">
@@ -1288,6 +1297,7 @@
     <string name="player_queue_empty_title">Очередь пуста</string>
     <string name="player_queue_place">%1$s из %2$d</string>
     <string name="player_radio">Радио</string>
+    <string name="player_rating_failed">Не удалось оценить «%1$s»: %2$s</string>
     <string name="player_refresh_songs">Подобрать другие</string>
     <string name="player_remove">Удалить</string>
     <string name="player_remove_from_queue">Убрать из очереди</string>
@@ -1621,7 +1631,9 @@
     <string name="settings_advanced_volume">Громкость</string>
     <string name="settings_common_copied">Скопировано</string>
     <string name="settings_common_copy">Копировать</string>
+    <string name="settings_common_not_saved">Не сохранено.</string>
     <string name="settings_desktop_offline">Чтобы изменить настройки аккаунта, выключите режим «Только офлайн».</string>
+    <string name="settings_desktop_shares_offline_hint">Чтобы изменить эту настройку, выключите режим «Только офлайн».</string>
     <string name="settings_discovery_expires_after_label">Дней на прослушивание</string>
     <string name="settings_discovery_invalid_name">Введите название плейлиста длиной от 1 до 255 символов.</string>
     <string name="settings_discovery_last_mix">Чтобы остановить все миксы, выключите «Миксы Обзора».</string>
@@ -1691,6 +1703,9 @@
     <string name="settings_save">Сохранить</string>
     <string name="settings_scope_account">Ваш аккаунт</string>
     <string name="settings_scope_device">Это устройство</string>
+    <string name="settings_sharing_auto_delete_desc">При синхронизации оценок файлы могут удаляться навсегда, в том числе у треков, которым вы уже поставили одну звезду. Это может коснуться и вашего избранного.</string>
+    <string name="settings_sharing_auto_delete_protected">Трек останется, пока он есть у другого слушателя в избранном или в обычном плейлисте либо оценён им выше одной звезды.</string>
+    <string name="settings_sharing_auto_delete_title">Удалять из медиатеки треки, которым я ставлю одну звезду</string>
     <string name="settings_tab_account">Аккаунт</string>
     <string name="settings_tab_advanced">Дополнительно</string>
     <string name="settings_tab_connections">Подключения</string>
@@ -1751,6 +1766,9 @@
         <item quantity="many">%1$d треков не убраны</item>
         <item quantity="other">%1$d трека не убраны</item>
     </plurals>
+    <string name="undo_one_star">Одна звезда для %1$s. Файл может быть удалён при синхронизации.</string>
+    <string name="undo_one_star_link">Удаление за одну звезду</string>
+    <string name="undo_one_star_unknown">Одна звезда для %1$s. Файл может быть удалён, если включено удаление за одну звезду.</string>
     <string name="undo_restored">Трек «%1$s» возвращён</string>
     <string name="undo_unfavorited">Убрано из избранного: %1$s</string>
     <string name="vibe_energy_and_up">%1$s и выше</string>

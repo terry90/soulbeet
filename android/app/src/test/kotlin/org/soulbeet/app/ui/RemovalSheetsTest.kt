@@ -9,6 +9,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertTextEquals
@@ -18,6 +19,7 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -136,7 +138,7 @@ class RemovalSheetsTest {
 
     private fun albumStays(font: Float = 1f, name: String? = null) = cancelStays(albumAnswers, font, name) { found ->
         AlbumDeleteGuardSheet(
-            AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", found),
+            AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", found), oneStarMayDelete = true,
             onDismiss = { done += "cancel" }, onConfirm = { done += "remove" },
         )
     }
@@ -147,7 +149,7 @@ class RemovalSheetsTest {
         compose.setContent {
             SoulbeetTheme {
                 AlbumDeleteGuardSheet(
-                    AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", album(deletable = 24), busy = busy.value),
+                    AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", album(deletable = 24), busy = busy.value), oneStarMayDelete = false,
                     onDismiss = { done += "leave" }, onConfirm = { done += "remove" },
                 )
             }
@@ -166,7 +168,7 @@ class RemovalSheetsTest {
     fun aDeletionWithoutAnAnswerSaysThatItIsStillBeingChecked() {
         val asked = AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", album(deletable = 12, protected = 9, blocked = 3), busy = true)
         val shown = mutableStateOf(asked)
-        compose.setContent { SoulbeetTheme { AlbumDeleteGuardSheet(shown.value, onDismiss = { done += "leave" }, onConfirm = {}) } }
+        compose.setContent { SoulbeetTheme { AlbumDeleteGuardSheet(shown.value, false, onDismiss = { done += "leave" }, onConfirm = {}) } }
         compose.focusSheet()
         fun places() = buttons().map { it.boundsInRoot }
         val before = places()
@@ -203,7 +205,7 @@ class RemovalSheetsTest {
         val song = mutableStateOf<SongRemovalUi?>(null)
         compose.setContent {
             SoulbeetTheme {
-                song.value?.let { MultiListenerGuardSheet(it, {}, {}) } ?: AlbumDeleteGuardSheet(album.value, {}, {})
+                song.value?.let { MultiListenerGuardSheet(it, false, {}, {}) } ?: AlbumDeleteGuardSheet(album.value, false, {}, {})
             }
         }
         compose.focusSheet()
@@ -279,7 +281,7 @@ class RemovalSheetsTest {
 
     private fun songStays(font: Float = 1f, name: String? = null) = cancelStays(songAnswers, font, name) { found ->
         MultiListenerGuardSheet(
-            SongRemovalUi("s1", "Cold Frame", "Hollow Pines", found),
+            SongRemovalUi("s1", "Cold Frame", "Hollow Pines", found), oneStarMayDelete = true,
             onDismiss = { done += "cancel" }, onConfirm = { done += "remove" },
         )
     }
@@ -289,7 +291,7 @@ class RemovalSheetsTest {
         val found = mutableStateOf<AlbumDeleteGuardPreviewUi?>(null)
         compose.setContent {
             SoulbeetTheme {
-                AlbumDeleteGuardSheet(AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", found.value), {}, {})
+                AlbumDeleteGuardSheet(AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", found.value), oneStarMayDelete = false, {}, {})
             }
         }
         val heading = compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
@@ -303,7 +305,7 @@ class RemovalSheetsTest {
     fun theCountOfFilesKeepsItsUnitAndItsDistance() {
         compose.setContent {
             SoulbeetTheme {
-                AlbumDeleteGuardSheet(AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", album(deletable = 24)), {}, {})
+                AlbumDeleteGuardSheet(AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", album(deletable = 24)), oneStarMayDelete = false, {}, {})
             }
         }
         val label = compose.onNodeWithText("Permanent delete from disk", substring = true).getUnclippedBoundsInRoot()
@@ -320,7 +322,7 @@ class RemovalSheetsTest {
         RuntimeEnvironment.setFontScale(2f)
         compose.setContent {
             SoulbeetTheme {
-                AlbumDeleteGuardSheet(AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", album(deletable = 24)), {}, {})
+                AlbumDeleteGuardSheet(AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", album(deletable = 24)), oneStarMayDelete = false, {}, {})
             }
         }
         val label = compose.onNodeWithText("Permanent delete from disk", substring = true)
@@ -331,6 +333,33 @@ class RemovalSheetsTest {
         assertTrue("$lines", lines.dropLast(1).all { it.endsWith(" ") })
         val count = compose.onNode(hasText("24 (", substring = true) and hasText("MB)", substring = true))
         assertTrue(count.getUnclippedBoundsInRoot().top >= label.getUnclippedBoundsInRoot().bottom)
+    }
+
+    @Test
+    fun hidingSaysThatOneStarCanDeleteUnlessThatIsOff() {
+        val shown = mutableStateOf(false to true)
+        val hide = "Hide from my mixes"
+        val album = albumAnswers.first { it.first == hide }.second
+        val song = songAnswers.first { it.first == hide }.second
+        compose.setContent {
+            SoulbeetTheme {
+                val (ofAlbum, mayDelete) = shown.value
+                if (ofAlbum) {
+                    AlbumDeleteGuardSheet(
+                        AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", album), mayDelete, {}, {},
+                    )
+                } else {
+                    MultiListenerGuardSheet(SongRemovalUi("s1", "Cold Frame", "Hollow Pines", song), mayDelete, {}, {})
+                }
+            }
+        }
+        for (ofAlbum in listOf(false, true)) for (mayDelete in listOf(true, false)) {
+            compose.runOnIdle { shown.value = ofAlbum to mayDelete }
+            compose.waitForIdle()
+            compose.onAllNodesWithText("While one-star deletion is on", substring = true)
+                .assertCountEquals(if (mayDelete) 1 else 0)
+            button(hide).assertExists()
+        }
     }
 
     @Test

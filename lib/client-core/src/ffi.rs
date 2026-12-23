@@ -353,7 +353,7 @@ pub struct FfiClientBootstrap {
     pub is_admin: bool,
     pub navidrome: Option<FfiNavidromeCredentials>,
     pub promote_threshold: u8,
-    pub auto_delete_enabled: bool,
+    pub auto_delete_enabled: Option<bool>,
     pub discovery_enabled: bool,
     pub locale: Option<String>,
     pub scrobble_discovery_previews: Option<bool>,
@@ -5653,6 +5653,35 @@ impl SoulbeetCoreHandle {
             core.set_accept_shares(accept_shares)
                 .await
                 .map_err(FfiError::from)
+        })
+        .await
+    }
+
+    /// None while nobody could ask. It does not mean off.
+    pub fn one_star_deletion(&self) -> Option<bool> {
+        self.core.one_star_deletion()
+    }
+
+    /// For the setting itself: the last answer, also while nobody would tell of a change.
+    pub fn one_star_deletion_read(&self) -> Option<bool> {
+        self.core.one_star_deletion_read()
+    }
+
+    pub async fn refresh_one_star_deletion(&self) -> Result<Option<bool>, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move {
+            core.refresh_one_star_deletion()
+                .await
+                .map_err(FfiError::from)
+        })
+        .await
+    }
+
+    /// After an error `one_star_deletion_read` tells a refusal from a change nobody knows about.
+    pub async fn set_one_star_deletion(&self, on: bool) -> Result<(), FfiError> {
+        let core = self.core.clone();
+        self.run_async_uninterruptible(async move {
+            core.set_one_star_deletion(on).await.map_err(FfiError::from)
         })
         .await
     }

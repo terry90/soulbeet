@@ -1227,7 +1227,7 @@ async fn an_album_that_is_only_hidden_is_never_called_deleted() {
         let deletion = use_desktop_studio().collections.album_deletions.read().open().cloned();
         rsx! {
             if let Some(deletion) = deletion {
-                ui::AlbumDeleteGuardModal { deletion, on_confirm: |()| {}, on_cancel: |()| {} }
+                ui::AlbumDeleteGuardModal { deletion, one_star: ui::OneStarDeletion::Off, on_confirm: |()| {}, on_cancel: |()| {} }
             }
         }
     })

@@ -189,6 +189,11 @@ fn DesktopShell() -> Element {
         studio.activity_tab.set(ActivityTab::default());
         studio.active_section.set(section);
     });
+    let open_one_star = use_callback(move |()| {
+        settings_target.set(Some(SettingsTarget::OneStar));
+        studio.active_section.set(StudioNavSection::Settings);
+    });
+    use_context_provider(|| ui::OpenOneStarDeletion(open_one_star));
 
     // Auto-fetch Track Sound Profile (online with offline client-core fallback) whenever
     // the Inspector tab is open and the target track changes.
@@ -738,6 +743,7 @@ fn DesktopShell() -> Element {
             if let Some(deletion) = studio.collections.album_deletions.read().open().cloned() {
                 AlbumDeleteGuardModal {
                     deletion,
+                    one_star: studio.one_star.deletion(),
                     on_confirm: move |_| studio.confirm_album_deletion(player),
                     on_cancel: move |_| studio.collections.album_deletions.write().leave(),
                 }
@@ -788,6 +794,7 @@ fn DesktopShell() -> Element {
                     rsx! {
                         MultiListenerGuardModal {
                             preview,
+                            one_star: studio.one_star.deletion(),
                             track_title: track.title.clone(),
                             track_artist: Some(track.artist.clone()),
                             on_confirm: move |_| {

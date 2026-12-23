@@ -1330,6 +1330,8 @@ fun SlimSeasonalHeroStrip(
 @Composable
 fun MultiListenerGuardSheet(
     removal: SongRemovalUi,
+    /** Whether the one star that hiding gives can delete the song later. True while not known. */
+    oneStarMayDelete: Boolean,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
@@ -1505,7 +1507,7 @@ fun MultiListenerGuardSheet(
 
             if (dropMode == PendingDropMode.UnstarAndHide) {
                 Text(
-                    text = stringResource(R.string.guard_protected_body),
+                    text = withOneStarWarning(stringResource(R.string.guard_protected_body), oneStarMayDelete),
                     style = type.bodySm,
                     color = colors.textSecondary,
                 )
@@ -1513,6 +1515,10 @@ fun MultiListenerGuardSheet(
         }
     }
 }
+
+@Composable
+private fun withOneStarWarning(body: String, mayDelete: Boolean): String =
+    if (mayDelete) "$body ${stringResource(R.string.guard_one_star_may_delete)}" else body
 
 /** What is found scrolls, the buttons below it keep their place at the lower edge. */
 @Composable
@@ -1722,6 +1728,7 @@ private fun formatAlbumBytes(bytes: Long): String {
 @Composable
 fun AlbumDeleteGuardSheet(
     deletion: AlbumDeletionUi,
+    oneStarMayDelete: Boolean,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
@@ -1821,7 +1828,7 @@ fun AlbumDeleteGuardSheet(
                     Column(
                         modifier = Modifier.alpha(0f).clearAndSetSemantics {},
                         verticalArrangement = Arrangement.spacedBy(16.dp),
-                    ) { AlbumDeletionFindings(preview) }
+                    ) { AlbumDeletionFindings(preview, oneStarMayDelete) }
                     Text(
                         text = stringResource(R.string.guard_album_still_checking),
                         style = type.bodySm,
@@ -1830,7 +1837,7 @@ fun AlbumDeleteGuardSheet(
                     )
                 }
             } else {
-                AlbumDeletionFindings(preview)
+                AlbumDeletionFindings(preview, oneStarMayDelete)
             }
         }
     }
@@ -1838,7 +1845,7 @@ fun AlbumDeleteGuardSheet(
 
 /** What the check of an album found. */
 @Composable
-private fun AlbumDeletionFindings(preview: AlbumDeleteGuardPreviewUi) {
+private fun AlbumDeletionFindings(preview: AlbumDeleteGuardPreviewUi, oneStarMayDelete: Boolean) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val sizeSuffix = if (preview.deletableBytes > 0L) " (${formatAlbumBytes(preview.deletableBytes)})" else ""
@@ -1863,7 +1870,10 @@ private fun AlbumDeletionFindings(preview: AlbumDeleteGuardPreviewUi) {
         else -> stringResource(R.string.android_guard_album_blocked_body)
     }
     Text(
-        text = bodyCopy,
+        text = withOneStarWarning(
+            bodyCopy,
+            oneStarMayDelete && (preview.isProtectAll || preview.protectedTracks > 0),
+        ),
         style = type.bodySm,
         color = colors.textSecondary,
     )

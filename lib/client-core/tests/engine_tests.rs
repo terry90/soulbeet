@@ -55,6 +55,8 @@ mod kept_downloads;
 
 #[path = "engine/playlist_mixes.rs"]
 mod playlist_mixes;
+#[path = "engine/newest_rating.rs"]
+mod newest_rating;
 
 #[derive(Default)]
 struct StubState {

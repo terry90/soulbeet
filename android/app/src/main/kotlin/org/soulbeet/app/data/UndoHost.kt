@@ -18,6 +18,9 @@ sealed interface UndoMessage {
     data class Text(@StringRes val id: Int, val title: String) : UndoMessage
 
     data class Count(@PluralsRes val id: Int, val count: Int) : UndoMessage
+
+    /** One star, for which the file may be deleted. [certain] when the setting is known to be on. */
+    data class OneStar(val title: String, val certain: Boolean) : UndoMessage
 }
 
 /** An action that can still be taken back. The deadline is in [SystemClock.elapsedRealtime]. */

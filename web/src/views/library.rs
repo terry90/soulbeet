@@ -28,6 +28,7 @@ use crate::views::album_card_menu::AlbumCardMenu;
 use crate::views::library_favorites::FavoritesPanel;
 use crate::views::library_songs::{use_library_songs, LibrarySongsPanel};
 use crate::playlist_imports::use_import_service;
+use crate::views::stats_place::{page_top, scroll_page, KeptStats, StatsPlace};
 use crate::views::SearchRouteQuery;
 use crate::web_player::use_studio;
 use crate::Route;
@@ -1580,8 +1581,24 @@ fn LibraryStatsPanel() -> Element {
     let player = use_player();
     let mut studio = use_studio();
 
+    let place = use_context::<StatsPlace>();
+    let settings = ui::use_settings();
+    let nav = use_navigator();
+    let kept = use_hook(|| place.take(auth.peek_user_id().as_deref()));
+    let (kept_rev, kept_top) = (
+        kept.as_ref().map(|kept| kept.library_rev),
+        kept.as_ref().map(|kept| kept.top),
+    );
+    use_effect(move || {
+        if let Some(top) = kept_top {
+            scroll_page(top);
+        }
+    });
+    use_effect(move || settings.check_one_star());
+
     let mut refreshing = use_signal(|| false);
-    let mut stats_state: Signal<Option<Result<LibraryStats, String>>> = use_signal(|| None);
+    let mut stats_state: Signal<Option<Result<LibraryStats, String>>> =
+        use_signal(|| kept.map(|kept| Ok(kept.stats)));
 
     let fetch_stats = use_callback(move |()| {
         refreshing.set(true);
@@ -1595,7 +1612,8 @@ fn LibraryStatsPanel() -> Element {
         });
     });
 
-    let mut last_stats_rev = use_signal(|| *studio.library_rev.peek());
+    let mut last_stats_rev =
+        use_signal(|| kept_rev.unwrap_or_else(|| *studio.library_rev.peek()));
     let mut stats_req_id = use_signal(|| 0u64);
     use_effect(move || {
         if stats_state.peek().is_none() {
@@ -1687,6 +1705,19 @@ fn LibraryStatsPanel() -> Element {
                 on_play_track,
                 on_refresh: move |_| fetch_stats.call(()),
                 refreshing: refreshing(),
+                one_star: settings.one_star_shown(),
+                on_check_one_star: move |_| settings.check_one_star(),
+                on_manage_one_star: move |_| {
+                    if let Some(Ok(stats)) = stats_state.peek().clone() {
+                        place.keep(KeptStats {
+                            stats,
+                            library_rev: *last_stats_rev.peek(),
+                            top: page_top(),
+                            user_id: auth.peek_user_id(),
+                        });
+                    }
+                    nav.push(crate::Route::settings("library", Some("one-star")));
+                },
             }
         },
         Some(Err(err)) => rsx! {

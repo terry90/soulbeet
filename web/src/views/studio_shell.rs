@@ -27,7 +27,7 @@ use crate::source_picks::request_refusal;
 use crate::views::settings::{focus_settings_group, SettingsFocus};
 use crate::views::{
     LiveNotificationToast, NotificationsDrawer, SearchRouteQuery, SettingsTab, SharedBatchModal,
-    SsoLinkNotice,
+    SsoLinkNotice, StatsPlace,
 };
 use crate::web_player::{
     is_remote_connect_device_active, play_inspected, use_studio, AcquireTrackState,
@@ -252,6 +252,7 @@ fn StudioShellContent() -> Element {
     let is_overlay_viewport = use_is_overlay_viewport();
     let mut back_history = use_signal(|| vec![route.clone()]);
     use_context_provider(|| StudioBackHistory(back_history));
+    let stats_place = use_context::<StatsPlace>();
 
     let mut prev_route = use_signal(|| route.clone());
     use_effect(use_reactive(&route, move |current_route| {
@@ -260,6 +261,7 @@ fn StudioShellContent() -> Element {
         if *prev_route.peek() == current_route {
             return;
         }
+        stats_place.pass(&current_route);
         let old_route = prev_route.peek().clone();
         prev_route.set(current_route.clone());
         studio.leave_removal_dialogs();
@@ -294,6 +296,23 @@ fn StudioShellContent() -> Element {
             studio.drawer_tab.set(None);
         }
     }));
+
+    let open_one_star = use_callback(move |()| {
+        // Away and back again, so that what lies over the page closes and the switch gets the
+        // focus also when the setting was open already.
+        let setting = Route::settings("library", Some("one-star"));
+        if *prev_route.peek() == setting {
+            nav.replace(Route::settings("library", None));
+        }
+        if *is_overlay_viewport.peek() {
+            studio.drawer_tab.set(None);
+        }
+        spawn(async move {
+            ui::sleep_ms(0).await;
+            nav.push(setting);
+        });
+    });
+    use_context_provider(|| ui::OpenOneStarDeletion(open_one_star));
 
     // Shell-scoped playlist refresh so child route unmounts (e.g. deleting a playlist then
     // navigating to Library) never cancel the spawned fetch.
@@ -783,6 +802,7 @@ fn StudioShellContent() -> Element {
             if let Some(modal_state) = current_guard_modal {
                 MultiListenerGuardModal {
                     preview: modal_state.preview,
+                    one_star: settings.one_star_deletion(),
                     track_title: modal_state.track.title,
                     track_artist: Some(modal_state.track.artist),
                     on_confirm: move |_| studio.confirm_guard_modal(auth, player),
@@ -793,6 +813,7 @@ fn StudioShellContent() -> Element {
             if let Some(deletion) = current_album_deletion {
                 AlbumDeleteGuardModal {
                     deletion,
+                    one_star: settings.one_star_deletion(),
                     on_confirm: move |_| studio.confirm_album_guard_modal(auth, player),
                     on_cancel: move |_| studio.album_deletions.write().leave(),
                 }
@@ -1133,7 +1154,7 @@ fn settings_palette_commands(
                 t.settings_sharing_accept_title(),
                 t.settings_sharing_ext_ratings_title(),
                 t.settings_sharing_auto_delete_title(),
-                "import flac upgrades auto-delete",
+                "import flac upgrades one star deletion",
             ],
             SettingsTab::Discovery => &[
                 t.settings_discovery_seasonal_title(),

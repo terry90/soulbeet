@@ -453,6 +453,12 @@ export async function updateSettings(
   expect(response.ok(), `update settings: ${response.status()}`).toBeTruthy();
 }
 
+/** Half a second after the last press and movement, a press may turn on the deletion of files. */
+export async function untilDeletionCanBeTurnedOn(control: Locator): Promise<void> {
+  await control.scrollIntoViewIfNeeded();
+  await control.page().waitForTimeout(600);
+}
+
 export async function setLossyFallback(
   context: BrowserContext,
   lossyFallback: 'never' | 'ask' | 'auto',

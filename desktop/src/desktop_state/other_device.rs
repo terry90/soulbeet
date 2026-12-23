@@ -163,7 +163,7 @@ impl DesktopStudio {
                     state.apply_curation_update(
                         &song.id,
                         Some(song.starred),
-                        Some(song.user_rating.clamp(0, 5) as u8),
+                        Some(self.waiting_rating(&song.id).unwrap_or(song.user_rating.clamp(0, 5) as u8)),
                         false,
                     );
                 }

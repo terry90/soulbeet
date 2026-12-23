@@ -31,6 +31,8 @@ mod queue_undo;
 pub use queue_undo::*;
 mod undo;
 pub use undo::*;
+mod ratings;
+pub use ratings::*;
 
 mod components;
 pub use components::*;

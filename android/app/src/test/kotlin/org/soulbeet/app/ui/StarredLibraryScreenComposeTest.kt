@@ -43,6 +43,7 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -58,12 +59,14 @@ import org.soulbeet.app.FavoritesStatus
 import org.soulbeet.app.LibraryCategory
 import org.soulbeet.app.PinDownloadProgress
 import org.soulbeet.app.R
+import org.soulbeet.app.data.OneStarUi
 import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.patchTrackAcrossUiState
 import org.soulbeet.app.restoreStarToggle
 import org.soulbeet.app.showHeart
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.SoulbeetTheme
+import org.soulbeet.app.ui.components.LocalOpenOneStarDeletion
 import org.soulbeet.app.ui.screens.LibraryScreen
 import org.soulbeet.core.FfiCounted
 import org.soulbeet.core.FfiLibraryInsights
@@ -72,7 +75,6 @@ import org.soulbeet.core.FfiPinTarget
 import org.soulbeet.core.FfiPlayedSong
 import org.soulbeet.core.FfiPlaylist
 import org.soulbeet.core.FfiTrack
-import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -158,6 +160,7 @@ class StarredLibraryScreenComposeTest {
             CompositionLocalProvider(
                 LocalDensity provides Density(LocalDensity.current.density, fontScale = scale.floatValue),
                 LocalUriHandler provides links,
+                LocalOpenOneStarDeletion provides { done += "manage" },
             ) {
                 SoulbeetTheme {
                     rootView = LocalView.current
@@ -200,6 +203,7 @@ class StarredLibraryScreenComposeTest {
                             onTriggerSync = { done += "sync" },
                             onFindSong = { done += "search" },
                             onRetryStats = { done += "count" },
+                            onRetryOneStar = { done += "ask again" },
                             onPlaySong = { done += "play $it" },
                         )
                     }
@@ -475,6 +479,19 @@ class StarredLibraryScreenComposeTest {
         captureIfRequested(rootView, "android-library-stats-end")
         compose.onNodeWithText("Midnight City").performScrollTo().performClick()
         assertEquals(listOf("count", "play t-new"), taken())
+
+        // Whether one star deletes, where the ratings are counted.
+        for ((state, words, button) in listOf(
+            Triple(OneStarUi(enabled = true), "One-star deletion is on", "Manage"),
+            Triple(OneStarUi(enabled = false), "One-star deletion is off", "Manage"),
+            Triple(OneStarUi(), "Couldn’t check deletion settings", "Retry"),
+        )) {
+            compose.runOnIdle { shown.value = stats.copy(libraryInsights = insights, oneStar = state) }
+            compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(words))
+            compose.onNodeWithText(words).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText(button).performClick()
+        }
+        assertEquals(listOf("manage", "manage", "ask again"), taken())
     }
 
     @Test
