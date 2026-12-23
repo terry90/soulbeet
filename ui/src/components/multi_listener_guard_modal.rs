@@ -102,6 +102,8 @@ fn GuardDialog(
     rsx! {
         Modal {
             on_close: move |_| on_cancel.call(()),
+            // A low window has room beside it: a line less in the title is a line more to read.
+            max_width_class: "max-w-lg low-window:max-w-[640px]",
             header: rsx! {
                 div { class: "flex items-center gap-3",
                     div {

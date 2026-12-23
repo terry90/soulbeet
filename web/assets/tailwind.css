@@ -8139,6 +8139,9 @@
     .low-window\:min-h-full {
       min-height: 100%;
     }
+    .low-window\:max-w-\[640px\] {
+      max-width: 640px;
+    }
     .low-window\:grid-rows-\[auto_1fr\] {
       grid-template-rows: auto 1fr;
     }
