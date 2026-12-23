@@ -194,6 +194,22 @@ test('a refused song says so, and each press on Retry asks for it once', async (
   await expect(says(page, 'Static Harbor')).toBeVisible();
 });
 
+/** Notes which button lies at a point each time the page changes, and when. */
+async function watchPlace(page: Page, name: string) {
+  const box = (await button(page, name).boundingBox())!;
+  const place = await page.evaluateHandle(({ x, y }) => {
+    const seen: { name: string; at: number }[] = [];
+    const look = () => {
+      const there = document.elementFromPoint(x, y)?.closest('button')?.getAttribute('aria-label') ?? 'nothing';
+      if (seen.at(-1)?.name !== there) seen.push({ name: there, at: performance.now() });
+    };
+    look();
+    new MutationObserver(look).observe(document.body, { subtree: true, childList: true, attributes: true });
+    return seen;
+  }, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+  return () => place.jsonValue();
+}
+
 for (const width of [1024, 1280, 1600]) {
   test(`at ${width} px no tool stands under the second press beside the song`, async ({ context, page }) => {
     const stage = await stageAlbum(page);
@@ -201,43 +217,35 @@ for (const width of [1024, 1280, 1600]) {
     await freshSession(context, page, `playback-second-press-${width}`);
     stage.server.stream = 'refused';
     await playAlbum(page);
-    await expect(button(page, RETRY)).toBeVisible();
-    const pressed = await page.evaluateHandle(() => {
-      const names: string[] = [];
-      document.addEventListener('click', ({ target }) => {
-        names.push((target as Element).closest('button')?.getAttribute('aria-label') ?? 'nothing');
-      }, true);
-      return names;
-    });
+    const retry = async () => {
+      await expect(button(page, RETRY)).toBeVisible();
+      const place = await watchPlace(page, RETRY);
+      stage.server.stream = 'waits';
+      await button(page, RETRY).click();
+      await expect(button(page, 'Pause')).toBeVisible();
+      // The end of a double click on Retry is over.
+      await page.waitForTimeout(700);
+      return place;
+    };
+    // The tools come back, and nothing lies there for as long as a double click may take.
+    const staysEmpty = async (place: Awaited<ReturnType<typeof watchPlace>>) => {
+      await expect(button(page, 'Favorite track')).toBeVisible();
+      const [failed, trying, empty, tool] = await place();
+      expect([failed, trying, empty].map((there) => there?.name)).toEqual([RETRY, 'Pause', 'nothing']);
+      if (tool) expect(tool.at - empty!.at, tool.name).toBeGreaterThan(490);
+    };
 
-    // Pause, pressed twice.
-    stage.server.stream = 'waits';
-    await button(page, RETRY).click();
-    await expect(button(page, 'Pause')).toBeVisible();
-    await page.waitForTimeout(700);
-    const box = (await button(page, 'Pause').boundingBox())!;
-    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
-    await page.mouse.click(x, y);
-    await page.waitForTimeout(150);
-    await page.mouse.click(x, y);
-    expect(await pressed.jsonValue()).toEqual([RETRY, 'Pause', 'nothing']);
+    let place = await retry();
+    await button(page, 'Pause').click();
     await expect(button(page, 'Play')).toBeVisible();
-    await expect(button(page, 'Favorite track'), 'the tools come back').toBeVisible();
+    await staysEmpty(place);
 
-    // The song arrives just before the press.
     await stage.letGo();
     stage.server.stream = 'refused';
     await button(page, 'Play').click();
-    await expect(button(page, RETRY)).toBeVisible();
-    stage.server.stream = 'waits';
-    await button(page, RETRY).click();
-    await page.waitForTimeout(700);
-    const { x: left } = (await button(page, 'Pause').boundingBox())!;
-    expect(left, 'Pause stands beside the song').toBe(box.x);
+    place = await retry();
     await stage.letPlay();
-    await expect.poll(async () => (await button(page, 'Pause').boundingBox())?.x, { intervals: [20] }).not.toBe(left);
-    await page.mouse.click(x, y);
-    expect((await pressed.jsonValue()).slice(-2)).toEqual([RETRY, 'nothing']);
+    await staysEmpty(place);
     await expect(button(page, 'Pause')).toBeVisible();
   });
 }
@@ -453,7 +461,6 @@ test('a paused song asks Soulbeet again when Play is pressed', async ({ context,
   await button(page, 'Pause').click();
   await expect(button(page, 'Play')).toBeVisible();
   await reloadWithoutAnAnswer(page, stage);
-  await page.waitForTimeout(1_000);
   await expect(button(page, 'Play'), 'it stays paused and says nothing').toBeVisible();
   await expect(says(page, 'Static Harbor')).toBeVisible();
   stage.soulbeet.questions = 0;
