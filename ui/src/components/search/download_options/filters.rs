@@ -54,7 +54,11 @@ pub(super) fn FilterButton(pick: PickHandle, filters: Filters, title: &'static s
             onresize: move |e| room.set(width(e)),
             div {
                 class: "w-max flex items-center",
-                onresize: move |e| needed.set(width(e)),
+                onresize: move |e| {
+                    // It would be taken for the size of the head as well.
+                    e.stop_propagation();
+                    needed.set(width(e));
+                },
                 span { class: "ml-[20px] mr-[8px] text-[20px] font-bold font-display tracking-[-0.015em] whitespace-nowrap", "{title}" }
                 span { class: "px-[16px] border gap-[8px] inline-flex items-center text-[14px] font-semibold whitespace-nowrap", {label(false)} }
             }
@@ -81,7 +85,8 @@ pub(super) fn FilterButton(pick: PickHandle, filters: Filters, title: &'static s
     }
 }
 
-/// The wide page shows the services, and the order as a button.
+/// The wide page shows the services, and the order as a button. However many services answer, it is
+/// one line, so that the sources below it never move.
 #[component]
 pub(super) fn FilterLine(pick: PickHandle, filters: Filters) -> Element {
     let t = use_i18n();
@@ -104,18 +109,21 @@ pub(super) fn FilterLine(pick: PickHandle, filters: Filters) -> Element {
         format!("{PILL} {tone} relative h-[36px] px-[14px] gap-[6px] text-[13px] font-medium before:absolute before:-inset-y-[5px] before:inset-x-0")
     };
     rsx! {
-        div { class: "mb-[16px] flex flex-wrap gap-[8px]",
-            for (id, name) in [all].into_iter().chain(services) {
-                button {
-                    key: "{name}",
-                    r#type: "button",
-                    class: pill(only == id),
-                    aria_pressed: only == id,
-                    onclick: move |_| pick.set_service(id.clone()),
-                    "{name}"
+        div { class: "mb-[16px] flex gap-[8px]",
+            // Its margins and paddings leave room for the focus and for the finger.
+            div { class: "relative min-w-0 flex-1 -mx-[4px] px-[4px] -my-[5px] py-[5px] flex gap-[8px] overflow-x-auto no-scrollbar",
+                for (id, name) in [all].into_iter().chain(services) {
+                    button {
+                        key: "{name}",
+                        r#type: "button",
+                        class: "shrink-0 {pill(only == id)}",
+                        aria_pressed: only == id,
+                        onclick: move |_| pick.set_service(id.clone()),
+                        "{name}"
+                    }
                 }
             }
-            div { class: "relative ml-auto",
+            div { class: "relative shrink-0",
                 button {
                     r#type: "button",
                     aria_haspopup: "menu",

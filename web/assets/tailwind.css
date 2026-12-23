@@ -620,6 +620,9 @@
   .-my-\[2px\] {
     margin-block: calc(2px * -1);
   }
+  .-my-\[5px\] {
+    margin-block: calc(5px * -1);
+  }
   .-my-\[7px\] {
     margin-block: calc(7px * -1);
   }
@@ -3409,6 +3412,9 @@
   }
   .py-\[4px\] {
     padding-block: 4px;
+  }
+  .py-\[5px\] {
+    padding-block: 5px;
   }
   .py-\[6px\] {
     padding-block: 6px;
