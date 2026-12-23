@@ -1252,14 +1252,14 @@ fun OfflineDownloadIconButton(
                     if (progressFraction != null) {
                         CircularProgressIndicator(
                             progress = { progressFraction },
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier.size(18.dp),
                             strokeWidth = 2.5.dp,
                             color = colors.leafText,
                             trackColor = colors.surfaceHighest,
                         )
                     } else {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier.size(18.dp),
                             strokeWidth = 2.5.dp,
                             color = colors.leafText,
                             trackColor = colors.surfaceHighest,

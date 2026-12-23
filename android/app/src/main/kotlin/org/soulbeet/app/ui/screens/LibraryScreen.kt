@@ -124,6 +124,9 @@ import org.soulbeet.core.FfiPlaylist
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.core.FfiTrackSort
 
+/** How far a round icon stands inside its button, so its ring ends on the page margin. */
+private val IconReach = 15.dp
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
@@ -850,7 +853,7 @@ private fun PinnableContainerRow(
     val type = LocalSoulbeetTypography.current
     Row(
         modifier = Modifier
-            .reachesOver(start = SongReach, end = SongReach)
+            .reachesOver(start = SongReach, end = IconReach)
             .fillMaxWidth()
             .heightIn(min = 64.dp)
             .clip(SoulbeetShapes.sm)
@@ -986,7 +989,7 @@ private fun PreparingMixPlaylistRow(
 
     Row(
         modifier = Modifier
-            .reachesOver(start = SongReach, end = SongReach)
+            .reachesOver(start = SongReach, end = IconReach)
             .fillMaxWidth()
             .heightIn(min = 64.dp)
             .clip(SoulbeetShapes.sm)
@@ -1077,7 +1080,7 @@ private fun PreparingMixPlaylistRow(
                     imageVector = Icons.Rounded.Schedule,
                     contentDescription = statusLabel,
                     tint = if (isQueued) colors.accentText else colors.textMuted,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(22.dp),
                 )
             }
         }

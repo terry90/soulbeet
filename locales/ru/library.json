@@ -1745,7 +1745,7 @@
   "library.favorites_connect": "Подключить Navidrome",
   "library.favorites_failed": "Не удалось загрузить избранное",
   "library.favorites_failed_hint": "Музыкальный сервер не ответил. Попробуйте ещё раз чуть позже.",
-  "library.favorites_refresh_failed": "Не удалось обновить",
+  "library.favorites_refresh_failed": "Список устарел",
   "library.favorites_offline_hint": "На этом устройстве нет сохранённых избранных треков. Выйдите в сеть, чтобы увидеть все.",
   "library.starred_tracks_aria": "Избранные треки",
   "library.loading_discovery_aria": "Загрузка рекомендованных треков",

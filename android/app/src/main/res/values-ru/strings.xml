@@ -1132,7 +1132,7 @@
     <string name="library_favorites_find">Найти трек</string>
     <string name="library_favorites_none_hint">Нажмите на сердце у трека, и он появится здесь.</string>
     <string name="library_favorites_offline_hint">На этом устройстве нет сохранённых избранных треков. Выйдите в сеть, чтобы увидеть все.</string>
-    <string name="library_favorites_refresh_failed">Не удалось обновить</string>
+    <string name="library_favorites_refresh_failed">Список устарел</string>
     <string name="library_favorites_unlinked">Подключите медиатеку</string>
     <string name="library_favorites_unlinked_hint">Привяжите Navidrome, чтобы видеть избранные треки.</string>
     <string name="library_filter_tracks_aria">Фильтр треков по названию, исполнителю или альбому</string>

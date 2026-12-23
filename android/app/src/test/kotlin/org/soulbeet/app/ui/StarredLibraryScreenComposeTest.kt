@@ -15,6 +15,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -30,24 +31,31 @@ import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.FavoritesStatus
 import org.soulbeet.app.LibraryCategory
+import org.soulbeet.app.PinDownloadProgress
+import org.soulbeet.app.R
 import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.patchTrackAcrossUiState
 import org.soulbeet.app.restoreStarToggle
@@ -57,7 +65,10 @@ import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.screens.LibraryScreen
 import org.soulbeet.core.FfiCounted
 import org.soulbeet.core.FfiLibraryInsights
+import org.soulbeet.core.FfiPinState
+import org.soulbeet.core.FfiPinTarget
 import org.soulbeet.core.FfiPlayedSong
+import org.soulbeet.core.FfiPlaylist
 import org.soulbeet.core.FfiTrack
 import java.io.File
 
@@ -100,14 +111,16 @@ class StarredLibraryScreenComposeTest {
             updatedAt = 1_700_000_000L,
         )
 
+    private fun picture(view: View): Bitmap {
+        val w = view.width.coerceAtLeast(1)
+        val h = view.height.coerceAtLeast(1)
+        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }
+    }
+
     private fun captureIfRequested(view: View, name: String) {
         val dirPath = System.getenv("SOULBEET_SCREENSHOT_DIR")?.takeIf { it.isNotBlank() } ?: return
         val dir = File(dirPath).apply { mkdirs() }
-        val w = view.width.coerceAtLeast(1)
-        val h = view.height.coerceAtLeast(1)
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        view.draw(canvas)
+        val bmp = picture(view)
         File(dir, "$name.png").outputStream().use { out ->
             bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
         }
@@ -320,26 +333,78 @@ class StarredLibraryScreenComposeTest {
 
     private fun theLineKeepsItsButtons(playAll: String, shuffle: String, retry: String) {
         showLibrary()
-        val names = listOf(playAll, shuffle)
+        val app = RuntimeEnvironment.getApplication()
+        val why = app.getString(R.string.library_favorites_refresh_failed)
+        val language = app.resources.configuration.locales[0].language
         fun place(name: String) = compose.onNode(
             hasClickAction() and (hasText(name) or hasContentDescription(name)),
         ).assertIsDisplayed().getUnclippedBoundsInRoot()
-        val before = names.map(::place)
-        for (busy in listOf(false, true)) {
+        for (size in listOf(1f, 1.5f, 2f)) {
+            val percent = "${(size * 100).toInt()}"
             compose.runOnIdle {
-                shown.value = favorites.copy(
-                    favorites = FavoritesStatus(linked = true, known = true, outdated = true),
-                    isSyncing = busy,
-                )
+                scale.floatValue = size
+                shown.value = favorites
             }
-            assertEquals(before, names.map(::place))
-            val again = place(retry)
-            assertEquals("48 high", 48f, (again.bottom - again.top).value, 0.6f)
-            assertTrue("$again beside ${before[0]}", again.right <= before[0].left)
-            compose.onNode(hasClickAction() and (hasText(retry) or hasContentDescription(retry))).performClick()
-            assertEquals(if (busy) emptyList() else listOf("sync"), taken())
+            val names = listOf(playAll, shuffle)
+            fun places() = names.map(::place) + compose.onNodeWithText(songs[0].title).getUnclippedBoundsInRoot()
+            val before = places()
+            captureIfRequested(rootView, "android-library-line-$language-$percent")
+            for (busy in listOf(false, true)) {
+                compose.runOnIdle {
+                    shown.value = favorites.copy(
+                        favorites = FavoritesStatus(linked = true, known = true, outdated = true),
+                        isSyncing = busy,
+                    )
+                }
+                assertEquals("$percent percent", before, places())
+                val layouts = mutableListOf<TextLayoutResult>()
+                compose.onNodeWithText(why).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+                assertFalse("$why at $percent percent", layouts.single().hasVisualOverflow)
+                val again = place(retry)
+                assertEquals("48 high", 48f, (again.bottom - again.top).value, 0.6f)
+                assertTrue("$again beside ${before[0]}", again.right <= before[0].left)
+                compose.onNode(hasClickAction() and (hasText(retry) or hasContentDescription(retry))).performClick()
+                assertEquals(if (busy) emptyList() else listOf("sync"), taken())
+            }
+            captureIfRequested(rootView, "android-library-line-$language-$percent-failed")
         }
     }
+
+    private fun downloadIconsEndOnTheMargin(width: Int) {
+        val playlists = listOf("Road Trip", "Quiet Evenings", "Morning Run").map { name ->
+            FfiPlaylist(
+                id = name, name = name, comment = null, owner = null, songCount = 3L, durationSecs = 600L,
+                coverArtId = null, isSmart = false, kind = "user", slug = null, changedAt = null,
+                offlinePriority = false, updatedAt = 1L,
+            )
+        }
+        fun target(place: Int) = FfiPinTarget.Playlist(playlists[place].id)
+        showLibrary(
+            favorites.copy(
+                libraryCategory = LibraryCategory.PLAYLISTS,
+                playlists = playlists,
+                pinnedTargets = listOf(FfiPinState(target(1), 1L)),
+                pinningTargets = mapOf(target(2) to PinDownloadProgress(2, 3)),
+            ),
+        )
+        val picture = picture(rootView)
+        val dots = picture.width / width.toFloat()
+        for (playlist in playlists) {
+            val button = compose.onAllNodes(hasContentDescription(playlist.name, substring = true) and hasClickAction())
+                .onLast().assertIsDisplayed().getUnclippedBoundsInRoot()
+            val rows = (((button.top.value + 12) * dots).toInt()..((button.bottom.value - 12) * dots).toInt())
+            val last = (0 until picture.width).last { x -> rows.any { picture.getPixel(x, it) != picture.getPixel(0, it) } }
+            assertEquals(playlist.name, width - 16f, (last + 1) / dots, 1f)
+        }
+        captureIfRequested(rootView, "android-library-playlists-$width")
+    }
+
+    @Test
+    fun theDownloadIconsEndWhereThePageEnds() = downloadIconsEndOnTheMargin(390)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "ru-w320dp-h640dp-xhdpi")
+    fun theDownloadIconsEndWhereANarrowPageEnds() = downloadIconsEndOnTheMargin(320)
 
     @Test
     fun aFailureChangesNoButton() = theLineKeepsItsButtons("Play All", "Shuffle", "Retry")
@@ -349,7 +414,7 @@ class StarredLibraryScreenComposeTest {
     fun aFailureChangesNoButtonInGerman() = theLineKeepsItsButtons("Alle abspielen", "Zufall", "Erneut versuchen")
 
     @Test
-    @Config(sdk = [34], qualifiers = "ru-w320dp-h640dp-xhdpi")
+    @Config(sdk = [34], qualifiers = "ru-w320dp-h960dp-xhdpi")
     fun aFailureChangesNoButtonInRussianOnANarrowPhone() =
         theLineKeepsItsButtons("Слушать все", "Перемешать", "Повторить")
 
