@@ -816,7 +816,7 @@ fn WaitsForListener(from: Option<String>, can_try: bool, on_act: Callback<Device
                 // The triangle is the first to go when the words need the room: it wraps out of sight.
                 span { class: "flex min-w-0 flex-wrap items-end justify-center gap-x-[8px] overflow-hidden",
                     span { class: "relative h-0 w-[16px]",
-                        span { class: "absolute bottom-[1px]", IconPlay { size: 16 } }
+                        span { class: "absolute left-0 bottom-[1px]", IconPlay { size: 16 } }
                     }
                     span { class: "max-w-full line-clamp-2 [overflow-wrap:anywhere] leading-[18px]", "{stay}" }
                 }

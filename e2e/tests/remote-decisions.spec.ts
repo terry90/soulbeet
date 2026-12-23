@@ -539,7 +539,10 @@ test('without an answer the music waits here and says so, and starts only when t
     for (const window of [there, page]) expect(await isHeard(window), 'nothing starts by itself').toBe(false);
     await expect(player(page)).toContainText('Song 1');
 
-    await devices(page).getByRole('button', { name: 'Play here', exact: true }).click();
+    const here = devices(page).getByRole('button', { name: 'Play here', exact: true });
+    const [icon, words] = [await here.locator('svg').boundingBox(), await here.getByText('Play here').boundingBox()];
+    expect(words!.x - icon!.x - icon!.width, 'the triangle stands beside its word').toBeCloseTo(8, 0);
+    await here.click();
     await expect(strip(page)).toHaveCount(0);
     await onlyHeardIn(page, there);
     expect(room.moves).toEqual(['claim_active', 'transfer_to']);
