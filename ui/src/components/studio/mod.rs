@@ -25,7 +25,7 @@ pub mod shortcuts_modal;
 pub mod undo_queue;
 mod wide_bar;
 
-pub use collection_actions::{CollectionActions, CollectionCircle};
+pub use collection_actions::{use_collection_presses, CollectionActions, CollectionCircle};
 pub use command_palette::{
     filter_palette_commands, is_undo_chord, should_ignore_shortcut_target, CommandPalette,
     PaletteCategory, PaletteCommand,

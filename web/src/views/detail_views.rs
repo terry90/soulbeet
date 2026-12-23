@@ -12,12 +12,13 @@ use shared::metadata::{AlbumEdition, CatalogAlbumDetail};
 use shared::recommendation::SeedRadioRequest;
 use soulbeet_i18n::{use_i18n, use_locale_signal, Locale, Translator};
 use ui::{
-    format_duration, friendly_error, use_album_facts, use_player, web_cover_art_url,
+    format_duration, friendly_error, use_album_facts, use_collection_presses, use_player,
+    web_cover_art_url,
     AlbumEditionsPickerModal, AlbumFactLine, AlbumFactLineLoading, AlbumRowsLoading,
     ArtFallbackKind, CollectionActions, ConfirmModal, CoverImage, DecisionSong, IconChevronLeft,
     IconCopy, IconDisc3, IconDownload, IconListMusic, IconListPlus, IconLoader,
     IconPencil, IconPlay, IconRadio, IconSearch, IconShare2, IconTrash2, IconUser, IconX, MenuTone,
-    PlayerTrack, PlaylistArtwork, ShareModalTarget, SongDecision, StudioMenuDivider, StudioMenuItem, TrackIndex,
+    PlayerTrack, PlaylistArtwork, RowPresses, ShareModalTarget, SongDecision, StudioMenuDivider, StudioMenuItem, TrackIndex,
     TrackRow, TrackRowState, LOADING_LINE,
 };
 
@@ -140,13 +141,18 @@ const EDITIONS_ROOM: &str = "hidden md:flex";
 #[component]
 fn EditionsButton(disabled: bool, on_click: EventHandler<()>) -> Element {
     let t = use_i18n();
+    let presses = use_collection_presses();
     rsx! {
         button {
             r#type: "button",
             disabled,
             title: t.search_browse_editions_title(),
             class: "inline-flex items-center justify-center gap-[8px] h-[40px] px-[15px] rounded-full bg-beet-accent-surface hover:bg-beet-accent-surface/80 border border-beet-accent/35 hover:border-beet-accent/60 text-beet-accent-text text-[14px] leading-[20px] font-medium whitespace-nowrap transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
-            onclick: move |_| on_click.call(()),
+            onclick: move |_| {
+                if presses.is_none_or(RowPresses::count) {
+                    on_click.call(());
+                }
+            },
             IconDisc3 { size: 16 }
             "{t.search_editions_btn()}"
         }
