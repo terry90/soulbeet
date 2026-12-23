@@ -406,7 +406,7 @@ test('a download marks the song and the album with its whole name and no other',
 test('an album whose last message was lost is free after the connection came back', async ({ context, page }) => {
   const transfers = await answerTransfers(page);
   await answerCatalog(page, { albums: [record('Driftwood Codes')] });
-  await page.route('**/api/download/album', (route) => route.fulfill({ json: { Accepted: { batch_id: 'batch-1' } } }));
+  await page.route('**/api/auto-download', (route) => route.fulfill({ json: { Accepted: { batch_id: 'batch-1' } } }));
   await freshSession(context, page, 'search-lost');
   const asked = countDownloads(page);
   await performSearch(page, 'driftwood', 'ALL');

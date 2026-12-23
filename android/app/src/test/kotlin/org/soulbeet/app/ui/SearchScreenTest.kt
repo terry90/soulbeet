@@ -451,11 +451,13 @@ class SearchScreenTest {
         compose.onNodeWithText(app.getString(R.string.search_pick_a_source)).performClick()
         assertEquals(listOf("sources Tidal Memory"), opened)
         state = state.copy(folder = FolderCheck.MISSING, trackAcquireStates = emptyMap())
-        val settings = compose.onNodeWithText(app.getString(MediaR.string.search_open_settings))
-        list.performScrollToNode(hasText(app.getString(MediaR.string.search_open_settings)))
+        val settings = app.getString(MediaR.string.search_open_settings)
+        list.performScrollToNode(hasText(settings))
         compose.saveScreen("search-320-$tag-folder")
-        assertTrue(settings.box().let { it.left >= px(16.dp) && it.right <= px(304.dp) + 1f })
-        settings.performClick()
+        // The words, because the button may reach further than they do.
+        val words = compose.onNodeWithText(settings, useUnmergedTree = true).box()
+        assertTrue("$words", words.left >= px(16.dp) && words.right <= px(304.dp) + 1f)
+        compose.onNodeWithText(settings).performClick()
         assertEquals("settings", opened.last())
     }
 
