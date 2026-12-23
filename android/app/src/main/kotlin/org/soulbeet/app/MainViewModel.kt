@@ -2232,9 +2232,13 @@ class MainViewModel @JvmOverloads constructor(
             var fetchedBootstrap = false
             var resolvedRoleFromBoot = role
             val (core, resolvedUserFromBoot, resolvedNavidrome) = withContext(Dispatchers.IO) {
-                SoulbeetCoreProvider.clear(closeExisting = true)
                 // What waits belongs to the account it was made with. Signing out forgets the name.
-                val isSameAccount = username.isNotBlank() && baseSnapshot.account == candidateConfig.account
+                val isKnown = baseSnapshot.username.isNotBlank() &&
+                    baseSnapshot.normalizedServerUrl() == candidateConfig.normalizedServerUrl()
+                // A key does not say whose it is.
+                val isSameAccount = isKnown &&
+                    username.ifBlank { apiClient.accountName(candidateConfig) } == baseSnapshot.username
+                SoulbeetCoreProvider.clear(closeExisting = true)
                 check(isSameAccount || deleteCoreStore(appContext)) { "The library of another account is still here" }
                 val opened = openCoreAction(candidateConfig)
                 opened.setActiveLocale(
