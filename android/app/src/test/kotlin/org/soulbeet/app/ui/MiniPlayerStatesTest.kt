@@ -11,6 +11,7 @@ import android.view.WindowInsets
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
@@ -109,6 +110,7 @@ class MiniPlayerStatesTest {
     private val state = mutableStateOf(local)
     private val move = mutableStateOf<DeviceMove?>(null)
     private val width = mutableStateOf(390.dp)
+    private val height = mutableStateOf(Dp.Infinity)
     private val position = MutableStateFlow(45_000L)
     private val taps = mutableListOf<String>()
     private val decidedAbout = mutableListOf<Set<String>>()
@@ -130,7 +132,7 @@ class MiniPlayerStatesTest {
             val pb = app.effectivePlayback
             SoulbeetTheme(oledMode = app.config.oledMode) {
                 Box(Modifier.fillMaxSize().background(LocalSoulbeetColors.current.canvas), contentAlignment = Alignment.BottomCenter) {
-                    Box(Modifier.width(width.value)) {
+                    Box(Modifier.width(width.value).heightIn(max = height.value)) {
                         val showPlayer = pb.currentTrackId != null || app.isRemoteControlling
                         StudioBottomPanel(AppTab.LIBRARY, { taps += it.name }, "test.art", pb.coverArtId, showPlayer) { tint ->
                             CompositionLocalProvider(LocalSongDecisions provides decisions) { MiniPlayer(
@@ -390,6 +392,19 @@ class MiniPlayerStatesTest {
         state.value = local
         compose.waitForIdle()
         compose.onNodeWithContentDescription("Devices").assertIsFocused()
+    }
+
+    @Test
+    fun thePlayerButtonsStillWorkAfterALayoutWithNoHeight() {
+        state.value = local.copy(playback = paused.copy(isPendingDiscovery = true))
+        showPanel(1.5f)
+        compose.runOnIdle { width.value = 0.dp; height.value = 0.dp }
+        compose.waitForIdle()
+        compose.runOnIdle { width.value = 320.dp; height.value = 488.dp }
+        for (button in listOf("Drop", "Keep", "Play")) {
+            compose.onNodeWithContentDescription(button).assertIsDisplayed().performTouchInput { click(center) }
+        }
+        compose.runOnIdle { assertEquals(listOf("DROP", "KEEP", "toggle"), taps) }
     }
 
     @Test

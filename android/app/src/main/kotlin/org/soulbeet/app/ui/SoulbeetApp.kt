@@ -156,6 +156,7 @@ import org.soulbeet.app.ui.components.LocalOpenOneStarDeletion
 import org.soulbeet.app.ui.components.PageNotices
 import org.soulbeet.app.ui.components.hidesSongTools
 import org.soulbeet.app.ui.components.noticeWords
+import org.soulbeet.app.ui.components.overlapping
 import org.soulbeet.app.ui.components.playControl
 import org.soulbeet.app.ui.components.switchedOff
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
@@ -1639,6 +1640,9 @@ private fun Modifier.reachingToTheEdge(): Modifier = layout { measurable, constr
     layout(constraints.maxWidth, row.height) { row.placeRelative(0, 0) }
 }
 
+// The 48 dp targets reach above the 44 dp row.
+private val MiniPlayerReach = 4.dp
+
 @Composable
 private fun MiniPlayerButton(
     rowActive: Boolean,
@@ -1650,12 +1654,7 @@ private fun MiniPlayerButton(
     val action = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
-            // 48 dp to touch in a row 44 high: the rest reaches into the space above it.
-            .layout { measurable, constraints ->
-                val button = measurable.measure(constraints)
-                val reach = 4.dp.roundToPx()
-                layout(button.width, button.height - reach) { button.place(0, -reach) }
-            }
+            .overlapping(top = MiniPlayerReach, bottom = 0.dp)
             .size(48.dp)
             .clickable(
                 interactionSource = action,
@@ -1908,7 +1907,7 @@ internal fun MiniPlayer(
                         modifier = Modifier.leavesItsPlaceEmpty(notice.hidesSongTools),
                         off = state.decisionsOff.of(song),
                         keepsRoom = true,
-                        reachesUp = 4.dp,
+                        reachesUp = MiniPlayerReach,
                         quietHeart = MiniPlayerSecondary,
                     )
                 } else {

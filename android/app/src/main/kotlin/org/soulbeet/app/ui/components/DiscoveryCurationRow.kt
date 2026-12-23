@@ -73,6 +73,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import org.soulbeet.app.DecisionOff
@@ -324,10 +325,11 @@ fun DiscoveryCurationRow(
 }
 
 /** As high as what can be seen: the targets reach further, over the space above and below. */
-private fun Modifier.overlapping(top: Dp, bottom: Dp = top) = layout { measurable, constraints ->
-    val row = measurable.measure(constraints)
+internal fun Modifier.overlapping(top: Dp, bottom: Dp = top) = layout { measurable, constraints ->
     val above = top.roundToPx()
-    layout(row.width, row.height - above - bottom.roundToPx()) { row.place(0, -above) }
+    val overlap = above + bottom.roundToPx()
+    val row = measurable.measure(constraints.offset(vertical = overlap))
+    layout(row.width, row.height - overlap) { row.place(0, -above) }
 }
 
 /** True once saving has lasted long enough to be worth showing. */
