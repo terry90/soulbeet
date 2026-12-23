@@ -3,6 +3,9 @@
 //! Coordinates Service Worker registration, Web Push VAPID subscriptions, and
 //! non-hijacking `OPEN_SHARED_BATCH` messages from notification clicks.
 
+#[cfg(any(feature = "web", test))]
+use ui::AlertState;
+
 /// Capability and subscription snapshot returned by `window.SoulbeetPush.getStatus()`.
 #[cfg(any(feature = "web", test))]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -17,36 +20,9 @@ pub struct PushBrowserStatus {
     pub endpoint: Option<String>,
 }
 
-#[cfg_attr(not(any(feature = "web", test)), allow(dead_code))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AlertState {
-    Checking,
-    Unverified,
-    Insecure,
-    Install,
-    Unsupported,
-    Blocked,
-    KeyChanged,
-    AwaitingPermission,
-    Off,
-    Active,
-}
-
-impl AlertState {
-    pub fn requested(self) -> bool {
-        matches!(self, Self::Active | Self::AwaitingPermission)
-    }
-
-    pub fn editable(self) -> bool {
-        matches!(
-            self,
-            Self::Active | Self::AwaitingPermission | Self::Off | Self::KeyChanged
-        )
-    }
-}
-
 #[cfg(any(feature = "web", test))]
 impl PushBrowserStatus {
+    /// `owned` is the server's answer whether this account has this browser.
     pub fn alert_state(&self, owned: Option<bool>, opted_out: bool) -> AlertState {
         if !self.secure_context {
             return AlertState::Insecure;
@@ -61,21 +37,21 @@ impl PushBrowserStatus {
             return AlertState::Blocked;
         }
         if self.key_mismatch {
-            return AlertState::KeyChanged;
-        }
-        if self.subscribed {
-            return match (self.permission.as_str(), owned) {
-                ("granted", Some(true)) if self.endpoint.is_some() => AlertState::Active,
-                ("default", Some(true)) if !opted_out => AlertState::AwaitingPermission,
-                (_, Some(false)) => AlertState::Off,
-                _ => AlertState::Unverified,
+            // Nothing stopped for a listener who had turned them off.
+            return if opted_out {
+                AlertState::Off
+            } else {
+                AlertState::KeyChanged
             };
         }
-        // Older opt-outs leave the site permission granted without a subscription.
-        if self.permission == "default" && !opted_out {
-            AlertState::AwaitingPermission
-        } else {
-            AlertState::Off
+        if !self.subscribed {
+            return AlertState::Off;
+        }
+        match owned {
+            Some(true) if self.endpoint.is_none() => AlertState::Unverified,
+            Some(true) if self.permission == "granted" => AlertState::Active,
+            Some(_) => AlertState::Off,
+            None => AlertState::Unverified,
         }
     }
 }
@@ -374,14 +350,17 @@ mod tests {
     }
 
     #[test]
-    fn new_alerts_wait_for_permission_and_legacy_opt_outs_stay_off() {
-        let fresh = browser("default").alert_state(None, false);
-        assert!(fresh.requested() && fresh.editable());
-        assert_eq!(fresh, AlertState::AwaitingPermission);
-        assert_eq!(browser("default").alert_state(None, true), AlertState::Off);
-        assert_eq!(browser("granted").alert_state(None, false), AlertState::Off);
-        let denied = browser("denied").alert_state(None, false);
-        assert!(!denied.requested() && !denied.editable());
+    fn alerts_are_off_until_the_listener_turns_them_on() {
+        for permission in ["default", "granted"] {
+            for opted_out in [false, true] {
+                let state = browser(permission).alert_state(None, opted_out);
+                assert_eq!(state, AlertState::Off, "{permission} {opted_out}");
+            }
+        }
+        assert_eq!(
+            browser("denied").alert_state(None, false),
+            AlertState::Blocked
+        );
     }
 
     #[test]
@@ -392,17 +371,30 @@ mod tests {
         assert_eq!(status.alert_state(None, false), AlertState::Unverified);
         assert_eq!(status.alert_state(Some(false), false), AlertState::Off);
         assert_eq!(status.alert_state(Some(true), false), AlertState::Active);
+        // The server still sends, whatever this browser remembers.
+        assert_eq!(status.alert_state(Some(true), true), AlertState::Active);
         status.permission = "default".into();
-        assert_eq!(
-            status.alert_state(Some(true), false),
-            AlertState::AwaitingPermission
-        );
-        status.key_mismatch = true;
-        assert_eq!(
-            status.alert_state(Some(true), false),
-            AlertState::KeyChanged
-        );
+        assert_eq!(status.alert_state(Some(true), false), AlertState::Off);
         status.permission = "denied".into();
         assert_eq!(status.alert_state(Some(true), false), AlertState::Blocked);
+    }
+
+    #[test]
+    fn a_changed_key_matters_only_to_a_listener_who_had_alerts() {
+        let mut status = browser("granted");
+        status.key_mismatch = true;
+        assert_eq!(status.alert_state(None, false), AlertState::KeyChanged);
+        assert_eq!(status.alert_state(None, true), AlertState::Off);
+    }
+
+    #[test]
+    fn a_permission_that_is_back_leaves_the_switch_to_the_listener() {
+        let mut status = browser("denied");
+        status.subscribed = true;
+        status.endpoint = Some("https://push.example/current".into());
+        assert_eq!(status.alert_state(Some(true), false), AlertState::Blocked);
+        // Browsers end the subscription when the permission is taken away.
+        status = browser("granted");
+        assert_eq!(status.alert_state(None, false), AlertState::Off);
     }
 }
