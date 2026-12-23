@@ -46,7 +46,7 @@ use shared::recommendation::{
 use tokio::sync::{broadcast, mpsc, watch};
 use ui::{
     classify_guard_mode, classify_local_playlist_category, discovery_days_remaining,
-    percent_encode_param, withdraw_removals, AcquireStageBadge, Decisions, DrawerTab, GuardModalMode,
+    percent_encode_param, song_ids, withdraw_removals, AcquireStageBadge, Decisions, DrawerTab, GuardModalMode,
     PendingDropItem, PendingDropQueue, PlaybackFailure, PlaybackStatus, PlayerCommand,
     PlayerContext, PlayerState, PlayerTrack, Removal, RepeatMode, ShareModalTarget,
     SidebarPlaylistItem, SignInFailure, SongDecision, SongRemovals, StudioNavSection,
@@ -5794,11 +5794,12 @@ impl DesktopStudio {
         if !self.is_current_core(core) {
             return;
         }
-        if !core.is_offline_only() {
-            let _ = core.drain_outbox().await;
-            if self.is_current_core(core) {
-                self.refresh_outbox_counts().await;
-            }
+        // The server may know more about a refused song, for example that it is gone.
+        if !core.is_offline_only()
+            && self.send_outbox(core).await
+            && silent_sync::sync_silently(core, self.sync_status, || self.is_current_core(core)).await
+        {
+            self.bump_library();
         }
     }
 
@@ -5807,6 +5808,7 @@ impl DesktopStudio {
         let prev_rating = track.rating;
         let song_id = track.id.clone();
         let disc_id = track.discovery_track_id.clone();
+        let title = track.title.clone();
 
         // Pure 1-5 rating everywhere (never promotes or drops discovery tracks!)
         player.state_signal().write().apply_curation_update(
@@ -5880,7 +5882,9 @@ impl DesktopStudio {
                     }
                 }
                 studio.push_mini_snapshot(player);
-                studio.notices.show(format!("Rating update failed: {err}"));
+                let t = studio.settings_translator();
+                let reason = discard_error(t, &err);
+                studio.notices.show(t.player_rating_failed(&title, &reason));
                 return;
             }
             studio.finish_curation(&core).await;
@@ -5902,6 +5906,7 @@ impl DesktopStudio {
             self.settings_translator(),
             move || {
                 let t = studio.settings_translator();
+                studio.decisions.undone(&song_ids(track.discovery_track_id.as_deref(), &track.id));
                 studio.notices.show(t.undo_restored(&track.title));
             },
             move |_| studio.send_removal(player, core, sent, removal),
@@ -5960,9 +5965,10 @@ impl DesktopStudio {
             }
             Err(err) => {
                 self.pending_drops.write().show(&item);
+                self.decisions.came_back();
                 let t = self.settings_translator();
-                self.notices
-                    .show(removal.failure(t, &item.title, &err.to_string()));
+                let reason = discard_error(t, &err);
+                self.notices.show(removal.failure(t, &item.title, &reason));
             }
         }
     }
@@ -6706,10 +6712,7 @@ impl DesktopStudio {
                 studio.bootstrap.set(Some(boot));
             }
             studio.drain_preview_history(core.clone());
-            let drain = core.drain_outbox().await;
-            if let Err(err) = drain {
-                tracing::warn!("outbox drain before sync failed: {err}");
-            }
+            studio.send_outbox(&core).await;
             let sync_result = core.sync_now(force_full).await;
             if sync_result.is_ok() {
                 studio.history_fetch_failed.set(false);
@@ -6760,9 +6763,13 @@ impl DesktopStudio {
         self.drain_preview_history(core.clone());
         let mut studio = *self;
         spawn(async move {
-            let _ = core.drain_outbox().await;
-            studio.refresh_outbox_counts().await;
+            studio.send_outbox(&core).await;
         });
+    }
+
+    /// The player that the provider of the studio hands to everything below it.
+    fn player(&self) -> PlayerContext {
+        dioxus::core::Runtime::current().in_scope(self.core.origin_scope(), consume_context)
     }
 
     fn is_current_core(&self, core: &Arc<SoulbeetCore>) -> bool {
@@ -6991,32 +6998,21 @@ impl DesktopStudio {
                 let (k, v) = a.header_name_and_value();
                 req = req.header(k, v);
             }
-            match req.send().await {
-                Ok(resp) if resp.status().is_success() => {
-                    match resp.json::<DeleteGuardPreview>().await {
-                        Ok(preview) => studio.guard_preview.set(Some(preview)),
-                        Err(err) => {
-                            studio.guard_preview.set(Some(fail_closed_guard_preview(
-                                song_id,
-                                format!("Could not decode guard preview: {err}"),
-                            )));
-                        }
-                    }
-                }
-                Ok(resp) => {
-                    let status = resp.status().as_u16();
-                    studio.guard_preview.set(Some(fail_closed_guard_preview(
-                        song_id,
-                        format!("Delete guard audit failed (HTTP {status}); deletion blocked for safety."),
-                    )));
-                }
-                Err(err) => {
-                    studio.guard_preview.set(Some(fail_closed_guard_preview(
-                        song_id,
-                        format!("Could not verify household listener protection: {err}"),
-                    )));
-                }
+            let checked = match req.send().await.and_then(|resp| resp.error_for_status()) {
+                Ok(resp) => resp.json::<DeleteGuardPreview>().await,
+                Err(err) => Err(err),
+            };
+            // Another song is asked for by now.
+            let asked = studio.guard_preview.peek().as_ref().map(|asked| asked.song_id.clone());
+            if asked.as_ref() != Some(&song_id) {
+                return;
             }
+            let found = checked.unwrap_or_else(|err| {
+                tracing::warn!("delete guard check failed: {err}");
+                let failed = studio.settings_translator().guard_song_check_failed();
+                fail_closed_guard_preview(song_id, failed.into())
+            });
+            studio.guard_preview.set(Some(found));
             studio.guard_loading.set(false);
         });
     }
@@ -7904,6 +7900,8 @@ impl DesktopStudio {
                     {
                         tracing::warn!("Failed to restore desktop playback session: {err}");
                     }
+                    // Refused just before the app was closed the last time.
+                    studio.take_refused(&core).await;
 
                     // Start supervised Connect & Transfers WS loops when online
                     if !core.is_offline_only() && next_config.soulbeet_base_url.is_some() {
@@ -9495,18 +9493,31 @@ fn playback_source_to_mpv(core: &Arc<SoulbeetCore>, source: PlaybackSource) -> M
     }
 }
 
-/// Top-level Dioxus provider that owns the `libmpv` worker, `souvlaki` MPRIS2/SMTC bridge,
-/// `PlayerContext`, Mini-Player watch/action channels, and in-process `SoulbeetCore`.
-#[component]
-pub fn DesktopStudioProvider(children: Element) -> Element {
-    let initial_config = use_hook(DesktopConfig::load_from_disk);
+/// The studio with what feeds it: the sound, the media keys and the mini player.
+struct StudioParts {
+    studio: DesktopStudio,
+    player_state: Signal<PlayerState>,
+    position_secs: Signal<f64>,
+    duration_secs: Signal<f64>,
+    offline_only: Memo<bool>,
+    mini_actions: Arc<Mutex<Option<mpsc::UnboundedReceiver<MiniPlayerAction>>>>,
+    media_keys: Arc<Mutex<Option<mpsc::UnboundedReceiver<MediaKeyAction>>>>,
+    mpv_events: Arc<Mutex<Option<mpsc::UnboundedReceiver<MpvEvent>>>>,
+}
+
+/// Everything the studio holds. Tests give it a config of their own and no window or sound.
+fn use_studio(
+    initial_config: DesktopConfig,
+    media_controls: impl FnOnce(mpsc::UnboundedSender<MediaKeyAction>) -> MediaControlsBridge,
+    engine: impl FnOnce(ReplayGainMode, f32) -> Result<MpvEngine, String>,
+) -> StudioParts {
     let initial_offline = initial_config.offline_only;
     let initial_volume = initial_config.volume;
     let initial_replaygain = initial_config.replaygain;
     let initial_endless = initial_config.endless_enabled;
     let initial_endless_feel = initial_config.endless_feel;
 
-    let mut player_state = use_signal(move || {
+    let player_state = use_signal(move || {
         let mut st = PlayerState::default();
         st.volume = initial_volume;
         st.offline_only = initial_offline;
@@ -9635,9 +9646,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
 
     let os_media_pair = use_hook(|| {
         let (tx, rx) = mpsc::unbounded_channel::<MediaKeyAction>();
-        let hwnd = extract_windows_hwnd(&dioxus_desktop::window());
-        let bridge = MediaControlsBridge::init(hwnd, tx);
-        (Arc::new(Mutex::new(bridge)), Arc::new(Mutex::new(Some(rx))))
+        (Arc::new(Mutex::new(media_controls(tx))), Arc::new(Mutex::new(Some(rx))))
     });
     let media_controls = use_signal({
         let mc = os_media_pair.0.clone();
@@ -9657,7 +9666,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     // Reset LC_NUMERIC=C right after GTK3 initializes the window and before libmpv starts!
     let mpv_events_slot = use_hook(|| {
         ensure_c_numeric_locale();
-        match MpvEngine::new(initial_replaygain, initial_volume) {
+        match engine(initial_replaygain, initial_volume) {
             Ok(mut engine) => {
                 let cmd_tx = engine.command_sender();
                 let events = engine.take_events();
@@ -9692,9 +9701,6 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
             mpv_error.set(err);
         }
     });
-
-    // Register local `/cover-art/{id}` asset handler for zero-network offline artwork
-    use_cover_art_asset_handler(move || core.peek().clone());
 
     let studio = DesktopStudio {
         config,
@@ -9797,7 +9803,49 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         preview_can_count,
         locale_ctx,
     };
+    StudioParts {
+        studio,
+        player_state,
+        position_secs,
+        duration_secs,
+        offline_only,
+        mini_actions: mini_action_rx_slot,
+        media_keys: os_media_rx_slot,
+        mpv_events: mpv_events_slot.2.clone(),
+    }
+}
+
+/// Top-level Dioxus provider that owns the `libmpv` worker, `souvlaki` MPRIS2/SMTC bridge,
+/// `PlayerContext`, Mini-Player watch/action channels, and in-process `SoulbeetCore`.
+#[component]
+pub fn DesktopStudioProvider(children: Element) -> Element {
+    let StudioParts {
+        studio,
+        mut player_state,
+        position_secs,
+        duration_secs,
+        offline_only,
+        mini_actions: mini_action_rx_slot,
+        media_keys: os_media_rx_slot,
+        mpv_events: mpv_rx_slot,
+    } = use_studio(
+        use_hook(DesktopConfig::load_from_disk),
+        |tx| MediaControlsBridge::init(extract_windows_hwnd(&dioxus_desktop::window()), tx),
+        MpvEngine::new,
+    );
+    let DesktopStudio {
+        config,
+        core,
+        controlled_device_id,
+        undo,
+        notices,
+        locale_ctx,
+        ..
+    } = studio;
     use_context_provider(|| studio);
+
+    // Register local `/cover-art/{id}` asset handler for zero-network offline artwork
+    use_cover_art_asset_handler(move || core.peek().clone());
 
     let noop = use_callback(|_: PlayerCommand| {});
     let on_command = use_callback(move |cmd: PlayerCommand| {
@@ -9872,7 +9920,6 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     });
 
     // 2. Pump `MpvEvent` stream into `PlayerContext`, Telemetry, Scrobbler, MPRIS2, and Mini-Player
-    let mpv_rx_slot = mpv_events_slot.2.clone();
     use_future(move || {
         let rx_slot = mpv_rx_slot.clone();
         let mut st = studio;

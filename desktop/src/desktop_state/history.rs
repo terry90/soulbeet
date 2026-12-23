@@ -395,8 +395,7 @@ impl DesktopStudio {
                 Report::Library(mutation) => {
                     let _ = core.enqueue_mutation(mutation).await;
                     if permanent && !core.is_offline_only() {
-                        let _ = core.drain_outbox().await;
-                        studio.refresh_outbox_counts().await;
+                        studio.send_outbox(&core).await;
                     }
                 }
                 Report::Preview(play) => {
