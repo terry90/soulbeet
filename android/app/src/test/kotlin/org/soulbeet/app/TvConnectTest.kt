@@ -300,6 +300,20 @@ class TvConnectTest {
         assertEquals(2, dials)
     }
 
+    /** Who controlled it before a break waits for its state. */
+    @Test
+    fun anEmptyPlayerTellsItsStateAtEveryConnect() = withTv {
+        val listener = requireNotNull(stub.capturedEventListener)
+        for (at in 1..2) {
+            published.clear()
+            listener.onConnectStateChanged(online.copy(connected = false))
+            listener.onConnectStateChanged(online)
+            runCurrent()
+            val told = published.map { it.songId to it.isPlaying }
+            assertEquals("connect $at", listOf(null to false), told)
+        }
+    }
+
     @Test
     fun aRemovalReachesThePlayerWithTheSongItMeansAndAnOlderDeviceNamesNone() = withTv {
         val listener = requireNotNull(stub.capturedEventListener)

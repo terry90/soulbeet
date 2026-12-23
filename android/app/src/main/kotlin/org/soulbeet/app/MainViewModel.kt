@@ -1306,7 +1306,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var activeTrackDetailsJob: Job? = null
     private val activeTrackDetailsGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var remotePositionTickerJob: Job? = null
-    private var missingDeviceJob: Job? = null
+    private var awayDeviceJob: Job? = null
+    private var awayDeviceIsBack: Boolean? = null
     private var remoteSnapshotReceivedWallMs: Long? = null
     private var lastRemoteSnapshotKey: String? = null
     private var optimisticRemoteSeek: Pair<Long, Long>? = null
@@ -9844,28 +9845,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         updateRemotePositionTicker()
-        waitForMissingDevice(missing = away != null && there == null && state?.connected == true)
+        waitForAwayDevice(isBack = (there != null).takeIf { away != null && state?.connected == true })
     }
 
-    /** Ends control when the device stays away. Time without a connection of this phone does not count. */
-    private fun waitForMissingDevice(missing: Boolean) {
-        if (!missing) {
-            missingDeviceJob?.cancel()
-            missingDeviceJob = null
-        } else if (missingDeviceJob == null) {
-            missingDeviceJob = viewModelScope.launch {
-                delay(DEVICE_RETURNS_WITHIN_MS)
-                missingDeviceJob = null
-                val lost = _uiState.value.awayDevice ?: return@launch
+    /**
+     * Ends control when the device stays away. One that is back and says nothing has an empty player.
+     * Time without a connection of this phone does not count.
+     */
+    private fun waitForAwayDevice(isBack: Boolean?) {
+        if (isBack == awayDeviceIsBack) return
+        awayDeviceJob?.cancel()
+        awayDeviceIsBack = isBack
+        if (isBack == null) return
+        awayDeviceJob = viewModelScope.launch {
+            delay(if (isBack) SILENT_DEVICE_COUNTS_AFTER_MS else DEVICE_RETURNS_WITHIN_MS)
+            awayDeviceIsBack = null
+            val away = _uiState.value.awayDevice ?: return@launch
+            if (isBack) {
+                _uiState.update { it.copy(awayDevice = null) }
+                onConnectStateUpdated(_uiState.value.connectState)
+            } else {
                 leaveControl()
-                showNotice(savedLanguageString(R.string.player_connect_lost, lost.name))
+                showNotice(savedLanguageString(R.string.player_connect_lost, away.name))
             }
         }
     }
 
     private fun setControlledDeviceInternal(deviceId: String?, clearDismissed: Boolean) {
         automaticRemote = false
-        waitForMissingDevice(missing = false)
+        waitForAwayDevice(isBack = null)
         if (clearDismissed) leftDevices.clear()
         val prevControlled = _controlledDeviceId.value
         val prevEffectiveTrackId = _uiState.value.effectivePlayback.currentTrackId

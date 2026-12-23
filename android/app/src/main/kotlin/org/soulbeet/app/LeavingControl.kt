@@ -3,6 +3,14 @@ package org.soulbeet.app
 import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiPlaybackSnapshot
+import org.soulbeet.media.MediaPlaybackUiState
+import org.soulbeet.media.PlaybackNotice
+
+/** An app with nothing in its player may not say so. After this time it counts as heard. */
+internal const val SILENT_DEVICE_COUNTS_AFTER_MS = 10_000L
+
+/** A device that is back loads its song before it plays it. What it starts later is new. */
+internal const val PLAYS_ON_WITHIN_MS = 15_000L
 
 /** Whom a press reaches while this phone controls another device. */
 internal enum class Reach {
@@ -49,7 +57,8 @@ internal class LeftDevices {
 
 /**
  * Music that was brought here from a device that was away. If it comes back and still plays it, it has
- * to stop, and not this phone. What the server says about that arrives in any order.
+ * to stop, and not this phone, as long as this phone plays that music itself. What the server says
+ * about that arrives in any order.
  */
 internal class TakenMusic {
     /** The server asks this phone to pause for a device that says it plays. */
@@ -63,39 +72,73 @@ internal class TakenMusic {
     private var from: String? = null
     private var songs = emptySet<String>()
     private var pause = ServerPause.NOT_YET
+    private var playedHere = false
+
+    /** Since when the device is back without playing. */
+    private var silentSince: Long? = null
 
     @Synchronized
     fun take(deviceId: String, music: FfiPlaybackSnapshot) {
         from = deviceId
         songs = music.queueSongIds.toSet() + setOfNotNull(music.songId)
         pause = ServerPause.NOT_YET
+        playedHere = false
+        silentSince = null
     }
+
+    /** Forgets the music when the listener pauses it here or controls another device. */
+    @Synchronized
+    fun follow(here: MediaPlaybackUiState) {
+        if (here.isActive) playedHere = true
+        val paused = !here.playWhenReady && !here.isPlaying
+        if (here.isRemoteControlling || playedHere && paused) from = null
+    }
+
+    private fun isLate(nowMs: Long) = silentSince?.let { nowMs - it >= PLAYS_ON_WITHIN_MS } == true
 
     /** True for a Pause this phone must not follow, at least not before [hear]. */
     @Synchronized
-    fun holdsPauseOf(deviceId: String): Boolean {
+    fun holdsPauseOf(deviceId: String, nowMs: Long): Boolean {
         if (from == null || deviceId != from) return false
-        if (pause == ServerPause.REFUSED) from = null else pause = ServerPause.HELD
-        return true
+        val late = isLate(nowMs)
+        if (late || pause == ServerPause.REFUSED) from = null else pause = ServerPause.HELD
+        return !late
     }
 
-    /** The devices as the server tells them now, and the song of this phone. */
+    /** The devices as the server tells them now, and the player of this phone. */
     @Synchronized
-    fun hear(state: FfiConnectState, here: String?): AfterReturn? {
+    fun hear(state: FfiConnectState, here: MediaPlaybackUiState, nowMs: Long): AfterReturn? {
         val device = from ?: return null
         if (!state.shows(device)) return null
         val there = state.snapshotOf(device) ?: return null
-        val both = there.isPlaying && there.songId in songs && here in songs
-        val before = pause
-        if (both && before == ServerPause.NOT_YET) pause = ServerPause.REFUSED
-        if (!both || before == ServerPause.HELD) from = null
-        return when {
-            both && before != ServerPause.REFUSED -> AfterReturn.PauseThere(device)
-            !both && before == ServerPause.HELD -> AfterReturn.PauseHere
-            else -> null
+        val activeHere = here.isActive && !here.isRemoteControlling
+        val backWithIt = if (there.isPlaying) {
+            there.songId in songs
+        } else {
+            pause != ServerPause.REFUSED && (there.songId == null || there.songId in songs)
         }
+        if (!activeHere || here.currentTrackId !in songs || !backWithIt || isLate(nowMs)) {
+            from = null
+            return AfterReturn.PauseHere.takeIf { pause == ServerPause.HELD && activeHere && there.isPlaying }
+        }
+        if (!there.isPlaying) {
+            if (silentSince == null) silentSince = nowMs
+            return null
+        }
+        silentSince = null
+        when (pause) {
+            ServerPause.REFUSED -> return null
+            ServerPause.HELD -> from = null
+            ServerPause.NOT_YET -> pause = ServerPause.REFUSED
+        }
+        return AfterReturn.PauseThere(device)
     }
 }
+
+/** Music is heard here, or will be in a moment. */
+private val MediaPlaybackUiState.isActive: Boolean
+    get() = isPlaying ||
+        playWhenReady && (isBuffering || notice == PlaybackNotice.Trying || notice == PlaybackNotice.Retrying)
 
 /**
  * What a device that is away played last, as a transfer would bring it: at the place the screen shows,

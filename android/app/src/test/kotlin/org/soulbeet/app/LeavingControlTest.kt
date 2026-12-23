@@ -8,6 +8,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -15,7 +16,6 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
-import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -41,6 +41,9 @@ import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.core.FfiShareBatchTrack
 import org.soulbeet.core.FfiShareBatchTrackStatus
 import org.soulbeet.corebindings.SoulbeetCoreProvider
+import org.soulbeet.media.MediaPlaybackUiState
+import org.soulbeet.media.PlaybackFailure
+import org.soulbeet.media.PlaybackNotice
 import org.soulbeet.media.SongDecisionLock.Companion.NEXT_SONG_LOCK_MS
 import org.soulbeet.media.SoulbeetMediaRepository
 
@@ -82,7 +85,18 @@ class LeavingControlTest {
         runCurrent()
     }
 
-    private fun test(body: suspend TestScope.() -> Unit) = runTest(dispatcher) {
+    /** Music that plays on tells its state for ever. Waiting for quiet then fails and does not hang. */
+    @OptIn(InternalCoroutinesApi::class)
+    private fun limited(body: suspend TestScope.() -> Unit) = runTest(dispatcher) {
+        val limit = dispatcher.invokeOnTimeout(3_600_000L, { error("It never comes to rest") }, coroutineContext)
+        try {
+            body()
+        } finally {
+            limit.dispose()
+        }
+    }
+
+    private fun test(body: suspend TestScope.() -> Unit) = limited {
         val heard = launch(UnconfinedTestDispatcher(testScheduler)) {
             app.connectController.events.collect {
                 if (it is ConnectControllerEvent.PlaybackHandedOffLocally) handedOver.add(it)
@@ -284,41 +298,128 @@ class LeavingControlTest {
         assertNull(device.copy(snapshot = remoteSnapshot(emptyList())).lastSeenMusic(0, 0))
     }
 
+    private fun here(song: String?, plays: Boolean = true) =
+        MediaPlaybackUiState(currentTrackId = song, isPlaying = plays, playWhenReady = plays)
+
     @Test
     fun onlyOneOfTheTwoGoesOnWhenTheTvComesBack() {
         fun taken() = TakenMusic().apply { take("tv", evening) }
-        val back = tv()
         val pauseThere = TakenMusic.AfterReturn.PauseThere("tv")
-
-        taken().run {
-            assertFalse("a third device", holdsPauseOf("pc"))
-            assertNull(hear(nobody, "b"))
-            assertNull("no word of it yet", hear(tv(null), "b"))
-            assertEquals(pauseThere, hear(back, "b"))
-            assertNull("once", hear(back, "b"))
-            assertTrue("its request was already on the way", holdsPauseOf("tv"))
-            assertFalse("the next one is a real one", holdsPauseOf("tv"))
-        }
-        taken().run {
-            assertTrue(holdsPauseOf("tv"))
-            assertEquals(pauseThere, hear(back, "c"))
-            assertFalse(holdsPauseOf("tv"))
-        }
-        val moved = tv(remoteSnapshot(listOf("z")))
-        for ((state, here) in listOf(moved to "b", back to "other", tv(evening.copy(isPlaying = false)) to "b")) {
-            taken().run {
-                assertNull(hear(state, here))
-                assertFalse("it is over", holdsPauseOf("tv"))
+        val pauseHere = TakenMusic.AfterReturn.PauseHere
+        val back = tv()
+        val loading = here("b", plays = false).copy(playWhenReady = true, isBuffering = true)
+        val failed = here("b", plays = false)
+            .copy(playWhenReady = true, notice = PlaybackNotice.Failed(PlaybackFailure.LOAD))
+        class Case(
+            val state: FfiConnectState,
+            val here: MediaPlaybackUiState,
+            val told: TakenMusic.AfterReturn?,
+            val withPause: TakenMusic.AfterReturn?,
+        )
+        // What plays there, what this phone does, and what follows, also if the Pause of the server was held.
+        val cases = linkedMapOf(
+            "it plays here" to Case(back, here("b"), pauseThere, pauseThere),
+            "it is loaded here" to Case(back, loading, pauseThere, pauseThere),
+            "another song there" to Case(tv(remoteSnapshot(listOf("z"))), here("b"), null, pauseHere),
+            "moved on here" to Case(back, here("other"), null, pauseHere),
+            "paused here" to Case(back, here("b", plays = false), null, null),
+            "failed here" to Case(back, failed, null, null),
+            "the kitchen plays it" to Case(back, here("b").copy(isRemoteControlling = true), null, null),
+        )
+        for ((what, case) in cases) {
+            for (pauseFirst in listOf(true, false)) {
+                taken().run {
+                    assertFalse("a third device", holdsPauseOf("pc", 1))
+                    assertNull(hear(nobody, case.here, 1))
+                    assertNull("no word of it yet", hear(tv(null), case.here, 1))
+                    if (pauseFirst) assertTrue(holdsPauseOf("tv", 1))
+                    assertEquals(what, if (pauseFirst) case.withPause else case.told, hear(case.state, case.here, 1))
+                    assertNull("$what, once", hear(case.state, case.here, 1))
+                    val late = !pauseFirst && case.told != null
+                    assertEquals("$what, its request was already on the way", late, holdsPauseOf("tv", 1))
+                    assertFalse("$what, the next one is a real one", holdsPauseOf("tv", 1))
+                }
             }
-            taken().run {
-                assertTrue(holdsPauseOf("tv"))
-                assertEquals(TakenMusic.AfterReturn.PauseHere, hear(state, here))
+        }
+        taken().run {
+            assertEquals(pauseThere, hear(back, here("b"), 1))
+            assertNull(hear(tv(evening.copy(isPlaying = false)), here("b"), 1))
+            assertFalse("it has stopped, what it plays now is new", holdsPauseOf("tv", 1))
+        }
+    }
+
+    @Test
+    fun aDeviceThatIsBackHasAMomentToLoadItsSong() {
+        val firsts = listOf(evening.copy(isPlaying = false), remoteSnapshot(emptyList(), playing = false))
+        for (first in firsts) {
+            for ((after, stopped) in listOf(PLAYS_ON_WITHIN_MS - 1 to true, PLAYS_ON_WITHIN_MS to false)) {
+                for (pauseFirst in listOf(true, false)) {
+                    TakenMusic().run {
+                        take("tv", evening)
+                        assertNull(hear(tv(first), here("b"), 100))
+                        assertNull(hear(tv(first), here("b"), 5_000))
+                        if (pauseFirst) assertEquals(stopped, holdsPauseOf("tv", 100 + after))
+                        val expected = TakenMusic.AfterReturn.PauseThere("tv").takeIf { stopped }
+                        assertEquals("$after", expected, hear(tv(), here("b"), 100 + after))
+                    }
+                }
             }
         }
     }
 
     @Test
-    fun theTvIsAskedToPauseAndThisPhoneGoesOn() = runTest(dispatcher) {
+    fun theTakenMusicIsForgottenWhenItIsPausedHereOrAnotherDeviceIsControlled() {
+        val paused = here("b", plays = false)
+        val ways = linkedMapOf(
+            "it goes on" to listOf(here("own", plays = false), here("b"), here("c")),
+            "paused, then Play" to listOf(here("b"), paused, here("b")),
+            "sent to the kitchen" to listOf(here("b"), paused.copy(isRemoteControlling = true), here("b")),
+        )
+        for ((way, seen) in ways) {
+            TakenMusic().run {
+                take("tv", evening)
+                seen.forEach(::follow)
+                assertEquals(way, way == "it goes on", hear(tv(), here("b"), 1) != null)
+            }
+        }
+    }
+
+    @Test
+    fun aDeviceWithAnEmptyPlayerIsControlledAgainAfterABreak() = test {
+        val silent = tv(null)
+        for (gone in listOf(tvGone, nobody)) {
+            controlTv(shown = null)
+            vm.onConnectStateUpdated(gone)
+            assertEquals("Living room", vm.uiState.value.awayDevice?.name)
+            vm.onConnectStateUpdated(silent)
+            passes(SILENT_DEVICE_COUNTS_AFTER_MS - 1)
+            vm.playQueue(listOf(song))
+            runCurrent()
+            assertEquals("it may still say what it plays", NOT_REACHED, notice)
+            vm.onConnectStateUpdated(silent)
+            passes(1)
+            assertNull(vm.uiState.value.awayDevice)
+            vm.dismissNotice()
+            core.sentCommands.clear()
+            vm.playQueue(listOf(song))
+            runCurrent()
+            val sent = core.sentCommands.single()
+            assertEquals("tv" to listOf("m"), sent.first to (sent.second as FfiConnectCommand.LoadQueue).songIds)
+            vm.switchToLocalControl()
+        }
+        controlTv()
+        vm.onConnectStateUpdated(tvGone)
+        passes(5_000)
+        vm.onConnectStateUpdated(silent)
+        vm.onConnectStateUpdated(tvGone)
+        passes(DEVICE_RETURNS_WITHIN_MS - 1)
+        assertTrue("gone again: its whole time starts new", vm.uiState.value.isRemoteControlling)
+        passes(1)
+        assertFalse(vm.uiState.value.isRemoteControlling)
+    }
+
+    @Test
+    fun theTvIsAskedToPauseAndThisPhoneGoesOn() = limited {
         val scope = CoroutineScope(SupervisorJob() + dispatcher)
         val phone = SoulbeetMediaRepository()
         val bridge = ConnectRemoteControlTest.FakeConnectPlaybackBridge()
@@ -336,7 +437,7 @@ class LeavingControlTest {
             controller.attachCore(core)
             val server = checkNotNull(core.capturedEventListener)
             controller.takeOver("tv", evening.copy(updatedAtMs = System.currentTimeMillis()))
-            advanceUntilIdle()
+            passes(1_000)
             val played = bridge.playQueueCalls.single()
             assertEquals(evening.queueSongIds, played.tracks.map { it.id })
             assertEquals(1, played.startIndex)
@@ -347,16 +448,28 @@ class LeavingControlTest {
                 queueTrackIds = evening.queueSongIds, currentIndex = 1, isPendingDiscovery = false, isStarred = false,
                 userRating = 0, isOfflineCached = false, sourceLabel = null,
             )
+            phone.updatePlaybackStatus(true, isBuffering = false, positionMs = 0, durationMs = 0, playWhenReady = true)
 
             server.onConnectEvent(FfiConnectEvent.Command("tv", FfiConnectCommand.Pause))
             repeat(2) { server.onConnectStateChanged(tv()) }
-            advanceUntilIdle()
+            passes(1_000)
             assertEquals(listOf("tv" to FfiConnectCommand.Pause), core.sentCommands)
             assertEquals(0, bridge.pauseCount)
 
             server.onConnectEvent(FfiConnectEvent.Command("tv", FfiConnectCommand.Pause))
-            advanceUntilIdle()
+            passes(1_000)
             assertEquals("a listener on the TV can still stop the phone", 1, bridge.pauseCount)
+
+            fun plays(yes: Boolean) {
+                phone.updatePlaybackStatus(yes, isBuffering = false, positionMs = 0, durationMs = 0, playWhenReady = yes)
+                passes(1_000)
+            }
+            plays(false)
+            controller.takeOver("tv", evening)
+            for (yes in listOf(true, false, true)) plays(yes)
+            server.onConnectStateChanged(tv())
+            passes(1_000)
+            assertEquals("it was paused here meanwhile, so the TV goes on", 1, core.sentCommands.size)
         } finally {
             controller.detachAndDisconnect(core)
             scope.cancel()

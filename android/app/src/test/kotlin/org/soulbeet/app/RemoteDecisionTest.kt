@@ -406,12 +406,12 @@ class RemoteDecisionTest {
 
         val silent = online(device("tv", "Living room", null), pc)
         vm.onConnectStateUpdated(silent)
-        passes(2 * DEVICE_RETURNS_WITHIN_MS)
+        passes(SILENT_DEVICE_COUNTS_AFTER_MS - 1)
         val meanwhile = vm.uiState.value
         assertEquals("the same song stays", before.effectivePlayback, meanwhile.effectivePlayback)
         assertEquals("Living room", meanwhile.awayDevice?.name)
         assertTrue(meanwhile.isDecisionOff(song))
-        assertTrue("it is in the list, so no time runs", meanwhile.isRemoteControlling)
+        assertTrue("it is in the list, so control does not end", meanwhile.isRemoteControlling)
 
         tvShows(snapshot(listOf("a", "b")))
         assertEquals(null, vm.uiState.value.awayDevice)

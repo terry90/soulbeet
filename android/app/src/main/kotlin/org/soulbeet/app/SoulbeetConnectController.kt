@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioManager
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.media3.common.Player
 import kotlinx.coroutines.CancellationException
@@ -402,6 +403,7 @@ class SoulbeetConnectController internal constructor(
             mediaRepository.playbackState.map { it.isPlaying || it.playWhenReady }.distinctUntilChanged()
                 .collect { plays -> if (plays) controlled.playsHere() }
         }
+        appScope.launch { mediaRepository.playbackState.collect(takenMusic::follow) }
     }
 
     private fun tvIdle() = tvConnect != null && !isAppInForegroundProvider() &&
@@ -694,19 +696,19 @@ class SoulbeetConnectController internal constructor(
                     stopTakenMusic(state)
                     if (state.connected) {
                         _isConnectingConnectWs.value = false
-                        if (!wasConnected) {
-                            val pb = mediaRepository.playbackState.value
-                            if (pb.currentTrackId != null) {
-                                scheduleSnapshotPublish(immediate = true)
-                            }
-                        }
+                        // Also with an empty player: who controls this phone waits for its state.
+                        if (!wasConnected) scheduleSnapshotPublish(immediate = true)
                     }
                 }
 
                 override fun onConnectEvent(event: FfiConnectEvent) {
                     if (!attached.get()) return
                     if (event is FfiConnectEvent.Command && !tvIdle()) {
-                        if (event.command == FfiConnectCommand.Pause && takenMusic.holdsPauseOf(event.fromDeviceId)) return
+                        if (event.command == FfiConnectCommand.Pause &&
+                            takenMusic.holdsPauseOf(event.fromDeviceId, SystemClock.elapsedRealtime())
+                        ) {
+                            return
+                        }
                         enqueueConnectCommand(event.command, event.fromDeviceId)
                     }
                 }
@@ -1003,9 +1005,7 @@ class SoulbeetConnectController internal constructor(
                 if (liveState != null) {
                     _connectState.value = liveState
                     _isConnectingConnectWs.value = false
-                    if (liveState.connected && mediaRepository.playbackState.value.currentTrackId != null) {
-                        pushPlaybackSnapshotNow()
-                    }
+                    if (liveState.connected) pushPlaybackSnapshotNow()
                 }
             } finally {
                 if (connectWsGen.get() == gen) {
@@ -1195,7 +1195,8 @@ class SoulbeetConnectController internal constructor(
 
     /** The device whose music was brought here is back: only one of the two goes on. */
     private fun stopTakenMusic(state: FfiConnectState) {
-        when (val after = takenMusic.hear(state, here = mediaRepository.playbackState.value.currentTrackId)) {
+        val here = mediaRepository.playbackState.value
+        when (val after = takenMusic.hear(state, here, SystemClock.elapsedRealtime())) {
             is TakenMusic.AfterReturn.PauseThere -> appScope.launch(ioDispatcher) {
                 runCatching { coreGetProvider()?.connectSendCommand(after.deviceId, FfiConnectCommand.Pause) }
             }
