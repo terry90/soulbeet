@@ -247,8 +247,9 @@ class PlaybackRecoveryTest {
         }
         val said = mutableListOf<String>()
         val scope = CoroutineScope(Dispatchers.Unconfined)
-        scope.launch { repository.skippedToSaved.collect { said += it.title } }
         playing("a", "b") { player ->
+            // Only now, as the reset before it makes a new flow.
+            scope.launch { repository.skippedToSaved.collect { said += it.title } }
             assertTrue(waitFor { player.isPlaying })
             assertEquals("b", player.currentMediaItem?.mediaId)
             assertEquals(listOf(FakeCoreClient.sampleTrack("a").title), said)
