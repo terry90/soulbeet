@@ -63,6 +63,7 @@ import org.soulbeet.app.ui.components.PlayControl
 import org.soulbeet.app.ui.components.PlayControlIcon
 import org.soulbeet.app.ui.components.PlaybackNoticeLine
 import org.soulbeet.app.ui.components.playControl
+import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.app.ui.components.standsBehind
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.media.FailureAction
@@ -218,9 +219,9 @@ private fun TvTransport(
         ) { tint -> PlayControlIcon(play, tint, if (play.action == null) 34.dp else 30.dp) }
         TvSkip(Icons.Filled.SkipNext, stringResource(R.string.android_player_next_cd), onNext)
     }
-    LaunchedEffect(center) { center.requestFocus() }
+    LaunchedEffect(center) { center.requestFocusIfPresent() }
     // OK on the remote tries again, without looking for the button first.
-    LaunchedEffect(play.action != null) { if (play.action != null) center.requestFocus() }
+    LaunchedEffect(play.action != null) { if (play.action != null) center.requestFocusIfPresent() }
 }
 
 @Composable
