@@ -680,29 +680,64 @@ class TransfersSheetTest {
 
     private val hasWords = SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult)
 
-    /** Large letters bring the words of a song under its title before they break inside one. */
-    private fun assertNoWordIsBroken(scale: Float) {
-        RuntimeEnvironment.setFontScale(scale)
-        show(mixedAlbum(), byTouch = true)
-        compose.onNodeWithText("Copper Season").performScrollTo().performClick()
-        val shown = compose.onAllNodes(hasWords, useUnmergedTree = true).fetchSemanticsNodes()
-        assertTrue("${shown.size}", shown.size > 20)
-        for (layout in shown.map(::layoutOf)) {
+    /** The words on the sheet that break inside one. */
+    private fun brokenWords(): List<String> =
+        compose.onAllNodes(hasWords, useUnmergedTree = true).fetchSemanticsNodes().map(::layoutOf).flatMap { layout ->
             val text = layout.layoutInput.text.text
-            for (line in 0 until layout.lineCount - 1) {
-                val end = layout.getLineEnd(line)
-                assertTrue("$text breaks at $end", text[end - 1].isWhitespace() || text[end - 1] == '-')
-            }
+            (0 until layout.lineCount - 1).map { layout.getLineEnd(it) }
+                .filter { !text[it - 1].isWhitespace() && text[it - 1] != '-' }
+                .map { text.substring(0, it) + "/" + text.substring(it) }
         }
+
+    /** Large letters bring words under the title, and there under its icon, before they break inside one. */
+    private fun assertNoWordIsBroken(language: String) {
+        fun step(state: FfiTransferState, note: FfiTransferNote) =
+            group("$state", FfiTransferSection.IN_PROGRESS, item("Salt Lamp", "Fen", state), notes = listOf(note))
+                .copy(title = "Salt Lamp")
+        fun ended(state: FfiTransferState) = over("Tin Roof $state", "Fen", state).copy(title = "Tin Roof")
+        state.value = listing(
+            mixedAlbum(),
+            missing("Pale Moon", "Fen", ended = FfiLookEnd.NOT_THERE),
+            missing("Pale Sun", "Fen", FfiCheckOffer.GONE, notes = listOf(FfiTransferNote.CheckGone)), nightGarden,
+            *FfiTransferProblem.entries.map { problem ->
+                failed("$problem").copy(title = "Low Tide", notes = listOf(FfiTransferNote.Problem(problem)))
+            }.toTypedArray(),
+            loading("Amber"),
+            step(FfiTransferState.QUEUED, FfiTransferNote.Queued(atSource = true, position = 3u)),
+            step(FfiTransferState.WAITING, FfiTransferNote.Waiting(2u)),
+            step(FfiTransferState.ORGANIZING, FfiTransferNote.Organizing),
+            step(FfiTransferState.ADDING, FfiTransferNote.Adding),
+            step(FfiTransferState.IMPORTED, FfiTransferNote.Imported),
+            *listOf(
+                FfiTransferState.IN_LIBRARY, FfiTransferState.ALREADY_IN_LIBRARY, FfiTransferState.IMPORTED,
+                FfiTransferState.CANCELLED,
+            ).map(::ended).toTypedArray(),
+        )
+        openInActivity()
+        compose.onNodeWithText("Copper Season").performScrollTo().performClick()
+        val broken = listOf(1f, 1.5f, 2f).flatMap { scale ->
+            RuntimeEnvironment.setFontScale(scale)
+            turnTo("+$language-w320dp-h640dp-port-xhdpi")
+            compose.onNodeWithText("Kiln Weather").assertExists()
+            brokenWords().map { "$scale $it" }
+        }
+        assertEquals(emptyList<String>(), broken)
     }
 
     @Test
-    @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
-    fun largeGermanWordsStayWhole() = assertNoWordIsBroken(1.5f)
+    fun englishWordsStayWhole() = assertNoWordIsBroken("en")
 
     @Test
-    @Config(qualifiers = "ru-w320dp-h640dp-xhdpi")
-    fun largeRussianWordsStayWhole() = assertNoWordIsBroken(2f)
+    fun germanWordsStayWhole() = assertNoWordIsBroken("de")
+
+    @Test
+    fun frenchWordsStayWhole() = assertNoWordIsBroken("fr")
+
+    @Test
+    fun spanishWordsStayWhole() = assertNoWordIsBroken("es")
+
+    @Test
+    fun russianWordsStayWhole() = assertNoWordIsBroken("ru")
 
     @Test
     fun whatIsOnItsWayIntoTheLibrarySaysWhichStepItIsAt() {

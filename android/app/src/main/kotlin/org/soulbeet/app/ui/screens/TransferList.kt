@@ -108,6 +108,7 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import java.util.Locale
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 import org.soulbeet.app.MatchPickerUiState
 import org.soulbeet.app.R
@@ -508,8 +509,25 @@ private fun TransferRow(
     // The words go under the artist where they would take the room of the title.
     val ending = group.ending?.let { state -> endingText(state)?.let { stringResource(it) } }
     val mark = if (group.ending in Listed) EndMark.CHECK else EndMark.NONE
-    val endingFits = ending == null ||
-        fitsInto(rowWidth - LeadWidth - (if (menu.isEmpty()) 0.dp else dotsWidth(margin)), ending, mark)
+    val dots = if (menu.isEmpty()) 0.dp else dotsWidth(margin)
+    val endWidth = ending?.let { endWidth(it, mark) } ?: 0.dp
+    val endingFits = endWidth <= rowWidth - LeadWidth - dots
+    val notes = group.notes.map { noteText(it) }
+        .let { all -> all.mapIndexed { nth, note -> if (nth < all.lastIndex) "$note\u00a0·" else note } }
+    val beside = dots + when {
+        ending != null -> if (endingFits) endWidth else mark.width
+        group.section == FfiTransferSection.IN_PROGRESS -> RingSize + 12.dp
+        else -> 0.dp
+    }
+    val wordsFit = isWide ||
+        longestWord(listOfNotNull(ending.takeIf { !endingFits }) + notes) <= rowWidth - 56.dp - beside
+    val words: @Composable () -> Unit = {
+        if (ending != null && !endingFits) Text(ending, style = line, color = mark.toneBelow())
+        // A part that does not fit goes to the next line as a whole.
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            notes.forEach { Text(it, style = line, color = colors.textPrimary) }
+        }
+    }
     val stoppable = group.items.filter { it.canCancel }
     val isStopping = stoppable.isNotEmpty() && stoppable.all { it.item in state.stopping }
     val told = RowTold(group, state.refusals)
@@ -528,6 +546,7 @@ private fun TransferRow(
                 isImporting = group.importSent,
                 isChecking = group.isChecking,
                 sharesWidth = isWide,
+                width = rowWidth,
                 onClick = { if (choices != null) actions.closeMatches() else onAction(action, null) },
                 modifier = width,
             )
@@ -611,18 +630,7 @@ private fun TransferRow(
                                 LossyMark(it, Modifier.align(Alignment.CenterVertically))
                             }
                         }
-                        if (ending != null && !endingFits) Text(ending, style = line, color = mark.toneBelow())
-                        // A part that does not fit goes to the next line as a whole.
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            val parts = group.notes.map { noteText(it) }
-                            parts.forEachIndexed { nth, part ->
-                                Text(
-                                    text = if (nth < parts.lastIndex) "$part\u00a0·" else part,
-                                    style = line,
-                                    color = colors.textPrimary,
-                                )
-                            }
-                        }
+                        if (wordsFit) words()
                     }
                 }
                 if (isWide) button?.invoke(Modifier)
@@ -638,6 +646,7 @@ private fun TransferRow(
                     margin = margin,
                 ) { onAction(it, null) }
             }
+            if (!wordsFit) words()
             if (!isWide && button != null) {
                 Spacer(Modifier.size(14.dp))
                 button(Modifier.fillMaxWidth())
@@ -762,6 +771,8 @@ private fun MainButton(
     isChecking: Boolean,
     /** As wide as the longest word of all of them, so that those of a wide list start on one line. */
     sharesWidth: Boolean,
+    /** What it has where it does not. */
+    width: Dp,
     onClick: () -> Unit,
     modifier: Modifier,
 ) {
@@ -793,7 +804,7 @@ private fun MainButton(
             contentColor = if (isGold) colors.sunken else colors.textPrimary,
         ),
         border = if (isGold) null else BorderStroke(1.dp, colors.borderDefault),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+        contentPadding = PaddingValues(horizontal = ButtonPadding, vertical = 8.dp),
         // Every row has one, so it says which it is.
         modifier = modifier
             .heldAfterMoves(rememberHold(does = action))
@@ -815,7 +826,9 @@ private fun MainButton(
                 opens -> listOf(finding, importing)
                 else -> emptyList()
             }
-            for (wait in waits) ChangingWords(emptyList(), now(wait), working = wait, style = style)
+            // Large letters take the room of what turns beside them.
+            val turns = sharesWidth || longestWord(waits, style) + 26.dp <= width - ButtonPadding * 2
+            for (wait in waits) ChangingWords(listOf(wait), now(wait), working = wait.takeIf { turns }, style = style)
             if (sharesWidth || opens) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -853,15 +866,24 @@ private fun RowProgress(group: FfiTransferGroup, isStopping: Boolean, onStop: ()
     }
 }
 
-/** Whether [label] with its [mark] and the gap before them fits into [room] on one line. */
+/** What [label] takes at the end of a row on one line, with its [mark] and the gap before them. */
 @Composable
-private fun fitsInto(room: Dp, label: String, mark: EndMark): Boolean {
+private fun endWidth(label: String, mark: EndMark): Dp {
     val style = LocalSoulbeetTypography.current.bodySm
     val words = rememberTextMeasurer().measure(label, style, softWrap = false).size.width
-    val beside = if (mark == EndMark.NONE) 0.dp else MarkSize + MarkGap
-    return with(LocalDensity.current) { words.toDp() } + beside + 12.dp <= room
+    val beside = if (mark == EndMark.NONE) 12.dp else mark.width + MarkGap
+    return with(LocalDensity.current) { words.toDp() } + beside
 }
 
+/** What a line needs, so that no word of [texts] breaks. */
+@Composable
+private fun longestWord(texts: List<String>, style: TextStyle = LocalSoulbeetTypography.current.bodySm): Dp {
+    val measurer = rememberTextMeasurer()
+    val widest = texts.maxOfOrNull { measurer.measure(it, style).multiParagraph.minIntrinsicWidth } ?: 0f
+    return with(LocalDensity.current) { ceil(widest).toDp() }
+}
+
+private val ButtonPadding = 20.dp
 private val MarkSize = 16.dp
 private val MarkGap = 6.dp
 
@@ -876,6 +898,9 @@ private enum class EndMark(
     CHECK(2.dp),
     ALERT(1.33.dp),
     ;
+
+    /** With the gap before it. */
+    val width: Dp get() = if (this == NONE) 0.dp else MarkSize + 12.dp
 
     /** Of the words under the title, where the mark stays behind. */
     @Composable
@@ -986,52 +1011,64 @@ private fun SongRow(
     }
     val ring = if (item.canCancel) RingSize + 12.dp else 0.dp
     val dots = if (item.menu.isEmpty()) 0.dp else dotsWidth(margin)
-    val statusFits = fitsInto(width - SongWidth - ring - dots, status, mark)
+    val endWidth = endWidth(status, mark)
+    val statusFits = endWidth <= width - SongWidth - ring - dots
+    val problem = item.problem?.let { stringResource(problemText(it)) }
+    val wordsFit = longestWord(listOfNotNull(status.takeIf { !statusFits }, problem, notice?.text)) <=
+        width - ring - dots - (if (statusFits) endWidth else mark.width)
+    val words: @Composable () -> Unit = {
+        val line = type.bodySm.inLinesOf(19.5.sp)
+        if (!statusFits) Text(status, style = line, color = mark.toneBelow())
+        problem?.let { Text(it, style = line, color = colors.textSecondary) }
+        notice?.let { TransferReason(it.text, isQuiet = it.isQuiet, isSaid = saysNotice) }
+    }
     // Its dots leave with the last thing they offered.
     val dotsFocus = remember { DotsFocus() }
     val title = takesFocus(isNext = dotsFocus.isHeld && item.menu.isEmpty()) { dotsFocus.isHeld = false }
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    Column(
+        verticalArrangement = Arrangement.Center,
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 52.dp)
             .padding(vertical = 4.dp),
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = item.title,
-                style = type.body.copy(fontWeight = FontWeight.Normal, fontSize = 14.sp),
-                color = colors.textPrimary,
-                modifier = title,
-            )
-            val line = type.bodySm.inLinesOf(19.5.sp)
-            if (!statusFits) Text(status, style = line, color = mark.toneBelow())
-            item.problem?.let { Text(stringResource(problemText(it)), style = line, color = colors.textSecondary) }
-            notice?.let { TransferReason(it.text, isQuiet = it.isQuiet, isSaid = saysNotice) }
-        }
-        EndWords(status, mark, statusFits)
-        if (item.canCancel) {
-            StopButton(
-                percent = item.percent(),
-                action = R.string.downloads_cancel_download,
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = item.title,
+                    style = type.body.copy(fontWeight = FontWeight.Normal, fontSize = 14.sp),
+                    color = colors.textPrimary,
+                    modifier = title,
+                )
+                if (wordsFit) words()
+            }
+            EndWords(status, mark, statusFits)
+            if (item.canCancel) {
+                StopButton(
+                    percent = item.percent(),
+                    action = R.string.downloads_cancel_download,
+                    title = item.title,
+                    isStopping = isStopping,
+                    onClick = onStop,
+                )
+            }
+            RowMenu(
                 title = item.title,
-                isStopping = isStopping,
-                onClick = onStop,
+                menu = item.menu,
+                sent = when {
+                    item.importSent -> FfiTransferAction.TRY_AGAIN
+                    item.isChecking -> FfiTransferAction.CHECK_LIBRARY
+                    else -> null
+                },
+                margin = margin,
+                onFocused = { dotsFocus.isHeld = it },
+                onPick = onPick,
             )
         }
-        RowMenu(
-            title = item.title,
-            menu = item.menu,
-            sent = when {
-                item.importSent -> FfiTransferAction.TRY_AGAIN
-                item.isChecking -> FfiTransferAction.CHECK_LIBRARY
-                else -> null
-            },
-            margin = margin,
-            onFocused = { dotsFocus.isHeld = it },
-            onPick = onPick,
-        )
+        if (!wordsFit) words()
     }
 }
 

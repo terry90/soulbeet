@@ -2,6 +2,7 @@ package org.soulbeet.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -44,7 +45,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -63,6 +66,17 @@ import org.soulbeet.core.FfiTransferDetails
 import org.soulbeet.core.FfiTransferGroup
 import org.soulbeet.core.FfiTransferItem
 import org.soulbeet.core.FfiTransferSection
+
+/** One word, with smaller letters where large ones would break it. */
+@Composable
+private fun SheetTitle(title: String) = BoxWithConstraints {
+    val style = LocalSoulbeetTypography.current.titleLg
+    val width = rememberTextMeasurer().measure(title, style, softWrap = false).size.width + 1f
+    val size = with(LocalDensity.current) {
+        (style.fontSize.toPx() * minOf(1f, constraints.maxWidth / width)).toSp()
+    }
+    Text(text = title, style = style.copy(fontSize = size), color = LocalSoulbeetColors.current.textPrimary)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -85,7 +99,6 @@ fun TransfersSheet(
     onDismissNotice: () -> Unit = {},
 ) {
     val colors = LocalSoulbeetColors.current
-    val type = LocalSoulbeetTypography.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val snapshot = state.transferSnapshot
     val isConnecting = !state.config.offlineOnly &&
@@ -148,11 +161,7 @@ fun TransfersSheet(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text(
-                            text = stringResource(R.string.android_transfers_title),
-                            style = type.titleLg,
-                            color = colors.textPrimary,
-                        )
+                        SheetTitle(stringResource(R.string.android_transfers_title))
                         if (isConnecting) {
                             StatusPill(
                                 text = stringResource(R.string.android_transfers_connecting),
