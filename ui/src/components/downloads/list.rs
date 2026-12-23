@@ -835,6 +835,7 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared, held: H
                 RowMenu {
                     title: row.title.clone(),
                     actions: menu,
+                    is_held,
                     held: if stops_all { vec![Action::StopDownloads] } else { vec![] },
                     on_action: act,
                 }
@@ -1247,6 +1248,7 @@ fn Song(
             RowMenu {
                 title,
                 actions: menu,
+                is_held,
                 held,
                 on_action: move |action| on_action.call((own.clone(), action)),
                 on_gone,
@@ -1278,6 +1280,8 @@ fn SongNotice(told: Option<Told>, said_by_card: bool) -> Element {
 fn RowMenu(
     title: String,
     actions: Vec<TransferAction>,
+    /// Its row cannot be pressed. The open menu stays in front, and takes the press for nothing.
+    is_held: bool,
     /// What the server was asked for already.
     held: Vec<TransferAction>,
     on_action: Callback<TransferAction>,
@@ -1341,6 +1345,7 @@ fn RowMenu(
                         }
                         MenuItem {
                             action,
+                            is_held,
                             off: !is_offered || held.contains(&action),
                             on_pick,
                         }
@@ -1354,6 +1359,7 @@ fn RowMenu(
 #[component]
 fn MenuItem(
     action: TransferAction,
+    is_held: bool,
     /// It keeps its place, and the keyboard focus.
     off: bool,
     on_pick: EventHandler<TransferAction>,
@@ -1370,6 +1376,7 @@ fn MenuItem(
             aria_disabled: off,
             // A menu of 288 px, or as wide as a menu gets.
             class: "w-full min-w-[min(274px,calc(18rem-14px))] min-h-[44px] flex items-start gap-[12px] p-[10px] rounded-[8px] text-left hover:bg-beet-surface-highest focus:bg-beet-surface-highest transition-colors cursor-pointer aria-disabled:opacity-50 aria-disabled:cursor-default",
+            class: if is_held { "pointer-events-none" },
             onclick: move |_| {
                 if !off {
                     on_pick.call(action);
@@ -2506,7 +2513,7 @@ mod tests {
         let page = html(dom);
         (page.split('<'))
             .zip(1..)
-            .filter(|(tag, _)| tag.contains("_*]:pointer-events-none"))
+            .filter(|(tag, _)| tag.contains("*]:pointer-events-none"))
             .map(|(_, nth)| {
                 let inside: Vec<&str> = page.split('<').skip(nth).collect();
                 texts(&format!("<{}", inside.join("<")))[0].to_string()
@@ -2555,6 +2562,42 @@ mod tests {
         }
         change(&mut dom, vec![misses(&a), listed(b)]);
         assert!(held(&dom).is_empty(), "{:?}", held(&dom));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_open_menu_stays_in_front_and_takes_no_press_while_its_row_is_held() {
+        let album = || {
+            vec![
+                missed_at(track("Night Garden/01 Cold Frame.flac", State::Queued), 5),
+                track("Night Garden/02 Moth Lantern.flac", State::InProgress),
+            ]
+        };
+        let (mut dom, clicks) = waiting(album());
+        crate::click(&mut dom, clicks[1]);
+        let layers = |dom: &VirtualDom| {
+            let page = html(dom);
+            let has = |marker| {
+                let tag = crate::opening_tag(&page, marker).to_string();
+                (
+                    tag.contains("pointer-events-auto"),
+                    tag.contains("pointer-events-none"),
+                )
+            };
+            (
+                has("fixed inset-0"),
+                has("data-menu-surface"),
+                has("role=\"menuitem\"").1,
+            )
+        };
+        let in_front = (true, false);
+        assert_eq!(layers(&dom), (in_front, in_front, false));
+        let above = missed_at(song("Cinder Psalm.flac", State::Queued), 5);
+        change(&mut dom, [vec![above], album()].concat());
+        assert_eq!(held(&dom), ["Cinder Psalm", "Night Garden"]);
+        assert_eq!(layers(&dom), (in_front, in_front, true));
+        tokio::time::advance(std::time::Duration::from_millis(501)).await;
+        crate::settle_and_find(&mut dom, "click");
+        assert_eq!(layers(&dom), (in_front, in_front, false));
     }
 
     #[tokio::test]

@@ -144,12 +144,13 @@ pub fn StudioMenu(
     };
 
     let surface_class = format!(
-        "{popover_class} rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5"
+        "{popover_class} pointer-events-auto rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5"
     );
 
     rsx! {
         div {
-            class: "fixed inset-0 z-40",
+            // The menu stays in front where what it belongs to takes no press.
+            class: "fixed inset-0 z-40 pointer-events-auto",
             aria_hidden: "true",
             onclick: move |evt: MouseEvent| {
                 evt.stop_propagation();

@@ -14,8 +14,8 @@ use crate::sleep_ms;
 /// How long what moved cannot be pressed.
 const HOLD_MS: u32 = 500;
 
-/// Pointer and finger pass over everything in it. Keys do not.
-pub(super) const HELD: &str = "[&_*]:pointer-events-none";
+/// Pointer and finger pass over everything in it but an open menu. Keys do not.
+pub(super) const HELD: &str = "[&>*]:pointer-events-none";
 
 /// What a press can hit.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

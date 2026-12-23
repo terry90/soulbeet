@@ -473,6 +473,88 @@ test('what moves up under the pointer cannot be pressed for half a second', asyn
   await expect.poll(() => stops.asked.length).toBe(1);
 });
 
+for (const [opens, height] of [['down', 1200], ['up', 600]] as const) {
+  for (const path of ['/activity?tab=transfers', '/search']) {
+    test(`an open menu that goes ${opens} takes every press while its row is held at ${path}`, async ({ context, page }) => {
+      await page.setViewportSize({ width: 1280, height });
+      const asked: string[] = [];
+      page.on('request', (request) => {
+        if (request.method() === 'POST' && /\/api\/(downloads|acquire|library)/.test(request.url())) {
+          asked.push(new URL(request.url()).pathname);
+        }
+      });
+      const send = await openTransfers(context, page, path);
+      const timedOut = { Failed: 'timed out' };
+      const rows = (cedar: unknown) => [
+        row('Amber.flac', timedOut), row('Cedar.flac', cedar), row('Fern.flac', timedOut),
+        ...album('Night Garden', [
+          ['01 Cold Frame', timedOut, { retryable: true }], ['02 Wisteria', timedOut, { retryable: true }],
+        ]),
+      ];
+      send(rows(timedOut));
+      if (path === '/search') await page.getByRole('button', { name: 'Active transfers drawer' }).click();
+      const list = page.getByTestId('transfers-failed').filter({ visible: true });
+      const dots = list.getByRole('button', { name: /Night Garden/ }).and(page.locator('[aria-haspopup=menu]'));
+      const menu = page.locator('[data-menu-surface]');
+
+      for (const place of ['entry', 'beside'] as const) {
+        send(rows(timedOut));
+        await expect(list.getByText('Cedar')).toBeVisible();
+        await expect(list.getByTestId('transfer-row').first()).toContainText('Amber');
+        await dots.click();
+        const entry = menu.getByRole('menuitem', { name: 'Details' });
+        await expect(entry).toBeVisible();
+        const [box, from] = [(await menu.boundingBox())!, (await dots.boundingBox())!];
+        expect(box.y > from.y, `${opens}: ${JSON.stringify({ box, from })}`).toBe(opens === 'down');
+        asked.length = 0;
+
+        // Cedar goes, and what stands under it moves. Pressed in that frame, on an entry or at the
+        // first button that the menu does not cover.
+        const pressed = await entry.evaluateHandle((entry, place) => {
+          const menu = entry.closest('[data-menu-surface]')!;
+          const middle = (element: Element) => {
+            const { x, y, width, height } = element.getBoundingClientRect();
+            return [x + width / 2, y + height / 2] as const;
+          };
+          const isCovered = ([x, y]: readonly [number, number]) => {
+            const { left, right, top, bottom } = menu.getBoundingClientRect();
+            return x > left && x < right && y > top && y < bottom;
+          };
+          const top = menu.getBoundingClientRect().top;
+          const seen: { hit?: string } = {};
+          const look = () => {
+            if (menu.isConnected && menu.getBoundingClientRect().top === top) {
+              requestAnimationFrame(look);
+              return;
+            }
+            const buttons = menu.closest('[data-testid=transfers-failed]')!.querySelectorAll('[data-testid=transfer-row] button');
+            const free = Array.from(buttons, middle).find((at) => !isCovered(at))!;
+            const hit = document.elementFromPoint(...(place === 'entry' ? middle(entry) : free)) as HTMLElement;
+            seen.hit = hit.closest('[role=menuitem]') ? 'entry'
+              : hit.closest('[data-menu-surface]') ? 'menu'
+              : hit === menu.previousElementSibling ? 'layer' : hit.outerHTML;
+            hit.click();
+          };
+          look();
+          return seen;
+        }, place);
+        send(rows('InProgress'));
+        await expect.poll(() => pressed.evaluate((seen) => seen.hit)).toBe(place === 'entry' ? 'menu' : 'layer');
+        if (place === 'entry') {
+          await expect(menu).toBeVisible();
+          await expect(page.getByRole('dialog', { name: 'Details' })).toHaveCount(0);
+          // Once the hold has ended, it does what it says.
+          await entry.click({ trial: true });
+          await page.keyboard.press('Escape');
+        }
+        await expect(menu).toHaveCount(0);
+        await expect(list.getByText('Amber')).toBeVisible();
+        expect(asked).toEqual([]);
+      }
+    });
+  }
+}
+
 test('a server that is older than the open page is named once it was asked', async ({ context, page }) => {
   await page.route('**/api/downloads/check-library', (route) => route.fulfill({ status: 404, body: 'Not Found' }));
   const send = await openTransfers(context, page);

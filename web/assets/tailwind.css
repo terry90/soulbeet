@@ -6159,14 +6159,14 @@
       grid-column: span 2 / span 2;
     }
   }
-  .\[\&_\*\]\:pointer-events-none * {
-    pointer-events: none;
-  }
   .\[\&\:\:-webkit-details-marker\]\:hidden::-webkit-details-marker {
     display: none;
   }
   .\[\&\:\:-webkit-search-cancel-button\]\:hidden::-webkit-search-cancel-button {
     display: none;
+  }
+  .\[\&\>\*\]\:pointer-events-none > * {
+    pointer-events: none;
   }
   .\[\&\>\:last-child\:not\(\:only-child\)\]\:mb-4 > :last-child:not(:only-child) {
     margin-bottom: calc(var(--spacing) * 4);
