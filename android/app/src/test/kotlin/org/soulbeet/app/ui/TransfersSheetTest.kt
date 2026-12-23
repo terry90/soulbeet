@@ -372,8 +372,8 @@ class TransfersSheetTest {
 
     /** As long as a listener needs to read what came, moved or became other words. */
     private fun pause() {
-        ShadowSystemClock.advanceBy(Duration.ofMillis(500))
         holdEnds()
+        ShadowSystemClock.advanceBy(Duration.ofMillis(500))
         compose.waitForIdle()
     }
 
@@ -1770,14 +1770,17 @@ class TransfersSheetTest {
         compose.onNodeWithText("Edition 7").performScrollTo().performClick().assertIsSelected()
     }
 
-    /** What the sheet has read out besides the reasons on its cards. Without words it is no stop. */
+    /** What the sheet has read out besides the reasons on its cards and the connection. Without words it is no stop. */
     private fun readOut(): List<String> {
         val isQuiet = SemanticsMatcher("is a live region that shows nothing") {
             SemanticsProperties.LiveRegion in it.config && SemanticsProperties.Text !in it.config
         }
-        val said = compose.onNode(isQuiet).assertIsDisplayed().fetchSemanticsNode()
-        return said.config.getOrElse(SemanticsProperties.ContentDescription) { emptyList() }
-            .onEach { assertTrue("a stop without words", it.isNotEmpty()) }
+        // One of them tells about the connection, the other about the cards.
+        val said = compose.onAllNodes(isQuiet).assertCountEquals(2)
+        return (0..1).flatMap { nth ->
+            said[nth].assertIsDisplayed().fetchSemanticsNode().config
+                .getOrElse(SemanticsProperties.ContentDescription) { emptyList() }
+        }.onEach { assertTrue("a stop without words", it.isNotEmpty()) }
     }
 
     @Test
@@ -1930,7 +1933,7 @@ class TransfersSheetTest {
         picker(opened(editions))
         compose.saveScreen("transfers-matches")
         compose.onAllNodes(isSelectable()).assertCountEquals(2)
-        for (line in listOf("Studio edition ·", "4 of 5 tracks match", "Year and track list differ")) {
+        for (line in listOf("Studio edition\u00a0·", "4 of 5 tracks match", "Year and track list differ")) {
             compose.onAllNodesWithText(line, useUnmergedTree = true)[0].performScrollTo().assertIsDisplayed()
         }
         compose.onNodeWithText("Import selected edition").performScrollTo()
@@ -2034,7 +2037,8 @@ class TransfersSheetTest {
         show(nightGarden, lowWater, copperSeason)
         val connected = state.value.copy(transferRefusals = mapOf("Kiln Weather.flac" to refusal))
         val snapshot = connected.transferSnapshot!!
-        compose.runOnIdle { state.value = connected.copy(transferSnapshot = snapshot.copy(connected = false)) }
+        val without = snapshot.copy(connected = false, freshness = FfiFreshness.UNANSWERED)
+        compose.runOnIdle { state.value = connected.copy(transferSnapshot = without) }
         compose.onNodeWithText("Night Garden").assertDoesNotExist()
         compose.runOnIdle { state.value = connected }
         compose.onNodeWithText("Transfers").assertIsDisplayed()
@@ -2177,11 +2181,11 @@ class TransfersSheetTest {
     @Test
     fun aMixedAlbumCountsEverySongOnceAndAFailedOneHasItsOwnReasonAndDots() {
         show(fiveSongs())
-        for (part in listOf("2 already in your library ·", "1 still downloading ·", "1 failed")) {
+        for (part in listOf("2 already in your library\u00a0·", "1 still downloading\u00a0·", "1 failed")) {
             compose.onNodeWithText(part).assertIsDisplayed()
         }
         compose.onNodeWithText("Night Garden").performClick()
-        holdEnds()
+        pause()
         compose.saveScreen("transfers-mixed-album")
         compose.onAllNodesWithText("In library").assertCountEquals(2)
         compose.onNodeWithText("The source went offline").performScrollTo().assertIsDisplayed()
@@ -2287,7 +2291,7 @@ class TransfersSheetTest {
         show(album(failed))
         compose.onNodeWithText("Night Garden").performClick()
         val tryAgain = {
-            holdEnds()
+            pause()
             compose.onNodeWithContentDescription("More options for Last Frost").performScrollTo().performClick()
             compose.focusSheet()
             compose.onAllNodesWithText("Try again").onLast()
@@ -2308,7 +2312,8 @@ class TransfersSheetTest {
         val name = compose.onNodeWithText("Last Frost").performScrollTo().getUnclippedBoundsInRoot()
         compose.saveScreen("transfers-mixed-album-de-320")
         val word = compose.onAllNodesWithText("Fehlgeschlagen").onLast().getUnclippedBoundsInRoot()
-        assertTrue("$name $word", name.bottom <= word.top)
+        assertTrue("$name $word", name.right <= word.left || name.bottom <= word.top)
+        assertTrue("in one line: $name", name.bottom - name.top < 30.dp)
     }
 
     /** Every word of the card is whole and ends where its card ends, with the tags open. */

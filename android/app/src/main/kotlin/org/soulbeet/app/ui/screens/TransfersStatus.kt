@@ -207,7 +207,8 @@ internal fun TitleWithStatus(
         // One word, with smaller letters where large ones would break it.
         val titleRoom = (end - (Gap + Circle).roundToPx()).coerceAtLeast(0)
         val large = measurer.measure(title, type.titleLg, softWrap = false).size.width + 1f
-        val size = type.titleLg.fontSize * minOf(1f, titleRoom / large)
+        // Large text makes small letters grow more than large ones, so the share is one of pixels.
+        val size = (type.titleLg.fontSize.toPx() * minOf(1f, titleRoom / large)).toSp()
         val head = subcompose("title") {
             Text(
                 text = title,

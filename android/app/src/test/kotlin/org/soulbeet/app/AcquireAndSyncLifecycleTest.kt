@@ -1090,6 +1090,7 @@ class AcquireAndSyncLifecycleTest {
         val vm = models.own(MainViewModel(ApplicationProvider.getApplicationContext<Application>(), api))
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
+        models.started(vm)
         val song = sampleOnlineTrack()
         val key = acquireTrackKey(song)
         val revisions = FfiDomainRevisions(0uL, 0uL, 0uL, 0uL, 0uL, 0uL, 0uL)
@@ -1107,8 +1108,6 @@ class AcquireAndSyncLifecycleTest {
         }
         fun ask(): List<String> {
             followed.clear()
-            // Again, as the empty account that is stored is read meanwhile.
-            vm.signIn()
             vm.acquireAndPlayTrack(song)
             waitUntil { followed.isNotEmpty() }
             vm.dismissNotice()
@@ -1184,6 +1183,9 @@ class AcquireAndSyncLifecycleTest {
         val unlisted = "Navidrome scanned the library after this import and does not list the file"
         tell("req-5", FfiAcquireAndPlayStage.Failed("index_not_found_after_scan", unlisted, FfiTransferProblem.NOT_ADDED, true))
         assertEquals("req-5", (shown() as TrackAcquireState.NeedsAttention).download?.requestId)
+        vm.acquireAndPlayTrack(song)
+        assertTrue("a song that is there is not asked for again", vm.uiState.value.showTransfersSheet)
+        vm.updateUiStateForTest { it.copy(trackAcquireStates = emptyMap(), showTransfersSheet = false) }
 
         assertEquals("req-6", ask().first())
         vm.disconnectSession()

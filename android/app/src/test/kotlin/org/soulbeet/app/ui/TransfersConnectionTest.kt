@@ -40,6 +40,7 @@ import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.time.Duration
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -50,6 +51,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowSystemClock
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.AskedOfImports
 import org.soulbeet.app.R
@@ -379,6 +381,9 @@ class TransfersConnectionTest {
         // What was held back is not done later by itself, and works again.
         becomes(listed(FfiFreshness.LIVE))
         compose.runOnIdle { assertEquals(emptyList<String>(), asked) }
+        // Long enough after the presses before, and after the songs that opened moved the rows.
+        ShadowSystemClock.advanceBy(Duration.ofMillis(500))
+        compose.mainClock.advanceTimeBy(500)
         for (button in held) button.performScrollTo().assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(listOf("match", "dismiss", "clear", "stop"), asked) }
     }
@@ -487,8 +492,9 @@ class TransfersConnectionTest {
         compose.mainClock.advanceTimeByFrame()
         assertEquals(listOf("dismiss"), asked)
 
-        // Rows that come and go later take a press at once.
-        turnsInto(listed(FfiFreshness.LIVE, failed.drop(1)))
+        // Where rows come and go later, those that stay in their place take a press at once.
+        ShadowSystemClock.advanceBy(Duration.ofMillis(500))
+        turnsInto(listed(FfiFreshness.LIVE, failed.dropLast(1)))
         press()
         compose.mainClock.advanceTimeByFrame()
         assertEquals(listOf("dismiss", "dismiss"), asked)
