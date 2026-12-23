@@ -8,7 +8,7 @@ use soulbeet_i18n::{use_i18n, Translator};
 use crate::{
     IconActivity, IconBell, IconCommand, IconDiscover, IconHome, IconLibrary, IconListMusic,
     IconLogOut, IconPlus, IconRadio, IconSearch, IconSettings, IconSparkles, Logo,
-    OfflineTogglePill,
+    OfflineTogglePill, SearchMore,
 };
 
 use super::format_mix_title;
@@ -703,10 +703,11 @@ pub fn StudioTopBar(
 
     rsx! {
         header { class: "bg-beet-canvas shrink-0 z-20 overflow-hidden safe-top",
-            div { class: "h-[60px] lg:h-[56px] border-b border-beet-border-subtle pl-[calc(0.75rem+env(safe-area-inset-left,0px))] pr-[calc(0.75rem+env(safe-area-inset-right,0px))] sm:pl-[calc(1.5rem+env(safe-area-inset-left,0px))] sm:pr-[calc(1.5rem+env(safe-area-inset-right,0px))] flex items-center justify-between gap-2 sm:gap-3",
+            div { class: "h-[60px] lg:h-[56px] border-b border-beet-border-subtle pl-[calc(14px+env(safe-area-inset-left,0px))] pr-[calc(14px+env(safe-area-inset-right,0px))] sm:pl-[calc(1.5rem+env(safe-area-inset-left,0px))] sm:pr-[calc(1.5rem+env(safe-area-inset-right,0px))] flex items-center justify-between gap-2 sm:gap-3",
                 // Left: Mobile Logo + Section Title (title shown on sm+ so 390px mobile stays uncrowded)
             div { class: "flex items-center gap-2 sm:gap-2.5 min-w-0 max-w-[180px] lg:max-w-[240px] shrink-0",
-                div { class: "lg:hidden w-[32px] h-[32px] shrink-0 flex items-center justify-center",
+                // Its box has 2 px without ink, so the ink stands on the page margin.
+                div { class: "lg:hidden w-[32px] h-[32px] -ml-[2px] shrink-0 flex items-center justify-center",
                     Logo { size: 32, class: "w-[32px] h-[32px] shrink-0 block".to_string() }
                 }
                 span { class: "hidden sm:block min-w-0 truncate text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary",
@@ -736,7 +737,33 @@ pub fn StudioTopBar(
             }
 
             // Right: Compact Command Palette (on /search), Culture Pill, Offline Toggle, Active Transfers, Notifications, Mobile Settings & Sign Out
-            div { class: "flex items-center gap-1.5 sm:gap-2 shrink-0",
+            // On a phone Search has its field here, and the rest is behind one menu.
+            if hide_search_bar {
+                SearchMore {
+                    offline_only,
+                    active_transfers_count,
+                    needs_attention_count,
+                    unread_notifications,
+                    on_transfers_from: move |dots| {
+                        if let Some(from) = &on_downloads_toggle_mounted {
+                            from.call(dots);
+                        }
+                    },
+                    on_open_downloads,
+                    on_notifications_from: move |dots| {
+                        if let Some(from) = &on_notifications_toggle_mounted {
+                            from.call(dots);
+                        }
+                    },
+                    on_toggle_notifications,
+                    on_open_palette,
+                    on_open_settings,
+                    on_toggle_offline: show_offline_toggle.then_some(on_toggle_offline),
+                }
+            }
+            div {
+                class: "items-center gap-1.5 sm:gap-2 shrink-0",
+                class: if hide_search_bar { "hidden sm:flex" } else { "flex" },
                 if hide_search_bar {
                     button {
                         r#type: "button",

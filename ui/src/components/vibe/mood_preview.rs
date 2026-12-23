@@ -128,7 +128,7 @@ pub struct MoodStart {
     pub filter: VibeFilter,
     library: Option<String>,
     press: u64,
-    queue: u64,
+    before: (u64, Option<String>),
 }
 
 impl MoodStart {
@@ -231,16 +231,16 @@ impl MoodMixer {
             filter,
             library: self.source.peek().clone(),
             press: *self.press.peek(),
-            queue: player.state_signal().peek().queue_generation,
+            before: player.music_choice(),
         })
     }
 
     /// Whether the reply to `start` may still take over the player: no newer press, the same
-    /// connection, and the listener has not started something else meanwhile.
+    /// connection, and the listener has left the music and the device alone meanwhile.
     fn still_wanted(&self, player: PlayerContext, start: &MoodStart) -> bool {
         *self.press.peek() == start.press
             && *self.source.peek() == start.library
-            && player.state_signal().peek().queue_generation == start.queue
+            && player.music_choice() == start.before
     }
 
     /// Waits for the songs of `start` and says what to do with them.
@@ -727,6 +727,84 @@ mod tests {
             assert!(mixer.starting.peek().is_none());
             assert_eq!(*mixer.filter.peek(), calm);
         });
+    }
+
+    /// What becomes of a mix whose songs arrive after `meanwhile`, with three songs in the queue.
+    async fn late_mix(meanwhile: impl FnOnce(PlayerContext)) -> MoodStartEnd {
+        let song = |id: &str| PlayerTrack {
+            id: id.to_string(),
+            ..Default::default()
+        };
+        let mut dom = bench();
+        settle(&mut dom).await;
+        reply(0, Some(answer(142, 6)));
+        settle(&mut dom).await;
+        let (mut mixer, player) = mixer();
+        let start = dom.in_scope(ScopeId::ROOT, || {
+            player.play_queue(vec![song("a"), song("b"), song("c")], 1);
+            mixer.start_current(player).unwrap()
+        });
+        end_of(&mut dom, start, Some(answer(142, 50)), |_, player| meanwhile(player)).await
+    }
+
+    #[tokio::test]
+    async fn a_late_mix_never_replaces_what_the_listener_did_meanwhile() {
+        let song = || PlayerTrack {
+            id: "added".to_string(),
+            ..Default::default()
+        };
+        type Act = (&'static str, Box<dyn FnOnce(PlayerContext)>);
+        let acts: Vec<Act> = vec![
+            ("adds a song at the end", Box::new(move |p| p.enqueue_last(song()))),
+            ("adds a song after this one", Box::new(move |p| p.enqueue_next(song()))),
+            ("adds an album", Box::new(move |p| p.enqueue_last_batch(vec![song(), song()]))),
+            ("chooses a song in the queue", Box::new(|p| p.select_queue_index(2))),
+            ("presses Next", Box::new(|p| p.next())),
+            ("presses Previous", Box::new(|p| p.previous())),
+            ("removes a song", Box::new(|p| drop(p.remove_from_queue(2)))),
+            ("drops a song", Box::new(|p| drop(p.remove_track_from_queue("c")))),
+            ("moves a song", Box::new(|p| p.move_queue_item(2, 0))),
+            ("starts a radio", Box::new(move |p| p.replace_upcoming(vec![song()]))),
+            ("starts something else", Box::new(move |p| p.play_all(vec![song()]))),
+            ("pauses the music", Box::new(|p| p.toggle_play_pause())),
+            ("clears the queue", Box::new(|p| drop(p.clear_up_next()))),
+            (
+                "chooses another device",
+                Box::new(|p| p.state_signal().write().remote_device_id = Some("kitchen".into())),
+            ),
+        ];
+        for (act, meanwhile) in acts {
+            assert_eq!(late_mix(meanwhile).await, MoodStartEnd::Superseded, "{act}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_late_mix_plays_when_only_the_music_went_on_by_itself() {
+        type Act = (&'static str, fn(PlayerContext));
+        let acts: [Act; 5] = [
+            ("the song ended", |p| p.track_ended()),
+            ("Endless added songs", |p| {
+                let expected_generation = p.state_signal().peek().queue_generation;
+                p.set_endless(true);
+                p.dispatch(crate::PlayerCommand::AppendEndless {
+                    tracks: vec![PlayerTrack {
+                        id: "more".to_string(),
+                        ..Default::default()
+                    }],
+                    expected_generation,
+                });
+                assert_eq!(p.state_signal().peek().queue.len(), 4);
+            }),
+            ("a call paused the music", |p| {
+                p.state_signal().write().status = crate::PlaybackStatus::Paused;
+            }),
+            ("the volume changed", |p| p.set_volume(0.2)),
+            ("the listener jumped inside the song", |p| p.seek(12.0)),
+        ];
+        for (act, meanwhile) in acts {
+            let end = late_mix(meanwhile).await;
+            assert!(matches!(end, MoodStartEnd::Play(_)), "{act}: {end:?}");
+        }
     }
 
     #[tokio::test]

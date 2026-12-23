@@ -153,6 +153,9 @@ pub fn StudioMenuButton(
     #[props(default)] subtitle: Option<String>,
     #[props(default)] header: Option<Element>,
     #[props(default)] open: Option<Signal<bool>>,
+    /// Gets the dots, for a drawer that gives the focus back to them.
+    #[props(default)]
+    on_mounted: Option<EventHandler<Rc<MountedData>>>,
     children: Element,
 ) -> Element {
     let own = use_signal(|| false);
@@ -172,7 +175,12 @@ pub fn StudioMenuButton(
                 title: "{label}",
                 "data-menu-circle": if circle { "" },
                 class: "inline-flex items-center justify-center cursor-pointer aria-disabled:cursor-wait disabled:opacity-50 disabled:cursor-not-allowed transition-colors {class}",
-                onmounted: move |evt| trigger.set(Some(MenuTriggerRef(evt.data()))),
+                onmounted: move |evt| {
+                    trigger.set(Some(MenuTriggerRef(evt.data())));
+                    if let Some(mounted) = on_mounted {
+                        mounted.call(evt.data());
+                    }
+                },
                 onkeydown: move |evt: KeyboardEvent| {
                     if evt.key() == Key::ArrowDown && !busy {
                         evt.prevent_default();

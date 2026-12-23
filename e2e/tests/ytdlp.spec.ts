@@ -7,6 +7,8 @@
 import type { Locator, Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 import {
+  catalogRow,
+  downloadAlbumRow,
   downloadOptions,
   downloadSource,
   freshSession,
@@ -30,8 +32,8 @@ const YOUTUBE = 'YouTube Music';
 /** Starts the auto-download of the album `title` from the search results. */
 async function autoDownload(page: Page, title: string): Promise<void> {
   await performSearch(page, title, 'ALBUM');
-  const card = page.locator('li').filter({ hasText: title }).first();
-  await card.getByRole('button', { name: 'Download', exact: true }).click();
+  const card = catalogRow(page, title);
+  await downloadAlbumRow(card);
 }
 
 // A failed run must not leave the backend on.
@@ -158,7 +160,7 @@ test('a user who never takes lossy files is not offered them', async ({ context,
   await autoDownload(page, semaphoreGardens.title);
 
   // Soulseek has no peer for it, and YouTube Music is not asked.
-  const card = page.locator('li').filter({ hasText: semaphoreGardens.title }).first();
+  const card = catalogRow(page, semaphoreGardens.title);
   await expect(card.getByTitle('No results found')).toBeVisible({ timeout: 90_000 });
   await expect(page.getByText(`Lossy, from ${YOUTUBE}`)).toHaveCount(0);
 });
@@ -168,7 +170,7 @@ test('a rate limit from YouTube shows on the status line', async ({ context, pag
 
   // YouTube Music answers the search for this album with a rate limit.
   await autoDownload(page, rateLimitedRelease.title);
-  const card = page.locator('li').filter({ hasText: rateLimitedRelease.title }).first();
+  const card = catalogRow(page, rateLimitedRelease.title);
   await expect(card.getByTitle('No results found')).toBeVisible({ timeout: 90_000 });
 
   await openServiceStatus(page);

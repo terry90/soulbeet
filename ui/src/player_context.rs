@@ -1,5 +1,6 @@
 use crate::{FailureAction, PlaybackFailure, PlaybackNotice, Recovery};
 use dioxus::prelude::*;
+use shared::client::{ConnectDevice, DeviceMusic};
 use shared::endless::{EndlessFeel, QueueItemOrigin};
 use shared::replaygain::{sanitize_preamp_db, ReplayGainInfo, ReplayGainMode};
 
@@ -227,7 +228,9 @@ pub enum PlayerCommand {
 }
 
 impl PlayerCommand {
-    /// The listener decides what plays from now on, or that nothing does.
+    /// Every press that starts, chooses, skips, pauses or stops music or changes the queue, also on
+    /// a media key, a headset or the lock screen. A song that ends, Endless, a pause of the system
+    /// and how the music sounds do not count.
     fn chooses_music(&self) -> bool {
         matches!(
             self,
@@ -235,12 +238,22 @@ impl PlayerCommand {
                 | Self::PlayQueue { .. }
                 | Self::LoadQueue { .. }
                 | Self::PlayCollection { .. }
+                | Self::ReplaceUpcoming { .. }
                 | Self::SelectQueueIndex(_)
                 | Self::TogglePlayPause
                 | Self::Next
                 | Self::Previous
+                | Self::EnqueueNext(_)
+                | Self::EnqueueLast(_)
+                | Self::EnqueueNextBatch(_)
+                | Self::EnqueueLastBatch(_)
+                | Self::RemoveFromQueue(_)
+                | Self::RemoveTrackFromQueue(_)
+                | Self::MoveQueueItem { .. }
+                | Self::PromoteToManual(_)
                 | Self::ClearQueue
                 | Self::ClearUpNext
+                | Self::RestoreToQueue(_)
                 | Self::SetOfflineOnly(_)
         )
     }
@@ -248,6 +261,17 @@ impl PlayerCommand {
 
 /// How often the listener chose what plays, on this device or on the one it controls.
 static MUSIC_CHOICES: GlobalSignal<u64> = Signal::global(|| 0);
+
+static DEVICE_MUSIC: GlobalSignal<DeviceMusic> = Signal::global(DeviceMusic::default);
+
+/// Every report of the device under control passes here. Music that somebody starts on that device
+/// itself is a choice too, and a late start from here must not replace it.
+pub fn note_device_report(device: &ConnectDevice) {
+    let now = chrono::Utc::now().timestamp_millis();
+    if DEVICE_MUSIC.write().report(&device.device_id, device.snapshot.as_ref(), now) {
+        *MUSIC_CHOICES.write() += 1;
+    }
+}
 
 /// Reactive playback state shared across navigation shells, player bars, queues,
 /// and track rows.
@@ -2362,10 +2386,13 @@ impl PlayerContext {
     /// where a device takes over a queue that another one sent.
     pub fn music_chosen(&self) {
         *MUSIC_CHOICES.write() += 1;
+        if self.state.peek().remote_device_id.is_some() {
+            DEVICE_MUSIC.write().chosen_from_here(chrono::Utc::now().timestamp_millis());
+        }
     }
 
     /// Changes with every choice of the listener and with the device that plays. Songs that are
-    /// still being collected for a press are void once it differs.
+    /// still being collected for a press are void once it differs: compare it before and after.
     pub fn music_choice(&self) -> (u64, Option<String>) {
         (MUSIC_CHOICES(), self.remote_device_id())
     }
@@ -2789,6 +2816,126 @@ mod tests {
             assert!(player.current_track().unwrap().starred);
             assert!(player.state_signal().peek().queue[0].starred);
         });
+    }
+
+    /// Whether `act` is a choice of the listener, in a queue of three songs that plays.
+    fn chooses(act: impl FnOnce(PlayerContext)) -> bool {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let mut state = PlayerState::default();
+            state.hydrate_restored_session(
+                vec![track("a", 180), track("b", 180), track("c", 180)],
+                1,
+                PlaybackStatus::Playing,
+            );
+            let mut state = Signal::new(state);
+            let player = PlayerContext::new(
+                state,
+                Signal::new(0.0),
+                Signal::new(0.0),
+                Memo::new(|| false),
+                Callback::new(move |cmd: PlayerCommand| {
+                    state.write().apply_local_command(&cmd, &mut 0.0, &mut 0.0);
+                }),
+            );
+            let before = player.music_choice();
+            act(player);
+            player.music_choice() != before
+        })
+    }
+
+    #[test]
+    fn every_change_of_the_queue_is_a_choice_of_the_listener() {
+        assert!(!chooses(|_| {}));
+        assert!(chooses(|p| p.next()));
+        assert!(chooses(|p| p.promote_to_manual(2)));
+        assert!(chooses(|p| p.move_queue_item(2, 0)));
+        assert!(chooses(|p| drop(p.clear_up_next())));
+        assert!(chooses(|p| p.replace_upcoming(vec![track("d", 180)])));
+        // The queue ends as it was, but a mix would still have come on top of a choice.
+        assert!(chooses(|p| {
+            p.enqueue_last(track("d", 180));
+            p.remove_from_queue(3);
+        }));
+    }
+
+    #[test]
+    fn music_that_goes_on_or_pauses_by_itself_is_no_choice() {
+        assert!(!chooses(|p| p.track_ended()));
+        assert!(!chooses(|p| p.set_endless_loading(true)));
+        assert!(!chooses(|p| p.dispatch(PlayerCommand::SetEndlessFeel(EndlessFeel::Tight))));
+        assert!(!chooses(|p| p.dispatch(PlayerCommand::RemoveUpcomingTrackFromQueue("c".into()))));
+    }
+
+    #[test]
+    fn every_press_on_play_pause_skip_or_stop_is_a_choice() {
+        // Media keys, a headset and the lock screen send these too.
+        for command in [
+            PlayerCommand::TogglePlayPause,
+            PlayerCommand::Next,
+            PlayerCommand::Previous,
+            PlayerCommand::ClearQueue,
+        ] {
+            assert!(chooses(|p| p.dispatch(command.clone())), "{command:?}");
+        }
+        assert!(!chooses(|p| p.dispatch(PlayerCommand::Seek(20.0))));
+        assert!(!chooses(|p| p.dispatch(PlayerCommand::SetVolume(0.2))));
+    }
+
+    #[test]
+    fn a_choice_belongs_to_the_device_it_was_made_for() {
+        let control = |player: PlayerContext, device: Option<&str>| {
+            player.state_signal().write().remote_device_id = device.map(str::to_string);
+        };
+        assert!(chooses(|p| control(p, Some("kitchen"))));
+        assert!(!chooses(|p| {
+            control(p, Some("kitchen"));
+            control(p, None);
+        }));
+    }
+
+    #[test]
+    fn music_started_on_the_device_under_control_is_a_choice() {
+        let kitchen = |song: &str, seconds: i64| {
+            let snapshot = serde_json::json!({
+                "song_id": song, "is_playing": true, "position_ms": 0, "duration_ms": 180_000,
+                "queue_song_ids": ["a", "b", song], "queue_index": 2, "volume": 1.0,
+                "updated_at_unix": 1_700_000_000 + seconds,
+            });
+            ConnectDevice {
+                device_id: "kitchen".into(),
+                name: "Kitchen".into(),
+                platform: shared::client::DevicePlatform::Web,
+                is_active: true,
+                last_seen_unix: 0,
+                snapshot: Some(serde_json::from_value(snapshot).unwrap()),
+            }
+        };
+        let control = |player: PlayerContext| {
+            player.state_signal().write().remote_device_id = Some("kitchen".into());
+            note_device_report(&kitchen("c", 0));
+        };
+        // `chooses` compares with the phone in hand, so the device is taken over before.
+        let on_kitchen = |act: &dyn Fn(PlayerContext)| {
+            let differs = std::cell::Cell::new(false);
+            chooses(|p| {
+                control(p);
+                let before = p.music_choice();
+                act(p);
+                differs.set(p.music_choice() != before);
+            });
+            differs.get()
+        };
+        assert!(!on_kitchen(&|_| note_device_report(&kitchen("c", 20))));
+        assert!(on_kitchen(&|_| note_device_report(&kitchen("other", 20))));
+        let answer = std::cell::Cell::new(0);
+        on_kitchen(&|p| {
+            p.next();
+            let pressed = p.music_choice().0;
+            note_device_report(&kitchen("d", 20));
+            answer.set(p.music_choice().0 - pressed);
+        });
+        assert_eq!(answer.get(), 0);
     }
 
     #[test]

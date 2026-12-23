@@ -147,7 +147,8 @@
   },
   "modal.offline_only": {
     "slot": "compact_pill",
-    "max_chars": 24
+    "max_chars": 24,
+    "android": "app"
   },
   "modal.online": {
     "slot": "compact_pill",
@@ -224,7 +225,12 @@
     ]
   },
   "playlists.url_placeholder": {
-    "protected_terms": ["Spotify", "YouTube Music", "Deezer", "ListenBrainz"],
+    "protected_terms": [
+      "Spotify",
+      "YouTube Music",
+      "Deezer",
+      "ListenBrainz"
+    ],
     "android": "app"
   },
   "playlists.public_desc": {
@@ -626,7 +632,9 @@
     ]
   },
   "care.retag_mb_hint": {
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "dashboard.empty_body": {
     "protected_terms": [
@@ -820,7 +828,9 @@
   },
   "downloads.refused_link": {
     "context": "After an import with a link to an artist, or to a release where a recording is needed",
-    "protected_terms": ["MusicBrainz"],
+    "protected_terms": [
+      "MusicBrainz"
+    ],
     "android": "app"
   },
   "downloads.refused_input": {
@@ -953,7 +963,9 @@
     "android": "app"
   },
   "downloads.discard_unsupported": {
-    "protected_terms": ["Soulbeet"],
+    "protected_terms": [
+      "Soulbeet"
+    ],
     "android": "app"
   },
   "downloads.discard_unconfirmed": {
@@ -972,7 +984,9 @@
   },
   "downloads.picker_musicbrainz": {
     "slot": "filter_tab",
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "downloads.picker_edit_tags": {
     "slot": "filter_tab",
@@ -983,16 +997,24 @@
     "context": "Localized names of the fields that differ from the downloaded file"
   },
   "downloads.picker_mb_recording": {
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "downloads.picker_mb_release": {
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "downloads.picker_album_stamp_tags": {
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "downloads.picker_track_stamp_tags": {
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "search.open_settings": {
     "slot": "button",
@@ -1154,8 +1176,9 @@
     "android": "app"
   },
   "search.direct_search": {
-    "slot": "page_title",
-    "context": "Title of the page that asks the download services for files by a text, and what opens it",
+    "slot": "button",
+    "max_chars": 24,
+    "context": "Asks the download services without the catalog",
     "android": "app"
   },
   "search.sources_btn": {
@@ -1238,8 +1261,13 @@
     "android": "app"
   },
   "search.musicbrainz": {
-    "context": "Link: asks the other catalog",
-    "android": "app"
+    "slot": "button",
+    "max_chars": 32,
+    "context": "Searches the larger catalog of MusicBrainz",
+    "android": "app",
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "search.choose_a_source": {
     "context": "Link: opens Direct search with what was typed",
@@ -1427,12 +1455,6 @@
   "search.editions_btn": {
     "android": "app"
   },
-  "search.deeper_mb_active": {
-    "protected_terms": ["MusicBrainz"]
-  },
-  "search.deeper_mb_btn": {
-    "protected_terms": ["MusicBrainz"]
-  },
   "search.loading_editions": {
     "android": "app"
   },
@@ -1440,10 +1462,9 @@
     "android": "app"
   },
   "search.no_editions_body": {
-    "protected_terms": ["MusicBrainz"]
-  },
-  "search.desktop_niche_btn": {
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "activity.subtitle": {
     "protected_terms": [
@@ -1467,10 +1488,14 @@
     "max_chars": 16
   },
   "activity.reason_no_mb_match": {
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "activity.reason_invalid_mb": {
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "activity.no_playlist_imports": {
     "protected_terms": [
@@ -1920,6 +1945,127 @@
     "slot": "button",
     "max_chars": 10,
     "context": "Beside an arrow in the button that turns the order",
+    "android": "app"
+  },
+  "search.bar_aria": {
+    "slot": "input_placeholder",
+    "max_chars": 24,
+    "context": "In the empty search field, and its spoken name",
+    "android": "app"
+  },
+  "search.placeholder_offline": {
+    "slot": "input_placeholder",
+    "max_chars": 24,
+    "context": "In the empty search field in Offline Only",
+    "android": "app"
+  },
+  "search.download_play": {
+    "slot": "button",
+    "max_chars": 32,
+    "context": "Legend over the songs of the catalog and entry of their menu: downloads the song and plays it",
+    "android": "app"
+  },
+  "search.download_play_song": {
+    "context": "Spoken name of the cloud beside a song of the catalog",
+    "android": "app"
+  },
+  "search.download_only": {
+    "slot": "button",
+    "max_chars": 32,
+    "context": "Downloads a song without playing it",
+    "android": "app"
+  },
+  "search.download_named": {
+    "context": "Spoken name of the arrow beside an album of the catalog. It never starts music",
+    "android": "app"
+  },
+  "search.downloading_named": {
+    "context": "Spoken in the place of the cloud while a song or an album is on its way",
+    "android": "app"
+  },
+  "search.added_named": {
+    "context": "Message when a song that was downloaded without playing it is in the library",
+    "android": "app"
+  },
+  "search.playing_named": {
+    "context": "Message when a downloaded song starts to play",
+    "android": "app"
+  },
+  "search.other_artists_named": {
+    "slot": "label",
+    "context": "Above buttons with other artists of the same name",
+    "android": "app"
+  },
+  "search.see_album": {
+    "slot": "button",
+    "max_chars": 24,
+    "context": "Opens the page of the album. Downloads nothing",
+    "android": "app"
+  },
+  "search.searching": {
+    "slot": "status",
+    "max_chars": 24,
+    "context": "Beside the heading Catalog until its answer is there",
+    "android": "app"
+  },
+  "search.albums_eps_singles": {
+    "slot": "heading",
+    "max_chars": 32,
+    "context": "Over the albums on the page of an artist",
+    "android": "app"
+  },
+  "search.checking_folder": {
+    "slot": "status",
+    "max_chars": 24,
+    "context": "While Soulbeet looks whether there is a folder to download to",
+    "android": "app"
+  },
+  "search.folder_missing_short": {
+    "slot": "status",
+    "max_chars": 32,
+    "context": "Beside the heading Tracks, above Open Settings. One line at 320 px",
+    "android": "app"
+  },
+  "search.folder_unknown_short": {
+    "slot": "status",
+    "max_chars": 32,
+    "context": "Beside the heading Tracks, above Try Again, when the server did not answer. One line at 320 px",
+    "android": "app"
+  },
+  "search.download_failed": {
+    "slot": "status",
+    "max_chars": 24,
+    "context": "In the line of the artist, below 150 px in 13 px text. Retry may follow it",
+    "android": "app"
+  },
+  "search.view_transfer": {
+    "slot": "button",
+    "max_chars": 32,
+    "context": "Opens Transfers for the song or album that is on its way",
+    "android": "app"
+  },
+  "search.pick_a_source": {
+    "slot": "button",
+    "max_chars": 32,
+    "context": "Opens Download options for a song or an album",
+    "android": "app"
+  },
+  "search.catalog_heading": {
+    "slot": "heading",
+    "max_chars": 24,
+    "context": "Over the results that are not in the library",
+    "android": "app"
+  },
+  "search.in_your_library": {
+    "slot": "heading",
+    "max_chars": 28,
+    "context": "Over the results the listener has",
+    "android": "app"
+  },
+  "search.desktop_downloading": {
+    "slot": "status",
+    "max_chars": 24,
+    "context": "In the line of the artist while a song or an album is on its way",
     "android": "app"
   }
 }

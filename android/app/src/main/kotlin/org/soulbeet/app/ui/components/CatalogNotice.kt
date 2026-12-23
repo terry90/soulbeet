@@ -219,7 +219,7 @@ internal fun catalogWords(why: CatalogWhy, tab: SearchFilter, query: String): Pa
 }
 
 /** What the card of Search can do. */
-class CatalogActions(
+class CatalogNoticeActions(
     val onTryAgain: () -> Unit,
     val onMusicBrainz: () -> Unit,
     /** Asks the usual catalog again after MusicBrainz alone was asked. */
@@ -232,7 +232,7 @@ class CatalogActions(
 
 /** Stands where the catalog's rows would, below what the library has. */
 @Composable
-internal fun CatalogNotice(end: CatalogEnd, tab: SearchFilter, query: String, actions: CatalogActions, modifier: Modifier = Modifier) {
+internal fun CatalogNotice(end: CatalogEnd, tab: SearchFilter, query: String, actions: CatalogNoticeActions, modifier: Modifier = Modifier) {
     val (title, detail) = catalogWords(end.why, tab, query)
     val choose = NoticeLink(stringResource(R.string.search_choose_a_source), onClick = actions.onChooseSource)
     var button: NoticeButton? = null
@@ -296,7 +296,7 @@ internal fun catalogSpoken(isWaiting: Boolean, end: CatalogEnd?, found: Int, tab
     end != null -> catalogWords(end.why, tab, query).let { (title, detail) -> "$title. $detail" }
     else -> {
         val matches = pluralStringResource(R.plurals.search_catalog_matches, found, found)
-        "${stringResource(R.string.android_search_catalog)}. $matches"
+        "${stringResource(R.string.search_catalog_heading)}. $matches"
     }
 }
 

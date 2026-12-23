@@ -259,29 +259,49 @@ pub fn catalog_page_words(
     }
 }
 
-/// Stands below the back button of such a page.
+/// Why a page of the catalog is empty. It stays while the page is asked for again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PageMiss {
+    pub trouble: CatalogTrouble,
+    pub asking: bool,
+}
+
+impl From<CatalogTrouble> for PageMiss {
+    fn from(trouble: CatalogTrouble) -> Self {
+        Self {
+            trouble,
+            asking: false,
+        }
+    }
+}
+
+/// Stands where the songs of such a page would. Always on the page, for `SpokenEnd`.
 #[component]
 pub fn CatalogPageNotice(
-    trouble: CatalogTrouble,
+    miss: Option<PageMiss>,
     name: String,
-    /// It is asked for again, and this stays until the answer is there.
-    asking: bool,
     on_try_again: Callback,
     on_settings: Callback,
 ) -> Element {
     let t = use_i18n();
-    let (title, detail) = catalog_page_words(trouble, &name, t);
-    let button = match trouble {
+    let words = miss.map(|miss| catalog_page_words(miss.trouble, &name, t));
+    let button = miss.and_then(|miss| match miss.trouble {
         CatalogTrouble::NotThere => None,
         CatalogTrouble::NotConnected => Some(NoticeButton::OpenSettings(on_settings)),
         _ => Some(NoticeButton::TryAgain {
-            working: asking,
+            working: miss.asking,
             onclick: on_try_again,
         }),
-    };
-    let away = trouble != CatalogTrouble::NotThere;
+    });
+    let away = miss.is_some_and(|miss| miss.trouble != CatalogTrouble::NotThere);
+    let spoken = words
+        .clone()
+        .filter(|_| miss.is_some_and(|miss| !miss.asking));
     rsx! {
-        NoticeCard { title, detail, away, button }
+        SpokenEnd { words: spoken }
+        if let Some((title, detail)) = words {
+            NoticeCard { title, detail, away, button }
+        }
     }
 }
 
@@ -536,30 +556,35 @@ mod tests {
     /// What a page of the catalog says when it did not open, and what its buttons do.
     fn page_of(trouble: CatalogTrouble, asking: bool) -> (Vec<String>, Vec<&'static str>) {
         #[component]
-        fn Album(trouble: CatalogTrouble, asking: bool) -> Element {
+        fn Album(miss: PageMiss) -> Element {
             let note = |name: &'static str| {
                 use_callback(move |()| PRESSED.with(|pressed| pressed.borrow_mut().push(name)))
             };
             rsx! {
                 CatalogPageNotice {
-                    trouble,
+                    miss,
                     name: "Driftwood Codes",
-                    asking,
                     on_try_again: note("again"),
                     on_settings: note("settings"),
                 }
             }
         }
         PRESSED.with(|pressed| pressed.borrow_mut().clear());
-        let mut dom = VirtualDom::new_with_props(Album, AlbumProps { trouble, asking });
+        let miss = PageMiss { trouble, asking };
+        let mut dom = VirtualDom::new_with_props(Album, AlbumProps { miss });
         for button in listeners(&mut dom, "click") {
             click(&mut dom, button);
         }
         let html = dioxus_ssr::render(&dom);
         let pieces = html.split('<').filter_map(|part| part.split_once('>'));
         let texts = pieces.map(|(_, text)| text.trim().to_string());
+        let mut texts: Vec<String> = texts.filter(|text| !text.is_empty()).collect();
+        if !asking {
+            let spoken = texts.remove(0);
+            assert_eq!(spoken, format!("{}. {}", texts[0], texts[1]));
+        }
         let pressed = PRESSED.with(|pressed| pressed.borrow().clone());
-        (texts.filter(|text| !text.is_empty()).collect(), pressed)
+        (texts, pressed)
     }
 
     #[test]
@@ -589,7 +614,7 @@ mod tests {
 
     #[test]
     fn a_held_card_says_why_and_asks_nobody() {
-        fn Held() -> Element {
+        fn app() -> Element {
             let onclick =
                 use_callback(|()| PRESSED.with(|pressed| pressed.borrow_mut().push("again")));
             rsx! {
@@ -603,7 +628,7 @@ mod tests {
             }
         }
         PRESSED.with(|pressed| pressed.borrow_mut().clear());
-        let mut dom = VirtualDom::new(Held);
+        let mut dom = VirtualDom::new(app);
         for button in listeners(&mut dom, "click") {
             click(&mut dom, button);
         }

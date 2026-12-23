@@ -97,15 +97,19 @@ data class CatalogSearch(
     /** The card stays as it is when only the other way out of it failed. */
     fun missed(why: CatalogMiss) = copy(running = null, miss = if (running == ask) why else miss)
 
-    /** Null while there is nothing to say: rows to show, or no answer yet. */
-    fun end(tab: SearchFilter): CatalogEnd? {
+    /**
+     * Null while there is nothing to say: rows to show, or no answer yet. [hasRows] is false when all
+     * that was found stands above already, as part of the library.
+     */
+    fun end(tab: SearchFilter, hasRows: Boolean = true): CatalogEnd? {
         if (isRunning && !isRepeat) return null
         val outcome = outcomes?.under(tab)
         val why = when {
             // The page says that itself.
             miss?.trouble == CatalogTrouble.OFFLINE -> return null
             miss != null -> CatalogWhy.Missed(miss.trouble)
-            outcome == null || outcome == FfiCatalogOutcome.FOUND -> return null
+            outcome == null || outcome == FfiCatalogOutcome.FOUND && hasRows -> return null
+            outcome == FfiCatalogOutcome.FOUND -> CatalogWhy.Empty(FfiCatalogOutcome.ALL_OWNED)
             outcome == FfiCatalogOutcome.UNANSWERED -> CatalogWhy.Missed(CatalogTrouble.FAILED)
             else -> CatalogWhy.Empty(outcome)
         }

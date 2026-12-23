@@ -4,13 +4,15 @@ use client_core::models::RemoteCatalogAlbum;
 use client_core::sources::SourcesClient;
 use dioxus::prelude::*;
 use shared::download::DownloadQuery;
+use shared::metadata::CatalogAlbum;
 use shared::source_pick::{SendRequest, Unanswered};
 use ui::{
-    use_direct_search, use_pick_held, use_pick_notice, use_player, use_source_pick, DirectSearch,
-    Pending, PickHandle, PickHeld, PickNotice, PickServer,
+    use_album_asks_provider, use_direct_search, use_folder_answer_provider, use_pick_held,
+    use_pick_notice, use_player, use_source_pick, DirectSearch, FolderAnswer, FolderCheck, Pending,
+    PickHandle, PickHeld, PickNotice, PickServer,
 };
 
-use crate::desktop_state::{album_download_key, use_desktop_studio, DesktopStudio};
+use crate::desktop_state::{discard_error, use_desktop_studio, DesktopStudio};
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct SourcePicks {
@@ -23,11 +25,6 @@ pub struct SourcePicks {
 }
 
 impl SourcePicks {
-    pub fn open_album(self, album: RemoteCatalogAlbum) {
-        let query = DownloadQuery::new(Vec::new()).album((&album).into());
-        self.pick.open(query, Vec::new());
-    }
-
     /// Shows the transfers over the page that is open.
     pub fn view_transfers(self) {
         let mut transfers_open = self.transfers_open;
@@ -40,17 +37,33 @@ pub fn use_source_picks(transfers_open: Signal<bool>) -> SourcePicks {
     let mut studio = use_desktop_studio();
     let player = use_player();
     let notice = use_pick_notice();
-    let server = use_pick_server(studio);
+    let folder = use_folder_answer_provider(use_callback(move |()| -> Pending<Option<bool>> {
+        Box::pin(ask(studio, |sources| async move { sources.has_folder().await }))
+    }));
+    let server = use_pick_server(studio, folder);
+    let send = use_callback(move |album: CatalogAlbum| -> Pending<Result<String, String>> {
+        let t = studio.settings_translator();
+        Box::pin(async move {
+            let Some(core) = studio.core.peek().clone() else {
+                return Err(t.errors_server_unreachable().to_string());
+            };
+            let album = RemoteCatalogAlbum::from(album);
+            let batch = core.download_remote_album(&album).await;
+            batch.map_err(|error| discard_error(t, &error))
+        })
+    });
+    let albums = use_album_asks_provider(notice, send, studio.auto_downloads);
     let on_queued = use_callback(move |query: DownloadQuery| {
+        for track in &query.tracks {
+            studio.song_was_sent(track);
+        }
         if let Some(album) = query.album {
-            let key = album_download_key(&album.id, &album.artist, &album.title);
-            studio.show_album_queued(key);
+            albums.sent(&album.id);
         }
     });
     let pick = use_source_pick(server, false, notice, on_queued);
     let found = use_source_pick(server, true, notice, on_queued);
-    use_hook(|| pick.stand_beside(found));
-    let direct = use_direct_search(found, server.services);
+    let direct = use_direct_search(found, pick, server.services);
     let held = use_pick_held(
         move || player.offline_only(),
         move || studio.transfers_snapshot.read().connected,
@@ -61,6 +74,15 @@ pub fn use_source_picks(transfers_open: Signal<bool>) -> SourcePicks {
         address.read();
         pick.forget();
         direct.forget();
+        folder.forget();
+        albums.forget();
+    });
+    // The window is there before the connection is, and nobody can be asked in Offline Only.
+    let online = use_memo(move || studio.core.read().is_some() && !player.offline_only());
+    use_effect(move || {
+        if online() {
+            folder.check();
+        }
     });
     use_context_provider(|| SourcePicks {
         pick,
@@ -85,7 +107,7 @@ where
     answer.ok()
 }
 
-fn use_pick_server(studio: DesktopStudio) -> PickServer {
+fn use_pick_server(studio: DesktopStudio, folder: FolderAnswer) -> PickServer {
     let mut changes = use_hook(|| CopyValue::new(0));
     use_effect(move || {
         studio.transfers_snapshot.read();
@@ -105,10 +127,7 @@ fn use_pick_server(studio: DesktopStudio) -> PickServer {
             })
         }),
         has_folder: use_callback(move |()| -> Pending<bool> {
-            Box::pin(async move {
-                let has = ask(studio, |sources| async move { sources.has_folder().await });
-                has.await.unwrap_or(true)
-            })
+            Box::pin(async move { folder.ask().await != FolderCheck::Missing })
         }),
         start: use_callback(move |query: DownloadQuery| -> Pending<Option<String>> {
             Box::pin(ask(studio, |sources| async move {

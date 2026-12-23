@@ -287,6 +287,36 @@ fn acquire_key_distinguishes_deezer_tracks_without_mbid_and_correlates_ws_events
 }
 
 #[test]
+fn a_song_is_asked_for_once_until_it_is_there_or_has_failed() {
+    use super::studio_context::begin_acquire;
+    let ask = || pending_acquire("id", true, None);
+    let mut states = HashMap::new();
+    let first = ask();
+    let request = first.request.clone();
+    assert!(begin_acquire(&mut states, "track", first));
+    assert!(!begin_acquire(&mut states, "track", ask()), "a double click");
+    assert!(std::rc::Rc::ptr_eq(&states["track"].request, &request));
+    assert!(begin_acquire(&mut states, "other", ask()));
+    let error = Err("Could not start the download.".into());
+    assert!(apply_acquire_response(&mut states, "track", &request, error, None).is_none());
+    assert!(begin_acquire(&mut states, "track", ask()));
+}
+
+#[test]
+fn what_was_chosen_at_the_press_comes_with_a_song_that_is_there() {
+    let mut state = pending_acquire("id", true, None);
+    state.music_choice = Some((7, None));
+    let request = state.request.clone();
+    let mut states = HashMap::from([("track".into(), state)]);
+    let started = started_acquire("a");
+    assert!(apply_acquire_response(&mut states, "track", &request, Ok(started), None).is_none());
+    assert!(matches!(
+        apply_acquire_event(&mut states, ready_event("a"), None),
+        Some(AcquireEffect::Play { key, music_choice: Some((7, None)), .. }) if key == "track"
+    ));
+}
+
+#[test]
 fn add_to_library_cannot_replace_the_local_or_another_tabs_remote_queue() {
     let add = pending_acquire("id", false, None);
     let request = add.request.clone();
@@ -415,7 +445,7 @@ fn retry_keeps_the_original_library_request_and_quality_choice_without_playback(
     assert!(apply_acquire_event(&mut states, ready_event("third"), target).is_none());
     let effect =
         apply_acquire_response(&mut states, "track", &third, Ok(started_acquire("third")), target);
-    assert!(matches!(effect, Some(AcquireEffect::Toast(_))));
+    assert!(matches!(effect, Some(AcquireEffect::Added { .. })));
     assert!(states.is_empty());
 }
 
@@ -2220,4 +2250,32 @@ fn offline_only_memo_follows_player_state_writes_from_web_dispatchers() {
     });
     flush(&mut dom);
     assert_eq!((probe.renders.get(), probe.offline.get()), (3, false));
+}
+
+#[test]
+fn songs_from_another_device_count_before_they_are_fetched() {
+    use dioxus::prelude::*;
+    use shared::client::ConnectCommand;
+
+    let dom = VirtualDom::new(|| rsx! {});
+    dom.in_scope(ScopeId::ROOT, || {
+        let player = ui::PlayerContext::new(
+            Signal::new(PlayerState::default()),
+            Signal::new(0.0),
+            Signal::new(0.0),
+            Memo::new(|| false),
+            Callback::new(|_| ()),
+        );
+        let chooses = |command: ConnectCommand| {
+            let before = player.music_choice();
+            note_connect_choice(player, &command);
+            player.music_choice() != before
+        };
+        let song_ids = || vec!["moth".to_string()];
+        assert!(chooses(ConnectCommand::EnqueueLast { song_ids: song_ids() }));
+        assert!(chooses(ConnectCommand::ReplaceUpcoming { song_ids: song_ids() }));
+        assert!(chooses(ConnectCommand::JumpToQueueIndex { index: 2 }));
+        assert!(!chooses(ConnectCommand::SetVolume { volume: 0.4 }));
+        assert!(!chooses(ConnectCommand::SetEndless { enabled: true }));
+    });
 }

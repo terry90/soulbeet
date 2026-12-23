@@ -4,6 +4,7 @@
 
 import { expect, test } from '@playwright/test';
 import {
+  catalogRow,
   downloadOptions,
   downloadTrackRow,
   freshSession,
@@ -21,12 +22,13 @@ test('taps a track to download it', async ({ context, page }) => {
   const { folder } = await freshSession(context, page, 'mobile-tap');
 
   await performSearch(page, foglight.title, 'TRACK');
-  const row = page.locator('li').filter({ hasText: foglight.title }).first();
+  const row = catalogRow(page, foglight.title);
   await downloadTrackRow(row, { tap: true });
 
   // The page must stay responsive while the pipeline runs: this used to
   // freeze when a dropped-signal write panicked the WASM runtime.
-  await page.getByRole('button', { name: 'Active transfers drawer' }).tap();
+  await page.getByRole('banner').getByRole('button', { name: /^More/ }).tap();
+  await page.getByRole('menuitem', { name: /^Transfers/ }).tap();
   await expect(page.getByTestId('downloads-drawer-panel').getByRole('heading', { name: 'Transfers' })).toBeVisible();
 
   const imported = importedTrackPath(
@@ -46,7 +48,7 @@ test('taps search sources to open download options and returns to catalog', asyn
   await freshSession(context, page, 'mobile-sources');
 
   await performSearch(page, 'Paper Lanterns', 'TRACK');
-  const row = page.locator('li').filter({ hasText: 'Paper Lanterns' }).first();
+  const row = catalogRow(page, 'Paper Lanterns');
   await searchTrackSources(row, { tap: true });
 
   await expect(downloadOptions(page)).toBeVisible();

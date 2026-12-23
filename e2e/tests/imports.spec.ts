@@ -11,8 +11,10 @@ import type { BrowserContext, Locator, Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 import { basename, dirname, relative } from 'node:path';
 import {
+  catalogSection,
   detail,
   disableBackgroundDownloads,
+  downloadAlbumRow,
   downloadsPanel,
   downloadTrackRow,
   expectInLibrary,
@@ -69,20 +71,12 @@ function sharesOf(release: FixtureRelease): PeerShare[] {
 }
 
 /**
- * The Download button of the search result titled exactly `title`: "Cinder
- * Psalm" is also part of the MB-only "Cinder Psalm (Choir Version)", which no
- * peer shares.
+ * The row of the search result titled exactly `title`: "Cinder Psalm" is also part of the MB-only
+ * "Cinder Psalm (Choir Version)", which no peer shares.
  */
-function downloadButton(page: Page, title: string) {
-  return page
-    .locator('li')
-    .filter({ has: page.getByText(title, { exact: true }) })
-    .getByRole('button', { name: 'Download', exact: true });
-}
-
-function trackRow(page: Page, title: string) {
-  return page
-    .locator('li')
+function resultRow(page: Page, title: string) {
+  return catalogSection(page)
+    .getByRole('listitem')
     .filter({ has: page.getByText(title, { exact: true }) })
     .first();
 }
@@ -121,7 +115,7 @@ async function skippedRow(
   const { folder } = await freshSession(context, page, folderName);
 
   await performSearch(page, release.title, 'TRACK');
-  await downloadTrackRow(trackRow(page, release.tracks[0]!.title));
+  await downloadTrackRow(resultRow(page, release.tracks[0]!.title));
   await openDownloadsPanel(page);
 
   const [share] = sharesOf(release);
@@ -170,7 +164,7 @@ test('every song of an album ends in the library', async ({ context, page }) => 
   const { folder } = await freshSession(context, page, 'imports-album');
 
   await performSearch(page, copperSeason.title, 'ALBUM');
-  await downloadButton(page, copperSeason.title).click();
+  await downloadAlbumRow(resultRow(page, copperSeason.title));
   await openDownloadsPanel(page);
 
   await expectAllInLibrary(page, copperSeason, folder.name);
@@ -185,8 +179,8 @@ test('two albums to one library wait for each other and end in it', async ({ con
   const { folder } = await freshSession(context, page, 'imports-wait');
 
   await performSearch(page, ferryLights.artist, 'ALBUM');
-  await downloadButton(page, ferryLights.title).click();
-  await downloadButton(page, saltRoads.title).click();
+  await downloadAlbumRow(resultRow(page, ferryLights.title));
+  await downloadAlbumRow(resultRow(page, saltRoads.title));
   await openDownloadsPanel(page);
 
   const waiting = downloadsPanel(page)
@@ -209,14 +203,15 @@ test('rapid re-clicks give one transfer and no tick copies', async ({ context, p
       requests++;
     }
   });
-  // The icon disables itself once it re-renders, so a user's fast clicks are
-  // dispatched in one go: each reaches the handler and sends a request.
-  await downloadButton(page, tinMoons.title).evaluate((button: HTMLElement) => {
-    button.click();
-    button.click();
-    button.click();
-  });
-  await expect.poll(() => requests).toBe(3);
+  // Dispatched in one go, so each click reaches the button as it was before the first one.
+  await resultRow(page, tinMoons.title)
+    .getByRole('button', { name: `Download ${tinMoons.title}` })
+    .evaluate((button: HTMLElement) => {
+      button.click();
+      button.click();
+      button.click();
+    });
+  await expect.poll(() => requests).toBe(1);
   await openDownloadsPanel(page);
   await expectAllInLibrary(page, tinMoons, folder.name);
 
@@ -551,7 +546,7 @@ test('a lookup outage is reported as a failure, not a skip', async ({ context, p
   await freshSession(context, page, 'imports-outage');
 
   await performSearch(page, quietRelay.title, 'TRACK');
-  await downloadTrackRow(trackRow(page, quietRelay.title));
+  await downloadTrackRow(resultRow(page, quietRelay.title));
   await openDownloadsPanel(page);
 
   const [share] = sharesOf(quietRelay);

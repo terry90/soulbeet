@@ -60,6 +60,8 @@ import org.soulbeet.app.data.DiscoveryCacheStore
 import org.soulbeet.app.data.DiscoveryProgressUi
 import org.soulbeet.app.data.FailedSignIn
 import org.soulbeet.app.data.FavoriteEraPortraitUi
+import org.soulbeet.app.data.FolderAnswer
+import org.soulbeet.app.data.FolderCheck
 import org.soulbeet.app.data.HourWindowUi
 import org.soulbeet.app.data.IncomingRoute
 import org.soulbeet.app.data.LinkDeviceController
@@ -359,9 +361,6 @@ data class RemoteAlbumDetailUi(
     val isLoading: Boolean = true,
     /** Why the songs are not there. It stays while they are asked for again. */
     val miss: CatalogTrouble? = null,
-    val isDownloading: Boolean = false,
-    val downloadMessage: String? = null,
-    val downloadIsError: Boolean = false,
     val returnToArtist: FfiOnlineArtistMatch? = null,
 )
 
@@ -386,7 +385,16 @@ sealed interface TrackAcquireState {
         val recordingMbid: String? = null,
         val durationSecs: Long? = null,
         val startedAtMs: Long = System.currentTimeMillis(),
-    ) : TrackAcquireState
+        /**
+         * What was chosen to play when the song was asked for. It plays once it is there, unless
+         * something else was chosen since. Null for a download that never starts music.
+         */
+        val plays: Pair<Long, String?>? = null,
+    ) : TrackAcquireState {
+        val percent: Int? get() = stageLabel.removeSuffix("%").toIntOrNull()
+
+        fun failed(message: String) = Failed(message, plays = plays != null)
+    }
 
     data class InLibrary(
         val songId: String,
@@ -406,6 +414,8 @@ sealed interface TrackAcquireState {
 
     data class Failed(
         val message: String,
+        /** Whether trying again plays the song, as the first attempt would have. */
+        val plays: Boolean = false,
     ) : TrackAcquireState
 }
 
@@ -780,6 +790,10 @@ data class AppUiState(
     val deletingPlaylistId: String? = null,
     val remoteAlbumDetail: RemoteAlbumDetailUi? = null,
     val remoteArtistDetail: RemoteArtistDetailUi? = null,
+    /** A song of the catalog that has no album to show it on. */
+    val remoteSongDetail: FfiOnlineTrackMatch? = null,
+    /** Whether the server has a folder for what Search downloads. */
+    val folder: FolderCheck = FolderCheck.CHECKING,
     val songRemoval: SongRemovalUi? = null,
     val albumDeletion: AlbumDeletionUi? = null,
     val albumDeleteInFlight: Boolean = false,
@@ -1219,14 +1233,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         sync = { triggerManualSync(aboveTracks = true) },
     )
 
-    /** Every start passes here, on this phone or on a device it controls. */
-    private val musicChosen: () -> Unit = { libraryTracks.dropQueue() }
+    /** Every start and every change of the queue passes here, on this phone or on a device it controls. */
+    private val musicChosen: () -> Unit = {
+        if (_controlledDeviceId.value != null) deviceMusic.chosenFromHere(System.currentTimeMillis())
+        otherMusicPlays()
+    }
+    private val musicChoices = java.util.concurrent.atomic.AtomicLong(0L)
+    private val deviceMusic = DeviceMusic()
+
+    private fun otherMusicPlays() {
+        musicChoices.incrementAndGet()
+        libraryTracks.dropQueue()
+    }
+
+    /** Compare two of them around a wait: once they differ, the listener has moved on meanwhile. */
+    internal fun musicChoice(): Pair<Long, String?> = musicChoices.get() to _controlledDeviceId.value
+
     internal val discoveryMixEditor = DiscoveryMixEditor(
         viewModelScope,
         dispatcher = { ioDispatcher },
         coreProvider = { coreClientProvider() },
         online = { uiState.value.config.run { isConfigured && !offlineOnly } },
     )
+    private val folderAnswer = FolderAnswer(viewModelScope) {
+        val config = uiState.value.config
+        if (config.isConfigured && !config.offlineOnly) apiClient.hasLibraryFolder(config).getOrNull() else null
+    }
     private var localSearchJob: Job? = null
     private var remoteSearchJob: Job? = null
     private val localSearchGen = java.util.concurrent.atomic.AtomicLong(0L)
@@ -1424,7 +1456,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         mediaBridge.onMusicChosen = musicChosen
+        SoulbeetMediaRepository.shared.onMusicChosen = musicChosen
         mediaBridge.connect()
+        viewModelScope.launch {
+            folderAnswer.check.collect { check -> _uiState.update { it.copy(folder = check) } }
+        }
         viewModelScope.launch {
             val offline = SoulbeetMediaRepository.shared.playbackState.map { it.offlineOnly }.distinctUntilChanged()
             combine(mediaBridge.isConnected, SoulbeetCoreProvider.clients, offline) { connected, core, _ ->
@@ -1882,6 +1918,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         linkDeviceController.close()
         SoulbeetMediaRepository.shared.setRemoteControlling(false)
         if (mediaBridge.onMusicChosen === musicChosen) mediaBridge.onMusicChosen = null
+        if (SoulbeetMediaRepository.shared.onMusicChosen === musicChosen) {
+            SoulbeetMediaRepository.shared.onMusicChosen = null
+        }
         // Keep SoulbeetApplication's Connect listener & MediaControllerBridge alive in the background!
         // Only tear down when MainViewModel created standalone instances (e.g. unit tests).
         if (ownsMediaAndConnect) {
@@ -2015,6 +2054,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val resolvedUser = resolvedUserFromBoot.ifBlank { username }
             val resolvedRole = resolvedRoleFromBoot.ifBlank { "user" }
             sessionGen.incrementAndGet()
+            folderAnswer.forget()
             resetDiscoveryHistory()
             discoveryMixEditor.reset()
             stopDiscoveryProgressPolling()
@@ -2102,6 +2142,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 refreshEndlessSettingsFromCore(core, replay = true)
                 connectWsIfOnline(core, savedConfig)
+                checkFolder()
                 showNotice("Connected to Soulbeet")
                 shareCaptureController.consumePendingAfterSignIn(savedConfig)
                 consumePendingShareRouteIfReady(savedConfig)
@@ -2137,6 +2178,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         resumeJob?.cancel()
         val currentConfig = _uiState.value.config
         sessionGen.incrementAndGet()
+        folderAnswer.forget()
         resetDiscoveryHistory()
         discoveryMixEditor.reset()
         manualSyncJob?.cancel()
@@ -2379,9 +2421,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // Navigation & Global Controls
     // =========================================================================
 
+    /** The folder may have been set up on the website meanwhile, so every way back to Search asks again. */
+    fun checkFolder() {
+        val state = _uiState.value
+        if (state.selectedTab == AppTab.SEARCH && state.config.isConfigured && !state.config.offlineOnly) {
+            folderAnswer.ask()
+        }
+    }
+
     fun selectTab(tab: AppTab) {
         if (tab == AppTab.HOME) refreshResume()
         _uiState.update { it.copy(selectedTab = tab) }
+        checkFolder()
         val snap = _uiState.value
         if (tab == AppTab.DISCOVER &&
             (snap.contextualMixes.isEmpty() || snap.cultureProfile == null) &&
@@ -2489,6 +2540,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 catalog = if (next) CatalogSearch() else state.catalog,
                 remoteAlbumDetail = if (next) null else state.remoteAlbumDetail,
                 remoteArtistDetail = if (next) null else state.remoteArtistDetail,
+                remoteSongDetail = if (next) null else state.remoteSongDetail,
                 trackAcquireStates = if (next) emptyMap() else state.trackAcquireStates,
                 albumDownloadStates = if (next) emptyMap() else state.albumDownloadStates,
                 foregroundShareBanner = if (next) null else state.foregroundShareBanner,
@@ -2530,7 +2582,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
-            if (!next) refreshResume()
+            if (!next) {
+                refreshResume()
+                checkFolder()
+            }
             if (next) discoveryMixEditor.invalidate()
             if (_uiState.value.showSettingsSheet) refreshDiscoveryHistory()
             val shouldReloadTracks = _uiState.value.libraryCategory == LibraryCategory.TRACKS ||
@@ -2980,7 +3035,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setShowSettingsSheet(show: Boolean) {
-        if (!show) discoveryMixEditor.invalidate()
+        if (!show) {
+            discoveryMixEditor.invalidate()
+            checkFolder()
+        }
         val core = SoulbeetCoreProvider.getOrNull()
         _uiState.update { state ->
             val willLoadAcceptShares = show &&
@@ -4321,6 +4379,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onAppForegrounded() {
         if (_uiState.value.selectedTab == AppTab.HOME) refreshResume()
+        checkFolder()
         mediaBridge.connect()
         reconnectConnect(force = false)
         val cfg = _uiState.value.config
@@ -4940,9 +4999,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         shareCaptureController.dismiss()
         val ownedId = track.alreadyOwnedSongId?.takeIf { it.isNotBlank() }
         if (ownedId != null) {
-            viewModelScope.launch {
-                playAcquiredSongById(ownedId, track.title)
-            }
+            val asked = musicChoice()
+            viewModelScope.launch { playAcquiredSongById(ownedId, track.title, asked) }
             return
         }
         val match = FfiOnlineTrackMatch(
@@ -4960,7 +5018,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             variantLabel = null,
             provider = track.platform,
         )
-        acquireAndPlayTrack(match)
+        getRemoteTrack(match, play = true)
         showNotice("Getting \"${track.title}\" ready to play...")
     }
 
@@ -5050,8 +5108,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun playMood(preset: VibePresetUi? = null) {
         viewModelScope.launch {
-            val plays = playsStarted
-            val stillWanted = { plays == playsStarted }
+            val pressed = musicChoice()
+            val stillWanted = { pressed == musicChoice() }
             when (val start = vibeStudioController.startMood(_uiState.value.config, preset, stillWanted)) {
                 is MoodStart.Play -> {
                     val resolved = resolveMixTracksToFfi(start.tracks)
@@ -5384,16 +5442,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile
     private var pendingOriginDispatch: PendingOriginDispatch? = null
 
-    /** Counts what the listener starts, so a mix that took long to load does not replace it. */
-    private var playsStarted = 0L
-
     private fun recordPlaybackDispatch(
         origin: PlaybackOrigin,
         expectedSourceLabel: String? = null,
         expectedQueueIds: List<String>? = null,
         commitImmediately: Boolean = true,
     ) {
-        playsStarted++
         pendingOriginDispatch = PendingOriginDispatch(
             origin = origin,
             expectedSourceLabel = expectedSourceLabel?.trim()?.takeIf { it.isNotEmpty() },
@@ -7425,7 +7479,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val remote = withContext(ioDispatcher) {
                 core.searchRemote(query = ask.query, provider = ask.provider, limit = 20u)
             }
-            if (remoteSearchGen.get() != gen) return
+            awaitLibraryAnswer()
             val resolvedOwned = withContext(ioDispatcher) {
                 resolveOwnedRemoteTracks(core, remote.tracks, _uiState.value.searchResults?.localTracks.orEmpty())
             }
@@ -7444,6 +7498,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            awaitLibraryAnswer()
             if (remoteSearchGen.get() != gen) return
             _uiState.update { state ->
                 val catalog = state.catalog.missed(catalogMiss(e))
@@ -7457,6 +7512,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         }
+    }
+
+    /** What the library has stands above the catalog, and would push it down if it came later. */
+    private suspend fun awaitLibraryAnswer() {
+        withTimeoutOrNull(LIBRARY_ANSWER_MS) { localSearchJob?.join() }
     }
 
     fun openRemoteAlbum(album: FfiOnlineAlbumMatch, returnToArtist: FfiOnlineArtistMatch? = null) {
@@ -7541,30 +7601,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 remoteAlbumDetail = null,
                 remoteArtistDetail = null,
+                remoteSongDetail = null,
                 selectedTab = AppTab.SEARCH,
                 searchFilter = SearchFilter.ARTISTS,
             )
         }
+        checkFolder()
         onSearchQueryChanged(trimmed)
         submitSearch()
+    }
+
+    /** The one button of an album in the catalog. */
+    fun pressRemoteAlbum(album: FfiOnlineAlbumMatch) {
+        if (_uiState.value.effectiveAlbumDownloadState(album) is AlbumDownloadState.InLibrary) {
+            playRemoteAlbum(album)
+        } else {
+            downloadRemoteAlbum(album)
+        }
+    }
+
+    private fun playRemoteAlbum(album: FfiOnlineAlbumMatch) {
+        fun inLibrary() = findMatchingLocalAlbum(_uiState.value.albums, album.artist, album.title)
+        val asked = musicChoice()
+        viewModelScope.launch {
+            val local = inLibrary() ?: run {
+                val core = coreClientProvider()
+                withContext(ioDispatcher) {
+                    runCatching { core?.let { SoulbeetWorkScheduler.syncLibrary(appContext, it) } }
+                }
+                refreshLibrarySnapshot()
+                inLibrary()
+            }
+            when {
+                local == null -> showNotice(localized(R.string.downloads_problem_not_listed), isError = true)
+                asked == musicChoice() -> playContainer("${AutoBrowseTree.PREFIX_ALBUM}${local.id}", local.name)
+            }
+        }
     }
 
     fun downloadRemoteAlbum(album: FfiOnlineAlbumMatch) {
         val cfg = _uiState.value.config
         if (cfg.offlineOnly || !cfg.isConfigured) {
-            val msg = "Connect online to download albums"
-            _uiState.update { state ->
-                val current = state.remoteAlbumDetail ?: return@update state
-                if (current.album.id != album.id) return@update state
-                state.copy(
-                    remoteAlbumDetail = current.copy(
-                        isDownloading = false,
-                        downloadMessage = msg,
-                        downloadIsError = true,
-                    ),
-                )
-            }
-            showNotice(msg, isError = true)
+            showNotice("Connect online to download albums", isError = true)
             return
         }
         val key = albumDownloadKey(album)
@@ -7574,31 +7652,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 openDownloadOptions(key, existing)
                 return
             }
-            is AlbumDownloadState.InLibrary -> {
-                val localAlbum = existing.albumId?.let { id ->
-                    _uiState.value.albums.firstOrNull { it.id == id }
-                } ?: findMatchingLocalAlbum(_uiState.value.albums, album.artist, album.title)
-                if (localAlbum != null) {
-                    closeRemoteAlbum()
-                    openAlbumDetail(localAlbum)
-                    return
-                }
-            }
+            is AlbumDownloadState.InLibrary -> return
             is AlbumDownloadState.Failed, null -> Unit
         }
 
         val core = coreClientProvider()
         if (core == null) {
             val errMsg = "Still connecting to your library. Try again in a moment."
-            _uiState.update { state ->
-                state.copy(
-                    albumDownloadStates = state.albumDownloadStates + (key to AlbumDownloadState.Failed(errMsg)),
-                    remoteAlbumDetail = state.remoteAlbumDetail?.takeIf { it.album.id == album.id }?.copy(
-                        isDownloading = false,
-                        downloadMessage = errMsg,
-                        downloadIsError = true,
-                    ) ?: state.remoteAlbumDetail,
-                )
+            _uiState.update {
+                it.copy(albumDownloadStates = it.albumDownloadStates + (key to AlbumDownloadState.Failed(errMsg)))
             }
             showNotice(errMsg, isError = true)
             return
@@ -7615,16 +7677,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             artist = album.artist,
             albumId = album.id,
         )
-        _uiState.update { state ->
-            state.copy(
-                albumDownloadStates = state.albumDownloadStates + (key to optimistic),
-                remoteAlbumDetail = state.remoteAlbumDetail?.takeIf { it.album.id == album.id }?.copy(
-                    isDownloading = true,
-                    downloadMessage = null,
-                    downloadIsError = false,
-                ) ?: state.remoteAlbumDetail,
-            )
-        }
+        _uiState.update { it.copy(albumDownloadStates = it.albumDownloadStates + (key to optimistic)) }
 
         val mySessionGen = sessionGen.get()
         albumDownloadJobs[key]?.cancel()
@@ -7652,14 +7705,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             stageLabel = "Searching…",
                         )
                     }
-                    state.copy(
-                        albumDownloadStates = state.albumDownloadStates + (key to nextAlbumState),
-                        remoteAlbumDetail = state.remoteAlbumDetail?.takeIf { it.album.id == album.id }?.copy(
-                            isDownloading = false,
-                            downloadMessage = displayMsg,
-                            downloadIsError = false,
-                        ) ?: state.remoteAlbumDetail,
-                    )
+                    state.copy(albumDownloadStates = state.albumDownloadStates + (key to nextAlbumState))
                 }
                 if (batchId.isNotBlank()) {
                     replayBufferedAutoDownloadEvents(batchId)
@@ -7673,15 +7719,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: Exception) {
                 if (sessionGen.get() != mySessionGen) return@launch
                 val errMsg = friendlyAcquireFailureMessage(e.localizedMessage ?: "Couldn't start album download")
-                _uiState.update { state ->
-                    state.copy(
-                        albumDownloadStates = state.albumDownloadStates + (key to AlbumDownloadState.Failed(errMsg)),
-                        remoteAlbumDetail = state.remoteAlbumDetail?.takeIf { it.album.id == album.id }?.copy(
-                            isDownloading = false,
-                            downloadMessage = errMsg,
-                            downloadIsError = true,
-                        ) ?: state.remoteAlbumDetail,
-                    )
+                _uiState.update {
+                    it.copy(albumDownloadStates = it.albumDownloadStates + (key to AlbumDownloadState.Failed(errMsg)))
                 }
                 showNotice(errMsg, isError = true)
             } finally {
@@ -7698,7 +7737,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         remoteAlbumJob?.cancel()
         remoteAlbumGen.incrementAndGet()
         _uiState.update {
-            it.copy(remoteAlbumDetail = null, remoteArtistDetail = RemoteArtistDetailUi(artist = artist))
+            it.copy(
+                remoteAlbumDetail = null,
+                remoteSongDetail = null,
+                remoteArtistDetail = RemoteArtistDetailUi(artist = artist),
+            )
         }
         loadRemoteArtist(artist)
     }
@@ -7770,7 +7813,92 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(remoteArtistDetail = null) }
     }
 
-    fun acquireAndPlayTrack(match: FfiOnlineTrackMatch) {
+    /** Shows what is known of a song: its album, or the song alone when it has none. */
+    fun openRemoteTrack(match: FfiOnlineTrackMatch) {
+        val albumId = match.albumId?.trim()?.takeIf { it.isNotEmpty() }
+        if (albumId == null) {
+            _uiState.update { it.copy(remoteSongDetail = match) }
+            return
+        }
+        openRemoteAlbumHere(
+            FfiOnlineAlbumMatch(
+                id = albumId,
+                title = match.album,
+                artist = match.artist,
+                artistId = match.artistId,
+                releaseDate = match.year?.toString(),
+                coverUrl = match.coverUrl,
+                mbid = match.releaseMbid,
+                releaseTypes = emptyList(),
+                trackCount = null,
+                provider = match.provider,
+            ),
+        )
+    }
+
+    /** Opens an album of the catalog. From the page of an artist there is a way back to it. */
+    fun openRemoteAlbumHere(album: FfiOnlineAlbumMatch) {
+        openRemoteAlbum(album, returnToArtist = _uiState.value.remoteArtistDetail?.let { it.detail?.artist ?: it.artist })
+    }
+
+    /** The artist of a song or an album. Without an id the name is searched for. */
+    fun openRemoteArtistNamed(id: String?, name: String, provider: String) {
+        val artistId = id?.trim().orEmpty()
+        val below = _uiState.value.remoteArtistDetail?.let { it.detail?.artist ?: it.artist }
+        when {
+            below != null && (below.id == artistId || artistId.isEmpty() && below.name.equals(name.trim(), ignoreCase = true)) -> {
+                closeRemoteTrack()
+                closeRemoteAlbum()
+            }
+            artistId.isEmpty() -> searchArtistByName(name)
+            else -> openRemoteArtist(
+                FfiOnlineArtistMatch(
+                    id = artistId,
+                    name = name,
+                    disambiguation = null,
+                    pictureUrl = null,
+                    fanCount = null,
+                    mbid = null,
+                    provider = provider,
+                ),
+            )
+        }
+    }
+
+    fun closeRemoteTrack() {
+        _uiState.update { it.copy(remoteSongDetail = null) }
+    }
+
+    /** The one button of a song in the catalog. */
+    fun pressRemoteTrack(match: FfiOnlineTrackMatch) {
+        val failed = _uiState.value.effectiveTrackAcquireState(match) as? TrackAcquireState.Failed
+        getRemoteTrack(match, play = failed?.plays ?: true)
+    }
+
+    /** Lets the listener choose where [match] comes from. */
+    fun openDownloadOptions(match: FfiOnlineTrackMatch) {
+        val key = acquireTrackKey(match)
+        val waiting = _uiState.value.trackAcquireStates[key] as? TrackAcquireState.NeedsManualChoice
+        if (waiting != null) {
+            openDownloadOptions(key, waiting)
+            return
+        }
+        openDownloadOptions(
+            SourcePickFor(
+                key = key,
+                target = FfiPickTarget.Song(
+                    title = match.title,
+                    artist = match.artist,
+                    album = match.album.trim().takeIf { it.isNotEmpty() },
+                    recordingMbid = match.mbid.trim().takeIf { it.isNotEmpty() },
+                    seconds = match.durationSecs.takeIf { it > 0u },
+                ),
+            ),
+        )
+    }
+
+    /** Asks the server for a song once, however often it is pressed, and plays it only with [play]. */
+    fun getRemoteTrack(match: FfiOnlineTrackMatch, play: Boolean) {
         val cfg = _uiState.value.config
         if (cfg.offlineOnly || !cfg.isConfigured) {
             showNotice("Connect online to get tracks", isError = true)
@@ -7780,9 +7908,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         when (val existing = _uiState.value.effectiveTrackAcquireState(match)) {
             is TrackAcquireState.InFlight -> return
             is TrackAcquireState.InLibrary -> {
-                viewModelScope.launch {
-                    playAcquiredSongById(existing.songId, match.title)
-                }
+                val asked = musicChoice()
+                if (play) viewModelScope.launch { playAcquiredSongById(existing.songId, match.title, asked) }
                 return
             }
             is TrackAcquireState.NeedsManualChoice -> {
@@ -7807,6 +7934,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             album = albumName,
             recordingMbid = mbid,
             durationSecs = durationSecs,
+            plays = if (play) musicChoice() else null,
         )
         _uiState.update {
             it.copy(trackAcquireStates = it.trackAcquireStates + (key to optimistic))
@@ -7823,6 +7951,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     album = albumName,
                     recordingMbid = mbid,
                     durationSecs = durationSecs,
+                    // A song that is wanted at once comes from the fastest source.
+                    preferFast = play,
                 )
                 if (sessionGen.get() != mySessionGen) return@launch
                 when (outcome) {
@@ -7841,6 +7971,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         playAcquiredSongById(
                             songId = outcome.songId,
                             fallbackTitle = match.title,
+                            asked = optimistic.plays,
                             prefetchedTrack = synced,
                         )
                     }
@@ -7873,8 +8004,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         val friendly = friendlyAcquireFailureMessage(outcome.message)
                         _uiState.update {
                             it.copy(
-                                trackAcquireStates = it.trackAcquireStates +
-                                    (key to TrackAcquireState.Failed(friendly)),
+                                trackAcquireStates = it.trackAcquireStates + (key to optimistic.failed(friendly)),
                             )
                         }
                         showNotice(friendly, isError = true)
@@ -7886,10 +8016,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (sessionGen.get() != mySessionGen) return@launch
                 val friendly = friendlyAcquireFailureMessage(e.localizedMessage ?: "Couldn't get track right now")
                 _uiState.update {
-                    it.copy(
-                        trackAcquireStates = it.trackAcquireStates +
-                            (key to TrackAcquireState.Failed(friendly)),
-                    )
+                    it.copy(trackAcquireStates = it.trackAcquireStates + (key to optimistic.failed(friendly)))
                 }
                 showNotice(friendly, isError = true)
             } finally {
@@ -8019,10 +8146,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         if (stage.alreadyOwned) {
                             refreshLibrarySnapshot()
                         } else {
-                            showNotice("Added \"$title\" to your library")
+                            showNotice(localized(R.string.search_added_named, title))
                             playAcquiredSongById(
                                 songId = songId,
                                 fallbackTitle = title,
+                                asked = existing?.plays,
                                 prefetchedTrack = syncedTrack,
                                 showPlayingNotice = false,
                             )
@@ -8054,7 +8182,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         }
                         refreshLibrarySnapshot()
-                        showNotice("Added \"$title\" to your library")
+                        showNotice(localized(R.string.search_added_named, title))
                     }
                 }
             }
@@ -8085,7 +8213,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { state ->
                     state.copy(
                         trackAcquireStates = state.trackAcquireStates +
-                            (key to TrackAcquireState.Failed(friendly)),
+                            (key to (existing?.failed(friendly) ?: TrackAcquireState.Failed(friendly))),
                     )
                 }
                 showNotice(friendly, isError = true)
@@ -8170,14 +8298,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             is FfiAutoDownloadEvent.Failed -> {
                 val friendly = friendlyAcquireFailureMessage(event.message)
                 _uiState.update { st ->
-                    st.copy(
-                        albumDownloadStates = st.albumDownloadStates + (key to AlbumDownloadState.Failed(friendly)),
-                        remoteAlbumDetail = st.remoteAlbumDetail?.takeIf { albumDownloadKey(it.album) == key }?.copy(
-                            isDownloading = false,
-                            downloadMessage = friendly,
-                            downloadIsError = true,
-                        ) ?: st.remoteAlbumDetail,
-                    )
+                    st.copy(albumDownloadStates = st.albumDownloadStates + (key to AlbumDownloadState.Failed(friendly)))
                 }
                 showNotice(friendly, isError = true)
             }
@@ -8288,13 +8409,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     tracksChanged = true
                 }
                 !anyActive && anyNeedsMatch -> {
-                    nextTracks[key] = TrackAcquireState.Failed("Needs attention in Activity")
+                    nextTracks[key] = value.failed("Needs attention in Activity")
                     tracksChanged = true
                 }
                 !anyActive && anyFailed -> {
                     val err = matchedItems.firstOrNull { !it.error.isNullOrBlank() }?.error
                         ?: "Download couldn't complete"
-                    nextTracks[key] = TrackAcquireState.Failed(friendlyAcquireFailureMessage(err))
+                    nextTracks[key] = value.failed(friendlyAcquireFailureMessage(err))
                     tracksChanged = true
                 }
                 anyOrganizing -> {
@@ -8483,9 +8604,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Plays a song unless the listener chose other music or another device since it was [asked] for. */
     private suspend fun playAcquiredSongById(
         songId: String,
         fallbackTitle: String,
+        asked: Pair<Long, String?>?,
         prefetchedTrack: FfiTrack? = null,
         showPlayingNotice: Boolean = true,
     ) {
@@ -8500,6 +8623,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         refreshLibrarySnapshot()
+        if (asked != musicChoice()) return
         if (track != null) {
             playTrack(track, sourceLabel = "Library")
             if (showPlayingNotice && !_uiState.value.isRemoteControlling) {
@@ -9500,6 +9624,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(showConnectSheet = false) }
             return
         }
+        musicChosen()
         val targetName = state.connectState?.devices
             ?.firstOrNull { it.deviceId == targetDeviceId }?.name ?: "remote device"
         val source = resolveTransferPlaybackSource(
@@ -9595,10 +9720,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (targetOverride == null && !_uiState.value.isRemoteControlling) return false
         when (command) {
             FfiConnectCommand.Play,
+            FfiConnectCommand.Pause,
             FfiConnectCommand.TogglePlay,
             FfiConnectCommand.Next,
             FfiConnectCommand.Previous,
             is FfiConnectCommand.JumpToQueueIndex,
+            is FfiConnectCommand.EnqueueNext,
+            is FfiConnectCommand.EnqueueLast,
+            is FfiConnectCommand.RemoveFromQueue,
+            is FfiConnectCommand.ReplaceUpcoming,
             -> musicChosen()
             else -> Unit
         }
@@ -9635,7 +9765,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (songIds.isEmpty()) return false
         val targetId = targetOverride ?: _controlledDeviceId.value ?: return false
         if (targetOverride == null && !_uiState.value.isRemoteControlling) return false
-        playsStarted++
         // An album or a playlist was chosen when it was pressed, before its songs were looked up.
         if (targetOverride == null) musicChosen()
         val safeIdx = startIndex.coerceIn(0, songIds.lastIndex)
@@ -9715,6 +9844,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        if (nextControlled != null && deviceMusic.report(nextControlled, nextSnap, System.currentTimeMillis())) {
+            otherMusicPlays()
+        }
         if (nextControlled != prevControlled) {
             automaticRemote = nextControlled != null
             _controlledDeviceId.value = nextControlled
@@ -11185,7 +11317,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         postNotice(UiNotice(message, isConfirmation = true), CONFIRMATION_DURATION_MS)
     }
 
-    private fun localized(@StringRes text: Int): String = LocalizedContext.wrapSaved(appContext).getString(text)
+    private fun localized(@StringRes text: Int, vararg values: Any): String =
+        LocalizedContext.wrapSaved(appContext).getString(text, *values)
 
     private fun showNotice(message: String, isError: Boolean = false) {
         postNotice(UiNotice(message, isError = isError), if (isError) ERROR_NOTICE_DURATION_MS else INFO_NOTICE_DURATION_MS)
@@ -11354,6 +11487,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private const val ERROR_NOTICE_DURATION_MS = 4_500L
         private const val LOCAL_SEARCH_DEBOUNCE_MS = 60L
         private const val REMOTE_SEARCH_DEBOUNCE_MS = 250L
+        private const val LIBRARY_ANSWER_MS = 1_500L
         private const val COARSE_LOCATION_DELTA_THRESHOLD = 0.05
         private const val DISCOVERY_PROGRESS_POLL_INTERVAL_MS = 4_000L
         private const val MAX_DISCOVERY_PROGRESS_POLL_ERRORS = 3

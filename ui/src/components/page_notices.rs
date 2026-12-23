@@ -35,8 +35,9 @@ mod tests {
     use super::*;
     use crate::{use_undo_host, UndoOffer};
 
-    #[test]
-    fn a_message_stands_above_what_can_be_taken_back() {
+    // Without a runtime the five seconds are over at once.
+    #[tokio::test]
+    async fn a_message_stands_above_what_can_be_taken_back() {
         fn app() -> Element {
             let host = use_undo_host();
             use_hook(move || host.offer(UndoOffer::new("one", "Dropped")));

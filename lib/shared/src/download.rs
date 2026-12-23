@@ -1502,6 +1502,19 @@ pub enum AutoDownloadEvent {
     Failed { batch_id: String, failure: Failure },
 }
 
+impl AutoDownloadEvent {
+    pub fn batch_id(&self) -> &str {
+        match self {
+            Self::Searching { batch_id, .. }
+            | Self::ScoringResults { batch_id, .. }
+            | Self::PickedSource { batch_id, .. }
+            | Self::Downloading { batch_id }
+            | Self::FallbackToManual { batch_id, .. }
+            | Self::Failed { batch_id, .. } => batch_id,
+        }
+    }
+}
+
 /// Why an auto download left the pick to the user.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

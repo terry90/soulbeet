@@ -1,7 +1,7 @@
 package org.soulbeet.app.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.mutableStateOf
@@ -43,9 +43,11 @@ import org.soulbeet.app.RemoteAlbumDetailUi
 import org.soulbeet.app.SearchFilter
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.SoulbeetTheme
-import org.soulbeet.app.ui.components.CatalogActions
+import org.soulbeet.app.ui.components.CatalogNoticeActions
+import org.soulbeet.app.ui.screens.CatalogActions
 import org.soulbeet.app.ui.screens.RemoteAlbumDetailSheet
 import org.soulbeet.app.ui.screens.SearchScreen
+import org.soulbeet.app.ui.screens.SearchTopBar
 import org.soulbeet.core.FfiCatalogOutcome
 import org.soulbeet.core.FfiCatalogOutcomes
 import org.soulbeet.core.FfiOnlineAlbumMatch
@@ -89,17 +91,18 @@ class CatalogOutageTest {
         state.value = first
         compose.setContent {
             SoulbeetTheme {
-                Box(Modifier.fillMaxSize().background(LocalSoulbeetColors.current.canvas)) {
+                Column(Modifier.fillMaxSize().background(LocalSoulbeetColors.current.canvas)) {
+                    SearchTopBar(state.value.searchQuery, state.value.config.offlineOnly, busy = false, {}, {}) {}
                     SearchScreen(
                         state = state.value,
                         artAuthority = "test",
                         bottomContentPadding = PaddingValues(),
-                        onQueryChange = {}, onSubmitQuery = {}, onClearRecents = {}, onSelectFilter = {},
+                        onSubmitQuery = {}, onClearRecents = {}, onSelectFilter = {},
                         onPlayTrack = { pressed += "play ${it.title}" }, onStarTrack = {}, onAddToPlaylist = {},
                         onShareTrack = {}, onOpenAlbum = {}, onOpenArtist = {}, onOpenPlaylist = {},
-                        onAcquireTrack = {}, onOpenRemoteAlbum = {}, onOpenRemoteArtist = {},
+                        catalog = CatalogActions(),
                         onSearchDeepCatalog = {},
-                        catalogActions = CatalogActions(
+                        noticeActions = CatalogNoticeActions(
                             onTryAgain = { pressed += "again" },
                             onMusicBrainz = { pressed += "musicbrainz" },
                             onDefault = { pressed += "default" },
@@ -279,9 +282,8 @@ class CatalogOutageTest {
         compose.setContent {
             SoulbeetTheme {
                 RemoteAlbumDetailSheet(
-                    detail = detail.value, state = AppUiState(), onDismiss = {}, onBackToArtist = null,
-                    onOpenArtist = {}, onDownloadAlbum = {}, onDownloadOptions = {}, onAcquireTrack = {},
-                    onTryAgain = { pressed += "again" }, onSettings = { pressed += "settings" },
+                    detail = detail.value, state = AppUiState(), actions = CatalogActions(), onDismiss = {},
+                    onRetry = { pressed += "again" }, onSettings = { pressed += "settings" },
                 )
             }
         }

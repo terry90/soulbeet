@@ -5,6 +5,8 @@ mod chevron;
 mod choice_list;
 mod disclosure;
 mod list_message;
+mod own_text;
+mod press_place;
 mod row_action;
 #[cfg(test)]
 mod testing;
@@ -22,11 +24,13 @@ pub(crate) use disclosure::ToggleDriver;
 pub use disclosure::{use_open_handler, Disclosure, DisclosureLook};
 pub(crate) use list_message::ListRoom;
 pub use list_message::{ListHint, ListMessage};
+pub use own_text::{use_own_text, OwnText};
+pub use press_place::{use_press_place, PressPlace};
 pub use row_action::{RowAction, RowActionVariant};
 #[cfg(test)]
 pub(crate) use testing::{
-    change, click, click_and_find, element_with, give_focus, listeners, opening_tag, press_escape,
-    resize, seen, settle, settle_and_find, submit_form,
+    change, click, click_and_find, element_with, give_focus, listeners, listening_to, opening_tag,
+    press_escape, resize, seen, settle, settle_and_find, settle_to_vec, submit_form, type_text, Buttons,
 };
 pub use text_input::{submitted_text, Autofill, FieldKind, FieldLook, TextInput, FIELD_CLASS};
 pub use text_tabs::{tab_after_key, TextTabs};

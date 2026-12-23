@@ -1,12 +1,10 @@
 //! The other editions of an album in the library, and the songs of the one picked.
 
-use client_core::models::RemoteAlbumDetail;
 use dioxus::prelude::*;
-use shared::metadata::AlbumEdition;
-use ui::{use_i18n, AlbumEditionsPickerModal, IconLoader, IconX};
+use shared::metadata::{AlbumEdition, CatalogAlbumDetail};
+use ui::{use_i18n, AlbumEditionsPickerModal, CatalogAlbumPage, IconLoader, IconX};
 
 use crate::desktop_state::{discard_error, use_desktop_studio};
-use crate::views::search::RemoteAlbumDetailPanel;
 
 #[component]
 pub fn AlbumEditions(
@@ -23,7 +21,7 @@ pub fn AlbumEditions(
     let mut error = use_signal(|| None::<String>);
     let mut loading = use_signal(|| false);
     let mut picked = use_signal(|| None::<AlbumEdition>);
-    let mut songs = use_signal(|| None::<Result<RemoteAlbumDetail, String>>);
+    let mut songs = use_signal(|| None::<Result<CatalogAlbumDetail, String>>);
 
     let asked_for = (artist.clone(), title.clone());
     use_effect(use_reactive(&open, move |open| {
@@ -61,7 +59,7 @@ pub fn AlbumEditions(
             let found = core.get_remote_album(&id).await;
             // Another edition was picked by now.
             if picked.peek().as_ref().is_some_and(|edition| edition.id == id) {
-                songs.set(Some(found.map_err(|err| discard_error(t, &err))));
+                songs.set(Some(found.map(Into::into).map_err(|err| discard_error(t, &err))));
             }
         });
     };
@@ -112,11 +110,10 @@ pub fn AlbumEditions(
                         }
                     },
                     Some(Ok(detail)) => rsx! {
-                        RemoteAlbumDetailPanel {
-                            detail,
-                            acquiring_map: studio.acquiring_tracks.read().clone(),
-                            downloading_albums: studio.downloading_albums.read().clone(),
-                            on_open_artist: move |_| on_open_artist.call(()),
+                        CatalogAlbumPage {
+                            album: detail.album,
+                            tracks: detail.tracks,
+                            on_artist: on_open_artist,
                         }
                     },
                 }

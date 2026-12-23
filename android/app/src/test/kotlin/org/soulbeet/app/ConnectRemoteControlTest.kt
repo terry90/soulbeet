@@ -1623,7 +1623,11 @@ class ConnectRemoteControlTest {
         override suspend fun previewDiscard(item: String): FfiDiscardReply = throw UnsupportedOperationException()
         override suspend fun disconnectTransfersWs() = Unit
         override suspend fun disconnectWs() = Unit
-        override suspend fun downloadRemoteAlbum(album: FfiOnlineAlbumMatch): String = throw UnsupportedOperationException()
+        val askedAlbums = mutableListOf<String>()
+        override suspend fun downloadRemoteAlbum(album: FfiOnlineAlbumMatch): String {
+            askedAlbums.add(album.id)
+            return "batch-${album.id}"
+        }
         override suspend fun downloadTrack(trackId: String, profile: FfiAudioQualityProfile, pinned: Boolean, pinSource: String?): FfiDownloadOutcome = throw UnsupportedOperationException()
         override suspend fun classifyDiscovery(trackId: String): Boolean? = getTrack(trackId)?.isDiscovery
         override suspend fun discoveryMixSettings(): FfiDiscoveryMixSettings? = null

@@ -136,6 +136,38 @@ impl CatalogRows {
     }
 }
 
+/// An answer of the catalog, and how much of it the app left out because the library has it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CatalogAnswer {
+    pub found: UnifiedCatalogSearch,
+    pub owned_tracks: usize,
+    pub owned_albums: usize,
+}
+
+impl From<UnifiedCatalogSearch> for CatalogAnswer {
+    fn from(found: UnifiedCatalogSearch) -> Self {
+        Self {
+            found,
+            owned_tracks: 0,
+            owned_albums: 0,
+        }
+    }
+}
+
+impl CatalogAnswer {
+    /// The page still shows `tracks` and `albums` of it.
+    pub fn rows(&self, tracks: usize, albums: usize) -> CatalogRows {
+        CatalogRows {
+            tracks,
+            albums,
+            artists: self.found.artists.len(),
+            owned_tracks: self.owned_tracks + self.found.tracks.len().saturating_sub(tracks),
+            owned_albums: self.owned_albums + self.found.albums.len().saturating_sub(albums),
+            unanswered: self.found.unanswered.clone(),
+        }
+    }
+}
+
 impl UnifiedCatalogSearch {
     pub fn is_empty(&self) -> bool {
         self.tracks.is_empty() && self.albums.is_empty() && self.artists.is_empty()

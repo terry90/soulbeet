@@ -23,7 +23,6 @@
     <string name="android_common_download">Download</string>
     <string name="android_common_downloaded">Downloaded</string>
     <string name="android_common_edit">Edit</string>
-    <string name="android_common_in_library">In Library</string>
     <string name="android_common_in_library_upper">IN LIBRARY</string>
     <string name="android_common_in_your_library">In Your Library</string>
     <string name="android_common_incomplete">Incomplete</string>
@@ -534,19 +533,9 @@
     <string name="android_qr_title">Link This Phone</string>
     <string name="android_queue_loading">Loading queue...</string>
     <string name="android_queue_up_next">Up Next</string>
-    <string name="android_search_acquire">Acquire</string>
-    <string name="android_search_albums_upper">ALBUMS</string>
     <string name="android_search_artist_empty">No top tracks or discography releases available for this artist.</string>
-    <string name="android_search_artists_upper">ARTISTS</string>
-    <string name="android_search_back_to_artist_cd">Back to artist</string>
     <string name="android_search_back_to_name">Back to %1$s</string>
-    <string name="android_search_catalog">Catalog</string>
-    <string name="android_search_catalog_hint">Not in library. Tap a track to acquire &amp; play, or open an album or artist.</string>
     <string name="android_search_clear_cd">Clear search</string>
-    <string name="android_search_deep_cta">Didn\'t find a niche release? Search deeper catalog (MusicBrainz)</string>
-    <string name="android_search_deep_showing">Showing deeper catalog results from MusicBrainz</string>
-    <string name="android_search_discography">Discography</string>
-    <string name="android_search_download_album">Download Album</string>
     <string name="android_search_filter_all">All</string>
     <string name="android_search_loading_artist">Loading artist catalog...</string>
     <string name="android_search_loading_tracklist">Loading tracklist...</string>
@@ -558,25 +547,11 @@
         <item quantity="one">Only found %2$s of %1$d track automatically. Pick a source below.</item>
         <item quantity="other">Only found %2$s of %1$d tracks automatically. Pick a source below.</item>
     </plurals>
-    <string name="android_search_open_album_cd">Open album</string>
     <string name="android_search_open_artist_cd">Open artist</string>
-    <string name="android_search_other_artists_upper">OTHER ARTISTS</string>
-    <string name="android_search_pick_source">Pick Source</string>
-    <string name="android_search_placeholder_offline">Search offline library...</string>
-    <string name="android_search_placeholder_online">Search library &amp; global catalog...</string>
-    <string name="android_search_playlists_upper">PLAYLISTS</string>
     <string name="android_search_previous_matches">Previous matches, not available right now</string>
     <string name="android_search_recent">Recent Searches</string>
-    <string name="android_search_retry_download">Retry Download</string>
     <string name="android_search_search_again">Search again</string>
-    <string name="android_search_searching">Searching...</string>
-    <string name="android_search_searching_catalog">Searching catalog...</string>
-    <string name="android_search_searching_library">Searching library...</string>
-    <string name="android_search_telemetry_catalog">%1$sMS · %2$s LIBRARY · %3$s CATALOG</string>
-    <string name="android_search_telemetry_offline">%1$sMS · %2$s LIBRARY · OFFLINE</string>
-    <string name="android_search_telemetry_searching">%1$sMS · %2$s LIBRARY · SEARCHING CATALOG...</string>
     <string name="android_search_top_tracks">Top Tracks</string>
-    <string name="android_search_tracks_upper">TRACKS</string>
     <string name="android_search_your_mixes">Your mixes</string>
     <string name="android_settings_accept_shares">Receive shared music</string>
     <string name="android_settings_accept_shares_offline">Connect online to manage sharing settings</string>
@@ -1076,10 +1051,12 @@
     <string name="modal_edit">Edit</string>
     <string name="modal_loading_more">Loading more...</string>
     <string name="modal_lossy_chip">LOSSY · %1$s</string>
+    <string name="modal_offline_only">Offline Only</string>
     <string name="modal_retry">Retry</string>
     <string name="modal_saving">Saving...</string>
     <string name="modal_select_all">Select all</string>
     <string name="modal_undo">Undo</string>
+    <string name="nav_more">More</string>
     <string name="player_add_to_up_next">Add to up next</string>
     <string name="player_available_offline">Available offline</string>
     <string name="player_clear_up_next">Clear up next</string>
@@ -1100,6 +1077,7 @@
     <string name="player_move_song">Move %1$s</string>
     <string name="player_move_up">Move up</string>
     <string name="player_on_device_badge">On %1$s</string>
+    <string name="player_play_track_aria">Play %1$s</string>
     <string name="player_queue_empty_hint">Play a song to start a new queue.</string>
     <string name="player_queue_empty_remote_hint">Play any track, album, or mix to start listening on %1$s.</string>
     <string name="player_queue_empty_remote_title">Queue on %1$s is empty</string>
@@ -1213,13 +1191,17 @@
     <string name="playlists_url_label">Playlist URL</string>
     <string name="playlists_url_placeholder">Paste a Spotify, YouTube Music, Deezer, or ListenBrainz playlist link</string>
     <string name="playlists_view_activity">View activity</string>
+    <string name="search_added_named">Added %1$s to your library</string>
+    <string name="search_albums_eps_singles">Albums, EPs &amp; Singles</string>
     <plurals name="search_already_downloading">
         <item quantity="one">Track is already downloading</item>
         <item quantity="other">%1$d tracks are already downloading</item>
     </plurals>
+    <string name="search_bar_aria">Search music</string>
     <string name="search_best_match">Best match</string>
     <string name="search_catalog_connect">Connect your server in Settings to search the catalog.</string>
     <string name="search_catalog_failed">Couldn’t reach the catalog</string>
+    <string name="search_catalog_heading">Catalog</string>
     <plurals name="search_catalog_matches">
         <item quantity="one">%1$d match</item>
         <item quantity="other">%1$d matches</item>
@@ -1238,6 +1220,7 @@
     <string name="search_catalog_retry_or_other">Try “%1$s” again or search another source.</string>
     <string name="search_catalog_show_all">Show all</string>
     <string name="search_catalog_too_long">Catalog took too long</string>
+    <string name="search_checking_folder">Checking…</string>
     <string name="search_choose_a_source">Choose a source</string>
     <string name="search_choose_other_source">Choose another source</string>
     <string name="search_clear_search">Clear search</string>
@@ -1246,6 +1229,7 @@
         <item quantity="other">%2$s/%1$d tracks</item>
     </plurals>
     <string name="search_dc_rate_note">Direct Connect searches run one at a time (~20-30s)</string>
+    <string name="search_desktop_downloading">Downloading…</string>
     <string name="search_desktop_return_default">Return to default catalog</string>
     <string name="search_direct_empty_body">Type an artist, album, track, or filename above, choose Folders / Albums or Files / Tracks, and press Search sources.</string>
     <string name="search_direct_empty_title">Search enabled sources without a catalog entry</string>
@@ -1258,12 +1242,20 @@
     <string name="search_direct_too_long">Sources took too long</string>
     <string name="search_dismiss_notice">Dismiss notice</string>
     <string name="search_download_aria">Download</string>
+    <string name="search_download_failed">Couldn’t download</string>
     <string name="search_download_n">Download (%1$d)</string>
+    <string name="search_download_named">Download %1$s</string>
+    <string name="search_download_only">Download only</string>
     <string name="search_download_options">Download options</string>
+    <string name="search_download_play">Download &amp; play</string>
+    <string name="search_download_play_song">Download and play %1$s</string>
+    <string name="search_downloading_named">Downloading %1$s</string>
     <string name="search_editions_btn">Editions</string>
     <string name="search_filter_all">All</string>
     <string name="search_filters">Filters</string>
     <string name="search_filters_active">Filters, %1$s active</string>
+    <string name="search_folder_missing_short">No music folder yet</string>
+    <string name="search_folder_unknown_short">Music folder not checked</string>
     <string name="search_for_song">For %1$s</string>
     <plurals name="search_for_songs">
         <item quantity="one">For %1$d song</item>
@@ -1273,6 +1265,7 @@
     <string name="search_held_connecting">Still connecting to your library. Try again in a moment.</string>
     <string name="search_held_no_connection">No connection to the server. You can download when it is back.</string>
     <string name="search_held_offline">Offline Only is on. Turn it off to download.</string>
+    <string name="search_in_your_library">In your library</string>
     <string name="search_loading_editions">Loading official audio editions...</string>
     <string name="search_lossy_from">Lossy, from %1$s</string>
     <string name="search_lossy_hidden_note">Your download quality choice in Settings &gt; My Library hides sources that only offer standard quality.</string>
@@ -1290,11 +1283,15 @@
     <string name="search_no_source_fits">No source can do this search</string>
     <string name="search_no_source_on">No source is switched on</string>
     <string name="search_no_source_on_detail">An admin can switch one on in the server’s settings.</string>
+    <string name="search_other_artists_named">Other artists named %1$s</string>
     <plurals name="search_others_queued">
         <item quantity="one">The other song is queued.</item>
         <item quantity="other">The other %1$d songs are queued.</item>
     </plurals>
+    <string name="search_pick_a_source">Choose a source</string>
     <string name="search_placeholder_direct">Search artist, album, track, or filename...</string>
+    <string name="search_placeholder_offline">Search offline</string>
+    <string name="search_playing_named">Playing %1$s</string>
     <string name="search_queue_pos">Queue: %1$s</string>
     <plurals name="search_queued_album_download">
         <item quantity="one">Queued \"%2$s\" (%1$d track) for download</item>
@@ -1365,7 +1362,9 @@
     <string name="search_retry_n">Retry %1$s</string>
     <string name="search_scope_files">Files / Tracks</string>
     <string name="search_scope_folders">Folders / Albums</string>
+    <string name="search_searching">Searching…</string>
     <string name="search_searching_sources">Searching sources…</string>
+    <string name="search_see_album">See album</string>
     <string name="search_select_one_source">Select at least one source to search.</string>
     <string name="search_service_unavailable">%1$s is unavailable</string>
     <plurals name="search_services_unavailable">
@@ -1386,6 +1385,7 @@
     <string name="search_state_not_confirmed">Couldn’t confirm</string>
     <string name="search_state_not_sent">Not sent</string>
     <string name="search_state_not_shared">Not shared</string>
+    <string name="search_view_transfer">View transfer</string>
     <string name="search_view_transfers">View transfers</string>
     <string name="settings_advanced_changed">Show changed settings</string>
     <string name="settings_advanced_mixes">Discovery mixes</string>

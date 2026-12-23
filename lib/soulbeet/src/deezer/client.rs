@@ -18,7 +18,7 @@ use super::models::{
     Envelope, PlaylistResponse, PlaylistTrackItem, RadioTrack,
 };
 use crate::catalog_rank::{
-    clean_release_date, dedup_and_order_artist_albums, dedup_artist_top_tracks,
+    clean_release_date, date_albums, dedup_and_order_artist_albums, dedup_artist_top_tracks,
     format_duration_secs, map_record_type, pick_url, rank_and_dedup_deezer_albums,
     rank_and_dedup_deezer_artists, rank_and_dedup_deezer_tracks,
 };
@@ -43,6 +43,9 @@ const ALBUM_TRACKS_PAGE_SIZE: usize = 50;
 
 /// Maximum extra `/album/{id}/tracks` pages fetched per album detail request.
 const MAX_ALBUM_TRACK_PAGES: usize = 20;
+
+/// Albums read of an artist's discography.
+const ALBUMS_LIMIT: usize = 100;
 
 /// Maximum total tracks collected for a single Deezer album detail.
 const MAX_ALBUM_TRACKS: usize = 1000;
@@ -488,12 +491,45 @@ impl DeezerClient {
         if limit == 0 {
             return Ok(Vec::new());
         }
+        self.artist_albums_with(&self.http, id, limit).await
+    }
+
+    async fn artist_albums_with(
+        &self,
+        http: &PoliteClient,
+        id: u64,
+        limit: usize,
+    ) -> Result<Vec<DeezerArtistAlbum>, KnowledgeError> {
         let key = format!("kc1:deezer:artist_albums:{id}:{limit}");
         cached(self.cache.as_ref(), &key, TTL_DEEZER_DETAIL, async {
-            self.list(&format!("/artist/{id}/albums?limit={limit}"))
+            self.list_with(http, &format!("/artist/{id}/albums?limit={limit}"))
                 .await
         })
         .await
+    }
+
+    /// Deezer finds albums without their dates, so those of the first artists come from their
+    /// discographies. An album goes without its year rather than holding up the search.
+    async fn date_found_albums(&self, albums: &mut [CatalogAlbum]) {
+        const ARTISTS: usize = 2;
+        const WAIT: Duration = Duration::from_millis(1500);
+        let mut artists: Vec<String> = Vec::new();
+        for id in albums.iter().filter_map(|album| album.artist_id.as_ref()) {
+            if !artists.contains(id) {
+                artists.push(id.clone());
+            }
+        }
+        let asked = artists.into_iter().take(ARTISTS).filter_map(|artist| {
+            let id = artist.strip_prefix("deezer:artist:")?.parse().ok()?;
+            Some(async move {
+                let albums = self.artist_albums_with(&self.interactive_http, id, ALBUMS_LIMIT);
+                let found = tokio::time::timeout(WAIT, albums).await;
+                (artist, found.ok().and_then(Result::ok).unwrap_or_default())
+            })
+        });
+        for (artist, discography) in futures::future::join_all(asked).await {
+            date_albums(albums, &artist, &discography);
+        }
     }
 
     pub async fn artist_top_tracks(
@@ -564,12 +600,14 @@ impl DeezerClient {
                 }
             };
 
+        let mut albums = rank_and_dedup_deezer_albums(trimmed, raw_albums, limit);
+        self.date_found_albums(&mut albums).await;
         Ok(UnifiedCatalogSearch {
             query: trimmed.to_string(),
             provider: CatalogProvider::Deezer,
             fallback_used: false,
             tracks: rank_and_dedup_deezer_tracks(trimmed, raw_tracks, limit),
-            albums: rank_and_dedup_deezer_albums(trimmed, raw_albums, limit),
+            albums,
             artists: rank_and_dedup_deezer_artists(trimmed, raw_artists, limit),
             unanswered,
         })
@@ -656,7 +694,6 @@ impl DeezerClient {
         &self,
         id: u64,
     ) -> Result<Option<ArtistCatalog>, KnowledgeError> {
-        const ALBUMS_LIMIT: usize = 100;
         const TOP_TRACKS_LIMIT: usize = 25;
 
         let Some(detail) = self.artist_detail(id).await? else {
@@ -1369,6 +1406,8 @@ mod tests {
             Some("Agents Of Fortune")
         );
         assert_eq!(unified.albums[0].title, "Agents Of Fortune");
+        // The search itself does not date its albums. The discography is known already here.
+        assert_eq!(unified.albums[0].release_date.as_deref(), Some("1976-05-21"));
         assert_eq!(unified.artists[0].name, "Blue Öyster Cult");
         assert_eq!(seen.lock().unwrap().len(), 7);
     }
@@ -1395,6 +1434,45 @@ mod tests {
             ttls[0].0
         );
         assert!(ttls[0].0.len() <= 220, "cache key too long: {}", ttls[0].0.len());
+    }
+
+    #[tokio::test]
+    async fn found_albums_are_dated_from_their_artists_and_stay_without_a_discography() {
+        use crate::test_http::serve_fn;
+
+        let (base, seen) = serve_fn(|req| match req.target.as_str() {
+            t if t.starts_with("/search/album?") => ok(r#"{
+                "data": [
+                    {"id": 1, "title": "Harbor", "artist": {"id": 7, "name": "Static Harbor"}},
+                    {"id": 2, "title": "Harbor Lights (Deluxe)", "artist": {"id": 7, "name": "Static Harbor"}},
+                    {"id": 3, "title": "Harbor", "artist": {"id": 8, "name": "Mira Vale"}}
+                ]
+            }"#),
+            t if t.starts_with("/search/") => ok(r#"{"data": []}"#),
+            "/artist/7/albums?limit=100" => ok(r#"{
+                "data": [
+                    {"id": 1, "title": "Harbor", "release_date": "2019-05-10"},
+                    {"id": 9, "title": "Harbor Lights", "release_date": "2021-02-01"}
+                ]
+            }"#),
+            "/artist/8/albums?limit=100" => Reply { status: 404, body: String::new() },
+            other => panic!("unexpected target: {other}"),
+        });
+        let dz = client(&base);
+        let found = dz.search_unified("harbor", 10).await.unwrap();
+        let mut dated: Vec<_> = (found.albums.iter())
+            .map(|album| (album.id.as_str(), album.release_date.as_deref()))
+            .collect();
+        dated.sort_unstable();
+        assert_eq!(
+            dated,
+            [
+                ("deezer:album:1", Some("2019-05-10")),
+                ("deezer:album:2", Some("2021-02-01")),
+                ("deezer:album:3", None),
+            ]
+        );
+        assert_eq!(seen.lock().unwrap().len(), 5, "one discography for each artist");
     }
 
     #[tokio::test]

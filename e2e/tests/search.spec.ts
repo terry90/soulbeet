@@ -5,7 +5,17 @@
 
 import type { Locator, Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
-import { freshSession, noticeCard, performSearch } from '../helpers/app.js';
+import {
+  catalogRow,
+  catalogSection,
+  countDownloads,
+  downloadTrackRow,
+  freshSession,
+  noticeCard,
+  openSoulseekSearch,
+  performSearch,
+  searchTrackSources,
+} from '../helpers/app.js';
 import {
   atticSignals,
   collectedDispatches,
@@ -37,12 +47,6 @@ const discography = [
   { album: pylonSong, facts: '2019 · Single' },
 ];
 
-function catalogSection(page: Page): Locator {
-  return page.locator('section', {
-    has: page.getByRole('heading', { name: 'Catalog', exact: true }),
-  });
-}
-
 test('collapses compilation duplicates and strips karaoke spam for a single-box Deezer query', async ({
   context,
   page,
@@ -53,11 +57,10 @@ test('collapses compilation duplicates and strips karaoke spam for a single-box 
 
   const catalog = catalogSection(page);
   await expect(catalog.getByText('Deezer', { exact: true })).toBeVisible();
-  await expect(page.getByText('Showing deeper catalog results from MusicBrainz')).toHaveCount(0);
 
   // One canonical studio track on Agents of Fortune, zero compilation duplicates,
   // and zero karaoke/tribute spam.
-  const trackRows = catalog.locator('ul > li');
+  const trackRows = catalog.getByRole('list', { name: 'Tracks' }).getByRole('listitem');
   await expect(trackRows).toHaveCount(1);
   await expect(trackRows.first()).toContainText("(Don't Fear) The Reaper");
   await expect(trackRows.first()).toContainText('Blue Öyster Cult');
@@ -67,10 +70,8 @@ test('collapses compilation duplicates and strips karaoke spam for a single-box 
   await expect(catalog.getByText('The Essential Blue Öyster Cult')).toHaveCount(0);
   await expect(catalog.getByText(/Karaoke/i)).toHaveCount(0);
 
-  // Explicit deep-catalog action switches the same query over to MusicBrainz.
-  const deepButton = catalog.getByRole('button', {
-    name: 'Search deeper catalog (MusicBrainz)',
-  });
+  // The same words can be looked up at MusicBrainz.
+  const deepButton = catalog.getByRole('button', { name: 'Search MusicBrainz' });
   await expect(deepButton).toBeVisible();
   const deepDone = page.waitForResponse(
     (response) =>
@@ -86,7 +87,7 @@ test('collapses compilation duplicates and strips karaoke spam for a single-box 
   await expect(trackRows).toHaveCount(1, { timeout: RESULT_TIMEOUT });
 });
 
-test('filters by category pill and opens Deezer album tracklists and artist discographies', async ({
+test('filters by tab and opens Deezer album tracklists and artist discographies', async ({
   context,
   page,
 }) => {
@@ -100,22 +101,24 @@ test('filters by category pill and opens Deezer album tracklists and artist disc
   await expect(catalog.getByRole('heading', { name: 'Albums', exact: true })).toBeVisible();
   await expect(catalog.getByText(/Tribute Band/i)).toHaveCount(0);
 
-  // Tracks pill shows only tracks.
-  await page.getByRole('button', { name: /^Tracks(?:\s+\d+)?$/ }).click();
+  // The Tracks tab shows only tracks.
+  await page.getByRole('tab', { name: 'Tracks', exact: true }).click();
   await expect(catalog.getByRole('heading', { name: 'Tracks', exact: true })).toBeVisible();
   await expect(catalog.getByRole('heading', { name: 'Albums', exact: true })).toHaveCount(0);
   await expect(catalog.getByRole('heading', { name: 'Artists', exact: true })).toHaveCount(0);
 
-  // Albums pill shows albums and opens Agents of Fortune's tracklist from Deezer.
-  await page.getByRole('button', { name: /^Albums(?:\s+\d+)?$/ }).click();
+  // The Albums tab shows albums and opens Agents of Fortune's tracklist from Deezer.
+  await page.getByRole('tab', { name: 'Albums', exact: true }).click();
   await expect(catalog.getByRole('heading', { name: 'Albums', exact: true })).toBeVisible();
   await expect(catalog.getByRole('heading', { name: 'Tracks', exact: true })).toHaveCount(0);
 
-  const albumRow = catalog.locator('ul > li').filter({ hasText: 'Agents of Fortune' }).first();
+  const albumRow = catalogRow(page, 'Agents of Fortune');
+  await expect(albumRow).toContainText('Blue Öyster Cult');
   await albumRow.getByText('Agents of Fortune', { exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Agents of Fortune', exact: true })).toBeVisible({
     timeout: RESULT_TIMEOUT,
   });
+  await expect(page.getByText(/^1976 · /)).toBeVisible({ timeout: RESULT_TIMEOUT });
   for (const title of [
     "This Ain't the Summer of Love",
     'True Confessions',
@@ -127,8 +130,8 @@ test('filters by category pill and opens Deezer album tracklists and artist disc
     });
   }
 
-  // Artists pill opens the inline artist catalog with top tracks and releases.
-  await page.getByRole('button', { name: /^Artists(?:\s+\d+)?$/ }).click();
+  // The Artists tab leads to the page of an artist with top tracks and releases.
+  await page.getByRole('tab', { name: 'Artists', exact: true }).click();
   await expect(catalog.getByRole('heading', { name: 'Artists', exact: true })).toBeVisible();
   await catalog.getByRole('button', { name: /Blue Öyster Cult/ }).click();
 
@@ -156,9 +159,7 @@ test('falls back automatically to MusicBrainz and shows track metadata', async (
 
   const catalog = catalogSection(page);
   await expect(catalog.getByText('MusicBrainz', { exact: true })).toBeVisible();
-  await expect(
-    catalog.getByText('Showing deeper catalog results from MusicBrainz'),
-  ).toBeVisible();
+  await expect(catalog.getByRole('button', { name: 'Search MusicBrainz' })).toHaveCount(0);
   await expect(catalog.getByText('Northern Line', { exact: true })).toBeVisible();
   await expect(catalog.getByText(glassAtlas.artist).first()).toBeVisible();
   await expect(catalog.getByText(glassAtlas.title).first()).toBeVisible();
@@ -174,15 +175,12 @@ test('narrows a track search with artist and title in the single box', async ({ 
   await expect(catalog.getByText('Maritime', { exact: true }).first()).toBeVisible();
 });
 
-test('finds a MusicBrainz album and expands its tracklist', async ({ context, page }) => {
+test('finds a MusicBrainz album and opens its tracklist', async ({ context, page }) => {
   await freshSession(context, page, 'search-album');
 
   await performSearch(page, glassAtlas.title, 'ALBUM');
 
-  const albumRow = catalogSection(page)
-    .locator('ul > li')
-    .filter({ hasText: glassAtlas.title })
-    .first();
+  const albumRow = catalogRow(page, glassAtlas.title);
   await expect(albumRow).toBeVisible({ timeout: RESULT_TIMEOUT });
   await albumRow.getByText(glassAtlas.title, { exact: true }).click();
   await expect(page.getByRole('heading', { name: glassAtlas.title, exact: true })).toBeVisible({
@@ -206,7 +204,7 @@ test('shows the empty state when nothing matches in either catalog', async ({ co
   await expect(noticeCard(page)).toContainText(`Check “${missing}” or search another source.`);
 });
 
-test('opens a MusicBrainz artist discography (studio first, singles last) and expands albums', async ({
+test('opens a MusicBrainz artist discography (studio first, singles last) and its albums', async ({
   context,
   page,
 }) => {
@@ -225,24 +223,252 @@ test('opens a MusicBrainz artist discography (studio first, singles last) and ex
     page.getByRole('heading', { name: 'Albums, EPs & Singles', exact: true }),
   ).toBeVisible();
 
-  const releaseRows = page
-    .locator('section ul')
-    .filter({ hasText: wirelessOrchards.title })
-    .locator('> li');
+  const releases = page.getByRole('list', { name: 'Albums, EPs & Singles' });
+  const releaseRows = releases.getByRole('listitem');
   await expect(releaseRows).toHaveCount(discography.length);
   await expect(releaseRows).toContainText(discography.map(({ album }) => album.title));
-  await expect(releaseRows).toContainText(discography.map(({ facts }) => facts));
+  await expect(releaseRows).toContainText(discography.map(({ facts }) => facts.slice(0, 4)));
   await expect(page.getByText(liveAtTheAnnex.title)).toHaveCount(0);
 
-  // Expands both an official release and one whose release has no status.
-  for (const album of [wirelessOrchards, atticSignals]) {
-    const albumRow = releaseRows.filter({ hasText: album.title }).first();
-    await albumRow.getByText(album.title, { exact: true }).click();
-
+  // Opens both an official release and one whose release has no status, each with its way back.
+  for (const { album, facts } of discography.filter(({ album }) =>
+    [wirelessOrchards, atticSignals].includes(album),
+  )) {
+    await releaseRows
+      .filter({ hasText: album.title })
+      .first()
+      .getByRole('button', { name: album.title, exact: true })
+      .click();
+    await expect(page.getByRole('heading', { name: album.title, exact: true })).toBeVisible();
+    await expect(page.getByText(facts).first()).toBeVisible();
     for (const track of album.tracks) {
-      await expect(albumRow.getByText(track.title, { exact: true })).toBeVisible({
+      await expect(page.getByText(track.title, { exact: true })).toBeVisible({
         timeout: RESULT_TIMEOUT,
       });
     }
+    await page.getByRole('button', { name: `Back to ${album.artist}` }).click();
+    await expect(releaseRows).toHaveCount(discography.length);
   }
+});
+
+test('looking around downloads nothing, and every way to get a song asks once', async ({
+  context,
+  page,
+}) => {
+  await freshSession(context, page, 'search-once');
+  // Accepted and never done, so the song stays on its way.
+  await page.route('**/api/acquire-and-play', (route) =>
+    route.fulfill({
+      json: {
+        request_id: 'req-1',
+        status: { kind: 'started', batch_id: 'b-1', job_id: 'j-1', backend_ids: ['slskd'] },
+      },
+    }),
+  );
+  const asked = countDownloads(page);
+  await performSearch(page, 'Blue oyster the reaper', 'ALL');
+  const title = "(Don't Fear) The Reaper";
+  const row = catalogRow(page, title);
+
+  // Title, cover, artist and album, the sources, and the menu.
+  const back = page.getByRole('button', { name: 'Back to results' });
+  await row.getByRole('button', { name: title, exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Agents of Fortune', exact: true })).toBeVisible();
+  await back.click();
+  await expect(row.getByRole('button', { name: title, exact: true })).toBeFocused();
+  await row.getByRole('button', { name: 'Blue Öyster Cult', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Blue Öyster Cult', exact: true })).toBeVisible();
+  await back.click();
+  await searchTrackSources(row);
+  await expect(page.getByRole('heading', { name: 'Download options', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  const more = row.getByRole('button', { name: /^More options for / });
+  await more.click();
+  await page.keyboard.press('Escape');
+  await expect(more).toBeFocused();
+  expect(asked).toEqual([]);
+
+  // A double tap on the cloud, then the same song on the page of its album and in both menus.
+  await row.getByRole('button', { name: `Download and play ${title}` }).dblclick();
+  await expect(row).toContainText('Downloading…');
+  await row.getByRole('button', { name: title, exact: true }).click();
+  const listed = page.getByRole('listitem').filter({ hasText: title });
+  await expect(listed.getByRole('button', { name: `Downloading ${title}` })).toHaveAttribute(
+    'aria-disabled',
+    'true',
+  );
+  await listed.getByRole('button', { name: /^More options for / }).click();
+  for (const name of ['Download & play', 'Download only']) {
+    await expect(page.getByRole('menuitem', { name })).toBeDisabled();
+  }
+  expect(asked).toEqual(['/api/acquire-and-play']);
+});
+
+test('Download only asks once and starts no music', async ({ context, page }) => {
+  await freshSession(context, page, 'search-only');
+  let request = {};
+  await page.route('**/api/acquire-and-play', async (route) => {
+    request = route.request().postDataJSON();
+    await route.fulfill({
+      json: {
+        request_id: 'req-2',
+        status: { kind: 'started', batch_id: 'b-2', job_id: 'j-2', backend_ids: ['slskd'] },
+      },
+    });
+  });
+  const asked = countDownloads(page);
+  await performSearch(page, 'Blue oyster the reaper', 'TRACK');
+  const row = catalogRow(page, 'The Reaper');
+  await downloadTrackRow(row);
+  await expect(row).toContainText('Downloading…');
+  expect(asked).toEqual(['/api/acquire-and-play']);
+  expect(request).toMatchObject({ req: { prefer_fast: false } });
+});
+
+/** Where the head and the tabs stand. */
+async function placesOf(page: Page) {
+  const field = page.locator('#search-query');
+  const tabs = page.getByRole('tab');
+  return Promise.all([field, ...(await tabs.all())].map((part: Locator) => part.boundingBox()));
+}
+
+for (const width of [320, 390, 1280]) {
+  test(`nothing in the head and the tabs moves at ${width} px`, async ({ context, page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await freshSession(context, page, `search-still-${width}`);
+    await openSoulseekSearch(page);
+    const field = page.locator('#search-query');
+    const before = await placesOf(page);
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    await page.route('**/api/metadata/search/unified', async (route) => {
+      await held;
+      await route.continue();
+    });
+
+    await field.fill('Blue oyster the reaper');
+    await expect(page.getByText('Searching…', { exact: true })).toBeVisible();
+    expect(await placesOf(page)).toEqual(before);
+    answer();
+    const row = catalogRow(page, 'The Reaper');
+    await expect(row).toBeVisible({ timeout: RESULT_TIMEOUT });
+    expect(await placesOf(page)).toEqual(before);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+
+    // Field, tabs, headings and rows share the margins of the page.
+    const cover = await row.locator('button').first().boundingBox();
+    const heading = await page.getByRole('heading', { name: 'Catalog', exact: true }).boundingBox();
+    expect(Math.abs(cover!.x - heading!.x)).toBeLessThan(1);
+
+    await page.getByRole('button', { name: 'Clear search' }).click();
+    await expect(field).toHaveValue('');
+    await expect(field).toBeFocused();
+    expect(await placesOf(page)).toEqual(before);
+  });
+}
+
+test('a link with words fills the field, and Back leads to what was found', async ({
+  context,
+  page,
+}) => {
+  await freshSession(context, page, 'search-link');
+  await page.goto('/search?q=Blue%20oyster');
+  const field = page.locator('#search-query');
+  await expect(field).toHaveValue('Blue oyster');
+  await page.getByRole('tab', { name: 'Albums', exact: true }).click();
+  const row = catalogRow(page, 'Agents of Fortune');
+  await row.getByRole('button', { name: 'Agents of Fortune', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Agents of Fortune', exact: true })).toBeVisible();
+  await expect(field).toHaveValue('Blue oyster');
+  await page.getByRole('button', { name: 'Back to results' }).click();
+  await expect(row).toBeVisible();
+  await expect(page.getByRole('tab', { name: 'Albums', exact: true })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+});
+
+test('the shortcut for Search opens it with the field ready for the next letters', async ({
+  context,
+  page,
+}) => {
+  await freshSession(context, page, 'search-key');
+  await page.goto('/activity');
+  await expect(page.getByRole('heading', { name: 'Activity', exact: true }).first()).toBeVisible();
+  const field = page.locator('#search-query');
+  await page.keyboard.press('/');
+  await expect(field).toBeFocused();
+  await page.keyboard.type('Blue oyster');
+  await expect(field).toHaveValue('Blue oyster');
+});
+
+test('without a folder nothing downloads until one was chosen in Settings', async ({
+  context,
+  page,
+}) => {
+  await freshSession(context, page, 'search-folder');
+  let folder: 'fails' | 'none' | 'chosen' = 'fails';
+  await page.route('**/api/folder', async (route) => {
+    if (folder === 'chosen') {
+      await route.continue();
+    } else {
+      await route.fulfill(folder === 'none' ? { json: null } : { status: 503, body: '' });
+    }
+  });
+  const asked = countDownloads(page);
+  await performSearch(page, 'Blue oyster the reaper', 'TRACK');
+  const catalog = catalogSection(page);
+  const again = catalog.getByRole('button', { name: 'Try Again' });
+  await expect(again).toBeVisible();
+  const cloud = catalogRow(page, 'The Reaper').getByRole('button', { name: /^Download and play / });
+  const place = await cloud.boundingBox();
+  await cloud.click({ force: true });
+
+  folder = 'none';
+  await again.click();
+  const settings = catalog.getByRole('button', { name: 'Open Settings' });
+  await expect(settings).toHaveCount(1);
+  await cloud.click({ force: true });
+  expect(asked).toEqual([]);
+  await settings.click();
+  await expect(page.getByRole('tab', { name: 'My Library', exact: true })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+
+  folder = 'chosen';
+  await page.goBack();
+  await expect(catalog.getByText('Download & play')).toBeVisible({ timeout: RESULT_TIMEOUT });
+  await expect(cloud).not.toHaveAttribute('aria-disabled', 'true');
+  expect(await cloud.boundingBox()).toEqual(place);
+});
+
+test.describe('on a phone', () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+
+  test('the dots of the header lead everywhere the buttons did', async ({ context, page }) => {
+    await freshSession(context, page, 'search-dots');
+    await openSoulseekSearch(page);
+    const dots = page.getByRole('banner').getByRole('button', { name: /^More/ });
+    await dots.tap();
+    for (const name of [
+      'Direct search',
+      'Search MusicBrainz',
+      'Transfers',
+      'Notifications',
+      'Command palette',
+      'Settings',
+    ]) {
+      await expect(page.getByRole('menuitem', { name: new RegExp(`^${name}`) })).toBeVisible();
+    }
+    // Nothing is written yet.
+    await expect(page.getByRole('menuitem', { name: 'Search MusicBrainz' })).toBeDisabled();
+    await page.getByRole('menuitem', { name: /^Transfers/ }).tap();
+    const drawer = page.getByTestId('downloads-drawer-panel');
+    await expect(drawer.getByRole('heading', { name: 'Transfers', exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(dots).toBeFocused();
+  });
 });

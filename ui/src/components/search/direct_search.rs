@@ -10,6 +10,7 @@ use soulbeet_i18n::use_i18n;
 
 use super::download_options::focus;
 use super::{DownloadOptions, NoticeCard, Pending, PickHandle, PickHeld, CATALOG_HEADING_ID};
+use crate::components::simple::{use_own_text, OwnText};
 use crate::{
     button_classes, ButtonShape, ButtonSize, ButtonVariant, Checkbox, IconChevronLeft, IconFolder,
     IconLoader, IconMusic, IconSearch, IconX, FOCUS_RING,
@@ -34,12 +35,14 @@ pub struct DirectSearch {
     none_ticked: Signal<bool>,
 }
 
-/// `pick` shows the results and has to stay after a download. `services` gives the ids of the
-/// services that are on.
+/// `pick` shows the results and has to stay after a download, `beside` is the page of an album or a
+/// song. `services` gives the ids of the services that are on.
 pub fn use_direct_search(
     pick: PickHandle,
+    beside: PickHandle,
     services: Callback<(), Pending<Option<Vec<String>>>>,
 ) -> DirectSearch {
+    use_hook(|| share_what_was_sent(pick, beside));
     DirectSearch {
         pick,
         services,
@@ -49,6 +52,11 @@ pub fn use_direct_search(
         found_scope: use_signal(DirectSearchScope::default),
         none_ticked: use_signal(|| false),
     }
+}
+
+/// A song that was sent from one of the pages is not offered again on the other.
+fn share_what_was_sent(direct: PickHandle, beside: PickHandle) {
+    beside.stand_beside(direct);
 }
 
 impl DirectSearch {
@@ -198,6 +206,7 @@ pub fn DirectSearchPage(
 #[component]
 fn Field(direct: DirectSearch, mut words: Signal<String>) -> Element {
     let t = use_i18n();
+    let OwnText { value, typed } = use_own_text(words.into());
     let mut clear = move || {
         words.set(String::new());
         direct.close();
@@ -225,13 +234,13 @@ fn Field(direct: DirectSearch, mut words: Signal<String>) -> Element {
                 input {
                     id: "search-query",
                     r#type: "search",
-                    value: "{words}",
                     placeholder: t.search_placeholder_direct(),
                     aria_label: t.search_direct_input_aria(),
                     autocomplete: "off",
                     spellcheck: "false",
                     class: "beet-pill-input [&::-webkit-search-cancel-button]:hidden self-stretch flex-1 min-w-0 bg-transparent text-[15px] text-beet-text-primary placeholder:text-beet-text-tertiary outline-none",
                     oninput: move |evt| {
+                        typed.call(evt.value());
                         words.set(evt.value());
                         let mut none_ticked = direct.none_ticked;
                         none_ticked.set(false);
@@ -242,6 +251,7 @@ fn Field(direct: DirectSearch, mut words: Signal<String>) -> Element {
                             clear();
                         }
                     },
+                    ..value,
                 }
                 if !words.read().is_empty() {
                     button {
@@ -388,8 +398,10 @@ mod tests {
             |words: &'static str| {
                 let server = server();
                 let notice = use_pick_notice();
-                let pick = use_source_pick(server, true, notice, use_callback(|_| {}));
-                let direct = use_direct_search(pick, server.services);
+                let on_queued = use_callback(|_| {});
+                let pick = use_source_pick(server, true, notice, on_queued);
+                let beside = use_source_pick(server, false, notice, on_queued);
+                let direct = use_direct_search(pick, beside, server.services);
                 let words = use_signal(|| words.to_string());
                 use_hook(|| DIRECT.set(Some((direct, words))));
                 rsx! {
