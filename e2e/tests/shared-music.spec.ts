@@ -280,7 +280,8 @@ test('what came of sharing is read once', async ({ context, page }) => {
   await expect(spoken.filter({ hasText: /\S/ })).toHaveText(['Shared 1 track.']);
 });
 
-test('marking messages read takes the words of older and newer apps', async ({ page }) => {
+test('marking messages read takes the words of older and newer apps', async ({ context, page }) => {
+  await freshSession(context, page, 'messages');
   const read = async (data: object) => (await page.request.post('/api/notifications/read', { data })).status();
   expect(await read({ ids: ['not-there'], all: false })).toBe(200);
   expect(await read({ ids: [], all: true })).toBe(200);
