@@ -285,13 +285,10 @@ pub fn PlaybackActionPill(
     let (width, word) = match action {
         _ if beside_drop => ("", "hidden"),
         FailureAction::OpenSettings => (
-            "min-[1360px]:w-auto min-[1360px]:px-[15px]",
+            "min-[1360px]:w-auto min-[1360px]:px-[13px]",
             "hidden min-[1360px]:inline",
         ),
-        _ => (
-            "xl:w-auto xl:px-[13px] min-[1360px]:px-[15px]",
-            "hidden xl:inline",
-        ),
+        _ => ("xl:w-auto xl:px-[13px]", "hidden xl:inline"),
     };
 
     rsx! {
@@ -644,6 +641,15 @@ mod tests {
                 );
                 assert!(!html.contains("overflow-hidden"), "a badge stays whole");
             }
+        }
+    }
+
+    #[test]
+    fn retry_and_open_settings_have_the_same_sides() {
+        for failure in [PlaybackFailure::Load, PlaybackFailure::NoServer] {
+            let (_, _, html) = bar(state(PlaybackStatus::Error(failure)), false);
+            assert!(html.contains("px-[13px]"), "{failure:?}: {html}");
+            assert!(!html.contains("px-[15px]"), "{failure:?}: {html}");
         }
     }
 

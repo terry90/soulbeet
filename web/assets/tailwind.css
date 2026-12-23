@@ -5691,8 +5691,8 @@
     .min-\[1360px\]\:w-auto {
       width: auto;
     }
-    .min-\[1360px\]\:px-\[15px\] {
-      padding-inline: 15px;
+    .min-\[1360px\]\:px-\[13px\] {
+      padding-inline: 13px;
     }
   }
   @media (width >= 40rem) {
