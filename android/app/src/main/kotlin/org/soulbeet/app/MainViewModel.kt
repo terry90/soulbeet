@@ -4756,7 +4756,7 @@ class MainViewModel @JvmOverloads constructor(
 
     fun startTrackRadioForTrack(track: FfiTrack) {
         if (_uiState.value.isRemoteControlling) {
-            showNotice("Switch to this phone to start Track Radio")
+            showNotice(savedLanguageString(R.string.android_radio_only_here))
             return
         }
         playTrack(track, sourceLabel = "${track.title} Radio")
@@ -6011,7 +6011,7 @@ class MainViewModel @JvmOverloads constructor(
 
     fun startTrackRadio() {
         if (_uiState.value.isRemoteControlling) {
-            showNotice("Switch to this phone to start Track Radio")
+            showNotice(savedLanguageString(R.string.android_radio_only_here))
             return
         }
         val trackId = _uiState.value.playback.currentTrackId ?: return

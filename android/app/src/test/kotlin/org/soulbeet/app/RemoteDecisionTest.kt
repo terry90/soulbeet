@@ -492,6 +492,14 @@ class RemoteDecisionTest {
     }
 
     @Test
+    @Config(qualifiers = "de")
+    fun trackRadioIsRefusedInTheLanguageOfTheListener() = controlling {
+        controlTv(snapshot(listOf("a")))
+        vm.startTrackRadio()
+        assertEquals("Wechsle zu diesem Handy, um das Titel-Radio zu starten", notice?.message)
+    }
+
+    @Test
     fun theListenerCanLeaveATvThatIsAway() = controlling {
         for (leave in listOf<() -> Unit>({ vm.switchToLocalControl() }, { vm.selectRemoteDeviceToControl("pc") })) {
             controlTv(snapshot(listOf("a")))

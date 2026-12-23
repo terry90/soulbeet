@@ -4128,6 +4128,12 @@
     "context": "Track menu action: Start Radio",
     "android": "app"
   },
+  "android_radio_only_here": {
+    "slot": "android_status",
+    "max_chars": 80,
+    "context": "Track Radio was pressed while the phone controls another device",
+    "android": "app"
+  },
   "android_comp_go_to_album": {
     "slot": "android_menu_item",
     "max_chars": 24,
@@ -4573,15 +4579,6 @@
     "max_chars": 30,
     "context": "Loading message inside Up Next queue sheet body",
     "android": "app"
-  },
-  "android_connect_disconnected_msg": {
-    "slot": "android_empty_state",
-    "max_chars": 48,
-    "context": "Connect sheet message when disconnected from server",
-    "android": "app",
-    "protected_terms": [
-      "Soulbeet Connect"
-    ]
   },
   "android_settings_search": {
     "slot": "android_title",

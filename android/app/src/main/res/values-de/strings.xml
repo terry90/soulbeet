@@ -82,7 +82,6 @@
     <string name="android_comp_share_household">Im Haushalt teilen</string>
     <string name="android_comp_start_radio">Radio starten</string>
     <string name="android_comp_track_options_cd">Titel-Optionen</string>
-    <string name="android_connect_disconnected_msg">Von Soulbeet Connect getrennt</string>
     <string name="android_discover_active_now_upper">JETZT AKTIV</string>
     <string name="android_discover_all_moments_count">Alle Momente (%1$d)</string>
     <string name="android_discover_all_moments_sub">Tippe auf einen Moment für eine Vorschau oder starte die Wiedergabe.</string>
@@ -491,6 +490,7 @@
     <string name="android_qr_title">Dieses Telefon verbinden</string>
     <string name="android_queue_loading">Liste wird geladen...</string>
     <string name="android_queue_up_next">Nächste Titel</string>
+    <string name="android_radio_only_here">Wechsle zu diesem Handy, um das Titel-Radio zu starten</string>
     <string name="android_search_acquire">Holen</string>
     <string name="android_search_albums_upper">ALBEN</string>
     <string name="android_search_artist_empty">Keine Top-Titel oder Diskografie für diesen Künstler verfügbar.</string>

@@ -82,7 +82,6 @@
     <string name="android_comp_share_household">Поделиться с близкими</string>
     <string name="android_comp_start_radio">Запустить радио</string>
     <string name="android_comp_track_options_cd">Действия с треком</string>
-    <string name="android_connect_disconnected_msg">Нет связи с Soulbeet Connect</string>
     <string name="android_discover_active_now_upper">АКТИВНО СЕЙЧАС</string>
     <string name="android_discover_all_moments_count">Все моменты (%1$d)</string>
     <string name="android_discover_all_moments_sub">Нажмите на момент для просмотра треков или сразу включите его.</string>
@@ -525,6 +524,7 @@
     <string name="android_qr_title">Привязать телефон</string>
     <string name="android_queue_loading">Загрузка очереди...</string>
     <string name="android_queue_up_next">Далее в очереди</string>
+    <string name="android_radio_only_here">Чтобы включить радио по треку, перейдите на этот телефон</string>
     <string name="android_search_acquire">Загрузить</string>
     <string name="android_search_albums_upper">АЛЬБОМЫ</string>
     <string name="android_search_artist_empty">Для этого исполнителя нет популярных треков или дискографии.</string>
