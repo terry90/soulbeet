@@ -115,7 +115,7 @@ class SearchConnectionTest {
                 state = AppUiState(
                     albumDownloadStates = mapOf(
                         albumDownloadKey(album) to AlbumDownloadState.InFlight(
-                            stageLabel = "Downloading 41%", lastUpdate = lastUpdate.value,
+                            stageLabel = "Downloading 41%", lastUpdate = lastUpdate.value, progress = 41.0,
                             albumTitle = album.title, artist = album.artist, albumId = album.id,
                         ),
                     ),
@@ -138,6 +138,7 @@ class SearchConnectionTest {
             compose.onNodeWithText(it, useUnmergedTree = true).performScrollTo().getUnclippedBoundsInRoot()
         } + compose.onNodeWithText(said).getUnclippedBoundsInRoot()
         val live = places("Downloading 41%")
+        compose.saveScreen(name.replace("gone", "live"))
         compose.runOnIdle { lastUpdate.value = 41 }
         compose.waitForIdle()
         compose.saveScreen(name)
@@ -153,6 +154,11 @@ class SearchConnectionTest {
     @Test
     @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
     fun anAlbumStaysInGermanOnANarrowPhone() = assertTheAlbumStays("search-album-gone-320-de")
+
+    /** Here the two buttons fit beside each other with the words of a live list only. */
+    @Test
+    @Config(qualifiers = "de-w412dp-h915dp-xhdpi")
+    fun anAlbumStaysInGerman() = assertTheAlbumStays("search-album-gone-412-de")
 
     private fun assertTheAlbumStaysOverATurn() {
         lastUpdate.value = 41

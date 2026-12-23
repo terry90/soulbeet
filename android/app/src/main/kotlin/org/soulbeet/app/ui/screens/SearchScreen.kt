@@ -79,8 +79,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -126,6 +128,7 @@ import org.soulbeet.core.FfiOnlineTrackMatch
 import org.soulbeet.core.FfiPlaylist
 import org.soulbeet.core.FfiTrack
 import java.util.Locale
+import kotlin.math.roundToInt
 
 private val QUICK_MOOD_PILLS = listOf(
     "Synthpop",
@@ -1160,6 +1163,32 @@ private fun ProgressRing(lastUpdate: Int?, size: Dp, stroke: Dp) {
     }
 }
 
+/** As wide as with a live list and with an old one, so that no button moves when the connection breaks. */
+@Composable
+private fun AlbumProgress(download: AlbumDownloadState.InFlight, style: TextStyle) {
+    val percent = download.lastUpdate ?: download.progress?.roundToInt()?.takeIf { it in 1..99 }
+    val isOld = download.lastUpdate != null
+    val labels = listOf(false to download.stageLabel, true to oldShare(percent ?: 99).orEmpty())
+    Box(contentAlignment = Alignment.Center) {
+        for ((ofOldList, label) in labels) {
+            val isShown = ofOldList == isOld
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = if (isShown) Modifier else Modifier.alpha(0f).clearAndSetSemantics {},
+            ) {
+                // A hidden spinner would keep the screen drawing.
+                if (isShown) {
+                    ProgressRing(download.lastUpdate, size = 16.dp, stroke = 2.dp)
+                } else {
+                    Spacer(Modifier.size(16.dp))
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(text = label, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
 /** The light under a download. Its place stays while the light is out. */
 @Composable
 private fun ProgressLight(lastUpdate: Int?) {
@@ -1597,16 +1626,7 @@ internal fun RemoteAlbumDetailSheet(
                             modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             when (albumDownloadState) {
-                                is AlbumDownloadState.InFlight -> {
-                                    ProgressRing(lastUpdate, size = 16.dp, stroke = 2.dp)
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = oldShare(lastUpdate) ?: albumDownloadState.stageLabel,
-                                        style = buttonText,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
+                                is AlbumDownloadState.InFlight -> AlbumProgress(albumDownloadState, buttonText)
                                 is AlbumDownloadState.InLibrary -> {
                                     Icon(
                                         imageVector = Icons.Filled.CheckCircle,
