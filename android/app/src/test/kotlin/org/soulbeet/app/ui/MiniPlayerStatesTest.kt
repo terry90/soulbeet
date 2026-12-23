@@ -30,6 +30,9 @@ import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -300,7 +303,7 @@ class MiniPlayerStatesTest {
         render("layout-landscape-idle", remote(FfiDevicePlatform.DESKTOP, "Studio PC", MediaPlaybackUiState()), "Play", 560)
         assertFits("Nothing playing")
         assertFits("Pick a track to begin")
-        compose.onNodeWithText("Paused on Studio PC").performTouchInput { click(center) }
+        compose.onNodeWithText("Nothing playing on Studio PC").performTouchInput { click(center) }
         compose.onNodeWithContentDescription("Play").performTouchInput { click(center) }
         compose.onNodeWithText("Library").performTouchInput { click(center) }
         compose.runOnIdle { assertEquals(listOf("FAVORITE", "toggle", "devices", "toggle", "LIBRARY"), taps) }
@@ -335,6 +338,47 @@ class MiniPlayerStatesTest {
         compose.runOnIdle { assertEquals("a button that is off does nothing", 2, taps.size) }
         render("remote-away-narrow", gone, compose.onNodeWithText("Reconnecting to Living room…"), 320)
     }
+
+    /** The device can be read in every state, with its number. */
+    private fun checkTheNameCanBeRead(case: String, name: String, begins: String) {
+        width.value = 320.dp
+        showPanel(2f)
+        val there = remote(FfiDevicePlatform.WEB, name, song)
+        val waits = there.copy(controlledDeviceId = null, playback = paused)
+        val moving = DeviceMove("m1", null, MoveEnd("remote", name), "song", song.title, true, 45_000uL, 0uL)
+        val states = listOf(
+            Triple("playing", there, null),
+            Triple("paused", remote(FfiDevicePlatform.WEB, name, paused), null),
+            Triple("nothing", remote(FfiDevicePlatform.WEB, name, MediaPlaybackUiState()), null),
+            Triple("away", there.copy(connectState = FfiConnectState(false, emptyList(), null, emptyMap()), awayDevice = there.controlledDevice), null),
+            Triple("moving", waits, moving),
+            Triple("no-answer", waits, moving.copy(isMoving = false)),
+        )
+        for ((said, shown, moves) in states) {
+            state.value = shown
+            move.value = moves
+            compose.waitForIdle()
+            capture("strip-$case-$said")
+            val line = compose.onNode(hasAnyAncestor(hasTestTag("MusicStrip")) and hasText("", substring = true), useUnmergedTree = true)
+            val drawn = mutableListOf<TextLayoutResult>()
+            line.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(drawn) }
+            val text = drawn.single().layoutInput.text.text
+            assertTrue("$said: $text", begins in text && (" (" !in name || "(2)" in text))
+            assertFalse("$said: $text", drawn.single().hasVisualOverflow)
+        }
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w320dp-h640dp-xhdpi")
+    fun theNameCanBeReadOnANarrowPhoneWithLargeText() = checkTheNameCanBeRead("large-en", "Kitchen", "Kitchen")
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w320dp-h460dp-xhdpi")
+    fun theNumberOfALongNameCanBeReadToo() = checkTheNameCanBeRead("large-long", "Samsung Internet on Android (2)", "Sams")
+
+    @Test
+    @Config(sdk = [34], qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun theNameCanBeReadInGerman() = checkTheNameCanBeRead("large-de", "Kitchen", "Kitchen")
 
     @Test
     fun theStripStaysInItsPlaceWhateverItSays() {

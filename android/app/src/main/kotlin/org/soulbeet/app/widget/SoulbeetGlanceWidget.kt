@@ -56,7 +56,9 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import org.soulbeet.app.MainActivity
+import org.soulbeet.app.LONGEST_NAME
 import org.soulbeet.app.R
+import org.soulbeet.app.SHORTEST_NAME
 import org.soulbeet.app.playsThere
 import org.soulbeet.app.shortName
 import org.soulbeet.core.FfiDevicePlatform
@@ -78,7 +80,6 @@ private const val WIDGET_ROW_DP = 54
 
 /** The icon of the device and the bars, each with its gap. */
 private const val WIDGET_MARKS_DP = 38
-private const val WIDGET_LONGEST_NAME = 24
 
 private val WidgetBgSurface = Color(0xFF1C0D2E)
 private val WidgetArtBg = Color(0xFF26133D)
@@ -371,7 +372,7 @@ private fun WidgetPlace(context: Context, snapshot: WidgetPlaybackSnapshot, hasM
         FfiDevicePlatform.ANDROID_AUTO -> R.drawable.ic_device_car
     }
     // The name gives way, never its number or a word of the sentence.
-    val names = (WIDGET_LONGEST_NAME downTo 4).asSequence().map { shortName(snapshot.deviceName, it) }
+    val names = (LONGEST_NAME downTo SHORTEST_NAME).asSequence().map { shortName(snapshot.deviceName, it) }
     val line = names.map(::says).firstOrNull { textWidthDp(context, it, 12f) <= roomDp - WIDGET_MARKS_DP }
         ?: says(shortName(snapshot.deviceName))
     Row(

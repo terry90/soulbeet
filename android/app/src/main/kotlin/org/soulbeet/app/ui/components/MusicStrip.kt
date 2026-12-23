@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -31,7 +32,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -80,9 +83,16 @@ internal fun MusicStrip(
     val mark = place.mark
     val bad = mark == PlaceMark.Warning
     val ink = if (bad) colors.gold else colors.leafText
-    // Two lines have their room from the start, so that a longer word moves nothing. A low screen
-    // is wide and keeps its room for the page.
-    val lines = if (LocalConfiguration.current.screenHeightDp < 480) 1 else 2
+    // Two lines have their room from the start, so that a longer word moves nothing. A low and wide
+    // screen keeps its room for the page: there large letters take the place of the bars.
+    val (lines, bars) = LocalConfiguration.current.run {
+        val low = screenHeightDp < 480 && screenWidthDp >= 480
+        (if (low) 1 else 2) to (!low || fontScale <= 1.3f)
+    }
+    val style = LocalSoulbeetTypography.current.bodySm.copy(
+        fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold,
+    )
+    val measurer = rememberTextMeasurer()
     val press = remember { MutableInteractionSource() }
     val height = with(LocalDensity.current) { 13.sp.toDp() * (18f / 13) * lines } + 8.dp
     Row(
@@ -110,15 +120,19 @@ internal fun MusicStrip(
             if (mark is PlaceMark.Device) devicePlatformIcon(mark.platform) else Icons.Outlined.WarningAmber,
             contentDescription = null, tint = ink, modifier = Modifier.size(18.dp),
         )
-        PlayingBars(ink, still = !(mark is PlaceMark.Device && mark.playing))
-        Text(
-            line,
-            style = LocalSoulbeetTypography.current.bodySm.copy(
-                fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold,
-            ),
-            color = ink, maxLines = lines, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f).semantics { if (announce) liveRegion = LiveRegionMode.Polite },
-        )
+        if (bars) PlayingBars(ink, still = !(mark is PlaceMark.Device && mark.playing))
+        BoxWithConstraints(Modifier.weight(1f)) {
+            val room = Constraints(maxWidth = constraints.maxWidth)
+            val fitted = remember(line, room, lines, style, measurer) {
+                place.shorter().firstOrNull {
+                    !measurer.measure(it, style, maxLines = lines, constraints = room).hasVisualOverflow
+                } ?: line
+            }
+            Text(
+                fitted, style = style, color = ink, maxLines = lines, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.semantics { if (announce) liveRegion = LiveRegionMode.Polite },
+            )
+        }
         if (place.moving) {
             CircularProgressIndicator(color = ink, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
         } else {

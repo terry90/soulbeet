@@ -43,11 +43,22 @@ internal data class MusicPlace(
     val detail: String,
     /** For one line over the player, which only stands there if the music is not simply here. */
     val alone: String? = null,
+    /** The device in [alone]. */
+    val name: String = "",
     /** On its way to another device or back. */
     val moving: Boolean = false,
-)
+) {
+    /** [alone] for less and less room. The name gives way last, and never its number. */
+    fun shorter(): Sequence<String> = sequence {
+        yield(alone ?: return@sequence)
+        yield(line)
+        if (name.isEmpty()) return@sequence
+        for (longest in LONGEST_NAME downTo SHORTEST_NAME) yield(line.replaceFirst(name, shortName(name, longest)))
+    }
+}
 
-private const val LONGEST_NAME = 24
+internal const val LONGEST_NAME = 24
+internal const val SHORTEST_NAME = 4
 
 private val NUMBERED = Regex("""(.*\S)( \(\d+\))""", RegexOption.DOT_MATCHES_ALL)
 
@@ -124,8 +135,8 @@ internal class ShownMusic(
     }
 
     private fun moving(open: DeviceMove): MusicPlace {
-        val line = open.to?.let { res.movesTo(names.short(it)) }
-            ?: res.getString(R.string.player_devices_moving_here)
+        val name = open.to?.let(names::short).orEmpty()
+        val line = if (open.to != null) res.movesTo(name) else res.getString(R.string.player_devices_moving_here)
         val platform = when (val to = open.to) {
             null -> FfiDevicePlatform.ANDROID
             else -> devices.firstOrNull { it.deviceId == to.deviceId }?.platform ?: FfiDevicePlatform.WEB
@@ -136,7 +147,7 @@ internal class ShownMusic(
         } else {
             res.getString(R.string.player_devices_stays_paused)
         }
-        return MusicPlace(PlaceMark.Device(platform, playing = false), line, detail, alone = line, moving = true)
+        return MusicPlace(PlaceMark.Device(platform, playing = false), line, detail, alone = line, name = name, moving = true)
     }
 
     private fun notAnswered(open: DeviceMove): MusicPlace {
@@ -150,15 +161,16 @@ internal class ShownMusic(
             else -> res.getString(R.string.player_devices_paused_on_at, from, time)
         }
         val alone = if (from == null) res.getString(R.string.player_devices_no_answer_here, silent) else line
-        return MusicPlace(PlaceMark.Warning, line, detail, alone)
+        return MusicPlace(PlaceMark.Warning, line, detail, alone, silent)
     }
 
     private fun thereOrAway(there: Elsewhere): MusicPlace {
         val playing = there.playing && !there.away
         val mark = PlaceMark.Device(there.platform, playing)
-        val line = res.playsThere(shortName(there.name), playing, there.away, hasMusic)
+        val name = shortName(there.name)
+        val line = res.playsThere(name, playing, there.away, hasMusic)
         val detail = if (there.away) R.string.player_devices_tries_again else R.string.player_devices_control_from_here
-        return MusicPlace(mark, line, res.getString(detail), alone = line)
+        return MusicPlace(mark, line, res.getString(detail), alone = line, name = name)
     }
 }
 

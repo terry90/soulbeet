@@ -29,10 +29,12 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import java.time.Duration
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -474,6 +476,14 @@ class DevicesSheetTest {
             compose.saveScreen("devices-$case-$name")
             assertEquals(name, before, places())
         }
+        turn { move.value = move(from = MoveEnd("l", "Living room"), moving = false); state.value = paused.controls("l") }
+        compose.saveScreen("devices-$case-stay")
+        val stay = mutableListOf<TextLayoutResult>()
+        row(string(R.string.player_devices_play_on, "Living room"))
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(stay) }
+        val words = stay.single()
+        assertEquals("all of it can be read", words.layoutInput.text.length, words.getLineEnd(words.lineCount - 1, visibleEnd = true))
+        assertFalse(words.didOverflowHeight)
         turn { move.value = move(moving = false); state.value = paused }
         listOf(R.string.player_play_here, R.string.player_devices_try_again).forEach { id ->
             val button = row(string(id)).getUnclippedBoundsInRoot()

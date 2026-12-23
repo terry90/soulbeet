@@ -754,7 +754,7 @@ private fun WideButton(
             IconIfItFits(icon, ink) {
                 Text(
                     words, style = text(14 * it, 20 * it, FontWeight.SemiBold), color = ink,
-                    textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
                 )
             }
         }

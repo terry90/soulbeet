@@ -438,8 +438,13 @@ class NowPlayingSmallScreenComposeTest {
                 controlledDeviceId = "desk",
             ),
         )
-        val shown = if (name.length > 24) name.take(23).trimEnd() + "…" else name
-        val strip = composeRule.onNodeWithText(if (playback.isPlaying) "Playing on $shown" else "Paused on $shown")
+        val state = when {
+            playback.currentTrackId == null -> "Nothing playing on "
+            playback.isPlaying -> "Playing on "
+            else -> "Paused on "
+        }
+        // A long name gives way to the sentence.
+        val strip = composeRule.onNodeWithText(state + name.take(9), substring = true)
         assertFullyVisible(strip)
         strip.assertHeightIsAtLeast(48.dp)
         composeRule.onNodeWithText("Devices").assertIsDisplayed()
