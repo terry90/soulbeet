@@ -77,6 +77,7 @@ pub(crate) mod lyrics;
 mod other_device;
 mod playlist_imports;
 mod recovery;
+mod share_inbox;
 mod silent_sync;
 
 pub use collections::{Collections, OfflineCopy, PlaylistAddition};
@@ -84,6 +85,7 @@ use collections::OfflineWork;
 use history::ScrobbleTracker;
 use other_device::ToldCuration;
 pub use playlist_imports::use_import_service;
+pub use share_inbox::use_shared_songs_requests;
 
 /// Authentication scheme persisted for Soulbeet server calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -2685,6 +2687,7 @@ pub struct DesktopStudio {
     pub selected_artist_id: Signal<Option<String>>,
     pub collections: Collections,
     pub share_modal: Signal<Option<ShareModalTarget>>,
+    pub inbox: ui::ShareInbox,
     pub share_submitting: Signal<bool>,
     pub playlist_mutating: Signal<bool>,
     pub search_seed_query: Signal<String>,
@@ -5380,6 +5383,7 @@ impl DesktopStudio {
             if gen_arc.load(Ordering::SeqCst) != my_gen || core.is_offline_only() {
                 return;
             }
+            studio.inbox.reload();
 
             let mut snap_rx = core.transfers_client().subscribe_snapshot();
             let mut ev_rx = core.transfers_client().subscribe_events();
@@ -5549,6 +5553,7 @@ impl DesktopStudio {
                                     Some(prev) if prev != server_epoch => {
                                         last_server_epoch = Some(server_epoch);
                                         applied_revisions = revisions;
+                                        studio.inbox.reload();
                                         trigger_silent_domain_sync(
                                             &domain_sync_gen,
                                             &core,
@@ -5559,11 +5564,11 @@ impl DesktopStudio {
                                         );
                                     }
                                     Some(_) => {
-                                        let missed: Vec<StateDomain> = applied_revisions
-                                            .advanced_domains(&revisions)
-                                            .into_iter()
-                                            .filter(|d| *d != StateDomain::Notifications)
-                                            .collect();
+                                        let mut missed = applied_revisions.advanced_domains(&revisions);
+                                        if missed.contains(&StateDomain::Notifications) {
+                                            studio.inbox.reload();
+                                            missed.retain(|d| *d != StateDomain::Notifications);
+                                        }
                                         applied_revisions.merge_max(revisions);
                                         if !missed.is_empty() {
                                             trigger_silent_domain_sync(
@@ -5603,6 +5608,7 @@ impl DesktopStudio {
                                 }
                                 applied_revisions.set(domain, rev);
                                 if domain == StateDomain::Notifications {
+                                    studio.inbox.reload();
                                     continue;
                                 }
                                 if domain == StateDomain::Settings {
@@ -5631,12 +5637,7 @@ impl DesktopStudio {
                                 if rev > applied_revisions.get(StateDomain::Notifications) {
                                     applied_revisions.set(StateDomain::Notifications, rev);
                                 }
-                                let summary = if notification.body.trim().is_empty() {
-                                    notification.title.clone()
-                                } else {
-                                    format!("{}: {}", notification.title, notification.body)
-                                };
-                                studio.notices.show(summary);
+                                studio.inbox.arrived(*notification);
                             }
                             Ok(TransferEvent::DiscoveryProgress(progress)) => {
                                 let prev = studio.discovery_progress.peek().clone();
@@ -5692,6 +5693,7 @@ impl DesktopStudio {
                                     skipped,
                                     "Transfers WS lagged; triggering silent domain resync"
                                 );
+                                studio.inbox.reload();
                                 trigger_silent_domain_sync(
                                     &domain_sync_gen,
                                     &core,
@@ -8152,6 +8154,7 @@ impl DesktopStudio {
                     let core = Arc::new(core);
                     studio.pin_downloads.peek().cancel(None);
                     studio.collections.clear();
+                    studio.inbox.reset();
                     studio.decisions.end_all();
                     withdraw_removals(studio.undo);
                     studio.undo.withdraw_group(UNDO_OFFLINE);
@@ -8267,6 +8270,7 @@ impl DesktopStudio {
 
     pub fn disconnect_server(&mut self, player: PlayerContext) {
         self.notices.clear();
+        self.inbox.reset();
         self.endless_sync.set(EndlessSync::Unavailable);
         self.endless_settings_gen.peek().fetch_add(1, Ordering::SeqCst);
         // What can still be undone must not enter the shared outbox during a switch of accounts.
@@ -9828,6 +9832,7 @@ fn use_studio(
     let selected_artist_id = use_signal(|| None::<String>);
     let collections = collections::use_collections();
     let share_modal = use_signal(|| None::<ShareModalTarget>);
+    let inbox = share_inbox::use_desktop_share_inbox(core);
     let share_submitting = use_signal(|| false);
     let playlist_mutating = use_signal(|| false);
     let search_seed_query = use_signal(String::new);
@@ -9950,6 +9955,7 @@ fn use_studio(
         selected_artist_id,
         collections,
         share_modal,
+        inbox,
         share_submitting,
         playlist_mutating,
         search_seed_query,

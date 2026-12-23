@@ -526,29 +526,56 @@ test('a failed settings read leaves the existing deletion policy untouched until
   expect(writes).toHaveLength(0);
 });
 
-test('shared music alerts wait for a gesture and respect a browser denial', async ({ page }) => {
+test('shared music alerts ask only when the listener turns them on, and say how to undo a denial', async ({ page }) => {
   await page.addInitScript(() => {
-    let permission = 'default';
+    let permission = sessionStorage.getItem('permission') ?? 'default';
     Object.defineProperty(Notification, 'permission', { get: () => permission });
     Object.defineProperty(Notification, 'requestPermission', {
       value: () => {
-        document.documentElement.dataset.permissionGesture = String(navigator.userActivation.isActive);
-        permission = 'denied';
-        return Promise.resolve(permission);
+        const root = document.documentElement;
+        root.dataset.asked = `${root.dataset.asked ?? ''}${navigator.userActivation.isActive ? 'pressed ' : 'by itself '}`;
+        return new Promise((answer) => {
+          (window as never as { answer: (value: string) => void }).answer = (value) => {
+            permission = value;
+            sessionStorage.setItem('permission', value);
+            answer(value);
+          };
+        });
       },
     });
   });
   await page.reload();
   const alerts = page.getByRole('switch', { name: 'Browser notifications for shared music' });
-  const allow = page.getByRole('button', { name: 'Allow alerts' });
-  await expect(allow).toBeVisible();
-  await expect(alerts).toBeChecked();
-  await expect(page.locator('html')).not.toHaveAttribute('data-permission-gesture');
-  await allow.click();
-  await expect(page.locator('html')).toHaveAttribute('data-permission-gesture', 'true');
-  await expect(alerts).toBeDisabled();
+  const status = page.locator('#shared-alert-status');
+  const again = page.getByRole('button', { name: 'Check again' });
+  await expect(alerts).toBeEnabled();
   await expect(alerts).not.toBeChecked();
-  await expect(page.locator('#shared-alert-status')).toContainText('Blocked in browser settings');
+  await expect(again).toHaveCount(0);
+  const card = await alerts.locator('xpath=ancestor::section[1]').boundingBox();
+  await expect(page.locator('html')).not.toHaveAttribute('data-asked');
+
+  await alerts.focus();
+  await page.keyboard.press('Space');
+  await expect(status).toHaveText('Waiting for your answer in the browser…');
+  await page.keyboard.press('Space');
+  await expect(page.locator('html')).toHaveAttribute('data-asked', 'pressed ');
+
+  await page.evaluate(() => (window as never as { answer: (value: string) => void }).answer('denied'));
+  await expect(status).toHaveText('Allow notifications for this site in your browser settings.');
+  await expect(alerts).toHaveCount(0);
+  await expect(again).toBeFocused();
+  expect(await again.locator('xpath=ancestor::section[1]').boundingBox()).toEqual(card);
+
+  await again.click();
+  await expect(status).toHaveText('Allow notifications for this site in your browser settings.');
+  await expect(page.locator('html')).toHaveAttribute('data-asked', 'pressed ');
+
+  await page.evaluate(() => (window as never as { answer: (value: string) => void }).answer('granted'));
+  await again.click();
+  await expect(alerts).toBeFocused();
+  await expect(alerts).not.toBeChecked();
+  await expect(status).toHaveText('Notify me in this browser when someone shares music.');
+  await expect(page.locator('html')).toHaveAttribute('data-asked', 'pressed ');
   expect(writes).toHaveLength(0);
 });
 

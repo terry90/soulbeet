@@ -14,25 +14,22 @@ use ui::{
     format_mix_title, friendly_error, one_song_message, problem_text, use_is_overlay_viewport,
     use_player, AcquireStage, AcquireStageBadge, AcquireTransferRow, AddToPlaylistModal,
     AlbumDeleteGuardModal, CommandPalette, CreateEditPlaylistModal, Downloads, DrawerTab,
-    IconDownload, IconLoader, LyricsPanel, Modal, MultiListenerGuardModal, PaletteCategory,
-    PaletteCommand, PlayerState, SearchPrefill, SearchReset, ShareModal, ShortcutsModal,
-    SidebarPlaylistItem, SongDecision, StatusAction, StatusBanner, StudioMobileNav,
-    StudioNavSection, StudioPlayerBar, StudioRightDrawer, StudioSidebar, StudioTopBar,
-    TrackRetagModal, WhatsNew,
+    IconDownload, IconLoader, LiveShareCard, LyricsPanel, Modal, MultiListenerGuardModal,
+    NotificationsDrawer, PaletteCategory, PaletteCommand, PlayerState, SearchPrefill, SearchReset,
+    ShareModal, SharedSongs, ShortcutsModal, SidebarPlaylistItem, SongDecision, StatusAction,
+    StatusBanner, StudioMobileNav, StudioNavSection, StudioPlayerBar, StudioRightDrawer,
+    StudioSidebar, StudioTopBar, TrackRetagModal, WhatsNew,
 };
 
 use crate::auth::use_auth;
 use crate::shortcuts::use_studio_shortcuts;
 use crate::source_picks::request_refusal;
 use crate::views::settings::{focus_settings_group, SettingsFocus};
-use crate::views::{
-    LiveNotificationToast, NotificationsDrawer, SearchRouteQuery, SettingsTab, SharedBatchModal,
-    SsoLinkNotice,
-};
+use crate::views::{SearchRouteQuery, SettingsTab, SsoLinkNotice};
 use crate::web_player::{
-    clear_persisted_web_session, is_remote_connect_device_active, play_inspected, use_studio,
-    AcquireTrackState, ManualChoiceModalState, PlaylistModalState, WebStudioContext,
-    WebStudioProvider,
+    clear_persisted_web_session, is_remote_connect_device_active, play_inspected,
+    use_shared_songs_requests, use_studio, AcquireTrackState, ManualChoiceModalState,
+    PlaylistModalState, WebStudioContext, WebStudioProvider,
 };
 use crate::Route;
 
@@ -481,7 +478,8 @@ fn StudioShellContent() -> Element {
     let current_album_deletion = studio.album_deletions.read().open().cloned();
     let current_playlist_modal = studio.playlist_modal.read().clone();
     let current_share_modal = studio.share_modal.read().clone();
-    let current_shared_batch_modal = studio.shared_batch_modal.read().clone();
+    let shared_songs = studio.inbox.songs.read().clone();
+    let shared_songs_requests = use_shared_songs_requests();
     let current_manual_modal = studio.manual_choice_modal.read().clone();
     let current_retag_song_id = (studio.retag_modal_song_id)();
     let plays_from = plays_from(&player.state_signal().read(), studio, t);
@@ -553,13 +551,13 @@ fn StudioShellContent() -> Element {
                         on_downloads_toggle_mounted: move |data| {
                             studio.downloads_toggle_ref.set(Some(data));
                         },
-                        unread_notifications: (studio.unread_notifications)(),
-                        notifications_open: (studio.notifications_drawer_open)(),
+                        unread_notifications: studio.inbox.unread(),
+                        notifications_open: (studio.inbox.is_open)(),
                         on_toggle_notifications: Some(EventHandler::new(move |_| {
                             studio.toggle_notifications_drawer();
                         })),
                         on_notifications_toggle_mounted: Some(EventHandler::new(move |data| {
-                            studio.notifications_toggle_ref.set(Some(data));
+                            studio.inbox.bell.set(Some(data));
                         })),
                         on_open_settings: Some(EventHandler::new(move |_| {
                             navigate_to_section(nav, StudioNavSection::Settings);
@@ -724,7 +722,7 @@ fn StudioShellContent() -> Element {
                         studio.drawer_tab.set(None);
                     } else {
                         studio.inspected_track.set(None);
-                        studio.notifications_drawer_open.set(false);
+                        studio.inbox.close();
                         studio.downloads_drawer_open.set(false);
                         studio.drawer_tab.set(Some(DrawerTab::Inspector));
                         if let Some(cur) = player.current_track() {
@@ -880,22 +878,15 @@ fn StudioShellContent() -> Element {
                 }
             }
 
-            // Non-Hijacking Shared Batch Preview Modal
-            if let Some(shared_req) = current_shared_batch_modal {
-                {
-                    let batch_key = format!(
-                        "{}-{}-{}",
-                        shared_req.batch_id,
-                        shared_req.notification_id.as_deref().unwrap_or(""),
-                        shared_req.recipient_user_id.as_deref().unwrap_or("")
-                    );
-                    rsx! {
-                        SharedBatchModal {
-                            key: "{batch_key}",
-                            request: shared_req,
-                            on_close: move |_| studio.shared_batch_modal.set(None),
-                        }
-                    }
+            if let Some(request) = shared_songs {
+                SharedSongs {
+                    key: "{request:?}",
+                    inbox: studio.inbox,
+                    request,
+                    requests: shared_songs_requests,
+                    on_open_album: move |id| {
+                        nav.push(Route::AlbumDetailPage { id });
+                    },
                 }
             }
 
@@ -946,11 +937,8 @@ fn StudioShellContent() -> Element {
                 }
             }
 
-            // Top-Right Actionable Live Notification Toast (never collides with the notice with Undo below)
-            LiveNotificationToast {}
-
-            // Notifications Inbox Slide-Over Drawer (mounted at shell root, mutually exclusive with Transfers)
-            NotificationsDrawer {}
+            LiveShareCard { inbox: studio.inbox }
+            NotificationsDrawer { inbox: studio.inbox }
 
             // Unified Active Transfers & Instant Play Drawer
             Downloads {

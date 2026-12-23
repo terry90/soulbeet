@@ -10,6 +10,7 @@ pub mod events;
 pub mod failure;
 pub mod gdstudio;
 pub mod handoff;
+pub mod inbox;
 pub mod library_care;
 pub mod library_import;
 pub mod live;

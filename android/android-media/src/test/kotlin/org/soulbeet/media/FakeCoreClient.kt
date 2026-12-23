@@ -659,11 +659,13 @@ open class FakeCoreClient : CoreClient {
         offset: UInt?,
         unreadOnly: Boolean?,
     ): FfiNotificationListPage =
-        FfiNotificationListPage(items = emptyList(), unreadCount = 0uL, nextCursor = null)
+        FfiNotificationListPage(items = emptyList(), unreadCount = 0uL, nextCursor = null, newestId = null)
 
     override suspend fun getUnreadNotificationCount(): ULong = 0uL
 
     override suspend fun markNotificationsRead(ids: List<String>, all: Boolean): ULong = 0uL
+
+    override suspend fun markAllNotificationsRead(upTo: String?): ULong = 0uL
 
     override suspend fun dismissNotifications(ids: List<String>, all: Boolean): ULong = 0uL
 

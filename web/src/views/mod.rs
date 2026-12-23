@@ -11,7 +11,6 @@ mod library_songs;
 mod login;
 mod mix_detail;
 mod not_found;
-mod notifications_drawer;
 mod search;
 mod settings;
 mod share_capture;
@@ -29,11 +28,10 @@ pub use login::{LoginErrorPage, LoginErrorReturnPage, LoginPage, LoginReturnPage
 pub use mix_detail::MixDetailPage;
 #[allow(unused_imports)] // Wired into `Route` in `web/src/main.rs`.
 pub use not_found::NotFoundPage;
-pub(crate) use notifications_drawer::{LiveNotificationToast, NotificationsDrawer};
 pub use search::{SearchPage, SearchRouteQuery};
 pub use settings::SettingsPage;
 pub use share_capture::{ShareCapturePage, ShareCaptureQuery};
-pub use shared_batch::{SharedBatchModal, SharedBatchPage, SharedBatchQuery};
+pub use shared_batch::{SharedBatchPage, SharedBatchQuery};
 pub(crate) use settings::{SettingsTab, SsoLinkNotice, SsoLinkResultPage};
 #[cfg(test)]
 pub(crate) use studio_shell::navidrome_banner;

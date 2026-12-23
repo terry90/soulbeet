@@ -686,12 +686,6 @@
     "context": "Use match candidate button label",
     "android": "app"
   },
-  "android_common_view": {
-    "slot": "android_button",
-    "max_chars": 14,
-    "context": "View notification banner CTA",
-    "android": "app"
-  },
   "android_common_loading": {
     "slot": "android_status",
     "max_chars": 20,
@@ -3051,12 +3045,6 @@
     "context": "Share notifications toggle subtitle",
     "android": "app"
   },
-  "android_settings_notif_perm_ask": {
-    "slot": "android_banner",
-    "max_chars": 120,
-    "context": "Notification permission banner when runtime prompt is available",
-    "android": "app"
-  },
   "android_settings_notif_perm_blocked": {
     "slot": "android_banner",
     "max_chars": 140,
@@ -3065,12 +3053,6 @@
     "protected_terms": [
       "Soulbeet"
     ]
-  },
-  "android_settings_allow_notifs": {
-    "slot": "android_button",
-    "max_chars": 32,
-    "context": "Button to request OS notification permission",
-    "android": "app"
   },
   "android_settings_open_android_settings": {
     "slot": "android_button",
@@ -3982,36 +3964,6 @@
     "slot": "android_a11y",
     "max_chars": 40,
     "context": "Accessibility label to dismiss in-app share banner",
-    "android": "app"
-  },
-  "android_share_mark_all_read": {
-    "slot": "android_button",
-    "max_chars": 22,
-    "context": "Notifications inbox mark all read button",
-    "android": "app"
-  },
-  "android_share_refresh_notifs_cd": {
-    "slot": "android_a11y",
-    "max_chars": 40,
-    "context": "Accessibility label to refresh notifications inbox",
-    "android": "app"
-  },
-  "android_share_checking_shared": {
-    "slot": "android_status",
-    "max_chars": 44,
-    "context": "Loading state in Notifications inbox",
-    "android": "app"
-  },
-  "android_share_inbox_empty_body": {
-    "slot": "android_empty_state",
-    "max_chars": 92,
-    "context": "Empty notifications inbox subtitle",
-    "android": "app"
-  },
-  "android_share_dismiss_notif_cd": {
-    "slot": "android_a11y",
-    "max_chars": 32,
-    "context": "Accessibility label to dismiss a notification item",
     "android": "app"
   },
   "android_share_loading_shared": {
@@ -5119,5 +5071,41 @@
     "protected_terms": [
       "Soulbeet Connect"
     ]
+  },
+  "android_age_now": {
+    "slot": "android_subtitle",
+    "max_chars": 28,
+    "context": "Under a minute since a message about shared music came, after the artist",
+    "android": "app"
+  },
+  "android_age_minutes": {
+    "slot": "android_subtitle",
+    "max_chars": 28,
+    "context": "Minutes since a message about shared music came, after the artist",
+    "android": "app"
+  },
+  "android_age_hours": {
+    "slot": "android_subtitle",
+    "max_chars": 28,
+    "context": "Hours since a message about shared music came, after the artist",
+    "android": "app"
+  },
+  "android_age_yesterday": {
+    "slot": "android_subtitle",
+    "max_chars": 28,
+    "context": "One day since a message about shared music came, after the artist",
+    "android": "app"
+  },
+  "android_age_days": {
+    "slot": "android_subtitle",
+    "max_chars": 28,
+    "context": "Two to six days since a message about shared music came, after the artist",
+    "android": "app"
+  },
+  "android_settings_notif_channel_blocked": {
+    "slot": "android_banner",
+    "max_chars": 90,
+    "context": "Under the switch for shared music alerts when only the channel, named as in android_notif_channel_shared_music, is turned off in Android",
+    "android": "app"
   }
 }

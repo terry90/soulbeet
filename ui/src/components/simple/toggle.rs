@@ -10,6 +10,7 @@ pub fn Toggle(
     #[props(default, into)] aria_label: Option<String>,
     #[props(default, into)] aria_describedby: Option<String>,
     #[props(default)] disabled: bool,
+    #[props(default, into)] id: Option<String>,
 ) -> Element {
     let track_class = if on {
         format!("border border-transparent {on_class}")
@@ -20,6 +21,7 @@ pub fn Toggle(
 
     rsx! {
         button {
+            id,
             r#type: "button",
             role: "switch",
             aria_checked: if on { "true" } else { "false" },

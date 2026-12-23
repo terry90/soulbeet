@@ -171,26 +171,6 @@ pub enum PlaylistModalState {
     },
 }
 
-/// Active top-right clickable live notification toast (coalesces rapid bursts).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LiveNotificationToastState {
-    pub count: usize,
-    pub sender: String,
-    pub title: String,
-    pub body: String,
-    pub batch_id: Option<String>,
-    pub notification_id: Option<String>,
-    pub gen: u64,
-}
-
-/// Request to open the non-hijacking `SharedBatchModal`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SharedBatchModalRequest {
-    pub batch_id: String,
-    pub notification_id: Option<String>,
-    pub recipient_user_id: Option<String>,
-}
-
 /// Normalized lookup key for mapping `Acquire & Play` events back to search/catalog rows.
 /// Prefers the MusicBrainz recording MBID when present, then a catalog track ID (for providers
 /// like Deezer where `mbid` is `None`), and finally normalized `artist::title` so distinct

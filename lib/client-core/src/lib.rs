@@ -1208,6 +1208,15 @@ impl SoulbeetCore {
         self.notifications.mark_notifications_read(ids, all).await
     }
 
+    pub async fn mark_all_notifications_read(&self, up_to: Option<&str>) -> CoreResult<u64> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(
+                "notifications disabled in offline_only mode".into(),
+            ));
+        }
+        self.notifications.mark_all_notifications_read(up_to).await
+    }
+
     pub async fn dismiss_notifications(&self, ids: &[String], all: bool) -> CoreResult<u64> {
         if self.is_offline_only() {
             return Err(CoreError::Offline(

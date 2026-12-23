@@ -44,7 +44,7 @@ pub fn use_studio_shortcuts() {
 
                 let cmdk_open = *studio.cmdk_open.peek();
                 let downloads_open = *studio.downloads_drawer_open.peek();
-                let notifications_open = *studio.notifications_drawer_open.peek();
+                let notifications_open = *studio.inbox.is_open.peek();
                 let (tag_name, role, is_editable, dom_dialog_open, native_dialog_open) =
                     inspect_dom_focus(&win_for_cb);
                 let dialog_open = dom_dialog_open || downloads_open || notifications_open;
@@ -70,7 +70,7 @@ pub fn use_studio_shortcuts() {
 
                 if key == "Escape" {
                     // Let native `<dialog open>` `oncancel` own Escape so modals like
-                    // SharedBatchModal close cleanly without touching background drawers.
+                    // SharedSongs close cleanly without touching background drawers.
                     if native_dialog_open {
                         return;
                     }
@@ -83,9 +83,9 @@ pub fn use_studio_shortcuts() {
                     } else if *studio.downloads_drawer_open.peek() {
                         evt.prevent_default();
                         studio.downloads_drawer_open.set(false);
-                    } else if *studio.notifications_drawer_open.peek() {
+                    } else if *studio.inbox.is_open.peek() {
                         evt.prevent_default();
-                        studio.notifications_drawer_open.set(false);
+                        studio.inbox.close();
                     } else if studio.drawer_tab.peek().is_some() {
                         evt.prevent_default();
                         studio.drawer_tab.set(None);

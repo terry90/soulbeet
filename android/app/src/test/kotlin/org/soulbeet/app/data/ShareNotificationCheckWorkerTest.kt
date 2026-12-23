@@ -99,7 +99,7 @@ class ShareNotificationCheckWorkerTest {
         val n1 = sampleNotification("n-1", "b-1")
         val n2 = sampleNotification("n-2", "b-2")
         val core = PollFakeCoreClient(
-            listHandler = { FfiNotificationListPage(items = listOf(n1, n2), unreadCount = 2uL, nextCursor = null) },
+            listHandler = { FfiNotificationListPage(items = listOf(n1, n2), unreadCount = 2uL, nextCursor = null, newestId = null) },
         )
         var singlePosted = 0
         var summaryPosted = 0
@@ -137,7 +137,7 @@ class ShareNotificationCheckWorkerTest {
         store.markBaselineInitialized()
         val n1 = sampleNotification("n-fg", "b-fg")
         val core = PollFakeCoreClient(
-            listHandler = { FfiNotificationListPage(items = listOf(n1), unreadCount = 1uL, nextCursor = null) },
+            listHandler = { FfiNotificationListPage(items = listOf(n1), unreadCount = 1uL, nextCursor = null, newestId = null) },
         )
         var inAppNotified = 0
         var singlePosted = 0
@@ -179,6 +179,7 @@ class ShareNotificationCheckWorkerTest {
                     items = listOf(nOld, nNew1, nNew2),
                     unreadCount = 3uL,
                     nextCursor = null,
+                    newestId = null,
                 )
             },
         )
@@ -236,6 +237,7 @@ class ShareNotificationCheckWorkerTest {
                     items = listOf(n1),
                     unreadCount = 25uL,
                     nextCursor = "20",
+                    newestId = null,
                 )
             },
         )
@@ -268,7 +270,7 @@ class ShareNotificationCheckWorkerTest {
 
         val nNew = sampleNotification("n-new", "b-new")
         val core = PollFakeCoreClient(
-            listHandler = { FfiNotificationListPage(items = listOf(nNew), unreadCount = 1uL, nextCursor = null) },
+            listHandler = { FfiNotificationListPage(items = listOf(nNew), unreadCount = 1uL, nextCursor = null, newestId = null) },
         )
         val posted = mutableListOf<Pair<String, Boolean>>()
         val reconciled = mutableListOf<Set<String>>()
@@ -384,6 +386,7 @@ class ShareNotificationCheckWorkerTest {
                     items = listOf(sampleNotification("n-race", "b-race")),
                     unreadCount = 1uL,
                     nextCursor = null,
+                    newestId = null,
                 )
             },
         )

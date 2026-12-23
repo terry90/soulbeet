@@ -460,30 +460,7 @@ pub(super) fn use_downloads_and_state_sync_ws(
                         return;
                     }
                     s.dirty_domains.write().remove(&StateDomain::Notifications);
-                    let known_before: HashSet<String> = s
-                        .notifications
-                        .peek()
-                        .iter()
-                        .map(|n| n.id.clone())
-                        .collect();
-                    if let Ok(page) = auth
-                        .call(api::list_notifications(Some(30), Some(0), Some(false)))
-                        .await
-                    {
-                        if *gen_sig.peek() == my_gen
-                            && *s.session_gen.peek() == expected_session
-                            && auth.peek_user_id().as_deref() == Some(expected_user.as_str())
-                        {
-                            s.apply_fetched_notifications_page(
-                                &known_before,
-                                page.items,
-                                page.unread_count,
-                            );
-                            if !*s.notifications_loaded.peek() {
-                                s.notifications_loaded.set(true);
-                            }
-                        }
-                    }
+                    s.inbox.reload();
                 });
             }
         }
@@ -708,27 +685,7 @@ pub(super) fn use_downloads_and_state_sync_ws(
                             .write()
                             .set(StateDomain::Notifications, rev);
                     }
-                    let notif = *notification;
-                    let already_present = s
-                        .notifications
-                        .peek()
-                        .iter()
-                        .any(|existing| existing.id == notif.id);
-                    if !already_present {
-                        let was_unread = notif.is_unread();
-                        {
-                            let mut list = s.notifications.write();
-                            list.insert(0, notif.clone());
-                            if list.len() > 100 {
-                                list.truncate(100);
-                            }
-                        }
-                        if was_unread {
-                            let next_unread = s.unread_notifications.peek().saturating_add(1);
-                            s.unread_notifications.set(next_unread);
-                        }
-                        s.push_live_notification_toast(&notif);
-                    }
+                    s.inbox.arrived(*notification);
                 }
             }
         },
