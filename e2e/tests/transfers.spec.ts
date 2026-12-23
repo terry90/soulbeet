@@ -1672,7 +1672,8 @@ test.describe('the songs of a playlist on Imports', () => {
     const server = await openImports(context, page, song('failed'), 'retry');
     const button = asSong(page).getByRole('button', { name: say('downloads.try_again') });
     const press = () => button.click({ force: true, timeout: 1000 }).catch(() => {});
-    await press();
+    // A row that has just come takes no press at first.
+    await button.click();
     await expect(button).toHaveAttribute('aria-disabled', 'true');
     await page.getByRole('link', { name: 'Library', exact: true }).first().click();
     await expect(asSong(page)).toHaveCount(0);
@@ -1848,10 +1849,13 @@ for (const [opens, height] of [['down', 1200], ['up', 600]] as const) {
             const { left, right, top, bottom } = menu.getBoundingClientRect();
             return x > left && x < right && y > top && y < bottom;
           };
-          const top = menu.getBoundingClientRect().top;
+          // The menu stays where it opened, its dots go with their row.
+          const layer = menu.parentElement!;
+          const dots = layer.parentElement!.querySelector('[aria-haspopup=menu]')!;
+          const top = dots.getBoundingClientRect().top;
           const seen: { hit?: string } = {};
           const look = () => {
-            if (menu.isConnected && menu.getBoundingClientRect().top === top) {
+            if (dots.isConnected && dots.getBoundingClientRect().top === top) {
               requestAnimationFrame(look);
               return;
             }
@@ -1860,7 +1864,7 @@ for (const [opens, height] of [['down', 1200], ['up', 600]] as const) {
             const hit = document.elementFromPoint(...(place === 'entry' ? middle(entry) : free)) as HTMLElement;
             seen.hit = hit.closest('[role=menuitem]') ? 'entry'
               : hit.closest('[data-menu-surface]') ? 'menu'
-              : hit === menu.previousElementSibling ? 'layer' : hit.outerHTML;
+              : hit === layer ? 'layer' : hit.outerHTML;
             hit.click();
           };
           look();
