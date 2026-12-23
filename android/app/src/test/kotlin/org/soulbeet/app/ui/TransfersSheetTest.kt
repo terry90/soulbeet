@@ -782,7 +782,7 @@ class TransfersSheetTest {
         compose.onAllNodesWithText(unmatched).assertCountEquals(1)
         val steps = "Source search · search_diagnostics · slskd · 1 response, 9 files"
         compose.onNodeWithText(steps).assertDoesNotExist()
-        compose.onNodeWithText("stage timeline (1)").performScrollTo().performClick()
+        compose.onNodeWithText("Stage timeline (1)").performScrollTo().performClick()
         compose.onNodeWithText(steps).assertExists()
     }
 

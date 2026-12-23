@@ -545,6 +545,15 @@ mod tests {
     use super::*;
     use shared::failure::FailureCode;
 
+    #[test]
+    fn the_label_of_the_steps_starts_like_the_others() {
+        use soulbeet_i18n::Locale::*;
+        for locale in [De, En, Es, Fr, Ru] {
+            let label = Translator(locale).downloads_diag_stage_timeline(2usize);
+            assert!(label.starts_with(char::is_uppercase), "{label}");
+        }
+    }
+
     fn render_panel(failed: bool) -> String {
         let mut dom = VirtualDom::new_with_props(
             |failed: bool| {

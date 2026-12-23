@@ -961,7 +961,7 @@
   "downloads.diag_non_audio": "{count} no audio",
   "downloads.diag_query": "Consulta: {query}",
   "downloads.diag_closest_skipped": "Resultados omitidos más cercanos",
-  "downloads.diag_stage_timeline": "cronología ({count})",
+  "downloads.diag_stage_timeline": "Cronología ({count})",
   "downloads.picker_matched_of": {
     "one": "{matched} de {count} canción",
     "other": "{matched} de {count} canciones"

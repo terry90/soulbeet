@@ -1019,7 +1019,7 @@
     <string name="downloads_diag_stage_search">Recherche sources</string>
     <string name="downloads_diag_stage_share">Partage</string>
     <string name="downloads_diag_stage_tags">Mise à jour tags</string>
-    <string name="downloads_diag_stage_timeline">chronologie (%1$d)</string>
+    <string name="downloads_diag_stage_timeline">Chronologie (%1$d)</string>
     <string name="downloads_diag_stage_verifying">Vérification audio</string>
     <string name="downloads_diag_tried_sources">Sources essayées (%1$d)</string>
     <string name="downloads_diag_unknown_source">Source inconnue</string>

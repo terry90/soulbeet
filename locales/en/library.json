@@ -961,7 +961,7 @@
   "downloads.diag_non_audio": "{count} non-audio",
   "downloads.diag_query": "Query: {query}",
   "downloads.diag_closest_skipped": "Closest skipped results",
-  "downloads.diag_stage_timeline": "stage timeline ({count})",
+  "downloads.diag_stage_timeline": "Stage timeline ({count})",
   "downloads.picker_matched_of": {
     "one": "{matched} of {count} track",
     "other": "{matched} of {count} tracks"

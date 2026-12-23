@@ -1047,7 +1047,7 @@
   "downloads.diag_non_audio": "Не аудио: {count}",
   "downloads.diag_query": "Запрос: {query}",
   "downloads.diag_closest_skipped": "Ближайшие пропущенные результаты",
-  "downloads.diag_stage_timeline": "этапы ({count})",
+  "downloads.diag_stage_timeline": "Этапы ({count})",
   "downloads.picker_matched_of": {
     "one": "{matched} из {count} трека",
     "few": "{matched} из {count} треков",

@@ -1061,7 +1061,7 @@
     <string name="downloads_diag_stage_search">Поиск источников</string>
     <string name="downloads_diag_stage_share">Общий доступ</string>
     <string name="downloads_diag_stage_tags">Обновление тегов</string>
-    <string name="downloads_diag_stage_timeline">этапы (%1$d)</string>
+    <string name="downloads_diag_stage_timeline">Этапы (%1$d)</string>
     <string name="downloads_diag_stage_verifying">Проверка аудио</string>
     <string name="downloads_diag_tried_sources">Проверенные источники (%1$d)</string>
     <string name="downloads_diag_unknown_source">Неизвестный источник</string>
