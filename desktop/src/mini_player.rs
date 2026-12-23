@@ -254,7 +254,8 @@ fn MiniPlayerBody(props: MiniPlayerProps) -> Element {
                                 r#type: "button",
                                 aria_label: "{t.player_previous_track()}",
                                 disabled: current.is_none(),
-                                class: "w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
+                                aria_disabled: snap.away.then_some("true"),
+                                class: "aria-disabled:opacity-40 aria-disabled:cursor-default w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
                                 onclick: move |_| {
                                     let _ = tx_prev.send(MiniPlayerAction::Previous);
                                 },
@@ -266,6 +267,7 @@ fn MiniPlayerBody(props: MiniPlayerProps) -> Element {
                                 song: current.as_ref().map(|t| t.title.clone()).unwrap_or_default(),
                                 icon: 14,
                                 disabled: current.is_none(),
+                                away: snap.away,
                                 class: "w-8 h-8 rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter,transform]",
                                 on_toggle: move |_| {
                                     let _ = tx_toggle.send(MiniPlayerAction::TogglePlayPause);
@@ -277,8 +279,9 @@ fn MiniPlayerBody(props: MiniPlayerProps) -> Element {
                             button {
                                 r#type: "button",
                                 aria_label: "{t.player_next_track()}",
-                                disabled: current.is_none() || snap.away,
-                                class: "w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
+                                disabled: current.is_none(),
+                                aria_disabled: snap.away.then_some("true"),
+                                class: "aria-disabled:opacity-40 aria-disabled:cursor-default w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
                                 onclick: move |_| {
                                     let _ = tx_next.send(MiniPlayerAction::Next);
                                 },

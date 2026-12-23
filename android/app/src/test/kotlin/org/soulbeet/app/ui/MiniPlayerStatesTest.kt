@@ -23,9 +23,13 @@ import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.isRoot
@@ -298,13 +302,22 @@ class MiniPlayerStatesTest {
             connectState = FfiConnectState(false, emptyList(), null, emptyMap()),
             awayDevice = there.controlledDevice,
         )
+        val spoken = SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion)
+        fun label(says: String) = compose.onNodeWithContentDescription(says, useUnmergedTree = true)
+        label("Listening on Living room").assert(!spoken)
         render("remote-away", gone, "Reconnecting to Living room…")
         assertEquals("nothing moves", before, places())
+        label("Reconnecting to Living room…").assert(spoken)
+        for (name in names + "Pause") compose.onNodeWithContentDescription(name).assertIsNotEnabled()
         decide()
+        compose.onNodeWithContentDescription("Pause").performTouchInput { click(center) }
+        compose.runOnIdle { assertEquals("each press is answered", listOf("DROP", "KEEP", "DROP", "KEEP", "toggle"), taps) }
+        compose.runOnIdle { state.value = gone.copy(showNowPlayingSheet = true) }
+        label("Reconnecting to Living room…").assert(!spoken)
         render("remote-dropped", there.copy(droppedThere = "there"), "Listening on Living room")
         assertEquals("nothing moves", before, places())
         decide()
-        compose.runOnIdle { assertEquals("a button that is off does nothing", 2, taps.size) }
+        compose.runOnIdle { assertEquals("a song that leaves takes no press", 5, taps.size) }
         render("remote-away-narrow", gone, "Reconnecting to Living room…", 320)
     }
 

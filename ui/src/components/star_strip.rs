@@ -3,7 +3,7 @@ use std::rc::Rc;
 use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 
-use crate::IconStar;
+use crate::{DecisionOff, IconStar};
 
 /// Sizing variant for [`StarStrip`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -62,7 +62,9 @@ pub fn StarStrip(
     on_rate: EventHandler<u8>,
     #[props(default = true)] allow_clear: bool,
     #[props(default)] size: StarStripSize,
-    #[props(default)] disabled: bool,
+    /// The stars stay in their places and keep the focus.
+    #[props(default)]
+    off: Option<DecisionOff>,
     #[props(into, default)] aria_label: Option<String>,
     #[props(default)] class: String,
 ) -> Element {
@@ -73,7 +75,7 @@ pub fn StarStrip(
     let mut hover_rating = use_signal(|| None::<u8>);
     let mut star_refs = use_signal(|| -> [Option<Rc<MountedData>>; 5] { [None, None, None, None, None] });
     let clamped = rating.min(5);
-    let effective_rating = if disabled {
+    let effective_rating = if off.is_some() {
         clamped
     } else {
         hover_rating().unwrap_or(clamped)
@@ -94,14 +96,16 @@ pub fn StarStrip(
             aria_label: "{aria_label}",
             onmouseleave: move |_| hover_rating.set(None),
             onkeydown: move |evt: KeyboardEvent| {
-                if disabled {
-                    return;
-                }
                 if let Some(next) = keyboard_star_rating(clamped, &evt.key(), allow_clear) {
                     evt.prevent_default();
                     evt.stop_propagation();
                     hover_rating.set(None);
-                    on_rate.call(next);
+                    if DecisionOff::takes_a_press(off) {
+                        on_rate.call(next);
+                    }
+                    if off.is_some() {
+                        return;
+                    }
                     let focus_idx = (roving_tab_star(next) - 1) as usize;
                     if let Some(target) = star_refs.peek()[focus_idx].clone() {
                         spawn(async move {
@@ -115,11 +119,7 @@ pub fn StarStrip(
                     let idx = (star - 1) as usize;
                     let is_filled = star <= effective_rating;
                     let is_selected = clamped == star;
-                    let tab_index = if disabled || star != active_tab_star {
-                        "-1"
-                    } else {
-                        "0"
-                    };
+                    let tab_index = if star == active_tab_star { "0" } else { "-1" };
                     let label = if allow_clear && is_selected {
                         t.modal_clear_star_rating(star)
                     } else {
@@ -130,8 +130,8 @@ pub fn StarStrip(
                     } else {
                         "text-beet-text-tertiary hover:text-beet-gold/80"
                     };
-                    let cursor_class = if disabled {
-                        "opacity-45 cursor-not-allowed"
+                    let cursor_class = if off.is_some() {
+                        "opacity-45 cursor-default"
                     } else {
                         "cursor-pointer hover:scale-110 active:scale-95"
                     };
@@ -141,7 +141,7 @@ pub fn StarStrip(
                             r#type: "button",
                             role: "radio",
                             tabindex: "{tab_index}",
-                            disabled: disabled,
+                            aria_disabled: off.map(|_| "true"),
                             aria_checked: if is_selected { "true" } else { "false" },
                             aria_label: "{label}",
                             title: "{label}",
@@ -150,13 +150,13 @@ pub fn StarStrip(
                                 star_refs.write()[idx] = Some(evt.data());
                             },
                             onmouseenter: move |_| {
-                                if !disabled {
+                                if off.is_none() {
                                     hover_rating.set(Some(star));
                                 }
                             },
                             onclick: move |evt| {
                                 evt.stop_propagation();
-                                if !disabled {
+                                if DecisionOff::takes_a_press(off) {
                                     hover_rating.set(None);
                                     on_rate.call(next_star_rating(clamped, star, allow_clear));
                                 }

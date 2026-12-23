@@ -22,7 +22,7 @@ use super::now_playing::NowPlayingSheet;
 use super::playback_failure::{
     PlayButton, PlaybackActionPill, PlaybackFailureAnnouncer, PlaybackNoticeLine,
 };
-use super::{is_off, DecisionSize, DiscoveryDecision, DrawerTab};
+use super::{use_decision_off, DecisionOff, DecisionSize, DiscoveryDecision, DrawerTab};
 
 pub(super) fn repeat_aria_label(mode: RepeatMode, t: Translator) -> &'static str {
     match mode {
@@ -1054,7 +1054,7 @@ pub fn StudioPlayerBar(
 
     let is_remote_mode = remote_banner_info.is_some();
     let away = state.remote_away;
-    let off = current.as_ref().is_some_and(|track| is_off(player, track));
+    let off = use_decision_off(current.as_ref().map(|track| DecisionSong::from(track).ids).unwrap_or_default());
     let notice = state.playback_notice().filter(|_| !is_remote_mode);
     let song_tools = !notice.is_some_and(PlaybackNotice::hides_song_tools);
     let action_beside_song = notice.is_some_and(PlaybackNotice::has_action);
@@ -1262,7 +1262,6 @@ pub fn StudioPlayerBar(
                                 size: DecisionSize::Finger,
                                 keeps_room: true,
                                 shortcuts: true,
-                                off,
                                 on_decide: move |decision| on_decide.call((track.clone(), decision)),
                             }
                         } else {
@@ -1277,6 +1276,7 @@ pub fn StudioPlayerBar(
                         icon: 18,
                         tooltip: t.player_play_pause_title(),
                         disabled: !has_track && state.queue.is_empty(),
+                        away,
                         class: "size-[44px] shrink-0 rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter,transform]",
                         on_toggle: move |_| player.toggle_play_pause(),
                         on_action: recover,
@@ -1416,7 +1416,7 @@ pub fn StudioPlayerBar(
                         let rate = {
                             let (track, song) = (track.clone(), song.clone());
                             move |rating| {
-                                if pressed_on.counts_for(&song) {
+                                if pressed_on.counts_for(&song) && DecisionOff::takes_a_press(off) {
                                     on_rate.call((track.clone(), rating));
                                 }
                             }
@@ -1424,12 +1424,13 @@ pub fn StudioPlayerBar(
                         let decide = {
                             let track = track.clone();
                             move |decision| {
-                                if pressed_on.counts_for(&song) {
+                                if pressed_on.counts_for(&song) && DecisionOff::takes_a_press(off) {
                                     on_decide.call((track.clone(), decision));
                                 }
                             }
                         };
                         let (drop, keep, favorite) = (decide.clone(), decide.clone(), decide.clone());
+                        let ask_to_rate = rate.clone();
                         let (radio, remove) = (decide.clone(), decide);
                         let artist_for_click = track.artist.clone();
                         let track_share = track.clone();
@@ -1464,6 +1465,7 @@ pub fn StudioPlayerBar(
                                                 t.player_rate_track(&track.title)
                                             },
                                             aria_expanded: if rating_open { "true" } else { "false" },
+                                            aria_disabled: off.map(|_| "true"),
                                             title: if track.rating > 0 {
                                                 t.player_rated_tooltip(track.rating)
                                             } else {
@@ -1474,9 +1476,14 @@ pub fn StudioPlayerBar(
                                             } else {
                                                 "inline-flex items-center justify-center min-w-[28px] min-h-[28px] rounded-[6px] border border-transparent hover:border-beet-border-default hover:bg-beet-surface-high text-beet-text-tertiary hover:text-beet-gold cursor-pointer transition-colors"
                                             },
-                                            onclick: move |evt| {
+                                            class: "aria-disabled:opacity-40 aria-disabled:cursor-default",
+                                            onclick: move |evt: MouseEvent| {
                                                 evt.stop_propagation();
-                                                rating_popover_open.toggle();
+                                                if off.is_some() {
+                                                    ask_to_rate(track.rating);
+                                                } else {
+                                                    rating_popover_open.toggle();
+                                                }
                                             },
                                             IconStar { size: 12, filled: track.rating > 0 }
                                             if track.rating > 0 {
@@ -1499,7 +1506,7 @@ pub fn StudioPlayerBar(
                                                 StarStrip {
                                                     rating: track.rating,
                                                     size: StarStripSize::Compact,
-                                                    disabled: off,
+                                                    off,
                                                     allow_clear: true,
                                                     aria_label: t.player_rate_track(&track.title),
                                                     on_rate: move |r| {
@@ -1592,8 +1599,8 @@ pub fn StudioPlayerBar(
                                         r#type: "button",
                                         title: "{t.player_drop_from_discovery_shortcut()}",
                                         aria_label: "{t.player_drop_discovery_aria()}",
-                                        aria_disabled: off.then_some("true"),
-                                        class: "aria-disabled:opacity-40 aria-disabled:pointer-events-none w-8 h-8 rounded-full inline-flex items-center justify-center bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-beet-text-primary cursor-pointer transition-colors",
+                                        aria_disabled: off.map(|_| "true"),
+                                        class: "aria-disabled:opacity-40 aria-disabled:cursor-default w-8 h-8 rounded-full inline-flex items-center justify-center bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-beet-text-primary cursor-pointer transition-colors",
                                         onclick: move |_| drop(SongDecision::Drop),
                                         IconThumbsDown { size: 14 }
                                     }
@@ -1601,8 +1608,8 @@ pub fn StudioPlayerBar(
                                         r#type: "button",
                                         title: "{t.player_keep_in_permanent_shortcut()}",
                                         aria_label: "{t.player_keep_discovery_aria()}",
-                                        aria_disabled: off.then_some("true"),
-                                        class: "aria-disabled:opacity-40 aria-disabled:pointer-events-none w-8 h-8 2xl:w-auto 2xl:px-3 rounded-full inline-flex items-center justify-center gap-1.5 bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold hover:brightness-105 cursor-pointer transition-[filter]",
+                                        aria_disabled: off.map(|_| "true"),
+                                        class: "aria-disabled:opacity-40 aria-disabled:cursor-default w-8 h-8 2xl:w-auto 2xl:px-3 rounded-full inline-flex items-center justify-center gap-1.5 bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold hover:brightness-105 cursor-pointer transition-[filter]",
                                         onclick: move |_| keep(SongDecision::Keep),
                                         IconCheck { size: 14 }
                                         span { class: "hidden 2xl:inline", "{t.player_keep()}" }
@@ -1613,11 +1620,11 @@ pub fn StudioPlayerBar(
                                         aria_pressed: if is_starred { "true" } else { "false" },
                                         title: if is_starred { t.player_unfavorite_track_shortcut() } else { t.player_favorite_track_shortcut() },
                                         aria_label: if is_starred { t.player_unfavorite_track() } else { t.player_favorite_track() },
-                                        aria_disabled: off.then_some("true"),
+                                        aria_disabled: off.map(|_| "true"),
                                         class: if is_starred {
-                                            "aria-disabled:opacity-40 aria-disabled:pointer-events-none w-8 h-8 rounded-[8px] inline-flex items-center justify-center text-beet-accent-text hover:bg-beet-accent-surface cursor-pointer transition-colors"
+                                            "aria-disabled:opacity-40 aria-disabled:cursor-default w-8 h-8 rounded-[8px] inline-flex items-center justify-center text-beet-accent-text hover:bg-beet-accent-surface cursor-pointer transition-colors"
                                         } else {
-                                            "aria-disabled:opacity-40 aria-disabled:pointer-events-none w-8 h-8 rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-accent-text hover:bg-beet-surface-high cursor-pointer transition-colors"
+                                            "aria-disabled:opacity-40 aria-disabled:cursor-default w-8 h-8 rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-accent-text hover:bg-beet-surface-high cursor-pointer transition-colors"
                                         },
                                         onclick: move |_| favorite(SongDecision::Favorite(!is_starred)),
                                         IconHeart { size: 16, filled: is_starred }
@@ -1626,7 +1633,8 @@ pub fn StudioPlayerBar(
                                         r#type: "button",
                                         title: "{t.player_start_track_radio_shortcut()}",
                                         aria_label: "{t.player_start_track_radio()}",
-                                        class: "hidden xl:inline-flex w-8 h-8 rounded-[8px] items-center justify-center text-beet-text-tertiary hover:text-beet-accent-text hover:bg-beet-surface-high cursor-pointer transition-colors",
+                                        aria_disabled: off.map(|_| "true"),
+                                        class: "aria-disabled:opacity-40 aria-disabled:cursor-default hidden xl:inline-flex w-8 h-8 rounded-[8px] items-center justify-center text-beet-text-tertiary hover:text-beet-accent-text hover:bg-beet-surface-high cursor-pointer transition-colors",
                                         onclick: move |_| radio(SongDecision::Radio),
                                         IconRadio { size: 15 }
                                     }
@@ -1646,7 +1654,8 @@ pub fn StudioPlayerBar(
                                         r#type: "button",
                                         title: "{t.player_remove_from_library_shortcut()}",
                                         aria_label: "{t.player_remove_track_from_library_aria()}",
-                                        class: "hidden 2xl:inline-flex w-8 h-8 rounded-[8px] items-center justify-center text-beet-text-tertiary hover:text-beet-crimson-text hover:bg-beet-crimson-surface cursor-pointer transition-colors",
+                                        aria_disabled: off.map(|_| "true"),
+                                        class: "aria-disabled:opacity-40 aria-disabled:cursor-default hidden 2xl:inline-flex w-8 h-8 rounded-[8px] items-center justify-center text-beet-text-tertiary hover:text-beet-crimson-text hover:bg-beet-crimson-surface cursor-pointer transition-colors",
                                         onclick: move |_| remove(SongDecision::Remove),
                                         IconTrash2 { size: 15 }
                                     }
@@ -1688,7 +1697,8 @@ pub fn StudioPlayerBar(
                         aria_label: "{t.player_previous_track()}",
                         title: "{t.player_previous_shortcut()}",
                         disabled: !has_track,
-                        class: "min-w-[36px] min-h-[36px] md:min-w-[32px] md:min-h-[32px] w-9 h-9 md:w-8 md:h-8 rounded-[8px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
+                        aria_disabled: away.then_some("true"),
+                        class: "aria-disabled:opacity-40 aria-disabled:cursor-default min-w-[36px] min-h-[36px] md:min-w-[32px] md:min-h-[32px] w-9 h-9 md:w-8 md:h-8 rounded-[8px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
                         onclick: move |_| player.previous(),
                         IconSkipBack { size: 16 }
                     }
@@ -1701,6 +1711,7 @@ pub fn StudioPlayerBar(
                         icon: 17,
                         tooltip: t.player_play_pause_shortcut(),
                         disabled: !has_track && state.queue.is_empty(),
+                        away,
                         class: if action_beside_song {
                             "min-w-[40px] min-h-[40px] w-10 h-10 invisible"
                         } else {
@@ -1715,8 +1726,9 @@ pub fn StudioPlayerBar(
                         r#type: "button",
                         aria_label: "{t.player_next_track()}",
                         title: "{t.player_next_shortcut()}",
-                        disabled: !has_track || away,
-                        class: "min-w-[36px] min-h-[36px] md:min-w-[32px] md:min-h-[32px] w-9 h-9 md:w-8 md:h-8 rounded-[8px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
+                        disabled: !has_track,
+                        aria_disabled: away.then_some("true"),
+                        class: "aria-disabled:opacity-40 aria-disabled:cursor-default min-w-[36px] min-h-[36px] md:min-w-[32px] md:min-h-[32px] w-9 h-9 md:w-8 md:h-8 rounded-[8px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
                         onclick: move |_| player.next(),
                         IconSkipForward { size: 16 }
                     }
@@ -2091,17 +2103,16 @@ mod tests {
         dioxus_ssr::render(&dom)
     }
 
+    type Heard = Rc<RefCell<Vec<String>>>;
+
     /// The bar and the full player while a TV plays a song that waits in Discovery.
-    fn render_controlled(away: bool, dropped: &'static str) -> String {
+    fn controlled(away: bool, dropped: &'static str) -> (VirtualDom, Vec<ElementId>, Heard) {
+        let heard = Heard::default();
         let mut dom = VirtualDom::new_with_props(
-            |(away, dropped): (bool, &'static str)| {
+            |(away, dropped, heard): (bool, &'static str, Heard)| {
                 let state = use_signal(|| {
                     let mut s = crate::PlayerState::default();
-                    s.current_track = Some(PlayerTrack {
-                        id: "song".into(),
-                        is_discovery: true,
-                        ..Default::default()
-                    });
+                    s.current_track = Some(pick("song"));
                     s.remote_device_id = Some("tv".into());
                     s.remote_device_name = Some("Living room".into());
                     s.remote_away = away;
@@ -2119,23 +2130,33 @@ mod tests {
                     };
                     waiting.write().hide(item, crate::Removal::Drop)
                 });
+                let (decided, rated) = (heard.clone(), heard.clone());
                 use_context_provider(|| {
-                    crate::PlayerContext::new(state, pos, dur, offline, Callback::new(|_| {}))
+                    let sent = Callback::new(move |cmd: crate::PlayerCommand| {
+                        heard.borrow_mut().push(format!("{cmd:?}"));
+                    });
+                    crate::PlayerContext::new(state, pos, dur, offline, sent)
                 });
                 rsx! {
                     StudioPlayerBar {
                         active_drawer_tab: None,
                         on_toggle_drawer: |_| {},
-                        on_decide: |_| {},
-                        on_rate: |_| {},
+                        on_decide: move |(_, decision): (PlayerTrack, SongDecision)| {
+                            decided.borrow_mut().push(format!("{decision:?}"));
+                        },
+                        on_rate: move |(_, stars): (PlayerTrack, u8)| rated.borrow_mut().push(format!("{stars} stars")),
                         initial_mobile_sheet_open: true,
                     }
                 }
             },
-            (away, dropped),
+            (away, dropped, heard.clone()),
         );
-        dom.rebuild_in_place();
-        dioxus_ssr::render(&dom)
+        let buttons = testing::listeners(&mut dom, "click");
+        (dom, buttons, heard)
+    }
+
+    fn render_controlled(away: bool, dropped: &'static str) -> String {
+        dioxus_ssr::render(&controlled(away, dropped).0)
     }
 
     type Asked = Rc<RefCell<Vec<(String, SongDecision)>>>;
@@ -2298,34 +2319,67 @@ mod tests {
 
     #[test]
     fn while_the_controlled_device_is_away_every_button_stays_in_its_place_and_is_off() {
-        let tags = |html: &str| {
-            let mut tags: Vec<String> = html
-                .split("<button")
+        /// The names of the buttons in the order of the page, and whether they are off.
+        fn buttons(html: &str) -> Vec<(String, bool)> {
+            html.split("<button")
                 .skip(1)
-                .map(|rest| rest.split_once('>').unwrap().0.to_string())
-                .collect();
-            tags.sort();
-            tags
-        };
-        let is_off = |tag: &str| tag.contains("aria-disabled=\"true\"") || tag.contains("disabled=true");
-        let label = |tag: &str| tag.split("aria-label=\"").nth(1).and_then(|r| r.split('"').next()).map(str::to_string);
+                .map(|button| {
+                    let (tag, inside) = button.split_once('>').unwrap();
+                    assert!(!tag.contains(" disabled=true"), "it would lose the focus: {tag}");
+                    let name = match tag.split_once("aria-label=\"") {
+                        Some((_, rest)) => rest.split_once('"').unwrap().0,
+                        None => inside.split_once("</button>").unwrap().0,
+                    };
+                    (name.to_string(), tag.contains("aria-disabled=\"true\""))
+                })
+                .collect()
+        }
         let (here, away) = (render_controlled(false, "-"), render_controlled(true, "-"));
-
-        let labels = |html: &str| tags(html).iter().filter_map(|tag| label(tag)).collect::<Vec<_>>().len();
-        assert_eq!(tags(&here).len(), tags(&away).len(), "no button comes or goes");
-        assert_eq!(labels(&here), labels(&away));
-
         assert!(!here.contains("Reconnecting to"));
         assert!(away.contains("Reconnecting to Living room…"));
-        for word in ["Drop", "Keep", "Next track", "Rate 3"] {
-            let named = |html: &str| -> Vec<String> {
-                tags(html).into_iter().filter(|tag| label(tag).is_some_and(|l| l.contains(word))).collect()
-            };
-            let (before, now) = (named(&here), named(&away));
-            assert!(!now.is_empty(), "{word} is shown");
-            assert_eq!(before.len(), now.len(), "{word}");
-            assert!(before.iter().all(|tag| !is_off(tag)), "{word}: {before:?}");
-            assert!(now.iter().all(|tag| is_off(tag)), "{word}: {now:?}");
+
+        let (before, now) = (buttons(&here), buttons(&away));
+        let names = |buttons: &[(String, bool)]| {
+            buttons.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(names(&before), names(&now));
+        assert_eq!(before.iter().filter(|(_, off)| *off).count(), 0, "{before:?}");
+        let mut off: Vec<_> = now.into_iter().filter_map(|(name, off)| off.then_some(name)).collect();
+        off.sort();
+        off.dedup();
+        let fades = |word: &str| off.iter().any(|name| name.contains(word));
+        for word in ["Drop", "keep", "Keep", "Rate", "3", "Previous", "Play", "Next"] {
+            assert!(fades(word), "{word}: {off:?}");
+        }
+        for word in ["Lyrics", "Queue", "Devices", "Local", "Volume", "Mute"] {
+            assert!(!fades(word), "{word}: {off:?}");
+        }
+    }
+
+    #[test]
+    fn a_press_is_answered_while_the_device_is_away_and_not_for_a_song_that_leaves() {
+        let presses = |away: bool, dropped: &'static str| -> Vec<String> {
+            (0..controlled(away, dropped).1.len())
+                .flat_map(|at| {
+                    let (mut dom, buttons, heard) = controlled(away, dropped);
+                    testing::click(&mut dom, buttons[at]);
+                    heard.take()
+                })
+                .collect()
+        };
+        let here = presses(false, "-");
+        for (word, times) in [("Drop", 3), ("Keep", 3), ("Previous", 2), ("TogglePlayPause", 3), ("Next", 2), ("3 stars", 1)] {
+            assert_eq!(here.iter().filter(|heard| *heard == word).count(), times, "{word}: {here:?}");
+        }
+        // The star of the wide bar opens its five stars only while they can be chosen.
+        let mut away = presses(true, "-");
+        let star = away.iter().position(|heard| heard == "0 stars").expect("the star answers");
+        away.remove(star);
+        assert_eq!(away, here);
+
+        let leaving = presses(false, "song");
+        for word in ["Drop", "Keep", "FavoriteAndKeep", "3 stars", "0 stars"] {
+            assert!(!leaving.iter().any(|heard| heard == word), "{word}: {leaving:?}");
         }
     }
 

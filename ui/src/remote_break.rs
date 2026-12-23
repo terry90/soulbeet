@@ -3,7 +3,7 @@
 use dioxus::prelude::ReadableExt;
 use shared::client::{ConnectDevice, PlaybackSnapshot};
 
-use crate::{PlayerCommand, PlayerContext, PlayerState, PlayerTrack};
+use crate::{song_ids, PlayerCommand, PlayerContext, PlayerState, PlayerTrack};
 
 /// Clients try again after 30 seconds at the latest, so a device that comes back is here in time.
 pub const DEVICE_RETURNS_WITHIN_MS: u64 = 60_000;
@@ -129,14 +129,26 @@ impl PlayerCommand {
     }
 }
 
+impl PlayerState {
+    /// The song stands in the queue of a device this app waits for: nothing can be decided then.
+    pub fn waits_for_device_of(&self, ids: &[String]) -> bool {
+        self.remote_away
+            && ids.iter().any(|id| {
+                self.current_track.as_ref().is_some_and(|current| current.id == *id)
+                    || !self.copies_of(id).is_empty()
+            })
+    }
+}
+
 impl PlayerContext {
-    /// The device this app waits for, if the song stands in its queue: nothing can be decided then.
+    /// The name of that device.
     pub fn waits_for_device_of(&self, track: &PlayerTrack) -> Option<String> {
         let state = self.state_signal();
         let state = state.peek();
-        let there = state.current_track.as_ref().is_some_and(|current| current.id == track.id)
-            || !state.copies_of(&track.id).is_empty();
-        (state.remote_away && there).then(|| state.remote_device_name.clone().unwrap_or_default())
+        let ids = song_ids(track.discovery_track_id.as_deref(), &track.id);
+        state
+            .waits_for_device_of(&ids)
+            .then(|| state.remote_device_name.clone().unwrap_or_default())
     }
 }
 

@@ -107,7 +107,7 @@ import org.soulbeet.app.MainViewModel
 import org.soulbeet.app.PlaybackOrigin
 import org.soulbeet.app.R
 import org.soulbeet.app.data.DiscoverStudioMode
-import org.soulbeet.app.isDecisionOff
+import org.soulbeet.app.decisionsOff
 import org.soulbeet.app.playingSong
 import org.soulbeet.app.ui.components.DecisionSize
 import org.soulbeet.app.ui.components.DiscoveryCurationRow
@@ -134,6 +134,7 @@ import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.UndoNoticeBar
 import org.soulbeet.app.ui.components.hidesSongTools
 import org.soulbeet.app.ui.components.playControl
+import org.soulbeet.app.ui.components.switchedOff
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.app.ui.screens.AddToPlaylistSheet
 import org.soulbeet.app.ui.screens.AlbumEditionsSheet
@@ -1583,6 +1584,7 @@ internal fun MiniPlayer(
                     device = controlledDevice,
                     playing = pb.isPlaying,
                     away = state.awayDevice != null,
+                    announce = !state.showNowPlayingSheet,
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable(interactionSource = devices, indication = null, role = Role.Button, onClick = onOpenConnect)
@@ -1724,7 +1726,7 @@ internal fun MiniPlayer(
                         song = song,
                         size = DecisionSize.CIRCLES,
                         modifier = Modifier.leavesItsPlaceEmpty(notice.hidesSongTools),
-                        off = state.isDecisionOff(song),
+                        off = state.decisionsOff.of(song),
                         keepsRoom = showConnect,
                         reachesUp = 4.dp,
                         quietHeart = MiniPlayerSecondary,
@@ -1735,6 +1737,7 @@ internal fun MiniPlayer(
                 val play = playControl(notice, pb.title, showPause)
                 MiniPlayerButton(
                     rowActive = rowActive,
+                    modifier = Modifier.switchedOff(state.awayDevice != null),
                     enabled = play.enabled,
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)

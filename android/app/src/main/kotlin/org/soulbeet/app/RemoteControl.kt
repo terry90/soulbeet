@@ -14,14 +14,14 @@ import org.soulbeet.media.SoulbeetMediaRepository
 /** How long a controlled device may be gone while this phone is connected. */
 internal const val DEVICE_RETURNS_WITHIN_MS = 60_000L
 
-/**
- * Nothing can be decided about the song: the device it plays on is away, or it was dropped and that
- * device shows it until it has heard of it.
- */
-internal fun AppUiState.isDecisionOff(song: DecisionSong): Boolean =
-    droppedThere?.let { it in song.ids } == true ||
-        removals.any { waiting -> waiting.ids.any { it in song.ids } } ||
-        waitsForDeviceOf(song.ids)
+/** The songs nothing can be decided about now. */
+internal val AppUiState.decisionsOff: DecisionsOff
+    get() = DecisionsOff(
+        leaving = removals.flatMapTo(HashSet()) { it.ids } + setOfNotNull(droppedThere),
+        away = awayDevice?.snapshot?.songIds.orEmpty(),
+    )
+
+internal fun AppUiState.isDecisionOff(song: DecisionSong): Boolean = decisionsOff.of(song) != null
 
 /** The controlled device still shows a song that is dropped for good. */
 internal fun AppUiState.afterDrop(songId: String): AppUiState =
@@ -74,10 +74,10 @@ internal fun FfiPlaybackSnapshot.removalsOf(vararg songIds: String): List<FfiCon
 internal class TakenThere(val device: FfiConnectDevice, val copies: Int, val sent: Deferred<Boolean>)
 
 /** The song stands in the queue of a device that cannot be reached. */
-internal fun AppUiState.waitsForDeviceOf(ids: Set<String>): Boolean {
-    val shown = awayDevice?.snapshot ?: return false
-    return shown.songId in ids || shown.queueSongIds.any { it in ids } || shown.queueTracks.any { it.songId in ids }
-}
+internal fun AppUiState.waitsForDeviceOf(ids: Set<String>): Boolean = ids.any { it in decisionsOff.away }
+
+private val FfiPlaybackSnapshot.songIds: Set<String>
+    get() = setOfNotNull(songId) + queueSongIds + queueTracks.map { it.songId }
 
 internal fun FfiConnectState?.shows(deviceId: String?): Boolean =
     this != null && connected && devices.any { it.deviceId == deviceId }

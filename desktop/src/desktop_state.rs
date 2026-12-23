@@ -655,9 +655,10 @@ fn has_song(track: &PlayerTrack) -> bool {
 pub struct MiniPlayerSnapshot {
     pub preview_can_count: Option<bool>,
     pub current_track: Option<PlayerTrack>,
-    /// Nothing can be decided: the song is leaving, or its device cannot be reached.
-    pub off: bool,
-    /// The controlled device cannot be reached.
+    pub off: Option<ui::DecisionOff>,
+    /// The name of the controlled device.
+    pub device: Option<String>,
+    /// It cannot be reached.
     pub away: bool,
     pub status: PlaybackStatus,
     pub notice: Option<ui::PlaybackNotice>,
@@ -3437,11 +3438,13 @@ impl DesktopStudio {
             } else {
                 None
             },
-            off: st.remote_away
-                || st
-                    .current_track
-                    .as_ref()
-                    .is_some_and(|track| self.pending_drops.peek().waits(&track.into())),
+            off: match &st.current_track {
+                Some(track) if self.pending_drops.peek().waits(&track.into()) => {
+                    Some(ui::DecisionOff::Leaving)
+                }
+                _ => st.remote_away.then_some(ui::DecisionOff::Away),
+            },
+            device: st.remote_device_name.clone(),
             away: st.remote_away,
             current_track: st.current_track.clone(),
             status: st.status.clone(),

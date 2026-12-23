@@ -12,6 +12,8 @@ use crate::{
     IconLoader, IconRadio, IconThumbsDown, IconTrash2, SongDecision, WordForm,
 };
 
+use super::{use_decision_off, DecisionOff};
+
 /// How long "Kept" stands in the place of Keep.
 const KEPT_MS: u32 = 2_000;
 /// A second press of a double tap, on a place that has just begun to do something else.
@@ -280,11 +282,12 @@ pub fn DiscoveryDecision(
     /// The song that plays: the tooltips name its keys.
     #[props(default)]
     shortcuts: bool,
-    /// Nothing can be decided now. The buttons stay in their places.
+    /// Only for a window without a player of its own.
     #[props(default)]
-    off: bool,
+    off: Option<DecisionOff>,
     #[props(default)] class: String,
 ) -> Element {
+    let off = use_decision_off(song.ids.clone()).or(off);
     let decisions = use_hook(try_consume_context::<Decisions>);
     let mut shown = use_hook(|| CopyValue::new(Shown::default()));
     let mut told = use_signal(|| 0u32);
@@ -347,7 +350,7 @@ fn DecisionButtons(
     on_decide: EventHandler<SongDecision>,
     #[props(default)] keeps_room: bool,
     #[props(default)] shortcuts: bool,
-    #[props(default)] off: bool,
+    #[props(default)] off: Option<DecisionOff>,
     #[props(default)] class: String,
 ) -> Element {
     let t = use_i18n();
@@ -388,11 +391,11 @@ fn DecisionButtons(
 
     let press = use_callback({
         let song = song.clone();
-        move |(at, face, off): (usize, Face, bool)| {
+        move |(at, face, quiet): (usize, Face, bool)| {
             let counts = pressed_on.counts_for(&song);
             let now = monotonic_ms();
             let before = std::mem::replace(&mut last_press.write()[at], now);
-            let Some(decision) = face.decision().filter(|_| !off) else {
+            let Some(decision) = face.decision().filter(|_| !quiet) else {
                 return;
             };
             if !counts
@@ -439,9 +442,10 @@ fn DecisionButtons(
                     {
                         let busy = matches!(stage, DecisionStage::Saving(_))
                             && is_running(stage, face, faces);
-                        let off = off
-                            || matches!(stage, DecisionStage::Saving(_))
-                            || face == Face::Kept;
+                        let quiet = matches!(stage, DecisionStage::Saving(_))
+                            || face == Face::Kept
+                            || !DecisionOff::takes_a_press(off);
+                        let off = quiet || off.is_some();
                         let word = face.word(t);
                         let tooltip = match face.shortcut().filter(|_| shortcuts) {
                             Some(key) => format!("{word} ({key})"),
@@ -470,7 +474,7 @@ fn DecisionButtons(
                                 onblur: move |_| focus.set(Some((at, Some(monotonic_ms())))),
                                 onclick: move |evt: MouseEvent| {
                                     evt.stop_propagation();
-                                    press.call((at, face, off));
+                                    press.call((at, face, quiet));
                                 },
                                 Inside { face, size, form, busy, words: says }
                             }
@@ -981,13 +985,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn switched_off_the_buttons_stay_and_take_no_press() {
+    async fn switched_off_the_buttons_stay_and_only_a_device_that_is_away_answers_a_press() {
         let asked = Asked::default();
         let mut html = Vec::new();
-        for off in [false, true] {
+        for (off, asks) in [(None, 1), (Some(DecisionOff::Leaving), 0), (Some(DecisionOff::Away), 1)] {
             for size in SIZES {
                 let mut dom = VirtualDom::new_with_props(
-                    |(size, off, asked): (DecisionSize, bool, Asked)| {
+                    |(size, off, asked): (DecisionSize, Option<DecisionOff>, Asked)| {
                         use_decisions_provider();
                         rsx! {
                             LocaleProvider {
@@ -1006,14 +1010,15 @@ mod tests {
                 );
                 let buttons = testing::listeners(&mut dom, "click");
                 let drawn = dioxus_ssr::render(&dom);
-                assert_eq!(drawn.matches("aria-disabled=\"true\"").count(), if off { buttons.len() } else { 0 });
+                assert_eq!(drawn.matches("aria-disabled=\"true\"").count(), if off.is_some() { buttons.len() } else { 0 });
                 testing::click(&mut dom, buttons[0]);
-                assert_eq!(asked.take().len(), usize::from(!off), "{size:?}");
+                assert_eq!(asked.take().len(), asks, "{size:?} {off:?}");
                 html.push(tooltips(&drawn));
             }
         }
-        let (on, off) = html.split_at(SIZES.len());
-        assert_eq!(on, off, "the same buttons in the same places");
+        for off in html.chunks(SIZES.len()) {
+            assert_eq!(off, &html[..SIZES.len()], "the same buttons in the same places");
+        }
     }
 
     #[tokio::test(start_paused = true)]

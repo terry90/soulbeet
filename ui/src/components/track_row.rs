@@ -4,8 +4,8 @@ use shared::transfers::TransferProblem;
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 
 use crate::{
-    use_close_menu, DecisionSize, DecisionSong, DiscoveryDecision, IconChevronDown, IconChevronUp,
-    IconClock, IconDisc3, IconHeart, IconInfo, IconListMusic, IconListPlus, IconLoader, IconMusic,
+    use_close_menu, use_decision_off, DecisionOff, DecisionSize, DecisionSong, DiscoveryDecision,
+    IconChevronDown, IconChevronUp, IconClock, IconDisc3, IconHeart, IconInfo, IconListMusic, IconListPlus, IconLoader, IconMusic,
     IconPlay, IconPlus, IconRefreshCw, IconShare2, IconSlidersHorizontal, IconStar, IconTrash2,
     IconUser, IconWifiOff, MenuTone, PlayerTrack, SongDecision, StarStrip, StarStripSize, StudioMenuButton,
     StudioMenuDivider, StudioMenuItem,
@@ -271,7 +271,7 @@ pub fn TrackRow(
     #[props(default)] state: TrackRowState,
     #[props(default)] track_number: Option<u32>,
     #[props(default)] on_play: Option<EventHandler<()>>,
-    /// The song of a row that can wait for a decision, and what its buttons ask for.
+    /// The song of the row, and what its buttons ask for while it waits for a decision.
     #[props(default)]
     song: Option<DecisionSong>,
     #[props(default)] on_decide: Option<EventHandler<SongDecision>>,
@@ -299,6 +299,7 @@ pub fn TrackRow(
     let mut failed_art_url = use_signal(|| None::<String>);
     let menu_open = use_signal(|| false);
     let mut picked = use_hook(|| CopyValue::new(None::<Vec<String>>));
+    let off = use_decision_off(song.as_ref().map(|song| song.ids.clone()).unwrap_or_default());
     if matches!(state, TrackRowState::PendingDiscovery { .. }) {
         picked.set(song.as_ref().map(|song| song.ids.clone()));
     }
@@ -647,6 +648,8 @@ pub fn TrackRow(
                                         t.track_row_favorite_track_aria(&title)
                                     },
                                     title: if is_starred { t.player_unfavorite_track() } else { t.player_favorite_track() },
+                                    aria_disabled: off.map(|_| "true"),
+                                    class: "aria-disabled:opacity-40 aria-disabled:cursor-default",
                                     class: if is_starred {
                                         "min-w-[36px] min-h-[36px] w-[36px] h-[36px] sm:min-w-[32px] sm:min-h-[32px] sm:w-[32px] sm:h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-accent-text hover:bg-beet-accent-surface transition-colors duration-150 cursor-pointer"
                                     } else {
@@ -654,7 +657,9 @@ pub fn TrackRow(
                                     },
                                     onclick: move |evt| {
                                         evt.stop_propagation();
-                                        star_cb.call(!is_starred);
+                                        if DecisionOff::takes_a_press(off) {
+                                            star_cb.call(!is_starred);
+                                        }
                                     },
                                     IconHeart { size: 16, filled: is_starred }
                                 }
@@ -778,6 +783,7 @@ pub fn TrackRow(
                             RateInMenu {
                                 label: t.player_rate_track(&title),
                                 rating: current_rating,
+                                off,
                                 on_rate,
                             }
                         }),
@@ -898,7 +904,12 @@ pub fn TrackRow(
 
 /// The rating of a song, above the entries of its menu.
 #[component]
-fn RateInMenu(label: String, rating: u8, on_rate: EventHandler<u8>) -> Element {
+fn RateInMenu(
+    label: String,
+    rating: u8,
+    off: Option<DecisionOff>,
+    on_rate: EventHandler<u8>,
+) -> Element {
     let t = use_i18n();
     let close = use_close_menu();
     rsx! {
@@ -912,6 +923,7 @@ fn RateInMenu(label: String, rating: u8, on_rate: EventHandler<u8>) -> Element {
             StarStrip {
                 rating,
                 size: StarStripSize::Compact,
+                off,
                 on_rate: move |next| {
                     close.call(());
                     on_rate.call(next);
@@ -1238,6 +1250,54 @@ mod tests {
         for (discovery, decides) in [(true, false), (false, true), (false, false)] {
             let html = render(Row { discovery, decides });
             assert!(!html.contains("data-decision"), "{html}");
+        }
+    }
+
+    /// The rows of a list while the TV that plays "there" cannot be reached.
+    #[test]
+    fn the_buttons_of_a_song_are_off_in_every_list_while_its_device_is_away() {
+        let render = |id: &'static str, discovery: bool, away: bool| {
+            let mut dom = VirtualDom::new_with_props(
+                |(id, discovery, away): (&'static str, bool, bool)| {
+                    let state = use_signal(|| {
+                        let mut state = crate::PlayerState::default();
+                        let track = PlayerTrack { id: "there".into(), ..Default::default() };
+                        state.hydrate_restored_session(vec![track], 0, crate::PlaybackStatus::Playing);
+                        state.remote_device_id = Some("tv".into());
+                        state.remote_away = away;
+                        state
+                    });
+                    let (pos, dur) = (use_signal(|| 0.0), use_signal(|| 0.0));
+                    let offline = crate::use_offline_only_memo(state);
+                    use_context_provider(|| {
+                        crate::PlayerContext::new(state, pos, dur, offline, Callback::new(|_| {}))
+                    });
+                    let track = PlayerTrack { id: id.into(), is_discovery: discovery, ..Default::default() };
+                    rsx! {
+                        TrackRow {
+                            title: "Paper Cranes",
+                            artist: "Vela Norte",
+                            state: TrackRowState::of(&track, false),
+                            song: DecisionSong::from(&track),
+                            on_decide: |_| {},
+                            on_star: |_| {},
+                        }
+                    }
+                },
+                (id, discovery, away),
+            );
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom).matches("aria-disabled=\"true\"").count()
+        };
+        for (id, discovery, away, off) in [
+            ("there", true, true, 3),
+            ("there", false, true, 1),
+            ("there", true, false, 0),
+            ("there", false, false, 0),
+            ("another", true, true, 0),
+            ("another", false, true, 0),
+        ] {
+            assert_eq!(render(id, discovery, away), off, "{id} discovery {discovery} away {away}");
         }
     }
 

@@ -17,8 +17,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -42,6 +44,7 @@ internal fun PlaybackDeviceLabel(
     playing: Boolean,
     away: Boolean,
     modifier: Modifier = Modifier,
+    announce: Boolean = true,
 ) {
     val colors = LocalSoulbeetColors.current
     val waiting = stringResource(R.string.player_connect_reconnecting, device.name)
@@ -61,7 +64,11 @@ internal fun PlaybackDeviceLabel(
             tint = if (playing && !away) colors.leafText else colors.textSecondary,
             modifier = Modifier.size(16.dp),
         )
-        Box(Modifier.weight(1f, fill = false).clearAndSetSemantics { contentDescription = description }) {
+        val spoken = Modifier.clearAndSetSemantics {
+            contentDescription = description
+            if (away && announce) liveRegion = LiveRegionMode.Polite
+        }
+        Box(Modifier.weight(1f, fill = false).then(spoken)) {
             Text(
                 text = if (away) waiting else device.name,
                 style = LocalSoulbeetTypography.current.bodySm.copy(fontSize = 12.sp, lineHeight = 14.sp),

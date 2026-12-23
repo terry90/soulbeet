@@ -146,17 +146,34 @@ pub fn use_pending_drops() -> Signal<PendingDropQueue> {
     use_context_provider(|| waiting)
 }
 
-/// The song was dropped or deleted and its device plays on until it has heard of it. Reading it
-/// subscribes the component.
-fn is_leaving(track: &PlayerTrack) -> bool {
-    try_consume_context::<Signal<PendingDropQueue>>()
-        .is_some_and(|waiting| waiting.read().waits(&PendingDropItem::from(track)))
+/// Why nothing can be decided about a song now. Its buttons stay in their places and keep the
+/// focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecisionOff {
+    /// It was dropped or deleted, and its device plays on until it has heard of it.
+    Leaving,
+    /// Its device cannot be reached. A press is handed on all the same: the answer says so.
+    Away,
 }
 
-/// Nothing can be decided about the song of the player: it is leaving, or its device cannot be
-/// reached.
-pub(super) fn is_off(player: PlayerContext, track: &PlayerTrack) -> bool {
-    player.state_signal().read().remote_away || is_leaving(track)
+impl DecisionOff {
+    /// `off` as the buttons get it.
+    pub fn takes_a_press(off: Option<Self>) -> bool {
+        off != Some(Self::Leaving)
+    }
+}
+
+/// For a song with these ids, in the player or in any list.
+pub fn use_decision_off(ids: Vec<String>) -> Option<DecisionOff> {
+    let player = use_hook(try_consume_context::<PlayerContext>);
+    let waiting = use_hook(try_consume_context::<Signal<PendingDropQueue>>);
+    let off = use_memo(use_reactive((&ids,), move |(ids,)| {
+        if waiting.is_some_and(|waiting| ids.iter().any(|id| waiting.read().is_hidden(id))) {
+            return Some(DecisionOff::Leaving);
+        }
+        player?.state_signal().read().waits_for_device_of(&ids).then_some(DecisionOff::Away)
+    }));
+    off()
 }
 
 /// The device another client controls, as far as one of its songs is concerned.
