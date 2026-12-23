@@ -131,6 +131,7 @@ fn app(first: Case) -> Element {
             },
             on_rename: move |name| note(format!("rename {name}")),
             on_open_status: move |()| note("status".into()),
+            on_go_online: move |()| note("go online".into()),
             on_close: move |()| note("close".into()),
         }
     }
@@ -311,8 +312,11 @@ fn there_is_always_a_way_back_also_without_a_connection() {
     assert!(sheet.ids().is_empty());
     sheet.press_on("Service status");
     assert_eq!(done(), ["status"]);
-    let offline = Sheet::new(Case { devices: Vec::new(), offline: true, ..Case::default() }).html();
-    assert!(offline.contains("Offline mode is on") && !offline.contains("Service status"), "{offline}");
+    let mut sheet = Sheet::new(Case { devices: Vec::new(), offline: true, ..Case::default() });
+    let html = sheet.html();
+    assert!(html.contains("Offline only") && !html.contains("Service status"), "{html}");
+    sheet.press_on("Go online");
+    assert_eq!(done(), ["go online"]);
 }
 
 #[test]

@@ -152,7 +152,7 @@
   "settings.desktop.activity.sync_changes": "Синхронизировать",
   "settings.desktop.activity.sync_unfinished": "Последняя синхронизация не завершилась. Повторите позже.",
   "settings.desktop.activity.connect_transfers_hint": "Подключите сервер Soulbeet в Настройках, чтобы отслеживать загрузки и выбирать релизы.",
-  "settings.desktop.activity.offline_transfers_hint": "Включён режим «Только офлайн». Вернитесь в сеть, чтобы видеть загрузки сервера.",
+  "settings.desktop.activity.offline_transfers_hint": "Выйдите в сеть, чтобы увидеть свои загрузки.",
   "settings.desktop.activity.match_picker_title": "Подбор релиза",
   "settings.desktop.activity.match_picker_desc": "Выберите подходящий релиз для точного тегирования и сортировки или оставьте текущие теги файлов.",
   "settings.desktop.activity.no_candidates": "Автоматические совпадения не найдены. Вставьте ссылку/ID MusicBrainz ниже или выберите «Импортировать с текущими тегами».",

@@ -109,6 +109,7 @@ class DevicesSheetTest {
             stay = { asked += "stay" },
             rename = { asked += "name $it" },
             reconnect = { asked += "reconnect" },
+            goOnline = { asked += "go online" },
         )
         compose.setContent {
             SoulbeetTheme { DevicesSheet(state.value, move.value, question.value, "test", actions, { closed++ }, {}) }
@@ -228,9 +229,10 @@ class DevicesSheetTest {
         says("Your music keeps playing here.")
         row("Reconnect").assertHeightIsAtLeast(48.dp).performClick()
         turn { state.value = here.copy(config = here.config.copy(offlineOnly = true)) }
-        says("Offline mode is on")
+        says("Offline only")
+        row("Go online").assertHeightIsAtLeast(48.dp).performClick()
         compose.onNodeWithText("Kitchen").assertDoesNotExist()
-        compose.runOnIdle { assertEquals(listOf("reconnect"), asked) }
+        compose.runOnIdle { assertEquals(listOf("reconnect", "go online"), asked) }
     }
 
     @Test

@@ -696,6 +696,7 @@ fn DesktopShell() -> Element {
                     settings_target.set(Some(SettingsTarget::Account));
                     studio.active_section.set(StudioNavSection::Settings);
                 },
+                on_go_online: move |()| player.set_offline_only(false),
                 on_rename_device: Some(EventHandler::new(move |name| {
                     studio.rename_connect_device(name);
                 })),

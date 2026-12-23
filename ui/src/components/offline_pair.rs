@@ -7,11 +7,11 @@ use dioxus::prelude::*;
 use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::components::simple::focus_script;
-use crate::{IconCloudOff, IconLoader, FOCUS_RING};
+use crate::{IconCloudOff, IconLoader, ListMessage, FOCUS_RING};
 
 /// The id of the name of the section in the top bar. It takes the keyboard focus from Go online,
 /// which is gone once the app is online.
-pub(crate) const SECTION_TITLE: &str = "section-title";
+pub const SECTION_TITLE: &str = "section-title";
 
 const WORDS: &str = "text-[13px] font-semibold text-beet-gold";
 const PILL: &str = "h-[32px] rounded-full border px-[11px] text-[13px] font-semibold whitespace-nowrap";
@@ -83,6 +83,30 @@ pub(crate) fn OfflineSlot(shown: OfflineShown, on_go_online: Option<EventHandler
                     GoOnline { going: shown == OfflineShown::GoingOnline, on_go_online }
                 }
             }
+        }
+    }
+}
+
+/// In place of what only the server has, while Offline only is on.
+#[component]
+pub fn OfflineMessage(
+    #[props(into)] line: String,
+    on_go_online: EventHandler<()>,
+    /// The id of what takes the keyboard focus once the app is online.
+    #[props(default = SECTION_TITLE)]
+    then_focus: &'static str,
+) -> Element {
+    let t = use_i18n();
+    rsx! {
+        ListMessage {
+            icon: rsx! {
+                IconCloudOff { size: 28 }
+            },
+            title: t.modal_offline_only(),
+            line,
+            action: t.player_go_online().to_string(),
+            on_action: on_go_online,
+            then_focus,
         }
     }
 }

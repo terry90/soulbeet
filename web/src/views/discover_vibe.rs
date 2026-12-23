@@ -268,6 +268,7 @@ pub(super) fn WebLivingMixesView() -> Element {
             is_admin: auth.is_admin(),
             current_user_id: auth.user_id(),
             offline_mode: player.offline_only(),
+            on_go_online: move |()| player.set_offline_only(false),
             toggling_slug: toggling_slug(),
             mutating: mutating(),
             mutation_error: mutation_error(),
@@ -322,6 +323,7 @@ pub(super) fn WebYourSoundView() -> Element {
             loading,
             error,
             offline_mode: player.offline_only(),
+            on_go_online: move |()| player.set_offline_only(false),
             cover_mode: CoverArtMode::Web,
             on_retry: move |_| refresh_tick += 1,
             on_open_play_a_mood: move |filter| {

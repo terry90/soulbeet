@@ -2561,7 +2561,7 @@ class MainViewModel @JvmOverloads constructor(
                 contextualMixes = nextMixes,
                 selectedMixDetail = syncSelectedMixDetail(state.selectedMixDetail, nextMixes),
                 hasLoadedDiscoveryMeta = if (next) true else state.hasLoadedDiscoveryMeta,
-                hasLoadedCultureProfile = if (next) true else state.hasLoadedCultureProfile,
+                hasLoadedCultureProfile = next || state.cultureProfile != null,
                 isRefreshingDiscovery = if (next) false else state.isRefreshingDiscovery,
                 steeringInFlight = if (next) false else state.steeringInFlight,
                 connectState = if (next) null else state.connectState,
@@ -6872,7 +6872,7 @@ class MainViewModel @JvmOverloads constructor(
             )
 
             val preview = if (cfg.offlineOnly || !cfg.isConfigured) {
-                fallback(R.string.android_sound_offline_title)
+                fallback(R.string.modal_offline_only)
             } else {
                 apiClient.fetchGuardPreview(cfg, songId, title, artist).getOrElse {
                     fallback(R.string.android_guard_check_failed)

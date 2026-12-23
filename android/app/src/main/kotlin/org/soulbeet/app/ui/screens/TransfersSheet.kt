@@ -48,10 +48,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.R
+import org.soulbeet.app.data.OfflineShown
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.FloatingNotice
+import org.soulbeet.app.ui.components.OfflineMessage
 import org.soulbeet.app.ui.components.SheetContent
 import org.soulbeet.app.UiNotice
 import org.soulbeet.core.FfiImportChoice
@@ -77,6 +79,7 @@ fun TransfersSheet(
     onCloseMatchPicker: () -> Unit,
     onResolveImportChoice: (item: String, choice: FfiImportChoice) -> Unit,
     onReconnect: () -> Unit = {},
+    onGoOnline: () -> Unit = {},
     notice: UiNotice? = state.notice,
     onDismissNotice: () -> Unit = {},
 ) {
@@ -180,10 +183,9 @@ fun TransfersSheet(
                 }
 
                 when {
-                    state.config.offlineOnly -> {
-                        EmptyTransfersCard(
-                            title = stringResource(R.string.android_common_offline_only_mode),
-                            subtitle = stringResource(R.string.android_transfers_offline_sub),
+                    state.offlineShown != OfflineShown.ONLINE -> {
+                        OfflineMessage(
+                            stringResource(R.string.android_transfers_offline_sub), state.offlineShown, onGoOnline,
                         )
                     }
 

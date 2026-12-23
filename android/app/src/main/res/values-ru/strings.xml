@@ -123,7 +123,7 @@
     <string name="android_discover_syncing_tracks">Синхронизация треков обзора...</string>
     <string name="android_discover_taste_error">Не удалось загрузить настройки вкуса и погоды.</string>
     <string name="android_discover_taste_loading">Загрузка настроек вкуса и погоды...</string>
-    <string name="android_discover_taste_offline">Настройки вкуса и погоды недоступны в режиме офлайн.</string>
+    <string name="android_discover_taste_offline">Выйдите в сеть, чтобы изменить вкус и погоду.</string>
     <string name="android_discover_taste_split">%1$s %2$s%% · %3$s %4$s%%</string>
     <string name="android_discover_taste_subtitle">Настройте музыкальный баланс и погодные миксы</string>
     <string name="android_discover_taste_weather">Вкус и погода</string>
@@ -252,7 +252,7 @@
     <string name="android_living_empty_title">Личных миксов пока нет</string>
     <string name="android_living_loading">Загрузка живых миксов...</string>
     <string name="android_living_new_mix">Новый микс</string>
-    <string name="android_living_offline">Включён режим офлайн. Подключитесь к серверу для управления живыми миксами.</string>
+    <string name="android_living_offline">Выйдите в сеть, чтобы менять живые миксы.</string>
     <string name="android_living_open_mood">Открыть «Под настроение»</string>
     <string name="android_living_personal_heading">Ваши личные миксы</string>
     <string name="android_living_status_active">АКТИВЕН</string>
@@ -787,8 +787,7 @@
     <string name="android_sound_listening_style">Стиль прослушивания</string>
     <string name="android_sound_loading">Собираем «Ваш звук»...</string>
     <string name="android_sound_mix_btn">Микс</string>
-    <string name="android_sound_offline_body">Подключитесь к серверу, чтобы увидеть портрет прослушиваний, растущих исполнителей и любимые эпохи.</string>
-    <string name="android_sound_offline_title">Включён режим офлайн</string>
+    <string name="android_sound_offline_body">Выйдите в сеть, чтобы увидеть свой музыкальный портрет.</string>
     <string name="android_sound_rising_artists">Набирают обороты</string>
     <string name="android_sound_rising_sub">Быстрее всех растут в ваших прослушиваниях</string>
     <string name="android_sound_signature_sounds">Характерные стили</string>
@@ -830,7 +829,7 @@
     <string name="android_transfers_matched_tracks">%1$s/%2$s треков</string>
     <string name="android_transfers_mb_placeholder">Ссылка или ID MusicBrainz</string>
     <string name="android_transfers_no_auto_matches">Автоматические совпадения не найдены. Вставьте ссылку/ID MusicBrainz ниже или выберите «Импортировать с текущими тегами».</string>
-    <string name="android_transfers_offline_sub">Выйдите в сеть, чтобы видеть активные загрузки и проверять совпадения.</string>
+    <string name="android_transfers_offline_sub">Выйдите в сеть, чтобы увидеть свои загрузки.</string>
     <string name="android_transfers_reconnect">Переподключить</string>
     <string name="android_transfers_title">Загрузки</string>
     <string name="android_tv_connect_unavailable">Soulbeet Connect недоступен. Подключаемся заново…</string>
@@ -1144,8 +1143,8 @@
     <string name="player_devices_none_hint">Откройте Soulbeet на телефоне, компьютере или ТВ с тем же аккаунтом. Устройство появится здесь.</string>
     <string name="player_devices_nothing">Ничего не играет</string>
     <string name="player_devices_nothing_here">Здесь ничего не играет</string>
-    <string name="player_devices_offline">Включён режим офлайн</string>
-    <string name="player_devices_offline_hint">Выключите его в настройках, чтобы увидеть устройства.</string>
+    <string name="player_devices_offline">Только офлайн</string>
+    <string name="player_devices_offline_hint">Выйдите в сеть, чтобы увидеть свои устройства.</string>
     <string name="player_devices_own_queue">Своя очередь</string>
     <string name="player_devices_paused_at_this_phone">Пауза на этом телефоне на %1$s</string>
     <string name="player_devices_paused_moment">Здесь ненадолго на паузе</string>
@@ -1582,6 +1581,7 @@
     <string name="settings_link_device_too_many">Слишком много кодов за короткое время. Теперь можно повторить.</string>
     <string name="settings_link_device_too_many_wait">Слишком много кодов за короткое время. Повторить можно через %1$s.</string>
     <string name="settings_link_device_waiting">Ждём ваше устройство</string>
+    <string name="settings_navidrome_creds_connecting">Подключение...</string>
     <string name="settings_queue_summary">Добавлять %1$s, когда останется %2$s</string>
     <string name="settings_save">Сохранить</string>
     <string name="settings_scope_account">Ваш аккаунт</string>

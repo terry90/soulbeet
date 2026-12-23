@@ -511,6 +511,7 @@ private fun MainStudioShell(
                     onOpenMix = viewModel::openMixDetail,
                     onPlayMix = viewModel::playContextualMix,
                     onRefreshDiscover = viewModel::refreshDiscoverNow,
+                    onGoOnline = { viewModel.setOfflineOnly(false) },
                     onPreviewTriageCard = viewModel::playTriageFrom,
                     onOpenCultureEditor = { viewModel.setShowCultureEditor(true) },
                     onDismissCultureEditor = { viewModel.setShowCultureEditor(false) },
@@ -731,6 +732,7 @@ private fun MainStudioShell(
                     stay = viewModel::keepMusicHere,
                     rename = viewModel::renameConnectDevice,
                     reconnect = { viewModel.reconnectConnect(force = true) },
+                    goOnline = { viewModel.setOfflineOnly(false) },
                 )
             },
             onDismiss = { viewModel.setShowConnectSheet(false) },
@@ -753,6 +755,7 @@ private fun MainStudioShell(
             onCloseMatchPicker = viewModel::closeMatchPicker,
             onResolveImportChoice = viewModel::resolveImportChoice,
             onReconnect = viewModel::reconnectTransfers,
+            onGoOnline = { viewModel.setOfflineOnly(false) },
             notice = state.notice,
             onDismissNotice = viewModel::dismissNotice,
         )

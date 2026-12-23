@@ -2475,12 +2475,6 @@
     "context": "Compact Mix CTA button in Your Sound header",
     "android": "app"
   },
-  "android_sound_offline_title": {
-    "slot": "android_empty_state",
-    "max_chars": 32,
-    "context": "Your Sound offline title",
-    "android": "app"
-  },
   "android_sound_offline_body": {
     "slot": "android_subtitle",
     "max_chars": 112,

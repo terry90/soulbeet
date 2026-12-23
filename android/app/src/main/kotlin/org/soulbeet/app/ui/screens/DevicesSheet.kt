@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
@@ -89,6 +90,7 @@ import org.soulbeet.app.MusicPlace
 import org.soulbeet.app.MusicThere
 import org.soulbeet.app.PlaceMark
 import org.soulbeet.app.R
+import org.soulbeet.app.data.OfflineShown
 import org.soulbeet.app.elsewhere
 import org.soulbeet.app.givesWay
 import org.soulbeet.app.inOrderOfArrival
@@ -105,6 +107,7 @@ import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.DotsMenu
 import org.soulbeet.app.ui.components.FloatingNotice
+import org.soulbeet.app.ui.components.GoOnlineWords
 import org.soulbeet.app.ui.components.MenuEntry
 import org.soulbeet.app.ui.components.PressPlace
 import org.soulbeet.app.ui.components.SeamLightBar
@@ -144,6 +147,7 @@ internal class DeviceActions(
     val stay: () -> Unit,
     val rename: (String) -> Unit,
     val reconnect: () -> Unit,
+    val goOnline: () -> Unit,
 )
 
 /** A device in the list. A row keeps its place until Devices closes. */
@@ -253,7 +257,7 @@ internal fun DevicesContent(
     val place = state.musicPlace(res, move, names)
     val none = when {
         online.any { it.deviceId != config.deviceId } -> null
-        config.offlineOnly -> NoDevices.OFFLINE
+        state.offlineShown != OfflineShown.ONLINE -> NoDevices.OFFLINE
         connect != null -> NoDevices.NONE
         state.isConnectingConnectWs || state.connectState?.connected == true -> NoDevices.LOOKING
         else -> NoDevices.UNREACHABLE
@@ -343,7 +347,7 @@ internal fun DevicesContent(
                         actions = actions,
                     )
                 }
-                if (none != null) NoDevicesRow(none, elsewhere == null && shown.isPlaying, actions.reconnect)
+                if (none != null) NoDevicesRow(none, elsewhere == null && shown.isPlaying, state.offlineShown, actions.reconnect, actions.goOnline)
             }
         }
     }
@@ -948,7 +952,13 @@ private fun Choice(coverArtId: String?, artAuthority: String, title: String, wor
 private enum class NoDevices { LOOKING, UNREACHABLE, OFFLINE, NONE }
 
 @Composable
-private fun NoDevicesRow(none: NoDevices, musicStays: Boolean, onReconnect: () -> Unit) {
+private fun NoDevicesRow(
+    none: NoDevices,
+    musicStays: Boolean,
+    offline: OfflineShown = OfflineShown.ON,
+    onReconnect: () -> Unit = {},
+    onGoOnline: () -> Unit = {},
+) {
     val colors = LocalSoulbeetColors.current
     val (title, hint) = when (none) {
         NoDevices.LOOKING -> R.string.player_devices_looking to null
@@ -968,7 +978,11 @@ private fun NoDevicesRow(none: NoDevices, musicStays: Boolean, onReconnect: () -
             }
         } else {
             DeviceTile(
-                if (bad) Icons.Outlined.WarningAmber else devicePlatformIcon(FfiDevicePlatform.ANDROID),
+                when (none) {
+                    NoDevices.UNREACHABLE -> Icons.Outlined.WarningAmber
+                    NoDevices.OFFLINE -> Icons.Outlined.CloudOff
+                    else -> devicePlatformIcon(FfiDevicePlatform.ANDROID)
+                },
                 if (bad) colors.gold else colors.textSecondary,
                 if (bad) colors.goldSurface else colors.surfaceHighest,
             )
@@ -976,6 +990,7 @@ private fun NoDevicesRow(none: NoDevices, musicStays: Boolean, onReconnect: () -
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
             Text(stringResource(title), style = text(15, 20, FontWeight.SemiBold), color = colors.textPrimary)
             hint?.let { Text(stringResource(it), style = text(13, 18), color = colors.textSecondary) }
+            if (none == NoDevices.OFFLINE) GoOnlineWords(offline, onGoOnline)
             if (bad) {
                 Box(
                     Modifier
@@ -1001,7 +1016,7 @@ private fun NoDevicesRow(none: NoDevices, musicStays: Boolean, onReconnect: () -
 private fun ListRoom(atFirst: AtFirst) {
     Column(Modifier.fillMaxWidth().heightIn(min = rowHeight * 2).leavesItsPlaceEmpty(true)) {
         Spacer(Modifier.height(rowHeight * atFirst.rows.size))
-        atFirst.none?.let { NoDevicesRow(it, musicStays = true, onReconnect = {}) }
+        atFirst.none?.let { NoDevicesRow(it, musicStays = true) }
         Box {
             atFirst.rows.forEach { row ->
                 val music = row.music as? MusicThere.Own ?: return@forEach

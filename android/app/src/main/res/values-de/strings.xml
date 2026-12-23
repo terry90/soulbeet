@@ -123,7 +123,7 @@
     <string name="android_discover_syncing_tracks">Entdecken-Titel werden synchronisiert...</string>
     <string name="android_discover_taste_error">Geschmack- &amp; Wettereinstellungen konnten gerade nicht geladen werden.</string>
     <string name="android_discover_taste_loading">Musikherkunft und Wettereinstellungen werden geladen...</string>
-    <string name="android_discover_taste_offline">Geschmack- &amp; Wettereinstellungen sind im Nur-Offline-Modus nicht verfügbar.</string>
+    <string name="android_discover_taste_offline">Geh online, um Geschmack &amp; Wetter zu ändern.</string>
     <string name="android_discover_taste_split">%1$s %2$s%% · %3$s %4$s%%</string>
     <string name="android_discover_taste_subtitle">Stimme Musikherkunft und Live-Wetterstimmung ab</string>
     <string name="android_discover_taste_weather">Geschmack &amp; Wetter</string>
@@ -252,7 +252,7 @@
     <string name="android_living_empty_title">Noch keine eigenen Mixe</string>
     <string name="android_living_loading">Deine Dynamischen Mixe werden geladen...</string>
     <string name="android_living_new_mix">Neuer Mix</string>
-    <string name="android_living_offline">Offline-Modus ist aktiv. Verbinde dich mit dem Server, um Dynamische Mixe zu bearbeiten.</string>
+    <string name="android_living_offline">Geh online, um deine Dynamischen Mixe zu ändern.</string>
     <string name="android_living_open_mood">Nach Stimmung öffnen</string>
     <string name="android_living_personal_heading">Deine persönlichen Mixe</string>
     <string name="android_living_status_active">AKTIV</string>
@@ -751,8 +751,7 @@
     <string name="android_sound_listening_style">Hörstil</string>
     <string name="android_sound_loading">Dein Hörporträt wird erstellt...</string>
     <string name="android_sound_mix_btn">Mixen</string>
-    <string name="android_sound_offline_body">Verbinde dich mit dem Server für dein Hörporträt, Aufsteiger und Lieblingsären.</string>
-    <string name="android_sound_offline_title">Offline-Modus ist aktiv</string>
+    <string name="android_sound_offline_body">Geh online, um dein Hörporträt zu sehen.</string>
     <string name="android_sound_rising_artists">Aufsteigende Künstler</string>
     <string name="android_sound_rising_sub">Die größten Aufsteiger deiner Rotation</string>
     <string name="android_sound_signature_sounds">Typische Sounds</string>
@@ -794,7 +793,7 @@
     <string name="android_transfers_matched_tracks">%1$s/%2$s Titel</string>
     <string name="android_transfers_mb_placeholder">MusicBrainz-Link oder ID</string>
     <string name="android_transfers_no_auto_matches">Keine automatischen Treffer gefunden. Füge unten einen MusicBrainz-Link/ID ein oder wähle „Mit aktuellen Tags importieren“.</string>
-    <string name="android_transfers_offline_sub">Gehe wieder online, um aktive Downloads und Treffer zu prüfen.</string>
+    <string name="android_transfers_offline_sub">Geh online, um deine Downloads zu sehen.</string>
     <string name="android_transfers_reconnect">Neu verbinden</string>
     <string name="android_transfers_title">Transfers</string>
     <string name="android_tv_connect_unavailable">Soulbeet Connect ist nicht verfügbar. Verbinde erneut…</string>
@@ -1088,8 +1087,8 @@
     <string name="player_devices_none_hint">Öffne Soulbeet mit demselben Konto auf einem Handy, Computer oder Fernseher. Das Gerät erscheint dann hier.</string>
     <string name="player_devices_nothing">Es läuft nichts</string>
     <string name="player_devices_nothing_here">Hier läuft nichts</string>
-    <string name="player_devices_offline">Offline-Modus ist an</string>
-    <string name="player_devices_offline_hint">Schalte ihn in den Einstellungen aus, um deine Geräte zu sehen.</string>
+    <string name="player_devices_offline">Nur offline</string>
+    <string name="player_devices_offline_hint">Geh online, um deine Geräte zu sehen.</string>
     <string name="player_devices_own_queue">Eigene Warteschlange</string>
     <string name="player_devices_paused_at_this_phone">Auf diesem Handy bei %1$s pausiert</string>
     <string name="player_devices_paused_moment">Hier kurz pausiert</string>
@@ -1454,6 +1453,7 @@
     <string name="settings_link_device_too_many">Zu viele Codes in kurzer Zeit. Du kannst es jetzt erneut versuchen.</string>
     <string name="settings_link_device_too_many_wait">Zu viele Codes in kurzer Zeit. In %1$s kannst du es erneut versuchen.</string>
     <string name="settings_link_device_waiting">Warte auf dein Gerät</string>
+    <string name="settings_navidrome_creds_connecting">Verbinde...</string>
     <string name="settings_queue_summary">%2$s Titel übrig → %1$s hinzufügen</string>
     <string name="settings_save">Speichern</string>
     <string name="settings_scope_account">Dein Konto</string>

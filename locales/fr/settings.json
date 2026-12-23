@@ -152,7 +152,7 @@
   "settings.desktop.activity.sync_changes": "Synchroniser",
   "settings.desktop.activity.sync_unfinished": "La dernière synchronisation n'a pas abouti. Réessayez plus tard.",
   "settings.desktop.activity.connect_transfers_hint": "Connectez un serveur Soulbeet dans Paramètres pour suivre les téléchargements et choisir les éditions.",
-  "settings.desktop.activity.offline_transfers_hint": "Le mode hors ligne est actif. Revenez en ligne pour suivre les téléchargements du serveur.",
+  "settings.desktop.activity.offline_transfers_hint": "Repassez en ligne pour voir vos téléchargements.",
   "settings.desktop.activity.match_picker_title": "Sélecteur d'édition",
   "settings.desktop.activity.match_picker_desc": "Choisissez la bonne édition pour étiqueter et classer proprement, ou conservez les tags des fichiers.",
   "settings.desktop.activity.no_candidates": "Aucune édition trouvée automatiquement. Collez un lien ou ID MusicBrainz ci-dessous ou choisissez Importer avec les tags actuels.",

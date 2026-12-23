@@ -18,7 +18,7 @@ use crate::components::simple::{
 };
 use crate::{
     gives_way, use_player, DeviceAct, DeviceMoves, IconAlertTriangle, IconCheck, IconChevronDown,
-    IconChevronUp, IconLoader, IconPencil, IconPlay, IconSlidersHorizontal, IconSmartphone, IconWifiOff, IconX,
+    IconChevronUp, IconCloudOff, IconLoader, IconPencil, IconPlay, IconSlidersHorizontal, IconSmartphone, IconX,
     MoveQuestion, Notices,
 };
 
@@ -160,6 +160,7 @@ pub fn DevicesSheet(
     on_act: EventHandler<DeviceAct>,
     #[props(default)] on_rename: Option<EventHandler<String>>,
     #[props(default)] on_open_status: Option<EventHandler<()>>,
+    #[props(default)] on_go_online: Option<EventHandler<()>>,
     on_close: EventHandler<()>,
 ) -> Element {
     let t = use_i18n();
@@ -367,7 +368,7 @@ pub fn DevicesSheet(
                                     div { key: "{index}", class: "h-[64px]" }
                                 }
                                 if let Some(none) = at_first.1 {
-                                    NoDevicesRow { none, music_stays, on_open_status }
+                                    NoDevicesRow { none, music_stays, on_open_status, on_go_online }
                                 }
                                 div { class: "grid",
                                     for (row, held) in at_first.0.iter().filter_map(|row| Some((row, row.own_music()?))) {
@@ -408,7 +409,7 @@ pub fn DevicesSheet(
                                     }
                                 }
                                 if let Some(none) = no_devices {
-                                    NoDevicesRow { none, music_stays, on_open_status }
+                                    NoDevicesRow { none, music_stays, on_open_status, on_go_online }
                                 }
                             }
                         }
@@ -883,8 +884,18 @@ fn Choice(cover: Option<String>, title: String, text: String, on_pick: EventHand
 }
 
 #[component]
-fn NoDevicesRow(none: NoDevices, music_stays: bool, on_open_status: Option<EventHandler<()>>) -> Element {
+fn NoDevicesRow(
+    none: NoDevices,
+    music_stays: bool,
+    on_open_status: Option<EventHandler<()>>,
+    on_go_online: Option<EventHandler<()>>,
+) -> Element {
     let t = use_i18n();
+    let action = match none {
+        NoDevices::Offline => on_go_online.map(|act| (t.player_go_online(), act)),
+        NoDevices::Unreachable => on_open_status.map(|act| (t.settings_readiness_title(), act)),
+        NoDevices::Looking | NoDevices::None => None,
+    };
     let (title, text) = match none {
         NoDevices::Looking => (t.player_devices_looking(), None),
         NoDevices::Offline => (t.player_devices_offline(), Some(t.player_devices_offline_hint())),
@@ -905,7 +916,7 @@ fn NoDevicesRow(none: NoDevices, music_stays: bool, on_open_status: Option<Event
             span { class: "{TILE} {tile}",
                 match none {
                     NoDevices::Looking => rsx! { IconLoader { size: 20 } },
-                    NoDevices::Offline => rsx! { IconWifiOff { size: 20 } },
+                    NoDevices::Offline => rsx! { IconCloudOff { size: 20 } },
                     NoDevices::Unreachable => rsx! { IconAlertTriangle { size: 20 } },
                     NoDevices::None => rsx! { IconSmartphone { size: 20 } },
                 }
@@ -915,12 +926,12 @@ fn NoDevicesRow(none: NoDevices, music_stays: bool, on_open_status: Option<Event
                 if let Some(text) = text {
                     p { class: "{SMALL}", "{text}" }
                 }
-                if let (NoDevices::Unreachable, Some(on_open_status)) = (none, on_open_status) {
+                if let Some((words, act)) = action {
                     button {
                         r#type: "button",
                         class: "-ml-[8px] -mb-[10px] h-[44px] px-[8px] rounded-[8px] text-[13px] font-semibold text-beet-leaf-text hover:underline focus-visible:ring-inset cursor-pointer",
-                        onclick: move |_| on_open_status.call(()),
-                        "{t.settings_readiness_title()}"
+                        onclick: move |_| act.call(()),
+                        "{words}"
                     }
                 }
             }

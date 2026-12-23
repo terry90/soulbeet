@@ -7,7 +7,7 @@ use shared::vibe::{AudioAnalysisTier, SimilarLibraryTrack, TrackSoundProfile};
 use soulbeet_i18n::use_i18n;
 
 use crate::{
-    ArtFallbackKind, CoverImage, IconListPlus, IconPlay, IconRadio, IconRefreshCw, IconWifiOff,
+    ArtFallbackKind, CoverImage, IconCloudOff, IconListPlus, IconPlay, IconRadio, IconRefreshCw,
     PlayerTrack,
 };
 
@@ -226,7 +226,7 @@ pub fn TrackSoundProfileSection(
 
                 if offline_mode {
                     div { class: "flex items-center gap-1.5 text-[11px] text-beet-text-tertiary leading-snug",
-                        IconWifiOff { size: 12, class: "shrink-0 text-beet-gold".to_string() }
+                        IconCloudOff { size: 12, class: "shrink-0 text-beet-gold".to_string() }
                         span { "{t.vibe_profile_offline_note()}" }
                     }
                 } else if is_library_only {

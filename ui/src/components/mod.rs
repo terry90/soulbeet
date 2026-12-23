@@ -59,7 +59,7 @@ pub use lossy_chip::LossyChip;
 pub use mix_sleeve_card::*;
 pub use modal::*;
 pub use multi_listener_guard_modal::*;
-pub use offline_pair::OfflineShown;
+pub use offline_pair::{OfflineMessage, OfflineShown, SECTION_TITLE};
 pub use onboarding::*;
 pub use playlists::*;
 pub use search::*;

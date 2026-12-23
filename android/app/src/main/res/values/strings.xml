@@ -123,7 +123,7 @@
     <string name="android_discover_syncing_tracks">Syncing discovery tracks...</string>
     <string name="android_discover_taste_error">Could not load your Taste &amp; Weather settings right now.</string>
     <string name="android_discover_taste_loading">Loading your music origins and weather preferences...</string>
-    <string name="android_discover_taste_offline">Taste &amp; Weather settings are unavailable in Offline Only mode.</string>
+    <string name="android_discover_taste_offline">Go online to change Taste &amp; Weather.</string>
     <string name="android_discover_taste_split">%1$s %2$s%% · %3$s %4$s%%</string>
     <string name="android_discover_taste_subtitle">Tune your music origins and live weather mood</string>
     <string name="android_discover_taste_weather">Taste &amp; Weather</string>
@@ -252,7 +252,7 @@
     <string name="android_living_empty_title">No personal mixes yet</string>
     <string name="android_living_loading">Loading your Living Mixes...</string>
     <string name="android_living_new_mix">New Mix</string>
-    <string name="android_living_offline">Offline mode is on. Connect to your server to edit or toggle Living Mixes.</string>
+    <string name="android_living_offline">Go online to change your Living Mixes.</string>
     <string name="android_living_open_mood">Open Play a Mood</string>
     <string name="android_living_personal_heading">Your Personal Mixes</string>
     <string name="android_living_status_active">ACTIVE</string>
@@ -751,8 +751,7 @@
     <string name="android_sound_listening_style">Listening Style</string>
     <string name="android_sound_loading">Building your listening portrait...</string>
     <string name="android_sound_mix_btn">Mix</string>
-    <string name="android_sound_offline_body">Connect to your server to view your listening portrait, rising artists, and favorite eras.</string>
-    <string name="android_sound_offline_title">Offline mode is active</string>
+    <string name="android_sound_offline_body">Go online to see your listening portrait.</string>
     <string name="android_sound_rising_artists">Rising Artists</string>
     <string name="android_sound_rising_sub">Climbing fastest in your recent rotation</string>
     <string name="android_sound_signature_sounds">Signature Sounds</string>
@@ -794,7 +793,7 @@
     <string name="android_transfers_matched_tracks">%1$s/%2$s tracks</string>
     <string name="android_transfers_mb_placeholder">MusicBrainz link or ID</string>
     <string name="android_transfers_no_auto_matches">No automatic release matches found. Paste a MusicBrainz link/ID below or choose Import with current tags.</string>
-    <string name="android_transfers_offline_sub">Switch back online to view active downloads and resolve release matches.</string>
+    <string name="android_transfers_offline_sub">Go online to see your downloads.</string>
     <string name="android_transfers_reconnect">Reconnect</string>
     <string name="android_transfers_title">Transfers</string>
     <string name="android_tv_connect_unavailable">Soulbeet Connect is unavailable. Reconnecting…</string>
@@ -1088,8 +1087,8 @@
     <string name="player_devices_none_hint">Open Soulbeet on a phone, computer or TV with the same account. It shows up here.</string>
     <string name="player_devices_nothing">Nothing playing</string>
     <string name="player_devices_nothing_here">Nothing playing here</string>
-    <string name="player_devices_offline">Offline mode is on</string>
-    <string name="player_devices_offline_hint">Turn it off in Settings to see your devices.</string>
+    <string name="player_devices_offline">Offline only</string>
+    <string name="player_devices_offline_hint">Go online to see your devices.</string>
     <string name="player_devices_own_queue">Its own queue</string>
     <string name="player_devices_paused_at_this_phone">Paused on this phone at %1$s</string>
     <string name="player_devices_paused_moment">Paused here for a moment</string>
@@ -1454,6 +1453,7 @@
     <string name="settings_link_device_too_many">Too many codes in a short time. You can try again now.</string>
     <string name="settings_link_device_too_many_wait">Too many codes in a short time. You can try again in %1$s.</string>
     <string name="settings_link_device_waiting">Waiting for your device</string>
+    <string name="settings_navidrome_creds_connecting">Connecting...</string>
     <string name="settings_queue_summary">Add %1$s with %2$s left</string>
     <string name="settings_save">Save</string>
     <string name="settings_scope_account">Your account</string>

@@ -620,6 +620,7 @@ pub fn StudioPlayerBar(
     #[props(default)] moves: Option<DeviceMoves>,
     #[props(default)] on_device: EventHandler<DeviceAct>,
     #[props(default)] on_open_status: Option<EventHandler<()>>,
+    #[props(default)] on_go_online: Option<EventHandler<()>>,
     #[props(default)] mini_player_open: bool,
     #[props(default)] on_toggle_mini_player: Option<EventHandler<()>>,
     #[props(default)] on_inspect_current: Option<EventHandler<()>>,
@@ -1488,6 +1489,7 @@ pub fn StudioPlayerBar(
                 on_act: on_device,
                 on_rename: on_rename_device,
                 on_open_status,
+                on_go_online,
                 on_close: move |()| connect_open.set(false),
             }
         }

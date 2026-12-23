@@ -6,11 +6,10 @@ use soulbeet_i18n::{use_i18n, Locale, Translator};
 use super::album_row::{AlbumHeart, AlbumRow, ALBUM_ROW_BUTTON};
 use crate::{
     use_close_menu, AlbumFacts, DecisionSize, DecisionSong, DiscoveryDecision, IconChevronDown,
-    IconChevronUp, IconClock, IconDisc3, IconHeart, IconInfo, IconListMusic, IconListPlus,
-    IconLoader, IconMusic, IconPlay, IconPlus, IconRefreshCw, IconShare2, IconSlidersHorizontal,
-    IconStar, IconTrash2, IconUser, IconWifiOff, MenuTone, PlayerTrack, SongDecision, StarStrip,
-    StarStripSize, StudioMenuButton,
-    StudioMenuDivider, StudioMenuItem,
+    IconChevronUp, IconClock, IconCloudOff, IconDisc3, IconHeart, IconInfo, IconListMusic,
+    IconListPlus, IconLoader, IconMusic, IconPlay, IconPlus, IconRefreshCw, IconShare2,
+    IconSlidersHorizontal, IconStar, IconTrash2, IconUser, MenuTone, PlayerTrack, SongDecision,
+    StarStrip, StarStripSize, StudioMenuButton, StudioMenuDivider, StudioMenuItem,
 };
 
 /// Mount one more page as scrolling reaches the end. Playback always uses the full list.
@@ -924,7 +923,7 @@ pub fn TrackRow(
                     TrackRowState::OfflineUnavailable => {
                         rsx! {
                             span { class: "inline-flex items-center gap-1 text-[11px] tabular-nums-mono text-beet-text-disabled",
-                                IconWifiOff { size: 13 }
+                                IconCloudOff { size: 13 }
                                 span { class: "hidden sm:inline", "{t.track_row_not_cached_short()}" }
                             }
                         }
