@@ -785,12 +785,14 @@ body {
     color: var(--beet-leaf-ink);
 }
 
-.beet-notice-label {
+.beet-notice-label { overflow-wrap: anywhere; }
+
+/* What went wrong is shown whole, its end says what to do. */
+.beet-notice-check + .beet-notice-label {
     display: -webkit-box;
     -webkit-line-clamp: 5;
     -webkit-box-orient: vertical;
     overflow: hidden;
-    overflow-wrap: anywhere;
 }
 
 .beet-notice-check + .beet-notice-label { -webkit-line-clamp: 2; }
@@ -810,6 +812,13 @@ body {
     bottom: calc(16px + var(--beet-page-bar-h, 0px));
     max-width: 448px;
     margin-inline: auto;
+}
+/* Where it would cover the buttons of the page it stands 4 under the title bar. */
+.beet-undo-page > [data-high], .beet-undo-page > .beet-undo-high {
+    position: fixed;
+    top: calc(var(--beet-window-top, 0px) + env(safe-area-inset-top, 0px) + 64px);
+    bottom: auto;
+    @variant lg { top: calc(var(--beet-window-top, 0px) + env(safe-area-inset-top, 0px) + 60px); }
 }
 
 /* A row of the queue shows its tools in the places of its number and length: under a mouse, with

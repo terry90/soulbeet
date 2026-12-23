@@ -49,7 +49,6 @@
     <string name="android_common_save_changes">Enregistrer</string>
     <string name="android_common_share">Partager</string>
     <string name="android_common_shuffle">Aléatoire</string>
-    <string name="android_common_skip">Passer</string>
     <string name="android_common_starting">Démarrage…</string>
     <string name="android_common_syncing">Synchronisation...</string>
     <string name="android_common_try_again">Réessayer</string>
@@ -399,7 +398,6 @@
     <string name="android_player_audio_fallback">AUDIO</string>
     <string name="android_player_bitrate_kbps">%1$s kbps</string>
     <string name="android_player_bitrate_variable">Variable</string>
-    <string name="android_player_cached_upper">EN CACHE</string>
     <string name="android_player_collapse_cd">Réduire le lecteur</string>
     <string name="android_player_controlling">Contrôle de %1$s</string>
     <string name="android_player_devices">Appareils</string>
@@ -411,11 +409,10 @@
     <string name="android_player_next_cd">Titre suivant</string>
     <string name="android_player_nothing_playing">Aucune lecture</string>
     <string name="android_player_pause_cd">Pause</string>
-    <string name="android_player_pick_track">Choisissez un titre pour commencer</string>
+    <string name="android_player_pick_track">Choisissez un titre</string>
     <string name="android_player_play_cd">Lecture</string>
     <string name="android_player_play_here">Lire ici</string>
     <string name="android_player_prev_cd">Titre précédent</string>
-    <string name="android_player_preview">Aperçu</string>
     <string name="android_player_preview_can_count">Cet aperçu peut compter dans votre historique d\'écoute.</string>
     <string name="android_player_preview_cd">À vous de choisir entre Garder et Ignorer</string>
     <string name="android_player_preview_info_banner">À vous de choisir entre Garder et Ignorer</string>
@@ -886,6 +883,7 @@
     <string name="discover_pick_of">%1$s sur %2$d</string>
     <string name="discover_preview_pending">Ce titre n\'est pas encore prêt.</string>
     <string name="discover_saved_living_mix_toast">Mix évolutif « %1$s » enregistré</string>
+    <string name="discover_triage_skip">Passer</string>
     <plurals name="downloads_adding_count">
         <item quantity="one">%1$d en cours d\'ajout</item>
         <item quantity="other">%1$d en cours d\'ajout</item>
@@ -1124,6 +1122,7 @@
     <string name="player_connect_not_reached">Impossible de joindre %1$s. Rien n’a changé.</string>
     <string name="player_connect_reconnecting">Reconnexion à %1$s…</string>
     <string name="player_days_left_short">%1$d j rest.</string>
+    <string name="player_decisions_failed">Certains choix n’ont pas pu être enregistrés. Ces titres sont redevenus comme avant.</string>
     <string name="player_disc_badge">DÉC</string>
     <string name="player_discovery_badge">Découverte</string>
     <string name="player_discovery_badge_urgent">Découverte · %1$s</string>
@@ -1147,7 +1146,9 @@
     <string name="player_move_down">Descendre</string>
     <string name="player_move_song">Déplacer %1$s</string>
     <string name="player_move_up">Monter</string>
+    <string name="player_not_on_this_device">Pas sur cet appareil</string>
     <string name="player_on_device_badge">Sur %1$s</string>
+    <string name="player_on_this_device">Sur cet appareil</string>
     <string name="player_playing_from">Lecture depuis</string>
     <string name="player_queue_empty_hint">Lancez un titre pour démarrer une nouvelle file.</string>
     <string name="player_queue_empty_remote_hint">Lancez un titre, un album ou un mix pour écouter sur %1$s.</string>

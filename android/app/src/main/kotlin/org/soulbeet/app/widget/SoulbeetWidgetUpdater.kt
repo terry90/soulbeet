@@ -3,6 +3,7 @@ package org.soulbeet.app.widget
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.SystemClock
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -108,8 +109,29 @@ object SoulbeetWidgetUpdater {
 
     const val MAX_WIDGET_ART_EDGE_PX: Int = 256
 
+    /** So long after a widget began to offer Drop for a song, a press there was meant for what stood there. */
+    private const val DROP_WAITS_MS: Long = 1_000L
+
     @Volatile
     private var observerJob: Job? = null
+
+    @Volatile
+    private var dropDrawnAt: Long? = null
+
+    @Volatile
+    private var lastDrawn = WidgetPlaybackSnapshot()
+
+    /** Whether a press on Drop in the widget counts now. */
+    fun takesDrop(now: Long = SystemClock.elapsedRealtime()): Boolean =
+        dropDrawnAt?.let { now - it >= DROP_WAITS_MS } ?: true
+
+    /** Glance draws some time after it was asked to, so only the content itself knows when. */
+    internal fun drawn(now: WidgetPlaybackSnapshot) {
+        val before = lastDrawn
+        lastDrawn = now
+        val offered = before.offersDrop && before.isPendingDiscovery && before.trackId == now.trackId
+        if (now.offersDrop && now.isPendingDiscovery && !offered) dropDrawnAt = SystemClock.elapsedRealtime()
+    }
 
     fun mapPlaybackState(
         state: MediaPlaybackUiState,
@@ -276,9 +298,7 @@ object SoulbeetWidgetUpdater {
                             }
                         }
                     }
-                    if (changed) {
-                        widget.update(appContext, id)
-                    }
+                    if (changed) widget.update(appContext, id)
                 }
             }
         }

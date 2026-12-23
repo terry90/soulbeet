@@ -73,7 +73,6 @@
   "android_player_devices": "Geräte",
   "android_player_lyrics": "Songtexte",
   "android_player_queue": "Liste",
-  "android_player_preview": "Vorschau",
   "android_player_preview_cd": "Noch offen, ob du den Titel behältst oder verwirfst",
   "android_player_play_here": "Hier abspielen",
   "android_player_local": "Lokal",
@@ -152,7 +151,6 @@
   "android_common_in_library": "In Mediathek",
   "android_common_in_library_upper": "IN MEDIATHEK",
   "android_common_queued": "Eingereiht",
-  "android_common_skip": "Überspringen",
   "android_plural_tracks": {
     "one": "{count} Titel",
     "other": "{count} Titel"
@@ -811,8 +809,7 @@
   "android_player_bitrate_variable": "Variabel",
   "android_player_bitrate_kbps": "{kbps} kbps",
   "android_player_signal_chain": "SIGNALWEG: {codec} · Quelle {format} ({bitrate}) · {source}",
-  "android_player_pick_track": "Wähle einen Titel zum Starten",
-  "android_player_cached_upper": "IM CACHE",
+  "android_player_pick_track": "Wähle einen Titel",
   "android_player_mute_remote_cd": "Entferntes Gerät stummschalten",
   "android_player_unmute_remote_cd": "Stummschaltung aufheben",
   "android_player_mute_upper": "STUMM",

@@ -9,7 +9,7 @@ use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
     monotonic_ms, sleep_ms, ChangingWords, DecisionSong, Decisions, IconCheck, IconHeart,
-    IconLoader, IconRadio, IconThumbsDown, IconTrash2, SongDecision, WordForm,
+    IconLoader, IconRadio, IconThumbsDown, IconTrash2, SongDecision, WordForm, NEXT_SONG_LOCK_MS,
 };
 
 /// How long "Kept" stands in the place of Keep.
@@ -223,7 +223,10 @@ fn place_words(t: Translator) -> [Vec<String>; 3] {
 /// What the control remembers of the song it shows.
 #[derive(Clone, Debug, Default)]
 struct Shown {
+    /// The other kind of song came, and with it other buttons. Until then none of them counts.
+    locked_until: u64,
     song: DecisionSong,
+    waiting: bool,
     /// The three choices stood here for this song.
     waited: bool,
     kept: bool,
@@ -248,6 +251,9 @@ pub fn DiscoveryDecision(
     #[props(default)]
     off: bool,
     #[props(default)] class: String,
+    /// With the row of the buttons.
+    #[props(default)]
+    onmounted: EventHandler<MountedEvent>,
 ) -> Element {
     let decisions = use_hook(try_consume_context::<Decisions>);
     let mut shown = use_hook(|| CopyValue::new(Shown::default()));
@@ -259,17 +265,20 @@ pub fn DiscoveryDecision(
     let was_kept = decisions.is_some_and(|decisions| decisions.was_kept(&song.ids));
     let song = DecisionSong { discovery: song.discovery && !was_kept, ..song };
     let waiting = song.discovery || running.is_some();
-    let (kept, turn) = {
+    let (kept, turn, locked_until) = {
         let mut shown = shown.write();
         if !shown.song.is(&song.ids) {
             if let Some(decisions) = decisions {
                 decisions.place_changed(&shown.song, &song);
             }
+            let other_kind = !shown.song.ids.is_empty() && shown.waiting != waiting;
             *shown = Shown {
                 turn: shown.turn + 1,
+                locked_until: if other_kind { monotonic_ms() + NEXT_SONG_LOCK_MS } else { 0 },
                 ..Default::default()
             };
         }
+        shown.waiting = waiting;
         shown.song = song.clone();
         if waiting {
             // Refused after it was kept: the choices come back under the finger.
@@ -282,7 +291,7 @@ pub fn DiscoveryDecision(
             shown.kept = decisions.is_none_or(|decisions| decisions.decided_last(&song.ids));
             shown.turn += 1;
         }
-        (shown.kept, shown.turn)
+        (shown.kept, shown.turn, shown.locked_until)
     };
     use_effect(use_reactive((&kept, &turn), move |(kept, turn)| {
         if kept {
@@ -302,7 +311,18 @@ pub fn DiscoveryDecision(
     };
 
     rsx! {
-        DecisionButtons { song, stage, size, on_decide, keeps_room, shortcuts, off, class }
+        DecisionButtons {
+            song,
+            stage,
+            size,
+            on_decide,
+            locked_until,
+            keeps_room,
+            shortcuts,
+            off,
+            class,
+            onmounted,
+        }
     }
 }
 
@@ -313,10 +333,12 @@ fn DecisionButtons(
     stage: DecisionStage,
     size: DecisionSize,
     on_decide: EventHandler<SongDecision>,
+    #[props(default)] locked_until: u64,
     #[props(default)] keeps_room: bool,
     #[props(default)] shortcuts: bool,
     #[props(default)] off: bool,
     #[props(default)] class: String,
+    #[props(default)] onmounted: EventHandler<MountedEvent>,
 ) -> Element {
     let t = use_i18n();
     let decisions = use_hook(try_consume_context::<Decisions>);
@@ -328,12 +350,7 @@ fn DecisionButtons(
 
     let in_row = size == DecisionSize::Row;
     let size = size.resolve(decisions);
-    let form = match (size, decisions) {
-        (DecisionSize::Page, Some(decisions)) => decisions.page_form(),
-        (DecisionSize::Panel, Some(decisions)) => decisions.panel_form(),
-        (DecisionSize::Card, Some(decisions)) => decisions.card_form(),
-        _ => WordForm::Beside,
-    };
+    let form = word_form(size, decisions);
     let words = size.has_words() && form != WordForm::Icons;
     let faces = faces(stage, song.favorite, size);
     let places = faces.map(|face| face.is_some());
@@ -355,7 +372,7 @@ fn DecisionButtons(
     }));
 
     let press = use_callback({
-        let song = song.clone();
+        let ids = song.ids.clone();
         move |(at, face, off): (usize, Face, bool)| {
             let began_on = pressed_on.take();
             let now = monotonic_ms();
@@ -363,8 +380,9 @@ fn DecisionButtons(
             let Some(decision) = face.decision().filter(|_| !off) else {
                 return;
             };
-            if began_on.is_some_and(|began| !began.is(&song.ids))
-                || decisions.is_some_and(Decisions::is_locked)
+            if began_on.is_some_and(|began| !began.is(&ids))
+                || now < locked_until
+                || decisions.is_some_and(|decisions| !decisions.takes(&ids, decision))
                 || (decision == SongDecision::Radio && now.saturating_sub(before) < SAME_PLACE_MS)
             {
                 return;
@@ -373,15 +391,7 @@ fn DecisionButtons(
         }
     });
 
-    let row = match (size.has_words(), form) {
-        (true, WordForm::Below) => "grid grid-cols-3 gap-[8px] w-full",
-        (true, WordForm::Icons) => "flex justify-center gap-[8px] w-full",
-        (true, WordForm::Beside) if size == DecisionSize::Card => {
-            "flex grow max-w-[420px] gap-[8px]"
-        }
-        (true, WordForm::Beside) => "flex gap-[8px] w-full",
-        (false, _) => "inline-flex items-center justify-end gap-[8px] shrink-0",
-    };
+    let row = row_class(size, form);
     let room = if keeps_room { size.room() } else { "" };
     let holds_places = matches!(stage, DecisionStage::Kept | DecisionStage::KeptBefore);
     // A narrow row shows two buttons, so that its title keeps some room.
@@ -398,6 +408,7 @@ fn DecisionButtons(
                 DecisionStage::Kept => "kept",
                 DecisionStage::KeptBefore | DecisionStage::Own => "own",
             },
+            onmounted: move |evt| onmounted.call(evt),
             onpointerdown: {
                 let song = song.clone();
                 move |_| pressed_on.set(Some(song.clone()))
@@ -462,6 +473,64 @@ fn DecisionButtons(
         }
     }
 }
+
+/// As high as the control of a card, for one that still loads.
+#[component]
+pub(crate) fn DecisionPlaceholder() -> Element {
+    let t = use_i18n();
+    let decisions = use_hook(try_consume_context::<Decisions>);
+    let size = DecisionSize::Card.resolve(decisions);
+    let form = word_form(size, decisions);
+    rsx! {
+        div { class: row_class(size, form), aria_hidden: "true",
+            for (at, words) in place_words(t).into_iter().enumerate() {
+                match form {
+                    WordForm::Icons => rsx! {
+                        div { key: "{at}", class: "size-[40px] rounded-full bg-beet-surface-high" }
+                    },
+                    // With the room of its icon, so that it goes below the text when the real one does.
+                    WordForm::Beside => rsx! {
+                        div {
+                            key: "{at}",
+                            class: "h-[36px] flex-auto rounded-full bg-beet-surface-high text-[13px] font-semibold whitespace-nowrap",
+                            class: if size == DecisionSize::Card { "pl-[35px] pr-[13px]" } else { "pl-[31px] pr-[9px]" },
+                            span { class: "invisible", ChangingWords { words, showing: "" } }
+                        }
+                    },
+                    WordForm::Below => rsx! {
+                        div { key: "{at}", class: "min-w-0 flex flex-col gap-[6px]",
+                            div { class: "h-[36px] rounded-full bg-beet-surface-high" }
+                            span { class: "{WORD_BELOW} invisible", ChangingWords { words, showing: "" } }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+fn word_form(size: DecisionSize, decisions: Option<Decisions>) -> WordForm {
+    match (size, decisions) {
+        (DecisionSize::Page, Some(decisions)) => decisions.page_form(),
+        (DecisionSize::Panel, Some(decisions)) => decisions.panel_form(),
+        (DecisionSize::Card, Some(decisions)) => decisions.card_form(),
+        _ => WordForm::Beside,
+    }
+}
+
+fn row_class(size: DecisionSize, form: WordForm) -> &'static str {
+    match (size.has_words(), form) {
+        (true, WordForm::Below) => "grid grid-cols-3 gap-[8px] w-full",
+        (true, WordForm::Icons) => "flex justify-center gap-[8px] w-full",
+        (true, WordForm::Beside) if size == DecisionSize::Card => {
+            "flex grow max-w-[420px] gap-[8px]"
+        }
+        (true, WordForm::Beside) => "flex gap-[8px] w-full",
+        (false, _) => "inline-flex items-center justify-end gap-[8px] shrink-0",
+    }
+}
+
+const WORD_BELOW: &str = "w-full text-center text-[12px] leading-[14px] font-semibold";
 
 /// The button that turns. Without a heart Keep turns for it.
 fn is_running(stage: DecisionStage, face: Face, faces: Faces) -> bool {
@@ -582,7 +651,7 @@ fn Inside(
         span { class: "w-full h-[36px] inline-grid place-items-center rounded-full border transition-colors group-focus-visible/place:shadow-[var(--beet-focus-ring)] {face.surface()}",
             {icon}
         }
-        span { class: "w-full text-center text-[12px] leading-[14px] font-semibold {color}",
+        span { class: "{WORD_BELOW} {color}",
             ChangingWords { words, showing: face.word(t), align: "place-items-start justify-items-center" }
         }
     }
@@ -605,10 +674,10 @@ pub(crate) fn DecisionRuler() -> Element {
             // Nothing measured stands in another one: the desktop app tells a size to all around it.
             div { class: "h-px", onresize: move |e| decisions.measure(|m| m.window = width(&e)) }
             // The room in the card on Discover: 14 beside the card, its line and 14 inside. The full
-            // player on its side has less beside the cover.
+            // player on its side has less beside the cover, and never more than 600 with its sides.
             div { class: "safe-x",
                 div {
-                    class: "mx-[29px] max-sm:landscape:ml-0 max-sm:landscape:w-[calc((100%-40px)*0.62-2px)] h-px",
+                    class: "mx-[29px] max-w-[558px] max-sm:landscape:ml-0 max-sm:landscape:w-[calc((100%-40px)*0.62-2px)] h-px",
                     onresize: move |e| decisions.measure(|m| m.page = width(&e)),
                 }
             }
@@ -1138,6 +1207,24 @@ mod tests {
         place.wait(NEXT_SONG_LOCK_MS).await;
         place.click(2);
         assert_eq!(place.asked(), [("a".to_string(), SongDecision::Keep)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_buttons_of_the_other_kind_of_song_take_no_press_for_a_moment() {
+        let mut place = Place::new(DecisionSize::Page).await;
+        let own = |id: &str| DecisionSong { discovery: false, ..pick(id) };
+        place.shows(own("b"));
+        place.click(0);
+        place.click(1);
+        assert_eq!(place.asked(), [], "Drop stood where Remove is now");
+        place.wait(NEXT_SONG_LOCK_MS).await;
+        place.click(1);
+        assert_eq!(place.asked(), [("b".to_string(), SongDecision::Favorite(true))]);
+
+        place.shows(own("c"));
+        place.click(1);
+        assert_eq!(place.asked(), [("c".to_string(), SongDecision::Favorite(true))]);
+        assert!(!place.change(|_, decisions| decisions.is_locked()), "only this place waits");
     }
 
     #[tokio::test(start_paused = true)]

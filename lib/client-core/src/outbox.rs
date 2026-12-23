@@ -15,8 +15,10 @@ use crate::db::{clear_dropped_song_tombstones_tx, delete_tracks_local_tx, now_un
 use crate::discovery_play::classify_song;
 use crate::error::{CoreError, CoreResult};
 use crate::models::{
-    DrainReport, NavidromeCredentials, OutboxMutation, OutboxRow, OutboxSummary, SoulbeetAuth,
+    DrainReport, NavidromeCredentials, OutboxMutation, OutboxRow, OutboxSummary, RefusedDecision,
+    SoulbeetAuth,
 };
+use crate::refusals;
 use crate::subsonic::SubsonicClient;
 use crate::sync::{SyncEngine, CURSOR_LAST_FULL_SYNC};
 
@@ -153,7 +155,8 @@ impl MutationOutbox {
         } else {
             None
         };
-        let mut tx = if auth.is_some() {
+        let remembered = refusals::can_be_given_back(&mutation);
+        let mut tx = if auth.is_some() || remembered {
             self.pool.begin_with("BEGIN IMMEDIATE").await?
         } else {
             self.pool.begin().await?
@@ -185,6 +188,11 @@ impl MutationOutbox {
             }
         }
 
+        let before = if remembered {
+            Some(refusals::before(&mut tx, &mutation).await?)
+        } else {
+            None
+        };
         let res = sqlx::query(
             r#"
             INSERT OR IGNORE INTO mutation_outbox (
@@ -213,6 +221,7 @@ impl MutationOutbox {
         }
 
         let seq = res.last_insert_rowid();
+        refusals::decided_again(&mut tx, &mutation).await?;
 
         // Apply immediate optimistic local update inside the same transaction.
         let mut drop_cleanup: Option<(bool, Vec<String>)> = None;
@@ -410,6 +419,9 @@ impl MutationOutbox {
                 drop_cleanup = Some((pin_removed, offline_paths));
             }
         }
+        if let Some(before) = before {
+            refusals::remember(&mut tx, seq, &mutation, before).await?;
+        }
 
         tx.commit().await?;
 
@@ -442,8 +454,9 @@ impl MutationOutbox {
 
     pub async fn dead_lettered(&self) -> CoreResult<Vec<OutboxRow>> {
         let rows = sqlx::query_as::<_, OutboxRow>(
-            "SELECT * FROM mutation_outbox WHERE dead_letter = 1 ORDER BY seq ASC",
+            "SELECT * FROM mutation_outbox WHERE dead_letter = 1 AND kind != ? ORDER BY seq ASC",
         )
+        .bind(refusals::REFUSED)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows)
@@ -467,14 +480,17 @@ impl MutationOutbox {
                     COALESCE(SUM(CASE WHEN dead_letter = 1 THEN 1 ELSE 0 END), 0),
                     MIN(CASE WHEN dead_letter = 0 THEN created_at ELSE NULL END)
                 FROM mutation_outbox
+                WHERE kind != ?
                 "#,
             )
+            .bind(refusals::REFUSED)
             .fetch_one(&self.pool)
             .await?;
 
         let last_error: Option<String> = sqlx::query_scalar(
-            "SELECT last_error FROM mutation_outbox WHERE last_error IS NOT NULL ORDER BY seq DESC LIMIT 1",
+            "SELECT last_error FROM mutation_outbox WHERE last_error IS NOT NULL AND kind != ? ORDER BY seq DESC LIMIT 1",
         )
+        .bind(refusals::REFUSED)
         .fetch_optional(&self.pool)
         .await?;
 
@@ -488,11 +504,18 @@ impl MutationOutbox {
 
     pub async fn retry_dead_letters(&self) -> CoreResult<usize> {
         let res = sqlx::query(
-            "UPDATE mutation_outbox SET dead_letter = 0, attempts = 0, last_error = NULL, next_retry_at = 0 WHERE dead_letter = 1",
+            "UPDATE mutation_outbox SET dead_letter = 0, attempts = 0, last_error = NULL, next_retry_at = 0 WHERE dead_letter = 1 AND kind != ?",
         )
+        .bind(refusals::REFUSED)
         .execute(&self.pool)
         .await?;
         Ok(res.rows_affected() as usize)
+    }
+
+    /// The decisions that the server refused since the last call. Their songs are already what they
+    /// were before, here and in every list that is read again.
+    pub async fn take_refused_decisions(&self) -> CoreResult<Vec<RefusedDecision>> {
+        refusals::take(&self.pool).await
     }
 
     /// Replays due outbox mutations strictly in chronological order (`seq ASC`).
@@ -567,18 +590,8 @@ impl MutationOutbox {
                         song_id = %row.song_id,
                         "dead-lettering corrupt outbox payload: {err}"
                     );
-                    sqlx::query(
-                        r#"
-                        UPDATE mutation_outbox
-                        SET dead_letter = 1, attempts = ?, last_error = ?, next_retry_at = 0
-                        WHERE seq = ?
-                        "#,
-                    )
-                    .bind(row.attempts.saturating_add(1).max(1))
-                    .bind(format!("corrupt payload JSON: {err}"))
-                    .bind(row.seq)
-                    .execute(&self.pool)
-                    .await?;
+                    let error = format!("corrupt payload JSON: {err}");
+                    refusals::refuse(&self.pool, &row, &error).await?;
                     report.failed += 1;
                     continue;
                 }
@@ -674,18 +687,8 @@ impl MutationOutbox {
                             attempts,
                             "dead-lettering outbox mutation after max retry attempts: {err}"
                         );
-                        sqlx::query(
-                            r#"
-                            UPDATE mutation_outbox
-                            SET dead_letter = 1, attempts = ?, last_error = ?, next_retry_at = 0
-                            WHERE seq = ?
-                            "#,
-                        )
-                        .bind(attempts)
-                        .bind(err.to_string())
-                        .bind(row.seq)
-                        .execute(&self.pool)
-                        .await?;
+                        // Nobody said no, so what the listener decided still counts here.
+                        refusals::fail(&self.pool, &row, &err.to_string()).await?;
                         report.failed += 1;
                         continue;
                     }
@@ -721,23 +724,16 @@ impl MutationOutbox {
                         kind = %row.kind,
                         "dead-lettering permanent outbox mutation failure: {err}"
                     );
-                    let mut tx = self.pool.begin().await?;
-                    sqlx::query(
-                        r#"
-                        UPDATE mutation_outbox
-                        SET dead_letter = 1, attempts = ?, last_error = ?, next_retry_at = 0
-                        WHERE seq = ?
-                        "#,
-                    )
-                    .bind(row.attempts.saturating_add(1).max(1))
-                    .bind(err.to_string())
-                    .bind(row.seq)
-                    .execute(&mut *tx)
-                    .await?;
-                    if matches!(&err, CoreError::ServerHttp { body, .. } if asks_first(body)) {
-                        readmit_songs_tx(&mut tx, std::slice::from_ref(&row.song_id)).await?;
+                    if is_refusal(&err) {
+                        refusals::refuse(&self.pool, &row, &err.to_string()).await?;
+                    } else {
+                        let mut tx = self.pool.begin().await?;
+                        refusals::fail(&mut *tx, &row, &err.to_string()).await?;
+                        if matches!(&err, CoreError::ServerHttp { body, .. } if asks_first(body)) {
+                            readmit_songs_tx(&mut tx, std::slice::from_ref(&row.song_id)).await?;
+                        }
+                        tx.commit().await?;
                     }
-                    tx.commit().await?;
                     report.failed += 1;
                 }
             }
@@ -973,6 +969,16 @@ pub(crate) fn parse_retry_after_header(headers: &HeaderMap) -> Option<i64> {
     None
 }
 
+fn retry_advice(failure: &serde_json::Value) -> Option<String> {
+    failure
+        .pointer("/details/retry_advice")
+        .or_else(|| failure.pointer("/details/retry"))
+        .or_else(|| failure.get("retry_advice"))
+        .or_else(|| failure.get("retry"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_ascii_lowercase())
+}
+
 /// Classifies Soulbeet HTTP error responses, including HTTP 409 `Failure` envelopes whose
 /// `details.retry_advice` / `details.retry` dictates retryability.
 fn classify_http_failure(
@@ -982,13 +988,7 @@ fn classify_http_failure(
 ) -> DispatchError {
     if status == 409 {
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(&body) {
-            let advice = val
-                .pointer("/details/retry_advice")
-                .or_else(|| val.pointer("/details/retry"))
-                .or_else(|| val.get("retry_advice"))
-                .or_else(|| val.get("retry"))
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_ascii_lowercase());
+            let advice = retry_advice(&val);
             let retry_after_secs = val
                 .pointer("/details/retry_after_seconds")
                 .or_else(|| val.get("retry_after_seconds"))
@@ -1014,6 +1014,19 @@ fn classify_http_failure(
     }
 
     DispatchError::Permanent(CoreError::ServerHttp { status, body })
+}
+
+/// Whether the server said no to this song. The page of a proxy, a Navidrome account that has to
+/// be linked again or an app that is too old says nothing about it.
+fn is_refusal(err: &CoreError) -> bool {
+    match err {
+        CoreError::ServerHttp { status: 409, body } => {
+            let failure = serde_json::from_str(body).unwrap_or_default();
+            retry_advice(&failure).as_deref() != Some("needs_user")
+        }
+        CoreError::Subsonic { code, .. } => matches!(code, 50 | 70),
+        _ => false,
+    }
 }
 
 fn classify_subsonic_error(err: CoreError) -> DispatchError {

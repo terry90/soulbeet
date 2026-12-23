@@ -1730,6 +1730,14 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             }
         }
 
+        // What the app decides about the song shows on the lock screen, in the car and in the notification too.
+        serviceScope.launch {
+            repository.playbackState
+                .map { it.toTrackActionContext() }
+                .distinctUntilChanged()
+                .collect(::followShownSong)
+        }
+
         // Refresh Android Auto & lockscreen custom layouts live when Settings change the secondary library action.
         serviceScope.launch {
             repository.playbackState
@@ -2425,6 +2433,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         }
         if (action == AutoCustomActions.ACTION_SKIP_DISCOVERY) {
             skip()
+            decisionLock.close()
             return SessionResult(SessionResult.RESULT_SUCCESS)
         }
         val core = resolveCore()
@@ -2478,14 +2487,13 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         )
 
         val result = handler.handle(action)
-        if (result.resultCode == SessionResult.RESULT_SUCCESS &&
-            (action == AutoCustomActions.ACTION_DROP_DISCOVERY || action == AutoCustomActions.ACTION_DISLIKE_SKIP)
-        ) {
+        // Another button or another song stands under the finger now.
+        if (result.resultCode == SessionResult.RESULT_SUCCESS && action in AutoCustomActions.MOVES_THE_BUTTONS) {
             decisionLock.close()
         }
         if (result.resultCode != SessionResult.RESULT_SUCCESS && isCurrent()) {
             val message = result.extras.getString(AutoCustomActions.EXTRA_ERROR_MESSAGE)
-                ?: "I couldn’t save that change. Try again in a moment."
+                ?: localizedContext().getString(R.string.player_change_not_saved)
             session.sendError(controller, SessionError(result.resultCode, message))
         }
         return result
@@ -3019,7 +3027,11 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                     if (trackContextGeneration == expectedGeneration && coreOrNull() === core &&
                         currentTrackContext?.trackId == refreshedContext.trackId
                     ) {
-                        currentTrackContext = refreshedContext
+                        // A decision made while the song was read is newer than the answer.
+                        val decided = currentTrackContext?.takeUnless { it.sameControls(baseContext) }
+                        val shownContext = decided?.copy(discoveryTrackId = refreshedContext.discoveryTrackId)
+                            ?: refreshedContext
+                        currentTrackContext = shownContext
                         if (freshRg != null) {
                             currentTrackReplayGain = freshRg
                             updateReplayGainTarget(player)
@@ -3032,10 +3044,10 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                         }
                         scrobbleTracker.onTick()?.let(::dispatchScrobbleEvent)
                         repository.updatePlay(scrobbleTracker.snapshot())
-                        repository.updateTrackContext(refreshedContext)
-                        refreshActiveMetadata(refreshedContext)
+                        repository.updateTrackContext(shownContext)
+                        refreshActiveMetadata(shownContext)
                         publishControllerCustomLayouts(
-                            trackContext = refreshedContext,
+                            trackContext = shownContext,
                             secondaryAction = repository.playbackState.value.librarySecondaryAction,
                         )
                     }
@@ -3449,6 +3461,21 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         val item = active.currentMediaItem ?: return
         val updated = AutoCustomActions.withTrackContext(item, context)
         if (updated !== item) active.replaceMediaItem(active.currentMediaItemIndex, updated)
+    }
+
+    /** The repository holds the state of the song for every surface, whoever changed it. */
+    private fun followShownSong(shown: TrackActionContext?) {
+        val known = currentTrackContext ?: return
+        if (shown == null || shown.trackId != known.trackId || shown.sameControls(known)) return
+        if (known.isPendingDiscovery) {
+            // It began as a preview and stays one.
+            confirmPreview(known.trackId, known.discoveryTrackId)
+            repository.updatePlay(scrobbleTracker.snapshot())
+        }
+        val updated = shown.copy(discoveryTrackId = known.discoveryTrackId)
+        currentTrackContext = updated
+        refreshActiveMetadata(updated)
+        publishControllerCustomLayouts(updated, repository.playbackState.value.librarySecondaryAction)
     }
 
     private fun refreshControllerCommands(session: MediaSession, controller: MediaSession.ControllerInfo) {

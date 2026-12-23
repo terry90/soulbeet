@@ -381,7 +381,7 @@ class NowPlayingSmallScreenComposeTest {
         )
         assertTransportOnScreen("landscape-lyrics-retry")
         assertFullyVisible(composeRule.onNodeWithText("We couldn’t find", substring = true))
-        val action = composeRule.onNodeWithTag("LyricsAction")
+        val action = composeRule.onNodeWithTag("LyricsAction").performScrollTo()
         assertFullyVisible(action)
         action.performClick()
         composeRule.runOnIdle { assertEquals(1, lyricRequests) }

@@ -22,9 +22,12 @@ internal fun AppUiState.isDecisionOff(song: DecisionSong): Boolean =
         removals.any { waiting -> waiting.ids.any { it in song.ids } } ||
         waitsForDeviceOf(song.ids)
 
+internal fun AppUiState.isShownThere(songId: String): Boolean =
+    songId.isNotBlank() && isRemoteControlling && controlledSnapshot?.songId == songId
+
 /** The controlled device still shows a song that is dropped for good. */
 internal fun AppUiState.afterDrop(songId: String): AppUiState =
-    if (songId.isNotBlank() && isRemoteControlling && controlledSnapshot?.songId == songId) copy(droppedThere = songId) else this
+    if (isShownThere(songId)) copy(droppedThere = songId) else this
 
 /** A decision made on another device. The device that plays the song may repeat its old state for a while. */
 internal fun AppUiState.afterDecisionElsewhere(patch: FfiCurationPatch, songId: String): AppUiState = when {

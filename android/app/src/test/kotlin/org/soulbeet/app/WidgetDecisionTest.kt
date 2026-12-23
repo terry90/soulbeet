@@ -4,6 +4,7 @@ import android.content.Context
 import android.view.View
 import android.view.ViewGroup
 import androidx.test.core.app.ApplicationProvider
+import java.time.Duration
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -15,6 +16,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowSystemClock
 import org.soulbeet.app.widget.SoulbeetWidgetUpdater
 import org.soulbeet.app.widget.WidgetPlaybackSnapshot
 import org.soulbeet.media.LibrarySecondaryAction
@@ -77,6 +79,19 @@ class WidgetDecisionTest {
             assertNull(own.named("Keep"))
             assertNotNull(own.named("Favorite"))
         }
+    }
+
+    @Test
+    fun aPressOnDropCountsOnceTheWidgetHasShownItForAMoment() {
+        val waiting = pick.copy(offersDrop = true)
+        drawWidget("before-drop", waiting.copy(trackId = "before", isPendingDiscovery = false), 250)
+        ShadowSystemClock.advanceBy(Duration.ofMinutes(4))
+        drawWidget("waiting-drop", waiting, 250)
+        assertFalse("the heart stood there", SoulbeetWidgetUpdater.takesDrop())
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(1))
+        assertTrue(SoulbeetWidgetUpdater.takesDrop())
+        drawWidget("waiting-drop", waiting.copy(isPlaying = false), 250)
+        assertTrue("it is the same Drop", SoulbeetWidgetUpdater.takesDrop())
     }
 
     @Test

@@ -923,7 +923,7 @@ async fn the_check_of_a_song_answers_only_for_the_song_that_is_asked_about() {
     app.rest().await;
     assert_eq!(found(&app), ("z".into(), true, None));
 
-    for (song, reason) in [("wrong", t.guard_check_failed()), ("broken", t.guard_check_failed())] {
+    for (song, reason) in [("wrong", t.guard_song_check_failed()), ("broken", t.guard_song_check_failed())] {
         app.on_page(|mut studio| studio.audit_delete_guard(song.into()));
         app.until(song, |app| !*app.studio.guard_loading.peek()).await;
         assert_eq!(found(&app), (song.into(), false, Some(reason.to_string())));

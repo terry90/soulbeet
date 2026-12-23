@@ -147,6 +147,7 @@
   "guard.checking_album": "Albumdateien werden geprüft...",
   "guard.checking_album_body": "Titel auf der Festplatte und in Playlists werden geprüft...",
   "guard.check_failed": "Die Dateien konnten nicht geprüft werden. Es wurde nichts gelöscht.",
+  "guard.song_check_failed": "Der Titel konnte nicht geprüft werden. Es wurde nichts entfernt.",
   "guard.album_still_checking": "Der Server hat nicht gemeldet, ob das Album gelöscht wurde. Soulbeet prüft es weiter.",
   "guard.inspecting_protection": "Haushaltsschutz wird geprüft...",
   "guard.verifying_protection": "Haushaltsschutz wird überprüft...",

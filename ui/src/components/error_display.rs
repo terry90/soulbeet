@@ -92,8 +92,7 @@ fn failure_code(error: &ServerFnError) -> Option<FailureCode> {
 }
 
 /// Why the server did not delete something, never in its own English words.
-pub fn deletion_error(error: &ServerFnError) -> String {
-    let t = current_translator();
+pub fn deletion_error(error: &ServerFnError, t: Translator) -> String {
     if let Some(code) = failure_code(error) {
         return failure_code_message(code, t).to_string();
     }
@@ -270,12 +269,12 @@ mod tests {
     #[test]
     fn a_refused_deletion_is_told_without_the_words_of_the_server() {
         let t = Translator(Locale::En);
-        assert_eq!(deletion_error(&refused(FailureCode::DeleteInUse)), t.errors_code_delete_in_use());
-        assert_eq!(deletion_error(&server_error(api::REFUSAL_CODE, "beets said no")), t.errors_try_again());
-        assert_eq!(deletion_error(&server_error(500, "already gone")), t.errors_try_again());
-        assert_eq!(deletion_error(&server_error(401, "")), t.errors_session_expired());
+        assert_eq!(deletion_error(&refused(FailureCode::DeleteInUse), t), t.errors_code_delete_in_use());
+        assert_eq!(deletion_error(&server_error(api::REFUSAL_CODE, "beets said no"), t), t.errors_try_again());
+        assert_eq!(deletion_error(&server_error(500, "already gone"), t), t.errors_try_again());
+        assert_eq!(deletion_error(&server_error(401, ""), t), t.errors_session_expired());
         let away = ServerFnError::Request(dioxus::fullstack::RequestError::Timeout("60 s".into()));
-        assert_eq!(deletion_error(&away), t.errors_server_unreachable());
+        assert_eq!(deletion_error(&away, t), t.errors_server_unreachable());
     }
 
     #[test]

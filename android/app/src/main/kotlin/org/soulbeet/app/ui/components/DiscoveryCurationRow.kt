@@ -83,6 +83,7 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetColors
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.media.SongDecisionLock
 
 /** How long "Kept" stands in the place of Keep. */
 private const val KEPT_MS = 2_000L
@@ -174,14 +175,20 @@ fun DiscoveryCurationRow(
     // The song under the finger when the press began, also after the next song came.
     val pressedOn = remember { arrayOfNulls<DecisionSong>(1) }
     val before = remember { arrayOfNulls<DecisionSong>(1) }
+    val otherKind = remember { SongDecisionLock() }
+    val waitedBefore = remember { booleanArrayOf(waiting) }
     SideEffect {
-        before[0]?.takeUnless { it.isSameAs(song) }?.let { decisions.placeChanged(it, song) }
+        val last = before[0]
+        if (last != null && !last.isSameAs(song)) {
+            decisions.placeChanged(last, song)
+            // Other buttons came with the song, and Drop may stand where the stars were.
+            if (waitedBefore[0] != waiting) otherKind.close()
+        }
         before[0] = song
+        waitedBefore[0] = waiting
     }
     LaunchedEffect(shown, waiting) {
         if (waiting) {
-            // Refused after it was kept: the choices come back under the finger.
-            if (shown.kept) decisions.placeChanged(song, song)
             shown.waited = true
             shown.kept = false
             shown.said = false
@@ -215,6 +222,9 @@ fun DiscoveryCurationRow(
         awaitEachGesture {
             awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
             pressedOn[0] = pressedSong
+            // After the buttons had their turn. A touch that slid off says nothing about the next press.
+            do { val event = awaitPointerEvent(PointerEventPass.Final) } while (event.changes.any { it.pressed })
+            pressedOn[0] = null
         }
     }
     fun press(at: Int, face: Face) {
@@ -224,7 +234,7 @@ fun DiscoveryCurationRow(
         val otherSong = beganOn != null && !beganOn.isSameAs(song)
         // Radio comes where Kept stood.
         val secondTap = decision == SongDecision.RADIO && !ownPress
-        if (off || saving != null || otherSong || secondTap || decisions.isLocked) return
+        if (off || saving != null || otherSong || secondTap || otherKind.isClosed || !decisions.takes(song, decision)) return
         val quiet = face == Face.FAVORITE || face == Face.FAVORITED || face == Face.RADIO
         haptics.performHapticFeedback(
             if (quiet) HapticFeedbackType.TextHandleMove else HapticFeedbackType.LongPress,

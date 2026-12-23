@@ -49,7 +49,7 @@ use shared::transfers::misses_in_library;
 use tokio::sync::{broadcast, mpsc, watch};
 use ui::{
     classify_guard_mode, classify_local_playlist_category, discovery_days_remaining,
-    percent_encode_param, withdraw_removals, AcquireStageBadge, Decisions, DrawerTab, GuardModalMode,
+    percent_encode_param, song_ids, withdraw_removals, AcquireStageBadge, Decisions, DrawerTab, GuardModalMode,
     PendingDropItem, PendingDropQueue, PlaybackFailure, PlaybackStatus, PlayerCommand,
     PlayerContext, PlayerState, PlayerTrack, Removal, RepeatMode, ShareModalTarget,
     SidebarPlaylistItem, SignInFailure, SongDecision, SongRemovals, StudioNavSection,
@@ -6021,11 +6021,12 @@ impl DesktopStudio {
         if !self.is_current_core(core) {
             return;
         }
-        if !core.is_offline_only() {
-            let _ = core.drain_outbox().await;
-            if self.is_current_core(core) {
-                self.refresh_outbox_counts().await;
-            }
+        // The server may know more about a refused song, for example that it is gone.
+        if !core.is_offline_only()
+            && self.send_outbox(core).await
+            && silent_sync::sync_silently(core, self.sync_status, || self.is_current_core(core)).await
+        {
+            self.bump_library();
         }
     }
 
@@ -6037,6 +6038,7 @@ impl DesktopStudio {
         let prev_rating = track.rating;
         let song_id = track.id.clone();
         let disc_id = track.discovery_track_id.clone();
+        let title = track.title.clone();
 
         // Pure 1-5 rating everywhere (never promotes or drops discovery tracks!)
         player.state_signal().write().apply_curation_update(
@@ -6110,7 +6112,9 @@ impl DesktopStudio {
                     }
                 }
                 studio.push_mini_snapshot(player);
-                studio.notices.show(format!("Rating update failed: {err}"));
+                let t = studio.settings_translator();
+                let reason = discard_error(t, &err);
+                studio.notices.show(t.player_rating_failed(&title, &reason));
                 return;
             }
             studio.finish_curation(&core).await;
@@ -6138,6 +6142,7 @@ impl DesktopStudio {
             removal,
             self.settings_translator(),
             move |in_queue, there| {
+                studio.decisions.undone(&song_ids(track.discovery_track_id.as_deref(), &track.id));
                 studio.push_mini_snapshot(player);
                 match there {
                     Some(device) => studio.bring_back(home, track, device, removal),
@@ -6204,6 +6209,7 @@ impl DesktopStudio {
             }
             Err(err) => {
                 self.pending_drops.write().show(&item);
+                self.decisions.came_back();
                 let t = self.settings_translator();
                 let reason = refusal_reason(t, &err);
                 self.notices.show(removal.failure(t, &item.title, &reason));
@@ -6946,10 +6952,7 @@ impl DesktopStudio {
                 studio.bootstrap.set(Some(boot));
             }
             studio.drain_preview_history(core.clone());
-            let drain = core.drain_outbox().await;
-            if let Err(err) = drain {
-                tracing::warn!("outbox drain before sync failed: {err}");
-            }
+            studio.drain_outbox(&core).await;
             let sync_result = core.sync_now(force_full).await;
             if sync_result.is_ok() {
                 studio.history_fetch_failed.set(false);
@@ -6968,21 +6971,35 @@ impl DesktopStudio {
                     studio.refresh_cache_and_playlists().await;
                     studio.spawn_refresh_contextual_mixes();
                     studio.bump_library();
-                    studio.notices.show(format!(
-                        "Synced {} tracks, {} albums, {} playlists",
-                        report.tracks_synced, report.albums_synced, report.playlists_synced
-                    ));
+                    studio
+                        .end_of_sync(
+                            &core,
+                            format!(
+                                "Synced {} tracks, {} albums, {} playlists",
+                                report.tracks_synced, report.albums_synced, report.playlists_synced
+                            ),
+                        )
+                        .await;
                     studio.refresh_pinned_downloads(core, None);
                 }
                 Err(err) => {
                     studio.refresh_outbox_counts().await;
-                    let mut st = studio.sync_status.write();
-                    st.syncing = false;
-                    st.last_error = Some(err.to_string());
-                    studio.notices.show(format!("Sync failed: {err}"));
+                    {
+                        let mut st = studio.sync_status.write();
+                        st.syncing = false;
+                        st.last_error = Some(err.to_string());
+                    }
+                    studio.end_of_sync(&core, format!("Sync failed: {err}")).await;
                 }
             }
         });
+    }
+
+    /// There is one place for notices, and what was refused is told only once.
+    async fn end_of_sync(&mut self, core: &Arc<SoulbeetCore>, result: String) {
+        if !self.take_refused(core).await {
+            self.notices.show_if_free(result);
+        }
     }
 
     pub fn open_activity(&mut self, tab: ActivityTab) {
@@ -7000,9 +7017,13 @@ impl DesktopStudio {
         self.drain_preview_history(core.clone());
         let mut studio = *self;
         spawn(async move {
-            let _ = core.drain_outbox().await;
-            studio.refresh_outbox_counts().await;
+            studio.send_outbox(&core).await;
         });
+    }
+
+    /// The player that the provider of the studio hands to everything below it.
+    fn player(&self) -> PlayerContext {
+        dioxus::core::Runtime::current().in_scope(self.core.origin_scope(), consume_context)
     }
 
     fn is_current_core(&self, core: &Arc<SoulbeetCore>) -> bool {
@@ -7334,7 +7355,7 @@ impl DesktopStudio {
                     tracing::warn!("Song check failed: {err}");
                     blocked(&song_id, match err {
                         CoreError::Http(_) | CoreError::Offline(_) => t.errors_server_unreachable(),
-                        _ => t.guard_check_failed(),
+                        _ => t.guard_song_check_failed(),
                     })
                 }
             });
@@ -8121,6 +8142,15 @@ impl DesktopStudio {
             self.local_files_failed.set(true);
             return;
         }
+        self.start(next_config, initial_bootstrap, player);
+    }
+
+    fn start(
+        &mut self,
+        next_config: DesktopConfig,
+        initial_bootstrap: Option<ClientBootstrap>,
+        player: PlayerContext,
+    ) {
         self.prefetch_cancel.peek().store(true, Ordering::SeqCst);
         self.load_gen.peek().fetch_add(1, Ordering::SeqCst);
         self.reset_discovery_history();
@@ -8245,7 +8275,6 @@ impl DesktopStudio {
                     {
                         tracing::warn!("Failed to restore desktop playback session: {err}");
                     }
-
                     // Start supervised Connect & Transfers WS loops when online
                     if !core.is_offline_only() && next_config.soulbeet_base_url.is_some() {
                         studio.start_supervised_connect(core.clone(), player);
@@ -8253,7 +8282,10 @@ impl DesktopStudio {
                     }
 
                     // Initial background sync when online
-                    if !core.is_offline_only() {
+                    if core.is_offline_only() {
+                        // Refused just before the app was closed the last time.
+                        studio.take_refused(&core).await;
+                    } else {
                         studio.sync_now(false);
                     }
                 }

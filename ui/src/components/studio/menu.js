@@ -103,6 +103,10 @@ const place = () => {
   if (focused) focusOn(document.activeElement);
 };
 
+// Back of the phone closes the menu alone, in browsers that tell the page about it.
+const back = "CloseWatcher" in window ? new CloseWatcher() : null;
+if (back) back.onclose = () => layer.click();
+
 const over = new AbortController();
 const on = (target, name, run, capture = false) =>
   target.addEventListener(name, run, { signal: over.signal, capture });
@@ -117,6 +121,7 @@ const changes = new MutationObserver(() => {
     return;
   }
   over.abort();
+  back?.destroy();
   sizes.disconnect();
   changes.disconnect();
   setTimeout(focusNear, trigger?.isConnected ? 0 : 50);

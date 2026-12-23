@@ -49,7 +49,6 @@
     <string name="android_common_save_changes">Сохранить</string>
     <string name="android_common_share">Поделиться</string>
     <string name="android_common_shuffle">Перемешать</string>
-    <string name="android_common_skip">Дальше</string>
     <string name="android_common_starting">Запуск…</string>
     <string name="android_common_syncing">Синхронизация...</string>
     <string name="android_common_try_again">Повторить</string>
@@ -399,7 +398,6 @@
     <string name="android_player_audio_fallback">АУДИО</string>
     <string name="android_player_bitrate_kbps">%1$s кбит/с</string>
     <string name="android_player_bitrate_variable">Переменный</string>
-    <string name="android_player_cached_upper">В КЭШЕ</string>
     <string name="android_player_collapse_cd">Свернуть плеер</string>
     <string name="android_player_controlling">Управление: %1$s</string>
     <string name="android_player_devices">Устройства</string>
@@ -411,11 +409,10 @@
     <string name="android_player_next_cd">Следующий трек</string>
     <string name="android_player_nothing_playing">Ничего не играет</string>
     <string name="android_player_pause_cd">Пауза</string>
-    <string name="android_player_pick_track">Выберите трек, чтобы начать</string>
+    <string name="android_player_pick_track">Выберите трек</string>
     <string name="android_player_play_cd">Воспроизвести</string>
     <string name="android_player_play_here">Слушать здесь</string>
     <string name="android_player_prev_cd">Предыдущий трек</string>
-    <string name="android_player_preview">Превью</string>
     <string name="android_player_preview_can_count">Это превью может попасть в историю прослушиваний.</string>
     <string name="android_player_preview_cd">Оставить трек или убрать?</string>
     <string name="android_player_preview_info_banner">Оставить трек или убрать?</string>
@@ -926,6 +923,7 @@
     <string name="discover_pick_of">%1$s из %2$d</string>
     <string name="discover_preview_pending">Этот трек ещё не готов.</string>
     <string name="discover_saved_living_mix_toast">Живой микс «%1$s» сохранен</string>
+    <string name="discover_triage_skip">Дальше</string>
     <plurals name="downloads_adding_count">
         <item quantity="one">Добавляется: %1$d</item>
         <item quantity="few">Добавляется: %1$d</item>
@@ -1184,6 +1182,7 @@
     <string name="player_connect_not_reached">%1$s не отвечает. Ничего не изменено.</string>
     <string name="player_connect_reconnecting">%1$s: переподключение…</string>
     <string name="player_days_left_short">%1$d дн.</string>
+    <string name="player_decisions_failed">Часть решений не удалось сохранить. Эти треки снова такие, как были.</string>
     <string name="player_disc_badge">ОБЗОР</string>
     <string name="player_discovery_badge">Обзор</string>
     <string name="player_discovery_badge_urgent">Обзор · %1$s</string>
@@ -1207,7 +1206,9 @@
     <string name="player_move_down">Ниже</string>
     <string name="player_move_song">Переместить %1$s</string>
     <string name="player_move_up">Выше</string>
+    <string name="player_not_on_this_device">Не на этом устройстве</string>
     <string name="player_on_device_badge">На %1$s</string>
+    <string name="player_on_this_device">На этом устройстве</string>
     <string name="player_playing_from">Сейчас играет из</string>
     <string name="player_queue_empty_hint">Включите трек, чтобы начать новую очередь.</string>
     <string name="player_queue_empty_remote_hint">Включите любой трек, альбом или микс, чтобы слушать на %1$s.</string>

@@ -72,6 +72,7 @@ import org.soulbeet.core.FfiPinTarget
 import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.core.FfiPlaybackSource
 import org.soulbeet.core.FfiPlaylist
+import org.soulbeet.core.FfiRefusedDecision
 import org.soulbeet.core.FfiRemoteAlbumDetail
 import org.soulbeet.core.FfiRemoteArtistDetail
 import org.soulbeet.core.FfiRemoteCatalogResults
@@ -1275,9 +1276,9 @@ class ConnectRemoteControlTest {
             org.soulbeet.app.ui.screens.computeNowPlayingArtworkSizeDp(320f, 180f, false),
             0.01f,
         )
-        // Compact 640dp phone Discovery Preview track (remaining slot 320x180): 180 - 34 - 12 = 134dp.
+        // Compact 640dp phone Discovery Preview track (remaining slot 320x180): 180 - 36 - 12 = 132dp.
         assertEquals(
-            134f,
+            132f,
             org.soulbeet.app.ui.screens.computeNowPlayingArtworkSizeDp(320f, 180f, true),
             0.01f,
         )
@@ -1620,8 +1621,11 @@ class ConnectRemoteControlTest {
         override suspend fun connectWs(heartbeatIntervalSecs: ULong) = Unit
         override suspend fun coverArtLocalPath(coverArtId: String): String? = null
         override fun coverArtLocalPathSync(coverArtId: String): String? = null
-        var refusedMutations: List<FfiOutboxRow> = emptyList()
-        override suspend fun deadLetterOutbox(): List<FfiOutboxRow> = refusedMutations
+        override suspend fun deadLetterOutbox(): List<FfiOutboxRow> = emptyList()
+
+        /** Told once, like the core does it. */
+        var refused: List<FfiRefusedDecision> = emptyList()
+        override suspend fun takeRefusedDecisions(): List<FfiRefusedDecision> = refused.also { refused = emptyList() }
         override suspend fun deleteAlbumLocal(albumId: String): Boolean = false
         override suspend fun deletePlaylistLocal(playlistId: String): Boolean = false
         override suspend fun deleteTracksLocal(songIds: List<String>): ULong {

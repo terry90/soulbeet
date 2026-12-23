@@ -1905,6 +1905,9 @@
     "context": "Short message when the files of an album or a song could not be checked before deleting them",
     "android": "app"
   },
+  "guard.song_check_failed": {
+    "context": "Short message when a song could not be checked for other listeners before removing it from the library"
+  },
   "guard.album_still_checking": {
     "context": "In the deletion window, after the request got no clear answer. The app looks a few more times whether the album is gone",
     "android": "app"

@@ -147,6 +147,7 @@
   "guard.checking_album": "Comprobando archivos del álbum...",
   "guard.checking_album_body": "Verificando canciones en disco y en playlists...",
   "guard.check_failed": "No se pudieron comprobar los archivos. No se ha eliminado nada.",
+  "guard.song_check_failed": "No se pudo comprobar esta canción. No se ha quitado nada.",
   "guard.album_still_checking": "El servidor no ha dicho si el álbum se ha eliminado. Soulbeet sigue comprobándolo.",
   "guard.inspecting_protection": "Comprobando protección del hogar...",
   "guard.verifying_protection": "Verificando protección del hogar...",

@@ -34,7 +34,8 @@
   "discover.triage_skip": {
     "slot": "triage_action",
     "max_chars": 16,
-    "context": "Action to skip to the next triage track without keeping or dropping"
+    "context": "Action to skip to the next triage track without keeping or dropping",
+    "android": "app"
   },
   "discover.continue_listening": {
     "slot": "section_title",

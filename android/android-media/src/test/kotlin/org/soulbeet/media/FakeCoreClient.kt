@@ -47,6 +47,7 @@ import org.soulbeet.core.FfiPinTarget
 import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.core.FfiPlaybackSource
 import org.soulbeet.core.FfiPlaylist
+import org.soulbeet.core.FfiRefusedDecision
 import org.soulbeet.core.FfiRemoteAlbumDetail
 import org.soulbeet.core.FfiRemoteArtistDetail
 import org.soulbeet.core.FfiRemoteCatalogResults
@@ -289,6 +290,7 @@ open class FakeCoreClient : CoreClient {
     override suspend fun connectUpdateState(snapshot: FfiPlaybackSnapshot) = Unit
     override suspend fun connectWs(heartbeatIntervalSecs: ULong) = Unit
     override suspend fun deadLetterOutbox(): List<FfiOutboxRow> = emptyList()
+    override suspend fun takeRefusedDecisions(): List<FfiRefusedDecision> = emptyList()
     override suspend fun clearTransferHistory(items: List<String>): UInt = 0u
     override suspend fun discardDownloads(item: String, scope: String): FfiDiscardReply =
         throw UnsupportedOperationException()

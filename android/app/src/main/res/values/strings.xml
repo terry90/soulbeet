@@ -49,7 +49,6 @@
     <string name="android_common_save_changes">Save Changes</string>
     <string name="android_common_share">Share</string>
     <string name="android_common_shuffle">Shuffle</string>
-    <string name="android_common_skip">Skip</string>
     <string name="android_common_starting">Starting…</string>
     <string name="android_common_syncing">Syncing...</string>
     <string name="android_common_try_again">Try Again</string>
@@ -399,7 +398,6 @@
     <string name="android_player_audio_fallback">AUDIO</string>
     <string name="android_player_bitrate_kbps">%1$s kbps</string>
     <string name="android_player_bitrate_variable">Variable</string>
-    <string name="android_player_cached_upper">CACHED</string>
     <string name="android_player_collapse_cd">Collapse Now Playing</string>
     <string name="android_player_controlling">Controlling %1$s</string>
     <string name="android_player_devices">Devices</string>
@@ -411,11 +409,10 @@
     <string name="android_player_next_cd">Next track</string>
     <string name="android_player_nothing_playing">Nothing playing</string>
     <string name="android_player_pause_cd">Pause</string>
-    <string name="android_player_pick_track">Pick a track to begin</string>
+    <string name="android_player_pick_track">Pick a track</string>
     <string name="android_player_play_cd">Play</string>
     <string name="android_player_play_here">Play here</string>
     <string name="android_player_prev_cd">Previous track</string>
-    <string name="android_player_preview">Preview</string>
     <string name="android_player_preview_can_count">This preview can count in your listening history.</string>
     <string name="android_player_preview_cd">Waiting for Keep or Drop</string>
     <string name="android_player_preview_info_banner">Waiting for Keep or Drop</string>
@@ -886,6 +883,7 @@
     <string name="discover_pick_of">%1$s of %2$d</string>
     <string name="discover_preview_pending">This pick isn\'t ready yet.</string>
     <string name="discover_saved_living_mix_toast">Saved Living Mix \"%1$s\"</string>
+    <string name="discover_triage_skip">Skip</string>
     <plurals name="downloads_adding_count">
         <item quantity="one">%1$d adding</item>
         <item quantity="other">%1$d adding</item>
@@ -1124,6 +1122,7 @@
     <string name="player_connect_not_reached">Couldn’t reach %1$s. Nothing was changed.</string>
     <string name="player_connect_reconnecting">Reconnecting to %1$s…</string>
     <string name="player_days_left_short">%1$dd left</string>
+    <string name="player_decisions_failed">Some choices couldn’t be saved. Those songs are what they were before.</string>
     <string name="player_disc_badge">DISC</string>
     <string name="player_discovery_badge">Discovery</string>
     <string name="player_discovery_badge_urgent">Discovery · %1$s</string>
@@ -1147,7 +1146,9 @@
     <string name="player_move_down">Move down</string>
     <string name="player_move_song">Move %1$s</string>
     <string name="player_move_up">Move up</string>
+    <string name="player_not_on_this_device">Not on this device</string>
     <string name="player_on_device_badge">On %1$s</string>
+    <string name="player_on_this_device">On this device</string>
     <string name="player_playing_from">Playing from</string>
     <string name="player_queue_empty_hint">Play a song to start a new queue.</string>
     <string name="player_queue_empty_remote_hint">Play any track, album, or mix to start listening on %1$s.</string>

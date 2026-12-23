@@ -70,6 +70,7 @@ fn SheetLyrics() -> Element {
             fetched: (studio.lyrics_fetched)(),
             error: (studio.lyrics_error)(),
             has_track: player.current_track().is_some(),
+            in_player: true,
             on_fetch: move |()| {
                 if let Some(track) = player.current_track() {
                     studio.fetch_lyrics_for(auth, track);
@@ -634,7 +635,9 @@ fn StudioShellContent() -> Element {
                     },
                     on_decide: move |(track, decision)| studio.decide(auth, player, track, decision),
                     on_rate: move |(track, rating)| studio.rate_track(auth, player, track, rating),
-                    on_start_radio: move |track| studio.start_radio(auth, player, track),
+                    on_start_radio: move |track| {
+                        studio.decide(auth, player, track, SongDecision::Radio);
+                    },
                     on_artist_click: move |artist| studio.navigate_to_artist(nav, artist),
                     on_album_click: move |album| studio.navigate_to_album(nav, album),
                     on_save_queue_as_playlist: move |_| {

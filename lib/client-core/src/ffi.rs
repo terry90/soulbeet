@@ -21,7 +21,7 @@ use crate::models::{
     LibraryStats, LocalAlbum, LocalArtist, LocalDiscoveryTrack, LocalPlaylist, LocalTrack,
     NavidromeCredentials, OfflineTrackEntry, OutboxMutation, OutboxRow, OutboxSummary,
     PersistedPlaybackSession, PinRecord, PinTarget, PlaybackSnapshotDto, PlaybackSource,
-    RemoteAlbumDetail, RemoteArtistDetail, RemoteCatalogAlbum, RemoteCatalogArtist,
+    RefusedDecision, RemoteAlbumDetail, RemoteArtistDetail, RemoteCatalogAlbum, RemoteCatalogArtist,
     RemoteCatalogResults, RemoteCatalogTrack, SearchResults, SoulbeetAuth, SyncReport,
     TrackListQuery, TrackPage, TrackSort, VoiceMatchKind, VoiceMatchResult,
 };
@@ -1073,6 +1073,35 @@ impl From<OutboxRow> for FfiOutboxRow {
             last_error: v.last_error,
             next_retry_at: v.next_retry_at,
             dead_letter: v.dead_letter,
+        }
+    }
+}
+
+/// A Keep or a heart that the server would not take. The song is what it was before.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiRefusedDecision {
+    pub song_id: String,
+    pub discovery_track_id: Option<String>,
+    pub title: String,
+    pub artist: String,
+    /// It was kept, with a heart or without. Otherwise only its heart was changed.
+    pub kept: bool,
+    /// It waits in Discovery again.
+    pub waits_again: bool,
+    /// The heart it has again, if the decision had changed it.
+    pub starred: Option<bool>,
+}
+
+impl From<RefusedDecision> for FfiRefusedDecision {
+    fn from(v: RefusedDecision) -> Self {
+        Self {
+            song_id: v.song_id,
+            discovery_track_id: v.discovery_track_id,
+            title: v.title,
+            artist: v.artist,
+            kept: v.kept,
+            waits_again: v.waits_again,
+            starred: v.starred,
         }
     }
 }
@@ -5186,6 +5215,16 @@ impl SoulbeetCoreHandle {
         self.run_async_uninterruptible(async move {
             let n = core.retry_dead_letters().await.map_err(FfiError::from)?;
             Ok(n as u64)
+        })
+        .await
+    }
+
+    /// The Keeps and hearts that the server refused since the last call, each of them once.
+    pub async fn take_refused_decisions(&self) -> Result<Vec<FfiRefusedDecision>, FfiError> {
+        let core = self.core.clone();
+        self.run_async_uninterruptible(async move {
+            let refused = core.take_refused_decisions().await.map_err(FfiError::from)?;
+            Ok(refused.into_iter().map(Into::into).collect())
         })
         .await
     }

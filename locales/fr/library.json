@@ -147,6 +147,7 @@
   "guard.checking_album": "Vérification des fichiers de l'album...",
   "guard.checking_album_body": "Vérification des titres sur disque et dans les playlists...",
   "guard.check_failed": "Impossible de vérifier les fichiers. Rien n’a été supprimé.",
+  "guard.song_check_failed": "Impossible de vérifier ce titre. Rien n’a été retiré.",
   "guard.album_still_checking": "Le serveur n’a pas indiqué si l’album a été supprimé. Soulbeet continue de vérifier.",
   "guard.inspecting_protection": "Vérification de la protection du foyer...",
   "guard.verifying_protection": "Vérification de la protection du foyer...",

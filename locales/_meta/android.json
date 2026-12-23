@@ -344,12 +344,6 @@
     "context": "Now Playing utility button label for playback queue",
     "android": "app"
   },
-  "android_player_preview": {
-    "slot": "android_badge",
-    "max_chars": 14,
-    "context": "Compact pill badge indicating a pending discovery preview track",
-    "android": "app"
-  },
   "android_player_preview_cd": {
     "slot": "android_a11y",
     "max_chars": 64,
@@ -816,12 +810,6 @@
     "slot": "android_badge",
     "max_chars": 16,
     "context": "Waiting for offline downloads or mix preparation to start",
-    "android": "app"
-  },
-  "android_common_skip": {
-    "slot": "android_curation_pill",
-    "max_chars": 16,
-    "context": "Discovery curation skip button",
     "android": "app"
   },
   "android_plural_tracks": {
@@ -4530,12 +4518,6 @@
     "slot": "android_label",
     "max_chars": 38,
     "context": "Fallback artist subtitle in Now Playing when no track is loaded",
-    "android": "app"
-  },
-  "android_player_cached_upper": {
-    "slot": "android_badge",
-    "max_chars": 14,
-    "context": "Uppercase pill badge indicating a track is available in local offline cache",
     "android": "app"
   },
   "android_player_mute_remote_cd": {

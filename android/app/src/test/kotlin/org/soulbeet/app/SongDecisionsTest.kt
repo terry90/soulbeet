@@ -11,19 +11,25 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
+import org.soulbeet.app.data.PendingDropAction
+import org.soulbeet.core.FfiConnectDevice
+import org.soulbeet.core.FfiConnectState
+import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.core.FfiOutboxMutation
-import org.soulbeet.core.FfiOutboxRow
+import org.soulbeet.core.FfiRefusedDecision
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.SongDecisionLock.Companion.NEXT_SONG_LOCK_MS
 import org.soulbeet.media.SoulbeetMediaRepository
@@ -38,6 +44,12 @@ class SongDecisionsTest {
 
     @get:Rule
     val models = MainViewModelRule(testDispatcher)
+
+    @Before
+    fun setUp() = SoulbeetApplication.setForegroundForTesting(true)
+
+    @After
+    fun tearDown() = SoulbeetApplication.setForegroundForTesting(false)
 
     @Test
     fun oneDecisionAtATimeAndNoneRightAfterAnother() {
@@ -70,6 +82,27 @@ class SongDecisionsTest {
         assertTrue("the next song came late", decisions.isLocked)
         now += NEXT_SONG_LOCK_MS
         assertFalse(decisions.isLocked)
+    }
+
+    @Test
+    fun whatComesBackLocksTheRowsAndOnlyItsKeepPasses() {
+        var now = 10_000L
+        val decisions = SongDecisions(now = { now }) { _, _ -> }
+        decisions.begin(pick, SongDecision.KEEP)
+        decisions.end(pick)
+        now += NEXT_SONG_LOCK_MS
+        decisions.begin(next, SongDecision.KEEP)
+        now += NEXT_SONG_LOCK_MS
+        assertFalse(decisions.isLocked)
+        decisions.cameBack()
+        assertFalse("a row above it came back", decisions.takes(next, SongDecision.DROP))
+
+        now += NEXT_SONG_LOCK_MS
+        decisions.undone(pick.ids)
+        assertFalse(decisions.takes(pick, SongDecision.DROP))
+        assertFalse(decisions.takes(next, SongDecision.KEEP))
+        assertTrue(decisions.begin(pick, SongDecision.KEEP))
+        assertFalse("once", decisions.takes(pick, SongDecision.KEEP))
     }
 
     private class Screen(val vm: MainViewModel, val core: ConnectRemoteControlTest.StubCoreClient) {
@@ -150,25 +183,157 @@ class SongDecisionsTest {
         )
     }
 
+    private fun refused(
+        song: DecisionSong,
+        kept: Boolean = true,
+        waitsAgain: Boolean = true,
+        starred: Boolean? = null,
+    ) = FfiRefusedDecision(song.trackId, song.discoveryTrackId, song.title, song.artist, kept, waitsAgain, starred)
+
     @Test
     fun whatTheServerRefusesWaitsForItsDecisionAgain() = runTest(testDispatcher) {
         val screen = playing(pick)
         screen.vm.decisions.decide(pick, SongDecision.FAVORITE_AND_KEEP)
         advanceUntilIdle()
-        screen.core.refusedMutations = listOf(
-            FfiOutboxRow(1L, "key", "star", "song-a", "{}", 0L, 1L, "gone", 0L, true),
-        )
-        screen.vm.giveBackRefusedKeeps()
+        screen.vm.giveBackRefused()
+        assertNull("nothing was refused yet", screen.notice)
+        screen.core.refused = listOf(refused(pick, starred = false))
+        screen.vm.giveBackRefused()
         assertTrue(screen.playback.isPendingDiscovery)
         assertFalse(screen.playback.isStarred)
         assertTrue(checkNotNull(screen.notice).isError)
         assertTrue(screen.notice?.message.orEmpty().contains("Paper Lanterns"))
 
-        screen.vm.giveBackRefusedKeeps()
+        screen.vm.decisions.decide(pick, SongDecision.DROP)
+        assertEquals("it came back under the finger", emptyList<PendingDropAction>(), screen.vm.uiState.value.removals)
         passes(NEXT_SONG_LOCK_MS)
         screen.vm.decisions.decide(pick, SongDecision.KEEP)
         runCurrent()
         assertEquals("it can be decided again", 2, screen.core.enqueuedMutations.size)
+    }
+
+    @Test
+    fun severalRefusalsAreOneMessageAndAHeartFromLaterStays() = runTest(testDispatcher) {
+        val screen = playing(pick)
+        screen.vm.decisions.decide(pick, SongDecision.KEEP)
+        advanceUntilIdle()
+        passes(NEXT_SONG_LOCK_MS)
+        screen.vm.decisions.decide(checkNotNull(screen.vm.uiState.value.playingSong), SongDecision.FAVORITE)
+        advanceUntilIdle()
+        screen.core.refused = listOf(refused(pick), refused(next))
+        screen.vm.giveBackRefused()
+        assertTrue(screen.playback.isPendingDiscovery && screen.playback.isStarred)
+        assertEquals(
+            "Some choices couldn’t be saved. Those songs are what they were before.",
+            screen.notice?.message,
+        )
+    }
+
+    @Test
+    fun theHeartOfAnOwnSongTurnsBackWhenItIsRefused() = runTest(testDispatcher) {
+        val own = pick.copy(discoveryTrackId = null, isDiscovery = false)
+        val screen = playing(own)
+        screen.vm.decisions.decide(own, SongDecision.FAVORITE)
+        advanceUntilIdle()
+        assertTrue(screen.playback.isStarred)
+        screen.core.refused = listOf(refused(own, kept = false, waitsAgain = false, starred = false))
+        screen.vm.giveBackRefused()
+        assertFalse(screen.playback.isStarred || screen.playback.isPendingDiscovery)
+        assertTrue(screen.notice?.message.orEmpty().contains("favorite"))
+    }
+
+    @Test
+    fun aRefusedKeepOfASongThatIsGoneIsNoRefusedHeart() = runTest(testDispatcher) {
+        for (starred in listOf(null, false)) {
+            val screen = playing(pick)
+            screen.core.refused = listOf(refused(pick, waitsAgain = false, starred = starred))
+            screen.vm.giveBackRefused()
+            assertEquals(
+                "Couldn’t keep “Paper Lanterns”: Something went wrong. Try again.",
+                screen.notice?.message,
+            )
+        }
+    }
+
+    @Test
+    fun aRefusalWaitsUntilTheAppIsSeen() = runTest(testDispatcher) {
+        SoulbeetApplication.setForegroundForTesting(false)
+        val screen = playing(pick)
+        screen.core.refused = listOf(refused(pick))
+        screen.vm.giveBackRefused()
+        assertNull(screen.notice)
+        assertEquals("nobody was told", 1, screen.core.refused.size)
+
+        SoulbeetApplication.setForegroundForTesting(true)
+        runCurrent()
+        assertTrue(screen.notice?.message.orEmpty().contains("Paper Lanterns"))
+    }
+
+    @Test
+    fun theLyricsOfTheNextSongWaitUntilTheAppIsSeen() = runTest(testDispatcher) {
+        val screen = playing(pick)
+        val player = SoulbeetMediaRepository.shared
+        fun starts(song: DecisionSong) {
+            player.updateActiveTrack(
+                trackId = song.trackId, title = song.title, artist = song.artist, album = "", coverArtId = null,
+                durationMs = 200_000L, queueTrackIds = listOf(song.trackId), currentIndex = 0,
+                isPendingDiscovery = true, isStarred = false, userRating = 0, isOfflineCached = false,
+                sourceLabel = null,
+            )
+            runCurrent()
+        }
+        try {
+            starts(pick)
+            screen.vm.setShowLyricsPanel(true)
+            SoulbeetApplication.setForegroundForTesting(false)
+            starts(next)
+            assertEquals("song-b", screen.playback.currentTrackId)
+            assertNull("nobody asked for them", screen.vm.uiState.value.lyricsError)
+
+            SoulbeetApplication.setForegroundForTesting(true)
+            runCurrent()
+            assertEquals("Go online to fetch synced lyrics", screen.vm.uiState.value.lyricsError)
+        } finally {
+            player.reset()
+        }
+    }
+
+    @Test
+    fun rightAfterADecisionNothingElseCountsEither() = runTest(testDispatcher) {
+        val own = DecisionSong("song-c", "Own Song")
+        val screen = playing(own)
+        screen.vm.decisions.decide(pick, SongDecision.DROP)
+        screen.vm.decisions.decide(own, SongDecision.REMOVE)
+        screen.vm.decisions.decide(own, SongDecision.FAVORITE)
+        screen.vm.decisions.decide(own, SongDecision.RADIO)
+        runCurrent()
+        assertNull(screen.vm.uiState.value.songRemoval)
+        assertNull(screen.notice)
+        assertFalse(screen.playback.isStarred)
+
+        passes(NEXT_SONG_LOCK_MS)
+        screen.vm.decisions.decide(own, SongDecision.REMOVE)
+        assertNotNull(screen.vm.uiState.value.songRemoval)
+    }
+
+    @Test
+    fun keepRightAfterADropTakesItBackAndKeepsTheSong() = runTest(testDispatcher) {
+        val screen = playing(pick)
+        screen.vm.decisions.decide(pick, SongDecision.DROP)
+        screen.vm.decisions.decide(pick, SongDecision.KEEP)
+        runCurrent()
+        assertEquals(emptyList<PendingDropAction>(), screen.vm.uiState.value.removals)
+        val keep = FfiOutboxMutation.Keep("song-a", "pick-a", null)
+        assertEquals(listOf<FfiOutboxMutation>(keep), screen.core.enqueuedMutations)
+
+        passes(NEXT_SONG_LOCK_MS)
+        screen.vm.decisions.decide(next, SongDecision.DROP)
+        screen.vm.undo(screen.vm.uiState.value.removals.single().undoKey)
+        screen.vm.decisions.decide(pick, SongDecision.DROP)
+        assertEquals("the row it came back to", emptyList<PendingDropAction>(), screen.vm.uiState.value.removals)
+        screen.vm.decisions.decide(next, SongDecision.KEEP)
+        runCurrent()
+        assertEquals(listOf(keep, FfiOutboxMutation.Keep("song-b", "pick-b", null)), screen.core.enqueuedMutations)
     }
 
     @Test
@@ -231,5 +396,18 @@ class SongDecisionsTest {
         assertEquals(emptyList<String>(), screen.vm.uiState.value.removals.map { it.trackId })
         assertEquals(emptyList<FfiOutboxMutation>(), screen.core.enqueuedMutations)
         assertNull(screen.notice)
+    }
+
+    @Test
+    fun radioWhileAnotherDeviceIsUnderControlSaysWhatToDo() = runTest(testDispatcher) {
+        val own = pick.copy(discoveryTrackId = null, isDiscovery = false)
+        val screen = playing(own)
+        val devices = listOf(FfiConnectDevice("tv", "TV", FfiDevicePlatform.ANDROID, true, 100L, null))
+        screen.vm.updateUiStateForTest {
+            it.copy(controlledDeviceId = "tv", connectState = FfiConnectState(true, devices, "tv", emptyMap()))
+        }
+        assertTrue(screen.vm.uiState.value.isRemoteControlling)
+        screen.vm.decisions.decide(next, SongDecision.RADIO)
+        assertEquals("Switch to this phone to start Track Radio", screen.notice?.message)
     }
 }

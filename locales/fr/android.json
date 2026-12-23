@@ -73,7 +73,6 @@
   "android_player_devices": "Appareils",
   "android_player_lyrics": "Paroles",
   "android_player_queue": "File",
-  "android_player_preview": "Aperçu",
   "android_player_preview_cd": "À vous de choisir entre Garder et Ignorer",
   "android_player_play_here": "Lire ici",
   "android_player_local": "Local",
@@ -152,7 +151,6 @@
   "android_common_in_library": "En bibliothèque",
   "android_common_in_library_upper": "EN BIBLIOTHÈQUE",
   "android_common_queued": "En file",
-  "android_common_skip": "Passer",
   "android_plural_tracks": {
     "one": "{count} titre",
     "other": "{count} titres"
@@ -811,8 +809,7 @@
   "android_player_bitrate_variable": "Variable",
   "android_player_bitrate_kbps": "{kbps} kbps",
   "android_player_signal_chain": "CHAÎNE AUDIO : {codec} · Source {format} ({bitrate}) · {source}",
-  "android_player_pick_track": "Choisissez un titre pour commencer",
-  "android_player_cached_upper": "EN CACHE",
+  "android_player_pick_track": "Choisissez un titre",
   "android_player_mute_remote_cd": "Couper le son de l'appareil distant",
   "android_player_unmute_remote_cd": "Rétablir le son de l'appareil distant",
   "android_player_mute_upper": "MUET",
