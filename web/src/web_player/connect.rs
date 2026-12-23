@@ -1,7 +1,9 @@
 //! Soulbeet Connect multi-device remote control, state mirroring, playback transfer,
 //! queue hydration, and `/api/ws/connect` WebSocket client.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+#[cfg(any(feature = "web", test))]
+use std::collections::HashSet;
 #[cfg(feature = "web")]
 use std::rc::Rc;
 
