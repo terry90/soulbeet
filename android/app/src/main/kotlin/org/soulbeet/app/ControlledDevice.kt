@@ -3,6 +3,7 @@ package org.soulbeet.app
 import android.content.Context
 import android.content.res.Resources
 import android.os.SystemClock
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -40,19 +41,22 @@ internal class ControlledDevice(
     /** The devices as the server tells them, or null when none of them is as asked for in time. */
     private val room: suspend (ready: (FfiConnectState) -> Boolean) -> FfiConnectState?,
     private val isConnected: () -> Boolean,
+    private val names: (FfiConnectState?) -> DeviceNames,
+    scope: CoroutineScope,
     private val clock: () -> Long = SystemClock::elapsedRealtime,
 ) {
     private val saved = context?.getSharedPreferences("controlled_device", Context.MODE_PRIVATE)
     private val presses = Mutex()
     private var kept = emptySet<String>()
+    private val deviceReach = DeviceReach(scope, ::isLost)
 
     @Volatile
     private var hasScreen = false
 
-    private val _words = MutableStateFlow<String?>(null)
+    private val _words = MutableStateFlow<UiNotice?>(null)
 
-    /** What became of a press while the app was closed. The next screen says it. */
-    val words: StateFlow<String?> = _words.asStateFlow()
+    /** What happened while the app was closed. The next screen says it. */
+    val words: StateFlow<UiNotice?> = _words.asStateFlow()
 
     fun wordsShown() {
         _words.value = null
@@ -62,21 +66,24 @@ internal class ControlledDevice(
     fun showOnScreen(player: ControlledPlayer?) {
         if (!hasScreen && player == null) repository.setRemoteControlling(false)
         hasScreen = true
+        deviceReach.forget()
         save(player)
         ControlledPlayer.show(player)
     }
 
     /** No screen is there: a new process, or the app was closed. */
-    fun goOnWithoutScreen() {
+    fun goOnWithoutScreen(state: FfiConnectState?) {
         hasScreen = false
         val (deviceId, playback) = read() ?: return end()
         val platform = FfiDevicePlatform.entries.firstOrNull { it.name == saved?.getString("platform", null) }
         repository.setRemoteControlling(true)
         // The app was just closed: the notification goes on with what the screen knew.
         val known = ControlledPlayer.current.value?.takeIf { it.deviceId == deviceId }?.live
+        val away = deviceReach.isAway(state, deviceId)
         show(
             deviceId, playback, platform ?: FfiDevicePlatform.WEB,
-            known?.let { live(deviceId, it.volume, it.positionMs(), playback.isPlaying) },
+            known?.let { live(deviceId, it.volume, it.positionMs(), playback.isPlaying && !away) },
+            away,
         )
     }
 
@@ -89,10 +96,10 @@ internal class ControlledDevice(
         repository.setRemoteControlling(true)
         val sent = MediaPlaybackUiState(
             currentTrackId = move.songId, title = move.title.orEmpty(), isPlaying = move.playing,
-            sourceLabel = to.name, isRemoteControlling = true,
+            sourceLabel = names(state).of(to.deviceId, to.name), isRemoteControlling = true,
         )
         val platform = state?.devices?.firstOrNull { it.deviceId == to.deviceId }?.platform ?: FfiDevicePlatform.WEB
-        show(to.deviceId, sent, platform, live = null)
+        show(to.deviceId, sent, platform, live = null, away = false)
         heard(state)
         return true
     }
@@ -102,7 +109,14 @@ internal class ControlledDevice(
         if (!hasScreen && ControlledPlayer.current.value != null) end()
     }
 
+    private fun isLost() {
+        val name = ControlledPlayer.current.value?.takeUnless { hasScreen }?.playback?.sourceLabel ?: return
+        end()
+        _words.value = context?.let { UiNotice(LocalizedContext.wrapSaved(it).getString(R.string.player_connect_lost, name)) }
+    }
+
     private fun end() {
+        deviceReach.forget()
         repository.setRemoteControlling(false)
         save(null)
         ControlledPlayer.show(null)
@@ -110,11 +124,19 @@ internal class ControlledDevice(
 
     fun heard(state: FfiConnectState?) {
         val there = ControlledPlayer.current.value?.takeUnless { hasScreen } ?: return
-        val told = state?.takeIf { it.connected }?.snapshotOf(there.deviceId) ?: return
         val before = there.playback
+        if (deviceReach.isAway(state, there.deviceId)) {
+            val stoodAt = there.live?.positionMs?.invoke() ?: 0L
+            val live = there.live?.let { live(there.deviceId, it.volume, stoodAt, playing = false) }
+            if (!there.away) show(there.deviceId, before, there.platform, live, away = true)
+            return
+        }
+        val device = state?.devices?.firstOrNull { it.deviceId == there.deviceId } ?: return
+        val told = state.snapshotOf(there.deviceId) ?: return
         show(
             there.deviceId,
             before.copy(
+                sourceLabel = names(state).of(device.deviceId, device.name),
                 currentTrackId = told.songId,
                 title = told.title.orEmpty(),
                 artist = told.artist.orEmpty(),
@@ -124,8 +146,9 @@ internal class ControlledDevice(
                 isStarred = told.starred ?: (before.isStarred && before.currentTrackId == told.songId),
                 durationMs = told.durationMs.toLong(),
             ).withKept(kept),
-            state.devices.firstOrNull { it.deviceId == there.deviceId }?.platform ?: there.platform,
+            device.platform,
             live(there.deviceId, told.volume, told.positionMs.toLong(), told.isPlaying),
+            away = false,
         )
     }
 
@@ -154,14 +177,16 @@ internal class ControlledDevice(
         playback: MediaPlaybackUiState,
         platform: FfiDevicePlatform = ControlledPlayer.current.value?.platform ?: FfiDevicePlatform.WEB,
         live: ControlledPlayer.Live? = ControlledPlayer.current.value?.live,
+        away: Boolean = ControlledPlayer.current.value?.away == true,
     ) {
         val player = ControlledPlayer(
             deviceId = deviceId,
             playback = playback,
-            togglePlayPause = { press { playPause(deviceId, playback) } },
+            playPause = { on -> press { playPause(deviceId, on) } },
             next = { press { next(deviceId, playback) } },
             decide = { song, decision -> press { decide(deviceId, song, decision) } },
             platform = platform,
+            away = away,
             live = live,
         )
         save(player)
@@ -176,17 +201,13 @@ internal class ControlledDevice(
 
     fun openNotReached(deviceName: String) {
         val context = context ?: return
-        _words.value = LocalizedContext.wrapSaved(context).getString(R.string.player_connect_not_reached, deviceName)
+        val words = LocalizedContext.wrapSaved(context).getString(R.string.player_connect_not_reached, deviceName)
+        _words.value = UiNotice(words, isError = true)
         context.startActivity(openPlayerIntent(context, hasSong = true))
     }
 
-    /** As the button said, whatever has happened there since. */
-    private suspend fun playPause(deviceId: String, seen: MediaPlaybackUiState) = reach(deviceId) { now ->
-        when {
-            now.isPlaying != seen.isPlaying -> emptyList()
-            seen.isPlaying -> listOf(FfiConnectCommand.Pause)
-            else -> listOf(FfiConnectCommand.Play)
-        }
+    private suspend fun playPause(deviceId: String, on: Boolean) = reach(deviceId) { now ->
+        if (now.isPlaying == on) emptyList() else listOf(ElsewhereAct.Play(on).command())
     }
 
     /** Skips the song that was seen, never the one after it. */
@@ -308,10 +329,11 @@ internal fun ElsewhereAct.OnLockScreen.command(): FfiConnectCommand = when (this
 /** What the notification shows of it, null while nobody knows what plays there. */
 internal fun ControlledPlayer.inNotification(res: Resources, run: (suspend () -> Unit) -> Unit): ElsewherePlayback? {
     val live = live ?: return null
-    val place = res.playsThere(shortName(playback.sourceLabel.orEmpty()), playback.isPlaying, away)
+    val place = res.playsThere(shortName(playback.sourceLabel.orEmpty()), playback.isPlaying, away, playback.hasMusic)
+    val song = playback.copy(isPlaying = playback.isPlaying && !away)
     return ElsewherePlayback(
-        song = if (away) playback.copy(isPlaying = false) else playback,
-        line = listOf(place, playback.artist).filter { it.isNotBlank() }.joinToString(" · "),
+        song = if (song.hasMusic) song else song.copy(title = place),
+        line = if (song.hasMusic) listOf(place, song.artist).filter { it.isNotBlank() }.joinToString(" · ") else "",
         volume = live.volume,
         positionMs = live.positionMs,
         act = { act ->

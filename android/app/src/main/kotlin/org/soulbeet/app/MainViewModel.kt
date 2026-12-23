@@ -755,7 +755,7 @@ data class AppUiState(
     /** The controlled device as it was last seen, while it cannot be reached. */
     val awayDevice: FfiConnectDevice? = null,
     /** The devices in the order in which the phone met them, for names that two of them have. */
-    val knownDevices: List<String> = emptyList(),
+    val knownDevices: List<KnownDevice> = emptyList(),
     val remoteTrackDetails: FfiTrack? = null,
     val remoteDiscoveryInfo: FfiDiscoveryTrack? = null,
     val remoteQueueTracks: List<FfiTrack> = emptyList(),
@@ -1247,6 +1247,7 @@ class MainViewModel @JvmOverloads constructor(
     /** Every start and every change of the queue passes here, on this phone or on a device it controls. */
     private val musicChosen: () -> Unit = {
         if (_controlledDeviceId.value != null) deviceMusic.chosenFromHere(System.currentTimeMillis())
+        closeMoveQuestion()
         otherMusicPlays()
     }
     private val musicChoices = java.util.concurrent.atomic.AtomicLong(0L)
@@ -1256,7 +1257,7 @@ class MainViewModel @JvmOverloads constructor(
         followedBefore.value = null
         libraryTracks.dropQueue()
         musicChoices.incrementAndGet()
-        connectController.moves.forget()
+        connectController.moves.forgetMove()
     }
 
     /** Compare two of them around a wait: once they differ, the listener has moved on meanwhile. */
@@ -1338,7 +1339,7 @@ class MainViewModel @JvmOverloads constructor(
     private var activeTrackDetailsJob: Job? = null
     private val activeTrackDetailsGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var remotePositionTickerJob: Job? = null
-    private var missingDeviceJob: Job? = null
+    private val deviceReach = DeviceReach(viewModelScope, ::controlledDeviceIsLost)
     private var remoteSnapshotReceivedWallMs: Long? = null
     private var lastRemoteSnapshotKey: String? = null
     private var optimisticRemoteSeek: Pair<Long, Long>? = null
@@ -1577,8 +1578,7 @@ class MainViewModel @JvmOverloads constructor(
         viewModelScope.launch {
             _uiState.map { shown ->
                 shown.elsewhere?.let { device ->
-                    val named = device.copy(name = shown.deviceNames().of(device.id, device.name))
-                    Triple(named, shown.effectivePlayback.copy(positionMs = 0L), shown.effectiveRemoteVolume)
+                    Triple(device, shown.effectivePlayback.copy(positionMs = 0L), shown.effectiveRemoteVolume)
                 }
             }
                 .distinctUntilChanged()
@@ -1591,7 +1591,7 @@ class MainViewModel @JvmOverloads constructor(
         viewModelScope.launch {
             connectController.controlled.words.filterNotNull().collect { words ->
                 connectController.controlled.wordsShown()
-                showNotice(words, isError = true)
+                showNotice(words.message, words.isError)
             }
         }
 
@@ -2313,6 +2313,7 @@ class MainViewModel @JvmOverloads constructor(
             pinLabels.clear()
             ManualPinDownloads.clear()
             shareController.reset()
+            connectController.known.forget()
             pendingOriginDispatch = null
             _uiState.update {
                 it.copy(
@@ -4756,7 +4757,7 @@ class MainViewModel @JvmOverloads constructor(
 
     fun startTrackRadioForTrack(track: FfiTrack) {
         if (_uiState.value.isRemoteControlling) {
-            showNotice("Switch to this phone to start Track Radio")
+            showNotice(savedLanguageString(R.string.android_radio_only_here))
             return
         }
         playTrack(track, sourceLabel = "${track.title} Radio")
@@ -6011,7 +6012,7 @@ class MainViewModel @JvmOverloads constructor(
 
     fun startTrackRadio() {
         if (_uiState.value.isRemoteControlling) {
-            showNotice("Switch to this phone to start Track Radio")
+            showNotice(savedLanguageString(R.string.android_radio_only_here))
             return
         }
         val trackId = _uiState.value.playback.currentTrackId ?: return
@@ -9597,7 +9598,7 @@ class MainViewModel @JvmOverloads constructor(
     private fun playerOf(device: Elsewhere, playback: MediaPlaybackUiState, volume: Float) = ControlledPlayer(
         deviceId = device.id,
         playback = playback.copy(sourceLabel = device.name),
-        togglePlayPause = { togglePlayPause() },
+        playPause = { on -> sendRemoteCommand(ElsewhereAct.Play(on).command()) },
         next = { skipNext() },
         decide = { song, decision -> decisions.decide(song, decision) },
         platform = device.platform,
@@ -9615,7 +9616,7 @@ class MainViewModel @JvmOverloads constructor(
     private inner class PhoneMoving : MovingPhone {
         override val deviceId get() = _uiState.value.config.deviceId
         override val controlledId get() = _controlledDeviceId.value
-        override val controlledName get() = _uiState.value.run { controlledDevice?.name ?: awayDevice?.name }
+        override val controlledName get() = _uiState.value.elsewhere?.name
         override val connectState get() = _uiState.value.connectState
         override val isOffline get() = _uiState.value.config.offlineOnly
         override val isPlayingHere get() = mediaRepository.playbackState.value.playsSong
@@ -9709,7 +9710,7 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Nothing may change on the screen when this says so. */
     private fun saysDeviceIsAway(): Boolean {
-        val away = _uiState.value.awayDevice ?: return false
+        val away = _uiState.value.elsewhere?.takeIf { it.away } ?: return false
         showNotReached(away.name)
         return true
     }
@@ -9718,7 +9719,7 @@ class MainViewModel @JvmOverloads constructor(
         showNotice(savedLanguageString(R.string.player_connect_not_reached, deviceName), isError = true)
 
     private fun nameOfDevice(deviceId: String): String = _uiState.value.run {
-        connectState?.devices.orEmpty().firstOrNull { it.deviceId == deviceId }?.name ?: controlledDevice?.name.orEmpty()
+        deviceNames().of(deviceId, controlledDevice?.name.orEmpty())
     }
 
     private fun sendRemoteCommand(
@@ -9823,7 +9824,7 @@ class MainViewModel @JvmOverloads constructor(
         }
 
         val prevControlledSnap = _uiState.value.controlledSnapshot
-        val away = _uiState.value.lastSeen(nextControlled).takeUnless { state.shows(nextControlled) }
+        val away = if (deviceReach.isAway(state, nextControlled)) _uiState.value.lastSeen(nextControlled) else null
         val nextSnap = if (away != null) {
             away.snapshot
         } else {
@@ -9864,7 +9865,7 @@ class MainViewModel @JvmOverloads constructor(
                 connectState = state,
                 controlledDeviceId = nextControlled,
                 awayDevice = away,
-                knownDevices = cur.knownDevices + state?.devices.orEmpty().map { it.deviceId }.filterNot(cur.knownDevices::contains),
+                knownDevices = connectController.known.meet(state, selfId),
                 isConnectingConnectWs = if (state?.connected == true) false else cur.isConnectingConnectWs,
                 optimisticRemoteVolume = if (clearOptimistic) null else cur.optimisticRemoteVolume,
                 optimisticRemoteMuted = if (clearOptimistic) null else cur.optimisticRemoteMuted,
@@ -9891,32 +9892,23 @@ class MainViewModel @JvmOverloads constructor(
             )
         }
         updateRemotePositionTicker()
-        waitForMissingDevice(missing = away != null && state?.connected == true)
     }
 
-    /** Ends control when the device stays away. Time without a connection of this phone does not count. */
-    private fun waitForMissingDevice(missing: Boolean) {
-        if (!missing) {
-            missingDeviceJob?.cancel()
-            missingDeviceJob = null
-        } else if (missingDeviceJob == null) {
-            missingDeviceJob = viewModelScope.launch {
-                delay(DEVICE_RETURNS_WITHIN_MS)
-                missingDeviceJob = null
-                val lost = _uiState.value.awayDevice ?: return@launch
-                // Another device is the active one by now. Play has to start here all the same.
-                userDismissedRemoteAutoForDeviceId = _uiState.value.connectState?.activeDeviceId
-                setControlledDeviceInternal(null, clearDismissed = false)
-                showNotice(savedLanguageString(R.string.player_connect_lost, lost.name))
-            }
-        }
+    private fun controlledDeviceIsLost() {
+        val lost = _uiState.value.elsewhere?.takeIf { it.away } ?: return
+        // Another device is the active one by now. Play has to start here all the same.
+        userDismissedRemoteAutoForDeviceId = _uiState.value.connectState?.activeDeviceId
+        val question = moveQuestion.value?.takeIf { it.device.deviceId != _uiState.value.config.deviceId }
+        setControlledDeviceInternal(null, clearDismissed = false)
+        connectController.moves.askWhich(question)
+        showNotice(savedLanguageString(R.string.player_connect_lost, lost.name))
     }
 
     private fun setControlledDeviceInternal(deviceId: String?, clearDismissed: Boolean) {
         automaticRemote = false
         followedBefore.value = null
         connectController.moves.forget()
-        waitForMissingDevice(missing = false)
+        deviceReach.forget()
         if (clearDismissed) {
             userDismissedRemoteAutoForDeviceId = null
         }

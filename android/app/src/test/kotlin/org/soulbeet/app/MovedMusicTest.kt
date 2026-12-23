@@ -276,6 +276,21 @@ class MovedMusicTest {
     }
 
     @Test
+    fun theQuestionStaysWhenItsDeviceLeavesOrTheMusicStartsByItself() = withPhone {
+        holds("a", "b")
+        hears(device(phone, own, active = true), device("pc", remoteSnapshot(listOf("c"), playing = false)))
+        vm.transferPlaybackToDevice("pc")
+        settles()
+        hears(device(phone, own, active = true))
+        assertEquals("Studio", vm.moveQuestion.value?.device?.name)
+        holds("a", "b", playing = true)
+        settles()
+        assertEquals("Studio", vm.moveQuestion.value?.device?.name)
+        vm.closeMoveQuestion()
+        assertNull(vm.moveQuestion.value)
+    }
+
+    @Test
     fun theQuestionClosesWhenTheListenerChoosesOtherMusic() = withPhone {
         holds("a", "b", playing = true)
         val studio = device("pc", remoteSnapshot(listOf("c"), playing = false))

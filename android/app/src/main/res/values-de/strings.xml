@@ -82,7 +82,6 @@
     <string name="android_comp_share_household">Im Haushalt teilen</string>
     <string name="android_comp_start_radio">Radio starten</string>
     <string name="android_comp_track_options_cd">Titel-Optionen</string>
-    <string name="android_connect_disconnected_msg">Von Soulbeet Connect getrennt</string>
     <string name="android_discover_active_now_upper">JETZT AKTIV</string>
     <string name="android_discover_all_moments_count">Alle Momente (%1$d)</string>
     <string name="android_discover_all_moments_sub">Tippe auf einen Moment für eine Vorschau oder starte die Wiedergabe.</string>
@@ -491,6 +490,7 @@
     <string name="android_qr_title">Dieses Telefon verbinden</string>
     <string name="android_queue_loading">Liste wird geladen...</string>
     <string name="android_queue_up_next">Nächste Titel</string>
+    <string name="android_radio_only_here">Wechsle zu diesem Handy, um das Titel-Radio zu starten</string>
     <string name="android_search_acquire">Holen</string>
     <string name="android_search_albums_upper">ALBEN</string>
     <string name="android_search_artist_empty">Keine Top-Titel oder Diskografie für diesen Künstler verfügbar.</string>
@@ -762,7 +762,6 @@
     <string name="android_sound_stat_songs">Titel in Mediathek</string>
     <string name="android_sound_subtitle">Was du oft hörst, wer aufsteigt und welche Ären deine Mediathek prägen.</string>
     <string name="android_sound_tap_era_hint">Tippen zum Mixen</string>
-    <string name="android_topbar_connect_cd">Geräte verbinden</string>
     <string name="android_topbar_notifications_cd">Benachrichtigungen</string>
     <string name="android_topbar_notifications_unread_cd">Benachrichtigungen: %1$d ungelesen</string>
     <string name="android_topbar_offline">Offline</string>
@@ -816,6 +815,7 @@
     <string name="android_tv_now_playing">Läuft gerade</string>
     <string name="android_tv_play_failed">Wiedergabe fehlgeschlagen. Versuche es erneut.</string>
     <string name="android_tv_play_here">Auf diesem TV abspielen</string>
+    <string name="android_tv_playing_on">Läuft auf %1$s</string>
     <string name="android_tv_server_hint">Gib die Adresse ein, mit der du Soulbeet im Browser öffnest.</string>
     <string name="android_tv_sign_in">Auf diesem TV anmelden</string>
     <string name="android_tv_transfer_failed">Übertragung fehlgeschlagen. Prüfe das andere Gerät und versuche es erneut.</string>
@@ -1075,6 +1075,7 @@
     <string name="player_devices_none_hint">Öffne Soulbeet mit demselben Konto auf einem Handy, Computer oder Fernseher. Das Gerät erscheint dann hier.</string>
     <string name="player_devices_nothing">Es läuft nichts</string>
     <string name="player_devices_nothing_here">Hier läuft nichts</string>
+    <string name="player_devices_nothing_on">Auf %1$s läuft nichts</string>
     <string name="player_devices_offline">Offline-Modus ist an</string>
     <string name="player_devices_offline_hint">Schalte ihn in den Einstellungen aus, um deine Geräte zu sehen.</string>
     <string name="player_devices_own_queue">Eigene Warteschlange</string>

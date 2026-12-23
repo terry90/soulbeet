@@ -71,6 +71,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.Offset
@@ -114,6 +115,7 @@ import org.soulbeet.app.musicPlace
 import org.soulbeet.app.playingSong
 import org.soulbeet.app.ui.components.DecisionSize
 import org.soulbeet.app.ui.components.DiscoveryCurationRow
+import org.soulbeet.app.ui.components.rememberStripOpener
 import org.soulbeet.app.withoutLeavingSongs
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
@@ -1257,7 +1259,7 @@ internal fun SoulbeetTopAppBar(
                     ) {
                         Icon(
                             imageVector = if (isRemoteControlling) Icons.Filled.CastConnected else Icons.Filled.Cast,
-                            contentDescription = stringResource(R.string.android_topbar_connect_cd),
+                            contentDescription = stringResource(R.string.player_devices_title),
                             tint = if (isRemoteControlling) colors.leafText else colors.textSecondary,
                         )
                     }
@@ -1571,6 +1573,7 @@ internal fun MiniPlayer(
     val haptics = LocalHapticFeedback.current
     val pb = state.effectivePlayback
     val place = state.musicPlace(LocalContext.current.resources, move)
+    val opener = rememberStripOpener(state.showConnectSheet, place)
     val controlledDevice = state.controlledDevice
     val isRemote = controlledDevice != null
     val idle = isRemote && pb.currentTrackId == null
@@ -1603,6 +1606,7 @@ internal fun MiniPlayer(
                 place = place,
                 // Its icon stands on the line of the cover.
                 inside = if (compact) 6.dp else 10.dp,
+                opener = opener,
                 onOpen = onOpenConnect,
                 announce = !state.showNowPlayingSheet && !state.showConnectSheet,
                 modifier = Modifier.padding(top = stripPadding),
@@ -1720,11 +1724,11 @@ internal fun MiniPlayer(
                     MiniPlayerButton(
                         rowActive = rowActive,
                         onClick = onOpenConnect,
-                        modifier = Modifier.leavesItsPlaceEmpty(connectGivesWay),
+                        modifier = Modifier.focusRequester(opener.button).leavesItsPlaceEmpty(connectGivesWay),
                     ) {
                         Icon(
                             imageVector = if (isRemote) Icons.Filled.CastConnected else Icons.Filled.Cast,
-                            contentDescription = stringResource(R.string.android_topbar_connect_cd),
+                            contentDescription = stringResource(R.string.player_devices_title),
                             tint = when {
                                 isRemote -> colors.leafText
                                 hasConnectOnline && hasSiblingDevices -> colors.leafText.copy(alpha = 0.85f)

@@ -90,6 +90,11 @@ class DeviceMoves(
     /** The listener chose something else. No answer counts any more. */
     fun forget() {
         askWhich(null)
+        forgetMove()
+    }
+
+    /** The music changed without the listener, who can still answer the question. */
+    fun forgetMove() {
         _open.value = null
         _arrived.value = null
     }

@@ -82,7 +82,6 @@
     <string name="android_comp_share_household">Поделиться с близкими</string>
     <string name="android_comp_start_radio">Запустить радио</string>
     <string name="android_comp_track_options_cd">Действия с треком</string>
-    <string name="android_connect_disconnected_msg">Нет связи с Soulbeet Connect</string>
     <string name="android_discover_active_now_upper">АКТИВНО СЕЙЧАС</string>
     <string name="android_discover_all_moments_count">Все моменты (%1$d)</string>
     <string name="android_discover_all_moments_sub">Нажмите на момент для просмотра треков или сразу включите его.</string>
@@ -525,6 +524,7 @@
     <string name="android_qr_title">Привязать телефон</string>
     <string name="android_queue_loading">Загрузка очереди...</string>
     <string name="android_queue_up_next">Далее в очереди</string>
+    <string name="android_radio_only_here">Чтобы включить радио по треку, перейдите на этот телефон</string>
     <string name="android_search_acquire">Загрузить</string>
     <string name="android_search_albums_upper">АЛЬБОМЫ</string>
     <string name="android_search_artist_empty">Для этого исполнителя нет популярных треков или дискографии.</string>
@@ -798,7 +798,6 @@
     <string name="android_sound_stat_songs">Треков в медиатеке</string>
     <string name="android_sound_subtitle">То, к чему вы возвращаетесь, кто растёт и главные эпохи вашей медиатеки.</string>
     <string name="android_sound_tap_era_hint">Нажмите для микса</string>
-    <string name="android_topbar_connect_cd">Подключённые устройства</string>
     <string name="android_topbar_notifications_cd">Уведомления</string>
     <string name="android_topbar_notifications_unread_cd">Непрочитанных уведомлений: %1$d</string>
     <string name="android_topbar_offline">Офлайн</string>
@@ -852,6 +851,7 @@
     <string name="android_tv_now_playing">Сейчас играет</string>
     <string name="android_tv_play_failed">Не удалось начать воспроизведение. Попробуйте ещё раз.</string>
     <string name="android_tv_play_here">Слушать на этом ТВ</string>
+    <string name="android_tv_playing_on">Играет на %1$s</string>
     <string name="android_tv_server_hint">Введите адрес, по которому вы открываете Soulbeet в браузере.</string>
     <string name="android_tv_sign_in">Вход на этом ТВ</string>
     <string name="android_tv_transfer_failed">Не удалось перенести музыку. Проверьте другое устройство и попробуйте снова.</string>
@@ -1131,6 +1131,7 @@
     <string name="player_devices_none_hint">Откройте Soulbeet на телефоне, компьютере или ТВ с тем же аккаунтом. Устройство появится здесь.</string>
     <string name="player_devices_nothing">Ничего не играет</string>
     <string name="player_devices_nothing_here">Здесь ничего не играет</string>
+    <string name="player_devices_nothing_on">Ничего не играет на %1$s</string>
     <string name="player_devices_offline">Включён режим офлайн</string>
     <string name="player_devices_offline_hint">Выключите его в настройках, чтобы увидеть устройства.</string>
     <string name="player_devices_own_queue">Своя очередь</string>

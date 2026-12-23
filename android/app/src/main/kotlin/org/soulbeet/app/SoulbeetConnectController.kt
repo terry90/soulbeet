@@ -292,6 +292,11 @@ class SoulbeetConnectController internal constructor(
     private val audioManager: AudioManager? =
         appContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
+    internal val known = KnownDevices()
+
+    @Volatile
+    private var ownDeviceId = ""
+
     /** The device this phone controls, also for a process without a screen. */
     internal val controlled = ControlledDevice(
         context = appContext,
@@ -299,6 +304,8 @@ class SoulbeetConnectController internal constructor(
         core = coreAwaitProvider,
         room = ::room,
         isConnected = { _connectState.value?.connected == true },
+        names = { state -> DeviceNames(known.meet(state, ownDeviceId)) },
+        scope = appScope,
     )
 
     internal val tvConnect = appContext?.takeIf { it.isTelevision }?.let(::TvConnect)
@@ -415,8 +422,10 @@ class SoulbeetConnectController internal constructor(
 
     /** Widget and notification go on with the device that has the music, also after the app was closed. */
     fun goOnWithoutScreen() {
-        controlled.goOnWithoutScreen()
+        controlled.goOnWithoutScreen(_connectState.value)
         followWithoutScreen()
+        // A new process has no connection yet and would never learn what plays there.
+        if (controlled.followed != null) appScope.launch { room { true } }
     }
 
     private fun followWithoutScreen() {
@@ -541,7 +550,7 @@ class SoulbeetConnectController internal constructor(
     internal fun enqueueConnectCommand(command: FfiConnectCommand, sender: String = "") {
         if (command is FfiConnectCommand.TransferPlayback) {
             if (!arrivals.take(command.moveId, command.snapshot)) return
-            moves.forget()
+            moves.forgetMove()
         }
         val gen = when (command) {
             is FfiConnectCommand.Pause,
@@ -655,7 +664,7 @@ class SoulbeetConnectController internal constructor(
         // Whoever starts the music here has decided about an open move, also without the app.
         appScope.launch {
             mediaRepository.playbackState.map { it.playWhenReady }.distinctUntilChanged()
-                .collect { plays -> if (plays) moves.forget() }
+                .collect { plays -> if (plays) moves.forgetMove() }
         }
 
         // Observe MediaControllerBridge triggers (seek, shuffle, repeat, queue edits, timeline updates).
@@ -1022,6 +1031,7 @@ class SoulbeetConnectController internal constructor(
         force: Boolean = false,
     ) {
         attachCore(core)
+        ownDeviceId = cfg.deviceId
         if (core.isOfflineOnly() || cfg.offlineOnly || !cfg.isConfigured || tvIdle()) {
             _isConnectingConnectWs.value = false
             return

@@ -16,7 +16,6 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.widget.WidgetPlaybackSnapshot
-import org.soulbeet.app.widget.fitted
 import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.media.PlaybackFailure
 import org.soulbeet.media.PlaybackNotice
@@ -40,6 +39,10 @@ class WidgetDeviceTest {
 
     private fun View.named(name: String) = all().firstOrNull { it.contentDescription?.toString() == name }
 
+    /** The words of the line, which a small widget may cut. */
+    private fun View.line(name: String) =
+        checkNotNull(named(name)) { name }.all().filterIsInstance<TextView>().single()
+
     private fun View.place(): List<Int> {
         var (x, y) = 0 to 0
         var at: View? = this
@@ -52,41 +55,50 @@ class WidgetDeviceTest {
     }
 
     @Test
-    fun theDeviceHasItsOwnPlaceAndTheLineBelowStaysFree() {
+    fun theLineOfTheArtistSaysWhereTheSongPlays() {
+        val here = song.copy(deviceName = "", sleepTimerBadge = "20m")
         for (width in listOf(250, 360)) {
-            val plays = drawWidget("elsewhere", song, width)
-            val device = checkNotNull(plays.text("Kitchen")).place()
-            val line = checkNotNull(plays.text("Static Harbor")).place()
-            assertNotNull(plays.named("Playing on Kitchen"))
-            assertTrue("$device ends above $line", device[3] <= line[1])
-            assertTrue("beside the title", checkNotNull(plays.text("Paper Lanterns")).place()[2] <= device[0])
-
-            val paused = drawWidget("elsewhere-paused", song.copy(isPlaying = false), width)
-            assertNotNull(paused.named("Paused on Kitchen"))
-            val away = drawWidget("elsewhere-away", song.copy(deviceAway = true), width)
-            val trouble = drawWidget("elsewhere-failed", song.copy(notice = PlaybackNotice.Failed(PlaybackFailure.LOAD)), width)
-            for ((drawn, words) in listOf(away to "Reconnecting to Kitchen…", trouble to "Couldn't load this song")) {
-                assertEquals(words, line.take(2), checkNotNull(drawn.text(words)).place().take(2))
-                assertEquals(words, device, checkNotNull(drawn.text("Kitchen")).place())
+            val before = drawWidget("here", here, width)
+            val title = checkNotNull(before.text("Paper Lanterns")).place()
+            val line = checkNotNull(before.text("Static Harbor")).place()
+            val there = here.copy(deviceName = "Kitchen")
+            val states = mapOf(
+                "Playing on Kitchen" to drawWidget("elsewhere", there, width),
+                "Paused on Kitchen" to drawWidget("elsewhere-paused", there.copy(isPlaying = false), width),
+                "Reconnecting to Kitchen…" to drawWidget("elsewhere-away", there.copy(deviceAway = true), width),
+            )
+            val words = states.map { (words, drawn) ->
+                assertEquals(words, title, checkNotNull(drawn.text("Paper Lanterns")).place())
+                assertNotNull("the sleep timer stays", drawn.text("20m"))
                 assertNull(drawn.text("Static Harbor"))
+                assertEquals("$width $words", 0, drawn.line(words).layout.getEllipsisCount(0))
+                drawn.line(words).place()
             }
+            assertEquals("the words stand still", 1, words.map { it.take(2) }.distinct().size)
+            assertEquals("in the line of the artist", listOf(line[1], line[3]), listOf(words[0][1], words[0][3]))
+            assertNotNull(states.getValue("Playing on Kitchen").text("Playing on Kitchen"))
+
+            val trouble = drawWidget("elsewhere-failed", there.copy(notice = PlaybackNotice.Failed(PlaybackFailure.LOAD)), width)
+            assertEquals(line.take(2), checkNotNull(trouble.text("Couldn't load this song")).place().take(2))
+            assertNull(trouble.named("Playing on Kitchen"))
+            val nothing = there.copy(trackId = "", title = "", artist = "", isPlaying = false)
+            val silent = drawWidget("elsewhere-nothing", nothing, width).line("Nothing playing on Kitchen")
+            assertTrue("$width ${silent.text}", silent.text.startsWith("Nothing playing on K"))
         }
     }
 
     @Test
-    fun aLongNameLeavesTheTitleItsRoom() {
-        val long = song.copy(deviceName = "Recording studio in the upstairs bedroom", title = "The Lights Across the Water")
+    fun aLongNameIsCutBeforeItsNumber() {
+        val long = song.copy(deviceName = "Samsung Internet on Android (2)", title = "The Lights Across the Water")
         for (size in listOf(1f, 1.3f)) {
             RuntimeEnvironment.setFontScale(size)
             for (width in listOf(250, 360)) {
                 val drawn = drawWidget("elsewhere-long-$size", long, width)
-                val title = checkNotNull(drawn.text(long.title)).place()
-                val room = (width - 78) / 2 * context.resources.displayMetrics.density
-                assertTrue("$size $width: $title", title[2] - title[0] >= room - 2)
-                assertNotNull(drawn.named("Playing on Recording studio in the upstairs bedroom"))
+                val words = drawn.line("Playing on Samsung Internet on Android (2)")
+                assertTrue("$size $width: ${words.text}", Regex("Playing on Sa.*… \\(2\\)").matches(words.text))
+                assertEquals(0, words.layout.getEllipsisCount(0))
             }
         }
-        assertEquals("Kitchen", fitted(context, " Kitchen ", 200, 12f))
-        assertTrue(fitted(context, long.deviceName, 60, 12f).endsWith("…"))
+        assertEquals("Samsung Internet on… (2)", shortName(" Samsung Internet on Android (2) "))
     }
 }

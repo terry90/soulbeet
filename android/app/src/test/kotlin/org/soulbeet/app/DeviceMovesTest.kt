@@ -99,7 +99,7 @@ class DeviceMovesTest {
         override var isOffline = false
         override val isPlayingHere get() = here.isPlaying
         override fun nameOf(device: FfiConnectDevice) =
-            DeviceNames(emptyList(), connectState?.devices.orEmpty(), deviceId).of(device.deviceId, device.name)
+            DeviceNames(KnownDevices().meet(connectState, deviceId)).of(device.deviceId, device.name)
         override fun musicNow() =
             controlledId?.let { connectState?.snapshots?.get(it) ?: music(null, playing = false) } ?: here
         override fun ownMusic() = here

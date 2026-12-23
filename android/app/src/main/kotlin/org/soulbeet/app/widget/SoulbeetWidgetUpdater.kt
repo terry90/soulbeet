@@ -201,7 +201,8 @@ object SoulbeetWidgetUpdater {
     }
 
     private fun WidgetPlaybackSnapshot.on(there: ControlledPlayer?) =
-        if (there == null) this else copy(devicePlatform = there.platform, deviceAway = there.away)
+        if (there == null) this
+        else copy(isPlaying = isPlaying && !there.away, devicePlatform = there.platform, deviceAway = there.away)
 
     /** Null for the moment in which control begins and nobody knows yet what plays there. */
     internal fun shownPlayback(here: MediaPlaybackUiState, there: ControlledPlayer?): MediaPlaybackUiState? =

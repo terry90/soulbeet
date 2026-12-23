@@ -279,6 +279,10 @@
     "context": "A device in the list has no music",
     "android": "app"
   },
+  "player.devices_nothing_on": {
+    "context": "Another device has no music",
+    "android": "app"
+  },
   "player.devices_leaves": {
     "context": "First sentence about a song in \"What should play there?\"",
     "android": "app"

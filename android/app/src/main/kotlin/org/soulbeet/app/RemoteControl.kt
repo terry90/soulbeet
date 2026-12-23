@@ -1,6 +1,10 @@
 package org.soulbeet.app
 
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.soulbeet.core.FfiConnectCommand
 import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectState
@@ -13,6 +17,38 @@ import org.soulbeet.media.SoulbeetMediaRepository
 
 /** How long a controlled device may be gone while this phone is connected. */
 internal const val DEVICE_RETURNS_WITHIN_MS = 60_000L
+
+/**
+ * Says whether the controlled device can be reached, with a screen and without one. When it stays away
+ * [lost] ends control. Time without a connection of this phone does not count.
+ */
+internal class DeviceReach(private val scope: CoroutineScope, private val lost: () -> Unit) {
+    private var waits: Job? = null
+
+    @Synchronized
+    fun isAway(state: FfiConnectState?, deviceId: String?): Boolean {
+        val away = deviceId != null && !state.shows(deviceId)
+        when {
+            !away || state?.connected != true -> forget()
+            waits == null -> waits = scope.launch {
+                delay(DEVICE_RETURNS_WITHIN_MS)
+                over()
+            }
+        }
+        return away
+    }
+
+    @Synchronized
+    fun forget() {
+        waits?.cancel()
+        waits = null
+    }
+
+    private fun over() {
+        synchronized(this) { waits = null }
+        lost()
+    }
+}
 
 /**
  * Nothing can be decided about the song: the device it plays on is away, or it was dropped and that

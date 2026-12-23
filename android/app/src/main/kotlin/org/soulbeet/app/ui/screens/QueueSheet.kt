@@ -64,6 +64,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.R
+import org.soulbeet.app.elsewhere
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
@@ -154,7 +155,7 @@ internal fun QueueContent(
     val entries = state.effectiveQueueEntries
     val playingAt = state.effectiveActiveDisplayIndex
     val sections = remember(entries, playingAt) { queueSections(entries, playingAt) }
-    val device = state.controlledDevice?.name.takeIf { state.isRemoteControlling }
+    val device = state.elsewhere?.name.takeIf { state.isRemoteControlling }
     val canEdit = entries.isNotEmpty() && !state.isRemoteControlling
     var editing by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(canEdit) { if (!canEdit) editing = false }
