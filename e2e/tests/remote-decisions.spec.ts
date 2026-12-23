@@ -482,6 +482,43 @@ test('an answer that comes after a break of the connection still brings the cont
   }
 });
 
+test('a song that was sent here does not start by itself when the connection is back after a long break', async ({ baseURL, browser, context, page }) => {
+  await page.clock.install();
+  const { kitchen, room, there } = await openTwoWindows(browser, context, page, baseURL!);
+  try {
+    // The song is still loading here when the connection is cut.
+    let asked = false;
+    let arrive = () => {};
+    const slow = new Promise<void>((resolve) => { arrive = resolve; });
+    await page.route(/\/rest\/stream/, async (route) => {
+      asked = true;
+      await slow;
+      await route.fallback();
+    });
+    // Sent from the other window: music that was asked for here is not held.
+    await openDevices(there);
+    await row(there, 'Another browser').click();
+    await expect.poll(() => asked).toBe(true);
+    await room.cut();
+    await openDevices(page);
+    await expect(row(page, 'Another browser')).toHaveCount(0);
+    // The time passes as it does while a computer sleeps, so no try to connect falls into the break.
+    await page.clock.setSystemTime(await page.evaluate(() => Date.now() + 11_000));
+    room.mend();
+    await expect(row(page, 'Another browser')).toBeVisible({ timeout: 30_000 });
+
+    arrive();
+    await page.waitForTimeout(2_000);
+    expect(await isHeard(page), 'nothing starts by itself').toBe(false);
+    await expect(inPlayer(page, 'Play')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await inPlayer(page, 'Play').click();
+    await expect.poll(() => isHeard(page)).toBe(true);
+  } finally {
+    await kitchen.close();
+  }
+});
+
 test('without an answer the music waits here and says so, and starts only when the listener wants it', async ({ baseURL, browser, context, page }) => {
   const { kitchen, room, roomThere, there } = await openTwoWindows(browser, context, page, baseURL!);
   try {
