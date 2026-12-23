@@ -537,7 +537,7 @@ pub fn SearchView() -> Element {
 
     if is_direct() {
         return rsx! {
-            div { class: "min-h-full flex flex-col gap-[12px] max-w-6xl mx-auto px-6 pt-6 [--page-side:1.5rem]",
+            div { class: "min-h-full flex flex-col gap-6 max-w-6xl mx-auto px-6 pt-6 [--page-side:1.5rem]",
                 DirectSearchPage {
                     direct,
                     words: query,
