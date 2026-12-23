@@ -434,21 +434,25 @@ class CatalogDownloadsViewModelTest {
             backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
                 vm.uiState.collect { state -> state.notice?.message?.let { if (said.lastOrNull() != it) said += it } }
             }
-            vm.onConnectStateUpdated(there)
-            vm.selectRemoteDeviceToControl("desk-1")
-            vm.pressRemoteTrack(song)
-            atOnce("the answer") { (vm.slot() as? TrackAcquireState.InFlight)?.requestId == "req-1" }
-            if (away) core.live = FfiConnectState(true, emptyList(), null, emptyMap())
-            vm.onConnectStateUpdated(core.live)
-            assertEquals(away, vm.uiState.value.awayDevice != null)
-            said.clear()
-            val sent = core.sentCommands.size
-            vm.onAcquireAndPlayEvent(arrives("s-1"))
-            atOnce("it never came, away: $away") { vm.slot() is TrackAcquireState.InLibrary }
-            val wanted = if (away) listOf("Couldn’t reach Desk. Nothing was changed.") else emptyList()
-            assertEquals("away: $away", wanted, said)
-            assertEquals("away: $away", away, core.sentCommands.size == sent)
-            vm.switchToLocalControl()
+            // The clock of a song that plays there never rests, and a failed test would wait for it.
+            try {
+                vm.onConnectStateUpdated(there)
+                vm.selectRemoteDeviceToControl("desk-1")
+                vm.pressRemoteTrack(song)
+                atOnce("the answer") { (vm.slot() as? TrackAcquireState.InFlight)?.requestId == "req-1" }
+                if (away) core.live = FfiConnectState(true, emptyList(), null, emptyMap())
+                vm.onConnectStateUpdated(core.live)
+                assertEquals(away, vm.uiState.value.awayDevice != null)
+                said.clear()
+                val sent = core.sentCommands.size
+                vm.onAcquireAndPlayEvent(arrives("s-1"))
+                atOnce("it never came, away: $away") { vm.slot() is TrackAcquireState.InLibrary }
+                val wanted = if (away) listOf("Couldn’t reach Desk. Nothing was changed.") else emptyList()
+                assertEquals("away: $away", wanted, said)
+                assertEquals("away: $away", away, core.sentCommands.size == sent)
+            } finally {
+                vm.switchToLocalControl()
+            }
         }
     }
 

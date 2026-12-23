@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use client_core::db::{get_track, upsert_discovery_track};
 use client_core::models::{
@@ -230,8 +230,15 @@ impl Desk {
         let mut desk = Self::open(self.core, self.server, config, self._dir);
         let config = Self::signed_in(&desk.config);
         desk.with(|studio, player| studio.start(config, None, player));
-        desk.settle().await;
-        desk.core = desk.with(|studio, _| studio.core.peek().clone()).unwrap();
+        // A busy computer opens the store later than the app is quiet.
+        let end = Instant::now() + Duration::from_secs(20);
+        desk.core = loop {
+            desk.settle().await;
+            match desk.with(|studio, _| studio.core.peek().clone()) {
+                Some(core) => break core,
+                None => assert!(Instant::now() < end, "the store never opened"),
+            }
+        };
         desk
     }
 
@@ -261,6 +268,16 @@ impl Desk {
                 self.notices.push(notice);
             }
         }
+    }
+
+    /// Until the server has heard something, and then a moment longer.
+    async fn until_asked(&mut self) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while self.server.asked.lock().unwrap().is_empty() {
+            assert!(Instant::now() < end, "nothing was sent");
+            self.settle().await;
+        }
+        self.settle().await;
     }
 
     fn lock_until(&mut self, at: u64) {
@@ -469,8 +486,7 @@ async fn one_star_is_sent_once_also_when_the_other_device_goes_away_during_undo(
     assert_eq!(there_and_here(&mut desk), (1, None), "this player goes on with it");
     desk.settle().await;
     assert_eq!(*desk.server.asked.lock().unwrap(), [""; 0], "Undo is still there");
-    tokio::time::sleep(Duration::from_secs(6)).await;
-    desk.settle().await;
+    desk.until_asked().await;
     assert_eq!(*desk.server.asked.lock().unwrap(), ["/api/curation/rate"]);
     assert_eq!(desk.core.pending_outbox().await.unwrap(), []);
 }
@@ -488,7 +504,7 @@ async fn one_star_that_waited_when_the_window_closed_is_sent_once_at_the_next_st
 
     for start in ["the next start", "the one after"] {
         desk = desk.restart(|_| {}).await;
-        desk.settle().await;
+        desk.until_asked().await;
         assert_eq!(*desk.server.asked.lock().unwrap(), ["/api/curation/rate"], "{start}");
         assert_eq!(desk.core.pending_outbox().await.unwrap(), [], "{start}");
         assert!(!desk.notices.iter().any(|said| said.contains("Own Song")), "{start}: {:?}", desk.notices);
