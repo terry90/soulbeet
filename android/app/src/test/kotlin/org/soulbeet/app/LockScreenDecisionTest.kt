@@ -20,16 +20,19 @@ import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -58,10 +61,15 @@ import org.soulbeet.media.SoulbeetMediaLibraryService
 import org.soulbeet.media.SoulbeetMediaRepository
 
 /** The app and the lock screen decide about the same song. The car has the buttons of the lock screen. */
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class LockScreenDecisionTest {
     private val repository get() = SoulbeetMediaRepository.shared
+    private val dispatcher = StandardTestDispatcher()
+
+    @get:Rule
+    val models = MainViewModelRule(dispatcher)
 
     /** Changes the song like the local database does when a decision is written down. */
     private class Core(val stub: ConnectRemoteControlTest.StubCoreClient, vararg songs: FfiTrack) : CoreClient by stub {
@@ -147,14 +155,21 @@ class LockScreenDecisionTest {
     private fun waitFor(what: String, done: () -> Boolean) {
         repeat(300) {
             if (done()) return
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20L))
+            pass(20L)
             Thread.sleep(4L)
         }
         assertTrue(what, done())
     }
 
+    /** The clock of the phone and the one of the coroutines on Main go on together. */
+    private fun pass(ms: Long) {
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
+        dispatcher.scheduler.advanceTimeBy(ms)
+        dispatcher.scheduler.runCurrent()
+    }
+
     private fun settle() = repeat(20) {
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50L))
+        pass(50L)
         Thread.sleep(4L)
     }
 
@@ -201,7 +216,7 @@ class LockScreenDecisionTest {
             val name = ComponentName(app, SoulbeetMediaLibraryService::class.java)
             val binder = service.get().onBind(Intent(MediaLibraryService.SERVICE_INTERFACE).setComponent(name))
             shadowOf(app).setComponentNameAndServiceForBindService(name, binder)
-            val vm = ViewModelProvider(store, ViewModelProvider.AndroidViewModelFactory(app))[MainViewModel::class.java]
+            val vm = models.own(ViewModelProvider(store, ViewModelProvider.AndroidViewModelFactory(app))[MainViewModel::class.java])
             vm.coreClientProvider = { core }
             val connecting = MediaController.Builder(app, SessionToken(app, name)).buildAsync()
             waitFor("the song") {
