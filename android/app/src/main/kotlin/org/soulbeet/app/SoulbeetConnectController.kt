@@ -1952,6 +1952,7 @@ internal suspend fun hydrateConnectTracks(
     }
 }
 
+/** A song without a row on this phone. Its heart and rating are placeholders: they are not known. */
 internal fun buildFallbackFfiTrack(
     songId: String,
     title: String,
