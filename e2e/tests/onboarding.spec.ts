@@ -748,6 +748,37 @@ test('renders onboarding workbench without horizontal overflow on mobile viewpor
   await assertNoHorizontalOverflow();
 });
 
+/** One minute of silent 8-bit PCM lets the browser exercise a real seek. */
+async function streamSilence(page: Page) {
+  const pcm = Buffer.alloc(60 * 8000 + 44, 128);
+  pcm.write('RIFF');
+  pcm.writeUInt32LE(pcm.length - 8, 4);
+  pcm.write('WAVEfmt ', 8);
+  pcm.writeUInt32LE(16, 16);
+  pcm.writeUInt16LE(1, 20);
+  pcm.writeUInt16LE(1, 22);
+  pcm.writeUInt32LE(8000, 24);
+  pcm.writeUInt32LE(8000, 28);
+  pcm.writeUInt16LE(1, 32);
+  pcm.writeUInt16LE(8, 34);
+  pcm.write('data', 36);
+  pcm.writeUInt32LE(pcm.length - 44, 40);
+  await page.route('**/rest/stream*', (route) => {
+    const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range ?? '');
+    const start = Number(range?.[1] ?? 0);
+    const end = range?.[2] ? Math.min(Number(range[2]), pcm.length - 1) : pcm.length - 1;
+    return route.fulfill({
+      status: range ? 206 : 200,
+      contentType: 'audio/wav',
+      headers: {
+        'accept-ranges': 'bytes',
+        ...(range ? { 'content-range': `bytes ${start}-${end}/${pcm.length}` } : {}),
+      },
+      body: pcm.subarray(start, end + 1),
+    });
+  });
+}
+
 test('Jump Back In follows the saved song after an album reorder and remembers a pause', async ({
   context,
   page,
@@ -780,35 +811,7 @@ test('Jump Back In follows the saved song after an album reorder and remembers a
     json: { 'subsonic-response': { status: 'ok', version: '1.16.1', album: { ...album, song } } },
   }));
 
-  // One minute of silent 8-bit PCM lets the browser exercise a real seek.
-  const pcm = Buffer.alloc(60 * 8000 + 44, 128);
-  pcm.write('RIFF');
-  pcm.writeUInt32LE(pcm.length - 8, 4);
-  pcm.write('WAVEfmt ', 8);
-  pcm.writeUInt32LE(16, 16);
-  pcm.writeUInt16LE(1, 20);
-  pcm.writeUInt16LE(1, 22);
-  pcm.writeUInt32LE(8000, 24);
-  pcm.writeUInt32LE(8000, 28);
-  pcm.writeUInt16LE(1, 32);
-  pcm.writeUInt16LE(8, 34);
-  pcm.write('data', 36);
-  pcm.writeUInt32LE(pcm.length - 44, 40);
-  await page.route('**/rest/stream*', (route) => {
-    const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range ?? '');
-    const start = Number(range?.[1] ?? 0);
-    const end = range?.[2] ? Math.min(Number(range[2]), pcm.length - 1) : pcm.length - 1;
-    return route.fulfill({
-      status: range ? 206 : 200,
-      contentType: 'audio/wav',
-      headers: {
-        'accept-ranges': 'bytes',
-        ...(range ? { 'content-range': `bytes ${start}-${end}/${pcm.length}` } : {}),
-      },
-      body: pcm.subarray(start, end + 1),
-    });
-  });
-
+  await streamSilence(page);
   await page.goto('/');
   const tile = page.locator('article').filter({ has: page.getByRole('link', { name: 'Evening' }) });
   await expect(tile).toHaveCount(1);
@@ -825,4 +828,65 @@ test('Jump Back In follows the saved song after an album reorder and remembers a
     const [saved] = await result.json();
     return saved.song_id === 'return' && saved.index === 1 ? saved.position_ms : 0;
   }).toBeGreaterThan(12_500);
+});
+
+test('An album that loads slowly never starts over music that was paused meanwhile', async ({
+  context,
+  page,
+}) => {
+  await stageConnectedLibrary(page);
+  const user = uniqueUser('late');
+  await registerUser(context.request, user);
+  await loginViaApi(context, user);
+  const { user_id } = await (await context.request.get('/api/auth/me')).json();
+  const names = ['Evening', 'Morning'];
+  const points = names.map((name) => ({
+    playlist: false, collection_id: name, song_id: `${name} song`, song_title: `${name} song`,
+    album: name, cover_art_id: null, index: 0, position_ms: 12_000, duration_ms: 60_000,
+    played_at_ms: Date.now() - 10_000,
+  }));
+  const saved = await context.request.post('/api/client/resume', {
+    data: { expected_user_id: user_id, points },
+  });
+  expect(saved.ok()).toBeTruthy();
+
+  const record = (name: string) => ({ id: name, name, artist: 'Hills', songCount: 1 });
+  await page.route('**/rest/getAlbumList2*', (route) => route.fulfill({
+    json: { 'subsonic-response': { status: 'ok', version: '1.16.1', albumList2: { album: names.map(record) } } },
+  }));
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const asksFor = (name: string) => (item: { url(): string }) =>
+    /getAlbum[?]/.test(item.url()) && new URL(item.url()).searchParams.get('id') === name;
+  await page.route(/getAlbum[?]/, async (route) => {
+    const name = new URL(route.request().url()).searchParams.get('id')!;
+    if (name === 'Morning') await gate;
+    const id = `${name} song`;
+    const song = [{ id, title: id, album: name, artist: 'Hills', albumId: name, duration: 60, suffix: 'wav' }];
+    await route.fulfill({
+      json: { 'subsonic-response': { status: 'ok', version: '1.16.1', album: { ...record(name), song } } },
+    });
+  });
+  await streamSilence(page);
+
+  await page.goto('/');
+  const resume = (name: string) => page.locator('article')
+    .filter({ has: page.getByRole('link', { name }) })
+    .getByRole('button', { name: /Resume/ }).click();
+  const player = page.getByRole('contentinfo', { name: 'Audio player' });
+  await resume('Evening');
+  await expect(player).toContainText('Evening song');
+  const asked = page.waitForRequest(asksFor('Morning'));
+  await resume('Morning');
+  await asked;
+  await player.getByRole('button', { name: 'Pause' }).click();
+  const answered = page.waitForResponse(asksFor('Morning'));
+  release();
+  await answered;
+  await page.waitForTimeout(500);
+  await expect(player).toContainText('Evening song');
+  await expect(player.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
+
+  await resume('Morning');
+  await expect(player).toContainText('Morning song');
 });

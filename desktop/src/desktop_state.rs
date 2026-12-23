@@ -10671,7 +10671,7 @@ pub fn remote_album_download_key(album: &RemoteCatalogAlbum) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -12161,7 +12161,7 @@ mod tests {
         assert!(core_snapshot_to_shared(&core_on).endless);
     }
 
-    fn test_client_config(dir: &Path) -> ClientConfig {
+    pub(crate) fn test_client_config(dir: &Path) -> ClientConfig {
         ClientConfig {
             db_path: dir.join("desktop-test.db"),
             cache_dir: dir.join("cache"),
