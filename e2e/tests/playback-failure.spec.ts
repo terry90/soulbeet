@@ -118,6 +118,8 @@ async function stageAlbum(page: Page) {
     /** What the page asked for since the last look. */
     asked: () => asked.splice(0),
     letGo: () => Promise.all(waiting.splice(0).map((route) => route.abort().catch(() => undefined))),
+    letPlay: () => Promise.all(waiting.splice(0).map((route) =>
+      route.fulfill({ contentType: 'audio/wav', body: audio }).catch(() => undefined))),
   };
 }
 
@@ -176,6 +178,98 @@ test('a refused song says so, and each press on Retry asks for it once', async (
   await button(page, 'Play').click();
   await expect(button(page, 'Pause')).toBeVisible();
   await expect(says(page, 'Static Harbor')).toBeVisible();
+});
+
+for (const width of [1024, 1280, 1600]) {
+  test(`at ${width} px no tool stands under the second press beside the song`, async ({ context, page }) => {
+    const stage = await stageAlbum(page);
+    await page.setViewportSize({ width, height: 800 });
+    await freshSession(context, page, `playback-second-press-${width}`);
+    stage.server.stream = 'refused';
+    await playAlbum(page);
+    await expect(button(page, RETRY)).toBeVisible();
+    const pressed = await page.evaluateHandle(() => {
+      const names: string[] = [];
+      document.addEventListener('click', ({ target }) => {
+        names.push((target as Element).closest('button')?.getAttribute('aria-label') ?? 'nothing');
+      }, true);
+      return names;
+    });
+
+    // Pause, pressed twice.
+    stage.server.stream = 'waits';
+    await button(page, RETRY).click();
+    await expect(button(page, 'Pause')).toBeVisible();
+    await page.waitForTimeout(700);
+    const box = (await button(page, 'Pause').boundingBox())!;
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+    await page.mouse.click(x, y);
+    await page.waitForTimeout(150);
+    await page.mouse.click(x, y);
+    expect(await pressed.jsonValue()).toEqual([RETRY, 'Pause', 'nothing']);
+    await expect(button(page, 'Play')).toBeVisible();
+    await expect(button(page, 'Favorite track'), 'the tools come back').toBeVisible();
+
+    // The song arrives just before the press.
+    await stage.letGo();
+    stage.server.stream = 'refused';
+    await button(page, 'Play').click();
+    await expect(button(page, RETRY)).toBeVisible();
+    stage.server.stream = 'waits';
+    await button(page, RETRY).click();
+    await page.waitForTimeout(700);
+    const { x: left } = (await button(page, 'Pause').boundingBox())!;
+    expect(left, 'Pause stands beside the song').toBe(box.x);
+    await stage.letPlay();
+    await expect.poll(async () => (await button(page, 'Pause').boundingBox())?.x, { intervals: [20] }).not.toBe(left);
+    await page.mouse.click(x, y);
+    expect((await pressed.jsonValue()).slice(-2)).toEqual([RETRY, 'nothing']);
+    await expect(button(page, 'Pause')).toBeVisible();
+  });
+}
+
+test('the keyboard goes to Play when Retry finds the song removed', async ({ context, page }) => {
+  const stage = await stageAlbum(page);
+  await freshSession(context, page, 'playback-focus');
+  stage.server.stream = 'refused';
+  await playAlbum(page);
+  await button(page, RETRY).focus();
+  stage.server.details = 'removed';
+  await page.keyboard.press('Enter');
+  await expect(says(page, 'Removed from library')).toBeVisible();
+  await expect(button(page, 'Play')).toBeFocused();
+});
+
+test('an attempt is read whole, or the artist stays', async ({ context, page }) => {
+  const stage = await stageAlbum(page);
+  await freshSession(context, page, 'playback-attempt');
+  Object.assign(stage.server, { stream: 'refused', details: 'waits' });
+  await playAlbum(page);
+  await expect(says(page, 'Trying again…')).toBeVisible();
+
+  const whole = () => page.evaluate(() => {
+    const letters = document.createRange();
+    return Array.from(document.querySelectorAll('footer *'))
+      .filter((e) => e.childElementCount === 0 && ['Trying again…', 'Static Harbor'].includes(e.textContent!))
+      .filter((e) => {
+        letters.selectNodeContents(e);
+        const box = letters.getBoundingClientRect();
+        const middle = box.top + box.height / 2;
+        // An artist may be shortened, as always.
+        const ends = e.textContent === 'Static Harbor' ? [box.left + 1] : [box.left + 1, box.right - 1];
+        return box.width > 0 && ends.every((x) => document.elementFromPoint(x, middle) === e);
+      })
+      .map((e) => e.textContent);
+  });
+  const seen: Record<number, (string | null)[]> = {};
+  for (const width of [260, 390, 768, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    seen[width] = await whole();
+  }
+  await expect(says(page, 'Trying again…'), 'the attempt was still under way').toHaveCount(1);
+  expect(seen).toEqual({
+    260: ['Static Harbor'], 390: ['Trying again…'], 768: ['Trying again…'], 1280: ['Trying again…'],
+  });
 });
 
 test('an expired sign-in leads to Settings', async ({ context, page }) => {

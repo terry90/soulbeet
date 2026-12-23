@@ -104,6 +104,9 @@ impl LastAttempt {
 
 /// The artist line, or the message in its place. The line underneath keeps its size, so the
 /// title above it stays where it is.
+///
+/// "Trying again" needs no press, so it only takes the line where it fits whole. Elsewhere it
+/// wraps out of sight and the artist stays. The seam light of the bar shows the attempt.
 #[component]
 pub fn PlaybackNoticeLine(
     notice: Option<PlaybackNotice>,
@@ -122,6 +125,20 @@ pub fn PlaybackNoticeLine(
         ),
         None => ("text-beet-text-secondary", label),
     };
+    if notice == PlaybackNotice::Trying {
+        return rsx! {
+            div { class: "flex flex-wrap items-start content-start min-w-0 overflow-hidden",
+                div { class: "@container grow basis-0 min-w-0 overflow-hidden",
+                    div { class: "@max-[2px]:invisible", {children} }
+                }
+                p {
+                    class: "grow-[999999] shrink-0 h-px -mb-[3px] whitespace-nowrap pr-px font-medium {colour} {class}",
+                    title: "{detail}",
+                    "{label}"
+                }
+            }
+        };
+    }
     rsx! {
         div { class: "grid grid-cols-[minmax(0,1fr)] items-baseline min-w-0",
             div {
@@ -264,7 +281,10 @@ pub fn PlaybackActionPill(
             "min-[1360px]:w-auto min-[1360px]:px-[15px]",
             "hidden min-[1360px]:inline",
         ),
-        _ => ("xl:w-auto xl:px-[15px]", "hidden xl:inline"),
+        _ => (
+            "xl:w-auto xl:px-[13px] min-[1360px]:px-[15px]",
+            "hidden xl:inline",
+        ),
     };
 
     rsx! {
@@ -302,7 +322,7 @@ pub fn PlaybackActionPill(
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, rc::Rc};
+    use std::{cell::RefCell, rc::Rc, time::Duration};
 
     use super::*;
     use crate::{
@@ -494,6 +514,55 @@ mod tests {
 
     const TOOLS_MAKE_ROOM: &str = "row-start-1 invisible hidden sm:flex";
 
+    /// Lets the bar go on for `ms` of virtual time.
+    async fn after(dom: &mut VirtualDom, ms: u64) {
+        let until = tokio::time::Instant::now() + Duration::from_millis(ms);
+        loop {
+            dom.render_immediate(&mut dioxus::core::NoOpMutations);
+            if tokio::time::timeout_at(until, dom.wait_for_work())
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_tool_stands_under_the_second_press_on_the_button_beside_the_song() {
+        let failed = PlaybackStatus::Error(PlaybackFailure::Load);
+        let retrying = PlaybackStatus::Recovering(crate::Recovery::Retry);
+        for (before, then) in [
+            (&retrying, PlaybackStatus::Paused),
+            (&retrying, PlaybackStatus::Playing),
+            (&failed, PlaybackStatus::Playing),
+            (&failed, PlaybackStatus::Loading),
+        ] {
+            for is_discovery in [false, true] {
+                let mut start = state(before.clone());
+                start.current_track.as_mut().unwrap().is_discovery = is_discovery;
+                let (mut dom, probe, _) = bar(start, false);
+                after(&mut dom, 2_000).await;
+                let mut state = probe.player.borrow().unwrap().state_signal();
+                dom.in_runtime(|| state.write().status = then.clone());
+                for passed in [0, 50, 400] {
+                    after(&mut dom, passed).await;
+                    let html = dioxus_ssr::render(&dom);
+                    assert!(
+                        html.contains(TOOLS_MAKE_ROOM),
+                        "{before:?} {then:?}: {html}"
+                    );
+                }
+                after(&mut dom, 100).await;
+                let html = dioxus_ssr::render(&dom);
+                assert!(
+                    !html.contains(TOOLS_MAKE_ROOM),
+                    "{before:?} {then:?}: {html}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_song_on_its_way_offers_pause() {
         use crate::Recovery::{Automatic, Retry};
@@ -522,6 +591,9 @@ mod tests {
         );
         assert!(html.contains("Trying again…"), "{html}");
         assert!(!html.contains("Retry"), "{html}");
+        // The artist stays where the words do not fit, so it is there to be read too.
+        let artist = html.split("Mira Vance").next().unwrap();
+        assert!(!artist.contains("overflow-hidden invisible"), "{artist}");
         assert!(
             html.contains("font-medium text-beet-text-secondary"),
             "{html}"
@@ -583,6 +655,21 @@ mod tests {
         let player = probe.player.borrow().unwrap();
         dom.in_runtime(|| player.recover_playback(FailureAction::Retry));
         assert!(probe.commands.borrow().is_empty());
+    }
+
+    #[test]
+    fn another_attempt_is_no_new_choice_of_music() {
+        for failure in [PlaybackFailure::Load, PlaybackFailure::OfflineOnly] {
+            let (dom, probe, _) = bar(state(PlaybackStatus::Error(failure)), false);
+            let player = probe.player.borrow().unwrap();
+            let (before, after) = dom.in_runtime(|| {
+                let before = player.music_choice();
+                player.recover_playback(failure.action().unwrap());
+                (before, player.music_choice())
+            });
+            assert_eq!(before, after, "{failure:?}");
+            assert!(!probe.commands.borrow().is_empty());
+        }
     }
 
     #[test]

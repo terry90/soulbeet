@@ -1014,10 +1014,8 @@ pub fn StudioPlayerBar(
         let notice = player.state_signal().read().playback_notice();
         let (mut left, next) = if notice.is_some_and(PlaybackNotice::has_action) {
             (play_focused, wide_action)
-        } else if notice.is_none() {
-            (action_focused, wide_play)
         } else {
-            return;
+            (action_focused, wide_play)
         };
         if !left.replace(false) {
             return;
@@ -1030,16 +1028,23 @@ pub fn StudioPlayerBar(
         }
     });
     let last_attempt = use_last_attempt();
-    // The tools come back where Retry stood, but not under the end of a double click on it.
+    // The tools come back where Retry or Pause stood, but not under the end of a double click.
     let mut tools_wait = use_signal(|| false);
-    let recover_beside_song = use_callback(move |action: FailureAction| {
-        recover.call(action);
-        tools_wait.set(true);
-        spawn(async move {
-            crate::sleep_ms(DOUBLE_CLICK_MS as u32).await;
-            tools_wait.set(false);
-        });
-    });
+    let mut tools_return = use_signal(|| None::<dioxus::core::Task>);
+    use_effect(use_reactive!(|action_beside_song| {
+        if let Some(task) = tools_return.replace(None) {
+            task.cancel();
+        }
+        if action_beside_song {
+            tools_wait.set(true);
+        } else if *tools_wait.peek() {
+            let task = spawn(async move {
+                crate::sleep_ms(DOUBLE_CLICK_MS as u32).await;
+                tools_wait.set(false);
+            });
+            tools_return.set(Some(task));
+        }
+    }));
     let preview_hint = super::i18n::discovery_preview_badge_tooltip(
         t,
         preview_can_count
@@ -1162,11 +1167,11 @@ pub fn StudioPlayerBar(
                             PlaybackNoticeLine {
                                 notice,
                                 class: if song_tools {
-                                    "text-[12px] leading-tight"
+                                    "mt-0.5 text-[12px] leading-tight"
                                 } else if track.is_discovery {
-                                    "text-[12px] leading-tight max-[410px]:overflow-visible"
+                                    "mt-0.5 text-[12px] leading-tight max-[410px]:overflow-visible"
                                 } else {
-                                    "text-[12px] leading-tight max-[360px]:overflow-visible"
+                                    "mt-0.5 text-[12px] leading-tight max-[360px]:overflow-visible"
                                 },
                                 div { class: "flex items-center gap-1.5 min-w-0 mt-0.5",
                                     p { class: "text-[12px] text-beet-text-secondary truncate leading-tight min-w-0",
@@ -1493,9 +1498,9 @@ pub fn StudioPlayerBar(
                                 PlaybackNoticeLine {
                                     notice,
                                     class: if song_tools {
-                                        "text-[13px] leading-[18px]"
+                                        "mt-0.5 text-[13px] leading-[18px]"
                                     } else {
-                                        "text-[13px] leading-[18px] max-lg:overflow-visible"
+                                        "mt-0.5 text-[13px] leading-[18px] max-lg:overflow-visible"
                                     },
                                     div { class: "flex items-center gap-1.5 min-w-0 mt-0.5 text-[12px] text-beet-text-secondary",
                                         if let Some(artist_cb) = on_artist_click {
@@ -1563,12 +1568,13 @@ pub fn StudioPlayerBar(
                                         beside_drop: track.is_discovery,
                                         last_attempt,
                                         on_toggle: move |_| player.toggle_play_pause(),
-                                        on_action: recover_beside_song,
+                                        on_action: recover,
                                         onmounted: move |evt: MountedEvent| wide_action.set(Some(evt.data())),
                                         onfocus: move |_| action_focused.set(true),
                                         onblur: move |_| {
                                             // The browser also reports the focus of a removed button as lost.
-                                            if player.state_signal().peek().playback_notice().is_some() {
+                                            let notice = player.state_signal().peek().playback_notice();
+                                            if notice.is_some_and(PlaybackNotice::has_action) {
                                                 action_focused.set(false);
                                             }
                                         },

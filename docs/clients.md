@@ -34,7 +34,7 @@ The message takes the place of the artist name, and one button takes the place o
 
 | Message | What it means | Button |
 |---|---|---|
-| **Trying again…** | The player asks for the song again by itself. The browser asks for an MP3 version once. Desktop and Android try twice, after one and two seconds, when the connection or the music server failed. If the connection comes back sooner, Android tries at once. | Pause |
+| **Trying again…** | The player asks for the song again by itself. The browser asks for an MP3 version once. Desktop and Android try twice, after one and two seconds, when the connection or the music server failed. If the connection comes back sooner, Android tries at once. Where the words have no room, the artist stays and the line at the edge of the player moves. | Pause |
 | **Couldn't load this song** | The server answered, but the song did not arrive or cannot be played. | **Retry** |
 | **You're offline** | This device has no connection. | **Retry** |
 | **Server not answering** | Navidrome, or the proxy in front of it, does not answer. | **Retry** |
