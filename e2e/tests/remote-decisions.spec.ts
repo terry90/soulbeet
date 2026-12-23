@@ -1,7 +1,7 @@
 // One window plays and another window decides about its songs, or moves the music. The room both are
 // in is the real one. The music and what the server does with a decision are answered here.
 
-import { type Browser, type BrowserContext, expect, type Page, test, type WebSocketRoute } from '@playwright/test';
+import { type Browser, type BrowserContext, expect, type Locator, type Page, test, type WebSocketRoute } from '@playwright/test';
 import { freshSession, loginViaApi } from '../helpers/app.js';
 
 const seconds = 60;
@@ -783,3 +783,51 @@ test('a deletion that was asked about before the break is not confirmed during i
     await kitchen.close();
   }
 });
+
+for (const [width, height, words] of [[320, 568, true], [390, 844, true], [568, 320, false], [360, 440, false]] as const) {
+  test.describe(`the full player at ${width} by ${height}`, () => {
+    test.use({ viewport: { width, height } });
+
+    test('says where the music is beside an Undo, and what is pressed stands where it stands without it', async ({ baseURL, browser, context, page }) => {
+      const { kitchen, there } = await openTwoWindows(browser, context, page, baseURL!);
+      try {
+        const full = (window: Page) => window.getByRole('dialog', { name: 'Now Playing' });
+        const box = async (at: Locator) => (await at.boundingBox())!;
+        const places = async (window: Page) => {
+          const sheet = full(window);
+          const found: Record<string, unknown> = { title: await sheet.getByRole('heading').boundingBox() };
+          for (const name of ['Previous track', 'Next track', 'Devices']) {
+            found[name] = await sheet.getByRole('button', { name, exact: true }).boundingBox();
+          }
+          for (const [at, button] of (await sheet.locator('[data-decision]').getByRole('button').all()).entries()) {
+            found[`choice ${at}`] = await button.boundingBox();
+          }
+          return found;
+        };
+        for (const window of [there, page]) {
+          await window.getByRole('button', { name: 'Expand Now Playing' }).filter({ visible: true }).first().click();
+          await expect(full(window).getByRole('heading')).toHaveText('Song 1');
+        }
+        // The other window plays the same song itself, without the line.
+        const line = full(page).locator('[data-music-strip]:visible');
+        await expect(full(there).locator('[data-music-strip]:visible')).toHaveCount(0);
+        await expect(line).toHaveAccessibleName('Playing on Another browser');
+        if (words) await expect(line).toHaveText('Playing on Another browser');
+        else expect(await box(line)).toMatchObject({ width: 44, height: 44 });
+        expect(await places(page)).toEqual(await places(there));
+
+        await full(page).getByRole('button', { name: 'Drop', exact: true }).click();
+        const undo = full(page).locator('[data-undo]').locator('..');
+        await expect(undo).toBeVisible();
+        await undo.evaluate((node) => Promise.all(node.getAnimations().map((animation) => animation.finished)));
+        await expect(full(page).getByRole('heading')).toHaveText('Song 2');
+        const [notice, about] = [await box(undo), await box(line)];
+        expect(notice.y, 'below the line').toBeGreaterThanOrEqual(about.y + about.height);
+        expect(notice.x).toBeGreaterThanOrEqual(0);
+        expect(notice.x + notice.width).toBeLessThanOrEqual(width);
+      } finally {
+        await kitchen.close();
+      }
+    });
+  });
+}
