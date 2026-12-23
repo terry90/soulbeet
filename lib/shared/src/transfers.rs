@@ -919,6 +919,8 @@ struct ListedSong {
     status: SongStatus,
     /// What its title can be, since a file name can say more than the title.
     titles: Vec<String>,
+    /// Its file name, which can hold the number and the artist too.
+    file: String,
     artist: String,
     albums: Vec<String>,
     /// All its names, for an artist that stands somewhere in them.
@@ -927,7 +929,19 @@ struct ListedSong {
 
 impl ListedSongs {
     pub fn of<'a>(rows: impl IntoIterator<Item = &'a DownloadProgress>) -> Self {
-        Self(rows.into_iter().map(ListedSong::of).collect())
+        let rows: Vec<&DownloadProgress> = rows.into_iter().collect();
+        let mut batches: HashMap<&str, usize> = HashMap::new();
+        for batch in rows.iter().filter_map(|row| row.batch_id.as_deref()) {
+            *batches.entry(batch).or_default() += 1;
+        }
+        let is_alone = |row: &DownloadProgress| {
+            (row.batch_id.as_deref()).is_none_or(|batch| batches[batch] == 1)
+        };
+        Self(
+            (rows.into_iter())
+                .map(|row| ListedSong::of(row, is_alone(row)))
+                .collect(),
+        )
     }
 
     /// Where the download of a song stands. One that was imported and does not show comes first,
@@ -951,7 +965,7 @@ impl ListedSongs {
         // An album called like its song does not tell whose song it is.
         let album = (album.map(canonical_title_key)).filter(|album| *album != title);
         (self.0.iter())
-            .filter(|song| !title.is_empty() && song.titles.contains(&title))
+            .filter(|song| song.is_called(&artist, &title))
             .filter(|song| {
                 song.is_by(&artist) || album.as_ref().is_some_and(|album| song.is_of(album))
             })
@@ -995,39 +1009,77 @@ impl ListedSongs {
 }
 
 impl ListedSong {
-    fn of(row: &DownloadProgress) -> Self {
+    fn of(row: &DownloadProgress, is_alone: bool) -> Self {
         let (artist, title) = song_name(row, true);
         let last = (title.rsplit_once(" - ")).map(|(_, last)| strip_track_number(last, true));
         let by_itself = song_name(row, false).1;
-        let titles = ([Some(title.as_str()), Some(&by_itself), last]
+        let label = row.batch_label.as_deref().unwrap_or_default();
+        let folder = album_folder(row).map(|folder| canonical_title_key(&folder));
+        // A song asked for by itself is called as its label says, not as an album is.
+        let asked = (label.split_once(" - ").filter(|_| is_alone))
+            .map(|(_, title)| title)
+            .filter(|title| {
+                !(folder.as_ref())
+                    .is_some_and(|folder| has_words(folder, &canonical_title_key(title)))
+            });
+        let titles = ([Some(title.as_str()), Some(&by_itself), last, asked]
             .into_iter()
             .flatten())
         .map(canonical_title_key)
         .collect();
-        let label = row.batch_label.as_deref().unwrap_or_default();
         Self {
             status: song_status(row),
             titles,
+            file: canonical_title_key(file_stem(row)),
             artist: canonical_artist_key(&artist),
-            albums: ([Some(batch_album(label).to_string()), album_folder(row)].into_iter())
+            albums: ([Some(canonical_title_key(batch_album(label))), folder].into_iter())
                 .flatten()
-                .map(|album| canonical_title_key(&album))
                 .collect(),
             named: fold_search_text(&format!("{} {label}", row.item.replace('\\', "/"))),
         }
     }
 
+    /// Whether it can have this title, which its file can have behind its number and its artist.
+    fn is_called(&self, artist: &str, title: &str) -> bool {
+        let in_front = || {
+            let words = self.file.strip_suffix(title)?;
+            (words.is_empty() || words.ends_with(' ')).then(|| {
+                let mut words: Vec<&str> = words.split_whitespace().collect();
+                while words.pop_if(|word| is_track_number(word)).is_some() {}
+                let numbers = words.iter().take_while(|word| is_track_number(word));
+                words[numbers.count()..].join(" ")
+            })
+        };
+        !title.is_empty()
+            && (self.titles.iter().any(|name| name == title)
+                || in_front()
+                    .is_some_and(|by| by.is_empty() || canonical_artist_key(&by) == artist))
+    }
+
     /// Whether it can be by this artist. A song that names nobody is told by its title alone.
     fn is_by(&self, artist: &str) -> bool {
-        let has = |text: &str, name: &str| {
-            !name.is_empty() && format!(" {text} ").contains(&format!(" {name} "))
-        };
-        self.artist.is_empty() || has(&self.named, artist) || has(artist, &self.artist)
+        self.artist.is_empty() || has_words(&self.named, artist) || has_words(artist, &self.artist)
     }
 
     fn is_of(&self, album: &String) -> bool {
         !album.is_empty() && self.albums.contains(album)
     }
+}
+
+fn has_words(text: &str, words: &str) -> bool {
+    !words.is_empty() && format!(" {text} ").contains(&format!(" {words} "))
+}
+
+/// A number, or one with the side of a record, as in "A3".
+fn is_track_number(word: &str) -> bool {
+    let digits = word.trim_start_matches(|c: char| ('a'..='h').contains(&c));
+    let is_number = !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit());
+    is_number
+        && match word.len() - digits.len() {
+            0 => digits.len() <= 3,
+            1 => digits.len() <= 2,
+            _ => false,
+        }
 }
 
 fn album_title(rows: &[DownloadProgress]) -> Option<String> {
@@ -1053,14 +1105,12 @@ fn path_parts(item: &str) -> Vec<String> {
 /// Only `in_album` is a bare number in front of the title, as in "7 Years", its track number.
 pub fn song_name(row: &DownloadProgress, in_album: bool) -> (String, String) {
     let parts = path_parts(&row.item);
-    let file = parts.last().map_or(row.item.trim(), String::as_str);
     let labelled = (row.batch_label.as_deref())
         .and_then(|label| label.split_once(" - "))
         .map(|(artist, _)| artist.trim())
         .filter(|artist| !artist.is_empty());
-    let backend = row.backend.as_deref();
-    let stem = strip_source_id(backend, strip_audio_extension(file));
-    let from_item = || match backend {
+    let stem = file_stem(row);
+    let from_item = || match row.backend.as_deref() {
         // Its files are named "Artist - Title".
         Some(crate::ytdlp::BACKEND_ID) => stem.split_once(" - ").map(|(artist, _)| artist),
         // The folder is an id of theirs.
@@ -1078,8 +1128,26 @@ pub fn song_name(row: &DownloadProgress, in_album: bool) -> (String, String) {
         .map(str::trim)
         .filter(|rest| !artist.is_empty() && !rest.is_empty())
         .unwrap_or(title);
-    let title = if title.is_empty() { file } else { title };
+    let title = if title.is_empty() {
+        file_name(row)
+    } else {
+        title
+    };
     (artist, title.to_string())
+}
+
+fn file_name(row: &DownloadProgress) -> &str {
+    (row.item.rsplit(['/', '\\']).map(str::trim))
+        .find(|part| !part.is_empty())
+        .unwrap_or(row.item.trim())
+}
+
+/// The name of its file, without what the kind of the file and the source put behind it.
+fn file_stem(row: &DownloadProgress) -> &str {
+    strip_source_id(
+        row.backend.as_deref(),
+        strip_audio_extension(file_name(row)),
+    )
 }
 
 fn strip_audio_extension(name: &str) -> &str {
@@ -1239,6 +1307,55 @@ mod tests {
             None
         );
         assert_eq!(status(&single, "Hollow Pines", "", None), None);
+    }
+
+    #[test]
+    fn a_song_is_found_whatever_its_file_is_called() {
+        const FILES: [&str; 9] = [
+            "music/Kowloon - Come Over (2021)/03 - Wake Up.flac",
+            "dl/Kowloon-Come_Over-WEB-2021-GRP/03-kowloon-wake_up.flac",
+            "dl/Kowloon - Come Over/03. Kowloon - Wake Up.flac",
+            "dl/Kowloon/Come Over/A3 Wake Up.flac",
+            "dl/Kowloon/Come Over/1-03 Wake Up.flac",
+            "dl/Kowloon/Come Over/1-03 - Wake Up.flac",
+            "dl/Kowloon/Come Over/Kowloon_-_Wake_Up.flac",
+            "dl/Kowloon/Come Over/(03) [Kowloon] Wake Up.flac",
+            "Kowloon - Wake Up (Official Video) [abcdef].opus",
+        ];
+        let row = |item: &str, label: &str| {
+            let row = missed(song(item, State::Imported)).with_batch("b3".into(), label.into());
+            match item.ends_with(".opus") {
+                true => row.with_backend(crate::ytdlp::BACKEND_ID),
+                false => row,
+            }
+        };
+        let is_listed = |rows: &[DownloadProgress], artist: &str, title: &str| {
+            let song = ListedSongs::of(rows).status(artist, title, Some("Come Over"));
+            song == Some(SongStatus::NeedsAttention)
+        };
+        for file in FILES {
+            // Of an album, the label says what the album is called.
+            let of_album = (!file.ends_with(".opus")).then_some("Kowloon - Come Over");
+            for label in ["Kowloon - Wake Up"].into_iter().chain(of_album) {
+                let rows = [row(file, label)];
+                assert!(is_listed(&rows, "Kowloon", "Wake Up"), "{file}, {label}");
+                assert!(!is_listed(&rows, "Kowloon", "Up"), "{file}, {label}");
+                assert!(!is_listed(&rows, "Kowloon", "Wake Up (Live)"), "{file}");
+                assert!(!is_listed(&rows, "Kowloon", "Come Over"), "{file}, {label}");
+            }
+        }
+        // The label of a song asked for by itself names it where its file does not.
+        let both = ["track", "other"]
+            .map(|name| row(&format!("dl/0a1b2c3d/{name}.flac"), "Kowloon - Wake Up"));
+        assert!(is_listed(&both[..1], "Kowloon", "Wake Up"));
+        assert!(!is_listed(&both[..1], "Kowloon", "Rain"));
+        assert!(!is_listed(&both, "Kowloon", "Wake Up"));
+        // One song of an album is not the one the album is called like.
+        let rain = row(
+            "dl/Kowloon - Wake Up (2021)/04 - Rain.flac",
+            "Kowloon - Wake Up",
+        );
+        assert!(!is_listed(&[rain], "Kowloon", "Wake Up"));
     }
 
     #[test]

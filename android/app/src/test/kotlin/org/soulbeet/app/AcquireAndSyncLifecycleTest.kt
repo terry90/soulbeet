@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -27,7 +28,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.CultureSteeringOption
+import org.soulbeet.app.data.IncomingRoute
 import org.soulbeet.app.data.PersistedAppConfig
+import org.soulbeet.app.data.ResolvedShareUrlUi
 import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.app.ui.noTransferDetails
 import org.soulbeet.core.FfiTransferAction
@@ -743,6 +746,75 @@ class AcquireAndSyncLifecycleTest {
         vm.updateUiStateForTest { it.copy(remoteAlbumDetail = it.remoteAlbumDetail?.copy(tracks = listOf(missed))) }
         advanceUntilIdle()
         assertEquals(TrackAcquireState.Imported, vm.uiState.value.effectiveTrackAcquireState(missed))
+    }
+
+    @Test
+    fun aMissedSongKeepsItsLinkToTheDownloadWhateverItsFileIsCalled() = runTest(testDispatcher) {
+        val vm = MainViewModel(ApplicationProvider.getApplicationContext<Application>())
+        // It finds nothing by its name.
+        vm.coreClientProvider = { ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap()) }
+        vm.ioDispatcher = testDispatcher
+        val track = sampleOnlineTrack()
+        val asked = TrackAcquireState.InFlight(
+            stageLabel = "Saving…", requestId = "req-1", batchId = "batch-1", artist = track.artist, title = track.title,
+        )
+        vm.updateUiStateForTest { it.copy(trackAcquireStates = mapOf(acquireTrackKey(track) to asked)) }
+        val missed = FfiAcquireAndPlayStage.Failed(
+            code = "index_not_found_after_scan", message = "raw words", missesInLibrary = true,
+        )
+        vm.onAcquireAndPlayEvent(FfiAcquireAndPlayEvent("req-1", track.artist, track.title, null, missed))
+        val shown = TrackAcquireState.NeedsAttention(asked)
+        assertEquals(shown, vm.uiState.value.effectiveTrackAcquireState(track))
+        advanceUntilIdle()
+        vm.signIn()
+        vm.acquireAndPlayTrack(track)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.showTransfersSheet)
+        assertEquals(shown, vm.uiState.value.effectiveTrackAcquireState(track))
+    }
+
+    @Test
+    fun aSharedSongThatDoesNotShowInTheLibraryIsNotDownloadedAgain() = runTest(testDispatcher) {
+        val vm = MainViewModel(ApplicationProvider.getApplicationContext<Application>())
+        var listed = FfiTransferState.NEEDS_ATTENTION
+        val core = object : CoreClient by ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap()) {
+            override suspend fun listedSongs(songs: List<FfiOnlineTrackMatch>) =
+                songs.map { song -> listed.takeIf { song.title == "Tin Roof" && song.artist == "Fen" } }
+        }
+        vm.coreClientProvider = { core }
+        vm.ioDispatcher = testDispatcher
+        // What is stored would take the place of the account below.
+        vm.uiState.first { !it.isBooting }
+        val shared = ResolvedShareUrlUi.Track(
+            platform = "deezer", sourceUrl = "https://deezer.example/track/7", artist = "Fen", title = "Tin Roof",
+        )
+        val answers = listOf(FfiTransferState.NEEDS_ATTENTION, FfiTransferState.NEEDS_MATCH, FfiTransferState.IMPORTED)
+        for (answer in answers) {
+            listed = answer
+            for (press in listOf(vm::addSharedTrackToLibrary, vm::playSharedTrackNow)) {
+                // Without a connection the window opens and asks nothing.
+                vm.signIn()
+                vm.updateUiStateForTest { it.copy(config = it.config.copy(offlineOnly = true)) }
+                vm.handleIncomingRoute(IncomingRoute.SharedText(shared.sourceUrl))
+                advanceUntilIdle()
+                assertTrue(vm.shareCaptureState.value.isOpen)
+                vm.signIn()
+                vm.updateUiStateForTest { it.copy(showTransfersSheet = false) }
+                press(shared)
+                advanceUntilIdle()
+                assertTrue("$answer", vm.uiState.value.showTransfersSheet)
+                assertFalse(vm.shareCaptureState.value.isOpen)
+                assertEquals(emptyMap<String, TrackAcquireState>(), vm.uiState.value.trackAcquireStates)
+                assertNull(vm.uiState.value.notice)
+            }
+        }
+        // Another song is fetched.
+        vm.signIn()
+        vm.updateUiStateForTest { it.copy(showTransfersSheet = false) }
+        vm.playSharedTrackNow(shared.copy(title = "Night Swim"))
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.showTransfersSheet)
+        assertEquals(1, vm.uiState.value.trackAcquireStates.size)
     }
 
     @Test

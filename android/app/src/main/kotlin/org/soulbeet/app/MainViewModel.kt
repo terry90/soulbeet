@@ -4912,23 +4912,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             return
         }
-        val match = FfiOnlineTrackMatch(
-            id = track.sourceUrl.ifBlank { "${track.artist}-${track.title}" },
-            mbid = track.recordingMbid.orEmpty(),
-            releaseMbid = null,
-            title = track.title,
-            artist = track.artist,
-            artistId = null,
-            album = track.album.orEmpty(),
-            albumId = null,
-            durationSecs = (track.durationSecs ?: 0L).toUInt(),
-            year = null,
-            coverUrl = track.coverUrl,
-            variantLabel = null,
-            provider = track.platform,
-        )
-        acquireAndPlayTrack(match)
-        showNotice("Getting \"${track.title}\" ready to play...")
+        viewModelScope.launch {
+            val match = track.asMatch()
+            if (!opensTransfersFor(match)) {
+                acquireAndPlayTrack(match)
+                showNotice("Getting \"${track.title}\" ready to play...")
+            }
+        }
+    }
+
+    private fun ResolvedShareUrlUi.Track.asMatch() = FfiOnlineTrackMatch(
+        id = sourceUrl.ifBlank { "$artist-$title" },
+        mbid = recordingMbid.orEmpty(),
+        releaseMbid = null,
+        title = title,
+        artist = artist,
+        artistId = null,
+        album = album.orEmpty(),
+        albumId = null,
+        durationSecs = (durationSecs ?: 0L).toUInt(),
+        year = null,
+        coverUrl = coverUrl,
+        variantLabel = null,
+        provider = platform,
+    )
+
+    /** Leads to a shared song that is on the list already, so that it is not downloaded once more. */
+    private suspend fun opensTransfersFor(match: FfiOnlineTrackMatch): Boolean {
+        val listed = askTransfersList(listOf(match))
+        val state = _uiState.value.copy(listedSongs = listed).effectiveTrackAcquireState(match)
+        val opens = state is TrackAcquireState.NeedsAttention || state == TrackAcquireState.Imported
+        if (opens) {
+            shareCaptureController.dismiss()
+            setShowTransfersSheet(true)
+        }
+        return opens
     }
 
     fun addOwnedSharedTrackToQueue(songId: String) {
@@ -4949,8 +4967,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun addSharedTrackToLibrary(track: ResolvedShareUrlUi.Track) {
         viewModelScope.launch {
-            shareCaptureController.addTrackToLibrary(_uiState.value.config, track)
-                .onSuccess { message -> showNotice(message) }
+            shareCaptureController
+                .addTrackToLibrary(_uiState.value.config, track) { opensTransfersFor(track.asMatch()) }
+                ?.onSuccess { message -> showNotice(message) }
         }
     }
 
@@ -7970,7 +7989,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     localAcquireRequestIds.remove(reqId)
                 }
                 if (stage.missesInLibrary) {
-                    _uiState.update { it.copy(trackAcquireStates = it.trackAcquireStates - key) }
+                    // Its file can have any name, so the phone keeps what leads to it on the list.
+                    val missed = existing?.let { mapOf(key to TrackAcquireState.NeedsAttention(it)) }.orEmpty()
+                    _uiState.update { it.copy(trackAcquireStates = it.trackAcquireStates - key + missed) }
                     return
                 }
                 val friendly = friendlyAcquireFailureMessage(stage.message)
@@ -8104,16 +8125,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Asks the core what the list says of the catalog songs, by the one rule all apps share. */
+    /** What the list says of the songs it has, by the one rule all apps share. */
+    private suspend fun askTransfersList(songs: List<FfiOnlineTrackMatch>): Map<String, FfiTransferState> {
+        val states = coreClientProvider()?.let {
+            withContext(ioDispatcher) { runCatching { it.listedSongs(songs) }.getOrNull() }
+        }.orEmpty()
+        return songs.zip(states).mapNotNull { (song, state) -> state?.let { acquireTrackKey(song) to it } }.toMap()
+    }
+
     private suspend fun findOnTransfersList(
         songs: List<FfiOnlineTrackMatch>,
         detail: RemoteAlbumDetailUi?,
     ) {
         val core = coreClientProvider().takeUnless { songs.isEmpty() && detail == null }
-        val states = core?.let {
-            withContext(ioDispatcher) { runCatching { it.listedSongs(songs) }.getOrNull() }
-        }.orEmpty()
-        val listed = songs.zip(states).mapNotNull { (song, state) -> state?.let { acquireTrackKey(song) to it } }.toMap()
+        val listed = if (core == null) emptyMap() else askTransfersList(songs)
         val isMissed = core != null && detail != null && withContext(ioDispatcher) {
             runCatching { core.missesSongsOf(detail.album, detail.tracks) }.getOrDefault(false)
         }
