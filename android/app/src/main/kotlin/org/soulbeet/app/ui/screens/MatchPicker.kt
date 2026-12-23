@@ -181,12 +181,13 @@ internal fun MatchPicker(
             ) {
                 draft.otherWays.forEach { way ->
                     val reason = refusal?.takeIf { draft.asked == way }
-                    if (way == ImportWay.SEPARATELY) {
-                        SeparatelyRow(locks, isWorking = working == way) { send(way) }
-                        reason?.let { TransferReason(it, Modifier.padding(start = TextLine, top = 2.dp)) }
-                    } else {
-                        val isOpen = draft.openWay == way
-                        OpeningRow(way, isAlbum, isOpen, locks.busy) { actions.edit { it.toggleWay(way) } }
+                    val isOpen = way != ImportWay.SEPARATELY && draft.openWay == way
+                    Column {
+                        if (way == ImportWay.SEPARATELY) {
+                            SeparatelyRow(locks, isWorking = working == way) { send(way) }
+                        } else {
+                            OpeningRow(way, isAlbum, isOpen, locks.busy) { actions.edit { it.toggleWay(way) } }
+                        }
                         if (isOpen) {
                             WayForm(draft, way, leads = false, locks, working == way, isWide, reason, actions.edit) { send(way) }
                         } else {

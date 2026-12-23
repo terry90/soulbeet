@@ -567,6 +567,9 @@
   .-my-2 {
     margin-block: calc(var(--spacing) * -2);
   }
+  .-my-\[2px\] {
+    margin-block: calc(2px * -1);
+  }
   .-my-\[7px\] {
     margin-block: calc(7px * -1);
   }

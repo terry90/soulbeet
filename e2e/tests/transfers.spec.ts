@@ -342,6 +342,62 @@ test('a second press on Hide matches imports nothing', async ({ context, page })
   await expect.poll(() => server.sent.length).toBe(1);
 });
 
+for (const width of [390, 1280]) {
+  test(`the other ways to import stand as far apart as on the other clients at ${width} px`, async ({ context, page }) => {
+    await page.setViewportSize({ width, height: 1000 });
+    await answerMatches(page);
+    (await openTransfers(context, page))(waiting);
+    const list = section(page, 'needs-match');
+    const card = list.locator('.rounded-\\[12px\\]').first();
+    await card.getByRole('button', { name: 'Choose match' }).click();
+    await card.getByRole('button', { name: 'Other ways to import' }).click();
+    const names = [/^Use a MusicBrainz link/, /^Edit tags/, /^Import tracks separately/];
+    const boxes = () => Promise.all(
+      [...names.map((name) => card.getByRole('button', { name })), card].map(async (part) => (await part.boundingBox())!),
+    );
+    const [link, tags, separately, whole] = await boxes();
+    const under = (box: { y: number; height: number }) => box.y + box.height;
+    expect(tags!.y - under(link!)).toBeCloseTo(4, 0);
+    expect(separately!.y - under(tags!)).toBeCloseTo(4, 0);
+    // The card has a border of 1 px.
+    expect(under(whole!) - 1 - under(separately!)).toBeCloseTo(8, 0);
+
+    await card.getByRole('button', { name: names[0] }).click();
+    const field = card.getByRole('textbox', { name: 'MusicBrainz release link or ID' });
+    const [row, next] = await boxes();
+    const label = (await card.locator('label').filter({ has: page.getByRole('textbox') }).boundingBox())!;
+    const send = (await card.getByRole('button', { name: 'Import with this link' }).boundingBox())!;
+    expect(label.y - under(row!)).toBeCloseTo(4, 0);
+    expect(next!.y - under(send)).toBeCloseTo(16, 0);
+  });
+
+  test(`a song that goes on to its next state moves nothing at ${width} px`, async ({ context, page }) => {
+    await page.setViewportSize({ width, height: 1000 });
+    const send = await openTransfers(context, page);
+    const songs = (state: unknown, over: Record<string, unknown> = {}) => album('Night Garden', [
+      ['01 Cold Frame', 'ImportSkipped', undecided], ['02 Moth Lantern', state, over], ['03 Wisteria', 'Queued'],
+      ['04 Undertow', { Failed: 'timed out' }], ['05 Last Frost', 'Imported', listed],
+    ]);
+    send(songs('Queued'));
+    const card = section(page, 'needs-match').locator('.rounded-\\[12px\\]').first();
+    await card.getByRole('button', { expanded: false }).first().click();
+    const rows = card.locator('ul li');
+    await expect(rows).toHaveCount(5);
+    const places = () => rows.evaluateAll((rows) => rows.map((row) => {
+      const { top, height } = row.getBoundingClientRect();
+      return [top - rows[0]!.getBoundingClientRect().top, height];
+    }));
+    const before = await places();
+    expect(before.map(([, height]) => Math.round(height!))).toEqual([52, 52, 52, 52, 52]);
+    for (const [state, over] of [['InProgress', {}], ['Importing', {}], ['Imported', listed]] as const) {
+      const old = await rows.nth(1).textContent();
+      send(songs(state, over));
+      await expect.poll(() => rows.nth(1).textContent()).not.toBe(old);
+      expect(await places(), JSON.stringify(state)).toEqual(before);
+    }
+  });
+}
+
 /** Where the button of the card, its choices and the button below them are, from the top of the card. */
 function places(card: Locator) {
   return card.evaluate((card) => {

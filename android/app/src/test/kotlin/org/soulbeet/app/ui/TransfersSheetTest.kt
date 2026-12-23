@@ -1012,6 +1012,81 @@ class TransfersSheetTest {
     }
 
     @Test
+    fun aSongThatGoesOnToItsNextStateMovesNothing() {
+        val album = mixedAlbum()
+        show(album)
+        compose.onNodeWithText("Night Garden").performClick()
+        save("transfers-songs")
+        // From the hairline above them, as the sheet grows upwards.
+        fun places(): List<Float> = album.items.map { song ->
+            val name = compose.onNodeWithText(song.title).performScrollTo().getUnclippedBoundsInRoot()
+            name.top.value - compose.onNodeWithText("Cold Frame").getUnclippedBoundsInRoot().top.value
+        }
+        val names = places()
+        // A name is in the middle of its row, but above a reason 9.75 dp higher.
+        val steps = names.zipWithNext { above, below -> below - above }
+        for ((step, expected) in steps.zip(listOf(52f, 52f, 52f, 42.25f))) assertEquals("$steps", expected, step, 0.5f)
+
+        val places = listOf(
+            FfiTransferState.DOWNLOADING, FfiTransferState.ORGANIZING, FfiTransferState.IN_LIBRARY, FfiTransferState.FAILED,
+        ).map { next ->
+            compose.runOnIdle {
+                val moved = album.items.map { song ->
+                    if (song.title == "Moth Lantern") song.copy(state = next, canCancel = next == FfiTransferState.DOWNLOADING) else song
+                }
+                state.value = listing(album.copy(items = moved))
+            }
+            next to places()
+        }
+        for ((next, now) in places) assertEquals("$next", names, now)
+    }
+
+    @Test
+    fun theDotsOfASongStandCloseToItsState() {
+        show(mixedAlbum())
+        compose.onNodeWithText("Night Garden").performClick()
+        val word = compose.onNodeWithText("Failed").performScrollTo().getUnclippedBoundsInRoot()
+        val target = compose.onNodeWithContentDescription("More options for Last Frost").assertHeightIsAtLeast(48.dp)
+            .assertWidthIsAtLeast(48.dp).getUnclippedBoundsInRoot()
+        // The dots end on the margin, 14 dp before the target does, and are 3.3 dp wide.
+        val dots = target.right.value - 14f - 3.3f
+        assertTrue("$word $target", dots - word.right.value in 16f..22f)
+    }
+
+    @Test
+    fun theOtherWaysStandAsFarApartAsOnTheOtherClients() {
+        show(nightGarden, lowWater)
+        val names = listOf("Use a MusicBrainz link", "Edit tags", "Import tracks separately")
+        fun rows() = names.map { compose.onNodeWithText(it).performScrollTo().getUnclippedBoundsInRoot() }
+        fun gaps() = rows().zipWithNext { above, below -> (below.top - above.bottom).value }
+        val open = opened(editions) { it.copy(waysOpen = true) }
+        picker(open)
+        assertEquals(listOf(4f, 4f), gaps())
+        val nextSection = compose.onNodeWithText("Failed", useUnmergedTree = true).performScrollTo()
+        val under = nextSection.getUnclippedBoundsInRoot().top - rows().last().bottom
+        // The sections are 28 dp apart.
+        assertEquals("under the last", 8f, under.value - 28f, 0.5f)
+
+        // What belongs to a row stands closer to it than the next one.
+        picker(open.copy(draft = open.draft?.copy(openWay = ImportWay.LINK)))
+        val field = compose.onNodeWithContentDescription("MusicBrainz release link or ID")
+            .performScrollTo().getUnclippedBoundsInRoot()
+        // Its label is 19 dp high and 4 dp above it.
+        assertEquals("form", 4f, (field.top - rows().first().bottom).value - 23f, 0.5f)
+        val refusal = TransferRefusal(TransferRequest.IMPORT, "Something went wrong. Try again.")
+        compose.runOnIdle {
+            state.value = state.value.copy(
+                matchPickers = mapOf("Cold Frame.flac" to open.copy(draft = open.draft?.copy(asked = ImportWay.TAGS))),
+                transferRefusals = mapOf("Cold Frame.flac" to refusal),
+            )
+        }
+        val reason = compose.onNodeWithText(refusal.reason).performScrollTo().getUnclippedBoundsInRoot()
+        val (_, tags, separately) = rows()
+        assertEquals("reason", 2f, (reason.top - tags.bottom).value, 0.5f)
+        assertEquals("after it", 4f, (separately.top - reason.bottom).value, 0.5f)
+    }
+
+    @Test
     fun aFailedSongIsTriedAgainOnceByItself() {
         val failed = item("Last Frost", "Hollow Pines", FfiTransferState.FAILED, "Night Garden")
         val album = group(

@@ -759,6 +759,9 @@ private fun InLibrary(room: Dp) {
 /** A target is 48 dp high and the tile beside it 44. It must not make the row higher. */
 private val TargetReach = 2.dp
 
+/** The row of a song is 52 dp high with and without a target, of which its air takes 12. */
+private val SongTargetReach = 4.dp
+
 private val RingSize = 36.dp
 private val RingStroke = 2.5.dp
 
@@ -770,6 +773,7 @@ private fun StopButton(
     title: String,
     /** The server was asked to already. */
     isStopping: Boolean,
+    reach: Dp = TargetReach,
     onClick: () -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
@@ -777,7 +781,7 @@ private fun StopButton(
         // It keeps its colours, and the focus, while it waits.
         onClick = { if (!isStopping) onClick() },
         modifier = Modifier
-            .reachesOver(start = 6.dp, end = 6.dp, vertical = TargetReach)
+            .reachesOver(start = 6.dp, end = 6.dp, vertical = reach)
             .size(48.dp)
             .semantics { if (isStopping) disabled() },
     ) {
@@ -825,7 +829,7 @@ private fun SongRow(
         Column(Modifier.weight(1f)) {
             Text(
                 text = item.title,
-                style = type.body.copy(fontWeight = FontWeight.Normal, fontSize = 14.sp),
+                style = type.body.copy(fontWeight = FontWeight.Normal, fontSize = 14.sp).inLinesOf(20.sp),
                 color = colors.textPrimary,
             )
             offer?.let {
@@ -864,10 +868,21 @@ private fun SongRow(
                 action = R.string.downloads_cancel_download,
                 title = item.title,
                 isStopping = isStopping,
+                reach = SongTargetReach,
                 onClick = onStop,
             )
         }
-        RowMenu(item.title, offer?.menu.orEmpty(), isStopping = false, isImporting, margin, onPick)
+        RowMenu(
+            title = item.title,
+            menu = offer?.menu.orEmpty(),
+            isStopping = false,
+            isImporting = isImporting,
+            margin = margin,
+            // The dots are narrow, and nothing before them is pressed.
+            before = 22.dp,
+            reach = SongTargetReach,
+            onPick = onPick,
+        )
     }
 }
 
@@ -940,13 +955,16 @@ private fun RowMenu(
     /** The kept download is being imported. */
     isImporting: Boolean,
     margin: Dp,
+    /** How far the target goes over what stands before it, and over the row. */
+    before: Dp = 12.dp,
+    reach: Dp = TargetReach,
     onPick: (FfiTransferAction) -> Unit,
 ) {
     if (menu.isEmpty()) return
     val colors = LocalSoulbeetColors.current
     val touches = remember { MutableInteractionSource() }
     var expanded by remember { mutableStateOf(false) }
-    Box(Modifier.reachesOver(start = 12.dp, end = margin, vertical = TargetReach)) {
+    Box(Modifier.reachesOver(start = before, end = margin, vertical = reach)) {
         Box(
             contentAlignment = Alignment.CenterEnd,
             modifier = Modifier

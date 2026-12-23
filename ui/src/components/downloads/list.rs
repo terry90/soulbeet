@@ -1014,16 +1014,21 @@ fn Song(
                     span { class: "shrink-[999] text-[13px] text-right text-beet-text-secondary", "{label}" }
                 },
             }
+            // Either reaches over the row, which is as high without it.
             if let Some(percent) = percent {
-                StopButton {
-                    percent,
-                    label: "{t.downloads_cancel_download()}: {title}",
-                    busy: stopping,
-                    onclick: move |()| on_stop.call(item.clone()),
+                div { class: "-my-[2px] shrink-0 flex",
+                    StopButton {
+                        percent,
+                        label: "{t.downloads_cancel_download()}: {title}",
+                        busy: stopping,
+                        onclick: move |()| on_stop.call(item.clone()),
+                    }
                 }
             }
             if !menu.is_empty() {
-                RowMenu { title, actions: menu, stopping: false, importing, on_action }
+                div { class: "-my-[2px] shrink-0 flex",
+                    RowMenu { title, actions: menu, stopping: false, importing, on_action }
+                }
             }
         }
     }

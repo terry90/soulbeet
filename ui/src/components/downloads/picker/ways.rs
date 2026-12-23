@@ -320,7 +320,11 @@ pub(super) fn OtherWays(
                                 }
                             } else {
                                 // Under the words of the line, which is the button.
-                                div { class: "pl-[56px] -mt-[8px]", PickerNotice { text: refusal } }
+                                div {
+                                    class: "pl-[56px]",
+                                    class: if refusal.is_some() { "-mt-[8px]" },
+                                    PickerNotice { text: refusal.clone() }
+                                }
                             }
                         }
                     }
