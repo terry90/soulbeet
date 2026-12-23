@@ -163,6 +163,7 @@ class TransfersSheetTest {
 
     private val state = mutableStateOf(AppUiState())
     private val asked = mutableListOf<String>()
+    private val askedOfImports = mutableListOf<String>()
     private var imports: TransferImportController? = null
     private val diagnosis = CompletableDeferred<Result<FfiDiagnosis>>()
     private val names = listOf("Cold Frame", "Greenhouse Radio", "Moth Lantern", "Wisteria")
@@ -351,7 +352,7 @@ class TransfersSheetTest {
                     asked += "import $item $choice"
                     imports?.import(item, choice)
                 },
-                importActions = AskedOfImports(mutableListOf()),
+                importActions = AskedOfImports(askedOfImports),
                 onDiagnose = { jobId ->
                     asked += "diagnose $jobId"
                     diagnosis.await()
@@ -1103,12 +1104,13 @@ class TransfersSheetTest {
         val again = importCard(from = "Rips", open = openSongs(FfiOpenKind.FAILED, failedSong("Cold Frame"), failed = 1))
         fun becomes(card: FfiImportCard?, vararg groups: FfiTransferGroup) = compose.runOnIdle {
             asked.clear()
+            askedOfImports.clear()
             state.value = listing(*groups).withLibraryImports(libraryImports(*listOfNotNull(card).toTypedArray()), 0)
         }
         fun press(button: SemanticsMatcher): List<String> {
             compose.onNode(button).performClick()
             compose.waitForIdle()
-            return asked.filterNot { it.startsWith("show ") }
+            return (asked + askedOfImports).filterNot { it.startsWith("show ") }
         }
         show(nightSwim)
         for ((shown, button, asks) in listOf(
@@ -1866,7 +1868,7 @@ class TransfersSheetTest {
         val place = boundsOf("Choose match").center
         compose.onNodeWithText("Choose match").performClick()
         // Opened before, it still shows the ways that were unfolded then.
-        picker(opened(editions) { it.copy(picked = editions.candidates[0].key, waysOpen = true) })
+        picker(opened(editions) { it.copy(picked = editions.candidates[0].key, waysOpen = true) }, isHeld = true)
         assertTrue("$place", boundsOf("Import tracks separately").contains(place))
         tapAt(place)
         compose.runOnIdle { assertEquals(listOf("match Cold Frame.flac"), asked) }
@@ -1907,7 +1909,7 @@ class TransfersSheetTest {
         )) {
             compose.runOnIdle { state.value = state.value.copy(matchPickers = emptyMap()) }
             pause()
-            picker(ways(open))
+            picker(ways(open), isHeld = true)
             check(button)
         }
         val refusal = TransferRefusal(TransferRequest.IMPORT, "That release does not fit.")
