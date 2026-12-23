@@ -256,7 +256,7 @@ pub fn LibrarySettingsPanel(
                                     }
                                     button {
                                         r#type: "button",
-                                        class: "{LINK} min-w-[44px] justify-end sm:justify-center",
+                                        class: "{LINK} min-w-[44px] shrink-0 justify-end sm:justify-center",
                                         onclick: move |_| {
                                             folder_name.set(existing.name.clone());
                                             folder_path.set(existing.path.clone());
