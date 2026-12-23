@@ -102,11 +102,12 @@ impl LastAttempt {
     }
 }
 
-/// The artist line, or the message in its place. The line underneath keeps its size, so the
-/// title above it stays where it is.
+/// The artist line under the title, or the message in its place. The line underneath keeps its
+/// size, so the title above it stays where it is.
 ///
 /// "Trying again" needs no press, so it only takes the line where it fits whole. Elsewhere it
-/// wraps out of sight and the artist stays. The seam light of the bar shows the attempt.
+/// wraps into a line without height and the artist stays. The seam light of the bar shows the
+/// attempt.
 #[component]
 pub fn PlaybackNoticeLine(
     notice: Option<PlaybackNotice>,
@@ -115,7 +116,9 @@ pub fn PlaybackNoticeLine(
 ) -> Element {
     let t = use_i18n();
     let Some(notice) = notice else {
-        return children;
+        return rsx! {
+            div { class: "mt-0.5 min-w-0", {children} }
+        };
     };
     let label = playback_notice_label(t, notice);
     let (colour, detail) = match notice.failure() {
@@ -127,20 +130,24 @@ pub fn PlaybackNoticeLine(
     };
     if notice == PlaybackNotice::Trying {
         return rsx! {
-            div { class: "flex flex-wrap items-start content-start min-w-0 overflow-hidden",
+            div { class: "mt-0.5 flex flex-wrap content-start min-w-0 overflow-hidden",
                 div { class: "@container grow basis-0 min-w-0 overflow-hidden",
                     div { class: "@max-[2px]:invisible", {children} }
                 }
-                p {
-                    class: "grow-[999999] shrink-0 h-px -mb-[3px] whitespace-nowrap pr-px font-medium {colour} {class}",
-                    title: "{detail}",
-                    "{label}"
+                div { class: "grow-[999999] shrink-0 flex items-center overflow-y-clip",
+                    div { class: "flex items-center h-0",
+                        p {
+                            class: "whitespace-nowrap pr-px font-medium {colour} {class}",
+                            title: "{detail}",
+                            "{label}"
+                        }
+                    }
                 }
             }
         };
     }
     rsx! {
-        div { class: "grid grid-cols-[minmax(0,1fr)] items-baseline min-w-0",
+        div { class: "mt-0.5 grid grid-cols-[minmax(0,1fr)] items-baseline min-w-0",
             div {
                 class: "col-start-1 row-start-1 w-0 min-w-full overflow-hidden invisible",
                 aria_hidden: "true",
@@ -609,6 +616,34 @@ mod tests {
             false,
         );
         assert_eq!(commands[0], PlayerCommand::TogglePlayPause);
+    }
+
+    #[test]
+    fn the_line_under_the_title_keeps_its_place_in_every_state() {
+        use PlaybackNotice::{Failed, Retrying, Trying};
+        #[component]
+        fn Line(notice: Option<PlaybackNotice>) -> Element {
+            rsx! {
+                PlaybackNoticeLine { notice, class: "words", p { "Mira Vance" } }
+            }
+        }
+        for notice in [
+            None,
+            Some(Trying),
+            Some(Retrying),
+            Some(Failed(PlaybackFailure::Load)),
+        ] {
+            let mut dom = VirtualDom::new_with_props(Line, LineProps { notice });
+            dom.rebuild_in_place();
+            let html = dioxus_ssr::render(&dom);
+            assert!(html.starts_with("<div class=\"mt-0.5 "), "{html}");
+            if notice == Some(Trying) {
+                assert!(
+                    html.contains("shrink-0 flex items-center overflow-y-clip"),
+                    "the words stand in the middle of the artist's line: {html}"
+                );
+            }
+        }
     }
 
     #[test]

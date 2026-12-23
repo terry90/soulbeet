@@ -767,9 +767,6 @@
   .-mb-16 {
     margin-bottom: calc(var(--spacing) * -16);
   }
-  .-mb-\[3px\] {
-    margin-bottom: calc(3px * -1);
-  }
   .-mb-\[14px\] {
     margin-bottom: calc(14px * -1);
   }
@@ -2401,6 +2398,9 @@
   }
   .overflow-y-auto {
     overflow-y: auto;
+  }
+  .overflow-y-clip {
+    overflow-y: clip;
   }
   .rounded {
     border-radius: 0.25rem;

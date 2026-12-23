@@ -196,7 +196,7 @@ fn MiniPlayerBody(props: MiniPlayerProps) -> Element {
                                     }
                                 }
                                 PlaybackNoticeLine { notice, class: "text-[11px]",
-                                    div { class: "flex items-center gap-1.5 mt-0.5 min-w-0",
+                                    div { class: "flex items-center gap-1.5 min-w-0",
                                         p { class: "text-[11px] text-beet-text-secondary truncate",
                                             "{track.artist}"
                                         }

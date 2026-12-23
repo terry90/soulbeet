@@ -1167,13 +1167,13 @@ pub fn StudioPlayerBar(
                             PlaybackNoticeLine {
                                 notice,
                                 class: if song_tools {
-                                    "mt-0.5 text-[12px] leading-tight"
+                                    "text-[12px] leading-tight"
                                 } else if track.is_discovery {
-                                    "mt-0.5 text-[12px] leading-tight max-[410px]:overflow-visible"
+                                    "text-[12px] leading-tight max-[410px]:overflow-visible"
                                 } else {
-                                    "mt-0.5 text-[12px] leading-tight max-[360px]:overflow-visible"
+                                    "text-[12px] leading-tight max-[360px]:overflow-visible"
                                 },
-                                div { class: "flex items-center gap-1.5 min-w-0 mt-0.5",
+                                div { class: "flex items-center gap-1.5 min-w-0",
                                     p { class: "text-[12px] text-beet-text-secondary truncate leading-tight min-w-0",
                                         "{track.artist}"
                                     }
@@ -1498,11 +1498,11 @@ pub fn StudioPlayerBar(
                                 PlaybackNoticeLine {
                                     notice,
                                     class: if song_tools {
-                                        "mt-0.5 text-[13px] leading-[18px]"
+                                        "text-[13px] leading-[18px]"
                                     } else {
-                                        "mt-0.5 text-[13px] leading-[18px] max-lg:overflow-visible"
+                                        "text-[13px] leading-[18px] max-lg:overflow-visible"
                                     },
-                                    div { class: "flex items-center gap-1.5 min-w-0 mt-0.5 text-[12px] text-beet-text-secondary",
+                                    div { class: "flex items-center gap-1.5 min-w-0 text-[12px] text-beet-text-secondary",
                                         if let Some(artist_cb) = on_artist_click {
                                             button {
                                                 r#type: "button",
@@ -2055,7 +2055,7 @@ pub fn StudioPlayerBar(
                                 let artist_for_sheet = track.artist.clone();
                                 let album_for_sheet = track.album.clone();
                                 rsx! {
-                                    div { class: "shrink-0 space-y-0.5 min-w-0",
+                                    div { class: "shrink-0 min-w-0",
                                         div { class: "flex items-center justify-between gap-2",
                                             h2 { class: "text-[18px] font-bold tracking-[-0.02em] text-beet-text-primary leading-snug truncate min-w-0",
                                                 "{track.title}"
