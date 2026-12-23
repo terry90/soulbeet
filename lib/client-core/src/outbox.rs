@@ -36,8 +36,8 @@ const CREDENTIAL_RETRY_SECS: i64 = 300;
 /// Longer than the notice with Undo stands, so that Undo always comes in time. The end of the notice
 /// sends the change, and this does when the app is closed before.
 const UNDO_SECS: i64 = 10;
-/// A rating that is older than this when it is sent has waited.
-const JUST_RATED_SECS: i64 = 15;
+/// A change that is older than this when it is sent has waited.
+const JUST_GIVEN_SECS: i64 = 15;
 /// Between two tries once the server has stayed away for long, so that a phone can sleep.
 const AWAY_RETRY_SECS: i64 = 3600;
 
@@ -119,6 +119,8 @@ struct CheckedRating {
     title: String,
     /// What the song may have when the rating arrives. Empty if nothing is compared.
     replaces: Vec<u8>,
+    /// For a Keep or a heart that waited: whatever rating the song has by now is newer.
+    leaves_rating: bool,
 }
 
 /// Why nothing was decided about a change, as its count of tries is called beside the payload.
@@ -201,7 +203,7 @@ pub struct MutationOutbox {
     press_lock: Arc<TokioMutex<()>>,
     /// The rating on its way to the server. A newer one waits for it and does not replace it.
     sending: Arc<Mutex<Option<i64>>>,
-    /// Ratings given since the app started that nobody has tried to send.
+    /// Ratings, Keeps and hearts since the app started that nobody has tried to send.
     untried: Arc<Mutex<HashSet<i64>>>,
 }
 
@@ -377,6 +379,7 @@ impl MutationOutbox {
         if let Some(with_ratings) = ratings::payload(&mut tx, &mutation, saw).await? {
             payload_json = with_ratings;
         }
+        payload_json = ratings::with_one_star(&mut tx, &mutation, payload_json).await?;
         let res = sqlx::query(
             r#"
             INSERT OR IGNORE INTO mutation_outbox (
@@ -406,7 +409,10 @@ impl MutationOutbox {
         }
 
         let seq = res.last_insert_rowid();
-        if matches!(mutation, OutboxMutation::Rate { .. }) {
+        if matches!(
+            mutation,
+            OutboxMutation::Rate { .. } | OutboxMutation::Keep { .. } | OutboxMutation::Star { .. }
+        ) {
             self.untried().insert(seq);
         }
         refusals::decided_again(&mut tx, &mutation).await?;
@@ -1087,6 +1093,10 @@ impl MutationOutbox {
                 OutboxMutation::Rate { song_id, rating, .. } => {
                     self.check_rating(&row, song_id, *rating, &mut server).await?
                 }
+                OutboxMutation::Keep { .. } | OutboxMutation::Star { starred: true, .. } => Ok(CheckedRating {
+                    leaves_rating: !self.was_just_given(&row) && ratings::saw_no_one_star(&row),
+                    ..CheckedRating::default()
+                }),
                 _ => Ok(CheckedRating::default()),
             };
             let _sending = if matches!(mutation, OutboxMutation::Rate { .. }) {
@@ -1326,9 +1336,9 @@ impl MutationOutbox {
 
     /// Whether this is what the listener chose just now: the first try, soon after the press, by a
     /// clock that goes on while the computer sleeps.
-    fn was_just_rated(&self, row: &OutboxRow) -> bool {
+    fn was_just_given(&self, row: &OutboxRow) -> bool {
         let age = now_unix().saturating_sub(row.created_at);
-        self.untried().remove(&row.seq) && (0..JUST_RATED_SECS).contains(&age)
+        self.untried().remove(&row.seq) && (0..JUST_GIVEN_SECS).contains(&age)
     }
 
     /// Whether a rating may be sent, or whether the song has a newer one by now. What the listener
@@ -1342,14 +1352,14 @@ impl MutationOutbox {
         rating: u8,
         server: &mut Server,
     ) -> CoreResult<Result<CheckedRating, DispatchError>> {
-        if self.was_just_rated(row) && rating != 1 {
+        if self.was_just_given(row) && rating != 1 {
             return Ok(Ok(CheckedRating::default()));
         }
         let stored = ratings::replaces(&self.pool, row).await?;
         let is_doubtful = stored.as_ref().map_or(rating == 1, |replaces| !replaces.is_empty());
         let mut checked = CheckedRating {
-            title: String::new(),
             replaces: stored.clone().unwrap_or_default(),
+            ..CheckedRating::default()
         };
         if !is_doubtful || song_id.is_empty() {
             return Ok(Ok(checked));
@@ -1461,19 +1471,17 @@ impl MutationOutbox {
                 discovery_track_id,
                 target_folder_id,
             } => {
-                self.post_soulbeet(
-                    "/api/curation/keep",
-                    idempotency_key,
-                    &json!({
-                        "req": {
-                            "song_id": song_id,
-                            "discovery_track_id": discovery_track_id,
-                            "target_folder_id": target_folder_id,
-                        }
-                    }),
-                )
-                .await
-                .map(drop)
+                let mut req = json!({
+                    "song_id": song_id,
+                    "discovery_track_id": discovery_track_id,
+                    "target_folder_id": target_folder_id,
+                });
+                if checked.leaves_rating {
+                    req["leaves_rating"] = json!(true);
+                }
+                self.post_soulbeet("/api/curation/keep", idempotency_key, &json!({ "req": req }))
+                    .await
+                    .map(drop)
             }
             OutboxMutation::Star {
                 song_id,
@@ -1481,19 +1489,17 @@ impl MutationOutbox {
                 discovery_track_id,
             } => {
                 if self.soulbeet_base_url.is_some() {
-                    self.post_soulbeet(
-                        "/api/curation/star",
-                        idempotency_key,
-                        &json!({
-                            "req": {
-                                "song_id": song_id,
-                                "starred": starred,
-                                "discovery_track_id": discovery_track_id,
-                            }
-                        }),
-                    )
-                    .await
-                    .map(drop)
+                    let mut req = json!({
+                        "song_id": song_id,
+                        "starred": starred,
+                        "discovery_track_id": discovery_track_id,
+                    });
+                    if checked.leaves_rating {
+                        req["leaves_rating"] = json!(true);
+                    }
+                    self.post_soulbeet("/api/curation/star", idempotency_key, &json!({ "req": req }))
+                        .await
+                        .map(drop)
                 } else {
                     let creds = self
                         .navidrome
@@ -1524,7 +1530,7 @@ impl MutationOutbox {
                     let rated = music.set_rating(song_id, *rating).await;
                     return rated.map_err(classify_subsonic_error);
                 }
-                let CheckedRating { title, replaces } = checked;
+                let CheckedRating { title, replaces, .. } = checked;
                 let mut req = json!({
                     "song_id": song_id,
                     "rating": rating,

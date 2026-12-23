@@ -14,6 +14,9 @@ use crate::refusals::REFUSED;
 /// version of the app sends it.
 pub(crate) const STAYS: &str = "rating_stays";
 
+/// Stored beside a Keep or a heart: whether the listener saw the song with one star.
+const ONE_STAR: &str = "one_star";
+
 /// Why a rating that waited was not sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
 #[serde(rename_all = "snake_case")]
@@ -74,23 +77,11 @@ pub(crate) async fn payload(
         return Ok(None);
     };
     let mut payload = serde_json::to_value(mutation)?;
-    let stored: Option<u8> = sqlx::query_scalar("SELECT user_rating FROM tracks WHERE id = ?")
-        .bind(song_id)
-        .fetch_optional(&mut *conn)
-        .await?;
-    let shown = saw.or(stored);
-    let waiting: Option<String> = sqlx::query_scalar(
-        "SELECT payload_json FROM mutation_outbox
-         WHERE kind = 'rate' AND song_id = ?1 AND json_valid(payload_json)
-           AND (?1 != '' OR json_extract(payload_json, '$.discovery_track_id') = ?2)
-         ORDER BY seq DESC LIMIT 1",
-    )
-    .bind(song_id)
-    .bind(pick)
-    .fetch_optional(&mut *conn)
-    .await?;
-    let waiting = waiting.and_then(|json| serde_json::from_str::<Queued>(&json).ok());
-    let mut replaces = match waiting {
+    let shown = match saw {
+        Some(saw) => Some(saw),
+        None => stored(conn, song_id).await?,
+    };
+    let mut replaces = match waiting(conn, song_id, pick.as_deref()).await? {
         // Shown is only what waits. The song has what that one replaces, or got it already.
         Some(one) if shown.is_none_or(|shown| shown == one.rating) => {
             let Some(mut replaces) = one.replaces else {
@@ -113,6 +104,74 @@ pub(crate) async fn payload(
     }
     payload["replaces"] = json!(replaces);
     Ok(Some(payload.to_string()))
+}
+
+async fn stored(conn: &mut SqliteConnection, song_id: &str) -> CoreResult<Option<u8>> {
+    Ok(
+        sqlx::query_scalar("SELECT user_rating FROM tracks WHERE id = ?")
+            .bind(song_id)
+            .fetch_optional(conn)
+            .await?,
+    )
+}
+
+/// The rating of the song that the server does not have yet.
+async fn waiting(
+    conn: &mut SqliteConnection,
+    song_id: &str,
+    pick: Option<&str>,
+) -> CoreResult<Option<Queued>> {
+    let waiting: Option<String> = sqlx::query_scalar(
+        "SELECT payload_json FROM mutation_outbox
+         WHERE kind = 'rate' AND song_id = ?1 AND json_valid(payload_json)
+           AND (?1 != '' OR json_extract(payload_json, '$.discovery_track_id') = ?2)
+         ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(song_id)
+    .bind(pick)
+    .fetch_optional(conn)
+    .await?;
+    Ok(waiting.and_then(|json| serde_json::from_str(&json).ok()))
+}
+
+/// The queued form of a Keep or a heart, with whether it was given to a song with one star. That
+/// star goes with it, because the song could be deleted for it. Nothing is noted without a rating
+/// to see.
+pub(crate) async fn with_one_star(
+    conn: &mut SqliteConnection,
+    mutation: &OutboxMutation,
+    payload: String,
+) -> CoreResult<String> {
+    let (OutboxMutation::Keep {
+        song_id,
+        discovery_track_id: pick,
+        ..
+    }
+    | OutboxMutation::Star {
+        song_id,
+        starred: true,
+        discovery_track_id: pick,
+    }) = mutation
+    else {
+        return Ok(payload);
+    };
+    let waiting = waiting(conn, song_id, pick.as_deref()).await?;
+    let mut seen = waiting
+        .map(|one| one.rating)
+        .into_iter()
+        .chain(stored(conn, song_id).await?)
+        .peekable();
+    if seen.peek().is_none() {
+        return Ok(payload);
+    }
+    let mut payload: Value = serde_json::from_str(&payload)?;
+    payload[ONE_STAR] = json!(seen.any(|rating| rating == 1));
+    Ok(payload.to_string())
+}
+
+/// Whether a Keep or a heart is known to be for a song without one star.
+pub(crate) fn saw_no_one_star(row: &OutboxRow) -> bool {
+    serde_json::from_str::<Value>(&row.payload_json).is_ok_and(|payload| payload[ONE_STAR] == false)
 }
 
 async fn was_pick(conn: &mut SqliteConnection, song_id: &str) -> CoreResult<bool> {

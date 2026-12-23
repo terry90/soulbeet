@@ -61,6 +61,8 @@ mod playlist_mixes;
 mod newest_rating;
 #[path = "engine/waiting_rating.rs"]
 mod waiting_rating;
+#[path = "engine/waiting_keep.rs"]
+mod waiting_keep;
 
 #[derive(Default)]
 struct StubState {
@@ -79,6 +81,8 @@ struct StubState {
     drop_asks_first: AtomicBool,
     drop_not_pending: AtomicBool,
     curation_log: Mutex<Vec<String>>,
+    /// The songs of every Keep and heart, with what it said about their rating.
+    kept: Mutex<Vec<(String, Value)>>,
     new_album_enabled: AtomicBool,
     bootstrap_hits: AtomicUsize,
     bootstrap_entered: Notify,
@@ -648,6 +652,7 @@ async fn handle_curation_star(
     }
     let id = req["song_id"].as_str().unwrap_or_default();
     let starred = req["starred"].as_bool().unwrap_or(false);
+    st.kept.lock().await.push((id.into(), req["leaves_rating"].clone()));
     st.curation_log
         .lock()
         .await
@@ -699,6 +704,7 @@ async fn handle_curation_keep(
         );
     };
     let id = req["song_id"].as_str().unwrap_or_default();
+    st.kept.lock().await.push((id.into(), req["leaves_rating"].clone()));
     st.curation_log.lock().await.push(format!("keep:{id}"));
     (StatusCode::OK, Json(json!({ "ok": true })))
 }
