@@ -33,6 +33,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasProgressBarRangeInfo
@@ -253,8 +254,10 @@ class FirstSongsScreenTest {
         compose.onNodeWithText("Your songs could not be loaded. Check the connection and try again.").assertExists()
         compose.onNodeWithText("Retry").performClick()
         show(states.getValue("offline"))
-        compose.onNodeWithText("Offline only is on. Go online to see your songs.").assertExists()
-        compose.onNodeWithText("Go online", ignoreCase = true).performClick()
+        val why = hasText("Offline only is on. Go online to see your songs.")
+        compose.onNode(why).assertExists()
+        // The bar above has one as well.
+        compose.onNode(hasText("Go online") and hasAnySibling(why)).performClick()
         show(states.getValue("not-played"))
         compose.onNodeWithText("Open Library").performClick()
         compose.onNodeWithText("Find a song").performClick()
