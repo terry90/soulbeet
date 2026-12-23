@@ -51,7 +51,7 @@ pub struct CatalogActions {
 
 impl CatalogActions {
     /// A row can open the page of its album or artist too, and the focus comes back to the row.
-    fn from_row(self, row: &str) -> Self {
+    fn pressed_in(self, row: &str) -> Self {
         let mut pressed = self.pressed;
         pressed.set(Some(row.to_string()));
         self
@@ -284,7 +284,7 @@ pub fn CatalogSong(
     let artist = (track.artist_id.clone().unwrap_or_default(), track.artist.clone());
     let (opened, pressed) = (track.clone(), track.clone());
     let row = track.id.clone();
-    let here = use_callback(move |()| actions.from_row(&row));
+    let here = use_callback(move |()| actions.pressed_in(&row));
     let open = {
         let album = album.clone();
         move |()| match album.clone() {
@@ -363,7 +363,7 @@ fn SongEntries(
             StudioMenuItem {
                 icon: rsx! { IconDisc3 { size: 16 } },
                 label: t.search_see_album(),
-                on_pick: move |()| actions.from_row(&row).open_album.call(album.clone()),
+                on_pick: move |()| actions.pressed_in(&row).open_album.call(album.clone()),
             }
         }
     }
@@ -394,7 +394,7 @@ pub fn CatalogAlbumRow(album: CatalogAlbum) -> Element {
             returned: actions.returned.peek().as_ref() == Some(&album.id),
             on_open: move |()| actions.open_album.call(opened.clone()),
             on_slot: move |()| actions.press_album.call(pressed.clone()),
-            on_artist: move |()| actions.from_row(&row).open_artist.call(artist.clone()),
+            on_artist: move |()| actions.pressed_in(&row).open_artist.call(artist.clone()),
             AlbumEntries { album, slot, on_page: false }
         }
     }
