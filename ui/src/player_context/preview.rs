@@ -229,6 +229,18 @@ impl PlayerContext {
         only_picks && self.show_queue_behind()
     }
 
+    /// Control of another device ended. What was dropped or deleted meanwhile also stood in the
+    /// queue that was put aside here. A song in `before` was put back in by the listener.
+    fn leave_out_gone(&self, before: &HashSet<String>) {
+        let gone: Vec<String> = GONE.peek().difference(before).cloned().collect();
+        for id in gone {
+            let stands_here = !self.state.peek().copies_of(&id).is_empty();
+            if stands_here {
+                self.remove_track_from_queue(&id);
+            }
+        }
+    }
+
     // Not a choice of the listener, so a press that still collects its songs stays valid.
     fn show_queue_behind(&self) -> bool {
         let mut state = self.state;
@@ -251,6 +263,12 @@ pub fn use_queue_after_preview(player: PlayerContext, coming: impl Fn() -> bool 
         if over() && !coming() {
             player.show_queue_behind();
         }
+    });
+    let mut before_control = use_signal(|| GONE.peek().clone());
+    let is_here = use_memo(move || player.state.read().remote_device_id.is_none());
+    use_effect(move || match is_here() {
+        true => player.leave_out_gone(&before_control.peek()),
+        false => before_control.set(GONE.peek().clone()),
     });
 }
 
@@ -636,6 +654,26 @@ mod tests {
         assert!(!waits(&mut app));
         app.act(|on| on.player.next());
         assert_eq!(app.shown(), "*z 200 paused");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_song_dropped_for_good_during_control_is_not_in_the_queue_that_comes_back() {
+        let mut app = App::listening_to(&["b"]);
+        app.remove("b", Removal::Drop);
+        assert_eq!(app.shown(), "a *b c 61 paused");
+        // Hidden before, and put into the queue again.
+        app.act(|on| on.player.song_is_gone("c"));
+        // A client puts its state aside as a copy and shows the other device.
+        let aside = app.act(|on| {
+            let mut state = on.player.state_signal();
+            let aside = state.peek().clone();
+            state.write().remote_device_id = Some("kitchen".into());
+            state.write().queue.clear();
+            aside
+        });
+        app.wait(5_100).await;
+        app.act(|on| on.player.state_signal().set(aside));
+        assert_eq!(app.shown(), "a *c 0 paused");
     }
 
     #[tokio::test(start_paused = true)]
