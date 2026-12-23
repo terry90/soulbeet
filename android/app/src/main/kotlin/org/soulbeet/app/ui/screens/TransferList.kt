@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -52,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -99,8 +101,9 @@ import androidx.compose.ui.unit.sp
 import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.roundToInt
-import org.soulbeet.app.MatchPickerUiState
 import org.soulbeet.app.R
+import org.soulbeet.app.data.MatchDraft
+import org.soulbeet.app.data.MatchPickerUiState
 import org.soulbeet.app.data.TransferRefusal
 import org.soulbeet.app.data.TransferRequest
 import org.soulbeet.app.data.allowsChanges
@@ -112,6 +115,7 @@ import org.soulbeet.app.ui.components.DotsMenu
 import org.soulbeet.app.ui.components.MenuDivider
 import org.soulbeet.app.ui.components.MenuEntry
 import org.soulbeet.app.ui.components.MenuTone
+import org.soulbeet.app.ui.components.PressPlace
 import org.soulbeet.app.ui.components.reachesOver
 import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.core.FfiCheckOffer
@@ -140,7 +144,8 @@ private fun cardMargin(isWide: Boolean): Dp = if (isWide) 16.dp else 14.dp
 internal class TransferListState(
     /** How far the list can be trusted. An old one changes nothing. */
     val freshness: FfiFreshness = FfiFreshness.LIVE,
-    val matchPicker: MatchPickerUiState? = null,
+    /** By the item of the kept import. */
+    val matchPickers: Map<String, MatchPickerUiState> = emptyMap(),
     /** The items the server was asked to stop. */
     val stopping: Set<String> = emptySet(),
     /** By item. */
@@ -156,7 +161,8 @@ internal class TransferListActions(
     val remove: (items: List<String>) -> Unit,
     val reviewDiscard: (item: String, title: String) -> Unit,
     val findMatches: (item: String) -> Unit,
-    val closeMatches: () -> Unit,
+    val closeMatches: (item: String) -> Unit,
+    val editMatches: (item: String, change: (MatchDraft) -> MatchDraft) -> Unit,
     val import: (item: String, choice: FfiImportChoice) -> Unit,
     /** Looks for these in the library again. */
     val checkLibrary: (items: List<String>) -> Unit,
@@ -444,6 +450,14 @@ private fun face(action: FfiTransferAction): ActionFace = when (action) {
         ActionFace(R.string.downloads_discard_files, Icons.Outlined.DeleteOutline, R.string.downloads_discard_files_hint)
 }
 
+/** What imports the kept download of a card, or starts to. */
+private val Imports = setOf(
+    FfiTransferAction.TRY_AGAIN,
+    FfiTransferAction.MATCH_AGAIN,
+    FfiTransferAction.CHOOSE_MATCH,
+    FfiTransferAction.CURRENT_TAGS,
+)
+
 /** What a card says of what was asked of it last. */
 private class RowTold(group: FfiTransferGroup, refusals: Map<String, TransferRefusal>) {
     private val all = TransferRefusal.allOf(group, refusals)
@@ -457,16 +471,14 @@ private class RowTold(group: FfiTransferGroup, refusals: Map<String, TransferRef
     val lookEnd = check?.ended
     val isLookTold = lookRefusal != null || lookEnd != null
 
-    /** Why something else was refused. */
-    val refusal = all.entries.find { (item, refusal) ->
-        when (refusal.asked) {
-            TransferRequest.IMPORT -> item == group.keptItem
-            else -> refusal.asked != TransferRequest.CHECK_LIBRARY
-        }
-    }?.value
+    val notStopped = all.values.find { it.asked == TransferRequest.STOP }
+
+    /** Why its matches did not load, or it was not imported. */
+    val notImported = all[group.keptItem]
+        ?.takeIf { it.asked == TransferRequest.FIND_MATCHES || it.asked == TransferRequest.IMPORT }
 
     /** Why what was asked of the song itself was refused. */
-    fun refusalOf(song: FfiTransferItem) = all[song.item]?.takeIf { it != refusal }
+    fun refusalOf(song: FfiTransferItem) = all[song.item]?.takeIf { it != notStopped && it != notImported }
 
     /** How the look went stands where it was asked for: under the button, or under each song it is about. */
     fun isToldOf(song: FfiTransferItem): Boolean = when {
@@ -474,6 +486,14 @@ private class RowTold(group: FfiTransferGroup, refusals: Map<String, TransferRef
         song.state == FfiTransferState.NEEDS_ATTENTION -> !looksHere && isLookTold
         else -> refusalOf(song) != null
     }
+}
+
+/** Whether [refusal] was there when the list was opened. One that was does not move it. */
+@Composable
+private fun wasThere(refusal: TransferRefusal?): Boolean {
+    var isOld by remember { mutableStateOf(refusal != null) }
+    LaunchedEffect(refusal) { if (refusal == null) isOld = false }
+    return isOld
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -490,8 +510,10 @@ private fun TransferRow(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val line = type.bodySm.inLinesOf(19.5.sp)
-    val matchPicker = state.matchPicker?.takeIf { it.itemKey == group.keptItem }
-    val choices = matchPicker?.choices
+    val kept = group.keptItem
+    val matchPicker = kept?.let { state.matchPickers[it] }
+    val isFinding = matchPicker?.isFinding == true
+    val openDraft = matchPicker?.draft?.takeIf { matchPicker.isOpen }
     val songsOpen = group.isAlbum && group.groupId in state.openAlbums
     val isWide = listWidth >= WideList
     val margin = cardMargin(isWide)
@@ -500,7 +522,7 @@ private fun TransferRow(
     val markGap = if (group.lossyService != null) 4.dp else 0.dp
     // While its matches load or show, the button is about them.
     val main = group.main?.let {
-        if (matchPicker != null) FfiTransferAction.CHOOSE_MATCH else it
+        if (isFinding || openDraft != null) FfiTransferAction.CHOOSE_MATCH else it
     }
     val menu = group.menu.filter { it != main }
     val isListOld = !state.freshness.allowsChanges
@@ -538,12 +560,10 @@ private fun TransferRow(
     val isStopping = stoppable.isNotEmpty() && stoppable.all { it.item in state.stopping }
     val told = RowTold(group, state.refusals)
     val looked = told.lookRefusal?.let { RowNotice(it.reason) } ?: told.lookEnd?.let { lookNotice(it) }
-    val refusal = told.refusal
-    // Why an import was refused stands beside the buttons that asked for it.
-    val isBeside = choices != null && refusal?.asked == TransferRequest.IMPORT
-    // One that was there when the list was opened does not move it.
-    var isOld by remember { mutableStateOf(refusal != null) }
-    LaunchedEffect(refusal) { if (refusal == null) isOld = false }
+    // While the picker is open, an answer to what was asked in it stands in it.
+    val isInside = openDraft?.asked != null
+    val wasNotStopped = wasThere(told.notStopped)
+    val wasNotImported = wasThere(told.notImported)
     var looksFromHere by remember { mutableStateOf(false) }
     val button: (@Composable (Modifier) -> Unit)? = group.main?.let { action ->
         { width ->
@@ -551,17 +571,17 @@ private fun TransferRow(
                 action = action,
                 title = group.title,
                 isKept = group.keptItem != null,
-                isFinding = matchPicker != null && choices == null,
-                isOpen = choices != null,
+                isFinding = isFinding,
+                isOpen = openDraft != null,
                 isImporting = group.importSent,
                 isChecking = group.isChecking,
                 // Hiding the matches changes nothing.
-                isHeld = main in group.held && choices == null,
+                isHeld = main in group.held && openDraft == null,
                 sharesWidth = isWide,
                 width = rowWidth,
                 onClick = {
                     looksFromHere = action == FfiTransferAction.CHECK_LIBRARY
-                    if (choices != null) actions.closeMatches() else onAction(action, null)
+                    if (kept != null && openDraft != null) actions.closeMatches(kept) else onAction(action, null)
                 },
                 modifier = width,
             )
@@ -569,7 +589,9 @@ private fun TransferRow(
     }
 
     Column(modifier.fillMaxWidth()) {
-        Column(Modifier.padding(horizontal = margin, vertical = 14.dp)) {
+        // The picker starts with air of its own.
+        val foot = if (openDraft != null) 0.dp else 14.dp
+        Column(Modifier.padding(start = margin, top = 14.dp, end = margin, bottom = foot)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -659,7 +681,8 @@ private fun TransferRow(
                     artist = group.artist,
                     menu = menu,
                     held = group.held,
-                    sent = if (isStopping) FfiTransferAction.STOP_DOWNLOADS else null,
+                    sent = setOfNotNull(FfiTransferAction.STOP_DOWNLOADS.takeIf { isStopping }) +
+                        if (group.importSent) Imports else emptySet(),
                     margin = margin,
                 ) { onAction(it, null) }
             }
@@ -670,18 +693,24 @@ private fun TransferRow(
             }
             // In a wide row it starts where the text does.
             val below = Modifier.padding(start = if (isWide) 56.dp else 0.dp, top = 10.dp)
-            if (refusal != null && !isBeside) TransferReason(refusal.reason, isOld, below)
+            told.notStopped?.let { TransferReason(it.reason, wasNotStopped, below) }
+            told.notImported?.takeUnless { isInside }?.let { TransferReason(it.reason, wasNotImported, below) }
             if (told.looksHere) looked?.let { TransferReason(it.text, isOld = !looksFromHere, below, isQuiet = it.isQuiet) }
         }
-        if (matchPicker != null && choices != null) {
-            CardLine(isWide)
-            MatchPickerSection(
-                choices = choices,
-                busy = group.importSent,
-                isHeld = isListOld,
-                refusal = refusal?.reason?.takeIf { isBeside },
-                isOld = isOld,
-                onChoose = { choice -> actions.import(matchPicker.itemKey, choice) },
+        if (kept != null && openDraft != null) {
+            MatchPicker(
+                draft = openDraft,
+                locks = PickerLocks(busy = group.importSent, heldBack = isListOld),
+                isWide = isWide,
+                reload = matchPicker?.reloadRefusal?.let { MatchReload(it, isLoading = isFinding) },
+                refusal = told.notImported?.reason?.takeIf { isInside },
+                isRefusalOld = wasNotImported,
+                actions = MatchPickerActions(
+                    edit = { actions.editMatches(kept, it) },
+                    import = { actions.import(kept, it) },
+                    loadAgain = { actions.findMatches(kept) },
+                ),
+                modifier = Modifier.padding(horizontal = margin),
             )
         }
         if (songsOpen) {
@@ -716,7 +745,7 @@ private fun TransferRow(
 }
 
 /** The first and the last line are as high as those between them. */
-private fun TextStyle.inLinesOf(height: TextUnit) = copy(
+internal fun TextStyle.inLinesOf(height: TextUnit) = copy(
     lineHeight = height,
     lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
 )
@@ -769,6 +798,64 @@ private fun lookNotice(end: FfiLookEnd): RowNotice = when (end) {
     FfiLookEnd.FAILED -> RowNotice(stringResource(R.string.errors_try_again))
 }
 
+/** What the card is asked to do right now. */
+@StringRes
+private fun doing(group: FfiTransferGroup, picker: MatchPickerUiState?): Int? = when {
+    group.keptItem == null -> null
+    group.importSent -> R.string.downloads_importing
+    picker?.isFinding == true -> R.string.downloads_finding_matches
+    else -> null
+}
+
+/**
+ * Has what a card begins to do read out, as its button only changes its words, and how many matches
+ * were found, as the focus stays on the button. It stands outside of what scrolls, since a card that
+ * is out of sight is not read. What is under way on a card that comes was said before.
+ */
+@Composable
+internal fun ReadOut(groups: List<FfiTransferGroup>, pickers: Map<String, MatchPickerUiState>) {
+    val before = remember { mutableMapOf<String, Int?>() }
+    val said = remember { arrayOf<Pair<String, String>?>(null) }
+    val now = groups.associate { it.groupId to doing(it, pickers[it.keptItem]) }
+    for (group in groups) {
+        val id = group.groupId
+        if (id !in before || before[id] == now[id]) continue
+        val doing = now[id]
+        val picker = pickers[group.keptItem]
+        val found = picker?.draft?.takeIf { picker.isOpen && picker.reloadRefusal == null }?.found?.candidates?.size
+        val words = when {
+            doing != null -> stringResource(doing)
+            before[id] != R.string.downloads_finding_matches || found == null -> null
+            found == 0 -> stringResource(R.string.downloads_picker_no_matches)
+            else -> pluralStringResource(R.plurals.android_plural_matches_found, found, found)
+        }
+        val isAlone = now.none { (other, doing) -> other != id && doing != null }
+        if (words != null) {
+            said[0] = id to if (isAlone) words else "${group.title}, $words"
+        } else if (said[0]?.first == id) {
+            said[0] = null
+        }
+    }
+    // Once the matches are hidden, nobody needs to hear how many there were.
+    val last = said[0]?.first
+    val isOpen = pickers[groups.find { it.groupId == last }?.keptItem]?.isOpen == true
+    if (!isOpen && now[last] == null) said[0] = null
+    before.clear()
+    before += now
+    val words = said[0]?.second
+    // What takes no room at all is not read.
+    Box(Modifier.size(0.dp)) {
+        Box(
+            Modifier
+                .requiredSize(1.dp)
+                .semantics {
+                    liveRegion = LiveRegionMode.Polite
+                    if (words != null) contentDescription = words
+                },
+        )
+    }
+}
+
 internal fun Modifier.opensBelow(open: Boolean, onChange: (Boolean) -> Unit) = this
     .clip(SoulbeetShapes.sm)
     .clickable(role = Role.Button) { onChange(!open) }
@@ -809,7 +896,8 @@ private fun MainButton(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val looks = action == FfiTransferAction.CHECK_LIBRARY
-    val isBusy = isFinding || isImporting || (looks && isChecking)
+    // What is open can be hidden also while it is imported or loads again.
+    val isBusy = !isOpen && (isFinding || isImporting) || looks && isChecking
     val word = stringResource(face(action).label)
     val checking = stringResource(R.string.downloads_checking_library)
     val finding = stringResource(R.string.downloads_finding_matches)
@@ -817,17 +905,27 @@ private fun MainButton(
     val hide = stringResource(R.string.downloads_hide_matches)
     val label = when {
         looks -> if (isChecking) checking else word
-        isImporting -> importing
         isOpen -> hide
+        isImporting -> importing
         isFinding -> finding
         else -> word
     }
     val style = type.body.copy(fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
     val asks = looks || action == FfiTransferAction.CHOOSE_MATCH || action == FfiTransferAction.PICK_SOURCE
     val isGold = asks && !isOpen
+    // Hide matches and Try again stand in one place. A press right after the words changed was
+    // meant for the ones before.
+    val place = remember { PressPlace() }
+    val said = remember { arrayOf(label) }
+    SideEffect {
+        if (said[0] != label) {
+            said[0] = label
+            place.press()
+        }
+    }
     Button(
         // It keeps its colours, and the focus, while it waits.
-        onClick = { if (!isBusy && !isHeld) onClick() },
+        onClick = { if (place.press() && !isBusy && !isHeld) onClick() },
         shape = SoulbeetShapes.full,
         colors = ButtonDefaults.buttonColors(
             containerColor = if (isGold) colors.gold else colors.surfaceHigh,
@@ -1104,11 +1202,10 @@ private fun SongRow(
                 title = item.title,
                 menu = item.menu,
                 held = held,
-                sent = when {
-                    item.importSent -> FfiTransferAction.TRY_AGAIN
-                    item.isChecking -> FfiTransferAction.CHECK_LIBRARY
-                    else -> null
-                },
+                sent = setOfNotNull(
+                    FfiTransferAction.TRY_AGAIN.takeIf { item.importSent },
+                    FfiTransferAction.CHECK_LIBRARY.takeIf { item.isChecking },
+                ),
                 margin = margin,
                 onFocused = { dotsFocus.isHeld = it },
                 onPick = onPick,
@@ -1218,7 +1315,7 @@ private fun RowMenu(
     /** What waits for a list that is up to date. */
     held: List<FfiTransferAction>,
     /** What the server was asked for already. */
-    sent: FfiTransferAction?,
+    sent: Set<FfiTransferAction>,
     margin: Dp,
     artist: String = "",
     onFocused: (Boolean) -> Unit = {},
@@ -1247,7 +1344,7 @@ private fun RowMenu(
                 label = stringResource(face.label),
                 hint = face.hint?.let { stringResource(it) },
                 tone = if (deletes) MenuTone.DANGER else MenuTone.PLAIN,
-                enabled = isOffered && action != sent && action !in held,
+                enabled = isOffered && action !in sent && action !in held,
                 onClick = { onPick(action) },
             )
         }

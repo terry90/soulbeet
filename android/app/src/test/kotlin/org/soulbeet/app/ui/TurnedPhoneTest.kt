@@ -46,7 +46,6 @@ import org.soulbeet.app.FakeSourcePick
 import org.soulbeet.app.LibraryCategory
 import org.soulbeet.app.MainActivity
 import org.soulbeet.app.MainViewModel
-import org.soulbeet.app.MatchPickerUiState
 import org.soulbeet.app.MixDetailUi
 import org.soulbeet.app.NotificationsInboxUiState
 import org.soulbeet.app.PlaylistAddition
@@ -75,6 +74,8 @@ import org.soulbeet.app.data.LinkDeviceState
 import org.soulbeet.app.data.LinkDeviceView
 import org.soulbeet.app.data.LinkPhase
 import org.soulbeet.app.data.ListenerProtectionUi
+import org.soulbeet.app.data.MatchDraft
+import org.soulbeet.app.data.MatchPickerUiState
 import org.soulbeet.app.data.NotSaved
 import org.soulbeet.app.data.PairingCode
 import org.soulbeet.app.data.ParsedPairingUri
@@ -91,6 +92,7 @@ import org.soulbeet.app.data.TrackSoundSeedUi
 import org.soulbeet.app.data.UserCultureProfileUi
 import org.soulbeet.app.data.VibeStudioUiState
 import org.soulbeet.app.driftwoodCodes
+import org.soulbeet.app.matches
 import org.soulbeet.app.pickView
 import org.soulbeet.app.queueState
 import org.soulbeet.app.queueTrack
@@ -101,7 +103,6 @@ import org.soulbeet.core.FfiDiscoveryMix
 import org.soulbeet.core.FfiDiscoveryMixSettings
 import org.soulbeet.core.FfiEndlessSync
 import org.soulbeet.core.FfiFreshness
-import org.soulbeet.core.FfiMatchChoices
 import org.soulbeet.core.FfiMatchKind
 import org.soulbeet.core.FfiOnlineAlbumMatch
 import org.soulbeet.core.FfiOnlineArtistMatch
@@ -422,8 +423,8 @@ internal class TurnedPhoneTest(private val opened: Opened, private val text: Flo
                 stays("Details for Low Water")
             },
             Opened("the matches of a download") {
-                val none = FfiMatchChoices(FfiMatchKind.entries.first(), emptyList(), false)
-                signedIn { transferring().copy(matchPickerState = MatchPickerUiState(waiting.item, none)) }
+                val open = MatchPickerUiState(MatchDraft.of(matches(kind = FfiMatchKind.TRACK)), isOpen = true)
+                signedIn { transferring().copy(matchPickers = mapOf(waiting.item to open)) }
                 type("MusicBrainz")
             },
             Opened("the files to discard") {

@@ -92,6 +92,51 @@ pub struct ListRow {
     pub is_own: bool,
 }
 
+impl ListRow {
+    fn song(&self, item: &str) -> Option<SongStatus> {
+        (self.songs.iter())
+            .find(|song| song.item == item)
+            .map(|song| song.status)
+    }
+
+    /// Whether the row has this download and does not offer to import it.
+    pub(super) fn has_moved_on(&self, item: &str) -> bool {
+        let is_its_own = [item, &format!("item:{item}")].contains(&self.key.as_str())
+            || self.song(item).is_some();
+        is_its_own && (self.import.as_ref()).is_none_or(|import| import.item != item)
+    }
+
+    /// Whether an import of this download, which the server took, left the row or came back to it.
+    pub(super) fn has_answered(&self, item: &str) -> bool {
+        self.has_moved_on(item)
+            || !self.busy && (self.import.as_ref()).is_some_and(|import| import.item == item)
+    }
+
+    /// Whether this download is over or starts from the beginning, so that nothing chosen for its
+    /// import is of use any more. An import on its way can still come back.
+    pub(super) fn needs_no_import(&self, item: &str) -> bool {
+        self.has_moved_on(item)
+            && match self.song(item) {
+                Some(status) => !matches!(
+                    status,
+                    SongStatus::NeedsMatch
+                        | SongStatus::Failed
+                        | SongStatus::Waiting
+                        | SongStatus::Organizing
+                ),
+                None => match self.section {
+                    TransferSection::InProgress => !self.stoppable.is_empty(),
+                    section => {
+                        matches!(
+                            section,
+                            TransferSection::NeedsAttention | TransferSection::Completed
+                        )
+                    }
+                },
+            }
+    }
+}
+
 /// The row of a card, from a list this fresh.
 pub fn transfer_row(t: Translator, card: &TransferCard, freshness: Freshness) -> ListRow {
     let section = card.section();
@@ -212,6 +257,7 @@ pub fn problem_text(t: Translator, problem: TransferProblem) -> &'static str {
 pub fn refusal_text(t: Translator, refusal: TransferRefusal) -> &'static str {
     match refusal {
         TransferRefusal::MovedOn => t.downloads_refused_moved_on(),
+        TransferRefusal::Changed => t.downloads_refused_changed(),
         TransferRefusal::FilesGone => t.downloads_refused_files_gone(),
         TransferRefusal::MatchUnusable => t.downloads_refused_match(),
         TransferRefusal::LinkUnusable => t.downloads_refused_link(),
@@ -534,11 +580,7 @@ mod tests {
             (undecided, vec!["2 still downloading"]),
             (
                 failed,
-                vec![
-                    "The download did not finish",
-                    "2 still downloading",
-                    "1 failed",
-                ],
+                vec!["The download did not finish", "2 still downloading"],
             ),
         ] {
             let rows = [

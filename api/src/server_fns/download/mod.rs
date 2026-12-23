@@ -429,10 +429,14 @@ pub async fn download(req: DownloadRequest) -> Result<Vec<QueuedDownload>, Serve
 }
 
 /// Imports a failed or skipped row again, from the job kept for it, the way
-/// `choice` says.
+/// `choice` says. With the `job` of its matches, only while that one is still kept.
 #[post("/api/downloads/retry-import", auth: AuthSession)]
-pub async fn retry_import(item: String, choice: ImportChoice) -> Result<(), ServerFnError> {
-    crate::import_queue::retry_import_for(&auth.0.id(), &item, choice)
+pub async fn retry_import(
+    item: String,
+    choice: ImportChoice,
+    job: Option<String>,
+) -> Result<(), ServerFnError> {
+    crate::import_queue::retry_import_for(&auth.0.id(), &item, choice, job.as_deref())
         .await
         .map_err(import_refusal_error)
 }

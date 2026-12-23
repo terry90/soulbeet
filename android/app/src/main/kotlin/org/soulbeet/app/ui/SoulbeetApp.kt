@@ -735,6 +735,7 @@ private fun MainStudioShell(
             onCloseDiscardReview = viewModel::closeDiscardReview,
             onFindMatches = viewModel::findTransferMatches,
             onCloseMatchPicker = viewModel::closeMatchPicker,
+            onEditMatchDraft = viewModel::editMatchDraft,
             onResolveImportChoice = viewModel::resolveImportChoice,
             onCheckLibrary = viewModel::checkLibrary,
             onDiagnose = viewModel::diagnoseTransfer,

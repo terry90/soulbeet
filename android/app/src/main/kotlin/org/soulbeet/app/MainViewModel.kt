@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -67,6 +68,8 @@ import org.soulbeet.app.data.IncomingRoute
 import org.soulbeet.app.data.LinkDeviceController
 import org.soulbeet.app.data.LinkDeviceState
 import org.soulbeet.app.data.LivingMixFilterTab
+import org.soulbeet.app.data.MatchDraft
+import org.soulbeet.app.data.MatchPickerUiState
 import org.soulbeet.app.data.NativeAuthExchangeResult
 import org.soulbeet.app.data.NativeOidcController
 import org.soulbeet.app.data.NativeOidcUiState
@@ -146,7 +149,6 @@ import org.soulbeet.core.FfiEndlessSync
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiManualReason
-import org.soulbeet.core.FfiMatchChoices
 import org.soulbeet.core.FfiOnlineAlbumMatch
 import org.soulbeet.core.FfiOnlineArtistMatch
 import org.soulbeet.core.FfiOnlineTrackMatch
@@ -593,12 +595,6 @@ data class ShareHistoryUiState(
     val offline: Boolean = false,
 )
 
-data class MatchPickerUiState(
-    val itemKey: String,
-    /** Its matches, once they are found. */
-    val choices: FfiMatchChoices? = null,
-)
-
 /**
  * Tracks the authoritative origin of the currently loaded playback queue so sleeve animations
  * never false-positive when an Album, Artist, or Track shares a name with a Mix (e.g. "Rainy Day",
@@ -875,7 +871,8 @@ data class AppUiState(
     val showSettingsSheet: Boolean = false,
     val showTransfersSheet: Boolean = false,
     val transferSnapshot: FfiTransferSnapshot? = null,
-    val matchPickerState: MatchPickerUiState? = null,
+    /** By the item of the kept import. */
+    val matchPickers: Map<String, MatchPickerUiState> = emptyMap(),
     /** The items the server was asked to stop. */
     val stoppingTransfers: Set<String> = emptySet(),
     /** By item. */
@@ -1655,6 +1652,11 @@ class MainViewModel @JvmOverloads constructor(
             viewModelScope.launch {
                 history.revision.collect { refreshResume(sync = false) }
             }
+        }
+
+        viewModelScope.launch {
+            SoulbeetMediaRepository.shared.localeVersion.drop(1)
+                .collect { transferImportController.languageChanged() }
         }
 
         // Observe shared playback state from SoulbeetMediaLibraryService.
@@ -2662,7 +2664,7 @@ class MainViewModel @JvmOverloads constructor(
                 optimisticRemoteMuted = if (next) null else state.optimisticRemoteMuted,
                 isConnectingConnectWs = if (next) false else state.isConnectingConnectWs,
                 transferSnapshot = if (next) null else state.transferSnapshot,
-                matchPickerState = if (next) null else state.matchPickerState,
+                matchPickers = if (next) emptyMap() else state.matchPickers,
                 stoppingTransfers = if (next) emptySet() else state.stoppingTransfers,
                 transferRefusals = if (next) emptyMap() else state.transferRefusals,
                 discardReview = if (next) null else state.discardReview,
@@ -3192,9 +3194,8 @@ class MainViewModel @JvmOverloads constructor(
     // =========================================================================
 
     fun setShowTransfersSheet(show: Boolean) {
-        _uiState.update {
-            it.copy(showTransfersSheet = show, matchPickerState = if (show) it.matchPickerState else null)
-        }
+        if (!show) transferImportController.closeAll()
+        _uiState.update { it.copy(showTransfersSheet = show) }
         transferCleanupController.forgetLooks()
         if (show) askForTransfers()
     }
@@ -3210,7 +3211,9 @@ class MainViewModel @JvmOverloads constructor(
 
     fun findTransferMatches(item: String) = transferImportController.findMatches(item)
 
-    fun closeMatchPicker() = transferImportController.close()
+    fun closeMatchPicker(item: String) = transferImportController.close(item)
+
+    fun editMatchDraft(item: String, change: (MatchDraft) -> MatchDraft) = transferImportController.edit(item, change)
 
     fun resolveImportChoice(item: String, choice: FfiImportChoice) = transferImportController.import(item, choice)
 

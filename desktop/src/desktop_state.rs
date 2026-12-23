@@ -37,7 +37,7 @@ use shared::client::{
 use shared::download::{
     AcquireAndPlayEvent, AcquireAndPlayInitialStatus, AcquireAndPlayRequest,
     AcquireAndPlayResponse, AcquireAndPlayStage, CurationPatch, DiscardReply,
-    ImportChoice, JobDiagnostics, MatchChoices, StateDomain,
+    JobDiagnostics, MatchChoices, StateDomain,
 };
 use shared::endless::{EndlessFeel, EndlessRequest, EndlessTrack, QueueItemOrigin};
 use shared::freshness::Freshness;
@@ -51,8 +51,8 @@ use ui::{
     acquire_refusal, answered_error, classify_guard_mode, classify_local_playlist_category,
     discovery_days_remaining, percent_encode_param, withdraw_removals, AcquireRefusal,
     AcquireStage, AcquireStageBadge, AcquireTransferRow, Decisions, DrawerTab, GuardModalMode,
-    PendingDropItem, PendingDropQueue, PlaybackFailure, PlaybackStatus, PlayerCommand,
-    PlayerContext, PlayerState, PlayerTrack, Removal, RepeatMode, ShareModalTarget,
+    ImportRequest, PendingDropItem, PendingDropQueue, PlaybackFailure, PlaybackStatus,
+    PlayerCommand, PlayerContext, PlayerState, PlayerTrack, Removal, RepeatMode, ShareModalTarget,
     SidebarPlaylistItem, SignInFailure, SongDecision, SongRemovals, StudioNavSection,
 };
 use uuid::Uuid;
@@ -3143,18 +3143,34 @@ fn format_imported_tracks_toast(titles: &[String]) -> String {
     }
 }
 
-/// Why a request about a download failed, for the card that asked. A card whose files are gone
-/// starts over with what is left to do and cannot say it, so a notice does.
+/// Why a request about a download of `account` failed, for the card that asked. A card whose files
+/// are gone starts over with what is left to do and cannot say it, so a notice does.
 pub(crate) fn transfer_refusal(
+    account: ui::TransferAccount,
     t: ui::Translator,
     notices: ui::Notices,
     error: &CoreError,
 ) -> String {
     let reason = refusal_reason(t, error);
-    if matches!(error, CoreError::TransferRefused { gone: true, .. }) {
+    let is_gone = matches!(error, CoreError::TransferRefused { gone: true, .. });
+    if is_gone && account.is_current() {
         notices.show(reason.clone());
     }
     reason
+}
+
+fn refused_import(reason: String, error: &CoreError) -> ui::RefusedRequest {
+    let is_for_another = matches!(
+        error,
+        CoreError::TransferRefused {
+            reason: shared::transfers::TransferRefusal::Changed,
+            ..
+        }
+    );
+    ui::RefusedRequest {
+        reason,
+        is_for_another,
+    }
 }
 
 fn refusal_reason(t: ui::Translator, error: &CoreError) -> String {
@@ -6085,39 +6101,43 @@ impl DesktopStudio {
 
     /// Stops the downloads of these items. The error says why the server refused one of them.
     pub async fn cancel_server_transfers(self, items: Vec<String>) -> Result<(), String> {
-        let core = self.transfers_core()?;
+        let (core, account) = (self.transfers_core()?, ui::TransferAccount::now());
         let stopped = core.stop_downloads(&items).await;
-        stopped.map_err(|e| transfer_refusal(self.settings_translator(), self.notices, &e))
+        stopped.map_err(|e| self.transfer_refusal(account, &e))
     }
 
     /// Looks in the library again for these items. The error says why the server did not.
     pub async fn check_library(self, items: Vec<String>) -> Result<(), String> {
-        let core = self.transfers_core()?;
+        let (core, account) = (self.transfers_core()?, ui::TransferAccount::now());
         let looked = core.check_library(&items).await;
-        looked.map_err(|e| transfer_refusal(self.settings_translator(), self.notices, &e))
+        looked.map_err(|e| self.transfer_refusal(account, &e))
     }
 
     pub async fn fetch_transfer_match_choices(self, item: String) -> Result<MatchChoices, String> {
-        let core = self.transfers_core()?;
+        let (core, account) = (self.transfers_core()?, ui::TransferAccount::now());
         let choices = core.fetch_import_choices(&item).await;
-        choices.map_err(|e| transfer_refusal(self.settings_translator(), self.notices, &e))
+        choices.map_err(|e| self.transfer_refusal(account, &e))
     }
 
     pub async fn resolve_transfer_match(
         self,
-        item: String,
-        choice: ImportChoice,
-    ) -> Result<(), String> {
-        let core = self.transfers_core()?;
-        let accepted = core.resolve_import_choice(&item, choice).await;
-        accepted.map_err(|e| transfer_refusal(self.settings_translator(), self.notices, &e))
+        request: ImportRequest,
+    ) -> Result<(), ui::RefusedRequest> {
+        let (core, account) = (self.transfers_core()?, ui::TransferAccount::now());
+        let ImportRequest { item, choice, job } = request;
+        let accepted = core.resolve_import_choice(&item, choice, job).await;
+        accepted.map_err(|e| refused_import(self.transfer_refusal(account, &e), &e))
+    }
+
+    fn transfer_refusal(self, account: ui::TransferAccount, error: &CoreError) -> String {
+        transfer_refusal(account, self.settings_translator(), self.notices, error)
     }
 
     /// What the server recorded about a download.
     pub async fn job_diagnostics(self, job_id: String) -> Result<JobDiagnostics, String> {
-        let core = self.transfers_core()?;
+        let (core, account) = (self.transfers_core()?, ui::TransferAccount::now());
         let recorded = core.job_diagnostics(&job_id).await;
-        recorded.map_err(|e| transfer_refusal(self.settings_translator(), self.notices, &e))
+        recorded.map_err(|e| self.transfer_refusal(account, &e))
     }
 
     /// Takes finished songs off the list of transfers. The server is not asked.
@@ -8473,6 +8493,14 @@ impl DesktopStudio {
             self.local_files_failed.set(true);
             return;
         }
+        let is_same_account = {
+            let (config, bootstrap) = (self.config.peek(), self.bootstrap.peek());
+            account(&config, bootstrap.as_ref())
+                == account(&next_config, initial_bootstrap.as_ref())
+        };
+        if !is_same_account {
+            ui::forget_transfers();
+        }
         self.prefetch_cancel.peek().store(true, Ordering::SeqCst);
         self.load_gen.peek().fetch_add(1, Ordering::SeqCst);
         self.reset_discovery_history();
@@ -8634,6 +8662,7 @@ impl DesktopStudio {
         self.asked_songs().forget_all();
         self.downloading_albums.write().clear();
         self.transfers_snapshot.set(TransferSnapshot::default());
+        ui::forget_transfers();
         self.discovery_poll_gen.peek().fetch_add(1, Ordering::SeqCst);
         self.discovery_generating.set(false);
         self.discovery_progress.set(None);
@@ -9283,6 +9312,12 @@ async fn handle_desktop_acquire_event(
         }
         Some(SongEnd::Listed | SongEnd::Fail(_)) | None => {}
     }
+}
+
+/// The server and who is signed in there, as far as it said.
+fn account(config: &DesktopConfig, user: Option<&ClientBootstrap>) -> [Option<String>; 2] {
+    let user = user.map(|user| user.user_id.clone());
+    [config.soulbeet_base_url.clone(), user]
 }
 
 fn bootstrap_credentials(nav: &shared::client::NavidromeSessionInfo) -> NavidromeCredentials {
@@ -11676,6 +11711,30 @@ pub(crate) mod tests {
         dom.in_scope(ScopeId::ROOT, || config.write().soulbeet_base_url = None);
         flush(&mut dom);
         assert_eq!(generation.get(), save_id + 3);
+    }
+
+    #[test]
+    fn another_user_or_server_is_another_account() {
+        let on = |url: &str| DesktopConfig {
+            soulbeet_base_url: Some(url.to_string()),
+            ..DesktopConfig::default()
+        };
+        let user = |id: &str| -> ClientBootstrap {
+            serde_json::from_value(serde_json::json!({
+                "user_id": id, "username": "listener", "is_admin": false, "navidrome": null,
+                "capabilities": shared::client::ServerCapabilities::default(),
+                "promote_threshold": 3, "auto_delete_enabled": false, "discovery_enabled": true
+            }))
+            .unwrap()
+        };
+        let (home, ann, ben) = (on("http://home"), user("ann"), user("ben"));
+        let had = account(&home, Some(&ann));
+        // Other settings are no other account.
+        let mut renamed = home.clone();
+        renamed.volume = 0.2;
+        assert_eq!(account(&renamed, Some(&ann)), had);
+        assert_ne!(account(&home, Some(&ben)), had);
+        assert_ne!(account(&on("http://away"), Some(&ann)), had);
     }
 
     #[test]

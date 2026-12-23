@@ -14,8 +14,11 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 import org.soulbeet.app.data.DiscardStep
 import org.soulbeet.app.data.TransferCleanupController
+import org.soulbeet.app.data.MatchDraft
+import org.soulbeet.app.data.MatchPickerUiState
 import org.soulbeet.app.data.TransferRefusal
 import org.soulbeet.app.data.TransferRequest
+import org.soulbeet.app.data.key
 import org.soulbeet.app.data.says
 import org.soulbeet.app.data.withRefusal
 import org.soulbeet.app.data.withTransfers
@@ -79,8 +82,8 @@ class TransferCleanupControllerTest {
         val asked = mutableListOf<String>()
         val replies = ArrayDeque<suspend () -> FfiDiscardReply>()
         val discarded = mutableListOf<Pair<String, Int>>()
-        val picker = MatchPickerUiState(itemKey = "other.flac")
-        val state = MutableStateFlow(AppUiState(matchPickerState = picker))
+        val pickers = mapOf("other.flac" to MatchPickerUiState(MatchDraft.of(matches()), isOpen = true))
+        val state = MutableStateFlow(AppUiState(matchPickers = pickers))
         val notices = mutableListOf<String>()
         val stops = ArrayDeque<suspend () -> Unit>()
         var session = 0L
@@ -144,7 +147,7 @@ class TransferCleanupControllerTest {
         h.controller.dismiss(listOf("failed.flac"))
         advanceUntilIdle()
         assertEquals(listOf("clear [finished.flac]", "dismiss [failed.flac]"), h.asked)
-        assertEquals(h.picker, h.state.value.matchPickerState)
+        assertEquals(h.pickers, h.state.value.matchPickers)
         assertNull(h.state.value.discardReview)
     }
 
@@ -302,6 +305,44 @@ class TransferCleanupControllerTest {
     }
 
     @Test
+    fun aChoiceOutlivesALostConnectionAndAMovedRowButNotItsDownload() {
+        val draft = MatchDraft.of(matches(edition("r1"))).copy(picked = edition("r1").key)
+        val open = mapOf("k.flac" to MatchPickerUiState(draft, isOpen = true))
+        val state = AppUiState(matchPickers = open)
+        val song = song("k")
+        fun pickers(item: FfiTransferItem?, kept: Boolean = false, connected: Boolean = true) = state.withTransfers(
+            listed(
+                *listOfNotNull(item).toTypedArray(), kept = setOf("k.flac").filter { kept }.toSet(),
+                freshness = if (connected) FfiFreshness.LIVE else FfiFreshness.STALE,
+            ),
+        ).matchPickers
+        val unsure = song.copy(state = FfiTransferState.NEEDS_MATCH)
+        assertEquals(open, pickers(unsure, kept = true))
+        assertEquals(open, pickers(null, connected = false))
+        assertEquals("on its way back", open, pickers(null))
+        // It can come back unsure, but does not open by itself then.
+        val closed = open.mapValues { it.value.copy(isOpen = false) }
+        assertEquals(closed, pickers(song.copy(state = FfiTransferState.ORGANIZING)))
+        for (over in listOf(FfiTransferState.IN_LIBRARY, FfiTransferState.QUEUED, FfiTransferState.CANCELLED)) {
+            assertEquals("$over", emptyMap<String, MatchPickerUiState>(), pickers(song.copy(state = over)))
+        }
+    }
+
+    @Test
+    fun whatTheServerTookIsForgottenOnceItIsUnsureAgain() {
+        val sent = MatchDraft.of(matches(edition("r1"))).copy(picked = edition("r1").key, isSent = true)
+        val state = AppUiState(matchPickers = mapOf("k.flac" to MatchPickerUiState(sent, isOpen = true)))
+        val unsure = song("k").copy(state = FfiTransferState.NEEDS_MATCH)
+        fun pickers(importSent: Boolean) = state.withTransfers(
+            listed(unsure, kept = setOf("k.flac")).let { list ->
+                list.copy(groups = list.groups.map { it.copy(importSent = importSent) })
+            },
+        ).matchPickers
+        assertEquals("still on its way", state.matchPickers, pickers(importSent = true))
+        assertEquals(emptyMap<String, MatchPickerUiState>(), pickers(importSent = false))
+    }
+
+    @Test
     fun aDiscardWaitsForItsReviewAndGoesOutOnce() = runTest {
         val h = Harness(this)
         h.reply(review("s1"), FfiDiscardReply.Discarded(deleted = 2u, left = emptyList()))
@@ -319,7 +360,7 @@ class TransferCleanupControllerTest {
         assertEquals(listOf("preview $kept", "discard $kept s1"), h.asked)
         assertNull(h.state.value.discardReview)
         assertEquals(listOf("Night Garden" to 2), h.discarded)
-        assertEquals(h.picker, h.state.value.matchPickerState)
+        assertEquals(h.pickers, h.state.value.matchPickers)
     }
 
     @Test

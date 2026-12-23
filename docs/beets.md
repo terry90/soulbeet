@@ -72,9 +72,17 @@ Default `beet import` flags used:
 
 In quiet mode, beets skips files it cannot match confidently. Soulbeet keeps the download. For a playlist, open **Activity > Imports** and find the track under **Needs a match** in **Playlist Imports**. You can finish the import there even if the list of **Transfers** has not loaded yet. While the page says **Reconnecting…**, the buttons of this list wait. Every other download is under **Needs a match** in **Transfers**.
 
-Press **Choose match** to compare recordings or albums. Check the version, artist, duration and any differences, then select a row and choose **Import with this match**. You can also use the arrow keys to move between suggestions. Soulbeet applies the selected match (`-S <id>`) even when beets would have skipped it.
+Press **Choose match** to compare the recordings or editions beets found, best first. Nothing is chosen for you. Check the year, the version, how many tracks match and what differs, select a match and press **Import selected edition** (**Import selected song** for a single track). Soulbeet applies it (`-S <id>`) even when beets would have skipped it. If the import is refused, the reason is shown under the button and your choice stays.
 
-If none of the suggestions fits, choose **MusicBrainz** to paste a recording link or ID for a track, or a release link or ID for an album. Choose **Edit tags** to enter the details yourself. You can switch between methods without losing your edits. Only the visible method is used when you import.
+If none of the matches fits, open **Other ways to import**:
+
+-   **Use a MusicBrainz link** takes the link or ID of a release for an album, or of a recording for a track.
+-   **Edit tags** lets you enter the artist, album and year yourself.
+-   **Import tracks separately** looks up each track of an album by itself.
+
+What you typed stays when you close the matches or switch between these ways. Only the way whose button you press is used.
+
+An album of which only a part was downloaded usually ends up here. beets finds the right release, and the shipped configuration (`match.max_rec.missing_tracks: low`) still leaves the decision to you whenever tracks are missing. Choose the edition to import the tracks you have as a part of that album. [Album mode](#album-mode-beets_album_mode) shows how to let beets accept incomplete albums by itself.
 
 Open the three dots of the download for other ways to finish it. Its kept folder and the output of beets are under **Details**.
 
@@ -111,7 +119,7 @@ For a personal folder, the default is **Leave files untouched**. An external fol
 ### Reviewing an import
 
 -   Running an import again skips files already indexed in the folder's beets database. **Enrich In-Place** revisits indexed tracks to fill in missing metadata.
--   **Uncertain matches go to the Match Picker**: any album or track that beets cannot match confidently in quiet mode is surfaced in the **Match Picker** on the **Activity** page, where you can review candidate MusicBrainz releases, pick a match (or paste a MusicBrainz ID/URL), or import it as-is.
+-   **Uncertain matches go to the Match Picker**: any album or track that beets cannot match confidently in quiet mode is surfaced in the **Match Picker** on the **Activity** page, where you can review candidate MusicBrainz releases, pick a match (or paste a MusicBrainz link or ID), or import it as-is.
 -   **Skipping and cancelling** leave skipped source files on disk. Check Activity for work already completed before cancellation.
 
 ## Image tiers

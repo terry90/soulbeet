@@ -478,11 +478,13 @@ impl TransfersClient {
         self.feed.inner.write().await.follow(request);
     }
 
-    /// Resolves a skipped or failed import (`POST /api/downloads/retry-import`).
+    /// Resolves a skipped or failed import (`POST /api/downloads/retry-import`). `job` is that of
+    /// the matches the choice was made from.
     pub async fn resolve_import_choice(
         &self,
         item: &str,
         choice: ImportChoice,
+        job: Option<String>,
     ) -> CoreResult<()> {
         if item.trim().is_empty() {
             return Err(CoreError::InvalidInput(
@@ -493,18 +495,24 @@ impl TransfersClient {
         if !self.update_rows(|rows| begin_import(rows, item)).await {
             return Ok(());
         }
-        let answer = self.retry_import(item, choice).await;
+        let answer = self.retry_import(item, choice, job).await;
         if answer.is_err() {
             self.update_rows(|rows| undo_import(rows, item)).await;
         }
         answer
     }
 
-    async fn retry_import(&self, item: &str, choice: ImportChoice) -> CoreResult<()> {
+    async fn retry_import(
+        &self,
+        item: &str,
+        choice: ImportChoice,
+        job: Option<String>,
+    ) -> CoreResult<()> {
         let url = self.endpoint_url("/api/downloads/retry-import")?;
         let body = json!({
             "item": item,
             "choice": choice,
+            "job": job,
         });
         let resp = self.authorized_post(&url).await.json(&body).send().await?;
         if !resp.status().is_success() {
@@ -1101,6 +1109,8 @@ mod tests {
                 kind: MatchKind::Album,
                 candidates: vec![],
                 missing_tags: false,
+                job: Some("night-garden".into()),
+                files: Some(1),
             })
         }
 
@@ -1120,6 +1130,7 @@ mod tests {
         async fn retry_handler(Json(payload): Json<Value>) -> StatusCode {
             assert_eq!(payload["item"], "Artist/Album/01 - Song.flac");
             assert_eq!(payload["choice"], "AsIs");
+            assert_eq!(payload["job"], "night-garden");
             StatusCode::OK
         }
 
@@ -1185,7 +1196,11 @@ mod tests {
         assert_eq!(choices.kind, MatchKind::Album);
         assert_eq!(client.job_diagnostics("job-1").await.unwrap().state, "failed");
         client
-            .resolve_import_choice("Artist/Album/01 - Song.flac", ImportChoice::AsIs)
+            .resolve_import_choice(
+                "Artist/Album/01 - Song.flac",
+                ImportChoice::AsIs,
+                choices.job,
+            )
             .await
             .unwrap();
         let finished = ["Artist/Album/01 - Song.flac".to_string()];
@@ -1571,7 +1586,7 @@ mod tests {
                 let refused = if picks {
                     client.fetch_import_choices(item).await.err()
                 } else {
-                    let answer = client.resolve_import_choice(item, ImportChoice::Auto);
+                    let answer = client.resolve_import_choice(item, ImportChoice::Auto, None);
                     answer.await.err()
                 };
                 // The row is gone from what needs its listener, so the error has to say so.
@@ -1592,7 +1607,7 @@ mod tests {
         let code = newer.pointer_mut("/data/ServerError/details/failure/code");
         *code.unwrap() = json!("a_code_of_a_later_server");
         let (client, _) = client_with(mixed_album(), StatusCode::CONFLICT, newer).await;
-        let answer = client.resolve_import_choice("needs-match.flac", ImportChoice::Auto);
+        let answer = client.resolve_import_choice("needs-match.flac", ImportChoice::Auto, None);
         let refused = answer.await.err();
         assert!(
             matches!(refused, Some(CoreError::TransferRefused { gone: true, .. })),
@@ -1606,7 +1621,7 @@ mod tests {
     async fn an_import_is_sent_once_until_the_server_refuses_it_or_sends_its_row_again() {
         let item = "needs-match.flac";
         let (client, requests) = client_with(mixed_album(), StatusCode::OK, json!(null)).await;
-        let import = || client.resolve_import_choice(item, ImportChoice::Auto);
+        let import = || client.resolve_import_choice(item, ImportChoice::Auto, None);
         import().await.unwrap();
         assert!(client.snapshot().await.cards[0].import_sent());
         import().await.unwrap();
@@ -1617,7 +1632,7 @@ mod tests {
         assert_eq!(requests.lock().unwrap().len(), 2);
 
         let (client, _) = client_with(mixed_album(), StatusCode::CONFLICT, refusal("Kept")).await;
-        let refused = client.resolve_import_choice(item, ImportChoice::Auto).await;
+        let refused = client.resolve_import_choice(item, ImportChoice::Auto, None).await;
         assert!(refused.is_err());
         assert!(!client.snapshot().await.cards[0].import_sent());
     }
@@ -1884,7 +1899,7 @@ mod tests {
             (picked, TransferRefusal::MatchUnusable),
             (typed, TransferRefusal::LinkUnusable),
         ] {
-            let answer = client.resolve_import_choice("needs-match.flac", choice);
+            let answer = client.resolve_import_choice("needs-match.flac", choice, None);
             assert!(
                 matches!(answer.await, Err(CoreError::TransferRefused { reason, .. }) if reason == why),
                 "{why:?}"
@@ -1919,7 +1934,7 @@ mod tests {
             (
                 StatusCode::CONFLICT,
                 refusal("Kept"),
-                Some(TransferRefusal::MovedOn),
+                Some(TransferRefusal::Changed),
             ),
             (StatusCode::FORBIDDEN, page, None),
         ] {
@@ -1928,7 +1943,7 @@ mod tests {
             let refused = [
                 client.cancel_download("t1", "peer", None).await.err(),
                 client.fetch_import_choices(kept).await.err(),
-                (client.resolve_import_choice(kept, ImportChoice::Auto).await).err(),
+                (client.resolve_import_choice(kept, ImportChoice::Auto, None).await).err(),
             ];
             for error in refused.map(Option::unwrap) {
                 let told = match &error {

@@ -28,8 +28,9 @@ use ui::{
     IconChevronRight, IconClock, IconDisc3, IconDownload, IconLibrary, IconLoader, IconMusic,
     IconPause, IconPlay, IconRefreshCw, IconX, ImportHandler, ImportTarget, InlineTransfers,
     JobDiagnosticsPanel, LibraryImportModal, ListByItself, ListHandlers, ListRow, LiveDetails,
-    MatchPicker, RowDetails, RowEnd, SharedMusicMessage, StripTab, TabBadge, TabBadgeTone,
-    TabStrip, TransferAction, TransferList, TransferSection, TransfersStatus, HELD_LOOK,
+    MatchPicker, RefusedRequest, RowDetails, RowEnd, SharedMusicMessage, StripTab, TabBadge,
+    TabBadgeTone, TabStrip, TransferAction, TransferList, TransferSection, TransfersStatus,
+    HELD_LOOK,
 };
 
 use crate::auth::use_auth;
@@ -383,6 +384,8 @@ fn LibraryImportItemRow(
                 },
                 candidates: vec![],
                 missing_tags: !is_album_dir,
+                job: None,
+                files: None,
             });
         Box::pin(async move { Ok(choices) })
             as Pin<Box<dyn Future<Output = Result<MatchChoices, String>>>>
@@ -1212,10 +1215,10 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                 let decision = PlaylistImportDecision::Import(choice.clone());
                 let request = auth.call(api::decide_playlist_import(job_id.clone(), decision));
                 match ask_for_job(&job_id, request).await {
-                    Some(Err(e)) => Err(import_refusal(&e, &choice, t)),
+                    Some(Err(e)) => Err(import_refusal(&e, &choice, t).into()),
                     _ => Ok(()),
                 }
-            }) as Pin<Box<dyn Future<Output = Result<(), String>>>>
+            }) as Pin<Box<dyn Future<Output = Result<(), RefusedRequest>>>>
         });
     let resolve_import_job =
         use_callback(move |(job_id, candidate_index): (String, Option<usize>)| {
@@ -1859,7 +1862,6 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                         check: None,
                                         load_choices: load_matches,
                                         import: import_track,
-                                        matches: None,
                                         sources: Some(import_sources),
                                     },
                                     on_clear: clear_import_history,

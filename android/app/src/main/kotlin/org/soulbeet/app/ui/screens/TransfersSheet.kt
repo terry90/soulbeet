@@ -6,29 +6,19 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.Icons
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -47,10 +37,10 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.R
+import org.soulbeet.app.data.MatchDraft
 import org.soulbeet.app.data.allowsChanges
 import org.soulbeet.app.data.hasList
 import org.soulbeet.app.data.listFreshness
@@ -63,8 +53,6 @@ import org.soulbeet.app.UiNotice
 import org.soulbeet.core.FfiDiagnosis
 import org.soulbeet.core.FfiFreshness
 import org.soulbeet.core.FfiImportChoice
-import org.soulbeet.core.FfiMatchCandidate
-import org.soulbeet.core.FfiMatchChoices
 import org.soulbeet.core.FfiTransferDetails
 import org.soulbeet.core.FfiTransferGroup
 import org.soulbeet.core.FfiTransferItem
@@ -83,7 +71,8 @@ fun TransfersSheet(
     onConfirmDiscard: () -> Unit,
     onCloseDiscardReview: () -> Unit,
     onFindMatches: (item: String) -> Unit,
-    onCloseMatchPicker: () -> Unit,
+    onCloseMatchPicker: (item: String) -> Unit,
+    onEditMatchDraft: (item: String, change: (MatchDraft) -> MatchDraft) -> Unit,
     onResolveImportChoice: (item: String, choice: FfiImportChoice) -> Unit,
     onCheckLibrary: (items: List<String>) -> Unit,
     onDiagnose: suspend (jobId: String) -> Result<FfiDiagnosis>,
@@ -137,6 +126,7 @@ fun TransfersSheet(
             val ground = rememberPressGround()
             val scroll = rememberScrollState()
             val hasRows = freshness.hasList && groups.isNotEmpty()
+            ReadOut(if (hasRows) groups else emptyList(), state.matchPickers)
             // It stays while the list scrolls under it.
             Box(Modifier.fillMaxWidth()) {
                 Row(
@@ -196,7 +186,7 @@ fun TransfersSheet(
                             groups = groups,
                             state = TransferListState(
                                 freshness = freshness,
-                                matchPicker = state.matchPickerState,
+                                matchPickers = state.matchPickers,
                                 stopping = state.stoppingTransfers,
                                 refusals = state.transferRefusals,
                                 openAlbums = openAlbums,
@@ -210,6 +200,7 @@ fun TransfersSheet(
                                 reviewDiscard = onReviewDiscard,
                                 findMatches = onFindMatches,
                                 closeMatches = onCloseMatchPicker,
+                                editMatches = onEditMatchDraft,
                                 import = onResolveImportChoice,
                                 checkLibrary = onCheckLibrary,
                                 showDetails = { detailedId = it },
@@ -279,195 +270,6 @@ private fun EmptyTransfersCard(why: NoRows) {
             Text(stringResource(why.title), color = colors.textPrimary, textAlign = TextAlign.Center, style = type.body)
             why.subtitle?.let {
                 Text(stringResource(it), color = colors.textSecondary, textAlign = TextAlign.Center, style = type.bodySm)
-            }
-        }
-    }
-}
-
-@Composable
-internal fun MatchPickerSection(
-    choices: FfiMatchChoices,
-    busy: Boolean,
-    /** The list is not up to date. */
-    isHeld: Boolean,
-    /** Why the last choice was refused. */
-    refusal: String?,
-    isOld: Boolean,
-    onChoose: (FfiImportChoice) -> Unit,
-) {
-    val colors = LocalSoulbeetColors.current
-    val type = LocalSoulbeetTypography.current
-    var mbQuery by rememberSaveable { mutableStateOf("") }
-    // The release tried last. The reason stands under it, as the list can be longer than the screen.
-    var tried by rememberSaveable { mutableStateOf<String?>(null) }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Column {
-            Text(stringResource(R.string.android_transfers_match_picker), style = type.body, color = colors.textPrimary)
-            Text(
-                text = stringResource(R.string.android_transfers_match_picker_sub),
-                style = type.bodySm,
-                color = colors.textSecondary,
-            )
-        }
-
-        if (choices.candidates.isEmpty()) {
-            Text(
-                text = stringResource(R.string.android_transfers_no_auto_matches),
-                style = type.bodySm,
-                color = colors.textSecondary,
-            )
-        }
-        choices.candidates.take(5).forEach { cand ->
-            MatchCandidateRow(
-                candidate = cand,
-                enabled = !busy && !isHeld,
-                onSelect = {
-                    tried = cand.id
-                    onChoose(FfiImportChoice.Candidate(dataSource = cand.dataSource, id = cand.id))
-                },
-            )
-            if (refusal != null && tried == cand.id) TransferReason(refusal, isOld)
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            OutlinedTextField(
-                value = mbQuery,
-                onValueChange = { mbQuery = it },
-                placeholder = {
-                    Text(
-                        text = stringResource(R.string.android_transfers_mb_placeholder),
-                        style = type.bodySm,
-                        color = colors.textMuted,
-                    )
-                },
-                singleLine = true,
-                textStyle = type.bodySm.copy(color = colors.textPrimary),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = colors.leafSolid,
-                    unfocusedBorderColor = colors.borderDefault,
-                    focusedContainerColor = colors.canvas,
-                    unfocusedContainerColor = colors.canvas,
-                ),
-                modifier = Modifier.weight(1f),
-            )
-            OutlinedButton(
-                onClick = {
-                    val trimmed = mbQuery.trim()
-                    if (trimmed.isNotEmpty()) {
-                        tried = null
-                        onChoose(FfiImportChoice.MusicBrainz(query = trimmed))
-                    }
-                },
-                enabled = !busy && !isHeld && mbQuery.trim().isNotEmpty(),
-                shape = SoulbeetShapes.full,
-                border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.5f)),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                modifier = Modifier.heldAfterMoves(rememberHold()).heightIn(min = 48.dp),
-            ) {
-                Text(stringResource(R.string.android_common_apply), style = type.bodySm, color = colors.accentText)
-            }
-        }
-        if (refusal != null && tried == null) TransferReason(refusal, isOld)
-    }
-}
-
-@Composable
-private fun MatchCandidateRow(
-    candidate: FfiMatchCandidate,
-    enabled: Boolean,
-    onSelect: () -> Unit,
-) {
-    val colors = LocalSoulbeetColors.current
-    val type = LocalSoulbeetTypography.current
-    val tracksText = candidate.tracks?.let {
-        stringResource(R.string.android_transfers_matched_tracks, it.matched.toString(), it.total.toString())
-    }
-    val details = buildList {
-        candidate.album?.takeIf { it.isNotBlank() }?.let(::add)
-        candidate.year?.let { add(it.toString()) }
-        candidate.country?.takeIf { it.isNotBlank() }?.let(::add)
-        tracksText?.let(::add)
-    }.joinToString(" · ")
-    val pct = "${candidate.perMille.toInt() / 10}.${candidate.perMille.toInt() % 10}%"
-
-    Surface(
-        color = colors.canvas,
-        shape = SoulbeetShapes.sm,
-        border = BorderStroke(1.dp, colors.borderSubtle),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = "${candidate.artist} - ${candidate.title}",
-                    style = type.bodySm,
-                    color = colors.textPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (details.isNotEmpty()) {
-                    Text(
-                        text = details,
-                        style = type.monoXs,
-                        color = colors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (candidate.differs.isNotEmpty()) {
-                    Text(
-                        text = stringResource(R.string.android_transfers_differs, candidate.differs.joinToString(", ")),
-                        style = type.monoXs,
-                        color = colors.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            Spacer(Modifier.width(8.dp))
-            Column(
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(text = pct, style = type.monoXs, color = colors.leafText)
-                Button(
-                    onClick = onSelect,
-                    enabled = enabled,
-                    shape = SoulbeetShapes.full,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.leafSolid,
-                        contentColor = colors.leafInk,
-                    ),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    modifier = Modifier.heldAfterMoves(rememberHold(does = candidate.id)).heightIn(min = 38.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Check,
-                        contentDescription = null,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(stringResource(R.string.android_common_use), style = type.bodySm)
-                }
             }
         }
     }

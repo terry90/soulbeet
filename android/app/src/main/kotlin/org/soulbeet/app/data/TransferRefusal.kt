@@ -30,12 +30,38 @@ data class TransferRefusal(val asked: TransferRequest, val reason: String) {
     }
 }
 
-/** A download that starts over starts without the reasons of the last one. */
+/**
+ * A download that starts over starts without the reasons and the choices of the last one. One that
+ * is only not on the list keeps them.
+ */
 internal fun AppUiState.withTransfers(snapshot: FfiTransferSnapshot?): AppUiState {
     // An old list says nothing about how a download goes now.
-    if (snapshot?.freshness?.allowsChanges != true || transferRefusals.isEmpty()) return copy(transferSnapshot = snapshot)
-    return copy(transferSnapshot = snapshot, transferRefusals = snapshot.stillAsked(transferRefusals))
+    if (snapshot?.freshness?.allowsChanges != true || transferRefusals.isEmpty() && matchPickers.isEmpty()) {
+        return copy(transferSnapshot = snapshot)
+    }
+    val rows = snapshot.groups.flatMap { group -> group.items.filter { it.item != group.keptItem } }
+        .associateBy { it.item }
+    // An import the server took left its row, or came back to it.
+    val answered = rows.keys + snapshot.groups.filter { !it.importSent }.mapNotNull { it.keptItem }
+    return copy(
+        transferSnapshot = snapshot,
+        transferRefusals = snapshot.stillAsked(transferRefusals),
+        matchPickers = matchPickers
+            .filter { (item, picker) ->
+                val isOver = rows[item]?.let { it.state !in MAY_COME_BACK } == true
+                !isOver && !(picker.draft?.isSent == true && item in answered)
+            }
+            .mapValues { (item, picker) -> if (item in rows) picker.copy(isOpen = false) else picker },
+    )
 }
+
+/** An import on its way can still come back, so its choices are of use until then. */
+private val MAY_COME_BACK = setOf(
+    FfiTransferState.WAITING,
+    FfiTransferState.ORGANIZING,
+    FfiTransferState.NEEDS_MATCH,
+    FfiTransferState.FAILED,
+)
 
 /** Only a row that still offers what was asked gets the reason. */
 internal fun AppUiState.withRefusal(items: Collection<String>, refusal: TransferRefusal): AppUiState {

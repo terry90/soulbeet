@@ -1234,6 +1234,12 @@ pub struct MatchChoices {
     /// True when the last import failed because the files lacked artist/title tags for as-is import.
     #[serde(default)]
     pub missing_tags: bool,
+    /// Names the import they are for, and goes back with the choice. None from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
+    /// How many files that import has, where the server knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<u32>,
 }
 
 const MAX_LABEL_BYTES: usize = 200;

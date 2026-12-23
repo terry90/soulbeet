@@ -66,6 +66,8 @@ pub fn collect_skipped_choices(tasks: &[TaskChoices], mode: ImportMode) -> Optio
         kind,
         candidates,
         missing_tags,
+        job: None,
+        files: None,
     })
 }
 
@@ -332,6 +334,8 @@ impl Report {
                         kind,
                         candidates,
                         missing_tags: false,
+                        job: None,
+                        files: None,
                     },
                     skipped: task.skipped,
                 })
@@ -599,6 +603,8 @@ mod tests {
                         extra_files: 1,
                     }),
                 }],
+                job: None,
+                files: None,
             }]
         );
     }
@@ -660,6 +666,8 @@ mod tests {
                 kind: MatchKind::Album,
                 candidates: vec![],
                 missing_tags: false,
+                job: None,
+                files: None,
             })
         );
     }

@@ -21,12 +21,14 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -49,17 +51,19 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AppUiState
-import org.soulbeet.app.MatchPickerUiState
 import org.soulbeet.app.R
 import org.soulbeet.app.data.DiscardReviewUiState
 import org.soulbeet.app.data.DiscardStep
+import org.soulbeet.app.data.ImportWay
+import org.soulbeet.app.data.MatchDraft
+import org.soulbeet.app.data.MatchPickerUiState
 import org.soulbeet.app.data.PersistedAppConfig
+import org.soulbeet.app.edition
+import org.soulbeet.app.matches
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.screens.TransfersSheet
 import org.soulbeet.core.FfiFreshness
-import org.soulbeet.core.FfiMatchCandidate
-import org.soulbeet.core.FfiMatchChoices
-import org.soulbeet.core.FfiMatchKind
+import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiTransferAction
 import org.soulbeet.core.FfiTransferGroup
 import org.soulbeet.core.FfiTransferItem
@@ -176,7 +180,12 @@ class TransfersConnectionTest {
                 onCloseDiscardReview = { asked += "keep" },
                 onFindMatches = { asked += "match" },
                 onCloseMatchPicker = { asked += "hide" },
-                onResolveImportChoice = { _, _ -> asked += "import" },
+                onEditMatchDraft = { item, change ->
+                    val picker = state.value.matchPickers.getValue(item)
+                    val changed = picker.copy(draft = picker.draft?.let(change))
+                    state.value = state.value.copy(matchPickers = state.value.matchPickers + (item to changed))
+                },
+                onResolveImportChoice = { _, choice -> asked += "import ${(choice as FfiImportChoice.Candidate).id}" },
                 onCheckLibrary = { asked += "look" },
                 onDiagnose = { Result.failure(IllegalStateException()) },
                 onReconnect = {
@@ -372,31 +381,33 @@ class TransfersConnectionTest {
         compose.runOnIdle { assertEquals(listOf("match", "dismiss", "clear", "stop"), asked) }
     }
 
-    private val picker = MatchPickerUiState(
-        "Cold Frame.flac",
-        FfiMatchChoices(
-            FfiMatchKind.ALBUM,
-            listOf(
-                FfiMatchCandidate(
-                    dataSource = "MusicBrainz", id = "r1", artist = "Hollow Pines", title = "Night Garden",
-                    album = null, year = null, country = null, disambig = null, perMille = 874u,
-                    differs = emptyList(), lengthSecs = null, tracks = null,
-                ),
-            ),
-            missingTags = false,
-        ),
-    )
+    private val editions = matches(edition("r1"), edition("r2", disambig = "Tour CD"))
+    private val picker = mapOf("Cold Frame.flac" to MatchPickerUiState(MatchDraft.of(editions), isOpen = true))
     private val review = DiscardReviewUiState("Cold Frame.flac", "Night Garden", DiscardStep.Review("s1", listOf("a.flac")))
 
     @Test
-    fun openMatchesAndAnOpenReviewWaitTooAndCanBeClosed() {
-        val old = listed(FfiFreshness.STALE).copy(matchPickerState = picker)
+    fun openMatchesImportNothingFromAnOldListAndKeepWhatIsChosen() {
+        show(listed(FfiFreshness.STALE).copy(matchPickers = picker))
+        val button = compose.onNodeWithText("Import selected edition")
+        compose.onAllNodes(isSelectable())[1].performScrollTo().performClick().assertIsSelected()
+        button.performScrollTo().assertIsNotEnabled().performTouchInput { click() }
+        compose.runOnIdle { assertEquals(emptyList<String>(), asked) }
+
+        becomes(state.value.copy(transferSnapshot = listed(FfiFreshness.LIVE).transferSnapshot))
+        compose.runOnIdle { assertEquals("nothing is sent by itself", emptyList<String>(), asked) }
+        compose.onAllNodes(isSelectable())[1].assertIsSelected()
+        button.performScrollTo().assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(listOf("import r2"), asked) }
+    }
+
+    @Test
+    fun openMatchesAndAnOpenReviewCanBeClosedOnAnOldList() {
+        val old = listed(FfiFreshness.STALE).copy(matchPickers = picker)
         show(old)
-        compose.onNodeWithText("Use").performScrollTo().assertIsNotEnabled().performTouchInput { click() }
         compose.onNodeWithText("Hide matches").performScrollTo().assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(listOf("hide"), asked) }
 
-        becomes(old.copy(matchPickerState = null, discardReview = review))
+        becomes(old.copy(matchPickers = emptyMap(), discardReview = review))
         compose.focusSheet()
         compose.onNodeWithText("Delete 1 file").assertIsNotEnabled().performTouchInput { click() }
         compose.onNodeWithText("Keep files").assertIsEnabled().performClick()
@@ -577,7 +588,9 @@ class TransfersConnectionTest {
     }
 
     private fun assertWhatIsTypedStaysOverATurn() {
-        show(listed(FfiFreshness.LIVE).copy(matchPickerState = picker))
+        val byLink = MatchDraft.of(editions).copy(waysOpen = true, openWay = ImportWay.LINK)
+        val open = mapOf("Cold Frame.flac" to MatchPickerUiState(byLink, isOpen = true))
+        show(listed(FfiFreshness.LIVE).copy(matchPickers = open))
         val release = "0f3c8a52"
         compose.onNode(hasSetTextAction()).performScrollTo().performTextInput(release)
         assertStaysOverATurn { compose.onNodeWithText(release).performScrollTo().assertIsDisplayed() }

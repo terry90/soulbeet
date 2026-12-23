@@ -30,10 +30,15 @@ pub use diagnostics::{DiagnosticsLoader, JobDiagnosticsPanel};
 pub use discard::{
     read_discard, read_preview, DiscardAnswer, DiscardRequests, DiscardReview, DiscardTarget,
 };
+use list::ACCOUNT;
 pub use list::{
-    CheckHandler, ImportHandler, ListHandlers, MatchesShown, StopHandler, TransferList,
+    forget_transfers, CheckHandler, ImportHandler, ListHandlers, RefusedRequest, StopHandler,
+    TransferAccount, TransferList,
 };
-pub use picker::{ChoicesLoader, MatchPicker, PickerNotice};
+use picker::job_of;
+pub use picker::{
+    edit_draft as edit_match_draft, ChoicesLoader, MatchPicker, PickerBody, Reason, Reload,
+};
 pub use rows::{
     problem_text, refusal_text, transfer_row, AcquireStage, AcquireTransferRow, ImportTarget,
     ListRow, RowEnd,
@@ -60,12 +65,25 @@ async fn call_with_auth<T>(
 
 type Panel = Signal<HashMap<String, DownloadProgress>>;
 
-/// The dialog over the list, by the key of its row.
+/// The dialog over the list.
 #[derive(Debug, Clone, PartialEq)]
 enum OpenDialog {
+    /// By the key of the row, or of a song of an album.
     Details(String),
     Discard(DiscardTarget),
 }
+
+/// A kept download to import again.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportRequest {
+    pub item: String,
+    pub choice: ImportChoice,
+    /// The import whose matches were in front of the listener. None for what the row asks for.
+    pub job: Option<String>,
+}
+
+type ImportRequester =
+    Callback<ImportRequest, Pin<Box<dyn Future<Output = Result<(), RefusedRequest>>>>>;
 
 /// What a list asks the server, in the way of its client.
 #[derive(Clone, Copy, PartialEq)]
@@ -73,7 +91,7 @@ pub struct TransferRequests {
     pub stop: StopHandler,
     pub check: CheckHandler,
     pub load_choices: ChoicesLoader,
-    pub import: ImportHandler,
+    pub import: ImportRequester,
     pub discard: DiscardRequests,
     /// Takes failures with nothing kept off the list.
     pub dismiss: Callback<Vec<String>>,
@@ -81,8 +99,6 @@ pub struct TransferRequests {
     pub clear: Callback<Vec<String>>,
     /// None asks the server of the page.
     pub diagnostics: Option<DiagnosticsLoader>,
-    /// Shows the matches in place of the shared picker.
-    pub matches: Option<Callback<MatchesShown, Element>>,
 }
 
 /// What the page does with an Instant Play request, by its key.
@@ -152,6 +168,10 @@ pub fn use_hosted_list(
             _ => {}
         }
     });
+    let import = use_callback(move |(item, choice): (String, ImportChoice)| {
+        let job = job_of(&item, &choice);
+        requests.import.call(ImportRequest { item, choice, job })
+    });
     HostedList {
         cards,
         acquire_items,
@@ -160,8 +180,7 @@ pub fn use_hosted_list(
             stop: Some(requests.stop),
             check: Some(requests.check),
             load_choices: requests.load_choices,
-            import: requests.import,
-            matches: requests.matches,
+            import,
             sources: None,
         },
         requests,
@@ -169,8 +188,26 @@ pub fn use_hosted_list(
     }
 }
 
+type ServerAnswer<T> = Pin<Box<dyn Future<Output = Result<T, ServerFnError>>>>;
+
+/// The server functions behind an import.
+#[derive(Clone, Copy)]
+struct ImportServer {
+    import: fn(ImportRequest) -> ServerAnswer<()>,
+    choices: fn(String) -> ServerAnswer<MatchChoices>,
+}
+
+const PAGE_SERVER: ImportServer = ImportServer {
+    import: |ImportRequest { item, choice, job }| Box::pin(api::retry_import(item, choice, job)),
+    choices: |item| Box::pin(api::import_choices(item)),
+};
+
 /// The requests of the web, which go to the server of the page.
-fn use_page_requests(mut downloads: Panel) -> TransferRequests {
+fn use_page_requests(downloads: Panel) -> TransferRequests {
+    use_requests_to(PAGE_SERVER, downloads)
+}
+
+fn use_requests_to(server: ImportServer, mut downloads: Panel) -> TransferRequests {
     let t = use_i18n();
     let auth = try_use_context::<Auth>();
     let notices = try_use_context::<Notices>();
@@ -269,28 +306,40 @@ fn use_page_requests(mut downloads: Panel) -> TransferRequests {
         reason
     };
     let import = use_callback(
-        move |(item, choice): (String, ImportChoice)| -> Pin<Box<dyn Future<Output = Result<(), String>>>> {
+        move |request: ImportRequest| -> Pin<Box<dyn Future<Output = Result<(), RefusedRequest>>>> {
+            let account = TransferAccount::now();
+            let (item, choice) = (request.item.clone(), request.choice.clone());
             Box::pin(async move {
                 // One that is on its way already says what becomes of it.
                 if !(downloads.try_write()).is_ok_and(|mut rows| begin_import(&mut rows, &item)) {
                     return Ok(());
                 }
-                let answer = api::retry_import(item.clone(), choice.clone());
-                call_with_auth(auth, answer).await.map_err(|error| {
+                let answer = call_with_auth(auth, (server.import)(request)).await;
+                // The rows are those of another listener by now.
+                if !account.is_current() {
+                    return Ok(());
+                }
+                answer.map_err(|error| {
                     if let Ok(mut rows) = downloads.try_write() {
                         undo_import(&mut rows, &item);
                     }
-                    refused(&item, &choice, &error)
+                    RefusedRequest {
+                        reason: refused(&item, &choice, &error),
+                        is_for_another: refusal_of(&error) == Some(TransferRefusal::Changed),
+                    }
                 })
             })
         },
     );
     let load_choices = use_callback(
         move |item: String| -> Pin<Box<dyn Future<Output = Result<MatchChoices, String>>>> {
+            let account = TransferAccount::now();
             Box::pin(async move {
-                call_with_auth(auth, api::import_choices(item.clone()))
-                    .await
-                    .map_err(|error| refused(&item, &ImportChoice::Auto, &error))
+                let answer = call_with_auth(auth, (server.choices)(item.clone())).await;
+                answer.map_err(|error| match account.is_current() {
+                    true => refused(&item, &ImportChoice::Auto, &error),
+                    false => transfer_refusal(&error, t),
+                })
             })
         },
     );
@@ -307,7 +356,6 @@ fn use_page_requests(mut downloads: Panel) -> TransferRequests {
             clear_history(&mut downloads.write(), &items);
         }),
         diagnostics: None,
-        matches: None,
     }
 }
 
@@ -369,12 +417,16 @@ fn TransfersBody(
     let freshness = use_freshness();
     let cards = hosted.cards;
     rsx! {
-        TransferList {
-            rows: rows::list_rows(t, &hosted.acquire_items, &cards.read(), freshness),
-            empty: Some(empty),
-            is_shown,
-            handlers: hosted.handlers,
-            on_clear: move |()| hosted.requests.clear.call(history_items(&cards.peek())),
+        // Nothing that was opened for one account shows for the next.
+        for account in [ACCOUNT()] {
+            TransferList {
+                key: "{account}",
+                rows: rows::list_rows(t, &hosted.acquire_items, &cards.read(), freshness),
+                empty: Some(empty.clone()),
+                is_shown,
+                handlers: hosted.handlers,
+                on_clear: move |()| hosted.requests.clear.call(history_items(&cards.peek())),
+            }
         }
     }
 }
@@ -681,6 +733,18 @@ fn kept_after(error: &ServerFnError) -> Option<KeptImport> {
     }
 }
 
+/// Why the server refused. None when it did not, as when it cannot be reached.
+fn refusal_of(error: &ServerFnError) -> Option<TransferRefusal> {
+    match error {
+        ServerFnError::ServerError {
+            code: api::REFUSAL_CODE,
+            details,
+            ..
+        } => Some((details.as_ref()).map_or(TransferRefusal::Other, TransferRefusal::of)),
+        _ => None,
+    }
+}
+
 /// Why a request about a download failed.
 pub fn transfer_refusal(error: &ServerFnError, t: Translator) -> String {
     import_refusal(error, &ImportChoice::Auto, t)
@@ -776,9 +840,11 @@ mod tests {
     use super::*;
     use dioxus::core::ElementId;
     use dioxus::fullstack::RequestError;
+    use futures::channel::oneshot;
     use shared::download::{ImportRefusal, IndexState, LibraryCheck};
     use shared::failure::{FailureCode, RetryAdvice, Stage};
     use shared::freshness::Freshness;
+    use std::cell::RefCell;
 
     const T: Translator = Translator(soulbeet_i18n::Locale::En);
 
@@ -1437,6 +1503,245 @@ mod tests {
             // Which service it came from, and that it is a lossy one.
             assert!(at("Dienst") < at("YouTube Music"));
             assert!(html.to_uppercase().contains("LOSSY"), "{html}");
+        }
+    }
+
+    #[test]
+    fn a_choice_names_the_import_its_matches_are_of() {
+        thread_local! {
+            static ASKED: RefCell<Vec<ImportRequest>> = const { RefCell::new(Vec::new()) };
+            static IMPORT: RefCell<Option<ImportHandler>> = const { RefCell::new(None) };
+        }
+        let mut dom = VirtualDom::new(|| {
+            let import = use_callback(
+                |request: ImportRequest| -> Pin<
+                    Box<dyn Future<Output = Result<(), RefusedRequest>>>,
+                > {
+                    ASKED.with_borrow_mut(|asked| asked.push(request));
+                    Box::pin(async { Ok(()) })
+                },
+            );
+            let requests = TransferRequests {
+                import,
+                ..use_page_requests(use_signal(HashMap::new))
+            };
+            let cards = use_memo(Vec::<TransferCard>::new);
+            let list = use_hosted_list(cards, vec![], AcquireHandlers::default(), requests);
+            IMPORT.set(Some(list.handlers.import));
+            rsx! {}
+        });
+        dom.rebuild_in_place();
+        let ask = |item: &str, choice| {
+            let import = IMPORT.with_borrow(|import| import.unwrap());
+            drop(dom.in_scope(ScopeId::ROOT, || import.call((item.into(), choice))));
+            ASKED.with_borrow(|asked| asked.last().unwrap().job.clone())
+        };
+        assert_eq!(
+            ask("a", ImportChoice::AsSingletons),
+            None,
+            "nothing was loaded"
+        );
+        let found = MatchChoices {
+            kind: shared::download::MatchKind::Album,
+            candidates: vec![],
+            missing_tags: false,
+            job: Some("night-garden".into()),
+            files: None,
+        };
+        dom.in_scope(ScopeId::ROOT, || {
+            edit_match_draft("a", |draft| draft.fill(found, "a", None))
+        });
+        assert_eq!(
+            ask("a", ImportChoice::AsSingletons).as_deref(),
+            Some("night-garden")
+        );
+        assert_eq!(ask("b", ImportChoice::AsSingletons), None);
+        // The row itself asks about whatever is kept now.
+        assert_eq!(ask("a", ImportChoice::Auto), None);
+    }
+
+    #[test]
+    fn nothing_of_one_account_is_left_for_the_next() {
+        thread_local! {
+            static ANSWER: RefCell<Option<oneshot::Receiver<()>>> = const { RefCell::new(None) };
+        }
+        for is_late in [false, true] {
+            let mut dom = VirtualDom::new(|| {
+                let downloads = use_signal(|| panel(vec![kept("Unsure.flac")]));
+                let cards = use_memo(move || transfer_cards(downloads.read().values()));
+                let load_choices = use_callback(
+                    |_: String| -> Pin<Box<dyn Future<Output = Result<MatchChoices, String>>>> {
+                        let found = MatchChoices {
+                            kind: shared::download::MatchKind::Album,
+                            candidates: vec![],
+                            missing_tags: false,
+                            job: None,
+                            files: None,
+                        };
+                        Box::pin(async move { Ok(found) })
+                    },
+                );
+                let import = use_callback(
+                    |_: ImportRequest| -> Pin<Box<dyn Future<Output = Result<(), RefusedRequest>>>> {
+                        let answer = ANSWER.take().unwrap();
+                        Box::pin(async move {
+                            answer.await.unwrap();
+                            Err("That link does not fit.".to_string().into())
+                        })
+                    },
+                );
+                let requests = TransferRequests {
+                    load_choices,
+                    import,
+                    ..use_page_requests(downloads)
+                };
+                let hosted = use_hosted_list(cards, vec![], AcquireHandlers::default(), requests);
+                rsx! { HostedTransfers { hosted, empty: rsx! {}, shown: true } }
+            });
+            let html = |dom: &VirtualDom| dioxus_ssr::render(dom);
+            let field = "MusicBrainz release link or ID";
+            let refused = "That link does not fit.";
+            // The dots are built before the button.
+            let button = crate::listeners(&mut dom, "click")[1];
+            let picker = crate::click_and_find(&mut dom, button, "click");
+            dom.in_scope(ScopeId::ROOT, || {
+                edit_match_draft("Unsure.flac", |draft| draft.link = "typed by A".into())
+            });
+            crate::settle_and_find(&mut dom, "click");
+            let (server, answer) = oneshot::channel();
+            ANSWER.set(Some(answer));
+            // Its listener reads the matches first.
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            for target in picker {
+                crate::click(&mut dom, target);
+            }
+            assert!(ANSWER.take().is_none(), "it was sent: {}", html(&dom));
+            let mut server = Some(server);
+            if !is_late {
+                server.take().unwrap().send(()).unwrap();
+                crate::settle_and_find(&mut dom, "click");
+                assert!(html(&dom).contains(refused), "{}", html(&dom));
+            }
+
+            dom.in_scope(ScopeId::ROOT, forget_transfers);
+            let built = crate::settle_and_find(&mut dom, "click");
+            let page = html(&dom);
+            assert!(!page.contains(field) && !page.contains(refused), "{page}");
+            if let Some(server) = server {
+                server.send(()).unwrap();
+                crate::settle_and_find(&mut dom, "click");
+            }
+            crate::click(&mut dom, built[1]);
+            let page = html(&dom);
+            assert!(page.contains(field), "{page}");
+            assert!(
+                !page.contains("typed by A") && !page.contains(refused),
+                "{page}"
+            );
+        }
+    }
+
+    // A notice stays for as long as the timer of a runtime says.
+    #[tokio::test]
+    async fn only_the_account_that_asked_is_told_that_nothing_is_kept() {
+        type Handlers = (ImportRequester, ChoicesLoader);
+        thread_local! {
+            static ANSWER: RefCell<Option<oneshot::Receiver<ServerFnError>>> =
+                const { RefCell::new(None) };
+            static HANDLERS: RefCell<Option<Handlers>> = const { RefCell::new(None) };
+        }
+        async fn refuse<T>() -> Result<T, ServerFnError> {
+            Err(ANSWER.take().unwrap().await.unwrap())
+        }
+        const SERVER: ImportServer = ImportServer {
+            import: |_| Box::pin(refuse()),
+            choices: |_| Box::pin(refuse()),
+        };
+        for (imports, is_left) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut dom = VirtualDom::new(|| {
+                let notices = crate::use_notices();
+                let downloads = use_signal(|| panel(vec![kept("a")]));
+                let requests = use_requests_to(SERVER, downloads);
+                use_hook(|| {
+                    LIST.set(Some(downloads));
+                    HANDLERS.set(Some((requests.import, requests.load_choices)));
+                });
+                rsx! { crate::FloatingNotice { notices } }
+            });
+            dom.rebuild_in_place();
+            let (server, answer) = oneshot::channel();
+            ANSWER.set(Some(answer));
+            dom.in_scope(ScopeId::ROOT, || {
+                let (import, load) = HANDLERS.with_borrow(|handlers| handlers.unwrap());
+                spawn(async move {
+                    if imports {
+                        let request = ImportRequest {
+                            item: "a".into(),
+                            choice: ImportChoice::Auto,
+                            job: None,
+                        };
+                        let _ = import.call(request).await;
+                    } else {
+                        let _ = load.call("a".into()).await;
+                    }
+                });
+            });
+            crate::settle_and_find(&mut dom, "click");
+            assert!(ANSWER.with_borrow(Option::is_none), "asked nothing");
+            if is_left {
+                dom.in_scope(ScopeId::ROOT, || {
+                    forget_transfers();
+                    // The next one keeps something of the same name.
+                    let mut rows = LIST.with_borrow(|list| list.unwrap());
+                    rows.set(panel(vec![kept("a")]));
+                });
+            }
+            let gone = refused(
+                FailureCode::ImportFilesGone,
+                "The kept files are gone",
+                KeptImport::Gone,
+            );
+            assert!(server.send(gone).is_ok());
+            crate::settle_and_find(&mut dom, "click");
+            let page = dioxus_ssr::render(&dom);
+            let is_told = page.contains("are gone or have changed");
+            assert_eq!(is_told, !is_left, "imports {imports}: {page}");
+            let is_kept = dom.in_runtime(|| {
+                let rows = LIST.with_borrow(|list| list.unwrap());
+                let is_kept = rows.peek()["a"].retryable;
+                is_kept
+            });
+            assert_eq!(is_kept, is_left, "imports {imports}");
+        }
+    }
+
+    #[test]
+    fn the_dots_of_a_failed_song_are_about_that_song_alone() {
+        let album = || {
+            (every_ending().into_iter())
+                .filter(|row| row.item.starts_with("album/"))
+                .collect()
+        };
+        for (from_last, then) in [(2, "details"), (1, "gone")] {
+            let mut dom = inline(album());
+            let lead = *crate::listeners(&mut dom, "click").last().unwrap();
+            let dots = crate::click_and_find(&mut dom, lead, "click");
+            let items = crate::click_and_find(&mut dom, *dots.last().unwrap(), "click");
+            assert_eq!(
+                dioxus_ssr::render(&dom)
+                    .matches("role=\"menuitem\"")
+                    .count(),
+                2
+            );
+            crate::click(&mut dom, items[items.len() - from_last]);
+            let html = dioxus_ssr::render(&dom);
+            if then == "details" {
+                assert!(html.contains("Details for failed"), "{html}");
+                assert!(!html.contains("Details for Night Garden"), "{html}");
+                assert_eq!(left(&dom).len(), 3);
+            } else {
+                assert_eq!(left(&dom), ["album/listed", "album/match"]);
+            }
         }
     }
 

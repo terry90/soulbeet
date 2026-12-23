@@ -128,8 +128,6 @@
   "android_common_edit": "Edit",
   "android_common_tune": "Tune",
   "android_common_clear": "Clear",
-  "android_common_apply": "Apply",
-  "android_common_use": "Use",
   "android_common_view": "View",
   "android_common_loading": "Loading...",
   "android_common_syncing": "Syncing...",
@@ -168,6 +166,10 @@
   "android_plural_matching_tracks": {
     "one": "{formatted} matching track",
     "other": "{formatted} matching tracks"
+  },
+  "android_plural_matches_found": {
+    "one": "{count} match found",
+    "other": "{count} matches found"
   },
   "android_plural_formatted_tracks": {
     "one": "{formatted} track",
@@ -662,12 +664,6 @@
   "android_transfers_offline_sub": "Switch back online to view active downloads and resolve release matches.",
   "android_transfers_empty_sub": "Downloads started from Search, Discover, or web will stream here live.",
   "android_transfers_reconnect": "Reconnect",
-  "android_transfers_match_picker": "Match Picker",
-  "android_transfers_match_picker_sub": "Pick the right release, or keep the tags the files have.",
-  "android_transfers_no_auto_matches": "No automatic release matches found. Paste a MusicBrainz link/ID below or choose Import with current tags.",
-  "android_transfers_mb_placeholder": "MusicBrainz link or ID",
-  "android_transfers_matched_tracks": "{matched}/{total} tracks",
-  "android_transfers_differs": "Differs: {fields}",
   "android_share_send_to": "Send to Soulbeet",
   "android_share_looking_up": "Looking up shared link...",
   "android_share_starting_playback": "Starting playback...",

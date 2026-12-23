@@ -136,8 +136,6 @@
   "android_common_edit": "Изменить",
   "android_common_tune": "Настроить",
   "android_common_clear": "Очистить",
-  "android_common_apply": "Применить",
-  "android_common_use": "Выбрать",
   "android_common_view": "Открыть",
   "android_common_loading": "Загрузка...",
   "android_common_syncing": "Синхронизация...",
@@ -184,6 +182,12 @@
     "few": "{formatted} подходящих трека",
     "many": "{formatted} подходящих треков",
     "other": "{formatted} подходящих трека"
+  },
+  "android_plural_matches_found": {
+    "one": "Найдено {count} совпадение",
+    "few": "Найдено {count} совпадения",
+    "many": "Найдено {count} совпадений",
+    "other": "Найдено {count} совпадения"
   },
   "android_plural_formatted_tracks": {
     "one": "{formatted} трек",
@@ -706,12 +710,6 @@
   "android_transfers_offline_sub": "Выйдите в сеть, чтобы видеть активные загрузки и проверять совпадения.",
   "android_transfers_empty_sub": "Загрузки из Поиска, Обзора или веб-версии будут отображаться здесь в реальном времени.",
   "android_transfers_reconnect": "Переподключить",
-  "android_transfers_match_picker": "Выбор совпадения",
-  "android_transfers_match_picker_sub": "Выберите правильный релиз или импортируйте с текущими тегами.",
-  "android_transfers_no_auto_matches": "Автоматические совпадения не найдены. Вставьте ссылку/ID MusicBrainz ниже или выберите «Импортировать с текущими тегами».",
-  "android_transfers_mb_placeholder": "Ссылка или ID MusicBrainz",
-  "android_transfers_matched_tracks": "{matched}/{total} треков",
-  "android_transfers_differs": "Отличия: {fields}",
   "android_share_send_to": "Отправить в Soulbeet",
   "android_share_looking_up": "Проверяем ссылку...",
   "android_share_starting_playback": "Запуск воспроизведения...",

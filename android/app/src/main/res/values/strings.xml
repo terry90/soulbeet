@@ -14,7 +14,6 @@
     <string name="android_common_add_to_playlist">Add to Playlist</string>
     <string name="android_common_add_to_queue">Add to Queue</string>
     <string name="android_common_all_caught_up">All caught up</string>
-    <string name="android_common_apply">Apply</string>
     <string name="android_common_cancel">Cancel</string>
     <string name="android_common_clear">Clear</string>
     <string name="android_common_close">Close</string>
@@ -56,7 +55,6 @@
     <string name="android_common_tune">Tune</string>
     <string name="android_common_unknown_artist">Unknown artist</string>
     <string name="android_common_untitled_track">Untitled track</string>
-    <string name="android_common_use">Use</string>
     <string name="android_common_view">View</string>
     <string name="android_comp_acquire_upper">ACQUIRE</string>
     <string name="android_comp_acquiring_upper">ACQUIRING...</string>
@@ -458,6 +456,10 @@
         <item quantity="one">%1$d library track</item>
         <item quantity="other">%1$d library tracks</item>
     </plurals>
+    <plurals name="android_plural_matches_found">
+        <item quantity="one">%1$d match found</item>
+        <item quantity="other">%1$d matches found</item>
+    </plurals>
     <plurals name="android_plural_matching_tracks">
         <item quantity="one">%1$s matching track</item>
         <item quantity="other">%1$s matching tracks</item>
@@ -808,13 +810,7 @@
     <string name="android_track_sound_similar_heading">Sounds Like This</string>
     <string name="android_track_sound_tempo">Tempo</string>
     <string name="android_track_sound_title">Sound Profile &amp; Similar</string>
-    <string name="android_transfers_differs">Differs: %1$s</string>
     <string name="android_transfers_empty_sub">Downloads started from Search, Discover, or web will stream here live.</string>
-    <string name="android_transfers_match_picker">Match Picker</string>
-    <string name="android_transfers_match_picker_sub">Pick the right release, or keep the tags the files have.</string>
-    <string name="android_transfers_matched_tracks">%1$s/%2$s tracks</string>
-    <string name="android_transfers_mb_placeholder">MusicBrainz link or ID</string>
-    <string name="android_transfers_no_auto_matches">No automatic release matches found. Paste a MusicBrainz link/ID below or choose Import with current tags.</string>
     <string name="android_transfers_offline_sub">Switch back online to view active downloads and resolve release matches.</string>
     <string name="android_transfers_reconnect">Reconnect</string>
     <string name="android_transfers_title">Transfers</string>
@@ -1017,6 +1013,41 @@
     <string name="downloads_none_active">No active transfers</string>
     <string name="downloads_percent">%1$s%%</string>
     <string name="downloads_pick_source">Pick source</string>
+    <string name="downloads_picker_album_missing_tags">Some files have no tags. Fill in the album. Missing track titles come from the file names.</string>
+    <string name="downloads_picker_album_opt">Album (optional)</string>
+    <string name="downloads_picker_album_title_req">Album title (required)</string>
+    <string name="downloads_picker_artist_album_artist_req">Artist / Album Artist (required)</string>
+    <string name="downloads_picker_artist_req">Artist (required)</string>
+    <string name="downloads_picker_check_album">Check the album and track list before importing.</string>
+    <string name="downloads_picker_check_song">Check the artist and album before importing.</string>
+    <string name="downloads_picker_edit_tags">Edit tags</string>
+    <string name="downloads_picker_edit_tags_hint">Type the artist, album and year yourself.</string>
+    <string name="downloads_picker_edit_tags_hint_song">Type the artist and title yourself.</string>
+    <string name="downloads_picker_import_edition">Import selected edition</string>
+    <string name="downloads_picker_import_singletons">Import tracks separately</string>
+    <string name="downloads_picker_import_singletons_hint">Looks up each track by itself.</string>
+    <string name="downloads_picker_import_song">Import selected song</string>
+    <plurals name="downloads_picker_left_behind">
+        <item quantity="one">%1$d file left behind</item>
+        <item quantity="other">%1$d files left behind</item>
+    </plurals>
+    <string name="downloads_picker_link_import">Import with this link</string>
+    <plurals name="downloads_picker_matched_of">
+        <item quantity="one">%2$s of %1$d track matches</item>
+        <item quantity="other">%2$s of %1$d tracks match</item>
+    </plurals>
+    <string name="downloads_picker_mb_recording">MusicBrainz recording link or ID</string>
+    <string name="downloads_picker_mb_release">MusicBrainz release link or ID</string>
+    <string name="downloads_picker_no_matches">No automatic matches found.</string>
+    <string name="downloads_picker_other_ways">Other ways to import</string>
+    <string name="downloads_picker_show_all">Show all %1$d matches</string>
+    <string name="downloads_picker_tag_import">Import with these tags</string>
+    <string name="downloads_picker_title_req">Title (required)</string>
+    <string name="downloads_picker_track_missing_tags">This file has no artist or title. Fill them in.</string>
+    <string name="downloads_picker_use_link">Use a MusicBrainz link</string>
+    <string name="downloads_picker_use_link_hint">Paste the link of the right release.</string>
+    <string name="downloads_picker_use_link_hint_song">Paste the link of the right recording.</string>
+    <string name="downloads_picker_year_opt">Year (optional)</string>
     <string name="downloads_problem_added_with_problem">Added to your library, but not everything worked</string>
     <string name="downloads_problem_already_owned">Already in your library</string>
     <string name="downloads_problem_bad_file">The file did not pass the quality check</string>
@@ -1031,6 +1062,7 @@
     <string name="downloads_queued_pos">Queued #%1$s</string>
     <string name="downloads_queued_pos_source">Queued #%1$s at source</string>
     <string name="downloads_reconnecting">Reconnecting…</string>
+    <string name="downloads_refused_changed">This download changed in the meantime. Choose again.</string>
     <string name="downloads_refused_files_gone">The downloaded files are gone or have changed. Download the music again.</string>
     <string name="downloads_refused_input">Check what you entered and try again.</string>
     <string name="downloads_refused_link">That link does not fit. A track needs a MusicBrainz recording, an album a release.</string>

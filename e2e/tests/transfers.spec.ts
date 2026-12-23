@@ -271,38 +271,44 @@ async function lines(
   });
 }
 
-for (const width of [320, 390, 1280]) {
-  test(`rows start and end on the same lines at ${width} px`, async ({ context, page }) => {
-    await page.setViewportSize({ width, height: 900 });
-    const send = await openTransfers(context, page);
-    send([
-      ...album('Night Garden', [
-        ['01 Cold Frame', 'ImportSkipped', undecided],
-        ['02 Moth Lantern', 'Imported', listed],
-        ['03 Wisteria', 'InProgress'],
-      ]),
-      ...album('Copper Season', [['01 Brass Orchard', 'InProgress'], ['02 Kiln Weather', 'Queued']]),
-      row('Paper Lanterns.flac', 'Imported', listed),
-      row('Undertow.flac', 'Cancelled'),
-    ]);
-    const margin = width === 1280 ? 16 : 14;
-    // The card has a border of 1 px.
-    const line = margin + 1;
-    for (const name of ['needs-match', 'in-progress']) {
-      const card = section(page, name).locator('.rounded-\\[12px\\]').first();
-      await card.getByRole('button', { expanded: false }).first().click();
-      await expect(card.locator('ul li').first()).toBeVisible();
-      const seen = await lines(card);
-      expect(seen.tile).toBe(44);
-      // Nothing in it, not even a target, is wider than the card.
-      expect(seen.hidden).toBe(0);
-      for (const edge of [...seen.left, ...seen.right]) {
-        expect(Math.abs(edge - line), `${name}: ${JSON.stringify(seen)}`).toBeLessThanOrEqual(0.5);
+// German has the longest word for a song that failed.
+for (const [locale, width] of [['en', 320], ['en', 390], ['en', 1280], ['de', 320]] as const) {
+  test.describe(`rows in ${locale}`, () => {
+    test.use({ locale });
+
+    test(`rows start and end on the same lines at ${width} px`, async ({ context, page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      const send = await openTransfers(context, page);
+      send([
+        ...album('Night Garden', [
+          ['01 Cold Frame', 'ImportSkipped', undecided],
+          ['02 Moth Lantern', 'Imported', listed],
+          ['03 Wisteria', 'InProgress'],
+          ['04 Last Frost', { Failed: 'gone' }],
+        ]),
+        ...album('Copper Season', [['01 Brass Orchard', 'InProgress'], ['02 Kiln Weather', 'Queued']]),
+        row('Paper Lanterns.flac', 'Imported', listed),
+        row('Undertow.flac', 'Cancelled'),
+      ]);
+      const margin = width === 1280 ? 16 : 14;
+      // The card has a border of 1 px.
+      const line = margin + 1;
+      for (const name of ['needs-match', 'in-progress']) {
+        const card = section(page, name).locator('.rounded-\\[12px\\]').first();
+        await card.getByRole('button', { expanded: false }).first().click();
+        await expect(card.locator('ul li').first()).toBeVisible();
+        const seen = await lines(card);
+        expect(seen.tile).toBe(44);
+        // Nothing of a row, not even a target, is wider than its card.
+        expect(seen.hidden).toBe(0);
+        for (const edge of [...seen.left, ...seen.right]) {
+          expect(Math.abs(edge - line), `${name}: ${JSON.stringify(seen)}`).toBeLessThanOrEqual(0.5);
+        }
+        expect(Math.min(...seen.targets)).toBeGreaterThanOrEqual(44);
       }
-      expect(Math.min(...seen.targets)).toBeGreaterThanOrEqual(44);
-    }
-    const clear = await page.getByRole('button', { name: 'Clear history' }).boundingBox();
-    expect(clear!.height).toBeGreaterThanOrEqual(44);
+      const clear = await page.getByRole('button', { name: texts(locale)['downloads.clear_history']! }).boundingBox();
+      expect(clear!.height).toBeGreaterThanOrEqual(44);
+    });
   });
 }
 
@@ -578,6 +584,330 @@ test('why a song could not be asked for is read on its row, with the words of th
   await expect(details.getByText(reason, { exact: true })).toBeVisible();
   await expect(details.getByText('No download backend is set up', { exact: true })).toBeVisible();
 });
+
+const editions = {
+  kind: 'Album', missing_tags: false, job: 'night-garden', files: 5,
+  candidates: [['a1', 'Night Garden', 4], ['a2', 'Night Garden (Live)', 5]].map(([id, title, matched]) => ({
+    data_source: 'MusicBrainz', id, artist: 'Hollow Pines', title, album: null, year: 2021, country: 'US',
+    disambig: 'Studio edition', per_mille: 845, differs: ['album', 'missing tracks'], length_secs: null,
+    tracks: { matched, total: 5, extra_files: 1 },
+  })),
+};
+
+/** As long as a listener needs to read what a button says now. A press before that does not count. */
+const read = (page: Page) => page.waitForTimeout(600);
+
+/** Notes what is asked about the matches, and answers with what the test says at that moment. */
+async function answerMatches(page: Page): Promise<{ found: unknown; refuses: boolean; sent: unknown[] }> {
+  const server = { found: editions as unknown, refuses: false, sent: [] as unknown[] };
+  await page.route('**/api/downloads/import-choices', (route) => (server.refuses
+    ? route.fulfill({ status: 500, json: { message: 'beets timed out', code: 500, data: null } })
+    : route.fulfill({ json: server.found })));
+  await page.route('**/api/downloads/retry-import', (route) => {
+    server.sent.push(JSON.parse(route.request().postData() ?? '{}'));
+    return route.fulfill({ json: null });
+  });
+  return server;
+}
+
+const waiting = album('Night Garden', [
+  ['01 Cold Frame', 'ImportSkipped', undecided], ['02 Moth Lantern', 'ImportSkipped', undecided],
+]);
+
+// The sixth match lies where the line to press was, and has its focus.
+for (const second of ['pointer', 'Space', 'ArrowDown']) {
+  test(`a second press on Show all keeps the match that was chosen (${second})`, async ({ context, page }) => {
+    const server = await answerMatches(page);
+    server.found = {
+      ...editions,
+      candidates: Array.from({ length: 8 }, (_, i) => ({ ...editions.candidates[0]!, id: `m${i}`, title: `Night Garden ${i}` })),
+    };
+    (await openTransfers(context, page))(waiting);
+    const card = section(page, 'needs-match');
+    await card.getByRole('button', { name: 'Choose match' }).click();
+    const radios = card.getByRole('radio');
+    await expect(radios).toHaveCount(5);
+    await card.locator('[role=radiogroup] label').first().click();
+    await expect(radios.first()).toBeChecked();
+    await read(page);
+    const all = card.getByRole('button', { name: 'Show all 8 matches' });
+    if (second === 'pointer') {
+      await all.dblclick();
+    } else {
+      await all.focus();
+      await page.keyboard.press('Enter');
+      await expect(radios.nth(5)).toBeFocused();
+      await page.keyboard.press(second);
+    }
+    await expect(radios).toHaveCount(8);
+    await page.waitForTimeout(100);
+    await expect(radios.first()).toBeChecked();
+    // Once they were read, they can be chosen.
+    await read(page);
+    await card.locator('[role=radiogroup] label').nth(5).click();
+    await expect(radios.nth(5)).toBeChecked();
+  });
+}
+
+test('a second press on Hide matches imports nothing', async ({ context, page }) => {
+  const server = await answerMatches(page);
+  (await openTransfers(context, page))([
+    row('Low Water.flac', { Failed: 'beets exited' }, { retryable: true, percent: 100, local_path: '/downloads/kept.flac' }),
+  ]);
+  const card = section(page, 'failed');
+  await card.locator('button[aria-haspopup="menu"]').click();
+  await page.getByRole('menuitem', { name: 'Choose match' }).click();
+  await expect(card.getByRole('radiogroup')).toBeVisible();
+  await read(page);
+  await card.getByRole('button', { name: 'Hide matches' }).dblclick();
+  await expect(card.getByRole('radiogroup')).toHaveCount(0);
+  const again = card.getByRole('button', { name: 'Try again' });
+  await expect(again).toBeVisible();
+  await page.waitForTimeout(100);
+  expect(server.sent).toEqual([]);
+  await read(page);
+  await again.click();
+  await expect.poll(() => server.sent.length).toBe(1);
+  // It is about whatever is kept, not about the matches that were in front of the listener.
+  expect(JSON.stringify(server.sent)).not.toContain('night-garden');
+});
+
+test('matches that load again by keyboard take the focus', async ({ context, page }) => {
+  const server = await answerMatches(page);
+  (await openTransfers(context, page))(waiting);
+  const card = section(page, 'needs-match');
+  await card.getByRole('button', { name: 'Choose match' }).click();
+  await card.locator('[role=radiogroup] label').nth(1).click();
+  await read(page);
+  await card.getByRole('button', { name: 'Hide matches' }).click();
+  server.refuses = true;
+  await read(page);
+  await card.getByRole('button', { name: 'Choose match' }).click();
+  const again = card.getByRole('button', { name: 'Try again' });
+  await again.focus();
+  server.refuses = false;
+  await page.keyboard.press('Enter');
+  await expect(again).toHaveCount(0);
+  await expect(card.getByRole('radio').nth(1)).toBeFocused();
+  await expect(card.getByRole('radio').nth(1)).toBeChecked();
+});
+
+for (const [without, found, field] of [
+  ['a match', { ...editions, candidates: [] }, 'MusicBrainz release link or ID'],
+  ['a match and tags', { ...editions, candidates: [], missing_tags: true }, 'Artist / Album Artist (required)'],
+] as const) {
+  test(`trying again by keyboard gives the focus to the field that stands there without ${without}`, async ({
+    context, page,
+  }) => {
+    const server = await answerMatches(page);
+    server.found = found;
+    (await openTransfers(context, page))(waiting);
+    const card = section(page, 'needs-match');
+    await card.getByRole('button', { name: 'Choose match' }).click();
+    await read(page);
+    await card.getByRole('button', { name: 'Hide matches' }).click();
+    server.refuses = true;
+    await read(page);
+    await card.getByRole('button', { name: 'Choose match' }).click();
+    const again = card.getByRole('button', { name: 'Try again' });
+    await again.focus();
+    server.refuses = false;
+    await page.keyboard.press('Enter');
+    await expect(again).toHaveCount(0);
+    await expect(card.getByRole('textbox', { name: field })).toBeFocused();
+  });
+}
+
+test('an import from the drawer over Activity is read out once, and so is why it was refused', async ({
+  context, page,
+}) => {
+  let answer = () => {};
+  const waits = new Promise<void>((done) => { answer = done; });
+  await page.route('**/api/downloads/retry-import', async (route) => {
+    await waits;
+    await route.fulfill({ status: 500, json: { message: 'beets timed out', code: 500, data: null } });
+  });
+  (await openTransfers(context, page))(waiting);
+  await page.getByRole('button', { name: 'Active transfers drawer' }).click();
+  const drawer = page.getByTestId('downloads-drawer-panel');
+  await drawer.locator('button[aria-haspopup="menu"]').first().click();
+  await page.getByRole('menuitem', { name: /^Import with current tags/ }).click();
+  const said = (words: string) => page.locator('[role=status], [aria-live=polite]').filter({ hasText: words });
+  await expect(said('Importing…')).toHaveCount(1);
+  await expect(drawer.getByRole('status').filter({ hasText: 'Importing…' })).toHaveCount(1);
+  answer();
+  await expect(said('Importing…')).toHaveCount(0);
+  await expect(said('Try again.')).toHaveCount(1);
+  await expect(drawer.getByRole('status').filter({ hasText: 'Try again.' })).toHaveCount(1);
+});
+
+test('an import that comes back closes its matches and leaves the focus on the button', async ({ context, page }) => {
+  const server = await answerMatches(page);
+  const send = await openTransfers(context, page);
+  send(waiting);
+  const card = section(page, 'needs-match');
+  await card.getByRole('button', { name: 'Choose match' }).click();
+  await card.locator('[role=radiogroup] label').first().click();
+  await read(page);
+  await card.getByRole('button', { name: 'Import selected edition' }).press('Enter');
+  await expect.poll(() => server.sent.length).toBe(1);
+  // The connection was lost over what became of it.
+  send(waiting);
+  await expect(card.getByRole('radiogroup')).toHaveCount(0);
+  await expect(card.getByRole('button', { name: 'Choose match' })).toBeFocused();
+});
+
+for (const width of [390, 1280]) {
+  test(`the other ways to import stand as far apart as on the other clients at ${width} px`, async ({ context, page }) => {
+    await page.setViewportSize({ width, height: 1000 });
+    await answerMatches(page);
+    (await openTransfers(context, page))(waiting);
+    const list = section(page, 'needs-match');
+    const card = list.locator('.rounded-\\[12px\\]').first();
+    await card.getByRole('button', { name: 'Choose match' }).click();
+    await card.getByRole('button', { name: 'Other ways to import' }).click();
+    const names = [/^Use a MusicBrainz link/, /^Edit tags/, /^Import tracks separately/];
+    const boxes = () => Promise.all(
+      [...names.map((name) => card.getByRole('button', { name })), card].map(async (part) => (await part.boundingBox())!),
+    );
+    const [link, tags, separately, whole] = await boxes();
+    const under = (box: { y: number; height: number }) => box.y + box.height;
+    expect(tags!.y - under(link!)).toBeCloseTo(4, 0);
+    expect(separately!.y - under(tags!)).toBeCloseTo(4, 0);
+    // The card has a border of 1 px.
+    expect(under(whole!) - 1 - under(separately!)).toBeCloseTo(8, 0);
+
+    await card.getByRole('button', { name: names[0] }).click();
+    const field = card.getByRole('textbox', { name: 'MusicBrainz release link or ID' });
+    const [row, next] = await boxes();
+    const label = (await card.locator('label').filter({ has: page.getByRole('textbox') }).boundingBox())!;
+    const send = (await card.getByRole('button', { name: 'Import with this link' }).boundingBox())!;
+    expect(label.y - under(row!)).toBeCloseTo(4, 0);
+    expect(next!.y - under(send)).toBeCloseTo(16, 0);
+
+    // The border of the field alone says where the keyboard is.
+    await field.focus();
+    const frame = await field.evaluate((field) => {
+      const { boxShadow, outlineStyle, borderTopWidth } = getComputedStyle(field);
+      const drawn = boxShadow.replace(/\w+\([^)]*\)/g, '').match(/[1-9]\d*px/g);
+      return { drawn, outlineStyle, borderTopWidth };
+    });
+    expect(frame).toEqual({ drawn: null, outlineStyle: 'none', borderTopWidth: '1px' });
+  });
+
+  test(`a song that goes on to its next state moves nothing at ${width} px`, async ({ context, page }) => {
+    await page.setViewportSize({ width, height: 1000 });
+    const send = await openTransfers(context, page);
+    const songs = (state: unknown, over: Record<string, unknown> = {}) => album('Night Garden', [
+      ['01 Cold Frame', 'ImportSkipped', undecided], ['02 Moth Lantern', state, over], ['03 Wisteria', 'Queued'],
+      ['04 Undertow', { Failed: 'timed out' }], ['05 Last Frost', 'Imported', listed],
+    ]);
+    send(songs('Queued'));
+    const card = section(page, 'needs-match').locator('.rounded-\\[12px\\]').first();
+    await card.getByRole('button', { expanded: false }).first().click();
+    const rows = card.locator('ul li');
+    await expect(rows).toHaveCount(5);
+    const places = () => rows.evaluateAll((rows) => rows.map((row) => {
+      const { top, height } = row.getBoundingClientRect();
+      return [top - rows[0]!.getBoundingClientRect().top, height];
+    }));
+    const before = await places();
+    expect(before.map(([, height]) => Math.round(height!))).toEqual([52, 52, 52, 52, 52]);
+    for (const [state, over] of [['InProgress', {}], ['Importing', {}], ['Imported', listed]] as const) {
+      const old = await rows.nth(1).textContent();
+      send(songs(state, over));
+      await expect.poll(() => rows.nth(1).textContent()).not.toBe(old);
+      expect(await places(), JSON.stringify(state)).toEqual(before);
+    }
+  });
+}
+
+/** Where the button of the card, its choices and the button below them are, from the top of the card. */
+function places(card: Locator) {
+  return card.evaluate((card) => {
+    const top = card.getBoundingClientRect().top;
+    const place = (el: Element) => {
+      const box = el.getBoundingClientRect();
+      return [box.left, box.top - top, box.width, box.height].map((n) => Math.round(n * 2) / 2);
+    };
+    const buttons = Array.from(card.querySelectorAll('button.font-semibold'));
+    return {
+      main: place(buttons[0]!),
+      choices: Array.from(card.querySelectorAll('[role=radiogroup] label')).map(place),
+      send: buttons[1] && place(buttons[1]),
+      wide: card.scrollWidth - card.clientWidth,
+    };
+  });
+}
+
+for (const [locale, width] of [['en', 1280], ['de', 320], ['ru', 390]] as const) {
+  test.describe(`matches in ${locale}`, () => {
+    test.use({ locale });
+
+    test(`nothing in a card moves while its album is matched at ${width} px`, async ({ context, page }) => {
+      const words = texts(locale);
+      const held: ((status: number, json: unknown) => Promise<void>)[] = [];
+      const asked: unknown[] = [];
+      for (const path of ['import-choices', 'retry-import']) {
+        await page.route(`**/api/downloads/${path}`, (route) => {
+          if (path === 'retry-import') asked.push(JSON.parse(route.request().postData() ?? '{}'));
+          held.push((status, json) => route.fulfill({ status, json }));
+        });
+      }
+      const answer = async (status: number, json: unknown) => {
+        await expect.poll(() => held.length).toBe(1);
+        await held.shift()!(status, json);
+      };
+      await page.setViewportSize({ width, height: 900 });
+      const send = await openTransfers(context, page);
+      send(album('Night Garden', [['01 Cold Frame', 'ImportSkipped', undecided], ['02 Moth Lantern', 'ImportSkipped', undecided]]));
+      const card = section(page, 'needs-match').locator('.rounded-\\[12px\\]').first();
+      const button = (key: string) => card.getByRole('button', { name: words[`downloads.${key}`]!, exact: true });
+
+      await expect(button('choose_match')).toBeVisible();
+      const closed = await places(card);
+      await button('choose_match').click();
+      await expect(button('finding_matches')).toBeVisible();
+      expect((await places(card)).main).toEqual(closed.main);
+      await answer(200, editions);
+      await expect(button('hide_matches')).toBeVisible();
+      const open = await places(card);
+      expect(open.main).toEqual(closed.main);
+      expect(open.choices).toHaveLength(2);
+      expect(open.wide).toBe(0);
+
+      const choice = card.getByRole('radio').nth(1);
+      await card.locator('[role=radiogroup] label').nth(1).click();
+      await expect(choice).toBeChecked();
+      expect(await places(card)).toEqual(open);
+      await read(page);
+      await button('picker_import_edition').dblclick();
+      await expect(button('importing')).toBeVisible();
+      expect(await places(card)).toEqual(open);
+
+      const failure = {
+        code: 'import_choice_invalid', stage: 'input', retry: 'needs_decision', message: 'a2 does not fit',
+        cause: null, retry_after_seconds: null, user_action: null,
+      };
+      await answer(409, {
+        message: 'error running server function: a2 does not fit', code: 409,
+        data: { ServerError: { message: 'a2 does not fit', code: 409, details: failure } },
+      });
+      // The reason stands below the button that was pressed, and the choice is still there.
+      const reason = card.getByText(words['downloads.refused_match']!);
+      await expect(reason).toBeVisible();
+      await expect(choice).toBeChecked();
+      expect(await places(card)).toEqual(open);
+      const sendBox = await button('picker_import_edition').boundingBox();
+      expect((await reason.boundingBox())!.y).toBeGreaterThanOrEqual(sendBox!.y + sendBox!.height);
+      await expect(card.getByText('a2 does not fit')).toHaveCount(0);
+      expect(asked).toHaveLength(1);
+      expect(JSON.stringify(asked)).toContain('"a2"');
+      // It names the import the matches are of, for the server to check.
+      expect(JSON.stringify(asked)).toContain('"job":"night-garden"');
+    });
+  });
+}
 
 test.describe('in German', () => {
   test.use({ locale: 'de' });

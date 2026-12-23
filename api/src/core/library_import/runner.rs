@@ -543,6 +543,8 @@ pub(crate) fn classify_import_result(
                         kind,
                         candidates: Vec::new(),
                         missing_tags: false,
+                        job: None,
+                        files: None,
                     });
             (
                 LibraryImportItemStatus::NeedsDecision,
@@ -572,6 +574,8 @@ pub(crate) fn classify_import_result(
                     kind: default_kind,
                     candidates: vec![],
                     missing_tags: false,
+                    job: None,
+                    files: None,
                 });
             (
                 LibraryImportItemStatus::NeedsDecision,
@@ -592,6 +596,8 @@ pub(crate) fn classify_import_result(
                     kind: default_kind,
                     candidates: vec![],
                     missing_tags: true,
+                    job: None,
+                    files: None,
                 });
             choices.missing_tags = true;
             (

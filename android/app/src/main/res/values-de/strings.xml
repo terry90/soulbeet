@@ -14,7 +14,6 @@
     <string name="android_common_add_to_playlist">Zur Playlist hinzufügen</string>
     <string name="android_common_add_to_queue">Zur Warteschlange</string>
     <string name="android_common_all_caught_up">Alles erledigt</string>
-    <string name="android_common_apply">Anwenden</string>
     <string name="android_common_cancel">Abbrechen</string>
     <string name="android_common_clear">Leeren</string>
     <string name="android_common_close">Schließen</string>
@@ -56,7 +55,6 @@
     <string name="android_common_tune">Anpassen</string>
     <string name="android_common_unknown_artist">Unbekannter Künstler</string>
     <string name="android_common_untitled_track">Unbenannter Titel</string>
-    <string name="android_common_use">Nutzen</string>
     <string name="android_common_view">Ansehen</string>
     <string name="android_comp_acquire_upper">HOLEN</string>
     <string name="android_comp_acquiring_upper">WIRD GELADEN...</string>
@@ -458,6 +456,10 @@
         <item quantity="one">%1$d Mediathek-Titel</item>
         <item quantity="other">%1$d Mediathek-Titel</item>
     </plurals>
+    <plurals name="android_plural_matches_found">
+        <item quantity="one">%1$d Treffer gefunden</item>
+        <item quantity="other">%1$d Treffer gefunden</item>
+    </plurals>
     <plurals name="android_plural_matching_tracks">
         <item quantity="one">%1$s passender Titel</item>
         <item quantity="other">%1$s passende Titel</item>
@@ -808,13 +810,7 @@
     <string name="android_track_sound_similar_heading">Klingt ähnlich</string>
     <string name="android_track_sound_tempo">Tempo</string>
     <string name="android_track_sound_title">Klangprofil &amp; Ähnliche</string>
-    <string name="android_transfers_differs">Abweichung: %1$s</string>
     <string name="android_transfers_empty_sub">Downloads aus Suche, Entdecken oder dem Web erscheinen hier live.</string>
-    <string name="android_transfers_match_picker">Trefferauswahl</string>
-    <string name="android_transfers_match_picker_sub">Wähle die richtige Ausgabe oder importiere mit vorhandenen Tags.</string>
-    <string name="android_transfers_matched_tracks">%1$s/%2$s Titel</string>
-    <string name="android_transfers_mb_placeholder">MusicBrainz-Link oder ID</string>
-    <string name="android_transfers_no_auto_matches">Keine automatischen Treffer gefunden. Füge unten einen MusicBrainz-Link/ID ein oder wähle „Mit aktuellen Tags importieren“.</string>
     <string name="android_transfers_offline_sub">Gehe wieder online, um aktive Downloads und Treffer zu prüfen.</string>
     <string name="android_transfers_reconnect">Neu verbinden</string>
     <string name="android_transfers_title">Transfers</string>
@@ -1017,6 +1013,41 @@
     <string name="downloads_none_active">Keine aktiven Transfers</string>
     <string name="downloads_percent">%1$s %%</string>
     <string name="downloads_pick_source">Quelle wählen</string>
+    <string name="downloads_picker_album_missing_tags">Einigen Dateien fehlen Tags. Gib das Album an. Fehlende Titel kommen aus den Dateinamen.</string>
+    <string name="downloads_picker_album_opt">Album (optional)</string>
+    <string name="downloads_picker_album_title_req">Albumtitel (erforderlich)</string>
+    <string name="downloads_picker_artist_album_artist_req">Künstler / Albumkünstler (erforderlich)</string>
+    <string name="downloads_picker_artist_req">Künstler (erforderlich)</string>
+    <string name="downloads_picker_check_album">Prüfe Album und Titelliste vor dem Import.</string>
+    <string name="downloads_picker_check_song">Prüfe Künstler und Album vor dem Import.</string>
+    <string name="downloads_picker_edit_tags">Tags ändern</string>
+    <string name="downloads_picker_edit_tags_hint">Gib Künstler, Album und Jahr selbst ein.</string>
+    <string name="downloads_picker_edit_tags_hint_song">Gib Künstler und Titel selbst ein.</string>
+    <string name="downloads_picker_import_edition">Auswahl importieren</string>
+    <string name="downloads_picker_import_singletons">Titel einzeln importieren</string>
+    <string name="downloads_picker_import_singletons_hint">Sucht jeden Titel für sich.</string>
+    <string name="downloads_picker_import_song">Auswahl importieren</string>
+    <plurals name="downloads_picker_left_behind">
+        <item quantity="one">%1$d Datei übrig</item>
+        <item quantity="other">%1$d Dateien übrig</item>
+    </plurals>
+    <string name="downloads_picker_link_import">Mit diesem Link importieren</string>
+    <plurals name="downloads_picker_matched_of">
+        <item quantity="one">Passende Titel: %2$s von %1$d</item>
+        <item quantity="other">Passende Titel: %2$s von %1$d</item>
+    </plurals>
+    <string name="downloads_picker_mb_recording">MusicBrainz-Aufnahmelink oder ID</string>
+    <string name="downloads_picker_mb_release">MusicBrainz-Veröffentlichungslink oder ID</string>
+    <string name="downloads_picker_no_matches">Keine automatischen Treffer gefunden.</string>
+    <string name="downloads_picker_other_ways">Andere Importwege</string>
+    <string name="downloads_picker_show_all">Alle %1$d Treffer anzeigen</string>
+    <string name="downloads_picker_tag_import">Mit diesen Tags importieren</string>
+    <string name="downloads_picker_title_req">Titel (erforderlich)</string>
+    <string name="downloads_picker_track_missing_tags">Dieser Datei fehlen Künstler und Titel. Trage sie ein.</string>
+    <string name="downloads_picker_use_link">MusicBrainz-Link verwenden</string>
+    <string name="downloads_picker_use_link_hint">Füge den Link der richtigen Veröffentlichung ein.</string>
+    <string name="downloads_picker_use_link_hint_song">Füge den Link der richtigen Aufnahme ein.</string>
+    <string name="downloads_picker_year_opt">Jahr (optional)</string>
     <string name="downloads_problem_added_with_problem">Zur Mediathek hinzugefügt, aber nicht alles hat geklappt</string>
     <string name="downloads_problem_already_owned">Bereits in deiner Mediathek</string>
     <string name="downloads_problem_bad_file">Die Datei hat die Qualitätsprüfung nicht bestanden</string>
@@ -1031,6 +1062,7 @@
     <string name="downloads_queued_pos">Warteschlange #%1$s</string>
     <string name="downloads_queued_pos_source">Warteschlange #%1$s bei Quelle</string>
     <string name="downloads_reconnecting">Verbinde erneut…</string>
+    <string name="downloads_refused_changed">Dieser Download hat sich inzwischen geändert. Wähle noch einmal.</string>
     <string name="downloads_refused_files_gone">Die heruntergeladenen Dateien fehlen oder wurden geändert. Lade die Musik erneut herunter.</string>
     <string name="downloads_refused_input">Prüfe deine Eingabe und versuche es erneut.</string>
     <string name="downloads_refused_link">Dieser Link passt nicht. Ein Titel braucht eine MusicBrainz-Aufnahme, ein Album eine Veröffentlichung.</string>

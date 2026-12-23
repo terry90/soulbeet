@@ -128,8 +128,6 @@
   "android_common_edit": "Editar",
   "android_common_tune": "Ajustar",
   "android_common_clear": "Borrar",
-  "android_common_apply": "Aplicar",
-  "android_common_use": "Usar",
   "android_common_view": "Ver",
   "android_common_loading": "Cargando...",
   "android_common_syncing": "Sincronizando...",
@@ -168,6 +166,10 @@
   "android_plural_matching_tracks": {
     "one": "{formatted} canción coincidente",
     "other": "{formatted} canciones coincidentes"
+  },
+  "android_plural_matches_found": {
+    "one": "{count} coincidencia encontrada",
+    "other": "{count} coincidencias encontradas"
   },
   "android_plural_formatted_tracks": {
     "one": "{formatted} canción",
@@ -662,12 +664,6 @@
   "android_transfers_offline_sub": "Vuelve en línea para ver descargas activas y elegir coincidencias.",
   "android_transfers_empty_sub": "Las descargas iniciadas desde Buscar, Descubrir o la web aparecerán aquí en vivo.",
   "android_transfers_reconnect": "Reconectar",
-  "android_transfers_match_picker": "Selector de coincidencia",
-  "android_transfers_match_picker_sub": "Elige la edición correcta o importa conservando las etiquetas.",
-  "android_transfers_no_auto_matches": "No se encontraron coincidencias automáticas. Pega un enlace/ID de MusicBrainz abajo o elige Importar con las etiquetas actuales.",
-  "android_transfers_mb_placeholder": "Enlace o ID de MusicBrainz",
-  "android_transfers_matched_tracks": "{matched}/{total} canciones",
-  "android_transfers_differs": "Difiere: {fields}",
   "android_share_send_to": "Enviar a Soulbeet",
   "android_share_looking_up": "Buscando enlace compartido...",
   "android_share_starting_playback": "Iniciando reproducción...",

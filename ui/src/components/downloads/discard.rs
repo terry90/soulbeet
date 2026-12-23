@@ -570,7 +570,7 @@ mod tests {
 
         becomes(&mut dialog.dom, Freshness::Live);
         assert_eq!(dialog.asked(), ["preview a"], "nothing is sent by itself");
-        crate::click(&mut dialog.dom, delete);
+        crate::click_later(&mut dialog.dom, delete);
         assert_eq!(dialog.asked(), ["preview a", "discard a s1"]);
     }
 

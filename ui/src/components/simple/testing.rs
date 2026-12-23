@@ -14,11 +14,14 @@ use futures::FutureExt;
 /// The elements of a freshly built `dom` that listen for `name`, in
 /// document order.
 pub(crate) fn listeners(dom: &mut VirtualDom, name: &str) -> Vec<ElementId> {
-    dom.rebuild_to_vec()
-        .edits
-        .into_iter()
+    listening_to(&dom.rebuild_to_vec().edits, name)
+}
+
+/// The elements in what was rendered that listen for `name`.
+pub(crate) fn listening_to(edits: &[Mutation], name: &str) -> Vec<ElementId> {
+    (edits.iter())
         .filter_map(|edit| match edit {
-            Mutation::NewEventListener { name: n, id } if n == name => Some(id),
+            Mutation::NewEventListener { name: n, id } if n == name => Some(*id),
             _ => None,
         })
         .collect()
@@ -44,10 +47,26 @@ fn fire(dom: &mut VirtualDom, name: &str, data: PlatformEventData, target: Eleme
     event.default_action_enabled()
 }
 
-/// Clicks `target` and runs what that starts.
-pub(crate) fn click(dom: &mut VirtualDom, target: ElementId) {
+/// Clicks `target`, runs what that starts, and tells whether the browser's own action is still on.
+pub(crate) fn click(dom: &mut VirtualDom, target: ElementId) -> bool {
     let data = PlatformEventData::new(Box::<SerializedMouseData>::default());
-    fire(dom, "click", data, target);
+    fire(dom, "click", data, target)
+}
+
+/// Tells `target` that it is in the page, or that the keyboard focus came into it.
+pub(crate) fn mount(dom: &mut VirtualDom, target: ElementId) {
+    fire(dom, "mounted", PlatformEventData::new(Box::new(())), target);
+}
+
+pub(crate) fn focus_into(dom: &mut VirtualDom, target: ElementId) {
+    let data = PlatformEventData::new(Box::<SerializedFocusData>::default());
+    fire(dom, "focusin", data, target);
+}
+
+/// Clicks `target` like `click`, once a press on that place is over.
+pub(crate) fn click_later(dom: &mut VirtualDom, target: ElementId) -> bool {
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    click(dom, target)
 }
 
 /// Gives `target` the keyboard focus and runs what that starts.
@@ -135,18 +154,29 @@ pub(crate) fn click_and_find(
 /// Runs what is pending and returns the elements it rendered that listen for `name`, in document
 /// order.
 pub(crate) fn settle_and_find(dom: &mut VirtualDom, name: &str) -> Vec<ElementId> {
-    let mut found = Vec::new();
+    listening_to(&settle_to_vec(dom), name)
+}
+
+/// Runs what is pending and returns what it changed on the page.
+pub(crate) fn settle_to_vec(dom: &mut VirtualDom) -> Vec<Mutation> {
+    let mut edits = Vec::new();
     loop {
-        let rendered = dom.render_immediate_to_vec();
-        found.extend(rendered.edits.into_iter().filter_map(|edit| match edit {
-            Mutation::NewEventListener { name: n, id } if n == name => Some(id),
-            _ => None,
-        }));
+        edits.extend(dom.render_immediate_to_vec().edits);
         if dom.wait_for_work().now_or_never().is_none() {
             break;
         }
     }
-    found
+    edits
+}
+
+/// Reports `text` as what the field `target` holds now, as typing does, and returns what that
+/// changed on the page.
+pub(crate) fn type_text(dom: &mut VirtualDom, target: ElementId, text: &str) -> Vec<Mutation> {
+    dioxus::html::set_event_converter(Box::new(dioxus::html::SerializedHtmlEventConverter));
+    let data = PlatformEventData::new(Box::new(SerializedFormData::new(text.to_string(), vec![])));
+    let event = Event::new(Rc::new(data) as Rc<dyn Any>, true);
+    dom.runtime().handle_event("input", event, target);
+    settle_to_vec(dom)
 }
 
 /// Fires a change at `target`, as a radio sends when it is chosen, and

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::backends::{self, BackendMeta, Delivery};
 use crate::download::{
     batch_album, DownloadProgress, DownloadState, ImportChoice, ImportRefusal, IndexState,
-    LibraryCheck, SkipKind,
+    KeptImport, LibraryCheck, SkipKind,
 };
 use crate::failure::{Failure, FailureCode, Stage};
 use crate::freshness::Freshness;
@@ -151,6 +151,8 @@ pub fn misses_in_library(failure: &Failure) -> bool {
 pub enum TransferRefusal {
     /// It ended, or another device took care of it.
     MovedOn,
+    /// Another import of it is kept by now than the one the choice was made for.
+    Changed,
     /// What was downloaded is not there any more, or not as it was.
     FilesGone,
     /// The match picked does not fit.
@@ -167,7 +169,9 @@ pub enum TransferRefusal {
 impl TransferRefusal {
     /// Reads the details a server sends with its refusal.
     pub fn of(details: &serde_json::Value) -> Self {
+        let is_kept = KeptImport::of(details) == Some(KeptImport::Kept);
         match refused_for(details) {
+            Some((FailureCode::UnknownHandle, _)) if is_kept => Self::Changed,
             Some((FailureCode::UnknownHandle | FailureCode::WrongJobState, _)) => Self::MovedOn,
             Some((
                 FailureCode::ImportFilesGone
@@ -704,26 +708,28 @@ impl TransferCard {
                 };
                 self.counts().into_iter().chain(why_not).collect()
             }
-            TransferSection::Failed => (self.problem().map(TransferNote::Problem).into_iter())
-                .chain(self.counts())
-                .collect(),
+            TransferSection::Failed => {
+                let about = self.problem_row();
+                let says_failed = about.is_some_and(|row| song_status(row) == SongStatus::Failed);
+                (about.map(problem).map(TransferNote::Problem).into_iter())
+                    .chain(self.counts())
+                    // The reason tells of this very song already.
+                    .filter(|note| !(says_failed && *note == TransferNote::FailedSongs(1)))
+                    .collect()
+            }
             TransferSection::InProgress => vec![self.progress_note()],
             TransferSection::Completed if self.ending().is_none() => self.counts(),
             TransferSection::Completed => vec![],
         }
     }
 
-    /// Why it is under Failed. What the button is about comes first. A song the library has lacks
-    /// nothing, one that failed does.
-    fn problem(&self) -> Option<TransferProblem> {
-        let problems = || {
-            (self.rows.iter())
-                .filter(|row| section(row) == TransferSection::Failed)
-                .map(problem)
-        };
-        (self.importable().map(problem))
-            .or_else(|| problems().find(|p| *p != TransferProblem::AlreadyOwned))
-            .or_else(|| problems().next())
+    /// The song that says why the card is under Failed. What the button is about comes first. A
+    /// song the library has lacks nothing, one that failed does.
+    fn problem_row(&self) -> Option<&DownloadProgress> {
+        let failed = || (self.rows.iter()).filter(|row| section(row) == TransferSection::Failed);
+        (self.importable())
+            .or_else(|| failed().find(|row| problem(row) != TransferProblem::AlreadyOwned))
+            .or_else(|| failed().next())
     }
 
     /// The songs of an album, each counted once. Those that wait for a match are what the card
@@ -1689,6 +1695,41 @@ mod tests {
             [
                 TransferNote::Problem(TransferProblem::SourceOffline),
                 TransferNote::AlreadyIn(1),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_album_counts_its_failed_songs_once_there_are_more_than_the_reason_is_about() {
+        let failed = |name: &str| track(name, State::Failed("timed out".into()));
+        let coming = track("9.flac", State::InProgress);
+        let reason = TransferNote::Problem(TransferProblem::DownloadFailed);
+        assert_eq!(
+            card(&[failed("1.flac"), coming.clone()]).notes(),
+            [reason, TransferNote::StillDownloading(1)]
+        );
+        assert_eq!(
+            card(&[failed("1.flac"), failed("2.flac"), coming]).notes(),
+            [
+                reason,
+                TransferNote::StillDownloading(1),
+                TransferNote::FailedSongs(2)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_song_is_counted_beside_a_reason_that_is_about_another_one() {
+        let retag = failure(FailureCode::RetagFailed, Stage::Retag);
+        let album = card(&[
+            listed("1.flac").with_failure(retag),
+            track("2.flac", State::Failed("timed out".into())),
+        ]);
+        assert_eq!(
+            album.notes(),
+            [
+                TransferNote::Problem(TransferProblem::AddedWithProblem),
+                TransferNote::AlreadyIn(1),
                 TransferNote::FailedSongs(1)
             ]
         );
@@ -1732,7 +1773,6 @@ mod tests {
 
     #[test]
     fn a_refusal_is_read_from_a_failure_with_or_without_what_is_kept() {
-        use crate::download::KeptImport;
         use TransferRefusal::*;
         for (code, stage, reason) in [
             (FailureCode::UnknownHandle, Stage::Input, MovedOn),
@@ -1752,9 +1792,22 @@ mod tests {
             let failure = failure(code, stage);
             let alone = serde_json::to_value(&failure).unwrap();
             assert_eq!(TransferRefusal::of(&alone), reason, "{code:?}");
-            let kept = KeptImport::Kept;
-            let import = serde_json::to_value(ImportRefusal { failure, kept }).unwrap();
-            assert_eq!(TransferRefusal::of(&import), reason, "{code:?}");
+            let with = |kept| {
+                let failure = failure.clone();
+                serde_json::to_value(ImportRefusal { failure, kept }).unwrap()
+            };
+            assert_eq!(
+                TransferRefusal::of(&with(KeptImport::Gone)),
+                reason,
+                "{code:?}"
+            );
+            // What is not known any more is the choice, where something else is kept.
+            let beside_another = match code {
+                FailureCode::UnknownHandle => Changed,
+                _ => reason,
+            };
+            let kept = with(KeptImport::Kept);
+            assert_eq!(TransferRefusal::of(&kept), beside_another, "{code:?}");
         }
         let link = ImportChoice::MusicBrainz("a link to an artist".into());
         assert_eq!(MatchUnusable.of_choice(&link), LinkUnusable);

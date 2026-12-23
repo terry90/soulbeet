@@ -30,6 +30,7 @@ import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiFreshness
 import org.soulbeet.core.FfiHttpHeader
 import org.soulbeet.core.FfiImportChoice
+import org.soulbeet.core.FfiImportTags
 import org.soulbeet.core.FfiLibraryStats
 import org.soulbeet.core.FfiMatchChoices
 import org.soulbeet.core.FfiMatchKind
@@ -356,7 +357,10 @@ open class FakeCoreClient : CoreClient {
         }
     }
     override suspend fun fetchImportChoices(item: String): FfiMatchChoices =
-        FfiMatchChoices(kind = FfiMatchKind.TRACK, candidates = emptyList(), missingTags = false)
+        FfiMatchChoices(
+            kind = FfiMatchKind.TRACK, candidates = emptyList(), missingTags = false, canSeparate = false,
+            tags = FfiImportTags(artist = "", title = "", album = null, year = null), job = null,
+        )
     override suspend fun getOrFetchCoverArt(coverArtId: String, size: UInt?): String =
         getOrFetchCoverArtHandler?.invoke(coverArtId, size) ?: coverArtPaths[coverArtId] ?: ""
     override suspend fun warmCoverArtCache(maxItems: UInt, size: UInt?): UInt = 0u
@@ -478,7 +482,7 @@ open class FakeCoreClient : CoreClient {
         profile: FfiAudioQualityProfile,
         isWifi: Boolean,
     ): List<String> = emptyList()
-    override suspend fun resolveImportChoice(item: String, choice: FfiImportChoice) = Unit
+    override suspend fun resolveImportChoice(item: String, choice: FfiImportChoice, job: String?) = Unit
     override suspend fun retryDeadLetters(): ULong = 0uL
     override suspend fun runAutoCacheRules(
         profile: FfiAudioQualityProfile,
