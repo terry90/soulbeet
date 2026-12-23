@@ -25,30 +25,55 @@ pub async fn states_of_sent(
     let slots = store::sent_slots(db, &ctx.id(), search_id)
         .await
         .map_err(|e| database_failure(Stage::Enqueue, e))?;
-    let last = |file: &SentFile| {
-        (slots.iter()).find(|slot| slot.item.source == file.source && slot.item.id == file.item)
+    // Another slot had the file, so this one was dropped at once and says nothing more.
+    let was_dropped = |slot: &SentSlot| slot.state == JobState::Dismissed && slot.row.is_none();
+    let dropped: Vec<&SentFile> = (files.iter())
+        .filter(|file| of(&slots, file).is_some_and(was_dropped))
+        .collect();
+    let others = match dropped.is_empty() {
+        true => Vec::new(),
+        false => store::slots_with(db, &ctx.id(), &dropped)
+            .await
+            .map_err(|e| database_failure(Stage::Enqueue, e))?,
     };
     Ok(files
         .iter()
-        .map(|file| last(file).map_or(SentFileState::Unknown, state_of))
+        .map(|file| match of(&slots, file) {
+            None => SentFileState::Unknown,
+            Some(slot) if was_dropped(slot) => match of(&others, file).map(state_of) {
+                Some(ended @ (SentFileState::Refused(_) | SentFileState::AlreadyInFlight)) => ended,
+                _ => SentFileState::AlreadyRunning,
+            },
+            Some(slot) => state_of(slot),
+        })
         .collect())
 }
 
+/// The newest of `slots` that took `file`.
+fn of<'a>(slots: &'a [SentSlot], file: &SentFile) -> Option<&'a SentSlot> {
+    (slots.iter()).find(|slot| slot.item.source == file.source && slot.item.id == file.item)
+}
+
 fn state_of(slot: &SentSlot) -> SentFileState {
-    let Some(row) = &slot.row else {
-        return match slot.state {
-            // Another batch of the user has the file, so this slot was dropped at once.
-            JobState::Dismissed => SentFileState::AlreadyRunning,
-            JobState::Failed | JobState::Cancelled => SentFileState::Refused(nothing_enqueued()),
+    let failure = (slot.row.as_ref()).and_then(|row| row.never_came().or(row.failure.clone()));
+    match slot.state {
+        JobState::Done => SentFileState::Queued,
+        // The listener discarded it in Transfers.
+        JobState::Dismissed => SentFileState::Refused(Failure::new(
+            FailureCode::TransferCancelled,
+            Stage::Transfer,
+            RetryAdvice::NotRetryable,
+            "Discarded",
+        )),
+        state if state.is_terminal() => match failure {
+            Some(failure) if is_already_in_slskd(&failure) => SentFileState::AlreadyInFlight,
+            failure => SentFileState::Refused(failure.unwrap_or_else(nothing_enqueued)),
+        },
+        _ => match &slot.row {
+            Some(row) if row.never_came().is_none() => SentFileState::Queued,
+            // The next source may still be tried.
             _ => SentFileState::Undecided,
-        };
-    };
-    match row.never_came() {
-        Some(failure) if is_already_in_slskd(&failure) => SentFileState::AlreadyInFlight,
-        Some(failure) if slot.state.is_terminal() => SentFileState::Refused(failure),
-        // The next source may still be tried.
-        Some(_) => SentFileState::Undecided,
-        None => SentFileState::Queued,
+        },
     }
 }
 
@@ -66,6 +91,16 @@ mod tests {
     use soulbeet::ImportMode;
 
     async fn sends(ledger: &Ledger, folder: &str, job: &str, items: &[DownloadableItem]) {
+        sends_from(ledger, folder, job, "s1", items).await;
+    }
+
+    async fn sends_from(
+        ledger: &Ledger,
+        folder: &str,
+        job: &str,
+        search: &str,
+        items: &[DownloadableItem],
+    ) {
         let picked = (0..).zip(items.iter().cloned()).collect();
         let job = NewJob {
             id: job.into(),
@@ -75,7 +110,7 @@ mod tests {
             wanted: DownloadQuery::new(vec![]),
             import_mode: ImportMode::Singleton,
             state: JobState::Queued,
-            search_id: Some("s1".into()),
+            search_id: Some(search.into()),
             picked,
             options: None,
         };
@@ -156,19 +191,129 @@ mod tests {
         ledger.settled().await;
         assert_eq!(ask("alice", "s1").await[2], SentFileState::Undecided);
 
-        // The backend fetches it for somebody else, which the direct answer calls no failure either.
+        // The backend fetches it for somebody else, which the direct answer calls no failure
+        // either. Until the slot has ended its next source may still take the song.
         let cause = Cause::new(Service::Slskd, None, "duplicate");
         let running = row("j2", 0, &files[2]).failed_with(already_in_slskd(&cause));
-        for state in [JobState::Downloading, JobState::Failed] {
+        for (state, told) in [
+            (JobState::Downloading, SentFileState::Undecided),
+            (JobState::Failed, SentFileState::AlreadyInFlight),
+        ] {
             slots(state, vec![running.clone()]);
             ledger.settled().await;
-            assert_eq!(ask("alice", "s1").await[2], SentFileState::AlreadyInFlight);
+            assert_eq!(ask("alice", "s1").await[2], told);
         }
 
         for (user, search) in [("bob", "s1"), ("alice", "s2")] {
             let nothing = vec![SentFileState::Unknown; files.len()];
             assert_eq!(ask(user, search).await, nothing, "{user} {search}");
         }
+    }
+
+    fn import_failure(code: FailureCode) -> Failure {
+        Failure::new(code, Stage::Import, RetryAdvice::NeedsUser, "Not imported.")
+    }
+
+    async fn code_of(
+        db: &SqlitePool,
+        item: &DownloadableItem,
+    ) -> Result<SentFileState, FailureCode> {
+        let file = SentFile {
+            source: item.source.clone(),
+            item: item.id.clone(),
+        };
+        match &states_of_sent(db, &test_ctx("alice"), "s1", &[file])
+            .await
+            .unwrap()[0]
+        {
+            SentFileState::Refused(failure) => Err(failure.code),
+            state => Ok(state.clone()),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_download_that_ended_without_a_song_is_refused() {
+        let db = crate::db::test_db::migrated().await;
+        let folder = crate::core::folder_of(&db, "alice").await;
+        let ledger = Ledger::start(db.clone());
+        let files = ["0", "1", "2"].map(|n| item("peer", n, n));
+        sends(&ledger, &folder, "j1", &files).await;
+        let code = FailureCode::ImportNoMatch;
+        let row_of = |n: u32| row("j1", n, &files[n as usize]);
+        let kept = row_of(0).failed_with(import_failure(code));
+        let skipped = DownloadProgress {
+            failure: Some(import_failure(code)),
+            ..row_of(1).with_state(DownloadState::ImportSkipped)
+        };
+        for (state, row) in [
+            (JobState::NeedsDecision, kept),
+            (JobState::Failed, skipped),
+            (JobState::Downloading, row_of(2)),
+        ] {
+            ledger.record(JobEvent::Slots {
+                state,
+                rows: vec![row],
+            });
+        }
+        ledger.settled().await;
+        assert_eq!(code_of(&db, &files[0]).await, Ok(SentFileState::Queued));
+        assert_eq!(code_of(&db, &files[1]).await, Err(code));
+        assert_eq!(code_of(&db, &files[2]).await, Ok(SentFileState::Queued));
+
+        // Discarded in Transfers.
+        let slot = |slot| JobSlot {
+            job: "j1".into(),
+            slot,
+        };
+        ledger.record(JobEvent::Dismiss(vec![slot(0), slot(2)]));
+        ledger.settled().await;
+        for file in [&files[0], &files[2]] {
+            assert_eq!(
+                code_of(&db, file).await,
+                Err(FailureCode::TransferCancelled)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_another_batch_had_goes_the_way_of_that_batch() {
+        let db = crate::db::test_db::migrated().await;
+        let folder = crate::core::folder_of(&db, "alice").await;
+        let ledger = Ledger::start(db.clone());
+        let file = item("peer", "0", "0");
+        let files = std::slice::from_ref(&file);
+        let slots = |state, row| {
+            ledger.record(JobEvent::Slots {
+                state,
+                rows: vec![row],
+            })
+        };
+        sends_from(&ledger, &folder, "older", "s0", files).await;
+        slots(JobState::Downloading, row("older", 0, &file));
+        sends(&ledger, &folder, "j1", files).await;
+        ledger.record(JobEvent::Dismiss(vec![JobSlot {
+            job: "j1".into(),
+            slot: 0,
+        }]));
+        ledger.settled().await;
+        assert_eq!(code_of(&db, &file).await, Ok(SentFileState::AlreadyRunning));
+
+        let offline = FailureCode::PeerOffline;
+        let failed = Failure::new(
+            offline,
+            Stage::Transfer,
+            RetryAdvice::OtherSource,
+            "Peer offline.",
+        );
+        slots(JobState::Failed, row("older", 0, &file).failed_with(failed));
+        ledger.settled().await;
+        assert_eq!(code_of(&db, &file).await, Err(offline));
+
+        // Taken once more from another search.
+        sends_from(&ledger, &folder, "newer", "s2", files).await;
+        slots(JobState::Downloading, row("newer", 0, &file));
+        ledger.settled().await;
+        assert_eq!(code_of(&db, &file).await, Ok(SentFileState::AlreadyRunning));
     }
 
     #[tokio::test]

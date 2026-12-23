@@ -9,6 +9,7 @@ use crate::auth::{Role, UserCtx, UserId};
 use crate::models::folder::Folder;
 use shared::download::{
     DownloadProgress, DownloadQuery, DownloadableGroup, DownloadableItem, JobSlot, SearchStats,
+    SentFile,
 };
 use shared::failure::{Failure, Stage};
 use soulbeet::ImportMode;
@@ -169,10 +170,7 @@ pub async fn job_record(
 }
 
 /// Any job by `id` without user scoping (for admin diagnostics only).
-pub async fn job_record_by_id(
-    db: &SqlitePool,
-    id: &str,
-) -> Result<Option<JobRecord>, sqlx::Error> {
+pub async fn job_record_by_id(db: &SqlitePool, id: &str) -> Result<Option<JobRecord>, sqlx::Error> {
     let row: Option<JobRow> = sqlx::query_as(&format!("{JOB_SELECT} WHERE j.id = ?"))
         .bind(id)
         .fetch_optional(db)
@@ -398,6 +396,34 @@ pub async fn sent_slots(
     .bind(user.to_string())
     .fetch_all(db)
     .await?;
+    Ok(read_sent(rows))
+}
+
+/// The slots of `user`'s jobs that took one of `files`, whatever their search, the newest job
+/// first. A slot dropped because another one had the file is left out.
+pub async fn slots_with(
+    db: &SqlitePool,
+    user: &UserId,
+    files: &[&SentFile],
+) -> Result<Vec<SentSlot>, sqlx::Error> {
+    let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT a.candidate, t.state, t.last_row FROM jobs j \
+         JOIN job_tracks t ON t.job_id = j.id \
+         JOIN job_attempts a ON a.job_id = t.job_id AND a.slot = t.slot \
+         WHERE j.user_id = ? AND NOT (t.state = 'dismissed' AND t.last_row IS NULL) \
+         AND (json_extract(a.candidate, '$.source'), json_extract(a.candidate, '$.id')) IN \
+             (SELECT json_extract(value, '$.source'), json_extract(value, '$.item') \
+              FROM json_each(?)) \
+         ORDER BY j.created_at DESC, j.rowid DESC, t.slot",
+    )
+    .bind(user.to_string())
+    .bind(serde_json::to_string(files).map_err(|e| sqlx::Error::Encode(e.into()))?)
+    .fetch_all(db)
+    .await?;
+    Ok(read_sent(rows))
+}
+
+fn read_sent(rows: Vec<(String, String, Option<String>)>) -> Vec<SentSlot> {
     let read = |(item, state, row): (String, String, Option<String>)| {
         Ok::<_, sqlx::Error>(SentSlot {
             item: json(&item)?,
@@ -405,16 +431,15 @@ pub async fn sent_slots(
             row: row.as_deref().map(json).transpose()?,
         })
     };
-    Ok(rows
-        .into_iter()
+    rows.into_iter()
         .filter_map(|row| match read(row) {
             Ok(slot) => Some(slot),
             Err(e) => {
-                warn!("Could not read a slot of search {search_id}: {e}");
+                warn!("Could not read the slot of a sent file: {e}");
                 None
             }
         })
-        .collect())
+        .collect()
 }
 
 /// The id, state and `wanted` JSON of every job in one of `folder_ids` whose state is not
