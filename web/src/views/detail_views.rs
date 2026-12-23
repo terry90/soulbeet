@@ -503,7 +503,8 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                 DetailPageSkeleton {
                     kind: DetailKind::Playlist,
                     label: t.library_loading_playlist_aria().to_string(),
-                    about: studio.playlists.read().iter().find(|pl| pl.id == id).map(|pl| pl.comment.clone()),
+                    about: studio.playlists.read().iter().find(|pl| pl.id == id)
+                        .map(|pl| shared::navidrome::listener_comment(&pl.comment).unwrap_or_default().to_string()),
                 }
             } else if let Some(err) = error() {
                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-2",
@@ -576,9 +577,9 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                     "{pl.name}"
                                 }
 
-                                if !pl.comment.trim().is_empty() {
+                                if let Some(about) = shared::navidrome::listener_comment(&pl.comment) {
                                     p { class: "text-[13px] text-beet-text-secondary max-w-2xl",
-                                        "{pl.comment}"
+                                        "{about}"
                                     }
                                 }
 

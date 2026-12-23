@@ -317,6 +317,7 @@ test('a copy of a mix does not get the mark of the mix', async ({ context, page 
   });
   await page.goto('/playlist/p');
   await page.getByRole('main').getByRole('button', { name: 'Playlist actions', exact: true }).click();
+  await expect(page.getByText('soulbeet:contextual')).toHaveCount(0);
   await page.getByRole('menuitem', { name: 'Duplicate' }).click();
   await expect.poll(() => sent.length).toBe(1);
   expect(sent[0]).toMatchObject({ name: 'Slow Evenings (Copy)', comment: null });
