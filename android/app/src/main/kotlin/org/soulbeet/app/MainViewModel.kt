@@ -362,6 +362,11 @@ sealed interface TrackAcquireState {
 /** The row that asked for a song, and the job of its request, which an older server does not name. */
 private data class AskedSong(val key: String, val jobId: String?)
 
+/** Every [AlbumDownloadState.InFlight.stageLabel], with one share for all. */
+internal val albumStageLabels = listOf(
+    "Starting…", "Searching…", "Matching sources…", "Starting download…", "Downloading…", "Downloading 99%", "Importing…",
+)
+
 sealed interface AlbumDownloadState {
     data class InFlight(
         val stageLabel: String,
@@ -374,7 +379,11 @@ sealed interface AlbumDownloadState {
         val artist: String,
         val albumId: String,
         val startedAtMs: Long = System.currentTimeMillis(),
-    ) : AlbumDownloadState
+    ) : AlbumDownloadState {
+        /** The share its words name, if they name one. */
+        val share: Int?
+            get() = lastUpdate ?: progress?.roundToInt()?.takeIf { stageLabel == "Downloading $it%" }
+    }
 
     data class InLibrary(
         val albumId: String? = null,

@@ -7,7 +7,12 @@ import android.view.inspector.WindowInspector
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.hasAnySibling
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.test.ext.junit.rules.ActivityScenarioRule
@@ -16,11 +21,19 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertTrue
 import org.robolectric.RuntimeEnvironment
+import org.soulbeet.app.R
 
 /** Robolectric creates the dialog without the focus event Android sends to the foreground window. */
 internal fun ComposeTestRule.focusSheet() {
     runOnIdle { WindowInspector.getGlobalWindowViews().last().dispatchWindowFocusChanged(true) }
     waitForIdle()
+}
+
+/** The download button of an album, whatever it says. The artist and the songs beside it take a press too. */
+internal fun ComposeTestRule.albumButton(): SemanticsNodeInteraction {
+    val options = RuntimeEnvironment.getApplication().getString(R.string.search_download_options)
+    val isButton = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)
+    return onNode(isButton and hasAnySibling(isButton and hasText(options)))
 }
 
 /** A popup and its sheet have separate Compose roots. Compare their window positions in pixels. */

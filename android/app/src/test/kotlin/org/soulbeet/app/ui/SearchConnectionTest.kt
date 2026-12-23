@@ -9,9 +9,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
@@ -131,12 +137,17 @@ class SearchConnectionTest {
         }
     }
 
+    /** The button has room for its words or shows a sign instead. */
+    private fun albumButton(said: String) =
+        compose.albumButton().assert(hasText(said) or hasContentDescription(said))
+
     private fun assertTheAlbumStays(name: String) {
         compose.setContent(albumSheet)
         compose.focusSheet()
+        // The last one is the song, the button of the album stands above it.
         fun places(said: String) = (tracks.map { it.title } + "41%").map {
-            compose.onNodeWithText(it, useUnmergedTree = true).performScrollTo().getUnclippedBoundsInRoot()
-        } + compose.onNodeWithText(said).getUnclippedBoundsInRoot()
+            compose.onAllNodesWithText(it, useUnmergedTree = true).onLast().performScrollTo().getUnclippedBoundsInRoot()
+        } + albumButton(said).getUnclippedBoundsInRoot()
         val live = places("Downloading 41%")
         compose.saveScreen(name.replace("gone", "live"))
         compose.runOnIdle { lastUpdate.value = 41 }
@@ -145,7 +156,7 @@ class SearchConnectionTest {
         // The whole button, whatever it says.
         assertEquals(live, places(named))
         compose.onNode(runs, useUnmergedTree = true).assertDoesNotExist()
-        compose.onNodeWithContentDescription(named, useUnmergedTree = true).assertExists()
+        compose.onAllNodesWithContentDescription(named, useUnmergedTree = true).onLast().assertExists()
     }
 
     @Test
@@ -155,7 +166,7 @@ class SearchConnectionTest {
     @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
     fun anAlbumStaysInGermanOnANarrowPhone() = assertTheAlbumStays("search-album-gone-320-de")
 
-    /** Here the two buttons fit beside each other with the words of a live list only. */
+    /** The words at rest have no room beside each other here, those of a live list would. */
     @Test
     @Config(qualifiers = "de-w412dp-h915dp-xhdpi")
     fun anAlbumStaysInGerman() = assertTheAlbumStays("search-album-gone-412-de")
@@ -165,7 +176,7 @@ class SearchConnectionTest {
         compose.setContent(albumSheet)
         compose.focusSheet()
         fun assertIsThere() {
-            compose.onNodeWithText(named).performScrollTo().assertIsDisplayed()
+            albumButton(named).performScrollTo().assertIsDisplayed()
             compose.onNodeWithText(tracks[1].title, useUnmergedTree = true).performScrollTo().assertIsDisplayed()
         }
         assertIsThere()
