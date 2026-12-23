@@ -149,14 +149,8 @@ class LockScreenDecisionTest {
         fun decide(decision: SongDecision) = vm.decisions.decide(song, decision)
     }
 
-    private fun waitFor(what: String, done: () -> Boolean) {
-        repeat(300) {
-            if (done()) return
-            pass(20L)
-            Thread.sleep(4L)
-        }
-        assertTrue(what, done())
-    }
+    private fun waitFor(what: String, done: () -> Boolean) =
+        waitForPlayer(what, stepMs = 20L, mostMs = 6_000L, pass = ::pass, done = done)
 
     /** The clock of the phone and the one of the coroutines on Main go on together. */
     private fun pass(ms: Long) {

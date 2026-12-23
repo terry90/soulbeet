@@ -151,11 +151,7 @@ class FavoritesTest {
 
     /** What Undo let go is sent from the scope of the app, on a thread of its own. */
     private fun TestScope.assertSent(message: String, vararg expected: String) {
-        for (attempt in 1..200) {
-            if (core.sent.size >= expected.size) break
-            Thread.sleep(10)
-            runCurrent()
-        }
+        awaitDone({ core.sent.size >= expected.size }) { runCurrent() }
         assertEquals(message, expected.toList(), core.sent)
     }
 
@@ -394,11 +390,7 @@ class FavoritesTest {
         runCurrent()
         assertEquals(emptyList<FfiOutboxMutation>(), core.stub.enqueuedMutations)
         store.clear()
-        for (attempt in 1..200) {
-            runCurrent()
-            if (core.stub.enqueuedMutations.isNotEmpty()) break
-            Thread.sleep(10)
-        }
+        awaitDone({ core.stub.enqueuedMutations.isNotEmpty() }) { runCurrent() }
         pass(6_000)
         val stored = core.stub.enqueuedMutations.single() as FfiOutboxMutation.Rate
         assertEquals("c" to 1, stored.songId to stored.rating.toInt())

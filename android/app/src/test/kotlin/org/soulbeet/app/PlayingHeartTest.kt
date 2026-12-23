@@ -68,14 +68,8 @@ class PlayingHeartTest {
         }
     }
 
-    private fun waitFor(what: String, done: () -> Boolean) {
-        repeat(600) {
-            if (done()) return
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20L))
-            Thread.sleep(4L)
-        }
-        assertTrue(what, done())
-    }
+    private fun waitFor(what: String, done: () -> Boolean) =
+        waitForPlayer(what, stepMs = 20L, mostMs = 12_000L, done = done)
 
     private fun withPausedSong(check: (MainViewModel, MediaController) -> Unit) {
         val app = ApplicationProvider.getApplicationContext<Application>()
