@@ -1,6 +1,8 @@
 package org.soulbeet.app
 
+import kotlinx.coroutines.Deferred
 import org.soulbeet.core.FfiConnectCommand
+import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiCurationPatch
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.media.MediaPlaybackUiState
@@ -41,3 +43,9 @@ internal fun AppUiState.removalsThere(songIds: List<String>): List<FfiConnectCom
         .sortedByDescending { (index, _) -> index }
         .map { (index, id) -> FfiConnectCommand.RemoveFromQueue(index, id) }
 }
+
+/** A song was taken out of the queue of another device. [sent] says whether the commands left this phone. */
+internal class TakenThere(val device: FfiConnectDevice, val sent: Deferred<Boolean>)
+
+internal fun AppUiState.isOnline(device: FfiConnectDevice): Boolean =
+    connectState?.connected == true && connectState.devices.any { it.deviceId == device.deviceId }

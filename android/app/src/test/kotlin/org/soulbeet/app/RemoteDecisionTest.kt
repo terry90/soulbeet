@@ -282,4 +282,63 @@ class RemoteDecisionTest {
             sent.map { it.second },
         )
     }
+
+    private fun undo() = vm.undo(checkNotNull(vm.uiState.value.undoNotice).key)
+
+    private val notice get() = vm.uiState.value.notice
+
+    @Test
+    fun undoBringsTheSongBackOnTheDeviceItWasDroppedFrom() = controlling {
+        for (other in listOf<() -> Unit>({}, { vm.selectRemoteDeviceToControl("pc") }, { vm.switchToLocalControl() })) {
+            core.sentCommands.clear()
+            controlTv(snapshot(listOf("a", "b", "a")))
+            press(SongDecision.DROP)
+            runCurrent()
+            tvShows(snapshot(listOf("b")))
+            other()
+            undo()
+            runCurrent()
+            assertEquals(
+                listOf(
+                    "tv" to FfiConnectCommand.RemoveFromQueue(2u, "a"),
+                    "tv" to FfiConnectCommand.RemoveFromQueue(0u, "a"),
+                    "tv" to FfiConnectCommand.EnqueueNext(listOf("a")),
+                ),
+                sent,
+            )
+            assertEquals("Restored “a”", notice?.message)
+            passes(20_000)
+            assertEquals("the server hears nothing", emptyList<FfiOutboxMutation>(), core.enqueuedMutations)
+        }
+    }
+
+    @Test
+    fun restoredIsOnlySaidWhenTheSongIsBack() = controlling {
+        val gone = { vm.onConnectStateUpdated(online(device("pc", "Studio", null))) }
+        val refused = { core.onSendCommand = { error("closed") } }
+        for (trouble in listOf(gone, refused)) {
+            controlTv(snapshot(listOf("a")))
+            press(SongDecision.DROP)
+            runCurrent()
+            trouble()
+            undo()
+            runCurrent()
+            assertEquals("Couldn’t bring “a” back on Living room", notice?.message)
+            assertTrue(notice?.isError == true)
+            assertEquals("it stays in Discovery", emptyList<Any>(), vm.uiState.value.removals)
+            passes(20_000)
+        }
+        assertEquals(emptyList<FfiOutboxMutation>(), core.enqueuedMutations)
+    }
+
+    @Test
+    fun undoOfASongThatOnlyStoodInAListAsksNoOtherDevice() = controlling {
+        controlTv(snapshot(listOf("a")))
+        vm.decisions.decide(DecisionSong("elsewhere", "Elsewhere", isDiscovery = true), SongDecision.DROP)
+        runCurrent()
+        undo()
+        runCurrent()
+        assertEquals(emptyList<Any>(), sent)
+        assertEquals("Restored “Elsewhere”", notice?.message)
+    }
 }

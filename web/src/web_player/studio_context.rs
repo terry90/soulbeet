@@ -24,8 +24,8 @@ use shared::replaygain::ReplayGainInfo;
 use shared::vibe::{SimilarLibraryTrack, TrackSoundProfile, VibeFilter};
 use ui::{
     format_candidate_reason, friendly_error, transfer_refusal, web_cover_art_url, AlbumDeletion,
-    Auth, ConnectHubStatus, DrawerTab, PendingDropQueue, PlayerContext, PlayerState, PlayerTrack,
-    ShareModalTarget,
+    Auth, ConnectHubStatus, DrawerTab, OtherDevice, PendingDropQueue, PlayerContext, PlayerState,
+    PlayerTrack, ShareModalTarget,
 };
 
 use crate::navidrome_web::{SubsonicAlbumSummary, SubsonicPlaylistSummary};
@@ -1112,6 +1112,12 @@ impl WebStudioContext {
         });
     }
 
+    /// The device is there to get a command.
+    pub fn reaches_device(&self, device_id: &str) -> bool {
+        self.connect_outbound.peek().is_some()
+            && self.connect_devices.peek().iter().any(|d| d.device_id == device_id)
+    }
+
     pub fn send_connect(&self, msg: ConnectClientMessage) {
         let queued = match &msg {
             ConnectClientMessage::SendCommand {
@@ -1122,10 +1128,26 @@ impl WebStudioContext {
             } => Some(self.notices.pending_queue(false, song_ids.len())),
             _ => None,
         };
-        let sent = self.connect_outbound.peek().as_ref().is_some_and(|tx| tx.unbounded_send(msg).is_ok());
+        let sent = self.pass_on(msg);
         if let Some(complete) = queued {
             complete(sent);
         }
+    }
+
+    /// Sends without a word on the screen.
+    fn pass_on(&self, msg: ConnectClientMessage) -> bool {
+        self.connect_outbound.peek().as_ref().is_some_and(|tx| tx.unbounded_send(msg).is_ok())
+    }
+
+    /// Undo brings a song back as the next one on the device it left.
+    pub(super) fn bring_back(&self, song_id: &str, device: &OtherDevice) -> bool {
+        self.reaches_device(&device.id)
+            && self.pass_on(ConnectClientMessage::SendCommand {
+                target_device_id: device.id.clone(),
+                command: shared::client::ConnectCommand::EnqueueNext {
+                    song_ids: vec![song_id.to_string()],
+                },
+            })
     }
 
     pub fn control_device(&self, target_id: Option<String>) {

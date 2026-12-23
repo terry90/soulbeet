@@ -129,6 +129,13 @@ pub(super) fn is_leaving(track: &PlayerTrack) -> bool {
         .is_some_and(|waiting| waiting.read().waits(&PendingDropItem::from(track)))
 }
 
+/// The device another client controls, as far as one of its songs is concerned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtherDevice {
+    pub id: String,
+    pub name: String,
+}
+
 /// Drops and deletions of songs, each with five seconds to take it back.
 #[derive(Clone, Copy)]
 pub struct SongRemovals {
@@ -138,20 +145,34 @@ pub struct SongRemovals {
 }
 
 impl SongRemovals {
+    /// The controlled device, if the song stands in its queue.
+    pub fn plays_on(&self, item: &PendingDropItem) -> Option<OtherDevice> {
+        let state = self.player.state_signal();
+        let state = state.peek();
+        let id = state.remote_device_id.clone()?;
+        (!state.copies_of(&item.song_id).is_empty()).then(|| OtherDevice {
+            id,
+            name: state.remote_device_name.clone().unwrap_or_default(),
+        })
+    }
+
     /// Hides the song and takes it out of the queue. False, and nothing happens, if it already
-    /// waits. One of `undone`, `commit` and `leave` runs, once. `commit` gets what left the queue.
+    /// waits. One of `undone`, `commit` and `leave` runs, once. `commit` gets what left the queue,
+    /// `undone` the other device whose queue it left: there it has to be brought back by the
+    /// caller, whichever device is controlled by then.
     pub fn offer<F: Future<Output = ()> + 'static>(
         mut self,
         item: &PendingDropItem,
         removal: Removal,
         t: Translator,
-        undone: impl FnOnce() + 'static,
+        undone: impl FnOnce(Option<OtherDevice>) + 'static,
         commit: impl FnOnce(Option<QueueCut>) -> F + 'static,
         leave: impl FnOnce() + 'static,
     ) -> bool {
         if self.waiting.peek().waits(item) {
             return false;
         }
+        let there = self.plays_on(item);
         let cut = self.player.remove_track_from_queue(&item.song_id);
         self.waiting.write().hide(item.clone(), removal);
 
@@ -162,7 +183,7 @@ impl SongRemovals {
                 if let Some(cut) = cut {
                     self.player.restore_to_queue(cut);
                 }
-                undone();
+                undone(there);
             })
             .on_commit(move || commit(left))
             .on_leave(leave);
@@ -248,7 +269,10 @@ mod tests {
             &item(id, None),
             removal,
             Translator::default(),
-            move || undone.borrow_mut().push(format!("undo {a}")),
+            move |there| {
+                let device = there.map(|device| format!(" on {}", device.id)).unwrap_or_default();
+                undone.borrow_mut().push(format!("undo {a}{device}"))
+            },
             move |_| async move { sent.borrow_mut().push(format!("send {b}")) },
             move || left.borrow_mut().push(format!("leave {c}")),
         )
@@ -293,6 +317,26 @@ mod tests {
                 assert!(!remove(songs, &log, "b", again));
             }
             assert_eq!(*log.borrow(), ["RemoveTrackFromQueue(\"b\")"]);
+        });
+    }
+
+    #[test]
+    fn undo_names_the_device_the_song_left_whichever_is_controlled_by_then() {
+        with_host(|undo, log, _| async move {
+            let player = listening_to(&["a", "b"]);
+            let songs = SongRemovals { player, undo, waiting: Signal::new(Default::default()) };
+            let mut state = player.state_signal();
+            state.write().remote_device_id = Some("kitchen".into());
+            assert!(remove(songs, &log, "b", Removal::Drop));
+            state.write().remote_device_id = Some("attic".into());
+            assert!(undo.undo("remove:b"));
+            assert!(remove(songs, &log, "elsewhere", Removal::Drop));
+            assert!(undo.undo("remove:elsewhere"));
+            state.write().remote_device_id = None;
+            assert!(remove(songs, &log, "a", Removal::Drop));
+            state.write().remote_device_id = Some("attic".into());
+            assert!(undo.undo("remove:a"));
+            assert_eq!(*log.borrow(), ["undo b on kitchen", "undo elsewhere", "undo a"]);
         });
     }
 

@@ -1438,6 +1438,7 @@
     <string name="undo_deleting">Eliminando «%1$s» de la biblioteca</string>
     <string name="undo_dropped">Se descartó «%1$s»</string>
     <string name="undo_hiding">Ocultando «%1$s» de tus mix</string>
+    <string name="undo_restore_failed">No se pudo restaurar «%1$s» en %2$s</string>
     <string name="undo_restored">Se restauró «%1$s»</string>
     <string name="vibe_energy_and_up">%1$s o más</string>
     <string name="vibe_energy_any">Cualquier energía</string>

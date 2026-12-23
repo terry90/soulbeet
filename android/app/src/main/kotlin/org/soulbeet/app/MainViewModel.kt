@@ -6497,12 +6497,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (waitsForUndo(action.ids)) return
         val key = action.undoKey
         _uiState.update { it.copy(removals = it.removals + action) }
+        var there: TakenThere? = null
         if (action.trackId.isNotBlank()) {
             // Registered first, so that Endless cannot pick the song again.
             mediaRepository.addPendingDropTrackId(action.trackId)
             val state = _uiState.value
             if (state.isRemoteControlling) {
-                state.controlledDevice?.let { remoteCommands.send(it.deviceId, state.removalsThere(listOf(action.trackId))) }
+                there = takeOutThere(state, action.trackId)
             } else {
                 queueCuts.cutCopies(key, action.trackId)
             }
@@ -6513,7 +6514,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 message = action.message,
                 group = if (action.mode == PendingDropMode.DropDiscovery) UNDO_DROPS else UNDO_DELETIONS,
                 alone = action.mode == PendingDropMode.DropDiscovery,
-                onUndo = { undoRemoval(action) },
+                onUndo = { undoRemoval(action, there) },
                 onCommit = {
                     queueCuts.forget(key)
                     commitDropMutation(action)
@@ -6522,7 +6523,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    private fun undoRemoval(action: PendingDropAction) {
+    /** Null when the song stands in no row of the controlled device. */
+    private fun takeOutThere(state: AppUiState, songId: String): TakenThere? {
+        val device = state.controlledDevice ?: return null
+        val removals = state.removalsThere(listOf(songId))
+        if (removals.isEmpty()) return null
+        return TakenThere(device, remoteCommands.send(device.deviceId, removals))
+    }
+
+    /** Undo puts the song next in the queue of the device it left, whichever is controlled by then. */
+    private suspend fun bringBackThere(there: TakenThere, songId: String): Boolean {
+        if (!there.sent.await()) return true
+        if (!_uiState.value.isOnline(there.device)) return false
+        return remoteCommands.send(there.device.deviceId, listOf(FfiConnectCommand.EnqueueNext(listOf(songId)))).await()
+    }
+
+    private fun undoRemoval(action: PendingDropAction, there: TakenThere?) {
         _uiState.update { it.copy(removals = it.removals - action) }
         if (action.trackId.isNotBlank()) {
             mediaRepository.removePendingDropTrackId(action.trackId)
@@ -6530,7 +6546,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         hiddenTriageIds.update { it - setOfNotNull(action.trackId, action.discoveryTrackId) }
         viewModelScope.launch { refreshLibrarySnapshot() }
-        showNotice(LocalizedContext.wrapSaved(appContext).getString(R.string.undo_restored, action.title))
+        if (there == null) {
+            showNotice(savedLanguageString(R.string.undo_restored, action.title))
+            return
+        }
+        viewModelScope.launch {
+            if (bringBackThere(there, action.trackId)) {
+                showNotice(savedLanguageString(R.string.undo_restored, action.title))
+            } else {
+                showNotice(savedLanguageString(R.string.undo_restore_failed, action.title, there.device.name), isError = true)
+            }
+        }
     }
 
     fun undo(key: String) {

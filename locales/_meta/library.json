@@ -129,6 +129,11 @@
     "context": "Short message after Undo",
     "android": "app"
   },
+  "undo.restore_failed": {
+    "slot": "android_toast",
+    "context": "Undo was pressed for a song that played on another device, and that device cannot be reached",
+    "android": "app"
+  },
   "undo.drop_failed": {
     "context": "The song is back in Discovery"
   },

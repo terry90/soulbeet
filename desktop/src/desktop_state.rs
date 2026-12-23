@@ -4027,9 +4027,19 @@ impl DesktopStudio {
             | PlayerCommand::RefreshEndless
             | PlayerCommand::PromoteToManual(_)
             | PlayerCommand::ClearUpNext
-            | PlayerCommand::RestoreToQueue(_)
             | PlayerCommand::ReleaseEndless
             | PlayerCommand::SetEndlessLoading(_) => {}
+            // It left the queue of this computer before another device was controlled.
+            cmd @ PlayerCommand::RestoreToQueue(_) => {
+                if let Some(SavedLocalPlayerState {
+                    state,
+                    position_secs,
+                    duration_secs,
+                }) = self.saved_local_player.write().as_mut()
+                {
+                    state.apply_local_command(&cmd, position_secs, duration_secs);
+                }
+            }
         }
     }
 
@@ -5894,14 +5904,20 @@ impl DesktopStudio {
         let item = PendingDropItem::from(&track);
         let (sent, left) = (item.clone(), item.clone());
         let last_core = core.clone();
+        let home = core.clone();
         self.removals(player).offer(
             &item,
             removal,
             self.settings_translator(),
-            move || {
-                let t = studio.settings_translator();
-                studio.notices.show(t.undo_restored(&track.title));
+            move |there| {
                 studio.push_mini_snapshot(player);
+                match there {
+                    Some(device) => studio.bring_back(home, track, device),
+                    None => {
+                        let t = studio.settings_translator();
+                        studio.notices.show(t.undo_restored(&track.title));
+                    }
+                }
             },
             move |_| studio.send_removal(player, core, sent, removal),
             move || {

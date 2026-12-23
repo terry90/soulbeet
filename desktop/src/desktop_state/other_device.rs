@@ -1,12 +1,20 @@
 //! Songs that play on another device while this app controls it.
 
+use std::sync::Arc;
+
 use client_core::models::ConnectCommandDto;
+use client_core::SoulbeetCore;
 use dioxus::prelude::*;
-use ui::PlayerContext;
+use ui::{OtherDevice, PlayerContext, PlayerTrack};
 
 use super::DesktopStudio;
 
 impl DesktopStudio {
+    /// The device is there to get a command.
+    pub(super) fn reaches_device(&self, device_id: &str) -> bool {
+        self.connect_devices.peek().iter().any(|d| d.device_id == device_id)
+    }
+
     /// Removes copies of one song, the last one first, so that no position moves under the next
     /// command.
     pub(super) fn remove_remote_rows(
@@ -33,6 +41,29 @@ impl DesktopStudio {
                     return;
                 }
             }
+        });
+    }
+
+    /// Undo brings a song back as the next one on the device it left.
+    pub(super) fn bring_back(
+        self,
+        core: Arc<SoulbeetCore>,
+        track: PlayerTrack,
+        device: OtherDevice,
+    ) {
+        let reached = self.reaches_device(&device.id) && !core.is_offline_only();
+        spawn(async move {
+            let command = ConnectCommandDto::EnqueueNext { song_ids: vec![track.id] };
+            let sent = reached && core.connect_send_command(device.id, command).await.is_ok();
+            if !self.is_current_core(&core) {
+                return;
+            }
+            let t = self.settings_translator();
+            self.notices.show(if sent {
+                t.undo_restored(&track.title)
+            } else {
+                t.undo_restore_failed(&track.title, &device.name)
+            });
         });
     }
 }

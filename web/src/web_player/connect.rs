@@ -1440,9 +1440,19 @@ pub(super) fn dispatch_remote_player_command(
         | PlayerCommand::RefreshEndless
         | PlayerCommand::PromoteToManual(_)
         | PlayerCommand::ClearUpNext
-        | PlayerCommand::RestoreToQueue(_)
         | PlayerCommand::ReleaseEndless
         | PlayerCommand::SetEndlessLoading(_) => {}
+        // It left the queue of this browser before another device was controlled.
+        cmd @ PlayerCommand::RestoreToQueue(_) => {
+            if let Some(LocalPlaybackBackup {
+                state,
+                position_secs,
+                duration_secs,
+            }) = local_backup.write().as_mut()
+            {
+                state.apply_local_command(&cmd, position_secs, duration_secs);
+            }
+        }
     }
 }
 

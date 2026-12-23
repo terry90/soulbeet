@@ -32,6 +32,7 @@
   "undo.deleting": "„{title}“ wird aus der Mediathek gelöscht",
   "undo.hiding": "„{title}“ wird aus deinen Mixen ausgeblendet",
   "undo.restored": "„{title}“ wiederhergestellt",
+  "undo.restore_failed": "„{title}“ ließ sich auf {device} nicht zurückholen",
   "undo.drop_failed": "„{title}“ konnte nicht verworfen werden: {error}",
   "undo.delete_failed": "„{title}“ konnte nicht gelöscht werden: {error}",
   "undo.hide_failed": "„{title}“ konnte nicht ausgeblendet werden: {error}",
