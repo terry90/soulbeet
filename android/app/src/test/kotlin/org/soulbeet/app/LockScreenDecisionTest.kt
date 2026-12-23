@@ -5,11 +5,14 @@ import android.content.ComponentName
 import android.content.Intent
 import android.os.Bundle
 import android.os.Looper
+import androidx.glance.GlanceId
+import androidx.glance.action.actionParametersOf
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaController
 import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import androidx.media3.session.SessionToken
 import androidx.test.core.app.ApplicationProvider
@@ -17,9 +20,14 @@ import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -27,9 +35,18 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.soulbeet.app.data.AppPreferencesStore
+import org.soulbeet.app.data.StoredAuthKind
+import org.soulbeet.app.widget.SoulbeetWidgetUpdater
+import org.soulbeet.app.widget.WidgetDropAction
+import org.soulbeet.app.widget.WidgetPlaybackSnapshot
+import org.soulbeet.app.widget.WidgetSong
 import org.soulbeet.core.FfiDiscoveryTrack
+import org.soulbeet.core.FfiDrainReport
 import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.core.FfiPersistedPlaybackSession
+import org.soulbeet.core.FfiRefusedDecision
+import org.soulbeet.core.FfiSyncReport
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
@@ -45,7 +62,7 @@ class LockScreenDecisionTest {
     private val repository get() = SoulbeetMediaRepository.shared
 
     /** Changes the song like the local database does when a decision is written down. */
-    private class Core(stub: ConnectRemoteControlTest.StubCoreClient, vararg songs: FfiTrack) : CoreClient by stub {
+    private class Core(val stub: ConnectRemoteControlTest.StubCoreClient, vararg songs: FfiTrack) : CoreClient by stub {
         val songs = ConcurrentHashMap(songs.associateBy { it.id })
         val sent = CopyOnWriteArrayList<FfiOutboxMutation>()
 
@@ -82,6 +99,23 @@ class LockScreenDecisionTest {
             }
             return sent.size.toLong()
         }
+
+        /** The changes were sent. The server will not take what was decided about [refused]. */
+        fun answered(refused: String? = null) {
+            refused?.let(songs::get)?.let { song ->
+                songs[song.id] = song.copy(isDiscovery = true)
+                stub.refused = listOf(refusal(song))
+            }
+            checkNotNull(stub.capturedEventListener).onOutboxDrained(FfiDrainReport(0uL, 1uL, 0uL, null))
+        }
+
+        fun synced() = checkNotNull(stub.capturedEventListener)
+            .onSyncCompleted(FfiSyncReport(false, 0uL, 0uL, 1uL, 0uL, 1uL, 0uL, emptyList()))
+    }
+
+    private companion object {
+        fun refusal(song: FfiTrack) =
+            FfiRefusedDecision(song.id, "pick-${song.id}", song.title, song.artistName, waitsAgain = true, starred = null)
     }
 
     private class Phone(val vm: MainViewModel, val core: Core, val lockScreen: MediaController) {
@@ -118,16 +152,25 @@ class LockScreenDecisionTest {
 
     private fun playing(
         isDiscovery: Boolean,
+        secondary: LibrarySecondaryAction = LibrarySecondaryAction.DISLIKE_SKIP,
         slow: CompletableDeferred<Unit>? = null,
+        nextIsDiscovery: Boolean = true,
+        signedIn: Boolean = false,
+        refusedBefore: Boolean = false,
         check: Phone.() -> Unit,
     ) {
         val app = ApplicationProvider.getApplicationContext<Application>()
+        val account = AppPreferencesStore(app, { it }, { it })
+        if (signedIn) {
+            runBlocking { account.saveSession("http://127.0.0.1:9", StoredAuthKind.BEARER, "token", "listener") }
+        }
         val core = Core(
             ConnectRemoteControlTest.StubCoreClient(emptyMap()),
             sampleTrack("song", "Paper Lanterns", "Static Harbor").copy(isDiscovery = isDiscovery),
-            sampleTrack("next", "Moth Lantern", "Hollow Pines").copy(isDiscovery = true),
+            sampleTrack("next", "Moth Lantern", "Hollow Pines").copy(isDiscovery = nextIsDiscovery),
         )
         core.slow = slow
+        if (refusedBefore) core.stub.refused = listOf(refusal(core.songs.getValue("song")))
         val store = ViewModelStore()
         repository.reset()
         SoulbeetCoreProvider.install(core)
@@ -144,7 +187,7 @@ class LockScreenDecisionTest {
                 connecting.isDone && !vm.uiState.value.isBooting && vm.uiState.value.playback.currentTrackId == "song"
             }
             lockScreen = connecting.get()
-            repository.setLibrarySecondaryAction(LibrarySecondaryAction.DISLIKE_SKIP)
+            repository.setLibrarySecondaryAction(secondary)
             Phone(vm, core, lockScreen).check()
         } finally {
             slow?.complete(Unit)
@@ -153,6 +196,7 @@ class LockScreenDecisionTest {
             service.destroy()
             SoulbeetCoreProvider.clear()
             repository.reset()
+            if (signedIn) runBlocking { account.clearSession() }
         }
     }
 
@@ -198,6 +242,85 @@ class LockScreenDecisionTest {
         settle()
         assertTrue("both presses ask for a favorite: ${core.sent}", core.sent.all { it is FfiOutboxMutation.Star })
         shows("Remove from favorites", "1★ & Skip")
+    }
+
+    @Test
+    fun aKeepThatIsRefusedLaterCanBeDecidedAgainOnEverySurface() = playing(isDiscovery = true, signedIn = true) {
+        shows("Keep", "Drop")
+        decide(SongDecision.KEEP)
+        core.answered()
+        shows("Add to favorites", "1★ & Skip")
+        assertNull("it is still on its way", vm.uiState.value.notice)
+        vm.rateTrack("song", 4)
+        settle()
+
+        core.answered(refused = "song")
+        waitFor("one message") { vm.uiState.value.notice?.isError == true }
+        assertTrue(vm.uiState.value.notice?.message.orEmpty().contains("Paper Lanterns"))
+        shows("Keep", "Drop")
+        assertTrue(song.isDiscovery && song.discoveryTrackId == "pick-song")
+        assertEquals("the stars came later", 4, vm.uiState.value.playback.userRating)
+        core.synced()
+        shows("Keep", "Drop")
+        assertEquals(setOf("song", "next"), vm.uiState.value.triageDeck.map { it.discovery.songId }.toSet())
+
+        assertEquals(SessionResult.RESULT_SUCCESS, press(lockScreen.customLayout[0]))
+        shows("Add to favorites", "1★ & Skip")
+        waitFor("the app follows") { !song.isDiscovery }
+        assertEquals(2, core.sent.count { it is FfiOutboxMutation.Keep })
+    }
+
+    @Test
+    fun aRefusalFromBeforeTheAppWasClosedIsToldAtTheNextStart() =
+        playing(isDiscovery = true, signedIn = true, refusedBefore = true) {
+            waitFor("the message") { vm.uiState.value.notice?.message.orEmpty().contains("Paper Lanterns") }
+            shows("Keep", "Drop")
+            assertEquals(setOf("song", "next"), vm.uiState.value.triageDeck.map { it.discovery.songId }.toSet())
+        }
+
+    @Test
+    fun aSecondTapOnKeepIsNoHeart() = playing(isDiscovery = true) {
+        shows("Keep", "Drop")
+        assertEquals(SessionResult.RESULT_SUCCESS, press(lockScreen.customLayout[0]))
+        waitFor("the heart") { buttons.first() == "Add to favorites" }
+        assertEquals(SessionError.ERROR_INVALID_STATE, press(lockScreen.customLayout[0]))
+        settle()
+        assertEquals(listOf<FfiOutboxMutation>(FfiOutboxMutation.Keep("song", "pick-song", null)), core.sent)
+        assertEquals(SessionResult.RESULT_SUCCESS, press(lockScreen.customLayout[0]))
+    }
+
+    @Test
+    fun aSecondTapOnSkipStartsNoRadio() =
+        playing(isDiscovery = true, secondary = LibrarySecondaryAction.START_RADIO, nextIsDiscovery = false) {
+            shows("Keep", "Skip")
+            assertEquals(SessionResult.RESULT_SUCCESS, press(lockScreen.customLayout[1]))
+            waitFor("Track Radio") { buttons.last() == "Track Radio" }
+            assertEquals(SessionError.ERROR_INVALID_STATE, press(lockScreen.customLayout[1]))
+        }
+
+    @Test
+    fun dropInTheWidgetWaitsUntilItHasStoodThereForAMoment() = playing(isDiscovery = true) {
+        shows("Keep", "Drop")
+        val own = WidgetPlaybackSnapshot(isSignedIn = true, trackId = "before", offersDrop = true)
+        val pick = own.copy(trackId = "song", isPendingDiscovery = true)
+        fun pressDrop() {
+            val pressed = CoroutineScope(Dispatchers.Main).launch {
+                WidgetDropAction().onAction(
+                    ApplicationProvider.getApplicationContext(),
+                    object : GlanceId {},
+                    actionParametersOf(WidgetSong.TRACK_ID to "song"),
+                )
+            }
+            waitFor("the press") { pressed.isCompleted }
+        }
+        SoulbeetWidgetUpdater.drawn(own, pick)
+        pressDrop()
+        assertEquals("the heart stood there", emptyList<FfiOutboxMutation>(), core.sent)
+
+        settle()
+        SoulbeetWidgetUpdater.drawn(pick, pick.copy(isPlaying = true))
+        pressDrop()
+        assertEquals(listOf<FfiOutboxMutation>(FfiOutboxMutation.Drop("song", "pick-song", false)), core.sent)
     }
 
     @Test

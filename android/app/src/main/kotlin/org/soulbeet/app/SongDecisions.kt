@@ -80,9 +80,6 @@ val AppUiState.playingSong: DecisionSong?
         )
     }
 
-/** A kept song that the server has not confirmed yet, and the screen before. */
-internal class SentKeep(val song: DecisionSong, val before: AppUiState)
-
 /** The decisions that are being saved, and the approved time lock that all places share. */
 class SongDecisions(
     private val now: () -> Long = SystemClock::elapsedRealtime,

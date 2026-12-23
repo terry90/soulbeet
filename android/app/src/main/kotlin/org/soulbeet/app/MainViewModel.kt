@@ -1633,7 +1633,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 when (event) {
                     is ConnectControllerEvent.SyncCompleted -> refreshLibrarySnapshot()
                     is ConnectControllerEvent.OutboxDrained -> {
-                        giveBackRefusedKeeps()
+                        giveBackRefused()
                         refreshOutboxAndCacheStats()
                     }
                     is ConnectControllerEvent.TransferImported -> onTransferImportedDebounced(event.title)
@@ -1769,6 +1769,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     pushWeatherCoordinatesToCore(core, snapshotCfg)
                     refreshEndlessSettingsFromCore(core, replay = true)
                     refreshLibrarySnapshot()
+                    giveBackRefused()
                     val activePb = _uiState.value.playback
                     if (!activePb.currentTrackId.isNullOrBlank() &&
                         (_uiState.value.currentTrackDetails == null ||
@@ -2319,7 +2320,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             hiddenTriageIds.value = emptySet()
             queueTracksById = emptyMap()
             decisions.endAll()
-            sentKeeps.clear()
             _uiState.update {
                 AppUiState(
                     isBooting = false,
@@ -6312,9 +6312,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val decisions = SongDecisions(act = ::decide)
 
-    /** Kept songs whose change is not confirmed yet, by their place in the outbox, with the screen before. */
-    private val sentKeeps = ConcurrentHashMap<Long, SentKeep>()
-
     /** Every button, swipe and menu entry that decides about a song ends here. */
     private fun decide(song: DecisionSong, asked: SongDecision) {
         val state = _uiState.value
@@ -6351,7 +6348,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun keepPick(song: DecisionSong, favorite: Boolean) {
         val decision = if (favorite) SongDecision.FAVORITE_AND_KEEP else SongDecision.KEEP
         if (waitsForUndo(song.ids) || !decisions.begin(song, decision)) return
-        val sent = SentKeep(song, before = _uiState.value)
+        val before = _uiState.value
         hiddenTriageIds.update { it + song.ids }
         // What is being read right now is from before the decision.
         librarySnapshotGen.incrementAndGet()
@@ -6365,20 +6362,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         } else {
                             FfiOutboxMutation.Keep(song.trackId, song.discoveryTrackId, targetFolderId = null)
                         },
-                    ).also { seq ->
-                        sentKeeps[seq] = sent
-                        runCatching { SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(appContext) }
-                    }
+                    )
+                    runCatching { SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(appContext) }
                 }
             }
+            decisions.end(song)
             if (saved.isFailure) {
-                giveBack(sent)
+                hiddenTriageIds.update { it - song.ids }
+                decisions.cameBack()
+                _uiState.update { restoreStarToggle(it, before, song.trackId, song.isStarred) }
+                showOnPlayer(song.trackId, isPending = true, isStarred = song.isStarred)
+                val words = LocalizedContext.wrapSaved(appContext)
+                val reason = words.getString(R.string.errors_try_again)
+                showNotice(words.getString(R.string.player_keep_failed, song.title, reason), isError = true)
+                refreshLibrarySnapshot()
                 return@launch
             }
-            decisions.end(song)
             refreshLibrarySnapshot()
             hiddenTriageIds.update { it - song.ids }
-            giveBackRefusedKeeps()
         }
     }
 
@@ -6408,32 +6409,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** The song waits for its decision again. */
-    private fun giveBack(sent: SentKeep) {
-        val song = sent.song
-        hiddenTriageIds.update { it - song.ids }
-        _uiState.update { restoreStarToggle(it, sent.before, song.trackId, song.isStarred) }
-        showOnPlayer(song.trackId, isPending = true, isStarred = song.isStarred)
-        decisions.end(song)
-        val words = LocalizedContext.wrapSaved(appContext)
-        showNotice(
-            words.getString(R.string.player_keep_failed, song.title, words.getString(R.string.errors_try_again)),
-            isError = true,
-        )
-    }
-
-    /** The outbox was sent. What the server refused for good is among its dead letters. */
-    internal suspend fun giveBackRefusedKeeps() {
-        if (sentKeeps.isEmpty()) return
+    /**
+     * The core took back what the server will not take, however long ago it was sent. The player, the
+     * card and the lists follow, with one message. A heart or stars from a later moment stay.
+     */
+    internal suspend fun giveBackRefused() {
         val core = coreClientProvider() ?: return
-        val (refused, waiting) = withContext(ioDispatcher) {
-            val rows = runCatching { core.deadLetterOutbox() }.getOrNull()?.mapTo(HashSet()) { it.seq }
-            rows to runCatching { core.outboxSummary().pendingCount }.getOrNull()
+        val refused = withContext(ioDispatcher) {
+            runCatching { core.takeRefusedDecisions() }.getOrDefault(emptyList())
         }
-        val back = refused.orEmpty().mapNotNull { sentKeeps.remove(it) }
-        if (refused != null && waiting == 0uL) sentKeeps.clear()
-        if (back.isEmpty()) return
-        back.forEach { giveBack(it) }
+        if (refused.isEmpty()) return
+        for (one in refused) {
+            hiddenTriageIds.update { it - setOfNotNull(one.songId, one.discoveryTrackId) }
+            _uiState.update {
+                patchTrackAcrossUiState(
+                    state = it, songId = one.songId, starred = one.starred, rating = null, kept = null, dropped = false,
+                    restoreDiscovery = if (one.waitsAgain) true else null,
+                )
+            }
+            val shown = _uiState.value.playback
+            showOnPlayer(
+                one.songId,
+                isPending = one.waitsAgain || shown.isPendingDiscovery,
+                isStarred = one.starred ?: shown.isStarred,
+            )
+        }
+        decisions.cameBack()
+        refreshLibrarySnapshot()
+        _uiState.update { state ->
+            val remote = refused.firstOrNull { it.songId == state.remoteTrackDetails?.id } ?: return@update state
+            state.copy(remoteDiscoveryInfo = state.discoveryTracks.firstOrNull { it.songId == remote.songId })
+        }
+        val words = LocalizedContext.wrapSaved(appContext)
+        val one = refused.singleOrNull()
+        val message = when {
+            one == null -> words.getString(R.string.player_decisions_failed)
+            one.waitsAgain -> words.getString(R.string.player_keep_failed, one.title, words.getString(R.string.errors_try_again))
+            else -> words.getString(R.string.player_favorite_failed, one.title, words.getString(R.string.errors_try_again))
+        }
+        showNotice(message, isError = true)
+        // The server may know more, for example that the song is gone.
         scheduleCoreDomainSync()
     }
 
