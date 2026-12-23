@@ -640,7 +640,8 @@ impl WebStudioContext {
                 for item in st.queue.iter_mut() {
                     patch_track(item);
                 }
-                if patch.dropped == Some(true) {
+                // Mirrored rows wait for the device itself: their places count in its queue.
+                if patch.dropped == Some(true) && st.remote_device_id.is_none() {
                     let mut dummy_pos = 0.0;
                     let mut dummy_dur = 0.0;
                     removed_upcoming = st.remove_upcoming_track_from_queue(

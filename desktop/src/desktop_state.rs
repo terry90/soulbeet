@@ -8581,30 +8581,13 @@ fn apply_desktop_remote_curation_patch(
                     PlayerCommand::RemoveUpcomingTrackFromQueue(song_id.to_string()),
                 );
             }
-        } else {
-            if let Some(ref mut saved) = *studio.saved_local_player.write() {
-                saved.state.remove_upcoming_track_from_queue(
-                    song_id,
-                    &mut saved.position_secs,
-                    &mut saved.duration_secs,
-                );
-            }
-            let has_non_current = {
-                let state_sig = player.state_signal();
-                let st = state_sig.peek();
-                st.queue
-                    .iter()
-                    .enumerate()
-                    .any(|(i, t)| Some(i) != st.queue_index && matches_id(t))
-            };
-            if has_non_current {
-                let mut pos = *player.position_signal().peek();
-                let mut dur = *player.duration_signal().peek();
-                player
-                    .state_signal()
-                    .write()
-                    .remove_upcoming_track_from_queue(song_id, &mut pos, &mut dur);
-            }
+        } else if let Some(ref mut saved) = *studio.saved_local_player.write() {
+            // The mirrored rows wait for the device itself: their places count in its queue.
+            saved.state.remove_upcoming_track_from_queue(
+                song_id,
+                &mut saved.position_secs,
+                &mut saved.duration_secs,
+            );
         }
 
         let core_del = Arc::clone(core);

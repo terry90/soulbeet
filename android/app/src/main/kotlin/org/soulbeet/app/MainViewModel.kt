@@ -12500,7 +12500,8 @@ internal fun patchTrackAcrossUiState(
         state.remoteDiscoveryInfo
     }
     val updatedQueue = patchTrackList(state.queueTracks)
-    val updatedRemoteQueue = patchTrackList(state.remoteQueueTracks)
+    // The rows of another device stay until that device takes one out: their places count in its queue.
+    val updatedRemoteQueue = state.remoteQueueTracks.map(::patchSingleTrack)
     val updatedLibraryTracks = patchTrackList(state.libraryTracks)
     val updatedStarredTracks = when {
         dropped || starred == false -> state.starredTracks.filterNot { it.id == songId }

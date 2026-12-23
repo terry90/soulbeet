@@ -525,4 +525,15 @@ class RemoteDecisionTest {
         assertEquals(0u.toUByte(), plain.rating)
         assertEquals("nothing plays", null, told(MediaPlaybackUiState()).starred)
     }
+
+    @Test
+    fun aRowOfTheQueueStillMeansItsSongAfterAnotherDeviceDroppedOne() = controlling {
+        controlTv(snapshot(listOf("a", "b", "c")))
+        runCurrent()
+        vm.applyRemoteCurationPatch(FfiCurationPatch("a", null, null, dropped = true, kept = null))
+        assertEquals(listOf("a", "b", "c"), vm.uiState.value.effectiveQueueEntries.map { it.track.id })
+        vm.removeQueueItemAt(1)
+        runCurrent()
+        assertEquals(listOf("tv" to FfiConnectCommand.RemoveFromQueue(1u, "b")), sent)
+    }
 }
