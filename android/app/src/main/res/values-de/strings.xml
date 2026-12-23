@@ -1000,6 +1000,14 @@
     <string name="errors_code_backend_not_configured">Das Download-Backend ist nicht konfiguriert.</string>
     <string name="errors_code_backend_response_unreadable">Das Download-Backend hat eine unerwartete Antwort geliefert.</string>
     <string name="errors_code_backend_unreachable">Das Download-Backend ist nicht erreichbar.</string>
+    <string name="errors_code_delete_blocked_by_other_user">Behalten, da ein anderes Haushaltsmitglied diesen Titel bewertet oder gespeichert hat.</string>
+    <string name="errors_code_delete_changed_since_preview">Die Dateien haben sich seit der Löschvorschau geändert. Erstelle die Vorschau neu.</string>
+    <string name="errors_code_delete_failed">Die Datei konnte nicht von der Festplatte gelöscht werden.</string>
+    <string name="errors_code_delete_in_use">Dieser Titel wird gerade verwendet und kann noch nicht gelöscht werden.</string>
+    <string name="errors_code_delete_not_a_track">Löschen verweigert, da der Pfad kein Audiotitel ist.</string>
+    <string name="errors_code_delete_outside_library">Löschen einer Datei außerhalb deines Bibliotheksordners verweigert.</string>
+    <string name="errors_code_delete_path_unresolved">Der Dateipfad auf der Festplatte konnte nicht aufgelöst werden.</string>
+    <string name="errors_code_delete_veto_unknown">Behalten, da ein anderes Haushaltskonto nicht sicher geprüft werden konnte.</string>
     <string name="errors_code_enqueue_failed">Der Download konnte nicht in die Warteschlange gestellt werden.</string>
     <string name="errors_code_expired_handle">Diese Referenz ist abgelaufen. Starte die Aktion erneut.</string>
     <string name="errors_code_folder_required">Richte zuerst einen Musikbibliotheksordner ein.</string>
@@ -1020,6 +1028,7 @@
         <item quantity="one">Das Album bleibt in der Mediathek. Du entfernst %1$d Song aus deinen Favoriten und bewertest ihn mit 1 Stern.</item>
         <item quantity="other">Das Album bleibt in der Mediathek. Du entfernst alle %1$d Songs aus deinen Favoriten und bewertest jeden mit 1 Stern.</item>
     </plurals>
+    <string name="guard_album_still_checking">Der Server hat nicht gemeldet, ob das Album gelöscht wurde. Soulbeet prüft es weiter.</string>
     <string name="guard_check_failed">Die Dateien konnten nicht geprüft werden. Es wurde nichts gelöscht.</string>
     <string name="guard_checking_album">Albumdateien werden geprüft...</string>
     <string name="guard_checking_album_body">Titel auf der Festplatte und in Playlists werden geprüft...</string>
@@ -1039,6 +1048,7 @@
     <string name="library_filter_tracks_aria">Titel nach Name, Künstler oder Album filtern</string>
     <string name="library_filter_tracks_placeholder">Titel, Künstler, Album</string>
     <string name="library_imported_playlist_toast">„%1$s“ importiert: %2$s in Mediathek, %3$s eingereiht.</string>
+    <string name="library_kept_hidden_toast">„%1$s“ bleibt in der Mediathek und erscheint nicht mehr in deinen Mixen.</string>
     <string name="library_load_more_failed">Weitere Titel konnten nicht geladen werden</string>
     <string name="library_load_more_tracks_of">Weitere Titel laden (%1$s von %2$s)</string>
     <string name="library_load_tracks_failed">Titel konnten nicht geladen werden</string>
@@ -1054,6 +1064,7 @@
     <string name="library_offline_remove_failed_toast">Offline-Kopie von „%1$s“ konnte nicht entfernt werden. Versuche es noch einmal.</string>
     <string name="library_offline_removed_toast">Offline-Kopie von „%1$s“ entfernt</string>
     <string name="library_offline_waiting">Download stoppen (wartet)</string>
+    <string name="library_partly_deleted_toast">%1$s von %2$s Titeln aus „%3$s“ gelöscht. Die übrigen bleiben in der Mediathek.</string>
     <plurals name="library_queue_cut_short">
         <item quantity="one">%1$s Titel wird abgespielt. Der Rest konnte nicht geladen werden.</item>
         <item quantity="other">%1$s Titel werden abgespielt. Der Rest konnte nicht geladen werden.</item>

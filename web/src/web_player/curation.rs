@@ -8,9 +8,10 @@ use shared::client::{
     RateTrackRequest, StarTrackRequest,
 };
 use ui::{
-    classify_album_guard_mode, classify_guard_mode, current_translator, friendly_error, is_gone,
-    leaves_open_what_happened, AlbumDeletion, AlbumGuardModalMode, Auth, GuardModalMode,
-    PendingDropItem, PlayerContext, PlayerTrack, Removal, SongRemovals,
+    album_deletion_words, classify_album_guard_mode, classify_guard_mode, current_translator,
+    deletion_error, deletion_looks, deletion_progress, friendly_error, is_gone,
+    leaves_open_what_happened, server_is_away, sleep_ms, AlbumDeletion, AlbumGuardModalMode, Auth,
+    GuardModalMode, PendingDropItem, PlayerContext, PlayerTrack, Removal, SongRemovals,
 };
 
 use super::studio_context::{spawn_with_state, WebStudioContext};
@@ -749,7 +750,9 @@ impl WebStudioContext {
         match sent {
             Ok(result) if result.action == CurationAction::ConfirmationRequired => {
                 self.unhide_song(&item, removal);
-                self.show_toast(result.message);
+                let t = current_translator();
+                let reason = t.errors_code_import_already_in_library();
+                self.show_toast(removal.failure(t, &item.title, reason));
             }
             Ok(result) => {
                 match result.action {
@@ -770,12 +773,16 @@ impl WebStudioContext {
                 }
                 self.pending_drops.write().show(&item);
                 if removal == Removal::Delete {
-                    self.show_toast(result.message);
+                    let t = current_translator();
+                    self.show_toast(match result.action {
+                        CurationAction::ProtectedAndUnstarred => t.library_kept_hidden_toast(&item.title),
+                        _ => t.library_album_deleted_toast(&item.title),
+                    });
                 }
             }
             Err(e) => {
                 self.unhide_song(&item, removal);
-                let reason = friendly_error(&e);
+                let reason = deletion_error(&e);
                 self.show_toast(removal.failure(current_translator(), &item.title, &reason));
             }
         }
@@ -908,37 +915,20 @@ impl WebStudioContext {
             return;
         }
         let mut studio = *self;
-        studio.album_guard_modal.set(Some(AlbumDeletion {
-            album_id: album_id.clone(),
-            album_name,
-            artist,
-            preview: None,
-            busy: false,
-        }));
-        spawn_with_state(self.album_guard_modal, async move {
+        let mut albums = self.album_deletions;
+        if !albums.write().ask(AlbumDeletion::asked(album_id.clone(), album_name, artist)) {
+            return;
+        }
+        spawn_with_state(albums, async move {
             let checked = auth
                 .call(api::curation_album_guard_preview(album_id.clone()))
                 .await;
-            // Cancelled, or another album is asked for by now.
-            if !studio
-                .album_guard_modal
-                .peek()
-                .as_ref()
-                .is_some_and(|asked| asked.album_id == album_id && asked.preview.is_none())
-            {
-                return;
+            if let Err(e) = &checked {
+                warn!("album check failed: {e}");
             }
-            match checked {
-                Ok(preview) => {
-                    if let Some(asked) = studio.album_guard_modal.write().as_mut() {
-                        asked.preview = Some(preview);
-                    }
-                }
-                Err(e) => {
-                    warn!("album check failed: {e}");
-                    studio.album_guard_modal.set(None);
-                    studio.show_toast(current_translator().guard_check_failed());
-                }
+            let failed = checked.is_err();
+            if albums.write().checked(&album_id, checked.ok()) && failed {
+                studio.show_toast(current_translator().guard_check_failed());
             }
         });
     }
@@ -948,43 +938,31 @@ impl WebStudioContext {
         if self.guard_modal.peek().is_some() {
             self.guard_modal.set(None);
         }
-        if self.album_guard_modal.peek().is_some() {
-            self.album_guard_modal.set(None);
+        if self.album_deletions.peek().open().is_some() {
+            self.album_deletions.write().leave();
         }
     }
 
     /// Executes the confirmed action from `AlbumDeleteGuardModal`.
     pub fn confirm_album_guard_modal(&mut self, auth: Auth, player: PlayerContext) {
-        let Some(current_modal) = self.album_guard_modal.peek().clone() else {
+        let mut albums = self.album_deletions;
+        let Some((AlbumDeletion { album_id, album_name, .. }, preview)) = albums.write().start()
+        else {
             return;
         };
-        let Some(preview) = current_modal.preview.filter(|_| !current_modal.busy) else {
-            return;
-        };
-        let mode = classify_album_guard_mode(&preview);
-        if mode == AlbumGuardModalMode::HardBlocked {
-            self.album_guard_modal.set(None);
-            return;
-        }
-
-        if let Some(m) = self.album_guard_modal.write().as_mut() {
-            m.busy = true;
-        }
-
+        let protect_only = classify_album_guard_mode(&preview) == AlbumGuardModalMode::ProtectAll;
         let mut studio = *self;
-        let album_id = current_modal.album_id;
-        let album_name = current_modal.album_name;
-        let protect_only = mode == AlbumGuardModalMode::ProtectAll;
-        spawn(async move {
+        spawn_with_state(albums, async move {
             let req = DropAlbumRequest {
                 album_id: album_id.clone(),
                 confirm_delete: true,
                 protect_only,
                 reason: None,
             };
-            match auth.call(api::curation_drop_album(req)).await {
+            let t = current_translator();
+            let err = match auth.call(api::curation_drop_album(req)).await {
                 Ok(res) => {
-                    AlbumDeletion::answer(&mut studio.album_guard_modal.write(), &album_id, None);
+                    albums.write().answer(&album_id, None);
                     for sid in &res.deleted_song_ids {
                         studio.forget_deleted_song(player, sid);
                     }
@@ -1002,37 +980,50 @@ impl WebStudioContext {
                         }
                         studio.notify_mix_drop_committed(sid, None);
                     }
-                    if res.protected_tracks == 0
-                        && res.blocked_tracks == 0
-                        && (res.deleted_tracks > 0 || res.dropped_discovery_tracks > 0)
-                    {
-                        studio.mark_album_deleted(&res.album_id);
+                    let deleted = res.deleted_song_ids.len();
+                    let kept = res.protected_song_ids.len() + res.blocked_song_ids.len();
+                    if kept == 0 {
+                        studio.mark_album_deleted(&album_id);
                     }
-                    studio.show_toast(res.message);
+                    studio.show_toast(album_deletion_words(t, &album_name, deleted, deleted + kept));
+                    return;
                 }
-                Err(e) => {
-                    let mut found = Some(preview);
-                    if leaves_open_what_happened(&e) {
-                        let again = api::curation_album_guard_preview(album_id.clone());
-                        match auth.call(again).await {
-                            // What the first check found can be too much by now.
-                            Ok(preview) => found = Some(preview),
-                            Err(e) if is_gone(&e) => {
-                                AlbumDeletion::answer(&mut studio.album_guard_modal.write(), &album_id, None);
-                                for song in found.iter().flat_map(|preview| &preview.tracks) {
-                                    studio.forget_deleted_song(player, &song.song_id);
-                                }
-                                studio.mark_album_deleted(&album_id);
-                                studio.show_toast(current_translator().library_album_deleted_toast(&album_name));
-                                return;
-                            }
-                            Err(_) => found = None,
-                        }
+                Err(err) => err,
+            };
+            let mut found = Some(preview.clone());
+            let mut gone = Vec::new();
+            if leaves_open_what_happened(&err) {
+                albums.write().look(&album_id);
+                for pause in deletion_looks(server_is_away(&err) && !protect_only) {
+                    sleep_ms(*pause).await;
+                    let checked = auth.call(api::curation_album_guard_preview(album_id.clone())).await;
+                    let album_is_gone = checked.as_ref().is_err_and(is_gone);
+                    // What the first check found can be too much by now.
+                    found = checked.ok();
+                    if found.is_none() && !album_is_gone {
+                        continue;
                     }
-                    AlbumDeletion::answer(&mut studio.album_guard_modal.write(), &album_id, found);
-                    studio.show_toast(format!("{album_name}: {}", friendly_error(&e)));
+                    let over;
+                    (gone, over) = deletion_progress(&preview, found.as_ref());
+                    if over {
+                        albums.write().answer(&album_id, None);
+                        for sid in &gone {
+                            studio.forget_deleted_song(player, sid);
+                        }
+                        if album_is_gone {
+                            studio.mark_album_deleted(&album_id);
+                        }
+                        let songs = preview.tracks.len();
+                        studio.show_toast(album_deletion_words(t, &album_name, gone.len(), songs));
+                        return;
+                    }
                 }
             }
+            for sid in &gone {
+                studio.forget_deleted_song(player, sid);
+            }
+            albums.write().answer(&album_id, found);
+            studio.show_toast(format!("{album_name}: {}", deletion_error(&err)));
         });
     }
 }

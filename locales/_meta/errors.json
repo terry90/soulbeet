@@ -165,6 +165,46 @@
     "context": "FailureCode::ImportTargetUnwritable localized message",
     "android": "app"
   },
+  "errors.code.delete_path_unresolved": {
+    "slot": "error_detail",
+    "context": "FailureCode::DeletePathUnresolved localized message",
+    "android": "app"
+  },
+  "errors.code.delete_outside_library": {
+    "slot": "error_detail",
+    "context": "FailureCode::DeleteOutsideLibrary localized message",
+    "android": "app"
+  },
+  "errors.code.delete_not_a_track": {
+    "slot": "error_detail",
+    "context": "FailureCode::DeleteNotATrack localized message",
+    "android": "app"
+  },
+  "errors.code.delete_blocked_by_other_user": {
+    "slot": "error_detail",
+    "context": "FailureCode::DeleteBlockedByOtherUser localized message",
+    "android": "app"
+  },
+  "errors.code.delete_veto_unknown": {
+    "slot": "error_detail",
+    "context": "FailureCode::DeleteVetoUnknown localized message",
+    "android": "app"
+  },
+  "errors.code.delete_in_use": {
+    "slot": "error_detail",
+    "context": "FailureCode::DeleteInUse localized message",
+    "android": "app"
+  },
+  "errors.code.delete_changed_since_preview": {
+    "slot": "error_detail",
+    "context": "FailureCode::DeleteChangedSincePreview localized message",
+    "android": "app"
+  },
+  "errors.code.delete_failed": {
+    "slot": "error_detail",
+    "context": "FailureCode::DeleteFailed localized message",
+    "android": "app"
+  },
   "errors.code.navidrome_unreachable": {
     "slot": "error_detail",
     "max_chars": 64,

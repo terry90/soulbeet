@@ -15,6 +15,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -40,7 +41,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.Hyphens
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -127,6 +133,7 @@ import org.soulbeet.app.AlbumDeletionUi
 import org.soulbeet.app.PinDownloadProgress
 import org.soulbeet.app.R
 import org.soulbeet.app.SongRemovalUi
+import org.soulbeet.app.data.AlbumDeleteGuardPreviewUi
 import org.soulbeet.media.PinDownloadPhase
 import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.FormattingUtils
@@ -1476,58 +1483,25 @@ fun MultiListenerGuardSheet(
             val (householdListeners, otherBlocks) =
                 preview?.otherListeners.orEmpty().partition { it.isHouseholdListenerProtection }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (isHardDelete || isDiscoveryDrop) {
-                                colors.crimsonSurface
-                            } else {
-                                colors.leafSurface
-                            },
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (preview == null) {
-                        CheckingMark()
-                    } else {
-                        Icon(
-                            imageVector = Icons.Filled.Shield,
-                            contentDescription = null,
-                            tint = if (isHardDelete || isDiscoveryDrop) colors.crimsonText else colors.leafText,
-                        )
-                    }
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    val sheetTitle = stringResource(
-                        when {
-                            preview == null -> R.string.guard_checking_file
-                            isDiscoveryDrop -> R.string.android_guard_drop_title
-                            isHardDelete -> R.string.android_guard_remove_title
-                            householdListeners.isNotEmpty() -> R.string.android_guard_shared_title
-                            else -> R.string.android_guard_protected_title
-                        },
-                    )
-                    Text(
-                        text = sheetTitle,
-                        style = type.titleMd,
-                        color = colors.textPrimary,
-                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                    )
-                    Text(
-                        text = "${removal.title} · ${removal.artist}",
-                        style = type.bodySm,
-                        color = colors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
+            RemovalHeading(
+                headings = listOf(
+                    R.string.guard_checking_file,
+                    R.string.android_guard_drop_title,
+                    R.string.android_guard_remove_title,
+                    R.string.android_guard_shared_title,
+                    R.string.android_guard_protected_title,
+                ),
+                heading = when {
+                    preview == null -> R.string.guard_checking_file
+                    isDiscoveryDrop -> R.string.android_guard_drop_title
+                    isHardDelete -> R.string.android_guard_remove_title
+                    householdListeners.isNotEmpty() -> R.string.android_guard_shared_title
+                    else -> R.string.android_guard_protected_title
+                },
+                subject = "${removal.title} · ${removal.artist}",
+                mark = Icons.Filled.Shield.takeIf { preview != null },
+                destructive = isHardDelete || isDiscoveryDrop,
+            )
 
             when {
                 // With the room of what a song of one listener gets, so that the heading stays.
@@ -1748,14 +1722,97 @@ private fun RemovalActions(
     }
 }
 
+/** The width of the longest word in [texts]. */
+@Composable
+private fun longestWord(texts: List<String>, style: TextStyle): Dp {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    return remember(measurer, density, texts, style) {
+        val widest = texts.flatMap { it.split(' ') }.distinct()
+            .maxOf { measurer.measure(it, style, softWrap = false, density = density).size.width }
+        with(density) { widest.toDp() }
+    }
+}
+
+/** Without hyphens the end of a word that is wider than the row stands alone in the next one. */
+private fun TextStyle.hyphenated(ifNeeded: Boolean): TextStyle =
+    if (ifNeeded) copy(hyphens = Hyphens.Auto, lineBreak = LineBreak.Heading) else this
+
+/**
+ * The mark goes above when the longest word of any of [headings] has no room beside it, so that it
+ * stays where it is while the heading changes. Without [mark] something is still being checked.
+ */
+@Composable
+private fun RemovalHeading(
+    headings: List<Int>,
+    heading: Int,
+    subject: String,
+    mark: ImageVector?,
+    destructive: Boolean,
+) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    val widest = longestWord(headings.map { stringResource(it) }, type.titleMd)
+    val circle: @Composable () -> Unit = {
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(if (destructive) colors.crimsonSurface else colors.leafSurface),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (mark == null) {
+                CheckingMark()
+            } else {
+                Icon(mark, contentDescription = null, tint = if (destructive) colors.crimsonText else colors.leafText)
+            }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val room = maxWidth
+        val words: @Composable () -> Unit = {
+            Text(
+                text = stringResource(heading),
+                style = type.titleMd.hyphenated(widest > room),
+                color = colors.textPrimary,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+            Text(
+                text = subject,
+                style = type.bodySm,
+                color = colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (widest <= room - 56.dp) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                circle()
+                Column(Modifier.weight(1f)) { words() }
+            }
+        } else {
+            Column {
+                circle()
+                Spacer(Modifier.height(8.dp))
+                words()
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RemovalCount(label: Int, count: String, color: Color) {
     val type = LocalSoulbeetTypography.current
-    // The count goes below when the longest word has no room beside it.
-    FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(stringResource(label), modifier = Modifier.weight(1f), style = type.bodySm, color = color)
-        Text(count, style = type.monoSm, color = color, maxLines = 1, softWrap = false)
+    val words = stringResource(label)
+    val widest = longestWord(listOf(words), type.bodySm)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val style = type.bodySm.hyphenated(widest > maxWidth)
+        // The count goes below when the longest word has no room beside it.
+        FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(words, modifier = Modifier.weight(1f), style = style, color = color)
+            Text(count, style = type.monoSm, color = color, maxLines = 1, softWrap = false)
+        }
     }
 }
 
@@ -1824,63 +1881,32 @@ fun AlbumDeleteGuardSheet(
                 )
             },
         ) {
-            val sizeSuffix = if (preview != null && preview.deletableBytes > 0L) {
-                " (${formatAlbumBytes(preview.deletableBytes)})"
-            } else {
-                ""
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (isDestructive) colors.crimsonSurface else colors.leafSurface,
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (preview == null) {
-                        CheckingMark()
-                    } else {
-                        Icon(
-                            imageVector = if (isDestructive) Icons.Filled.DeleteOutline else Icons.Filled.Shield,
-                            contentDescription = null,
-                            tint = if (isDestructive) colors.crimsonText else colors.leafText,
-                        )
-                    }
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    val sheetTitle = stringResource(
-                        when {
-                            preview == null -> R.string.guard_checking_album
-                            preview.isDeleteAll -> R.string.android_guard_album_delete_all_title
-                            preview.isPartialDelete -> R.string.android_guard_album_delete_partial_title
-                            preview.isProtectAll -> R.string.android_guard_album_shared_title
-                            else -> R.string.android_guard_album_unavailable_title
-                        },
-                    )
-                    Text(
-                        text = sheetTitle,
-                        style = type.titleMd,
-                        color = colors.textPrimary,
-                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                    )
-                    val album = preview?.albumName ?: deletion.albumName
-                    val artist = preview?.artist ?: deletion.artist
-                    val subtitle = if (artist.isNotBlank()) "$album · $artist" else album
-                    Text(
-                        text = subtitle,
-                        style = type.bodySm,
-                        color = colors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
+            val looking = deletion.looking
+            val album = preview?.albumName ?: deletion.albumName
+            val artist = preview?.artist ?: deletion.artist
+            RemovalHeading(
+                headings = listOf(
+                    R.string.guard_checking_album,
+                    R.string.android_guard_album_delete_all_title,
+                    R.string.android_guard_album_delete_partial_title,
+                    R.string.android_guard_album_shared_title,
+                    R.string.android_guard_album_unavailable_title,
+                ),
+                heading = when {
+                    preview == null || looking -> R.string.guard_checking_album
+                    preview.isDeleteAll -> R.string.android_guard_album_delete_all_title
+                    preview.isPartialDelete -> R.string.android_guard_album_delete_partial_title
+                    preview.isProtectAll -> R.string.android_guard_album_shared_title
+                    else -> R.string.android_guard_album_unavailable_title
+                },
+                subject = if (artist.isNotBlank()) "$album · $artist" else album,
+                mark = when {
+                    preview == null || looking -> null
+                    isDestructive -> Icons.Filled.DeleteOutline
+                    else -> Icons.Filled.Shield
+                },
+                destructive = isDestructive,
+            )
 
             if (preview == null) {
                 Box {
@@ -1905,121 +1931,144 @@ fun AlbumDeleteGuardSheet(
                 }
                 return@RemovalContent
             }
-
-            val bodyCopy = when {
-                preview.isDeleteAll -> stringResource(
-                    R.string.android_guard_album_delete_all_body,
-                    preview.removableTracks.toString(),
-                    preview.totalTracks.toString(),
-                    sizeSuffix,
-                )
-                preview.isPartialDelete -> stringResource(
-                    R.string.android_guard_album_delete_partial_body,
-                    preview.removableTracks.toString(),
-                    preview.totalTracks.toString(),
-                    sizeSuffix,
-                )
-                preview.isProtectAll -> pluralStringResource(
-                    R.plurals.guard_album_protected_body,
-                    preview.totalTracks,
-                    preview.totalTracks,
-                )
-                else -> stringResource(R.string.android_guard_album_blocked_body)
-            }
-            Text(
-                text = bodyCopy,
-                style = type.bodySm,
-                color = colors.textSecondary,
-            )
-
-            // Hiding an album applies to every track, even those unavailable for deletion.
-            if (!preview.isProtectAll) {
-                Surface(
-                    color = colors.surface,
-                    shape = SoulbeetShapes.md,
-                    border = BorderStroke(1.dp, colors.borderSubtle),
-                ) {
+            if (looking) {
+                Box {
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (preview.deletableTracks > 0) {
-                            RemovalCount(R.string.android_guard_row_perm_delete, "${preview.deletableTracks}$sizeSuffix", colors.crimsonText)
-                        }
-                        if (preview.pendingDiscoveryTracks > 0) {
-                            RemovalCount(R.string.android_guard_row_drop_staging, "${preview.pendingDiscoveryTracks}", colors.textPrimary)
-                        }
-                        if (preview.protectedTracks > 0) {
-                            RemovalCount(R.string.android_guard_row_kept_hide, "${preview.protectedTracks}", colors.leafText)
-                        }
-                        if (preview.hardBlockedTracks > 0) {
-                            RemovalCount(R.string.android_guard_row_unavailable, "${preview.hardBlockedTracks}", colors.textMuted)
-                        }
-                    }
+                        modifier = Modifier.alpha(0f).clearAndSetSemantics {},
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) { AlbumDeletionFindings(preview) }
+                    Text(
+                        text = stringResource(R.string.guard_album_still_checking),
+                        style = type.bodySm,
+                        color = colors.textSecondary,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
+            } else {
+                AlbumDeletionFindings(preview)
+            }
+        }
+    }
+}
+
+/** What the check of an album found. */
+@Composable
+private fun AlbumDeletionFindings(preview: AlbumDeleteGuardPreviewUi) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    val sizeSuffix = if (preview.deletableBytes > 0L) " (${formatAlbumBytes(preview.deletableBytes)})" else ""
+    val bodyCopy = when {
+        preview.isDeleteAll -> stringResource(
+            R.string.android_guard_album_delete_all_body,
+            preview.removableTracks.toString(),
+            preview.totalTracks.toString(),
+            sizeSuffix,
+        )
+        preview.isPartialDelete -> stringResource(
+            R.string.android_guard_album_delete_partial_body,
+            preview.removableTracks.toString(),
+            preview.totalTracks.toString(),
+            sizeSuffix,
+        )
+        preview.isProtectAll -> pluralStringResource(
+            R.plurals.guard_album_protected_body,
+            preview.totalTracks,
+            preview.totalTracks,
+        )
+        else -> stringResource(R.string.android_guard_album_blocked_body)
+    }
+    Text(
+        text = bodyCopy,
+        style = type.bodySm,
+        color = colors.textSecondary,
+    )
+
+    // Hiding an album applies to every track, even those unavailable for deletion.
+    if (!preview.isProtectAll) {
+        Surface(
+            color = colors.surface,
+            shape = SoulbeetShapes.md,
+            border = BorderStroke(1.dp, colors.borderSubtle),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (preview.deletableTracks > 0) {
+                    RemovalCount(R.string.android_guard_row_perm_delete, "${preview.deletableTracks}$sizeSuffix", colors.crimsonText)
+                }
+                if (preview.pendingDiscoveryTracks > 0) {
+                    RemovalCount(R.string.android_guard_row_drop_staging, "${preview.pendingDiscoveryTracks}", colors.textPrimary)
+                }
+                if (preview.protectedTracks > 0) {
+                    RemovalCount(R.string.android_guard_row_kept_hide, "${preview.protectedTracks}", colors.leafText)
+                }
+                if (preview.hardBlockedTracks > 0) {
+                    RemovalCount(R.string.android_guard_row_unavailable, "${preview.hardBlockedTracks}", colors.textMuted)
                 }
             }
+        }
+    }
 
-            if (preview.ownPlaylists.isNotEmpty()) {
+    if (preview.ownPlaylists.isNotEmpty()) {
+        Text(
+            text = stringResource(
+                R.string.android_guard_in_playlists,
+                preview.ownPlaylists.joinToString(", "),
+            ),
+            style = type.monoSm,
+            color = colors.textMuted,
+        )
+    }
+
+    if (preview.otherListeners.isNotEmpty()) {
+        Surface(
+            color = colors.surface,
+            shape = SoulbeetShapes.md,
+            border = BorderStroke(1.dp, colors.borderSubtle),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text(
-                    text = stringResource(
-                        R.string.android_guard_in_playlists,
-                        preview.ownPlaylists.joinToString(", "),
-                    ),
-                    style = type.monoSm,
-                    color = colors.textMuted,
+                    text = stringResource(R.string.android_guard_protected_listeners_upper),
+                    style = type.monoXs,
+                    color = colors.leafText,
                 )
-            }
-
-            if (preview.otherListeners.isNotEmpty()) {
-                Surface(
-                    color = colors.surface,
-                    shape = SoulbeetShapes.md,
-                    border = BorderStroke(1.dp, colors.borderSubtle),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.android_guard_protected_listeners_upper),
-                            style = type.monoXs,
-                            color = colors.leafText,
-                        )
-                        preview.otherListeners.forEach { protection ->
-                            Text(
-                                text = protection.summary,
-                                style = type.bodySm,
-                                color = colors.textPrimary,
-                            )
-                        }
-                    }
+                preview.otherListeners.forEach { protection ->
+                    Text(
+                        text = protection.summary,
+                        style = type.bodySm,
+                        color = colors.textPrimary,
+                    )
                 }
             }
+        }
+    }
 
-            if (preview.blockReasons.isNotEmpty()) {
-                Surface(
-                    color = colors.surface,
-                    shape = SoulbeetShapes.md,
-                    border = BorderStroke(1.dp, colors.borderSubtle),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        preview.blockReasons.forEach { reason ->
-                            Text(
-                                text = reason,
-                                style = type.bodySm,
-                                color = colors.textSecondary,
-                            )
-                        }
-                    }
+    if (preview.blockReasons.isNotEmpty()) {
+        Surface(
+            color = colors.surface,
+            shape = SoulbeetShapes.md,
+            border = BorderStroke(1.dp, colors.borderSubtle),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                preview.blockReasons.forEach { reason ->
+                    Text(
+                        text = reason,
+                        style = type.bodySm,
+                        color = colors.textSecondary,
+                    )
                 }
             }
         }

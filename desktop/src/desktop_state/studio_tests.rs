@@ -7,6 +7,7 @@ use shared::client::DeleteGuardPreview;
 use std::cell::Cell;
 use std::rc::Rc;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use ui::{AlbumDeletion, DeletionStep};
 
 #[derive(Default)]
 struct Library {
@@ -380,6 +381,11 @@ impl App {
 
     fn html(&self) -> String {
         dioxus_ssr::render(&self.dom).replace("&#34;", "\"").replace("&#39;", "'")
+    }
+
+    /// The deletion whose dialog is open.
+    fn deletion(&self) -> Option<AlbumDeletion> {
+        self.dom.in_scope(ScopeId::APP, || self.studio.collections.album_deletions.peek().open().cloned())
     }
 
     fn t(&self) -> ui::Translator {
@@ -889,31 +895,67 @@ async fn delete_album(app: &mut App) {
         );
         studio.ask_album_deletion(&album);
     });
-    app.until("the check", |app| {
-        app.studio.collections.album_deletion.peek().as_ref().is_some_and(|asked| asked.preview.is_some())
-    })
-    .await;
+    app.until("the check", |app| app.deletion().is_some_and(|asked| asked.preview.is_some())).await;
     app.on_page(|mut studio| studio.confirm_album_deletion(player));
     app.until("the server is asked", |app| app.server.was_asked("/api/curation/drop-album") == 1).await;
 }
 
+/// What the server says when it refuses, with the reason in `code`.
+fn refusal(code: &str) -> (u16, Value) {
+    let details = json!({ "code": code, "stage": "input", "message": "said in English" });
+    let error = json!({ "message": "said in English", "code": 409, "details": details });
+    (409, json!({ "message": "said in English", "code": 409, "data": { "ServerError": error } }))
+}
+
 #[tokio::test]
 async fn a_deletion_whose_answer_is_lost_is_over_when_the_album_is_gone() {
+    for answer in [(504, json!(null)), (404, json!(null)), (410, json!(null)), refusal("unknown_handle")] {
+        let mut library = album_library();
+        library.replies.insert("/api/curation/drop-album", answer);
+        let mut app = App::new(library).await;
+        app.server.held.send_replace(Some("/api/curation/drop-album"));
+        delete_album(&mut app).await;
+        app.server.library().album.clear();
+        app.server.held.send_replace(None);
+        app.until("the dialog closes", |app| app.deletion().is_none()).await;
+        let deleted = app.t().library_album_deleted_toast("LP");
+        app.until(&deleted, |app| app.html().contains(&deleted)).await;
+        let queue: Vec<_> = app.dom.in_scope(ScopeId::APP, || {
+            app.player.state_signal().peek().queue.iter().map(|song| song.id.clone()).collect()
+        });
+        assert_eq!(queue, ["z"]);
+    }
+}
+
+#[tokio::test]
+async fn a_server_that_still_deletes_when_its_proxy_gives_up_gets_the_time_for_it() {
     let mut library = album_library();
     library.replies.insert("/api/curation/drop-album", (504, json!(null)));
     let mut app = App::new(library).await;
-    app.server.held.send_replace(Some("/api/curation/drop-album"));
     delete_album(&mut app).await;
-    app.server.library().album.clear();
-    app.server.held.send_replace(None);
-    app.until("the dialog closes", |app| app.studio.collections.album_deletion.peek().is_none()).await;
-    app.turn().await;
-    let deleted = app.t().library_album_deleted_toast("LP");
-    assert!(app.html().contains(&deleted), "{}", app.html());
-    let queue: Vec<_> = app.dom.in_scope(ScopeId::APP, || {
-        app.player.state_signal().peek().queue.iter().map(|song| song.id.clone()).collect()
+    let path = "/api/curation/album-guard-preview/lp";
+    app.until("the first look", |app| app.server.was_asked(path) == 2).await;
+    app.until("it says so", |app| app.deletion().is_some_and(|asked| asked.step == DeletionStep::Looking)).await;
+
+    // Left, and asked about again.
+    let album = app.core.get_album("lp").await.unwrap().unwrap();
+    app.on_page(|studio| {
+        let mut albums = studio.collections.album_deletions;
+        albums.write().leave();
     });
-    assert_eq!(queue, ["z"]);
+    assert!(app.deletion().is_none());
+    let player = app.player;
+    app.on_page(|mut studio| {
+        studio.ask_album_deletion(&album);
+        studio.confirm_album_deletion(player);
+    });
+    assert!(app.deletion().is_some_and(|asked| asked.step == DeletionStep::Looking));
+
+    app.server.library().album.clear();
+    app.until("the dialog closes", |app| app.deletion().is_none()).await;
+    let deleted = app.t().library_album_deleted_toast("LP");
+    app.until(&deleted, |app| app.html().contains(&deleted)).await;
+    assert_eq!(app.server.was_asked("/api/curation/drop-album"), 1);
 }
 
 #[tokio::test]
@@ -926,19 +968,60 @@ async fn a_deletion_that_failed_is_checked_again_and_can_be_left_while_it_runs()
         delete_album(&mut app).await;
         if leaves {
             app.on_page(|studio| {
-                let mut asked = studio.collections.album_deletion;
-                asked.set(None);
+                let mut albums = studio.collections.album_deletions;
+                albums.write().leave();
             });
         }
         app.server.held.send_replace(None);
         let path = "/api/curation/album-guard-preview/lp";
-        app.until("it is checked again", |app| app.server.was_asked(path) == 2).await;
-        app.rest().await;
-        let asked = app.dom.in_scope(ScopeId::APP, || app.studio.collections.album_deletion.peek().clone());
-        assert_eq!(asked.map(|asked| (asked.busy, asked.preview.is_some())), (!leaves).then_some((false, true)));
-        assert!(app.html().contains("LP: "), "{}", app.html());
+        app.until("it is checked again", |app| app.server.was_asked(path) == 2 && app.html().contains("LP: ")).await;
+        let asked = app.deletion().map(|asked| (asked.step, asked.preview.is_some()));
+        assert_eq!(asked, (!leaves).then_some((DeletionStep::Asked, true)));
         assert!(app.core.get_album("lp").await.unwrap().is_some());
     }
+}
+
+#[tokio::test]
+async fn a_deletion_says_how_it_went_without_the_words_of_the_server() {
+    let answer = |deleted: &[&str], protected: &[&str]| {
+        (200, json!({
+            "album_id": "lp", "album_name": "LP", "deleted_tracks": deleted.len(), "dropped_discovery_tracks": 0,
+            "protected_tracks": protected.len(), "blocked_tracks": 0, "deleted_song_ids": deleted,
+            "protected_song_ids": protected, "message": "said in English"
+        }))
+    };
+    let t = ui::Translator(ui::Locale::En);
+    for (answer, words) in [
+        (answer(&["one", "two"], &[]), t.library_album_deleted_toast("LP")),
+        (answer(&["one"], &["two"]), t.library_partly_deleted_toast(1, 2, "LP")),
+        (answer(&[], &["one", "two"]), t.library_kept_hidden_toast("LP")),
+        (refusal("delete_in_use"), format!("LP: {}", t.errors_code_delete_in_use())),
+    ] {
+        let mut library = album_library();
+        library.replies.insert("/api/curation/drop-album", answer);
+        let mut app = App::new(library).await;
+        delete_album(&mut app).await;
+        app.until(&words, |app| app.html().contains(&words)).await;
+        assert!(!app.html().contains("said in English"));
+    }
+}
+
+#[tokio::test]
+async fn the_room_of_a_deleted_album_goes_to_the_downloads_that_wait() {
+    let mut library = album_library();
+    library.replies.insert("/api/curation/drop-album", (200, json!({
+        "album_id": "lp", "album_name": "LP", "deleted_tracks": 2, "dropped_discovery_tracks": 0,
+        "protected_tracks": 0, "blocked_tracks": 0, "deleted_song_ids": ["one", "two"], "message": ""
+    })));
+    let mut app = App::new(library).await;
+    let mine = app.keep("mine").await;
+    app.server.library().songs("mine").push("b".into());
+    app.server.library().away = Some(503);
+    app.on_page(|mut studio| studio.sync_now(false));
+    app.until("it waits", |app| app.copy(&mine, 1, 2) == collections::OfflineCopy::Waiting).await;
+    app.server.library().away = None;
+    delete_album(&mut app).await;
+    app.until("every song is here", |app| app.saved_songs("mine") == (2, 2)).await;
 }
 
 #[tokio::test]

@@ -9,6 +9,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.click
@@ -23,6 +24,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.style.Hyphens
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
@@ -153,6 +155,69 @@ class RemovalSheetsTest {
         assertEquals(cancel, buttons().first().boundsInRoot)
         button("Close").performClick()
         compose.runOnIdle { assertEquals(listOf("leave"), done) }
+    }
+
+    @Test
+    fun aDeletionWithoutAnAnswerSaysThatItIsStillBeingChecked() {
+        val asked = AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", album(deletable = 12, protected = 9, blocked = 3), busy = true)
+        val shown = mutableStateOf(asked)
+        compose.setContent { SoulbeetTheme { AlbumDeleteGuardSheet(shown.value, onDismiss = { done += "leave" }, onConfirm = {}) } }
+        compose.focusSheet()
+        fun places() = buttons().map { it.boundsInRoot }
+        val before = places()
+        compose.runOnIdle { shown.value = asked.copy(looking = true) }
+        compose.waitForIdle()
+        compose.onNodeWithText("Checking album files...").assertIsDisplayed()
+        compose.onNodeWithText("The server has not said whether the album was deleted. Soulbeet keeps checking.").assertIsDisplayed()
+        compose.onNodeWithText("Permanent delete from disk", substring = true).assertDoesNotExist()
+        assertEquals(listOf("Close", "Deleting..."), buttons().map { it.words() })
+        assertEquals(before, places())
+        compose.saveScreen("album-removal-looking")
+        button("Close").performClick()
+        compose.runOnIdle { assertEquals(listOf("leave"), done) }
+    }
+
+    /** Every word on screen ends its line whole, or with a hyphen when no line has room for it. */
+    private fun assertWholeWords(what: String) {
+        val texts = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult))
+        val torn = texts.fetchSemanticsNodes().flatMap { node ->
+            val layouts = mutableListOf<TextLayoutResult>()
+            node.config[SemanticsActions.GetTextLayoutResult].action!!(layouts)
+            val layout = layouts.single()
+            val text = layout.layoutInput.text.text
+            val broken = (0 until layout.lineCount - 1).map { layout.getLineEnd(it) }
+                .filter { text[it - 1] != ' ' && text[it - 1] != '-' }
+            val hyphens = layout.layoutInput.style.hyphens == Hyphens.Auto
+            broken.filterNot { hyphens }.map { "${text.substring(0, it)}|${text.substring(it)}" }
+        }
+        assertEquals(what, emptyList<String>(), torn)
+    }
+
+    private fun <T> wordsStayWhole(name: String, answers: List<Pair<String?, T>>, sheet: @Composable (T?) -> Unit) {
+        RuntimeEnvironment.setFontScale(2f)
+        val found = mutableStateOf<T?>(null)
+        compose.setContent { SoulbeetTheme { sheet(found.value) } }
+        compose.focusSheet()
+        for (answer in listOf(null) + answers.map { it.second }) {
+            compose.runOnIdle { found.value = answer }
+            compose.waitForIdle()
+            assertWholeWords("$answer")
+            compose.saveScreen("$name-${answers.indexOfFirst { it.second == answer }}")
+        }
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun noGermanWordOfAnAlbumIsTornApart() = wordsStayWhole(
+        "album-removal-de", albumAnswers + (null to album(deletable = 20).copy(pendingDiscoveryTracks = 4)),
+    ) { found ->
+        AlbumDeleteGuardSheet(AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", found), {}, {})
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun noGermanWordOfASongIsTornApart() = wordsStayWhole("song-removal-de", songAnswers) { found ->
+        MultiListenerGuardSheet(SongRemovalUi("s1", "Cold Frame", "Hollow Pines", found), {}, {})
     }
 
     private fun songStays(font: Float = 1f, name: String? = null) = cancelStays(songAnswers, font, name) { found ->

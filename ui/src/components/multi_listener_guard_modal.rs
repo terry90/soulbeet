@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use dioxus::prelude::*;
 use shared::client::{AlbumDeleteGuardPreview, DeleteGuardPreview, ListenerProtectionKind};
 use soulbeet_i18n::{format as i18n_format, use_i18n, Locale, Translator};
@@ -361,6 +363,17 @@ pub fn classify_album_guard_mode(preview: &AlbumDeleteGuardPreview) -> AlbumGuar
     }
 }
 
+/// How far the deletion of an album is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DeletionStep {
+    /// The listener has not confirmed it.
+    #[default]
+    Asked,
+    Deleting,
+    /// The server gave no clear answer, and the app looks whether the album is gone.
+    Looking,
+}
+
 /// An album someone asked to delete.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AlbumDeletion {
@@ -369,20 +382,137 @@ pub struct AlbumDeletion {
     pub artist: String,
     /// What the check found, `None` while it runs.
     pub preview: Option<AlbumDeleteGuardPreview>,
-    pub busy: bool,
+    pub step: DeletionStep,
 }
 
 impl AlbumDeletion {
-    /// Closes the dialog about `album_id` without `found`, and offers it again otherwise. The
-    /// listener can have left it by now, and asked about another album.
-    pub fn answer(asked: &mut Option<Self>, album_id: &str, found: Option<AlbumDeleteGuardPreview>) {
-        if asked.as_ref().is_some_and(|asked| asked.album_id == album_id) {
-            *asked = asked.take().filter(|_| found.is_some()).map(|asked| Self {
-                preview: found,
-                busy: false,
-                ..asked
-            });
+    pub fn asked(album_id: String, album_name: String, artist: String) -> Self {
+        Self { album_id, album_name, artist, preview: None, step: DeletionStep::Asked }
+    }
+
+    fn runs(&self) -> bool {
+        self.step != DeletionStep::Asked
+    }
+}
+
+/// The album whose dialog is open, and every deletion that runs. Leaving a dialog calls off no
+/// deletion, and asking about its album again opens it again.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AlbumDeletions {
+    open: Option<String>,
+    albums: Vec<AlbumDeletion>,
+}
+
+impl AlbumDeletions {
+    pub fn open(&self) -> Option<&AlbumDeletion> {
+        self.albums.iter().find(|album| self.open.as_ref() == Some(&album.album_id))
+    }
+
+    fn album(&mut self, album_id: &str) -> Option<&mut AlbumDeletion> {
+        self.albums.iter_mut().find(|album| album.album_id == album_id)
+    }
+
+    /// Opens the dialog. Tells whether the album has to be checked first.
+    pub fn ask(&mut self, album: AlbumDeletion) -> bool {
+        self.leave();
+        self.open = Some(album.album_id.clone());
+        let known = self.album(&album.album_id).is_some();
+        if !known {
+            self.albums.push(album);
         }
+        !known
+    }
+
+    /// What the check found. Closes the dialog without `found`. Tells whether anyone still waited.
+    pub fn checked(&mut self, album_id: &str, found: Option<AlbumDeleteGuardPreview>) -> bool {
+        let waits = self.album(album_id).is_some_and(|album| album.preview.is_none());
+        if waits {
+            self.answer(album_id, found);
+        }
+        waits
+    }
+
+    pub fn leave(&mut self) {
+        self.open = None;
+        self.albums.retain(AlbumDeletion::runs);
+    }
+
+    /// The listener confirmed the open dialog. `None` when there is nothing to do.
+    pub fn start(&mut self) -> Option<(AlbumDeletion, AlbumDeleteGuardPreview)> {
+        let album = self.open().filter(|album| !album.runs())?.clone();
+        let preview = album.preview.clone()?;
+        if classify_album_guard_mode(&preview) == AlbumGuardModalMode::HardBlocked {
+            self.leave();
+            return None;
+        }
+        self.step(&album.album_id, DeletionStep::Deleting);
+        Some((album, preview))
+    }
+
+    pub fn look(&mut self, album_id: &str) {
+        self.step(album_id, DeletionStep::Looking);
+    }
+
+    fn step(&mut self, album_id: &str, step: DeletionStep) {
+        if let Some(album) = self.album(album_id) {
+            album.step = step;
+        }
+    }
+
+    /// The deletion is over. Offers it again with what was `found`, unless its dialog was left.
+    pub fn answer(&mut self, album_id: &str, found: Option<AlbumDeleteGuardPreview>) {
+        let open = self.open.as_deref() == Some(album_id);
+        match found.filter(|_| open) {
+            None => self.albums.retain(|album| album.album_id != album_id),
+            Some(found) => {
+                if let Some(album) = self.album(album_id) {
+                    album.preview = Some(found);
+                    album.step = DeletionStep::Asked;
+                }
+            }
+        }
+        if self.open().is_none() {
+            self.open = None;
+        }
+    }
+}
+
+/// The pauses before each look at an album whose deletion got no clear answer, in milliseconds.
+/// A server whose proxy gave up can still be deleting.
+pub fn deletion_looks(server_is_away: bool) -> &'static [u32] {
+    const LOOKS: [u32; 6] = [0, 2_000, 5_000, 10_000, 20_000, 30_000];
+    if server_is_away {
+        &LOOKS
+    } else {
+        &LOOKS[..1]
+    }
+}
+
+/// The songs that went since the check `before`, and whether the deletion is over. `now` is a later
+/// check, `None` once the album is gone.
+pub fn deletion_progress(
+    before: &AlbumDeleteGuardPreview,
+    now: Option<&AlbumDeleteGuardPreview>,
+) -> (Vec<String>, bool) {
+    let left: HashSet<&str> =
+        now.iter().flat_map(|now| &now.tracks).map(|song| song.song_id.as_str()).collect();
+    let songs = before.tracks.iter().map(|song| song.song_id.clone());
+    let gone: Vec<String> = songs.filter(|id| !left.contains(id.as_str())).collect();
+    // Navidrome still lists the songs until its next scan.
+    let over = now.is_none_or(|now| {
+        !gone.is_empty() && now.deletable_tracks + now.pending_discovery_tracks == 0
+    });
+    (gone, over)
+}
+
+/// What a deletion did to an album. `total` counts its songs before.
+pub fn album_deletion_words(t: Translator, name: &str, deleted: usize, total: usize) -> String {
+    match deleted {
+        0 if total > 0 => t.library_kept_hidden_toast(name),
+        _ if deleted < total => {
+            t.library_partly_deleted_toast(deleted, total, name)
+        }
+        _ => t.library_album_deleted_toast(name),
     }
 }
 
@@ -395,7 +525,9 @@ pub fn AlbumDeleteGuardModal(
     on_cancel: EventHandler<()>,
 ) -> Element {
     let t = use_i18n();
-    let AlbumDeletion { album_name, artist, preview, busy, .. } = deletion;
+    let looking = deletion.step == DeletionStep::Looking;
+    let busy = deletion.runs();
+    let AlbumDeletion { album_name, artist, preview, .. } = deletion;
     let mode = preview.as_ref().map(classify_album_guard_mode);
 
     let album_label = if artist.trim().is_empty() {
@@ -421,6 +553,7 @@ pub fn AlbumDeleteGuardModal(
         }
         Some(AlbumGuardModalMode::HardBlocked) => (t.guard_unavailable_title(), None),
     };
+    let heading = if looking { t.guard_checking_album() } else { heading };
     // Up to three digits, which differ in width.
     let counts = (1..=9).map(|digit| t.guard_delete_n_tracks_btn(digit * 111));
 
@@ -435,7 +568,7 @@ pub fn AlbumDeleteGuardModal(
                 t.guard_unavailable_title(),
             ],
             subject: album_label,
-            checking: mode.is_none(),
+            checking: mode.is_none() || looking,
             destructive: matches!(
                 mode,
                 Some(AlbumGuardModalMode::DeleteAll | AlbumGuardModalMode::PartialDelete)
@@ -451,7 +584,9 @@ pub fn AlbumDeleteGuardModal(
             on_confirm,
             on_cancel,
 
-            if let Some(preview) = preview {
+            if looking {
+                p { class: "text-beet-text-secondary", "{t.guard_album_still_checking()}" }
+            } else if let Some(preview) = preview {
                 AlbumGuardFindings { preview }
             } else {
                 p { class: "text-beet-text-secondary", "{t.guard_checking_album_body()}" }
@@ -585,6 +720,7 @@ fn AlbumGuardFindings(preview: AlbumDeleteGuardPreview) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use shared::client::ListenerProtection;
 
     /// The page without the words that only keep room for others.
@@ -786,7 +922,7 @@ mod tests {
         assert_eq!(buttons(&html_checking), ["Cancel"]);
     }
 
-    fn render_deletion(preview: Option<AlbumDeleteGuardPreview>, busy: bool) -> String {
+    fn render_deletion(preview: Option<AlbumDeleteGuardPreview>, step: DeletionStep) -> String {
         let mut dom = VirtualDom::new_with_props(
             |deletion: AlbumDeletion| {
                 rsx! {
@@ -798,7 +934,7 @@ mod tests {
                 album_name: "Night Garden".into(),
                 artist: "Hollow Pines".into(),
                 preview,
-                busy,
+                step,
             },
         );
         dom.rebuild_in_place();
@@ -806,12 +942,12 @@ mod tests {
     }
 
     fn render_album_modal(preview: AlbumDeleteGuardPreview) -> String {
-        seen(&render_deletion(Some(preview), false))
+        seen(&render_deletion(Some(preview), DeletionStep::Asked))
     }
 
     #[test]
     fn an_album_is_named_while_it_is_checked_and_offers_no_deletion_yet() {
-        let html = seen(&render_deletion(None, false));
+        let html = seen(&render_deletion(None, DeletionStep::Asked));
         assert!(html.contains("Checking album files"), "{html}");
         assert!(html.contains("Night Garden · Hollow Pines"), "{html}");
         assert_eq!(buttons(&html), ["Cancel"]);
@@ -835,33 +971,89 @@ mod tests {
             block_reasons: vec![],
             tracks: vec![],
         };
-        let html = seen(&render_deletion(Some(preview.clone()), true));
+        let html = seen(&render_deletion(Some(preview.clone()), DeletionStep::Deleting));
         assert_eq!(buttons(&html), ["Close", "Deleting..."]);
         let (leave, act) = footer(&html).split_once("</button>").unwrap();
         assert!(!leave.contains("aria-disabled"), "{leave}");
         assert!(act.contains("aria-disabled=true"), "{act}");
 
-        let running = |album_id: &str| {
-            Some(AlbumDeletion {
-                album_id: album_id.into(),
-                album_name: "Night Garden".into(),
-                artist: "Hollow Pines".into(),
-                preview: Some(preview.clone()),
-                busy: true,
-            })
+        let looking = seen(&render_deletion(Some(preview.clone()), DeletionStep::Looking));
+        assert_eq!(buttons(&looking), ["Close", "Deleting..."]);
+        assert!(looking.contains("Soulbeet keeps checking"), "{looking}");
+
+        let album = |id: &str| AlbumDeletion::asked(id.into(), "Night Garden".into(), "Hollow Pines".into());
+        let mut albums = AlbumDeletions::default();
+        assert!(albums.ask(album("al1")));
+        assert_eq!(albums.start(), None, "nothing is known about its songs yet");
+        assert!(albums.checked("al1", Some(preview.clone())));
+        assert!(albums.start().is_some());
+        assert_eq!(albums.start(), None, "one request");
+
+        albums.leave();
+        assert_eq!(albums.open(), None);
+        assert!(!albums.ask(album("al1")), "a deletion that runs needs no second check");
+        assert_eq!(albums.open().map(|album| album.step), Some(DeletionStep::Deleting));
+        assert_eq!(albums.start(), None);
+        albums.look("al1");
+        assert_eq!(albums.open().map(|album| album.step), Some(DeletionStep::Looking));
+
+        assert!(albums.ask(album("al2")));
+        albums.answer("al1", Some(preview.clone()));
+        assert_eq!(albums.open(), Some(&album("al2")));
+        assert!(albums.ask(album("al1")), "a deletion that is over is asked about again");
+
+        assert!(albums.checked("al1", Some(preview.clone())));
+        assert!(!albums.checked("al1", None), "the second answer to one question");
+        albums.start().unwrap();
+        albums.answer("al1", Some(preview.clone()));
+        assert_eq!(albums.open().map(|album| album.step), Some(DeletionStep::Asked));
+        albums.start().unwrap();
+        albums.answer("al1", None);
+        assert_eq!(albums, AlbumDeletions::default());
+    }
+
+    #[test]
+    fn a_deletion_says_what_became_of_the_album() {
+        let t = Translator(Locale::En);
+        assert_eq!(album_deletion_words(t, "Night Garden", 12, 12), "Deleted “Night Garden”");
+        let partly = album_deletion_words(t, "Night Garden", 9, 12);
+        assert_eq!(partly, "Deleted 9 of 12 songs from “Night Garden”. The others stay in the library.");
+        let hidden = album_deletion_words(t, "Night Garden", 0, 12);
+        assert_eq!(hidden, "“Night Garden” stays in the library and is hidden from your mixes.");
+    }
+
+    #[test]
+    fn a_deletion_is_over_when_no_song_is_left_that_it_can_take() {
+        let check = |ids: &[&str], deletable: u32| -> AlbumDeleteGuardPreview {
+            let song = |id: &&str| {
+                json!({
+                    "song_id": id,
+                    "title": id,
+                    "can_delete": true,
+                    "is_pending_discovery": false,
+                    "protected_by_other_listener": false,
+                })
+            };
+            serde_json::from_value(json!({
+                "album_id": "al1",
+                "album_name": "Night Garden",
+                "artist": "Hollow Pines",
+                "total_tracks": ids.len(),
+                "deletable_tracks": deletable,
+                "pending_discovery_tracks": 0,
+                "protected_tracks": ids.len() as u32 - deletable,
+                "hard_blocked_tracks": 0,
+                "tracks": ids.iter().map(song).collect::<Vec<_>>(),
+            }))
+            .unwrap()
         };
-        let mut asked = running("al1");
-        AlbumDeletion::answer(&mut asked, "al1", Some(preview.clone()));
-        assert!(asked.as_ref().is_some_and(|asked| !asked.busy && asked.preview.is_some()));
-        AlbumDeletion::answer(&mut asked, "al1", None);
-        assert_eq!(asked, None);
-        AlbumDeletion::answer(&mut asked, "al1", Some(preview.clone()));
-        assert_eq!(asked, None, "a dialog that was left stays closed");
-        for found in [None, Some(preview.clone())] {
-            let mut other = running("al2");
-            AlbumDeletion::answer(&mut other, "al1", found);
-            assert_eq!(other, running("al2"));
-        }
+        let before = check(&["a", "b", "c"], 2);
+        let gone = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        assert_eq!(deletion_progress(&before, None), (gone(&["a", "b", "c"]), true));
+        assert_eq!(deletion_progress(&before, Some(&check(&["b", "c"], 1))), (gone(&["a"]), false));
+        assert_eq!(deletion_progress(&before, Some(&check(&["c"], 0))), (gone(&["a", "b"]), true));
+        let unscanned = check(&["a", "b", "c"], 0);
+        assert_eq!(deletion_progress(&before, Some(&unscanned)), (vec![], false));
     }
 
     #[test]
@@ -891,10 +1083,11 @@ mod tests {
             words.dedup();
             words
         };
-        let checking = render_deletion(None, false);
+        let checking = render_deletion(None, DeletionStep::Asked);
         let answers = [found(24, 0, 0), found(12, 9, 3), found(0, 24, 0), found(0, 0, 24)];
-        for (answer, busy) in answers.into_iter().flat_map(|answer| [(answer.clone(), false), (answer, true)]) {
-            let html = render_deletion(Some(answer.clone()), busy);
+        let steps = [DeletionStep::Asked, DeletionStep::Deleting, DeletionStep::Looking];
+        for (answer, step) in answers.iter().flat_map(|answer| steps.map(|step| (answer, step))) {
+            let html = render_deletion(Some(answer.clone()), step);
             let new = words(&html).into_iter().filter(|word| !words(&checking).contains(word));
             let count = format!("Delete {} Tracks", answer.deletable_tracks);
             assert!(new.clone().all(|word| word == count), "{:?}", new.collect::<Vec<_>>());

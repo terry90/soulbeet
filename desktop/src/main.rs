@@ -721,11 +721,11 @@ fn DesktopShell() -> Element {
                     on_close: move |_| studio.collections.add_to_playlist.set(None),
                 }
             }
-            if let Some(deletion) = studio.collections.album_deletion.read().clone() {
+            if let Some(deletion) = studio.collections.album_deletions.read().open().cloned() {
                 AlbumDeleteGuardModal {
                     deletion,
                     on_confirm: move |_| studio.confirm_album_deletion(player),
-                    on_cancel: move |_| studio.collections.album_deletion.set(None),
+                    on_cancel: move |_| studio.collections.album_deletions.write().leave(),
                 }
             }
 

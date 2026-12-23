@@ -1000,6 +1000,14 @@
     <string name="errors_code_backend_not_configured">Le backend de téléchargement n\'est pas configuré.</string>
     <string name="errors_code_backend_response_unreadable">Le backend de téléchargement a renvoyé une réponse inattendue.</string>
     <string name="errors_code_backend_unreachable">Impossible de joindre le backend de téléchargement.</string>
+    <string name="errors_code_delete_blocked_by_other_user">Conservé car un autre membre du foyer a noté, aimé ou gardé ce titre.</string>
+    <string name="errors_code_delete_changed_since_preview">Les fichiers ont changé depuis l\'aperçu de suppression. Relancez l\'aperçu.</string>
+    <string name="errors_code_delete_failed">Impossible de supprimer le fichier du disque.</string>
+    <string name="errors_code_delete_in_use">Ce titre est en cours d\'utilisation et ne peut pas encore être supprimé.</string>
+    <string name="errors_code_delete_not_a_track">Suppression refusée car ce chemin n\'est pas un titre audio.</string>
+    <string name="errors_code_delete_outside_library">Suppression refusée pour un fichier situé hors de votre bibliothèque.</string>
+    <string name="errors_code_delete_path_unresolved">Impossible de résoudre le chemin du fichier sur le disque.</string>
+    <string name="errors_code_delete_veto_unknown">Conservé car un autre compte du foyer n\'a pas pu être vérifié en sécurité.</string>
     <string name="errors_code_enqueue_failed">Impossible de mettre le téléchargement en file d\'attente.</string>
     <string name="errors_code_expired_handle">Cette référence a expiré. Recommencez l\'action.</string>
     <string name="errors_code_folder_required">Configurez d\'abord un dossier de bibliothèque musicale.</string>
@@ -1020,6 +1028,7 @@
         <item quantity="one">L’album reste dans la bibliothèque. Vous retirerez %1$d titre de vos favoris et lui donnerez 1 étoile.</item>
         <item quantity="other">L’album reste dans la bibliothèque. Vous retirerez les %1$d titres de vos favoris et donnerez 1 étoile à chacun.</item>
     </plurals>
+    <string name="guard_album_still_checking">Le serveur n’a pas indiqué si l’album a été supprimé. Soulbeet continue de vérifier.</string>
     <string name="guard_check_failed">Impossible de vérifier les fichiers. Rien n’a été supprimé.</string>
     <string name="guard_checking_album">Vérification des fichiers de l\'album...</string>
     <string name="guard_checking_album_body">Vérification des titres sur disque et dans les playlists...</string>
@@ -1039,6 +1048,7 @@
     <string name="library_filter_tracks_aria">Filtrer les titres par nom, artiste ou album</string>
     <string name="library_filter_tracks_placeholder">Titre, artiste, album</string>
     <string name="library_imported_playlist_toast">« %1$s » importée : %2$s en bibliothèque, %3$s en file.</string>
+    <string name="library_kept_hidden_toast">« %1$s » reste dans la bibliothèque et n’apparaît plus dans vos mix.</string>
     <string name="library_load_more_failed">Impossible de charger plus de titres</string>
     <string name="library_load_more_tracks_of">Charger plus (%1$s sur %2$s)</string>
     <string name="library_load_tracks_failed">Impossible de charger vos titres</string>
@@ -1054,6 +1064,7 @@
     <string name="library_offline_remove_failed_toast">Impossible de supprimer la copie hors ligne de « %1$s ». Réessayez.</string>
     <string name="library_offline_removed_toast">Copie hors ligne de « %1$s » supprimée</string>
     <string name="library_offline_waiting">Arrêter le téléchargement (en attente)</string>
+    <string name="library_partly_deleted_toast">Titres supprimés de « %3$s » : %1$s sur %2$s. Les autres restent dans la bibliothèque.</string>
     <plurals name="library_queue_cut_short">
         <item quantity="one">Lecture de %1$s titre. Impossible de charger la suite.</item>
         <item quantity="other">Lecture de %1$s titres. Impossible de charger la suite.</item>

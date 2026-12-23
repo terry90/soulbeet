@@ -6448,8 +6448,8 @@ impl DesktopStudio {
             Err(err) => {
                 self.pending_drops.write().show(&item);
                 let t = self.settings_translator();
-                self.notices
-                    .show(removal.failure(t, &item.title, &err.to_string()));
+                let reason = refusal_reason(t, &err);
+                self.notices.show(removal.failure(t, &item.title, &reason));
             }
         }
     }

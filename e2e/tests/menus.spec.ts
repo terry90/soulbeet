@@ -771,6 +771,12 @@ for (const { what, entry, check, drop, answers } of removals) {
   }
 }
 
+/** A refusal of the server, whose own words nobody reads. */
+const refusal = (code: string) => {
+  const error = { message: 'said in English', code: 409, details: { code, stage: 'input', message: 'said in English', retry: 'not_retryable' } };
+  return { status: 409, json: { message: 'said in English', code: 409, data: { ServerError: error } } };
+};
+
 test('a deletion that runs can be left, and its end leaves the next question alone', async ({ context, page }) => {
   const dots = await openAlbum(context, page);
   const row = page.getByRole('main').getByRole('button', { name: 'More actions for Song 1', exact: true });
@@ -780,7 +786,7 @@ test('a deletion that runs can be left, and its end leaves the next question alo
   let end = () => {};
   await page.route(`**${ofAlbum.drop}`, async (route) => {
     await new Promise<void>((resolve) => { end = resolve; });
-    return route.fulfill({ status: 409, json: { message: 'The file is in use', code: 409 } });
+    return route.fulfill(refusal('delete_in_use'));
   });
   const dialog = page.getByRole('dialog');
 
@@ -798,7 +804,7 @@ test('a deletion that runs can be left, and its end leaves the next question alo
   const remove = dialog.getByRole('button', { name: 'Delete Permanently' });
   await expect(remove).toBeEnabled();
   end();
-  await expect(page.getByText('Night Garden: The file is in use')).toBeVisible();
+  await expect(page.getByText('Night Garden: This track is currently in use and cannot be deleted yet.')).toBeVisible();
   await expect(remove).toBeEnabled();
 });
 
@@ -807,10 +813,7 @@ test('a deletion whose answer is lost is over when the album is gone', async ({ 
   const [album] = removals;
   let gone = false;
   await page.route(album.check, (route) => route.fulfill(gone
-    ? { status: 409, json: { message: 'no such album', code: 409, data: { ServerError: {
-      message: 'no such album', code: 409,
-      details: { code: 'unknown_handle', stage: 'input', message: 'no such album', retry: 'not_retryable' },
-    } } } }
+    ? refusal('unknown_handle')
     : { json: album.answers[0][1] }));
   await page.route(`**${album.drop}`, (route) => {
     gone = true;
@@ -821,6 +824,53 @@ test('a deletion whose answer is lost is over when the album is gone', async ({ 
   await page.getByRole('dialog').getByRole('button', { name: 'Delete Album' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.getByText('Deleted “Night Garden”')).toBeVisible();
+});
+
+test('an album that is still being deleted opens its running window again, and is asked for once', async ({ context, page }) => {
+  const dots = await openAlbum(context, page);
+  const [album] = removals;
+  const dialog = page.getByRole('dialog');
+  let [checks, sent] = [0, 0];
+  let gone = false;
+  await page.route(album.check, (route) => {
+    checks += 1;
+    return route.fulfill(gone ? refusal('unknown_handle') : { json: album.answers[0][1] });
+  });
+  await page.route(`**${album.drop}`, (route) => {
+    sent += 1;
+    return route.fulfill({ status: 504, body: '' });
+  });
+  await dots.click();
+  await page.getByRole('menuitem', { name: album.entry }).click();
+  await dialog.getByRole('button', { name: 'Delete Album' }).click();
+  const waits = dialog.getByText('The server has not said whether the album was deleted. Soulbeet keeps checking.');
+  await expect(waits).toBeVisible();
+  await expect.poll(() => checks).toBe(2);
+  await dialog.locator('button').filter({ hasText: 'Close' }).click();
+  await expect(dialog).toHaveCount(0);
+
+  await dots.click();
+  await page.getByRole('menuitem', { name: album.entry }).click();
+  await expect(waits).toBeVisible();
+  gone = true;
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText('Deleted “Night Garden”')).toBeVisible();
+  expect(sent).toBe(1);
+});
+
+test('what a deletion did is told without the words of the server', async ({ context, page }) => {
+  const dots = await openAlbum(context, page);
+  const [album] = removals;
+  await page.route(album.check, (route) => route.fulfill({ json: album.answers[1][1] }));
+  await page.route(`**${album.drop}`, (route) => route.fulfill({ json: {
+    album_id: 'night', album_name: 'Night Garden', deleted_tracks: 1, dropped_discovery_tracks: 0, protected_tracks: 1,
+    blocked_tracks: 1, deleted_song_ids: ['s0'], protected_song_ids: ['s1'], blocked_song_ids: ['s2'], message: 'said in English',
+  } }));
+  await dots.click();
+  await page.getByRole('menuitem', { name: album.entry }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete 12 Tracks' }).click();
+  await expect(page.getByText('Deleted 1 of 3 songs from “Night Garden”. The others stay in the library.')).toBeVisible();
+  await expect(page.getByText('said in English')).toHaveCount(0);
 });
 
 test('an album without songs says why nothing can be done with it', async ({ context, page }) => {

@@ -53,20 +53,57 @@ pub fn friendly_error_in(error: &ServerFnError, t: Translator) -> String {
     }
 }
 
-/// Whether the server, or a proxy before it, gave no clear answer: what was asked for can be done
-/// or not.
+/// Whether the server, or a proxy before it, gave no clear answer, or knows nothing of what it was
+/// asked about any more: what was asked for can be done or not.
 pub fn leaves_open_what_happened(error: &ServerFnError) -> bool {
-    match error {
-        ServerFnError::ServerError { code, .. }
-        | ServerFnError::Request(dioxus::fullstack::RequestError::Status(_, code)) => *code >= 500,
-        _ => matches!(error, ServerFnError::Request(_) | ServerFnError::Deserialization(_)),
+    match http_status(error) {
+        Some(status) => matches!(status, 404 | 410 | 500..) || is_gone(error),
+        None => matches!(error, ServerFnError::Request(_) | ServerFnError::Deserialization(_)),
     }
 }
 
-/// Whether the server has nothing by the id it was asked about.
+/// Whether the server itself says that it has nothing by the id it was asked about. A proxy without
+/// its server answers 404 to everything.
 pub fn is_gone(error: &ServerFnError) -> bool {
-    matches!(error, ServerFnError::ServerError { details: Some(details), .. }
-        if details.get("code") == Some(&serde_json::json!(FailureCode::UnknownHandle)))
+    failure_code(error) == Some(FailureCode::UnknownHandle)
+}
+
+/// Whether a proxy, or nobody at all, answered for the server. It can still be at work.
+pub fn server_is_away(error: &ServerFnError) -> bool {
+    match http_status(error) {
+        Some(status) => matches!(status, 502..=504),
+        None => matches!(error, ServerFnError::Request(_)),
+    }
+}
+
+fn http_status(error: &ServerFnError) -> Option<u16> {
+    match error {
+        ServerFnError::ServerError { code, .. }
+        | ServerFnError::Request(dioxus::fullstack::RequestError::Status(_, code)) => Some(*code),
+        _ => None,
+    }
+}
+
+fn failure_code(error: &ServerFnError) -> Option<FailureCode> {
+    let ServerFnError::ServerError { details: Some(details), .. } = error else {
+        return None;
+    };
+    serde_json::from_value(details.get("code")?.clone()).ok()
+}
+
+/// Why the server did not delete something, never in its own English words.
+pub fn deletion_error(error: &ServerFnError) -> String {
+    let t = current_translator();
+    if let Some(code) = failure_code(error) {
+        return failure_code_message(code, t).to_string();
+    }
+    match http_status(error) {
+        Some(403) => t.errors_permission_denied().to_string(),
+        Some(429) => t.errors_code_rate_limited().to_string(),
+        Some(502..=504) => t.errors_server_unreachable().to_string(),
+        Some(status) if status != 401 => t.errors_try_again().to_string(),
+        _ => friendly_error_in(error, t),
+    }
 }
 
 /// Localized, human-readable summary for a structured [`FailureCode`].
@@ -221,6 +258,37 @@ mod tests {
         }
     }
 
+    fn refused(code: FailureCode) -> ServerFnError {
+        api::failure_error(Failure::new(
+            code,
+            shared::failure::Stage::Input,
+            shared::failure::RetryAdvice::NotRetryable,
+            "said in English",
+        ))
+    }
+
+    #[test]
+    fn a_refused_deletion_is_told_without_the_words_of_the_server() {
+        let t = Translator(Locale::En);
+        assert_eq!(deletion_error(&refused(FailureCode::DeleteInUse)), t.errors_code_delete_in_use());
+        assert_eq!(deletion_error(&server_error(api::REFUSAL_CODE, "beets said no")), t.errors_try_again());
+        assert_eq!(deletion_error(&server_error(500, "already gone")), t.errors_try_again());
+        assert_eq!(deletion_error(&server_error(401, "")), t.errors_session_expired());
+        let away = ServerFnError::Request(dioxus::fullstack::RequestError::Timeout("60 s".into()));
+        assert_eq!(deletion_error(&away), t.errors_server_unreachable());
+    }
+
+    #[test]
+    fn only_a_proxy_or_silence_means_that_the_server_can_still_be_at_work() {
+        use dioxus::fullstack::RequestError;
+        for away in [502, 503, 504] {
+            assert!(server_is_away(&ServerFnError::Request(RequestError::Status("".into(), away))));
+        }
+        assert!(server_is_away(&ServerFnError::Request(RequestError::Timeout("60 s".into()))));
+        assert!(!server_is_away(&server_error(500, "beets")));
+        assert!(!server_is_away(&refused(FailureCode::DeleteInUse)));
+    }
+
     #[test]
     fn only_an_answer_of_the_server_itself_says_what_happened() {
         use dioxus::fullstack::RequestError;
@@ -230,13 +298,16 @@ mod tests {
             ServerFnError::Request(RequestError::Status("Bad Gateway".into(), 502)),
             ServerFnError::Request(RequestError::Timeout("120 s".into())),
             ServerFnError::Request(RequestError::Request("connection reset".into())),
+            ServerFnError::Request(RequestError::Status("Not Found".into(), 404)),
+            server_error(410, ""),
+            refused(FailureCode::UnknownHandle),
         ] {
             assert!(leaves_open_what_happened(&unclear), "{unclear:?}");
         }
         for clear in [
             server_error(api::REFUSAL_CODE, "in use"),
             server_error(401, ""),
-            ServerFnError::Request(RequestError::Status("Not Found".into(), 404)),
+            refused(FailureCode::DeleteInUse),
         ] {
             assert!(!leaves_open_what_happened(&clear), "{clear:?}");
         }
@@ -244,15 +315,10 @@ mod tests {
 
     #[test]
     fn an_unknown_handle_is_gone_and_another_refusal_is_not() {
-        let refused = |code| api::failure_error(shared::failure::Failure::new(
-            code,
-            shared::failure::Stage::Input,
-            shared::failure::RetryAdvice::NotRetryable,
-            "no",
-        ));
         assert!(is_gone(&refused(FailureCode::UnknownHandle)));
         assert!(!is_gone(&refused(FailureCode::DeleteInUse)));
         assert!(!is_gone(&server_error(500, "not found")));
+        assert!(!is_gone(&server_error(404, "")), "a proxy whose server is away");
     }
 
     #[test]

@@ -1000,6 +1000,14 @@
     <string name="errors_code_backend_not_configured">El backend de descargas no está configurado.</string>
     <string name="errors_code_backend_response_unreadable">El backend de descargas devolvió una respuesta inesperada.</string>
     <string name="errors_code_backend_unreachable">No se pudo conectar con el backend de descargas.</string>
+    <string name="errors_code_delete_blocked_by_other_user">Conservada porque otro miembro del hogar valoró, destacó o guardó esta canción.</string>
+    <string name="errors_code_delete_changed_since_preview">Los archivos cambiaron desde la vista previa de borrado. Vuelve a generarla.</string>
+    <string name="errors_code_delete_failed">No se pudo eliminar el archivo del disco.</string>
+    <string name="errors_code_delete_in_use">Esta canción está en uso y todavía no se puede eliminar.</string>
+    <string name="errors_code_delete_not_a_track">Se rechazó borrar porque la ruta no corresponde a una canción.</string>
+    <string name="errors_code_delete_outside_library">Se rechazó borrar un archivo fuera de tu carpeta de biblioteca.</string>
+    <string name="errors_code_delete_path_unresolved">No se pudo resolver la ruta del archivo en el disco.</string>
+    <string name="errors_code_delete_veto_unknown">Conservada porque no se pudo comprobar otra cuenta del hogar de forma segura.</string>
     <string name="errors_code_enqueue_failed">No se pudo poner la descarga en cola.</string>
     <string name="errors_code_expired_handle">Esta referencia ha caducado. Vuelve a iniciar la acción.</string>
     <string name="errors_code_folder_required">Configura primero una carpeta de biblioteca musical.</string>
@@ -1020,6 +1028,7 @@
         <item quantity="one">El álbum seguirá en la biblioteca. Quitarás %1$d canción de tus favoritos y le darás 1 estrella.</item>
         <item quantity="other">El álbum seguirá en la biblioteca. Quitarás las %1$d canciones de tus favoritos y darás 1 estrella a cada una.</item>
     </plurals>
+    <string name="guard_album_still_checking">El servidor no ha dicho si el álbum se ha eliminado. Soulbeet sigue comprobándolo.</string>
     <string name="guard_check_failed">No se pudieron comprobar los archivos. No se ha eliminado nada.</string>
     <string name="guard_checking_album">Comprobando archivos del álbum...</string>
     <string name="guard_checking_album_body">Verificando canciones en disco y en playlists...</string>
@@ -1039,6 +1048,7 @@
     <string name="library_filter_tracks_aria">Filtrar canciones por título, artista o álbum</string>
     <string name="library_filter_tracks_placeholder">Título, artista, álbum</string>
     <string name="library_imported_playlist_toast">\"%1$s\" importada: %2$s en biblioteca, %3$s en cola.</string>
+    <string name="library_kept_hidden_toast">«%1$s» sigue en la biblioteca y ya no aparece en tus mix.</string>
     <string name="library_load_more_failed">No se pudieron cargar más canciones</string>
     <string name="library_load_more_tracks_of">Cargar más (%1$s de %2$s)</string>
     <string name="library_load_tracks_failed">No se pudieron cargar tus canciones</string>
@@ -1054,6 +1064,7 @@
     <string name="library_offline_remove_failed_toast">No se pudo quitar la copia sin conexión de \"%1$s\". Inténtalo de nuevo.</string>
     <string name="library_offline_removed_toast">Copia sin conexión de \"%1$s\" eliminada</string>
     <string name="library_offline_waiting">Detener la descarga (en espera)</string>
+    <string name="library_partly_deleted_toast">Canciones eliminadas de «%3$s»: %1$s de %2$s. Las demás siguen en la biblioteca.</string>
     <plurals name="library_queue_cut_short">
         <item quantity="one">Reproduciendo %1$s canción. No se pudo cargar el resto.</item>
         <item quantity="other">Reproduciendo %1$s canciones. No se pudo cargar el resto.</item>

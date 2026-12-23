@@ -1,14 +1,31 @@
 //! What can be done with a whole album, playlist or mix.
 
+use std::sync::Arc;
+
 use client_core::cache::PendingPin;
 use client_core::error::CoreError;
 use client_core::models::{LocalAlbum, PinTarget};
+use client_core::SoulbeetCore;
 use dioxus::prelude::*;
+use shared::failure::FailureCode;
 use ui::{
-    classify_album_guard_mode, AlbumDeletion, AlbumGuardModalMode, PlayerContext, PlayerTrack,
+    album_deletion_words, classify_album_guard_mode, deletion_looks, deletion_progress,
+    failure_code_message, sleep_ms, AlbumDeletion, AlbumDeletions, AlbumGuardModalMode,
+    PlayerContext, PlayerTrack, Translator,
 };
 
-use super::{collection_queue, discard_error, spawn_studio_task, DesktopStudio};
+use super::{collection_queue, discard_error, refusal_reason, spawn_studio_task, DesktopStudio};
+
+/// Why the server did not delete something, never in its own English words.
+fn deletion_error(t: Translator, error: &CoreError) -> String {
+    match (error.failure_code(), error) {
+        (Some(code), _) => failure_code_message(code, t).into(),
+        (_, CoreError::ServerHttp { status: 403, .. }) => t.errors_permission_denied().into(),
+        (_, CoreError::ServerHttp { status: 429, .. }) => t.errors_code_rate_limited().into(),
+        _ if error.server_is_away() => t.errors_server_unreachable().into(),
+        _ => refusal_reason(t, error),
+    }
+}
 
 /// Songs on their way into a playlist.
 #[derive(Debug, Clone, PartialEq)]
@@ -63,7 +80,7 @@ impl OfflineCopy {
 #[derive(Clone, Copy, PartialEq)]
 pub struct Collections {
     pub add_to_playlist: Signal<Option<PlaylistAddition>>,
-    pub album_deletion: Signal<Option<AlbumDeletion>>,
+    pub album_deletions: Signal<AlbumDeletions>,
     /// The mix being filled again.
     pub refreshing_mix: Signal<Option<String>>,
     offline_work: Signal<Vec<(PinTarget, OfflineWork)>>,
@@ -74,7 +91,7 @@ pub struct Collections {
 pub(super) fn use_collections() -> Collections {
     Collections {
         add_to_playlist: use_signal(|| None),
-        album_deletion: use_signal(|| None),
+        album_deletions: use_signal(AlbumDeletions::default),
         refreshing_mix: use_signal(|| None),
         offline_work: use_signal(Vec::new),
         leaving: use_signal(Vec::new),
@@ -85,7 +102,7 @@ impl Collections {
     /// Nothing of one account is left for the next.
     pub(super) fn clear(mut self) {
         self.add_to_playlist.set(None);
-        self.album_deletion.set(None);
+        self.album_deletions.set(AlbumDeletions::default());
         self.refreshing_mix.set(None);
         self.offline_work.set(Vec::new());
         self.leaving.set(Vec::new());
@@ -150,110 +167,114 @@ impl DesktopStudio {
             return;
         };
         let album_id = album.id.clone();
-        let mut asked = self.collections.album_deletion;
-        asked.set(Some(AlbumDeletion {
-            album_id: album_id.clone(),
-            album_name: album.name.clone(),
-            artist: album.artist_name.clone(),
-            preview: None,
-            busy: false,
-        }));
+        let mut albums = self.collections.album_deletions;
+        let asked =
+            AlbumDeletion::asked(album_id.clone(), album.name.clone(), album.artist_name.clone());
+        if !albums.write().ask(asked) {
+            return;
+        }
         let mut studio = *self;
-        spawn_studio_task(asked, async move {
+        spawn_studio_task(albums, async move {
             let checked = core.album_delete_preview(&album_id).await;
-            // Cancelled, or another album is asked for by now.
-            if !asked
-                .peek()
-                .as_ref()
-                .is_some_and(|asked| asked.album_id == album_id && asked.preview.is_none())
-            {
-                return;
+            if let Err(err) = &checked {
+                tracing::warn!("Album check failed: {err}");
             }
-            match checked {
-                Ok(preview) => {
-                    if let Some(asked) = asked.write().as_mut() {
-                        asked.preview = Some(preview);
-                    }
-                }
-                Err(err) => {
-                    tracing::warn!("Album check failed: {err}");
-                    asked.set(None);
-                    studio.show_notice(studio.settings_translator().guard_check_failed());
-                }
+            let failed = checked.is_err();
+            if albums.write().checked(&album_id, checked.ok()) && failed {
+                studio.show_notice(studio.settings_translator().guard_check_failed());
             }
         });
     }
 
     pub fn confirm_album_deletion(&mut self, player: PlayerContext) {
-        let mut asked = self.collections.album_deletion;
-        let Some(AlbumDeletion { album_id, album_name, preview: Some(preview), busy: false, .. }) =
-            asked.peek().clone()
+        let mut albums = self.collections.album_deletions;
+        let Some(core) = self.core.peek().clone() else {
+            return;
+        };
+        let Some((AlbumDeletion { album_id, album_name, .. }, preview)) = albums.write().start()
         else {
             return;
         };
-        let mode = classify_album_guard_mode(&preview);
-        let core = self.core.peek().clone();
-        let Some(core) = core.filter(|_| mode != AlbumGuardModalMode::HardBlocked) else {
-            asked.set(None);
-            return;
-        };
-        if let Some(asked) = asked.write().as_mut() {
-            asked.busy = true;
-        }
+        let hide_only = classify_album_guard_mode(&preview) == AlbumGuardModalMode::ProtectAll;
         let mut studio = *self;
-        spawn_studio_task(asked, async move {
-            let done = core
-                .drop_album(&album_id, mode == AlbumGuardModalMode::ProtectAll)
-                .await;
+        spawn_studio_task(albums, async move {
+            let done = core.drop_album(&album_id, hide_only).await;
             if !studio.is_current_core(&core) {
                 return;
             }
+            let t = studio.settings_translator();
             let err = match done {
                 Ok(done) => {
-                    AlbumDeletion::answer(&mut asked.write(), &album_id, None);
-                    for id in &done.deleted_song_ids {
-                        player.remove_track_from_queue(id);
-                    }
+                    albums.write().answer(&album_id, None);
                     for id in &done.protected_song_ids {
                         player
                             .state_signal()
                             .write()
                             .apply_curation_update(id, Some(false), Some(1), false);
                     }
-                    studio.push_mini_snapshot(player);
-                    studio.show_notice(done.message);
-                    studio.refresh_cache_and_playlists().await;
-                    studio.bump_library();
+                    let deleted = done.deleted_song_ids.len();
+                    let songs = deleted + done.protected_song_ids.len() + done.blocked_song_ids.len();
+                    studio.show_notice(album_deletion_words(t, &album_name, deleted, songs));
+                    studio.album_songs_deleted(player, core, &done.deleted_song_ids).await;
                     return;
                 }
                 Err(err) => err,
             };
             tracing::warn!("Album deletion failed: {err}");
-            let songs: Vec<String> = preview.tracks.iter().map(|song| song.song_id.clone()).collect();
-            let mut found = Some(preview);
+            let mut found = Some(preview.clone());
+            let mut gone = Vec::new();
             if err.leaves_open_what_happened() {
-                let _ = studio.sync_changed_songs(Some(core.clone())).await;
-                let gone = matches!(core.get_album(&album_id).await, Ok(None));
-                // What the first check found can be too much by now.
-                found = if gone { None } else { core.album_delete_preview(&album_id).await.ok() };
-                if !studio.is_current_core(&core) {
-                    return;
-                }
-                if gone {
-                    AlbumDeletion::answer(&mut asked.write(), &album_id, None);
-                    for id in &songs {
-                        player.remove_track_from_queue(id);
+                albums.write().look(&album_id);
+                for pause in deletion_looks(err.server_is_away() && !hide_only) {
+                    sleep_ms(*pause).await;
+                    let _ = studio.sync_changed_songs(Some(core.clone())).await;
+                    let album_is_gone = matches!(core.get_album(&album_id).await, Ok(None));
+                    let checked = core.album_delete_preview(&album_id).await;
+                    if !studio.is_current_core(&core) {
+                        return;
                     }
-                    studio.push_mini_snapshot(player);
-                    let t = studio.settings_translator();
-                    studio.show_notice(t.library_album_deleted_toast(&album_name));
-                    return;
+                    let unknown = |err: &CoreError| err.failure_code() == Some(FailureCode::UnknownHandle);
+                    let album_is_gone = album_is_gone || checked.as_ref().is_err_and(unknown);
+                    // What the first check found can be too much by now.
+                    found = checked.ok().filter(|_| !album_is_gone);
+                    if found.is_none() && !album_is_gone {
+                        continue;
+                    }
+                    let over;
+                    (gone, over) = deletion_progress(&preview, found.as_ref());
+                    if over {
+                        albums.write().answer(&album_id, None);
+                        let songs = preview.tracks.len();
+                        studio.show_notice(album_deletion_words(t, &album_name, gone.len(), songs));
+                        studio.album_songs_deleted(player, core, &gone).await;
+                        return;
+                    }
                 }
             }
-            AlbumDeletion::answer(&mut asked.write(), &album_id, found);
-            let reason = discard_error(studio.settings_translator(), &err);
+            albums.write().answer(&album_id, found);
+            let reason = deletion_error(t, &err);
             studio.show_notice(format!("{album_name}: {reason}"));
+            if !gone.is_empty() {
+                studio.album_songs_deleted(player, core, &gone).await;
+            }
         });
+    }
+
+    /// Takes deleted songs out of the queue and the lists. Their copies leave room for downloads
+    /// that wait for it.
+    async fn album_songs_deleted(
+        &mut self,
+        player: PlayerContext,
+        core: Arc<SoulbeetCore>,
+        song_ids: &[String],
+    ) {
+        for id in song_ids {
+            player.remove_track_from_queue(id);
+        }
+        self.push_mini_snapshot(player);
+        self.refresh_cache_and_playlists().await;
+        self.bump_library();
+        self.refresh_pinned_downloads(core, None);
     }
 
     pub fn refresh_mix(&mut self, slug: String) {
@@ -328,7 +349,7 @@ mod tests {
         dom.in_scope(ScopeId::APP, || {
             let work = Collections {
                 add_to_playlist: Signal::new(None),
-                album_deletion: Signal::new(None),
+                album_deletions: Signal::new(AlbumDeletions::default()),
                 refreshing_mix: Signal::new(None),
                 offline_work: Signal::new(Vec::new()),
                 leaving: Signal::new(Vec::new()),

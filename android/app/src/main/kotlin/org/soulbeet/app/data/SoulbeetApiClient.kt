@@ -286,9 +286,6 @@ data class AlbumEditionUi(
     )
 }
 
-/** The server answered that it did nothing. After every other failure it can have done what was asked. */
-class ServerRefusedException(message: String) : IOException(message)
-
 data class AlbumCurationResultUi(
     val albumId: String,
     val albumName: String,
@@ -299,7 +296,6 @@ data class AlbumCurationResultUi(
     val deletedSongIds: List<String>,
     val protectedSongIds: List<String>,
     val blockedSongIds: List<String>,
-    val message: String,
 )
 
 sealed interface AcquireAndPlayOutcome {
@@ -676,8 +672,7 @@ class SoulbeetApiClient(
             dropClient.newCall(request).execute().use { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    val message = extractErrorMessage(raw) ?: "Album delete HTTP ${response.code}"
-                    throw if (response.code in 400..499) ServerRefusedException(message) else IOException(message)
+                    throw ServerAnswerException(response.code, refusalCode(raw))
                 }
                 val obj = JSONObject(raw)
                 fun parseIdArray(key: String): List<String> {
@@ -700,7 +695,6 @@ class SoulbeetApiClient(
                     deletedSongIds = parseIdArray("deleted_song_ids"),
                     protectedSongIds = parseIdArray("protected_song_ids"),
                     blockedSongIds = parseIdArray("blocked_song_ids"),
-                    message = obj.optNonNullString("message") ?: "Album updated",
                 )
             }
         }

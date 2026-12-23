@@ -1050,6 +1050,14 @@
     <string name="errors_code_backend_not_configured">Источник загрузок не настроен.</string>
     <string name="errors_code_backend_response_unreadable">Источник загрузок вернул неожиданный ответ.</string>
     <string name="errors_code_backend_unreachable">Не удалось подключиться к источнику загрузок.</string>
+    <string name="errors_code_delete_blocked_by_other_user">Файл сохранён: другой слушатель оценил этот трек, добавил его в избранное или в плейлист.</string>
+    <string name="errors_code_delete_changed_since_preview">Файлы изменились после предпросмотра удаления. Повторите предпросмотр.</string>
+    <string name="errors_code_delete_failed">Не удалось удалить файл с диска.</string>
+    <string name="errors_code_delete_in_use">Этот трек сейчас используется и пока не может быть удалён.</string>
+    <string name="errors_code_delete_not_a_track">Удаление отклонено: указанный путь не является аудиотреком.</string>
+    <string name="errors_code_delete_outside_library">Удаление отклонено: файл находится вне папки вашей медиатеки.</string>
+    <string name="errors_code_delete_path_unresolved">Не удалось определить путь к файлу на диске.</string>
+    <string name="errors_code_delete_veto_unknown">Файл сохранён, так как не удалось безопасно проверить другой аккаунт.</string>
     <string name="errors_code_enqueue_failed">Не удалось поставить загрузку в очередь.</string>
     <string name="errors_code_expired_handle">Срок действия ссылки истёк. Повторите действие.</string>
     <string name="errors_code_folder_required">Сначала настройте папку медиатеки.</string>
@@ -1072,6 +1080,7 @@
         <item quantity="many">Альбом останется в медиатеке. Вы уберёте из избранного %1$d треков и поставите каждому 1 звезду.</item>
         <item quantity="other">Альбом останется в медиатеке. Вы уберёте из избранного %1$d трека и поставите каждому 1 звезду.</item>
     </plurals>
+    <string name="guard_album_still_checking">Сервер не сообщил, удален ли альбом. Soulbeet продолжает проверку.</string>
     <string name="guard_check_failed">Не удалось проверить файлы. Ничего не удалено.</string>
     <string name="guard_checking_album">Проверка файлов альбома...</string>
     <string name="guard_checking_album_body">Проверка треков на диске и в плейлистах...</string>
@@ -1091,6 +1100,7 @@
     <string name="library_filter_tracks_aria">Фильтр треков по названию, исполнителю или альбому</string>
     <string name="library_filter_tracks_placeholder">Трек, артист, альбом</string>
     <string name="library_imported_playlist_toast">Плейлист «%1$s» импортирован: %2$s в медиатеке, %3$s в очереди.</string>
+    <string name="library_kept_hidden_toast">«%1$s» остается в медиатеке и больше не появится в ваших миксах.</string>
     <string name="library_load_more_failed">Не удалось загрузить ещё треки</string>
     <string name="library_load_more_tracks_of">Загрузить еще (%1$s из %2$s)</string>
     <string name="library_load_tracks_failed">Не удалось загрузить треки</string>
@@ -1106,6 +1116,7 @@
     <string name="library_offline_remove_failed_toast">Не удалось удалить офлайн-копию «%1$s». Попробуйте еще раз.</string>
     <string name="library_offline_removed_toast">Офлайн-копия «%1$s» удалена</string>
     <string name="library_offline_waiting">Остановить загрузку (в очереди)</string>
+    <string name="library_partly_deleted_toast">Удалено треков из «%3$s»: %1$s из %2$s. Остальные остаются в медиатеке.</string>
     <plurals name="library_queue_cut_short">
         <item quantity="one">Играет %1$s трек. Остальные загрузить не удалось.</item>
         <item quantity="few">Играют %1$s трека. Остальные загрузить не удалось.</item>

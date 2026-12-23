@@ -23,7 +23,7 @@ use shared::recommendation::{
 use shared::replaygain::ReplayGainInfo;
 use shared::vibe::{SimilarLibraryTrack, TrackSoundProfile, VibeFilter};
 use ui::{
-    format_candidate_reason, friendly_error, transfer_refusal, web_cover_art_url, AlbumDeletion,
+    format_candidate_reason, friendly_error, transfer_refusal, web_cover_art_url, AlbumDeletions,
     Auth, ConnectHubStatus, DrawerTab, PendingDropQueue, PlayerContext, PlayerState, PlayerTrack,
     ShareModalTarget,
 };
@@ -80,7 +80,7 @@ pub struct WebStudioContext {
     pub in_flight_triage: Signal<HashSet<String>>,
     pub optimistic_kept: Signal<HashSet<String>>,
     pub guard_modal: Signal<Option<GuardModalState>>,
-    pub album_guard_modal: Signal<Option<AlbumDeletion>>,
+    pub album_deletions: Signal<AlbumDeletions>,
     pub deleted_song_ids: Signal<Vec<String>>,
     pub deleted_album_ids: Signal<Vec<String>>,
     pub playlist_modal: Signal<Option<PlaylistModalState>>,

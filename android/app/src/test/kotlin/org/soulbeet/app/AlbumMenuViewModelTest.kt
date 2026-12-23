@@ -36,7 +36,7 @@ import org.robolectric.annotation.Config
 import org.soulbeet.app.data.AlbumCurationResultUi
 import org.soulbeet.app.data.AlbumDeleteGuardPreviewUi
 import org.soulbeet.app.data.PersistedAppConfig
-import org.soulbeet.app.data.ServerRefusedException
+import org.soulbeet.app.data.ServerAnswerException
 import org.soulbeet.app.data.SoulbeetApiClient
 import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.app.data.UndoMessage
@@ -205,9 +205,10 @@ class AlbumMenuViewModelTest {
         assertTrue(asked.none { "drop" in it.first })
     }
 
-    /** The library of this phone. A sync brings [afterSync]. */
-    private class Library(var albums: Set<String>, val afterSync: Set<String> = albums) :
+    /** The library of this phone. A sync brings [afterSync], and the first [slow] ones nothing new. */
+    private class Library(var albums: Set<String>, val afterSync: Set<String> = albums, var slow: Int = 0) :
         CoreClient by ConnectRemoteControlTest.StubCoreClient(emptyMap()) {
+        @Volatile var syncs = 0
         override suspend fun getAlbum(albumId: String): FfiAlbum? = albumId.takeIf { it in albums }?.let {
             FfiAlbum(
                 id = it, name = "Night Garden", artistId = null, artistName = "Hollow Pines", year = null, genre = null,
@@ -216,7 +217,8 @@ class AlbumMenuViewModelTest {
         }
 
         override suspend fun syncNow(forceFull: Boolean): FfiSyncReport {
-            albums = afterSync
+            syncs++
+            if (syncs > slow) albums = afterSync
             throw FfiException.Http("the rest of the sync is not needed here")
         }
     }
@@ -245,6 +247,70 @@ class AlbumMenuViewModelTest {
     }
 
     @Test
+    fun anAlbumTheServerNoLongerKnowsIsDeleted() = runTest(main) {
+        for (answer in listOf(ServerAnswerException(404), ServerAnswerException(410), ServerAnswerException(409, "unknown_handle"))) {
+            val vm = viewModel()
+            vm.coreClientProvider = { Library(setOf("al-1"), afterSync = emptySet()) }
+            vm.dropAlbumAction = { _, _, _, _ -> Result.failure(answer) }
+            vm.askToDelete(found)
+            vm.confirmAlbumDeletion(found)
+            val after = vm.uiState.first { it.albumDeletion == null && it.notice != null }
+            assertEquals("Deleted “Night Garden”", after.notice!!.message)
+        }
+    }
+
+    @Test
+    fun aServerThatStillDeletesWhenItsProxyGivesUpGetsTheTimeForIt() = runTest(main) {
+        val vm = viewModel()
+        val library = Library(setOf("al-1"), afterSync = emptySet(), slow = 3)
+        answers[check("al-1")] = checked("al-1", "Night Garden")
+        vm.coreClientProvider = { library }
+        var sent = 0
+        vm.dropAlbumAction = { _, _, _, _ -> Result.failure<AlbumCurationResultUi>(ServerAnswerException(504)).also { sent++ } }
+        vm.askToDelete(found)
+        vm.confirmAlbumDeletion(found)
+        vm.uiState.first { it.albumDeletion?.looking == true }
+
+        // Left, and asked about again.
+        vm.dismissAlbumGuardSheet()
+        assertNull(vm.uiState.value.albumDeletion)
+        val checks = asked.count { it.first == check("al-1") }
+        vm.requestAlbumDeletion("al-1", "Night Garden", "Hollow Pines")
+        val running = vm.uiState.value.albumDeletion!!
+        assertTrue(running.busy && running.looking)
+        assertEquals("no second question", checks, asked.count { it.first == check("al-1") })
+        vm.confirmAlbumDeletion(found)
+
+        val after = vm.uiState.first { it.albumDeletion == null && it.notice != null }
+        assertEquals("Deleted “Night Garden”", after.notice!!.message)
+        assertEquals(4, library.syncs)
+        assertEquals("one request", 1, sent)
+    }
+
+    @Test
+    fun aDeletionSaysWhatBecameOfTheAlbumAndStartsTheDownloadsThatWait() = runTest(main) {
+        val vm = viewModel()
+        var starts = 0
+        vm.startKeptDownloadsAction = { starts++ }
+        vm.coreClientProvider = { Library(setOf("al-1")) }
+        fun answer(deleted: List<String>, protected: List<String>) = AlbumCurationResultUi(
+            "al-1", "Night Garden", deleted.size, 0, protected.size, 0, deleted, protected, emptyList(),
+        )
+        for ((result, words) in listOf(
+            answer(listOf("s1"), listOf("s2")) to "Deleted 1 of 2 songs from “Night Garden”. The others stay in the library.",
+            answer(emptyList(), listOf("s1", "s2")) to "“Night Garden” stays in the library and is hidden from your mixes.",
+            answer(listOf("s1", "s2"), emptyList()) to "Deleted “Night Garden”",
+        )) {
+            val before = starts
+            vm.dropAlbumAction = { _, _, _, _ -> Result.success(result) }
+            vm.askToDelete(found)
+            vm.confirmAlbumDeletion(found)
+            assertEquals(words, vm.uiState.first { it.notice != null }.notice!!.message)
+            waitFor("no download was started") { starts == before + 1 }
+        }
+    }
+
+    @Test
     fun aDeletionThatFailedIsCheckedAgainAndARefusalSaysWhy() = runTest(main) {
         val vm = viewModel()
         vm.coreClientProvider = { Library(setOf("al-1")) }
@@ -256,11 +322,12 @@ class AlbumMenuViewModelTest {
         assertTrue(open.notice!!.message, open.notice!!.message.startsWith("Night Garden: "))
         assertEquals("the old numbers are gone", 1, open.albumDeletion!!.preview!!.deletableTracks)
 
-        vm.dropAlbumAction = { _, _, _, _ -> Result.failure(ServerRefusedException("The files are in use")) }
+        vm.dropAlbumAction = { _, _, _, _ -> Result.failure(ServerAnswerException(409, "delete_in_use")) }
         vm.askToDelete(found)
         vm.confirmAlbumDeletion(found)
         val refused = vm.uiState.first { it.notice != null && it.albumDeletion?.busy == false }
-        assertEquals("Night Garden: The files are in use", refused.notice!!.message)
+        val reason = "This track is currently in use and cannot be deleted yet."
+        assertEquals("Night Garden: $reason", refused.notice!!.message)
         assertEquals(found, refused.albumDeletion!!.preview)
         assertEquals("a refusal needs no second check", 1, asked.count { it.first == check("al-1") })
     }
@@ -282,11 +349,11 @@ class AlbumMenuViewModelTest {
         val asked = vm.uiState.value.albumDeletion
         answer.complete(
             Result.success(
-                AlbumCurationResultUi("al-1", "Night Garden", 4, 0, 0, 0, emptyList(), emptyList(), emptyList(), "Deleted Night Garden"),
+                AlbumCurationResultUi("al-1", "Night Garden", 4, 0, 0, 0, emptyList(), emptyList(), emptyList()),
             ),
         )
         val after = vm.uiState.first { it.notice != null }
-        assertEquals("Deleted Night Garden", after.notice!!.message)
+        assertEquals("Deleted “Night Garden”", after.notice!!.message)
         testScheduler.advanceUntilIdle()
         assertEquals(asked, vm.uiState.value.albumDeletion)
     }

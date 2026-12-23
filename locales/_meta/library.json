@@ -1564,7 +1564,15 @@
     "context": "Notice when some songs could not be saved, desktop only"
   },
   "library.album_deleted_toast": {
-    "context": "Notice after an album was deleted from the server",
+    "context": "Notice after an album or a song was deleted from the server",
+    "android": "app"
+  },
+  "library.partly_deleted_toast": {
+    "context": "Notice after a part of an album was deleted. Other listeners keep the other songs, or they could not be deleted",
+    "android": "app"
+  },
+  "library.kept_hidden_toast": {
+    "context": "Notice after an album or a song that other listeners keep was hidden for this listener",
     "android": "app"
   },
   "library.offline_removed_toast": {
@@ -1678,6 +1686,10 @@
   },
   "guard.check_failed": {
     "context": "Short message when the files of an album or a song could not be checked before deleting them",
+    "android": "app"
+  },
+  "guard.album_still_checking": {
+    "context": "In the deletion window, after the request got no clear answer. The app looks a few more times whether the album is gone",
     "android": "app"
   },
   "modal.applying": {

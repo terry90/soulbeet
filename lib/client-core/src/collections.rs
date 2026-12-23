@@ -148,6 +148,7 @@ mod tests {
     use axum::routing::{get, post};
     use axum::{Json, Router};
     use serde_json::Value;
+    use shared::failure::FailureCode;
     use std::sync::{Arc, Mutex};
     use tempfile::TempDir;
 
@@ -326,16 +327,28 @@ mod tests {
         let routes = Router::new().route(
             "/api/curation/drop-album",
             post(|Json(body): Json<Value>| async move {
-                let status: u16 = body["req"]["album_id"].as_str().unwrap().parse().unwrap();
-                StatusCode::from_u16(status).unwrap()
+                let (status, code) = body["req"]["album_id"].as_str().unwrap().split_once(' ').unwrap();
+                let details = json!({ "code": code });
+                let body = json!({ "data": { "ServerError": { "details": details } } });
+                (StatusCode::from_u16(status.parse().unwrap()).unwrap(), Json(body))
             }),
         );
         let dir = TempDir::new().unwrap();
         let core = core(&dir, routes, false).await;
-        for (status, open) in [("403", false), ("409", false), ("500", true), ("504", true)] {
-            let failed = core.drop_album(status, false).await.unwrap_err();
-            assert_eq!(failed.leaves_open_what_happened(), open, "{status}: {failed}");
+        for (answer, open) in [
+            ("403 ", false),
+            ("409 delete_in_use", false),
+            ("409 unknown_handle", true),
+            ("404 ", true),
+            ("410 ", true),
+            ("500 ", true),
+            ("504 ", true),
+        ] {
+            let failed = core.drop_album(answer, false).await.unwrap_err();
+            assert_eq!(failed.leaves_open_what_happened(), open, "{answer}: {failed}");
         }
+        let refused = core.drop_album("409 delete_in_use", false).await.unwrap_err();
+        assert_eq!(refused.failure_code(), Some(FailureCode::DeleteInUse));
         let unanswered = reqwest::get("http://127.0.0.1:1/").await.unwrap_err();
         assert!(CoreError::from(unanswered).leaves_open_what_happened());
         assert!(!CoreError::Offline("no server".into()).leaves_open_what_happened());
