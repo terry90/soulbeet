@@ -399,10 +399,13 @@ test('why an import was refused comes into view under its button', async ({ cont
   send(album('Night Garden', [['Cold Frame', 'ImportSkipped', undecided], ['Moth Lantern', 'ImportSkipped', undecided]]));
   const card = section(page, 'needs-match');
   await card.getByRole('button', { name: texts('en')['downloads.choose_match']! }).click();
+  await card.getByRole('button', { name: texts('en')['downloads.picker_other_ways']! }).click();
   const button = card.getByRole('button', { name: texts('en')['downloads.picker_import_singletons']! });
   await expect(button).toBeVisible();
   // As far down as it goes: what comes under it is behind the player.
   await button.evaluate((button) => button.scrollIntoView({ block: 'end' }));
+  // A press right after the button moved does not count.
+  await page.waitForTimeout(600);
   await button.click();
   await expect(card.getByText(texts('en')['downloads.refused_match']!)).toBeInViewport({ ratio: 1 });
 });
@@ -1013,6 +1016,11 @@ test.describe('in German', () => {
     expect(await says('downloads.hide_matches')).toEqual(rest);
     await card.getByRole('button', { name: /^Aktionen/ }).click();
     await card.getByRole('menuitem', { name: texts('de')['downloads.current_tags']! }).click();
+    // Open matches say themselves that they are imported, and can be hidden meanwhile.
+    await expect(card.getByRole('button', { name: texts('de')['downloads.importing']!, exact: true })).toBeVisible();
+    expect(await says('downloads.hide_matches')).toEqual(rest);
+    await page.waitForTimeout(600);
+    await card.getByRole('button', { name: texts('de')['downloads.hide_matches']!, exact: true }).click();
     expect(await says('downloads.importing')).toEqual(rest);
   });
 });
@@ -1594,7 +1602,9 @@ test.describe('the songs of a playlist on Imports', () => {
     ['a match', song('needs_decision'), 'decide', 'Importing', async (page) => {
       await press(page, say('downloads.choose_match'));
       await asSong(page).getByRole('radio', { name: /Harbor/ }).check({ force: true });
-      await press(page, say('downloads.picker_import_match'));
+      // The matches just opened. A press right after does not count.
+      await page.waitForTimeout(600);
+      await press(page, say('downloads.picker_import_song'));
     }],
     ['a source', song('needs_source_choice', { candidates: sources }), 'resolve', null, async (page) => {
       await press(page, say('downloads.pick_source'));

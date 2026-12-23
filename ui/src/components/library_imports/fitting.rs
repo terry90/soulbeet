@@ -37,7 +37,6 @@ pub(super) fn FittingButton(
         button {
             r#type: "button",
             class: "{look} shrink-0 font-semibold whitespace-nowrap",
-            class: if wide && !is_circle { "min-w-[192px]" },
             class: if held.is_some() { "{HELD_LOOK}" } else if busy { "cursor-wait" },
             title: held.or(is_circle.then_some(name)),
             aria_label: is_circle.then_some(name),
