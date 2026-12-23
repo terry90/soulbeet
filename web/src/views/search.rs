@@ -541,7 +541,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
     });
     // What was found stays while only what is on this device counts.
     let mut found = use_signal(|| None::<(LibraryLookup, NavidromeSearchHits)>);
-    let _ = use_resource(move || async move {
+    use_resource(move || async move {
         let offline = player.offline_only();
         let Some(lookup) = library_lookup().filter(|_| !offline) else {
             return;
