@@ -150,6 +150,7 @@ import org.soulbeet.core.FfiShareTracksResponse
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.core.FfiTrackSort
 import org.soulbeet.core.FfiTransferItem
+import org.soulbeet.core.FfiTransferProblem
 import org.soulbeet.core.FfiTransferSnapshot
 import org.soulbeet.core.FfiTransferState
 import org.soulbeet.core.FfiUserNotification
@@ -353,10 +354,11 @@ sealed interface TrackAcquireState {
 
     data class Failed(
         val message: String,
-        /** Set while the server may still tell how the request ended. */
-        val requestId: String? = null,
     ) : TrackAcquireState
 }
+
+/** The row that asked for a song, and the job of its request, which an older server does not name. */
+private data class AskedSong(val key: String, val jobId: String?)
 
 sealed interface AlbumDownloadState {
     data class InFlight(
@@ -1164,7 +1166,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val albumDownloadJobs = ConcurrentHashMap<String, Job>()
     private val acquireRequestJobs = ConcurrentHashMap<String, Job>()
-    private val localAcquireRequestIds = ConcurrentHashMap.newKeySet<String>()
+
+    /** The requests made here whose answer is still open. */
+    private val askedSongs = ConcurrentHashMap<String, AskedSong>()
     private val pendingAutoDownloadEvents = ConcurrentHashMap<String, MutableList<BufferedAutoDownloadEvent>>()
     val sourcePicks = SourcePicks(viewModelScope) { of, songs -> _uiState.update { it.downloading(of, songs) } }
     private var lastForegroundedAtMs: Long = System.currentTimeMillis()
@@ -1909,6 +1913,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val resolvedUser = resolvedUserFromBoot.ifBlank { username }
             val resolvedRole = resolvedRoleFromBoot.ifBlank { "user" }
             sessionGen.incrementAndGet()
+            askedSongs.clear()
             resetDiscoveryHistory()
             discoveryMixEditor.reset()
             stopDiscoveryProgressPolling()
@@ -2054,7 +2059,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             albumDownloadJobs.clear()
             acquireRequestJobs.values.forEach { it.cancel() }
             acquireRequestJobs.clear()
-            localAcquireRequestIds.clear()
+            askedSongs.clear()
             pendingAutoDownloadEvents.clear()
             sourcePicks.clear()
             lastObservedDomainRefreshEpoch = 0L
@@ -2307,7 +2312,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             albumDownloadJobs.clear()
             acquireRequestJobs.values.forEach { it.cancel() }
             acquireRequestJobs.clear()
-            localAcquireRequestIds.clear()
+            askedSongs.clear()
             pendingAutoDownloadEvents.clear()
             sourcePicks.clear()
             discoveryMetaJob?.cancel()
@@ -7558,7 +7563,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     is AcquireAndPlayOutcome.Started -> {
                         val reqId = outcome.requestId.trim()
                         if (reqId.isNotEmpty()) {
-                            localAcquireRequestIds.add(reqId)
+                            if (_uiState.value.trackAcquireStates[key] is TrackAcquireState.InFlight) {
+                                askedSongs.values.removeAll { it.key == key }
+                                askedSongs[reqId] = AskedSong(key, outcome.jobId)
+                            }
                             outcome.jobId?.let { jobId ->
                                 runCatching { core?.followRequest(reqId, jobId, match.artist, match.title) }
                             }
@@ -7613,13 +7621,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     internal fun onAcquireAndPlayEvent(event: FfiAcquireAndPlayEvent) {
         val currentStates = _uiState.value.trackAcquireStates
-        val resolved = resolveAcquireEventKey(currentStates, event)
-        val key = resolved.key
-        val existing = currentStates[key] as? TrackAcquireState.InFlight
         val reqId = event.requestId.trim()
-        val isLocalInitiated = existing != null || (reqId.isNotEmpty() && reqId in localAcquireRequestIds)
-        if (existing != null && reqId.isNotEmpty()) {
-            localAcquireRequestIds.add(reqId)
+        val asked = askedSongs[reqId]
+        val key = asked?.key ?: resolveAcquireEventKey(currentStates, event).key
+        // The end of an earlier request says nothing about the one its row waits for now.
+        val existing = (currentStates[key] as? TrackAcquireState.InFlight)
+            ?.takeIf { it.requestId.isNullOrBlank() || it.requestId == reqId }
+        val isLocalInitiated = existing != null || asked != null
+        when (event.stage) {
+            is FfiAcquireAndPlayStage.Ready,
+            is FfiAcquireAndPlayStage.NeedsManualChoice,
+            is FfiAcquireAndPlayStage.Failed,
+            -> askedSongs.remove(reqId)
+            else -> Unit
         }
 
         val recordingMbid = event.recordingMbid?.trim()?.takeIf { it.isNotEmpty() }
@@ -7662,6 +7676,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     artist = artist,
                     title = title,
                     recordingMbid = recordingMbid,
+                    jobId = asked?.jobId,
                 )).copy(
                     stageLabel = label,
                     requestId = reqId.ifBlank { existing?.requestId },
@@ -7705,9 +7720,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             is FfiAcquireAndPlayStage.Ready -> {
-                if (reqId.isNotEmpty()) {
-                    localAcquireRequestIds.remove(reqId)
-                }
                 val mySessionGen = sessionGen.get()
                 val songId = stage.navidromeSongId?.trim()?.takeIf { it.isNotEmpty() }
                 viewModelScope.launch {
@@ -7791,23 +7803,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (stage.searchId.isNotEmpty()) openDownloadOptions(key, choiceState, byItself = true)
             }
 
-            FfiAcquireAndPlayStage.Unconfirmed -> if (existing?.requestId == reqId) {
+            FfiAcquireAndPlayStage.Unconfirmed -> if (asked != null) {
                 val words = LocalizedContext.wrapSaved(appContext)
                 val look = words.getString(R.string.search_reason_on_its_way, title)
                 val message = "${words.getString(R.string.search_state_not_confirmed)}. $look"
                 _uiState.update { state ->
                     state.copy(
                         trackAcquireStates = state.trackAcquireStates +
-                            (key to TrackAcquireState.Failed(message, requestId = reqId)),
+                            (key to TrackAcquireState.Failed(message)),
                     )
                 }
             }
 
             is FfiAcquireAndPlayStage.Failed -> {
-                if (reqId.isNotEmpty()) {
-                    localAcquireRequestIds.remove(reqId)
+                val friendly = if (stage.problem == FfiTransferProblem.NOT_LISTED) {
+                    savedLanguageString(R.string.downloads_problem_not_listed)
+                } else {
+                    friendlyAcquireFailureMessage(stage.message)
                 }
-                val friendly = friendlyAcquireFailureMessage(stage.message)
                 _uiState.update { state ->
                     state.copy(
                         trackAcquireStates = state.trackAcquireStates +
@@ -7938,6 +7951,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Whether the core still asks what became of the song, and tells its row. */
+    private fun isAnswerOpen(state: TrackAcquireState.InFlight): Boolean =
+        state.requestId?.let { askedSongs[it]?.jobId } != null
+
     internal fun reconcileAcquisitionsFromTransferSnapshot(
         snapshot: FfiTransferSnapshot,
         nowMs: Long = System.currentTimeMillis(),
@@ -7976,7 +7993,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         normalizeOwnershipToken(item.title) == normTitle)
             }
             if (matchedItems.isEmpty()) {
-                if (isLive) {
+                if (isLive && !isAnswerOpen(value)) {
                     val elapsedMs = nowMs - value.startedAtMs
                     val hasServerKey = batchId != null || jobId != null || trackedKeys.isNotEmpty()
                     val isPastSearchStage = trackedKeys.isNotEmpty() ||
@@ -9783,7 +9800,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun clearOrphanedInFlightStatesAfterRestart() {
-        localAcquireRequestIds.clear()
         pendingAutoDownloadEvents.clear()
         _uiState.update { state ->
             val snap = state.transferSnapshot
@@ -9791,6 +9807,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val liveGroups = snap?.groups.orEmpty()
             val nextTracks = state.trackAcquireStates.filterValues { st ->
                 if (st !is TrackAcquireState.InFlight) return@filterValues true
+                if (isAnswerOpen(st)) return@filterValues true
                 liveItems.any { item ->
                     item.isActive && (
                         (!st.batchId.isNullOrBlank() && item.batchId == st.batchId) ||
@@ -12069,11 +12086,7 @@ internal fun resolveAcquireEventKey(
     val reqId = event.requestId.trim()
     if (reqId.isNotEmpty()) {
         val byReq = states.entries.firstOrNull { (_, st) ->
-            reqId == when (st) {
-                is TrackAcquireState.InFlight -> st.requestId
-                is TrackAcquireState.Failed -> st.requestId
-                else -> null
-            }
+            st is TrackAcquireState.InFlight && st.requestId == reqId
         }
         if (byReq != null) {
             return ResolvedAcquireKey(byReq.key)

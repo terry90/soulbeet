@@ -60,6 +60,7 @@ import org.soulbeet.core.FfiTrack
 import org.soulbeet.core.FfiTransferGroup
 import org.soulbeet.core.FfiTransferItem
 import org.soulbeet.core.FfiTransferNote
+import org.soulbeet.core.FfiTransferProblem
 import org.soulbeet.core.FfiTransferSection
 import org.soulbeet.core.FfiTransferSnapshot
 import org.soulbeet.core.FfiTransferState
@@ -170,6 +171,37 @@ class AcquireAndSyncLifecycleTest {
         releaseTypes = listOf("Album"),
         trackCount = 14u,
         provider = "deezer",
+    )
+
+    private fun makeItem(
+        id: String,
+        item: String = id,
+        batchId: String? = null,
+        state: FfiTransferState,
+        progress: Double = 0.0,
+        isActive: Boolean = false,
+        needsAttention: Boolean = false,
+    ) = FfiTransferItem(
+        id = id,
+        item = item,
+        source = "peer",
+        backend = "slskd",
+        batchId = batchId,
+        batchLabel = null,
+        title = "Track",
+        artist = "Daft Punk",
+        state = state,
+        progress = progress,
+        speedBps = 0.0,
+        sizeBytes = 1000uL,
+        transferredBytes = 0uL,
+        error = null,
+        skipReason = null,
+        candidateCount = null,
+        canCancel = isActive,
+        needsAttention = needsAttention,
+        isActive = isActive,
+        isWaiting = false,
     )
 
     private fun sampleSnapshot(
@@ -734,7 +766,7 @@ class AcquireAndSyncLifecycleTest {
                 artist = "Daft Punk",
                 title = "Veridis Quo",
                 recordingMbid = null,
-                stage = FfiAcquireAndPlayStage.Failed(code = "timeout", message = "Backend timeout"),
+                stage = FfiAcquireAndPlayStage.Failed("timeout", "Backend timeout", FfiTransferProblem.TOOK_TOO_LONG),
             ),
         )
         assertNull(vm.uiState.value.notice)
@@ -784,44 +816,106 @@ class AcquireAndSyncLifecycleTest {
         vm.apiClient = SoulbeetApiClient(OkHttpClient.Builder().addInterceptor(server).build())
         val song = sampleOnlineTrack()
         val key = acquireTrackKey(song)
+        val revisions = FfiDomainRevisions(0uL, 0uL, 0uL, 0uL, 0uL, 0uL, 0uL)
+        vm.signIn()
+        vm.onRevisionsSync("epoch", revisions)
         fun shown() = vm.uiState.value.trackAcquireStates[key]
         fun tell(request: String, stage: FfiAcquireAndPlayStage) {
             vm.onAcquireAndPlayEvent(FfiAcquireAndPlayEvent(request, song.artist, song.title, null, stage))
             runCurrent()
+        }
+        // Answers and signing out come from a thread of their own.
+        fun waitUntil(isDone: () -> Boolean) = repeat(1_000) {
+            runCurrent()
+            if (!isDone()) Thread.sleep(5)
         }
         fun ask(): List<String> {
             followed.clear()
             // Again, as the empty account that is stored is read meanwhile.
             vm.signIn()
             vm.acquireAndPlayTrack(song)
-            // The answer comes on a thread of its own.
-            repeat(1_000) {
-                runCurrent()
-                if (followed.isEmpty()) Thread.sleep(5)
-            }
+            waitUntil { followed.isNotEmpty() }
             vm.dismissNotice()
             return followed.single()
         }
 
-        assertEquals(listOf("req-1", "job-1", song.artist, song.title), ask())
+        /** A long break, and after it a list that has nothing of the song. */
+        fun breakOff(job: String) {
+            val moving = makeItem(job, state = FfiTransferState.DOWNLOADING, progress = 41.0, isActive = true)
+            val list = FfiTransferSnapshot(
+                connected = true,
+                freshness = FfiFreshness.LIVE,
+                items = listOf(moving),
+                groups = emptyList(),
+                history = emptyList(),
+                activeCount = 1u,
+                needsAttentionCount = 0u,
+            )
+            val now = System.currentTimeMillis()
+            vm.reconcileAcquisitionsFromTransferSnapshot(list, now)
+            assertEquals("41%", (shown() as TrackAcquireState.InFlight).stageLabel)
+            for (away in listOf(60_000L, 3_600_000L)) {
+                vm.reconcileAcquisitionsFromTransferSnapshot(list.copy(items = emptyList()), now + away)
+                assertEquals("after $away ms", "41%", (shown() as? TrackAcquireState.InFlight)?.stageLabel)
+            }
+            vm.onRevisionsSync("epoch after $job", revisions)
+            assertEquals("a server that started again", "41%", (shown() as? TrackAcquireState.InFlight)?.stageLabel)
+            val asked = requests
+            vm.acquireAndPlayTrack(song)
+            runCurrent()
+            assertEquals("the answer is still open", asked, requests)
+        }
 
+        val timedOut = FfiAcquireAndPlayStage.Failed("timeout", "Backend timeout", FfiTransferProblem.TOOK_TOO_LONG)
+        assertEquals(listOf("req-1", "job-1", song.artist, song.title), ask())
+        breakOff("job-1")
         tell("req-0", FfiAcquireAndPlayStage.Unconfirmed)
         assertEquals("req-1", (shown() as TrackAcquireState.InFlight).requestId)
         tell("req-1", FfiAcquireAndPlayStage.Unconfirmed)
         val why = "Couldn’t confirm. ${song.title} may be on its way. Check Transfers before you send it again."
-        assertEquals(TrackAcquireState.Failed(why, "req-1"), shown())
+        assertEquals(TrackAcquireState.Failed(why), shown())
         // The next list may know more of it.
         tell("req-1", FfiAcquireAndPlayStage.Acquiring("", "", null, null))
-        assertTrue(shown() is TrackAcquireState.InFlight)
+        assertEquals("job-1", (shown() as TrackAcquireState.InFlight).jobId)
 
         tell("req-1", FfiAcquireAndPlayStage.Ready(null, null, isLossy = false, alreadyOwned = true, backendId = null))
         assertNull(shown())
         assertEquals("Added \"${song.title}\" to your library", vm.uiState.value.notice?.message)
 
         assertEquals("req-2", ask().first())
+        breakOff("job-2")
         tell("req-2", FfiAcquireAndPlayStage.NeedsManualChoice("", emptyList(), 0.0, 0.0))
         assertTrue(shown() is TrackAcquireState.NeedsManualChoice)
         assertNull("no sheet opens long after the press", vm.sourcePicks.shown.value)
+        assertNull(vm.uiState.value.notice)
+        vm.updateUiStateForTest { it.copy(trackAcquireStates = emptyMap()) }
+
+        assertEquals("req-3", ask().first())
+        breakOff("job-3")
+        tell("req-3", timedOut)
+        val failed = shown()
+        assertTrue(failed is TrackAcquireState.Failed)
+        assertEquals((failed as TrackAcquireState.Failed).message, vm.uiState.value.notice?.message)
+        assertEquals("no row but its own", setOf(key), vm.uiState.value.trackAcquireStates.keys)
+
+        // Asked for again, it hears nothing any more of what was asked before.
+        assertEquals("req-4", ask().first())
+        tell("req-4", FfiAcquireAndPlayStage.Unconfirmed)
+        assertEquals("req-5", ask().first())
+        tell("req-4", timedOut)
+        assertEquals("req-5", (shown() as TrackAcquireState.InFlight).requestId)
+
+        val unlisted = "Navidrome scanned the library after this import and does not list the file"
+        tell("req-5", FfiAcquireAndPlayStage.Failed("index_not_found_after_scan", unlisted, FfiTransferProblem.NOT_LISTED))
+        assertEquals(TrackAcquireState.Failed("Saved, but your library does not show it yet"), shown())
+
+        assertEquals("req-6", ask().first())
+        vm.disconnectSession()
+        waitUntil { vm.uiState.value.trackAcquireStates.isEmpty() }
+        vm.dismissNotice()
+        tell("req-6", FfiAcquireAndPlayStage.Unconfirmed)
+        tell("req-6", timedOut)
+        assertTrue(vm.uiState.value.trackAcquireStates.isEmpty())
         assertNull(vm.uiState.value.notice)
     }
 
@@ -893,37 +987,6 @@ class AcquireAndSyncLifecycleTest {
                 ),
             )
         }
-
-        fun makeItem(
-            id: String,
-            item: String = id,
-            batchId: String? = null,
-            state: FfiTransferState,
-            progress: Double = 0.0,
-            isActive: Boolean = false,
-            needsAttention: Boolean = false,
-        ) = FfiTransferItem(
-            id = id,
-            item = item,
-            source = "peer",
-            backend = "slskd",
-            batchId = batchId,
-            batchLabel = null,
-            title = "Track",
-            artist = "Daft Punk",
-            state = state,
-            progress = progress,
-            speedBps = 0.0,
-            sizeBytes = 1000uL,
-            transferredBytes = 0uL,
-            error = null,
-            skipReason = null,
-            candidateCount = null,
-            canCancel = isActive,
-            needsAttention = needsAttention,
-            isActive = isActive,
-            isWaiting = false,
-        )
 
         val progAlbumItem = makeItem(
             id = "alb-1",

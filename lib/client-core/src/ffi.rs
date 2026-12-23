@@ -3178,6 +3178,7 @@ pub enum FfiAcquireAndPlayStage {
     Failed {
         code: String,
         message: String,
+        problem: FfiTransferProblem,
     },
     /// The end was missed, and the server could not say what became of it.
     Unconfirmed,
@@ -3224,6 +3225,7 @@ impl From<AcquireAndPlayStage> for FfiAcquireAndPlayStage {
                 threshold,
             },
             AcquireAndPlayStage::Failed { failure } => Self::Failed {
+                problem: TransferProblem::of(&failure).into(),
                 code: failure.code.as_str().to_string(),
                 message: failure.message,
             },
