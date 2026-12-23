@@ -1258,7 +1258,7 @@
   "search.checking_folder": "Wird geprüft…",
   "search.folder_missing_short": "Noch kein Musikordner",
   "search.folder_unknown_short": "Musikordner nicht geprüft",
-  "search.download_failed": "Nicht heruntergeladen",
+  "search.download_failed": "Nicht geladen",
   "search.musicbrainz": "MusicBrainz durchsuchen",
   "search.view_transfer": "Transfer anzeigen",
   "search.select_edition_upper": "AUSGABE WÄHLEN",

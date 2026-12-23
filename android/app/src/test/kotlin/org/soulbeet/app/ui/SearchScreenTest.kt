@@ -1,5 +1,6 @@
 package org.soulbeet.app.ui
 
+import android.content.Context
 import android.content.res.Configuration
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -20,6 +21,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
@@ -440,6 +442,7 @@ class SearchScreenTest {
         state = state.copy(searchResults = found(), trackAcquireStates = mapOf(acquireTrackKey(tidal) to failed))
         show(584.dp)
         compose.saveScreen("search-320-$tag")
+        theSecondLineIsWholeInEveryState(app, failed)
         val retry = app.getString(R.string.search_retry_named, tidal.title)
         list.performScrollToNode(hasContentDescription(retry))
         val button = compose.onNodeWithContentDescription(retry).assertIsDisplayed().box()
@@ -459,6 +462,40 @@ class SearchScreenTest {
         assertTrue("$words", words.left >= px(16.dp) && words.right <= px(304.dp) + 1f)
         compose.onNodeWithText(settings).performClick()
         assertEquals("settings", opened.last())
+    }
+
+    /** The row says each thing whole and is as high whatever it says. Leaves it failed. */
+    private fun theSecondLineIsWholeInEveryState(app: Context, failed: TrackAcquireState.Failed) {
+        val choose = TrackAcquireState.NeedsManualChoice("s-1", emptyList(), 0.0, 1.0, askedFor())
+        val states = listOf(
+            app.getString(R.string.search_download_failed) to failed,
+            app.getString(R.string.search_pick_a_source) to choose,
+            app.getString(R.string.search_desktop_downloading) to askedFor(),
+            tidal.artist to null,
+        )
+        val heights = states.map { (line, asked) ->
+            state = state.copy(trackAcquireStates = listOfNotNull(asked?.let { acquireTrackKey(tidal) to it }).toMap())
+            compose.waitForIdle()
+            list.performScrollToNode(hasText(tidal.title))
+            val words = hasText(line) and hasAnySibling(hasText(tidal.title))
+            assertWhole(compose.onNode(words, useUnmergedTree = true), line)
+            compose.onNodeWithText(tidal.title).box().height
+        }
+        assertEquals("$heights", 1, heights.distinct().size)
+        state = state.copy(trackAcquireStates = mapOf(acquireTrackKey(tidal) to failed))
+        compose.waitForIdle()
+    }
+
+    private fun assertWhole(node: SemanticsNodeInteraction, text: String) {
+        val layouts = mutableListOf<TextLayoutResult>()
+        node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val shown = layouts.single()
+        val lines = (0 until shown.lineCount).map { text.substring(shown.getLineStart(it), shown.getLineEnd(it)) }
+        // hasVisualOverflow also says yes to a short text that did not need all the width it was offered.
+        val ellipsized = (0 until shown.lineCount).any { shown.isLineEllipsized(it) }
+        val wider = (0 until shown.lineCount).any { shown.getLineRight(it) > shown.size.width + 1f }
+        assertTrue("$lines is cut", !ellipsized && !wider && !shown.didOverflowHeight && lines.joinToString("") == text)
+        assertTrue("$lines breaks a word", lines.dropLast(1).all { it.last().isWhitespace() })
     }
 
     @Test @Config(sdk = [34], qualifiers = "de-w320dp-h640dp-xhdpi", fontScale = 2f)
