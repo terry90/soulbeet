@@ -207,8 +207,15 @@ impl Opened {
     }
 
     fn ahead(&self, ms: i64) {
-        let ahead_ms = &self.page.ahead_ms;
+        let ahead_ms = &self.page.session.ahead_ms;
         ahead_ms.store(ms, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    async fn queues_all(&mut self) {
+        let view = self.searched().await;
+        (self.server).says(json!(["Enqueued", "Enqueued", "Enqueued"]));
+        self.send_all_of(&view.cards[0].key);
+        assert_eq!(self.answer().await.unwrap().queued, 3);
     }
 
     fn states(&self) -> Vec<FfiPickSongState> {
@@ -427,12 +434,7 @@ async fn a_song_queued_on_its_own_page_is_queued_on_the_album_page_too() {
 async fn a_song_that_failed_later_can_be_sent_again_from_every_page() {
     let session = Arc::new(Session::default());
     let mut opened = open_among(session.clone(), None, &[]).await;
-    let view = opened.searched().await;
-    opened
-        .server
-        .says(json!(["Enqueued", "Enqueued", "Enqueued"]));
-    opened.send_all_of(&view.cards[0].key);
-    assert_eq!(opened.answer().await.unwrap().queued, 3);
+    opened.queues_all().await;
 
     let failed = refused("peer_offline", "other_source")["Failed"].clone();
     let knows = Some(json!(["queued", { "refused": failed }, "undecided"]));
@@ -449,14 +451,35 @@ async fn a_song_that_failed_later_can_be_sent_again_from_every_page() {
 }
 
 #[tokio::test]
+async fn a_new_page_asks_what_became_of_the_songs_of_the_others() {
+    let session = Arc::new(Session::default());
+    let mut opened = open_among(session.clone(), None, &[]).await;
+    opened.queues_all().await;
+    opened.page.comes_into_sight(false);
+
+    opened.ahead(11_000);
+    let new = open_among(session, None, &["archive"]).await;
+    let failed = refused("peer_offline", "other_source")["Failed"].clone();
+    // Its question went out through its own server.
+    *new.server.knows.lock().unwrap() = Some(json!(["queued", "queued", { "refused": failed }]));
+    use FfiPickSongState::{Open, Queued};
+    let is_known = |view: &FfiPickView| {
+        let mut songs = view.cards.iter().flat_map(|card| &card.songs);
+        !view.searching && songs.any(|song| song.state == Open)
+    };
+    new.until(is_known).await;
+    assert_eq!(new.states(), [Queued, Queued, Open]);
+    assert_eq!(
+        opened.states(),
+        [Queued, Queued, Open],
+        "it is the same record"
+    );
+}
+
+#[tokio::test]
 async fn a_change_in_transfers_asks_again_while_a_page_is_in_sight() {
     let mut opened = open(None, &[]).await;
-    let view = opened.searched().await;
-    opened
-        .server
-        .says(json!(["Enqueued", "Enqueued", "Enqueued"]));
-    opened.send_all_of(&view.cards[0].key);
-    assert_eq!(opened.answer().await.unwrap().queued, 3);
+    opened.queues_all().await;
     let questions = opened.server.questions.clone();
     let changes = |ms| {
         opened.transfers.send_replace(TransferSnapshot::default());

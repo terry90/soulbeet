@@ -170,7 +170,10 @@ pub async fn job_record(
 }
 
 /// Any job by `id` without user scoping (for admin diagnostics only).
-pub async fn job_record_by_id(db: &SqlitePool, id: &str) -> Result<Option<JobRecord>, sqlx::Error> {
+pub async fn job_record_by_id(
+    db: &SqlitePool,
+    id: &str,
+) -> Result<Option<JobRecord>, sqlx::Error> {
     let row: Option<JobRow> = sqlx::query_as(&format!("{JOB_SELECT} WHERE j.id = ?"))
         .bind(id)
         .fetch_optional(db)

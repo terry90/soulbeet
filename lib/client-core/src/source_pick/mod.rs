@@ -46,6 +46,9 @@ pub(crate) struct Session {
     looks: Mutex<Looks>,
     record: Mutex<SentRecord>,
     pages: Mutex<Vec<Weak<Controller>>>,
+    /// How far a test is ahead of the time.
+    #[cfg(test)]
+    ahead_ms: std::sync::atomic::AtomicI64,
 }
 
 #[derive(Default)]
@@ -113,9 +116,6 @@ struct Controller {
     in_sight: AtomicBool,
     runtime: Handle,
     listener: Box<dyn SourcePickListener>,
-    /// How far a test is ahead of the time.
-    #[cfg(test)]
-    ahead_ms: std::sync::atomic::AtomicI64,
 }
 
 impl Controller {
@@ -150,8 +150,6 @@ impl Controller {
             in_sight: AtomicBool::new(true),
             runtime: app.runtime,
             listener,
-            #[cfg(test)]
-            ahead_ms: Default::default(),
         });
         this.session.add(&this);
         this.check();
@@ -165,7 +163,7 @@ impl Controller {
     fn now(&self) -> i64 {
         let now = chrono::Utc::now().timestamp_millis();
         #[cfg(test)]
-        let now = now + self.ahead_ms.load(Ordering::Relaxed);
+        let now = now + self.session.ahead_ms.load(Ordering::Relaxed);
         now
     }
 
