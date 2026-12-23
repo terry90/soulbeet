@@ -17,9 +17,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.outlined.Album
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
@@ -28,9 +32,20 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -39,19 +54,22 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.soulbeet.app.AppUiState
+import org.soulbeet.app.CatalogPage
+import org.soulbeet.app.CatalogSlot
 import org.soulbeet.app.R
 import org.soulbeet.app.RemoteAlbumDetailUi
 import org.soulbeet.app.RemoteArtistDetailUi
+import org.soulbeet.app.RemoteSongDetailUi
 import org.soulbeet.app.UiNotice
 import org.soulbeet.app.acquireTrackKey
 import org.soulbeet.app.data.FolderCheck
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.formatFanCount
-import org.soulbeet.app.formatRemoteAlbumMeta
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
@@ -60,11 +78,64 @@ import org.soulbeet.app.ui.components.LoadingSongRow
 import org.soulbeet.app.ui.components.SheetList
 import org.soulbeet.app.ui.components.SongGap
 import org.soulbeet.app.ui.components.SongReach
+import org.soulbeet.app.ui.components.TextTabs
 import org.soulbeet.app.ui.components.WidePage
 import org.soulbeet.app.ui.components.reachesOver
+import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.app.ui.components.sheetSection
 import org.soulbeet.core.FfiOnlineArtistMatch
 import org.soulbeet.core.FfiOnlineTrackMatch
+
+/** The page of the catalog that lies on top. Below it every other one stays as it was left. */
+@Composable
+internal fun CatalogPageSheet(
+    pages: List<CatalogPage>,
+    state: AppUiState,
+    actions: CatalogActions,
+    onBack: () -> Unit,
+    onRetry: () -> Unit,
+    onDismissNotice: () -> Unit = {},
+    pickNotice: @Composable () -> Unit = {},
+) {
+    val left = rememberSaveableStateHolder()
+    val page = pages.lastOrNull() ?: return
+    val below = pages.getOrNull(pages.size - 2)?.name
+    val back = {
+        left.removeState(page.turn)
+        onBack()
+    }
+    key(page.turn) {
+        left.SaveableStateProvider(page.turn) {
+            when (page) {
+                is RemoteAlbumDetailUi ->
+                    RemoteAlbumDetailSheet(page, state, actions, back, onRetry, onDismissNotice, below, pickNotice)
+                is RemoteArtistDetailUi ->
+                    RemoteArtistDetailSheet(page, state, actions, back, onRetry, onDismissNotice, below, pickNotice)
+                is RemoteSongDetailUi ->
+                    RemoteSongSheet(page.song, state, actions, back, onDismissNotice, below, pickNotice)
+            }
+        }
+    }
+}
+
+/** The artist in the head of a page, as the place it was left from. */
+private const val ARTIST = "artist"
+
+/** How a page was left, so that it is the same after what was opened on it. */
+private class PagePlace(val list: LazyListState, val returnedTo: String?, private val opened: (String) -> Unit) {
+    /** What [row] does, which is written down before another page covers this one. */
+    fun actionsOf(row: String, actions: CatalogActions) = actions.leaving { opened(row) }
+}
+
+@Composable
+private fun rememberPagePlace(): PagePlace {
+    val list = rememberLazyListState()
+    var openedBy by rememberSaveable { mutableStateOf<String?>(null) }
+    val returnedTo = remember { openedBy }
+    // Turning the phone later is no way back.
+    LaunchedEffect(Unit) { openedBy = null }
+    return remember(list) { PagePlace(list, returnedTo) { openedBy = it } }
+}
 
 /** An album of the catalog. Opening it only shows it. */
 @Composable
@@ -75,30 +146,33 @@ internal fun RemoteAlbumDetailSheet(
     onDismiss: () -> Unit,
     onRetry: () -> Unit,
     onDismissNotice: () -> Unit = {},
-    onBackToArtist: (() -> Unit)? = null,
+    /** The page it was opened from. */
+    below: String? = null,
     pickNotice: @Composable () -> Unit = {},
 ) {
+    val place = rememberPagePlace()
     val album = detail.album
     val states = rememberCatalogStates(state)
     val slot = states.of(album)
     val artistId = album.artistId?.takeIf { it.isNotBlank() }
         ?: detail.tracks.firstNotNullOfOrNull { song -> song.artistId?.takeIf { it.isNotBlank() } }
-    CatalogSheet(onDismiss, state.notice, onDismissNotice, pickNotice, contentKey = album.provider to album.id) { wide ->
+    CatalogSheet(onDismiss, state.notice, onDismissNotice, pickNotice, place.list) { wide ->
         sheetSection(spacing = 8.dp) {
-            if (onBackToArtist != null && detail.returnToArtist != null) {
-                BackToArtist(detail.returnToArtist.name, onBackToArtist)
-            }
+            below?.let { BackTo(it, onDismiss) }
             CatalogDetailHead(
                 title = album.title,
                 artist = album.artist,
                 imageUrl = album.coverUrl,
-                facts = listOf(formatRemoteAlbumMeta(album), providerName(album.provider)),
+                facts = releaseFacts(album) + listOfNotNull(
+                    album.trackCount?.toInt()?.takeIf { it > 0 }?.let { pluralStringResource(R.plurals.android_plural_tracks, it, it) },
+                ),
                 slot = slot,
                 isAlbum = true,
                 folder = state.folder,
-                onArtist = { actions.openArtistNamed(artistId, album.artist, album.provider) },
+                onArtist = { place.actionsOf(ARTIST, actions).openArtistNamed(artistId, album.artist, album.provider) },
+                artistReturned = place.returnedTo == ARTIST,
                 onSlot = { actions.pressAlbum(album) },
-            ) { AlbumEntries(album, slot, state.folder, actions, onAlbumPage = true) }
+            ) { AlbumEntries(album, slot, state.folder, actions, states.isListed(album), onAlbumPage = true) }
         }
         when {
             detail.isLoading -> loadingSongs(album.trackCount?.toInt(), R.string.android_search_loading_tracklist)
@@ -118,6 +192,7 @@ internal fun RemoteAlbumDetailSheet(
                         actions = actions,
                         wide = wide,
                         number = at + 1,
+                        listed = states.isListed(song),
                     )
                 }
             }
@@ -135,15 +210,19 @@ internal fun RemoteArtistDetailSheet(
     onDismiss: () -> Unit,
     onRetry: () -> Unit,
     onDismissNotice: () -> Unit = {},
+    below: String? = null,
     pickNotice: @Composable () -> Unit = {},
 ) {
+    val place = rememberPagePlace()
+    var kind by rememberSaveable { mutableStateOf<ReleaseKind?>(null) }
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val loaded = detail.detail
     val artist = loaded?.artist ?: detail.artist
     val states = rememberCatalogStates(state)
-    CatalogSheet(onDismiss, state.notice, onDismissNotice, pickNotice, contentKey = artist.provider to artist.id) { wide ->
+    CatalogSheet(onDismiss, state.notice, onDismissNotice, pickNotice, place.list) { wide ->
         sheetSection {
+            below?.let { BackTo(it, onDismiss) }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 RemoteArtwork(
                     imageUrl = artist.pictureUrl,
@@ -163,7 +242,6 @@ internal fun RemoteArtistDetailSheet(
                         text = listOfNotNull(
                             artist.disambiguation?.trim()?.takeIf { it.isNotEmpty() },
                             formatFanCount(artist.fanCount),
-                            providerName(loaded?.provider ?: artist.provider),
                         ).joinToString(" · "),
                         style = type.bodySm,
                         color = colors.textSecondary,
@@ -178,7 +256,10 @@ internal fun RemoteArtistDetailSheet(
                     modifier = Modifier.padding(top = 4.dp),
                 )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    loaded?.others.orEmpty().forEach { OtherArtist(it) { actions.openArtist(it) } }
+                    loaded?.others.orEmpty().forEach { other ->
+                        val row = "other_${other.id}"
+                        OtherArtist(other, returned = place.returnedTo == row) { place.actionsOf(row, actions).openArtist(other) }
+                    }
                 }
             }
         }
@@ -193,18 +274,60 @@ internal fun RemoteArtistDetailSheet(
                     item(key = "songs") {
                         CatalogSubheading(stringResource(R.string.android_search_top_tracks)) { CatalogLegend(state.folder, actions) }
                     }
-                    itemsIndexed(loaded.topTracks, key = { at, song -> "att_${at}_${acquireTrackKey(song)}" }) { _, song ->
-                        CatalogSong(song, states.of(song), state.folder, actions, wide = wide)
+                    itemsIndexed(loaded.topTracks, key = { at, song -> "att_${at}_${acquireTrackKey(song)}" }) { at, song ->
+                        val row = "att_$at"
+                        CatalogSong(
+                            song = song,
+                            slot = states.of(song),
+                            folder = state.folder,
+                            actions = place.actionsOf(row, actions),
+                            wide = wide,
+                            listed = states.isListed(song),
+                            returned = place.returnedTo == row,
+                        )
                     }
                 }
                 if (loaded.albums.isNotEmpty()) {
+                    val kinds = ReleaseKind.entries.filter { one -> loaded.albums.any { ReleaseKind.of(it) == one } }
+                    val chosen = kind?.takeIf { it in kinds }
                     item(key = "albums") {
                         CatalogSubheading(stringResource(R.string.search_albums_eps_singles)) {
-                            if (loaded.topTracks.isEmpty()) CatalogLegend(state.folder, actions, songs = false)
+                            when {
+                                loaded.topTracks.isEmpty() && state.folder != FolderCheck.READY ->
+                                    CatalogLegend(state.folder, actions, songs = false)
+                                !loaded.complete -> Text(
+                                    text = stringResource(R.string.search_releases_incomplete),
+                                    style = type.bodySm,
+                                    color = colors.textMuted,
+                                    textAlign = TextAlign.End,
+                                )
+                            }
                         }
                     }
-                    itemsIndexed(loaded.albums, key = { at, album -> "aal_${at}_${album.id}" }) { _, album ->
-                        CatalogAlbum(album, states.of(album), state.folder, actions)
+                    if (kinds.size > 1) {
+                        item(key = "kinds") {
+                            TextTabs(
+                                tabs = (listOf(null) + kinds).map { one ->
+                                    one to stringResource(one?.tab ?: R.string.android_search_filter_all)
+                                },
+                                selected = chosen,
+                                onSelect = { kind = it },
+                                modifier = Modifier.reachesOver(start = 16.dp, end = 16.dp).padding(bottom = 8.dp),
+                            )
+                        }
+                    }
+                    val shown = loaded.albums.filter { chosen == null || ReleaseKind.of(it) == chosen }
+                    itemsIndexed(shown, key = { at, album -> "aal_${at}_${album.id}" }) { _, album ->
+                        val row = "aal_${album.id}"
+                        CatalogAlbum(
+                            album = album,
+                            slot = states.of(album),
+                            folder = state.folder,
+                            actions = place.actionsOf(row, actions),
+                            ofArtist = true,
+                            listed = states.isListed(album),
+                            returned = place.returnedTo == row,
+                        )
                     }
                 }
             }
@@ -220,11 +343,15 @@ internal fun RemoteSongSheet(
     actions: CatalogActions,
     onDismiss: () -> Unit,
     onDismissNotice: () -> Unit = {},
+    below: String? = null,
     pickNotice: @Composable () -> Unit = {},
 ) {
-    val slot = rememberCatalogStates(state).of(song)
-    CatalogSheet(onDismiss, state.notice, onDismissNotice, pickNotice, contentKey = song.id) {
-        sheetSection(spacing = 8.dp) {
+    val place = rememberPagePlace()
+    val states = rememberCatalogStates(state)
+    val slot = states.of(song)
+    CatalogSheet(onDismiss, state.notice, onDismissNotice, pickNotice, place.list) {
+        sheetSection(spacing = 0.dp) {
+            below?.let { BackTo(it, onDismiss) }
             CatalogDetailHead(
                 title = song.title,
                 artist = song.artist,
@@ -234,15 +361,15 @@ internal fun RemoteSongSheet(
                     song.album,
                     song.year?.toString(),
                     song.durationSecs.toLong().takeIf { it > 0L }?.let(FormattingUtils::formatDurationSecs),
-                    providerName(song.provider),
                 ),
                 slot = slot,
                 isAlbum = false,
                 folder = state.folder,
-                onArtist = { actions.openArtistNamed(song.artistId, song.artist, song.provider) },
+                onArtist = { place.actionsOf(ARTIST, actions).openArtistNamed(song.artistId, song.artist, song.provider) },
+                artistReturned = place.returnedTo == ARTIST,
                 onSlot = { actions.pressSong(song) },
-            ) { SongEntries(song, slot, state.folder, actions, onAlbumPage = false) }
-            Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.CenterEnd) {
+            ) { SongEntries(song, slot, state.folder, actions, states.isListed(song), onAlbumPage = false) }
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
                 CatalogLegend(state.folder, actions)
             }
         }
@@ -256,7 +383,7 @@ private fun CatalogSheet(
     notice: UiNotice?,
     onDismissNotice: () -> Unit,
     pickNotice: @Composable () -> Unit,
-    contentKey: Any,
+    place: LazyListState,
     content: LazyListScope.(wide: Boolean) -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
@@ -271,13 +398,13 @@ private fun CatalogSheet(
         pickNotice()
         BoxWithConstraints {
             val wide = maxWidth >= WidePage
-            SheetList(rowSpacing = SongGap, contentKey = contentKey) { content(wide) }
+            SheetList(rowSpacing = SongGap, place = place) { content(wide) }
         }
     }
 }
 
 @Composable
-private fun BackToArtist(name: String, onBack: () -> Unit) {
+private fun BackTo(name: String, onBack: () -> Unit) {
     val colors = LocalSoulbeetColors.current
     Row(
         modifier = Modifier
@@ -311,6 +438,7 @@ private fun CatalogDetailHead(
     isAlbum: Boolean,
     folder: FolderCheck,
     onArtist: () -> Unit,
+    artistReturned: Boolean,
     onSlot: () -> Unit,
     entries: @Composable ColumnScope.() -> Unit,
 ) {
@@ -323,7 +451,7 @@ private fun CatalogDetailHead(
                 fallbackTitle = title,
                 size = 64.dp,
                 shape = SoulbeetShapes.sm,
-                preferMusicIcon = true,
+                fallback = if (isAlbum) Icons.Outlined.Album else Icons.Filled.MusicNote,
             )
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
@@ -335,27 +463,33 @@ private fun CatalogDetailHead(
                 )
                 if (artist.isNotBlank()) {
                     val open = stringResource(R.string.android_search_open_artist_cd)
+                    val focus = remember { FocusRequester() }
+                    LaunchedEffect(Unit) { if (artistReturned) focus.requestFocusIfPresent() }
                     Box(
                         contentAlignment = Alignment.CenterStart,
                         modifier = Modifier
                             .reachesOver(vertical = 14.dp)
                             .clip(SoulbeetShapes.xs)
+                            .focusRequester(focus)
                             .clickable(role = Role.Button, onClickLabel = open, onClick = onArtist)
                             .heightIn(min = 48.dp),
                     ) {
                         Text(
                             text = artist,
                             style = type.body.copy(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
-                            color = colors.leafText,
+                            color = colors.textSecondary,
                         )
                     }
                 }
-                SlotNote(slot) {
+                SlotNote(slot, folder == FolderCheck.READY) {
                     Text(
                         text = facts.mapNotNull { fact -> fact?.trim()?.takeIf { it.isNotEmpty() } }.joinToString(" · "),
                         style = type.bodySm,
                         color = colors.textSecondary,
                     )
+                }
+                (slot as? CatalogSlot.Failed)?.reason?.let {
+                    Text(text = it, style = type.bodySm, color = colors.textSecondary)
                 }
             }
             Spacer(Modifier.width(8.dp))
@@ -366,14 +500,16 @@ private fun CatalogDetailHead(
 }
 
 @Composable
-private fun OtherArtist(artist: FfiOnlineArtistMatch, onOpen: () -> Unit) {
+private fun OtherArtist(artist: FfiOnlineArtistMatch, returned: Boolean, onOpen: () -> Unit) {
     val colors = LocalSoulbeetColors.current
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { if (returned) focus.requestFocusIfPresent() }
     val about = artist.disambiguation?.trim()?.takeIf { it.isNotEmpty() }
     OutlinedButton(
         onClick = onOpen,
         shape = SoulbeetShapes.sm,
         border = BorderStroke(1.dp, colors.borderDefault),
-        modifier = Modifier.heightIn(min = 48.dp),
+        modifier = Modifier.focusRequester(focus).heightIn(min = 48.dp),
     ) {
         Text(
             text = if (about == null) artist.name else "${artist.name} ($about)",

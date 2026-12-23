@@ -19,7 +19,6 @@ import okio.Buffer
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -39,6 +38,11 @@ import org.soulbeet.core.FfiTrack
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
+import org.soulbeet.core.FfiDownloadRefusal
+import org.soulbeet.core.FfiException
+import org.soulbeet.core.FfiStanding
+import org.soulbeet.core.FfiTransferProblem
+import org.soulbeet.core.FfiTransferSnapshot
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -102,26 +106,41 @@ class CatalogDownloadsViewModelTest {
 
     private fun downloads() = asked.count { it == ACQUIRE }
 
-    private fun MainViewModel.slot() = uiState.value.effectiveTrackAcquireState(song)
+    private fun MainViewModel.slot() = uiState.value.trackAcquireStates[acquireTrackKey(song)]
 
     private fun TestScope.accepted(vm: MainViewModel) = waitFor("the answer") {
         (vm.slot() as? TrackAcquireState.InFlight)?.requestId == "req-1"
     }
 
-    private fun arrives(songId: String) = FfiAcquireAndPlayEvent(
-        requestId = "req-1", artist = song.artist, title = song.title, recordingMbid = null,
-        stage = FfiAcquireAndPlayStage.Ready(
+    private fun says(stage: FfiAcquireAndPlayStage) = FfiAcquireAndPlayEvent(
+        requestId = "req-1", artist = song.artist, title = song.title, recordingMbid = null, stage = stage,
+    )
+
+    private fun arrives(songId: String) = says(
+        FfiAcquireAndPlayStage.Ready(
             navidromeSongId = songId, codec = "FLAC", isLossy = false, alreadyOwned = false, backendId = "slskd",
         ),
     )
+
+    private val lost = FfiAcquireAndPlayStage.Failed(
+        code = "transfer_timed_out", message = "raw words", problem = FfiTransferProblem.TOOK_TOO_LONG,
+    )
+
+    private fun MainViewModel.albumSlot() = uiState.value.catalog.of(album)
+
+    /** What the server says of its files comes with every list. */
+    private fun MainViewModel.lists(list: FfiTransferSnapshot) {
+        updateUiStateForTest { it.copy(transferSnapshot = list) }
+        reconcileAcquisitionsFromTransferSnapshot(list)
+    }
 
     @Test
     fun lookingAtTheCatalogDownloadsNothing() = runTest(main) {
         val vm = viewModel()
         vm.openRemoteTrack(song)
-        assertEquals("its album", album.id, vm.uiState.value.remoteAlbumDetail?.album?.id)
+        assertEquals("its album", album.id, (vm.uiState.value.catalogPages.last() as RemoteAlbumDetailUi).album.id)
         vm.openRemoteTrack(song.copy(albumId = null))
-        assertNotNull("a song without an album has a page of its own", vm.uiState.value.remoteSongDetail)
+        assertTrue("a song without an album has a page of its own", vm.uiState.value.catalogPages.last() is RemoteSongDetailUi)
         vm.openRemoteArtistNamed("artist", song.artist, song.provider)
         vm.openRemoteAlbum(album)
         vm.openDownloadOptions(song)
@@ -184,6 +203,171 @@ class CatalogDownloadsViewModelTest {
         vm.pressRemoteTrack(song)
         waitFor("the triangle did nothing") { vm.musicChoice() != before }
         assertEquals(2, downloads())
+    }
+
+    /** Its file was lost, the server went on, and a second press asked for the same song. */
+    @Test
+    fun aSongThatWasAskedForWithPlayStillPlaysAfterItWasLost() = runTest(main) {
+        val vm = viewModel()
+        val before = vm.musicChoice()
+        vm.pressRemoteTrack(song)
+        accepted(vm)
+        vm.lists(transferList(requests = mapOf("j-1" to FfiStanding.Failed(FfiTransferProblem.SOURCE_OFFLINE))))
+        assertEquals("The source went offline", (vm.slot() as TrackAcquireState.Failed).message)
+        vm.onAcquireAndPlayEvent(says(lost))
+        assertEquals("The source took too long", (vm.slot() as TrackAcquireState.Failed).message)
+        vm.pressRemoteTrack(song)
+        waitFor("the second request") { downloads() == 2 }
+        accepted(vm)
+        assertEquals(listOf(true, true), requests.map { it.opt("play_now") })
+        vm.onAcquireAndPlayEvent(arrives("s-1"))
+        waitFor("it never played") { vm.musicChoice() != before }
+    }
+
+    @Test
+    fun theServerMayFindItAfterAFileWasLost() = runTest(main) {
+        val vm = viewModel()
+        val before = vm.musicChoice()
+        vm.pressRemoteTrack(song)
+        accepted(vm)
+        vm.lists(transferList(requests = mapOf("j-1" to FfiStanding.Failed(FfiTransferProblem.SOURCE_OFFLINE))))
+        vm.onAcquireAndPlayEvent(arrives("s-1"))
+        waitFor("it never played") { vm.musicChoice() != before }
+        assertEquals(TrackAcquireState.InLibrary("s-1"), vm.slot())
+    }
+
+    @Test
+    fun aSongThatWasThereAlreadyPlaysOrIsNamed() = runTest(main) {
+        val vm = viewModel()
+        answers[ACQUIRE] = """{"request_id": "", "status": {"kind": "already_owned", "navidrome_song_id": "s-1"}}"""
+        val before = vm.musicChoice()
+        vm.getRemoteTrack(song, play = false)
+        waitFor("the answer") { vm.slot() is TrackAcquireState.InLibrary }
+        testScheduler.advanceUntilIdle()
+        assertEquals(before, vm.musicChoice())
+        assertEquals("Tidal Memory is already in your library", vm.uiState.value.notice?.message)
+        vm.updateUiStateForTest { it.copy(trackAcquireStates = emptyMap(), ownedRemoteTrackIds = emptyMap(), notice = null) }
+        vm.getRemoteTrack(song, play = true)
+        waitFor("it never played") { vm.musicChoice() != before }
+    }
+
+    @Test
+    fun aRefusalIsToldInWordsForTheListener() = runTest(main) {
+        val vm = viewModel()
+        answers.remove(ACQUIRE)
+        core.songRefusal = FfiDownloadRefusal("search_no_results", FfiTransferProblem.NOT_FOUND)
+        vm.pressRemoteTrack(song)
+        waitFor("the failure") { vm.slot() is TrackAcquireState.Failed }
+        core.albumRefusal = FfiException.DownloadRefused("search_no_results", FfiTransferProblem.NOT_FOUND)
+        vm.pressRemoteAlbum(album)
+        waitFor("the failure") { vm.albumSlot() is CatalogSlot.Failed }
+        assertEquals(CatalogSlot.Failed("No source has this song"), vm.uiState.value.catalog.of(song))
+        assertEquals(CatalogSlot.Failed("No matching files were found."), vm.albumSlot())
+    }
+
+    @Test
+    fun anAlbumWhoseLastMessageWasLostIsFreeAfterTheNextList() = runTest(main) {
+        val vm = viewModel()
+        vm.lists(transferList(lists = 1u))
+        vm.pressRemoteAlbum(album)
+        testScheduler.advanceUntilIdle()
+        vm.lists(transferList(lists = 1u))
+        assertEquals("the server still looks for it", CatalogSlot.Getting(), vm.albumSlot())
+        vm.pressRemoteAlbum(album)
+        testScheduler.advanceUntilIdle()
+        assertEquals(1, core.askedAlbums.size)
+        // The connection was gone, and a new one began with a new list.
+        vm.lists(transferList(lists = 2u))
+        assertEquals(CatalogSlot.Get, vm.albumSlot())
+        vm.pressRemoteAlbum(album)
+        vm.pressRemoteAlbum(album)
+        testScheduler.advanceUntilIdle()
+        assertEquals("a press asks once more", 2, core.askedAlbums.size)
+    }
+
+    @Test
+    fun afterANewListItsFilesSayWhatBecameOfAnAlbum() = runTest(main) {
+        val vm = viewModel()
+        vm.pressRemoteAlbum(album)
+        testScheduler.advanceUntilIdle()
+        val batch = "batch-${album.id}"
+        fun files(lists: UInt, standing: FfiStanding) = vm.lists(transferList(lists, requests = mapOf(batch to standing)))
+        files(2u, FfiStanding.Getting(40u))
+        assertEquals(CatalogSlot.Getting(40), vm.albumSlot())
+        files(2u, FfiStanding.Ready)
+        assertEquals("what has come can play", CatalogSlot.Ready, vm.albumSlot())
+        vm.updateUiStateForTest { it.copy(albumDownloadStates = emptyMap(), transferSnapshot = null) }
+        vm.pressRemoteAlbum(album)
+        testScheduler.advanceUntilIdle()
+        files(3u, FfiStanding.Failed(FfiTransferProblem.SOURCE_OFFLINE))
+        assertEquals(CatalogSlot.Failed("The source went offline"), vm.albumSlot())
+    }
+
+    @Test
+    fun whatWasAskedForElsewhereIsNotAskedForAgain() = runTest(main) {
+        val vm = viewModel()
+        val getting = FfiStanding.Getting(12u)
+        vm.lists(transferList(songs = mapOf(song.nameKey!! to getting), albums = mapOf(album.nameKey!! to getting)))
+        vm.pressRemoteTrack(song)
+        vm.pressRemoteAlbum(album)
+        testScheduler.advanceUntilIdle()
+        assertEquals(0, downloads())
+        assertEquals(emptyList<String>(), core.askedAlbums)
+        assertEquals(CatalogSlot.Getting(12), vm.albumSlot())
+    }
+
+    @Test
+    fun offlineOnlyLetsGoOfWhatWasAskedFor() = runTest(main) {
+        val vm = viewModel()
+        vm.pressRemoteTrack(song)
+        vm.pressRemoteAlbum(album)
+        accepted(vm)
+        val change = vm.toggleOfflineOnly()
+        waitFor("Offline Only") { change.isCompleted }
+        assertTrue(vm.uiState.value.config.offlineOnly)
+        assertEquals(emptyMap<String, Any>(), vm.uiState.value.trackAcquireStates)
+        assertEquals(emptyMap<String, Any>(), vm.uiState.value.albumDownloadStates)
+        val before = vm.musicChoice()
+        vm.onAcquireAndPlayEvent(arrives("s-1"))
+        testScheduler.advanceUntilIdle()
+        assertEquals("nothing starts to play by itself", before, vm.musicChoice())
+        vm.pressRemoteAlbum(album)
+        assertEquals("No download starts", 1, core.askedAlbums.size)
+    }
+
+    @Test
+    fun theFolderIsAskedForWhereverAPageOfTheCatalogOpens() = runTest(main) {
+        val vm = viewModel()
+        answers[FOLDER] = "null"
+        vm.selectTab(AppTab.HOME)
+        testScheduler.advanceUntilIdle()
+        assertEquals("Home does not need it", 0, asked.count { it == FOLDER })
+        vm.openRemoteAlbum(album)
+        waitFor("the folder") { vm.uiState.value.folder == FolderCheck.MISSING }
+        answers[FOLDER] = """{"id": "f1", "name": "Mine", "path": "/music"}"""
+        vm.checkFolder()
+        waitFor("Try Again") { vm.uiState.value.folder == FolderCheck.READY }
+        assertEquals(AppTab.HOME, vm.uiState.value.selectedTab)
+    }
+
+    @Test
+    fun everyPageLeadsBackToTheOneItWasOpenedFrom() = runTest(main) {
+        val vm = viewModel()
+        val names = { vm.uiState.value.catalogPages.map { it.name } }
+        val artist = catalogArtist(song.artist)
+        vm.openRemoteArtist(artist)
+        vm.openRemoteAlbum(album)
+        assertEquals(listOf(artist.name, album.title), names())
+        // Its artist is the page below.
+        vm.openRemoteArtistNamed(artist.id, artist.name, artist.provider)
+        assertEquals(listOf(artist.name), names())
+        vm.openRemoteAlbum(album)
+        vm.openRemoteArtistNamed("another", "Hollow Pines", artist.provider)
+        assertEquals(listOf(artist.name, album.title, "Hollow Pines"), names())
+        repeat(2) { vm.closeCatalogPage() }
+        assertEquals(listOf(artist.name), names())
+        vm.closeCatalogPage()
+        assertEquals(emptyList<String>(), names())
     }
 
     @Test

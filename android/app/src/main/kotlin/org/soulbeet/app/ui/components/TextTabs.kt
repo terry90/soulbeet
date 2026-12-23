@@ -1,5 +1,6 @@
 package org.soulbeet.app.ui.components
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,8 +19,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
@@ -45,6 +52,33 @@ private object SpreadOut : Arrangement.Horizontal {
     ) = with(Arrangement.SpaceBetween) { arrange(totalSize, sizes, layoutDirection, outPositions) }
 }
 
+/** The row goes on at an edge where its words fade. */
+private fun Modifier.softEdges(scroll: ScrollState, width: Dp): Modifier = this
+    .graphicsLayer {
+        val goesOn = scroll.canScrollBackward || scroll.canScrollForward
+        compositingStrategy = if (goesOn) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+    }
+    .drawWithContent {
+        drawContent()
+        val edge = width.toPx()
+        if (scroll.canScrollBackward) {
+            drawRect(
+                Brush.horizontalGradient(listOf(Color.Transparent, Color.Black), startX = 0f, endX = edge),
+                blendMode = BlendMode.DstIn,
+            )
+        }
+        if (scroll.canScrollForward) {
+            drawRect(
+                Brush.horizontalGradient(
+                    listOf(Color.Black, Color.Transparent),
+                    startX = size.width - edge,
+                    endX = size.width,
+                ),
+                blendMode = BlendMode.DstIn,
+            )
+        }
+    }
+
 /**
  * Words on a line, the chosen one with its part of the line in the accent. It is as wide as the
  * page, [margin] included, so words that need more room than there is slide out at its edges.
@@ -60,6 +94,7 @@ internal fun <T> TextTabs(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val accent = colors.accentSolid
+    val scroll = rememberScrollState()
     BoxWithConstraints(modifier.fillMaxWidth()) {
         HorizontalDivider(
             color = colors.borderSubtle,
@@ -68,7 +103,8 @@ internal fun <T> TextTabs(
         Row(
             horizontalArrangement = if (maxWidth < WidePage) SpreadOut else Arrangement.spacedBy(36.dp),
             modifier = Modifier
-                .horizontalScroll(rememberScrollState())
+                .softEdges(scroll, margin * 2)
+                .horizontalScroll(scroll)
                 .widthIn(min = maxWidth)
                 .padding(horizontal = margin)
                 .selectableGroup(),

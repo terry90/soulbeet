@@ -1,5 +1,6 @@
 package org.soulbeet.app.ui.screens
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -20,11 +21,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Album
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -36,11 +39,14 @@ import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
@@ -58,10 +64,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import org.soulbeet.app.AlbumDownloadState
 import org.soulbeet.app.AppUiState
+import org.soulbeet.app.CatalogSlot
+import org.soulbeet.app.CatalogStates
 import org.soulbeet.app.R
-import org.soulbeet.app.TrackAcquireState
 import org.soulbeet.app.data.FolderCheck
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.formatReleaseYear
@@ -72,7 +78,6 @@ import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.CloudPlay
 import org.soulbeet.app.ui.components.DotsMenu
 import org.soulbeet.app.ui.components.MenuEntry
-import org.soulbeet.app.ui.components.MenuTitle
 import org.soulbeet.app.ui.components.PressPlace
 import org.soulbeet.app.ui.components.SeamLightBar
 import org.soulbeet.app.ui.components.SongGap
@@ -80,6 +85,7 @@ import org.soulbeet.app.ui.components.SongHeight
 import org.soulbeet.app.ui.components.SongReach
 import org.soulbeet.app.ui.components.TrackIndexCell
 import org.soulbeet.app.ui.components.reachesOver
+import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.app.ui.components.songRow
 import org.soulbeet.core.FfiOnlineAlbumMatch
 import org.soulbeet.core.FfiOnlineArtistMatch
@@ -87,56 +93,10 @@ import org.soulbeet.core.FfiOnlineTrackMatch
 import java.util.Locale
 import org.soulbeet.media.R as MediaR
 
-/** What stands in the action slot of a row of the catalog. */
-internal sealed interface CatalogSlot {
-    /** A cloud for a song, an arrow for an album. */
-    data object Get : CatalogSlot
-
-    data class Getting(val percent: Int? = null) : CatalogSlot
-
-    /** Several sources were found and none is clearly the right one. */
-    data object Choose : CatalogSlot
-
-    data class Failed(val reason: String? = null) : CatalogSlot
-
-    /** It is in the library now. */
-    data object Ready : CatalogSlot
-}
-
-/** Puts together what the app knows of its downloads, so a song has one state wherever it is shown. */
-internal class CatalogStates(private val state: AppUiState) {
-    // A song may come with its album or from a page of sources, without a request of its own.
-    private val coming by lazy(LazyThreadSafetyMode.NONE) {
-        state.transferSnapshot?.items.orEmpty().filter { it.isActive }.associateBy { songToken(it.artist, it.title) }
-    }
-
-    fun of(song: FfiOnlineTrackMatch): CatalogSlot = when (val known = state.effectiveTrackAcquireState(song)) {
-        is TrackAcquireState.InFlight -> CatalogSlot.Getting(known.percent)
-        is TrackAcquireState.InLibrary -> CatalogSlot.Ready
-        is TrackAcquireState.NeedsManualChoice -> CatalogSlot.Choose
-        is TrackAcquireState.Failed -> CatalogSlot.Failed(known.message)
-        null -> coming[songToken(song.artist, song.title)]
-            ?.let { CatalogSlot.Getting(it.progress.toInt().takeIf { percent -> percent in 1..99 }) }
-            ?: CatalogSlot.Get
-    }
-
-    fun of(album: FfiOnlineAlbumMatch): CatalogSlot = when (val known = state.effectiveAlbumDownloadState(album)) {
-        is AlbumDownloadState.InFlight ->
-            CatalogSlot.Getting(known.progress?.toInt()?.takeIf { percent -> percent in 1..99 })
-        is AlbumDownloadState.InLibrary -> CatalogSlot.Ready
-        is AlbumDownloadState.NeedsManualChoice -> CatalogSlot.Choose
-        is AlbumDownloadState.Failed -> CatalogSlot.Failed(known.message)
-        null -> CatalogSlot.Get
-    }
-
-    private fun songToken(artist: String, title: String) =
-        normalizeOwnershipToken(artist) to normalizeOwnershipToken(title)
-}
-
 @Composable
 internal fun rememberCatalogStates(state: AppUiState): CatalogStates = remember(
     state.transferSnapshot, state.trackAcquireStates, state.albumDownloadStates, state.ownedRemoteTrackIds, state.albums,
-) { CatalogStates(state) }
+) { state.catalog }
 
 /**
  * What the rows and sheets of the catalog can do. Only a press on the slot and the entries named
@@ -150,6 +110,7 @@ internal class CatalogActions(
     val getAlbum: (FfiOnlineAlbumMatch) -> Unit = {},
     val chooseSong: (FfiOnlineTrackMatch) -> Unit = {},
     val chooseAlbum: (FfiOnlineAlbumMatch) -> Unit = {},
+    val chooseEdition: (FfiOnlineAlbumMatch) -> Unit = {},
     val openSong: (FfiOnlineTrackMatch) -> Unit = {},
     val openAlbum: (FfiOnlineAlbumMatch) -> Unit = {},
     val openArtist: (FfiOnlineArtistMatch) -> Unit = {},
@@ -158,7 +119,50 @@ internal class CatalogActions(
     val viewTransfers: () -> Unit = {},
     val checkFolder: () -> Unit = {},
     val openFolderSettings: () -> Unit = {},
-)
+) {
+    /** The same, where [leave] hears first that another page covers this one. */
+    fun leaving(leave: () -> Unit) = CatalogActions(
+        pressSong, pressAlbum, getSong, getAlbum, chooseSong, chooseAlbum, chooseEdition,
+        openSong = { leave(); openSong(it) },
+        openAlbum = { leave(); openAlbum(it) },
+        openArtist = { leave(); openArtist(it) },
+        openArtistNamed = { id, name, provider -> leave(); openArtistNamed(id, name, provider) },
+        viewTransfers, checkFolder, openFolderSettings,
+    )
+}
+
+/** The kinds of release that have a tab on the page of an artist. */
+internal enum class ReleaseKind(@StringRes val tab: Int) {
+    ALBUM(R.string.android_library_cat_albums),
+    EP(R.string.search_desktop_eps),
+    SINGLE(R.string.search_desktop_singles),
+    ;
+
+    companion object {
+        fun of(album: FfiOnlineAlbumMatch): ReleaseKind =
+            album.releaseTypes.firstNotNullOfOrNull { type -> entries.find { it.name.equals(type.trim(), ignoreCase = true) } }
+                ?: ALBUM
+    }
+}
+
+/** What the catalog calls a release, in the language of the listener where it is a common kind. */
+@Composable
+private fun releaseWord(type: String): String = when (type.lowercase(Locale.ROOT)) {
+    "album" -> stringResource(R.string.search_release_album)
+    "ep" -> stringResource(R.string.search_release_ep)
+    "single" -> stringResource(R.string.search_release_single)
+    "compilation" -> stringResource(R.string.search_release_compilation)
+    "live" -> stringResource(R.string.search_release_live)
+    "remix" -> stringResource(R.string.search_release_remix)
+    "soundtrack" -> stringResource(R.string.search_release_soundtrack)
+    else -> type
+}
+
+/** Year and kind of a release. */
+@Composable
+internal fun releaseFacts(album: FfiOnlineAlbumMatch): List<String> =
+    listOfNotNull(formatReleaseYear(album.releaseDate)) +
+        album.releaseTypes.map { it.trim() }.filter { it.isNotEmpty() }.map { releaseWord(it) }.distinct()
 
 internal const val MUSICBRAINZ = "musicbrainz"
 
@@ -275,6 +279,8 @@ internal fun CatalogSong(
     modifier: Modifier = Modifier,
     wide: Boolean = false,
     number: Int? = null,
+    listed: Boolean = false,
+    returned: Boolean = false,
 ) {
     val variant = song.variantLabel?.trim()?.takeIf {
         it.isNotEmpty() && normalizeOwnershipToken(it) !in normalizeOwnershipToken(song.title)
@@ -292,9 +298,11 @@ internal fun CatalogSong(
         onSlot = { actions.pressSong(song) },
         length = song.durationSecs.toLong().takeIf { wide && it > 0L }?.let(FormattingUtils::formatDurationSecs),
         number = number,
+        returned = returned,
+        openLabel = stringResource(R.string.search_see_album).takeIf { !song.albumId.isNullOrBlank() },
         modifier = modifier,
     ) {
-        SongEntries(song, slot, folder, actions, onAlbumPage = number != null)
+        SongEntries(song, slot, folder, actions, listed, onAlbumPage = number != null)
     }
 }
 
@@ -305,20 +313,27 @@ internal fun CatalogAlbum(
     folder: FolderCheck,
     actions: CatalogActions,
     modifier: Modifier = Modifier,
+    /** The page is the one of its artist, so the row says what kind of release it is. */
+    ofArtist: Boolean = false,
+    listed: Boolean = false,
+    returned: Boolean = false,
 ) {
     CatalogRow(
         title = album.title,
         artist = album.artist,
-        line = listOfNotNull(album.artist, formatReleaseYear(album.releaseDate)).joinToString(" · "),
+        line = (if (ofArtist) releaseFacts(album) else listOfNotNull(album.artist, formatReleaseYear(album.releaseDate)))
+            .joinToString(" · "),
         imageUrl = album.coverUrl,
         slot = slot,
         isAlbum = true,
         canDownload = folder == FolderCheck.READY,
         onOpen = { actions.openAlbum(album) },
         onSlot = { actions.pressAlbum(album) },
+        returned = returned,
+        openLabel = stringResource(R.string.search_see_album),
         modifier = modifier,
     ) {
-        AlbumEntries(album, slot, folder, actions, onAlbumPage = false)
+        AlbumEntries(album, slot, folder, actions, listed, onAlbumPage = false)
     }
 }
 
@@ -329,10 +344,11 @@ internal fun ColumnScope.SongEntries(
     slot: CatalogSlot,
     folder: FolderCheck,
     actions: CatalogActions,
+    listed: Boolean,
     onAlbumPage: Boolean,
 ) {
     val held = slot is CatalogSlot.Getting || folder != FolderCheck.READY
-    TransferEntry(slot, actions)
+    TransferEntry(slot, listed, actions)
     if (slot != CatalogSlot.Ready) {
         MenuEntry(
             icon = CloudPlay,
@@ -361,9 +377,10 @@ internal fun ColumnScope.AlbumEntries(
     slot: CatalogSlot,
     folder: FolderCheck,
     actions: CatalogActions,
+    listed: Boolean,
     onAlbumPage: Boolean,
 ) {
-    TransferEntry(slot, actions)
+    TransferEntry(slot, listed, actions)
     if (slot != CatalogSlot.Ready) {
         MenuEntry(
             icon = Icons.Outlined.Download,
@@ -374,16 +391,32 @@ internal fun ColumnScope.AlbumEntries(
         )
     }
     MenuEntry(Icons.Filled.Tune, stringResource(R.string.search_pick_a_source), { actions.chooseAlbum(album) })
+    if (onAlbumPage || !album.mbid.isNullOrBlank()) {
+        MenuEntry(
+            icon = Icons.Outlined.LibraryMusic,
+            label = stringResource(R.string.search_choose_edition_aria),
+            onClick = { actions.chooseEdition(album) },
+        )
+    }
     if (!onAlbumPage) {
         MenuEntry(Icons.Outlined.Album, stringResource(R.string.search_see_album), { actions.openAlbum(album) })
     }
 }
 
-/** Why it failed, and the way to its transfer. */
+/** Why it failed, and the way to its transfer when there is one. */
 @Composable
-private fun TransferEntry(slot: CatalogSlot, actions: CatalogActions) {
-    if (slot is CatalogSlot.Failed) slot.reason?.let { MenuTitle(it) }
-    if (slot is CatalogSlot.Getting || slot is CatalogSlot.Failed) {
+private fun TransferEntry(slot: CatalogSlot, listed: Boolean, actions: CatalogActions) {
+    if (slot is CatalogSlot.Failed) {
+        slot.reason?.let {
+            Text(
+                text = it,
+                style = LocalSoulbeetTypography.current.bodySm.copy(fontSize = 13.sp, lineHeight = 18.sp),
+                color = LocalSoulbeetColors.current.gold,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            )
+        }
+    }
+    if (listed && (slot is CatalogSlot.Getting || slot is CatalogSlot.Failed)) {
         MenuEntry(Icons.Filled.CloudDownload, stringResource(R.string.search_view_transfer), actions.viewTransfers)
     }
 }
@@ -407,11 +440,17 @@ private fun CatalogRow(
     modifier: Modifier = Modifier,
     length: String? = null,
     number: Int? = null,
+    /** The listener comes back from the page it opened, so the page is where it was. */
+    returned: Boolean = false,
+    openLabel: String? = null,
     entries: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val touches = remember { MutableInteractionSource() }
+    val focus = remember { FocusRequester() }
+    // Only what is there when the page comes back takes the focus.
+    LaunchedEffect(Unit) { if (returned) focus.requestFocusIfPresent() }
     Box(modifier.songRow(SongGap, last = false).fillMaxWidth()) {
         // The surface is a layer of its own, so it does not cut off the dots that reach past it.
         Box(Modifier.matchParentSize().clip(SoulbeetShapes.sm).indication(touches, LocalIndication.current))
@@ -422,19 +461,26 @@ private fun CatalogRow(
                 .heightIn(min = SongHeight)
                 .then(
                     if (onOpen == null) Modifier
-                    else Modifier.clickable(interactionSource = touches, indication = null, onClick = onOpen),
+                    else Modifier
+                        .focusRequester(focus)
+                        .clickable(
+                            interactionSource = touches,
+                            indication = null,
+                            onClickLabel = openLabel,
+                            onClick = onOpen,
+                        ),
                 )
                 .padding(horizontal = SongReach, vertical = 8.dp),
         ) {
             if (number != null) {
-                TrackIndexCell(number)
+                TrackIndexCell(number, onMargin = true)
             } else {
                 RemoteArtwork(
                     imageUrl = imageUrl,
                     fallbackTitle = title,
                     size = 44.dp,
                     shape = SoulbeetShapes.sm,
-                    preferMusicIcon = true,
+                    fallback = if (isAlbum) Icons.Outlined.Album else Icons.Filled.MusicNote,
                 )
             }
             Spacer(Modifier.width(12.dp))
@@ -444,7 +490,7 @@ private fun CatalogRow(
                     style = type.body,
                     color = colors.textPrimary,
                 )
-                SlotNote(slot) {
+                SlotNote(slot, canDownload) {
                     Text(
                         text = line,
                         style = type.bodySm,
@@ -481,6 +527,7 @@ internal fun SlotAndDots(
             label = stringResource(R.string.android_common_more_options_item_cd, title),
             title = title,
             subtitle = artist,
+            named = true,
             tint = LocalSoulbeetColors.current.textMuted,
             dotsToEnd = 16.dp,
             content = entries,
@@ -507,11 +554,11 @@ private fun CatalogSlotButton(
     val name = when (slot) {
         CatalogSlot.Get ->
             stringResource(if (isAlbum) R.string.search_download_named else R.string.search_download_play_song, title)
-        is CatalogSlot.Getting ->
-            listOfNotNull(stringResource(R.string.search_downloading_named, title), slot.percent?.let { "$it%" })
-                .joinToString(", ")
-        CatalogSlot.Choose -> "${stringResource(R.string.search_pick_a_source)}: $title"
-        is CatalogSlot.Failed -> "${stringResource(R.string.android_common_retry)}: $title"
+        is CatalogSlot.Getting -> slot.percent
+            ?.let { stringResource(R.string.search_downloading_named_percent, title, it.toString()) }
+            ?: stringResource(R.string.search_downloading_named, title)
+        CatalogSlot.Choose -> stringResource(R.string.search_choose_source_named, title)
+        is CatalogSlot.Failed -> stringResource(R.string.search_retry_named, title)
         CatalogSlot.Ready -> stringResource(R.string.player_play_track_aria, title)
     }
     // A long press says what it does without doing it.
@@ -566,14 +613,18 @@ private fun CatalogSlotButton(
 
 /** What the slot is doing, in the place of the artist. */
 @Composable
-internal fun SlotNote(slot: CatalogSlot, artist: @Composable () -> Unit) {
+internal fun SlotNote(slot: CatalogSlot, canDownload: Boolean, artist: @Composable () -> Unit) {
     val colors = LocalSoulbeetColors.current
     when (slot) {
         CatalogSlot.Get, CatalogSlot.Ready -> artist()
         is CatalogSlot.Getting -> Note(stringResource(R.string.search_desktop_downloading), colors.leafText)
         CatalogSlot.Choose -> Note(stringResource(R.string.search_pick_a_source), colors.gold)
-        is CatalogSlot.Failed ->
-            Note(stringResource(R.string.search_download_failed), colors.gold, stringResource(R.string.android_common_retry))
+        // Without a folder there is nothing to try again.
+        is CatalogSlot.Failed -> Note(
+            text = stringResource(R.string.search_download_failed),
+            color = colors.gold,
+            more = stringResource(R.string.android_common_retry).takeIf { canDownload },
+        )
     }
 }
 

@@ -115,8 +115,11 @@ import org.soulbeet.app.ui.components.isActiveMixSlug
 import org.soulbeet.app.ui.components.normalizeMixSlug
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.app.ui.screens.PlaylistImportActions
+import org.soulbeet.app.ui.screens.albumFailure
+import org.soulbeet.app.ui.screens.downloadFailure
 import org.soulbeet.app.ui.screens.isCleartextNonPrivateUrl
 import org.soulbeet.app.ui.screens.notice
+import org.soulbeet.app.ui.screens.problemText
 import org.soulbeet.core.FfiAcquireAndPlayEvent
 import org.soulbeet.core.FfiAcquireAndPlayStage
 import org.soulbeet.core.FfiAcquireChoiceCandidate
@@ -137,6 +140,7 @@ import org.soulbeet.core.FfiDomainRevisions
 import org.soulbeet.core.FfiEndlessSettings
 import org.soulbeet.core.FfiEndlessSync
 import org.soulbeet.core.FfiException
+import org.soulbeet.core.FfiStanding
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiManualReason
 import org.soulbeet.core.FfiMatchChoices
@@ -151,7 +155,6 @@ import org.soulbeet.core.FfiPinTarget
 import org.soulbeet.core.FfiDiscoveryHistory
 import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.core.FfiPlaylist
-import org.soulbeet.core.FfiRemoteAlbumDetail
 import org.soulbeet.core.FfiRemoteArtistDetail
 import org.soulbeet.core.FfiRemoteCatalogResults
 import org.soulbeet.core.FfiSearchResults
@@ -166,7 +169,6 @@ import org.soulbeet.core.FfiTrack
 import org.soulbeet.core.FfiTrackSort
 import org.soulbeet.core.FfiTransferItem
 import org.soulbeet.core.FfiTransferSnapshot
-import org.soulbeet.core.FfiTransferState
 import org.soulbeet.core.FfiUserNotification
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
@@ -354,24 +356,46 @@ data class InlineMixPreviewUi(
     val error: String? = null,
 )
 
+/** A page of the catalog. They lie over each other, and Back takes the last one away. */
+sealed interface CatalogPage {
+    /** Its answer finds it by this, whatever was opened over it since. */
+    val turn: Long
+    val name: String
+}
+
 data class RemoteAlbumDetailUi(
     val album: FfiOnlineAlbumMatch,
     val tracks: List<FfiOnlineTrackMatch> = emptyList(),
     val isLoading: Boolean = true,
     val error: String? = null,
-    val returnToArtist: FfiOnlineArtistMatch? = null,
-)
+    override val turn: Long = 0L,
+) : CatalogPage {
+    override val name get() = album.title
+}
 
 data class RemoteArtistDetailUi(
     val artist: FfiOnlineArtistMatch,
     val detail: FfiRemoteArtistDetail? = null,
     val isLoading: Boolean = true,
     val error: String? = null,
-)
+    override val turn: Long = 0L,
+) : CatalogPage {
+    override val name get() = artist.name
+}
+
+/** A song of the catalog that has no album to show it on. */
+data class RemoteSongDetailUi(
+    val song: FfiOnlineTrackMatch,
+    override val turn: Long = 0L,
+) : CatalogPage {
+    override val name get() = song.title
+}
 
 sealed interface TrackAcquireState {
+    /** What was asked of the server. A song that is simply there was never asked for. */
+    val request: InFlight? get() = null
+
     data class InFlight(
-        val stageLabel: String,
         val requestId: String? = null,
         val jobId: String? = null,
         val batchId: String? = null,
@@ -382,15 +406,15 @@ sealed interface TrackAcquireState {
         val recordingMbid: String? = null,
         val durationSecs: Long? = null,
         val startedAtMs: Long = System.currentTimeMillis(),
+        /** Whether files were sent for, so the transfers would list it. */
+        val hasFiles: Boolean = false,
         /**
          * What was chosen to play when the song was asked for. It plays once it is there, unless
          * something else was chosen since. Null for a download that never starts music.
          */
-        val plays: Pair<Long, String?>? = null,
+        val plays: Pair<Long, String?>?,
     ) : TrackAcquireState {
-        val percent: Int? get() = stageLabel.removeSuffix("%").toIntOrNull()
-
-        fun failed(message: String) = Failed(message, plays = plays != null)
+        override val request get() = this
     }
 
     data class InLibrary(
@@ -402,48 +426,44 @@ sealed interface TrackAcquireState {
         val candidates: List<FfiAcquireChoiceCandidate>,
         val bestScore: Double,
         val threshold: Double,
-        val artist: String,
-        val title: String,
-        val album: String? = null,
-        val recordingMbid: String? = null,
-        val durationSecs: Long? = null,
+        override val request: InFlight,
     ) : TrackAcquireState
 
     data class Failed(
         val message: String,
-        /** Whether trying again plays the song, as the first attempt would have. */
-        val plays: Boolean = false,
+        override val request: InFlight,
     ) : TrackAcquireState
 }
 
 sealed interface AlbumDownloadState {
+    /** What was asked of the server. */
+    val request: InFlight
+
     data class InFlight(
-        val stageLabel: String,
         val batchId: String? = null,
         val trackedTransferKeys: Set<String> = emptySet(),
-        val progress: Double? = null,
         val albumTitle: String,
         val artist: String,
         val albumId: String,
         val startedAtMs: Long = System.currentTimeMillis(),
-    ) : AlbumDownloadState
-
-    data class InLibrary(
-        val albumId: String? = null,
-    ) : AlbumDownloadState
+        /** Whether files were sent for, so the transfers would list it. */
+        val hasFiles: Boolean = false,
+        /** The server has nothing more to say about it, so its files and the library tell. */
+        val isSettled: Boolean = false,
+    ) : AlbumDownloadState {
+        override val request get() = this
+    }
 
     data class NeedsManualChoice(
-        val batchId: String,
         val searchId: String,
         val candidates: List<FfiAcquireChoiceCandidate>,
         val reason: FfiManualReason,
-        val albumTitle: String,
-        val artist: String,
-        val albumId: String,
+        override val request: InFlight,
     ) : AlbumDownloadState
 
     data class Failed(
         val message: String,
+        override val request: InFlight,
     ) : AlbumDownloadState
 }
 
@@ -786,10 +806,7 @@ data class AppUiState(
     val addToPlaylist: PlaylistAddition? = null,
     val playlistMutationInFlight: Boolean = false,
     val deletingPlaylistId: String? = null,
-    val remoteAlbumDetail: RemoteAlbumDetailUi? = null,
-    val remoteArtistDetail: RemoteArtistDetailUi? = null,
-    /** A song of the catalog that has no album to show it on. */
-    val remoteSongDetail: FfiOnlineTrackMatch? = null,
+    val catalogPages: List<CatalogPage> = emptyList(),
     /** Whether the server has a folder for what Search downloads. */
     val folder: FolderCheck = FolderCheck.CHECKING,
     val songRemoval: SongRemovalUi? = null,
@@ -986,7 +1003,7 @@ data class AppUiState(
         get() = optimisticRemoteMuted ?: (controlledSnapshot?.muted ?: false)
     val activeAcquisitionsCount: Int
         get() = trackAcquireStates.values.count { it is TrackAcquireState.InFlight } +
-            albumDownloadStates.values.count { it is AlbumDownloadState.InFlight }
+            albumDownloadStates.values.count { it is AlbumDownloadState.InFlight && !it.isSettled }
     val activeTransfersCount: Int
         get() {
             val snap = transferSnapshot
@@ -1012,33 +1029,15 @@ data class AppUiState(
                     it.trackedTransferKeys.none { key -> key in activeSnapshotKeys }
             }
             val extraAlbums = albumDownloadStates.values.count {
-                it is AlbumDownloadState.InFlight &&
+                it is AlbumDownloadState.InFlight && !it.isSettled &&
                     (it.batchId == null || it.batchId !in activeSnapshotBatches) &&
                     it.trackedTransferKeys.none { key -> key in activeSnapshotKeys }
             }
             return (snap?.activeCount?.toInt() ?: 0) + extraTracks + extraAlbums
         }
 
-    fun effectiveTrackAcquireState(match: FfiOnlineTrackMatch): TrackAcquireState? {
-        val key = acquireTrackKey(match)
-        val explicit = trackAcquireStates[key]
-        if (explicit is TrackAcquireState.InFlight || explicit is TrackAcquireState.InLibrary) {
-            return explicit
-        }
-        val ownedId = ownedRemoteTrackIds[key]
-        if (!ownedId.isNullOrBlank()) {
-            return TrackAcquireState.InLibrary(ownedId)
-        }
-        return explicit
-    }
+    internal val catalog by lazy(LazyThreadSafetyMode.PUBLICATION) { CatalogStates(this) }
 
-    fun effectiveAlbumDownloadState(album: FfiOnlineAlbumMatch): AlbumDownloadState? {
-        val key = albumDownloadKey(album)
-        val explicit = albumDownloadStates[key]
-        if (explicit != null) return explicit
-        val localMatch = findMatchingLocalAlbum(albums, album.artist, album.title)
-        return localMatch?.let { AlbumDownloadState.InLibrary(albumId = it.id) }
-    }
     val needsAttentionTransfersCount: Int
         get() = transferSnapshot?.needsAttentionCount?.toInt() ?: 0
     val pendingDiscoveryCount: Int get() = triageDeck.size
@@ -1261,10 +1260,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var remoteSearchJob: Job? = null
     private val localSearchGen = java.util.concurrent.atomic.AtomicLong(0L)
     private val remoteSearchGen = java.util.concurrent.atomic.AtomicLong(0L)
-    private var remoteAlbumJob: Job? = null
-    private val remoteAlbumGen = java.util.concurrent.atomic.AtomicLong(0L)
-    private var remoteArtistJob: Job? = null
-    private val remoteArtistGen = java.util.concurrent.atomic.AtomicLong(0L)
+    private var catalogPageTurn = 0L
+    private val catalogPageJobs = HashMap<Long, Job>()
     private data class BufferedAutoDownloadEvent(
         val event: FfiAutoDownloadEvent,
         val receivedAtMs: Long,
@@ -1272,7 +1269,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val albumDownloadJobs = ConcurrentHashMap<String, Job>()
     private val acquireRequestJobs = ConcurrentHashMap<String, Job>()
-    private val localAcquireRequestIds = ConcurrentHashMap.newKeySet<String>()
+    /**
+     * The songs this device asked the server for, by request, with their key in `trackAcquireStates`. What was
+     * asked stays here until the server is done, whatever its files say in the meantime.
+     */
+    private val acquireRequests = ConcurrentHashMap<String, Pair<String, TrackAcquireState.InFlight>>()
+
+    /** The list of the transfers after which the albums on their way were settled. */
+    private var settledLists = 0u
     private val pendingAutoDownloadEvents = ConcurrentHashMap<String, MutableList<BufferedAutoDownloadEvent>>()
     val sourcePicks = SourcePicks(viewModelScope) { of, songs -> _uiState.update { it.downloading(of, songs) } }
     private var lastForegroundedAtMs: Long = System.currentTimeMillis()
@@ -2182,15 +2186,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             localSearchGen.incrementAndGet()
             remoteSearchJob?.cancel()
             remoteSearchGen.incrementAndGet()
-            remoteAlbumJob?.cancel()
-            remoteAlbumGen.incrementAndGet()
-            remoteArtistJob?.cancel()
-            remoteArtistGen.incrementAndGet()
+            closeCatalogPages()
             albumDownloadJobs.values.forEach { it.cancel() }
             albumDownloadJobs.clear()
             acquireRequestJobs.values.forEach { it.cancel() }
             acquireRequestJobs.clear()
-            localAcquireRequestIds.clear()
+            acquireRequests.clear()
             pendingAutoDownloadEvents.clear()
             sourcePicks.clear()
             lastObservedDomainRefreshEpoch = 0L
@@ -2407,10 +2408,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // Navigation & Global Controls
     // =========================================================================
 
-    /** The folder may have been set up on the website meanwhile, so every way back to Search asks again. */
+    /**
+     * The folder may have been set up on the website meanwhile, so every way back to Search and every page of
+     * the catalog asks again, whatever is below it.
+     */
     fun checkFolder() {
         val state = _uiState.value
-        if (state.selectedTab == AppTab.SEARCH && state.config.isConfigured && !state.config.offlineOnly) {
+        val isCatalogOpen = state.selectedTab == AppTab.SEARCH || state.catalogPages.isNotEmpty()
+        if (isCatalogOpen && state.config.isConfigured && !state.config.offlineOnly) {
             folderAnswer.ask()
         }
     }
@@ -2445,15 +2450,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (next) {
             remoteSearchJob?.cancel()
             remoteSearchGen.incrementAndGet()
-            remoteAlbumJob?.cancel()
-            remoteAlbumGen.incrementAndGet()
-            remoteArtistJob?.cancel()
-            remoteArtistGen.incrementAndGet()
+            closeCatalogPages()
             albumDownloadJobs.values.forEach { it.cancel() }
             albumDownloadJobs.clear()
             acquireRequestJobs.values.forEach { it.cancel() }
             acquireRequestJobs.clear()
-            localAcquireRequestIds.clear()
+            acquireRequests.clear()
             pendingAutoDownloadEvents.clear()
             sourcePicks.clear()
             discoveryMetaJob?.cancel()
@@ -2524,9 +2526,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 discardReview = if (next) null else state.discardReview,
                 isSearchingRemote = if (next) false else state.isSearchingRemote,
                 remoteSearchError = if (next) null else state.remoteSearchError,
-                remoteAlbumDetail = if (next) null else state.remoteAlbumDetail,
-                remoteArtistDetail = if (next) null else state.remoteArtistDetail,
-                remoteSongDetail = if (next) null else state.remoteSongDetail,
                 trackAcquireStates = if (next) emptyMap() else state.trackAcquireStates,
                 albumDownloadStates = if (next) emptyMap() else state.albumDownloadStates,
                 foregroundShareBanner = if (next) null else state.foregroundShareBanner,
@@ -7324,10 +7323,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun searchDeepCatalogMusicBrainz() {
         val trimmed = _uiState.value.searchQuery.trim()
         if (trimmed.isEmpty()) return
-        if (_uiState.value.config.offlineOnly) {
-            showNotice("Connect online to search MusicBrainz")
-            return
-        }
+        if (isCatalogClosed(_uiState.value.config)) return
         remoteSearchJob?.cancel()
         val rGen = remoteSearchGen.incrementAndGet()
         _uiState.update { it.copy(isSearchingRemote = true, remoteSearchError = null) }
@@ -7473,100 +7469,103 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openRemoteAlbum(album: FfiOnlineAlbumMatch, returnToArtist: FfiOnlineArtistMatch? = null) {
-        if (_uiState.value.config.offlineOnly) {
-            showNotice("Connect online to view catalog album")
-            return
-        }
-        remoteAlbumJob?.cancel()
-        val gen = remoteAlbumGen.incrementAndGet()
-        _uiState.update {
-            it.copy(
-                remoteAlbumDetail = RemoteAlbumDetailUi(
-                    album = album,
-                    tracks = emptyList(),
-                    isLoading = true,
-                    error = null,
-                    returnToArtist = returnToArtist,
-                ),
+    private fun openCatalogPage(page: (turn: Long) -> CatalogPage) {
+        if (isCatalogClosed(_uiState.value.config)) return
+        val opened = page(++catalogPageTurn)
+        _uiState.update { it.copy(catalogPages = it.catalogPages + opened) }
+        checkFolder()
+        loadCatalogPage(opened)
+    }
+
+    /** Asks once more for what the page on top could not show. */
+    fun retryCatalogPage() {
+        _uiState.value.catalogPages.lastOrNull()?.let(::loadCatalogPage)
+    }
+
+    /** Back to what the page on top was opened from. */
+    fun closeCatalogPage() {
+        val closed = _uiState.value.catalogPages.lastOrNull() ?: return
+        catalogPageJobs.remove(closed.turn)?.cancel()
+        _uiState.update { state -> state.copy(catalogPages = state.catalogPages.filterNot { it.turn == closed.turn }) }
+    }
+
+    private fun closeCatalogPages() {
+        catalogPageJobs.values.forEach { it.cancel() }
+        catalogPageJobs.clear()
+        _uiState.update { it.copy(catalogPages = emptyList()) }
+    }
+
+    /** An answer belongs to the page that asked. What its songs are in the library comes with it. */
+    private fun answerCatalogPage(page: CatalogPage, owned: Map<String, String> = emptyMap()) {
+        _uiState.update { state ->
+            state.copy(
+                catalogPages = state.catalogPages.map { if (it.turn == page.turn) page else it },
+                ownedRemoteTrackIds = state.ownedRemoteTrackIds + owned,
             )
         }
-        remoteAlbumJob = viewModelScope.launch {
+    }
+
+    private fun loadCatalogPage(page: CatalogPage) {
+        val (asked, failed) = when (page) {
+            is RemoteAlbumDetailUi -> page.copy(isLoading = true, error = null) to
+                { why: String -> page.copy(isLoading = false, error = why) }
+            is RemoteArtistDetailUi -> page.copy(isLoading = true, error = null) to
+                { why: String -> page.copy(isLoading = false, error = why) }
+            // All that is known of it was in its row.
+            is RemoteSongDetailUi -> return
+        }
+        answerCatalogPage(asked)
+        catalogPageJobs.remove(page.turn)?.cancel()
+        catalogPageJobs[page.turn] = viewModelScope.launch {
             val core = coreClientProvider()
             if (core == null) {
-                if (remoteAlbumGen.get() == gen) {
-                    _uiState.update { state ->
-                        state.copy(
-                            remoteAlbumDetail = state.remoteAlbumDetail?.copy(
-                                isLoading = false,
-                                error = "Still connecting to your library. Try again in a moment.",
-                            ),
-                        )
-                    }
-                }
+                answerCatalogPage(failed(localized(R.string.search_held_connecting)))
                 return@launch
             }
             try {
-                val detail: FfiRemoteAlbumDetail = withContext(ioDispatcher) {
-                    core.getRemoteAlbum(album.id)
-                }
-                if (remoteAlbumGen.get() != gen) return@launch
-                val ownedTracks = withContext(ioDispatcher) {
-                    resolveOwnedRemoteAlbumTracks(core, detail.album, detail.tracks, _uiState.value.albums)
-                }
-                if (remoteAlbumGen.get() != gen) return@launch
-                _uiState.update { state ->
-                    val current = state.remoteAlbumDetail ?: return@update state
-                    state.copy(
-                        remoteAlbumDetail = current.copy(
-                            album = detail.album,
-                            tracks = detail.tracks,
-                            isLoading = false,
-                            error = null,
-                        ),
-                        ownedRemoteTrackIds = state.ownedRemoteTrackIds + ownedTracks,
-                    )
+                when (asked) {
+                    is RemoteAlbumDetailUi -> {
+                        val found = withContext(ioDispatcher) { core.getRemoteAlbum(asked.album.id) }
+                        val local = _uiState.value.catalog.inLibrary(found.album)
+                        val owned = withContext(ioDispatcher) { resolveOwnedRemoteAlbumTracks(core, found.tracks, local) }
+                        // The search does not always say how many songs an album has.
+                        val songs = found.album.trackCount ?: found.tracks.size.toUInt().takeIf { it > 0u }
+                        val album = found.album.copy(trackCount = songs)
+                        answerCatalogPage(asked.copy(album = album, tracks = found.tracks, isLoading = false), owned)
+                    }
+                    is RemoteArtistDetailUi -> {
+                        val found = withContext(ioDispatcher) { core.getRemoteArtist(asked.artist.id, asked.artist.name) }
+                        if (found == null) {
+                            answerCatalogPage(failed(localized(R.string.search_desktop_artist_not_found)))
+                            return@launch
+                        }
+                        val owned = withContext(ioDispatcher) { resolveOwnedRemoteTracks(core, found.topTracks, emptyList()) }
+                        answerCatalogPage(asked.copy(artist = found.artist, detail = found, isLoading = false), owned)
+                    }
+                    is RemoteSongDetailUi -> Unit
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (remoteAlbumGen.get() != gen) return@launch
-                _uiState.update { state ->
-                    val current = state.remoteAlbumDetail ?: return@update state
-                    state.copy(
-                        remoteAlbumDetail = current.copy(
-                            isLoading = false,
-                            error = e.localizedMessage ?: "Failed to load album tracks",
-                        ),
-                    )
-                }
+                val isAway = e is FfiException.Http || e is FfiException.Offline
+                val why = if (isAway) R.string.errors_server_unreachable else R.string.errors_try_again
+                answerCatalogPage(failed(localized(why)))
             }
         }
     }
 
-    fun closeRemoteAlbum() {
-        remoteAlbumJob?.cancel()
-        remoteAlbumGen.incrementAndGet()
-        val returnArtist = _uiState.value.remoteAlbumDetail?.returnToArtist
-        val currentArtistSheet = _uiState.value.remoteArtistDetail
-        _uiState.update { it.copy(remoteAlbumDetail = null) }
-        if (returnArtist != null && currentArtistSheet == null) {
-            openRemoteArtist(returnArtist)
-        }
+    /** Shows an album of the catalog. Only the core knows the keys of one that was put together here. */
+    fun openRemoteAlbum(album: FfiOnlineAlbumMatch) {
+        val keyed = if (album.nameKey == null) coreClientProvider()?.keyed(album) ?: album else album
+        openCatalogPage { turn -> RemoteAlbumDetailUi(keyed, turn = turn) }
     }
 
     fun searchArtistByName(artistName: String) {
         val trimmed = artistName.trim()
         if (trimmed.isEmpty()) return
-        remoteAlbumJob?.cancel()
-        remoteAlbumGen.incrementAndGet()
-        remoteArtistJob?.cancel()
-        remoteArtistGen.incrementAndGet()
+        closeCatalogPages()
         _uiState.update {
             it.copy(
-                remoteAlbumDetail = null,
-                remoteArtistDetail = null,
-                remoteSongDetail = null,
                 selectedTab = AppTab.SEARCH,
                 searchFilter = SearchFilter.ARTISTS,
             )
@@ -7578,15 +7577,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** The one button of an album in the catalog. */
     fun pressRemoteAlbum(album: FfiOnlineAlbumMatch) {
-        if (_uiState.value.effectiveAlbumDownloadState(album) is AlbumDownloadState.InLibrary) {
-            playRemoteAlbum(album)
-        } else {
-            downloadRemoteAlbum(album)
-        }
+        if (_uiState.value.catalog.of(album) == CatalogSlot.Ready) playRemoteAlbum(album) else downloadRemoteAlbum(album)
     }
 
     private fun playRemoteAlbum(album: FfiOnlineAlbumMatch) {
-        fun inLibrary() = findMatchingLocalAlbum(_uiState.value.albums, album.artist, album.title)
+        fun inLibrary() = _uiState.value.catalog.inLibrary(album)
         val asked = musicChoice()
         viewModelScope.launch {
             val local = inLibrary() ?: run {
@@ -7604,196 +7599,101 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Whether the catalog cannot be reached with [cfg], which is told then. */
+    private fun isCatalogClosed(cfg: PersistedAppConfig): Boolean {
+        if (!cfg.offlineOnly && cfg.isConfigured) return false
+        val why = if (cfg.offlineOnly) R.string.search_held_offline else R.string.errors_server_unreachable
+        showNotice(localized(why), isError = true)
+        return true
+    }
+
+    private fun setAlbumDownload(key: String, download: AlbumDownloadState) {
+        _uiState.update { it.copy(albumDownloadStates = it.albumDownloadStates + (key to download)) }
+    }
+
+    private fun setTrackAcquire(key: String, acquire: TrackAcquireState) {
+        _uiState.update { it.copy(trackAcquireStates = it.trackAcquireStates + (key to acquire)) }
+    }
+
     fun downloadRemoteAlbum(album: FfiOnlineAlbumMatch) {
-        val cfg = _uiState.value.config
-        if (cfg.offlineOnly || !cfg.isConfigured) {
-            showNotice("Connect online to download albums", isError = true)
-            return
-        }
+        val state = _uiState.value
+        val cfg = state.config
+        if (isCatalogClosed(cfg)) return
         val key = albumDownloadKey(album)
-        when (val existing = _uiState.value.effectiveAlbumDownloadState(album)) {
-            is AlbumDownloadState.InFlight -> return
-            is AlbumDownloadState.NeedsManualChoice -> {
-                openDownloadOptions(key, existing)
+        when (state.catalog.of(album)) {
+            is CatalogSlot.Getting, CatalogSlot.Ready -> return
+            CatalogSlot.Choose -> {
+                (state.albumDownloadStates[key] as? AlbumDownloadState.NeedsManualChoice)?.let { openDownloadOptions(key, it) }
                 return
             }
-            is AlbumDownloadState.InLibrary -> return
-            is AlbumDownloadState.Failed, null -> Unit
+            is CatalogSlot.Failed, CatalogSlot.Get -> Unit
         }
 
+        val asked = AlbumDownloadState.InFlight(albumTitle = album.title, artist = album.artist, albumId = album.id)
         val core = coreClientProvider()
         if (core == null) {
-            val errMsg = "Still connecting to your library. Try again in a moment."
-            _uiState.update {
-                it.copy(albumDownloadStates = it.albumDownloadStates + (key to AlbumDownloadState.Failed(errMsg)))
-            }
-            showNotice(errMsg, isError = true)
+            val why = localized(R.string.search_held_connecting)
+            setAlbumDownload(key, AlbumDownloadState.Failed(why, asked))
+            showNotice(why, isError = true)
             return
         }
-        if (_uiState.value.transferSnapshot?.connected != true) {
+        if (state.transferSnapshot?.connected != true) {
             connectController.connectWsIfOnline(core, cfg, force = false)
         }
-
-        val optimistic = AlbumDownloadState.InFlight(
-            stageLabel = "Starting…",
-            batchId = null,
-            progress = null,
-            albumTitle = album.title,
-            artist = album.artist,
-            albumId = album.id,
-        )
-        _uiState.update { it.copy(albumDownloadStates = it.albumDownloadStates + (key to optimistic)) }
+        setAlbumDownload(key, asked)
 
         val mySessionGen = sessionGen.get()
+        val lists = state.transferSnapshot?.lists
         albumDownloadJobs[key]?.cancel()
         albumDownloadJobs[key] = viewModelScope.launch {
             try {
-                val batchId = withContext(ioDispatcher) {
-                    core.downloadRemoteAlbum(album)
-                }
+                val batchId = withContext(ioDispatcher) { core.downloadRemoteAlbum(album) }
                 if (sessionGen.get() != mySessionGen) return@launch
-                val displayMsg = formatDownloadAlbumQueuedMessage(album.title)
-                _uiState.update { state ->
-                    val currentState = state.albumDownloadStates[key]
-                    val nextAlbumState = if (currentState is AlbumDownloadState.InFlight) {
-                        currentState.copy(
-                            batchId = batchId.ifBlank { currentState.batchId },
-                            stageLabel = if (currentState.stageLabel == "Starting…") {
-                                "Searching…"
-                            } else {
-                                currentState.stageLabel
-                            },
-                        )
-                    } else {
-                        currentState ?: optimistic.copy(
-                            batchId = batchId.ifBlank { null },
-                            stageLabel = "Searching…",
-                        )
-                    }
-                    state.copy(albumDownloadStates = state.albumDownloadStates + (key to nextAlbumState))
+                _uiState.update { now ->
+                    // Offline Only or another account may have let go of it meanwhile.
+                    val current = now.albumDownloadStates[key] as? AlbumDownloadState.InFlight ?: return@update now
+                    // A list that came before the answer had no name to look for.
+                    val isSettled = current.isSettled || now.transferSnapshot?.lists != lists
+                    now.copy(
+                        albumDownloadStates = now.albumDownloadStates +
+                            (key to current.copy(batchId = batchId.ifBlank { current.batchId }, isSettled = isSettled)),
+                    )
                 }
                 if (batchId.isNotBlank()) {
                     replayBufferedAutoDownloadEvents(batchId)
                 }
-                val afterReplay = _uiState.value.albumDownloadStates[key]
-                if (afterReplay is AlbumDownloadState.InFlight) {
-                    showNotice(displayMsg)
+                if (_uiState.value.albumDownloadStates[key] is AlbumDownloadState.InFlight) {
+                    showNotice(localized(R.string.search_queued_item_download, album.title))
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (sessionGen.get() != mySessionGen) return@launch
-                val errMsg = friendlyAcquireFailureMessage(e.localizedMessage ?: "Couldn't start album download")
-                _uiState.update {
-                    it.copy(albumDownloadStates = it.albumDownloadStates + (key to AlbumDownloadState.Failed(errMsg)))
-                }
-                showNotice(errMsg, isError = true)
+                if (sessionGen.get() != mySessionGen || key !in _uiState.value.albumDownloadStates) return@launch
+                val why = localized(
+                    when (e) {
+                        is FfiException.DownloadRefused -> albumFailure(e.code, e.problem)
+                        is FfiException.Http, is FfiException.Offline -> R.string.errors_server_unreachable
+                        else -> R.string.errors_try_again
+                    },
+                )
+                setAlbumDownload(key, AlbumDownloadState.Failed(why, asked))
+                showNotice(why, isError = true)
             } finally {
                 albumDownloadJobs.remove(key)
             }
         }
     }
 
-    fun openRemoteArtist(artist: FfiOnlineArtistMatch) {
-        if (_uiState.value.config.offlineOnly) {
-            showNotice("Connect online to view catalog artist")
-            return
-        }
-        remoteAlbumJob?.cancel()
-        remoteAlbumGen.incrementAndGet()
-        remoteArtistJob?.cancel()
-        val gen = remoteArtistGen.incrementAndGet()
-        _uiState.update {
-            it.copy(
-                remoteAlbumDetail = null,
-                remoteSongDetail = null,
-                remoteArtistDetail = RemoteArtistDetailUi(
-                    artist = artist,
-                    detail = null,
-                    isLoading = true,
-                    error = null,
-                ),
-            )
-        }
-        remoteArtistJob = viewModelScope.launch {
-            val core = coreClientProvider()
-            if (core == null) {
-                if (remoteArtistGen.get() == gen) {
-                    _uiState.update { state ->
-                        state.copy(
-                            remoteArtistDetail = state.remoteArtistDetail?.copy(
-                                isLoading = false,
-                                error = "Still connecting to your library. Try again in a moment.",
-                            ),
-                        )
-                    }
-                }
-                return@launch
-            }
-            try {
-                val detail = withContext(ioDispatcher) {
-                    core.getRemoteArtist(artistId = artist.id, name = artist.name)
-                }
-                if (remoteArtistGen.get() != gen) return@launch
-                val ownedTracks = if (detail != null && detail.topTracks.isNotEmpty()) {
-                    withContext(ioDispatcher) {
-                        resolveOwnedRemoteTracks(core, detail.topTracks, emptyList())
-                    }
-                } else {
-                    emptyMap()
-                }
-                if (remoteArtistGen.get() != gen) return@launch
-                _uiState.update { state ->
-                    val current = state.remoteArtistDetail ?: return@update state
-                    if (detail != null) {
-                        state.copy(
-                            remoteArtistDetail = current.copy(
-                                artist = detail.artist,
-                                detail = detail,
-                                isLoading = false,
-                                error = null,
-                            ),
-                            ownedRemoteTrackIds = state.ownedRemoteTrackIds + ownedTracks,
-                        )
-                    } else {
-                        state.copy(
-                            remoteArtistDetail = current.copy(
-                                isLoading = false,
-                                error = "Artist details were not found in the catalog",
-                            ),
-                        )
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (remoteArtistGen.get() != gen) return@launch
-                _uiState.update { state ->
-                    val current = state.remoteArtistDetail ?: return@update state
-                    state.copy(
-                        remoteArtistDetail = current.copy(
-                            isLoading = false,
-                            error = e.localizedMessage ?: "Failed to load artist details",
-                        ),
-                    )
-                }
-            }
-        }
-    }
-
-    fun closeRemoteArtist() {
-        remoteArtistJob?.cancel()
-        _uiState.update { it.copy(remoteArtistDetail = null) }
-    }
+    fun openRemoteArtist(artist: FfiOnlineArtistMatch) = openCatalogPage { turn -> RemoteArtistDetailUi(artist, turn = turn) }
 
     /** Shows what is known of a song: its album, or the song alone when it has none. */
     fun openRemoteTrack(match: FfiOnlineTrackMatch) {
         val albumId = match.albumId?.trim()?.takeIf { it.isNotEmpty() }
         if (albumId == null) {
-            _uiState.update { it.copy(remoteSongDetail = match) }
+            openCatalogPage { turn -> RemoteSongDetailUi(match, turn) }
             return
         }
-        openRemoteAlbumHere(
+        openRemoteAlbum(
             FfiOnlineAlbumMatch(
                 id = albumId,
                 title = match.album,
@@ -7809,20 +7709,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    /** Opens an album of the catalog. From the page of an artist there is a way back to it. */
-    fun openRemoteAlbumHere(album: FfiOnlineAlbumMatch) {
-        openRemoteAlbum(album, returnToArtist = _uiState.value.remoteArtistDetail?.let { it.detail?.artist ?: it.artist })
-    }
-
     /** The artist of a song or an album. Without an id the name is searched for. */
     fun openRemoteArtistNamed(id: String?, name: String, provider: String) {
         val artistId = id?.trim().orEmpty()
-        val below = _uiState.value.remoteArtistDetail?.let { it.detail?.artist ?: it.artist }
+        // The page of the artist may be the one this was opened from.
+        val below = (_uiState.value.catalogPages.dropLast(1).lastOrNull() as? RemoteArtistDetailUi)?.artist
         when {
-            below != null && (below.id == artistId || artistId.isEmpty() && below.name.equals(name.trim(), ignoreCase = true)) -> {
-                closeRemoteTrack()
-                closeRemoteAlbum()
-            }
+            below != null && (below.id == artistId || artistId.isEmpty() && below.name.equals(name.trim(), ignoreCase = true)) ->
+                closeCatalogPage()
             artistId.isEmpty() -> searchArtistByName(name)
             else -> openRemoteArtist(
                 FfiOnlineArtistMatch(
@@ -7838,14 +7732,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun closeRemoteTrack() {
-        _uiState.update { it.copy(remoteSongDetail = null) }
-    }
-
-    /** The one button of a song in the catalog. */
+    /** The one button of a song in the catalog. A second try does what the first one would have done. */
     fun pressRemoteTrack(match: FfiOnlineTrackMatch) {
-        val failed = _uiState.value.effectiveTrackAcquireState(match) as? TrackAcquireState.Failed
-        getRemoteTrack(match, play = failed?.plays ?: true)
+        val failed = _uiState.value.trackAcquireStates[acquireTrackKey(match)] as? TrackAcquireState.Failed
+        getRemoteTrack(match, play = failed == null || failed.request.plays != null)
     }
 
     /** Lets the listener choose where [match] comes from. */
@@ -7872,151 +7762,150 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Asks the server for a song once, however often it is pressed, and plays it only with [play]. */
     fun getRemoteTrack(match: FfiOnlineTrackMatch, play: Boolean) {
-        val cfg = _uiState.value.config
-        if (cfg.offlineOnly || !cfg.isConfigured) {
-            showNotice("Connect online to get tracks", isError = true)
-            return
-        }
+        val state = _uiState.value
+        val cfg = state.config
+        if (isCatalogClosed(cfg)) return
         val key = acquireTrackKey(match)
-        when (val existing = _uiState.value.effectiveTrackAcquireState(match)) {
-            is TrackAcquireState.InFlight -> return
-            is TrackAcquireState.InLibrary -> {
-                val asked = musicChoice()
-                if (play) viewModelScope.launch { playAcquiredSongById(existing.songId, match.title, asked) }
+        when (state.catalog.of(match)) {
+            is CatalogSlot.Getting -> return
+            CatalogSlot.Ready -> {
+                val asked = musicChoice().takeIf { play } ?: return
+                val songId = state.catalog.songId(match) ?: return
+                viewModelScope.launch { playAcquiredSongById(songId, match.title, asked) }
                 return
             }
-            is TrackAcquireState.NeedsManualChoice -> {
-                openDownloadOptions(key, existing)
+            CatalogSlot.Choose -> {
+                (state.trackAcquireStates[key] as? TrackAcquireState.NeedsManualChoice)?.let { openDownloadOptions(key, it) }
                 return
             }
-            is TrackAcquireState.Failed, null -> Unit
+            is CatalogSlot.Failed, CatalogSlot.Get -> Unit
         }
 
         val core = coreClientProvider()
-        if (core != null && _uiState.value.transferSnapshot?.connected != true) {
+        if (core != null && state.transferSnapshot?.connected != true) {
             connectController.connectWsIfOnline(core, cfg, force = false)
         }
 
-        val albumName = match.album.trim().takeIf { it.isNotEmpty() }
-        val mbid = match.mbid.trim().takeIf { it.isNotEmpty() }
-        val durationSecs = match.durationSecs.toLong().takeIf { it > 0L }
-        val optimistic = TrackAcquireState.InFlight(
-            stageLabel = "Acquiring…",
+        val asked = TrackAcquireState.InFlight(
             artist = match.artist,
             title = match.title,
-            album = albumName,
-            recordingMbid = mbid,
-            durationSecs = durationSecs,
+            album = match.album.trim().takeIf { it.isNotEmpty() },
+            recordingMbid = match.mbid.trim().takeIf { it.isNotEmpty() },
+            durationSecs = match.durationSecs.toLong().takeIf { it > 0L },
             plays = if (play) musicChoice() else null,
         )
-        _uiState.update {
-            it.copy(trackAcquireStates = it.trackAcquireStates + (key to optimistic))
-        }
+        setTrackAcquire(key, asked)
 
         val mySessionGen = sessionGen.get()
         acquireRequestJobs[key]?.cancel()
         acquireRequestJobs[key] = viewModelScope.launch {
+            fun failed(@StringRes text: Int) {
+                // Offline Only or another account may have let go of it meanwhile.
+                if (sessionGen.get() != mySessionGen || key !in _uiState.value.trackAcquireStates) return
+                val why = localized(text)
+                setTrackAcquire(key, TrackAcquireState.Failed(why, asked))
+                showNotice(why, isError = true)
+            }
             try {
                 val outcome = apiClient.acquireAndPlay(
                     config = cfg,
-                    artist = match.artist,
-                    title = match.title,
-                    album = albumName,
-                    recordingMbid = mbid,
-                    durationSecs = durationSecs,
+                    artist = asked.artist,
+                    title = asked.title,
+                    album = asked.album,
+                    recordingMbid = asked.recordingMbid,
+                    durationSecs = asked.durationSecs,
                     playNow = play,
                 )
                 if (sessionGen.get() != mySessionGen) return@launch
                 when (outcome) {
-                    is AcquireAndPlayOutcome.AlreadyOwned -> {
-                        val synced = withContext(ioDispatcher) {
-                            runCatching { coreClientProvider()?.syncSongById(outcome.songId) }.getOrNull()
-                        }
-                        if (sessionGen.get() != mySessionGen) return@launch
-                        _uiState.update { state ->
-                            state.copy(
-                                trackAcquireStates = state.trackAcquireStates +
-                                    (key to TrackAcquireState.InLibrary(outcome.songId)),
-                                ownedRemoteTrackIds = state.ownedRemoteTrackIds + (key to outcome.songId),
-                            )
-                        }
-                        playAcquiredSongById(
-                            songId = outcome.songId,
-                            fallbackTitle = match.title,
-                            asked = optimistic.plays,
-                            prefetchedTrack = synced,
-                        )
-                    }
+                    is AcquireAndPlayOutcome.AlreadyOwned ->
+                        songArrived(key, asked, outcome.songId, isNew = false, mySessionGen = mySessionGen)
 
                     is AcquireAndPlayOutcome.Started -> {
                         val reqId = outcome.requestId.trim()
-                        if (reqId.isNotEmpty()) {
-                            localAcquireRequestIds.add(reqId)
-                        }
-                        _uiState.update { state ->
-                            val current = state.trackAcquireStates[key]
-                            if (current is TrackAcquireState.InFlight) {
-                                state.copy(
-                                    trackAcquireStates = state.trackAcquireStates + (
-                                        key to current.copy(
-                                            requestId = reqId.ifBlank { current.requestId },
-                                            batchId = outcome.batchId ?: current.batchId,
-                                            jobId = outcome.jobId ?: current.jobId,
-                                        )
-                                        ),
-                                )
-                            } else {
-                                state
-                            }
-                        }
-                        showNotice("Getting \"${match.title}\"…")
+                        val current = _uiState.value.trackAcquireStates[key]?.request ?: return@launch
+                        val started = current.copy(
+                            requestId = reqId.ifBlank { current.requestId },
+                            batchId = outcome.batchId,
+                            jobId = outcome.jobId,
+                        )
+                        if (reqId.isNotEmpty()) acquireRequests[reqId] = key to started
+                        // An early message may have ended it already.
+                        if (_uiState.value.trackAcquireStates[key] is TrackAcquireState.InFlight) setTrackAcquire(key, started)
+                        if (!play) showNotice(localized(R.string.search_queued_item_download, match.title))
                     }
 
                     is AcquireAndPlayOutcome.Failed -> {
-                        val friendly = friendlyAcquireFailureMessage(outcome.message)
-                        _uiState.update {
-                            it.copy(
-                                trackAcquireStates = it.trackAcquireStates + (key to optimistic.failed(friendly)),
-                            )
-                        }
-                        showNotice(friendly, isError = true)
+                        val why = outcome.answer?.let { core?.refusal(it) }
+                        failed(
+                            when {
+                                why != null -> downloadFailure(why.code, why.problem)
+                                outcome.answer == null -> R.string.errors_server_unreachable
+                                else -> R.string.errors_try_again
+                            },
+                        )
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (sessionGen.get() != mySessionGen) return@launch
-                val friendly = friendlyAcquireFailureMessage(e.localizedMessage ?: "Couldn't get track right now")
-                _uiState.update {
-                    it.copy(trackAcquireStates = it.trackAcquireStates + (key to optimistic.failed(friendly)))
-                }
-                showNotice(friendly, isError = true)
+                failed(R.string.errors_try_again)
             } finally {
                 acquireRequestJobs.remove(key)
             }
         }
     }
 
+    /**
+     * The song [asked] for is in the library, where it may always have been. It plays unless other music
+     * was chosen since, and what does not play is told.
+     */
+    private suspend fun songArrived(
+        key: String,
+        asked: TrackAcquireState.InFlight,
+        songId: String,
+        isNew: Boolean,
+        mySessionGen: Long,
+    ) {
+        val core = coreClientProvider()
+        val synced = withContext(ioDispatcher) {
+            runCatching { core?.syncSongById(songId) }.getOrNull()
+                ?: run {
+                    pushWeatherCoordinatesToCore(core, _uiState.value.config)
+                    runCatching { core?.let { SoulbeetWorkScheduler.syncLibrary(appContext, it) } }
+                    runCatching { core?.getTrack(songId) }.getOrNull()
+                }
+        }
+        if (sessionGen.get() != mySessionGen) return
+        _uiState.update { state ->
+            state.copy(
+                trackAcquireStates = state.trackAcquireStates + (key to TrackAcquireState.InLibrary(songId)),
+                ownedRemoteTrackIds = state.ownedRemoteTrackIds + (key to songId),
+            )
+        }
+        val plays = playAcquiredSongById(songId, asked.title, asked.plays, synced)
+        if (!plays) {
+            showNotice(
+                if (isNew) {
+                    localized(R.string.search_added_named, asked.title)
+                } else {
+                    localized(R.string.search_already_in_library, asked.title)
+                },
+            )
+        }
+    }
+
     internal fun onAcquireAndPlayEvent(event: FfiAcquireAndPlayEvent) {
         val currentStates = _uiState.value.trackAcquireStates
-        val resolved = resolveAcquireEventKey(currentStates, event)
-        val key = resolved.key
-        val existing = currentStates[key] as? TrackAcquireState.InFlight
         val reqId = event.requestId.trim()
-        val isLocalInitiated = existing != null || (reqId.isNotEmpty() && reqId in localAcquireRequestIds)
-        if (existing != null && reqId.isNotEmpty()) {
-            localAcquireRequestIds.add(reqId)
-        }
-
-        val recordingMbid = event.recordingMbid?.trim()?.takeIf { it.isNotEmpty() }
-            ?: existing?.recordingMbid
-        val artist = event.artist.ifBlank { existing?.artist.orEmpty() }
-        val title = event.title.ifBlank { existing?.title.orEmpty() }
+        val known = acquireRequests[reqId]
+        val key = known?.first ?: resolveAcquireEventKey(currentStates, event).key
+        val asked = currentStates[key] as? TrackAcquireState.InFlight ?: known?.second
 
         // Events initiated on another device must never hijack Android playback, pop up the
         // manual source picker, or show unrelated failure notices. On Ready, silently sync
         // the newly acquired track and refresh ownership.
-        if (!isLocalInitiated) {
+        if (asked == null) {
             val ready = event.stage as? FfiAcquireAndPlayStage.Ready ?: return
             val mySessionGen = sessionGen.get()
             val songId = ready.navidromeSongId?.trim()?.takeIf { it.isNotEmpty() }
@@ -8039,122 +7928,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             return
         }
+        val request = asked.copy(
+            requestId = reqId.ifBlank { asked.requestId },
+            recordingMbid = event.recordingMbid?.trim()?.takeIf { it.isNotEmpty() } ?: asked.recordingMbid,
+        )
 
         when (val stage = event.stage) {
-            is FfiAcquireAndPlayStage.Acquiring -> {
-                val label = if (!stage.source.isNullOrBlank()) "Downloading…" else "Searching…"
-                val updated = (existing ?: TrackAcquireState.InFlight(
-                    stageLabel = label,
-                    artist = artist,
-                    title = title,
-                    recordingMbid = recordingMbid,
-                )).copy(
-                    stageLabel = label,
-                    requestId = reqId.ifBlank { existing?.requestId },
-                    recordingMbid = recordingMbid,
-                )
-                _uiState.update { state ->
-                    state.copy(trackAcquireStates = state.trackAcquireStates + (key to updated))
-                }
-            }
+            is FfiAcquireAndPlayStage.Acquiring ->
+                setTrackAcquire(key, request.copy(hasFiles = request.hasFiles || !stage.source.isNullOrBlank()))
 
-            FfiAcquireAndPlayStage.Importing -> {
-                val updated = (existing ?: TrackAcquireState.InFlight(
-                    stageLabel = "Importing…",
-                    artist = artist,
-                    title = title,
-                    recordingMbid = recordingMbid,
-                )).copy(
-                    stageLabel = "Importing…",
-                    requestId = reqId.ifBlank { existing?.requestId },
-                    recordingMbid = recordingMbid,
-                )
-                _uiState.update { state ->
-                    state.copy(trackAcquireStates = state.trackAcquireStates + (key to updated))
-                }
-            }
-
-            FfiAcquireAndPlayStage.Indexing -> {
-                val updated = (existing ?: TrackAcquireState.InFlight(
-                    stageLabel = "Saving…",
-                    artist = artist,
-                    title = title,
-                    recordingMbid = recordingMbid,
-                )).copy(
-                    stageLabel = "Saving…",
-                    requestId = reqId.ifBlank { existing?.requestId },
-                    recordingMbid = recordingMbid,
-                )
-                _uiState.update { state ->
-                    state.copy(trackAcquireStates = state.trackAcquireStates + (key to updated))
-                }
-            }
+            FfiAcquireAndPlayStage.Importing, FfiAcquireAndPlayStage.Indexing ->
+                setTrackAcquire(key, request.copy(hasFiles = true))
 
             is FfiAcquireAndPlayStage.Ready -> {
-                if (reqId.isNotEmpty()) {
-                    localAcquireRequestIds.remove(reqId)
-                }
+                acquireRequests.remove(reqId)
                 val mySessionGen = sessionGen.get()
                 val songId = stage.navidromeSongId?.trim()?.takeIf { it.isNotEmpty() }
                 viewModelScope.launch {
-                    val core = coreClientProvider()
                     if (songId != null) {
-                        val syncedTrack = withContext(ioDispatcher) {
-                            runCatching { core?.syncSongById(songId) }.getOrNull()
-                                ?: run {
-                                    pushWeatherCoordinatesToCore(core, _uiState.value.config)
-                                    runCatching { core?.let { SoulbeetWorkScheduler.syncLibrary(appContext, it) } }
-                                    runCatching { core?.getTrack(songId) }.getOrNull()
-                                }
-                        }
-                        if (sessionGen.get() != mySessionGen) return@launch
-                        _uiState.update { state ->
-                            state.copy(
-                                trackAcquireStates = state.trackAcquireStates +
-                                    (key to TrackAcquireState.InLibrary(songId)),
-                                ownedRemoteTrackIds = state.ownedRemoteTrackIds + (key to songId),
-                            )
-                        }
-                        if (stage.alreadyOwned) {
-                            refreshLibrarySnapshot()
-                        } else {
-                            showNotice(localized(R.string.search_added_named, title))
-                            playAcquiredSongById(
-                                songId = songId,
-                                fallbackTitle = title,
-                                asked = existing?.plays,
-                                prefetchedTrack = syncedTrack,
-                                showPlayingNotice = false,
-                            )
-                        }
+                        songArrived(key, request, songId, isNew = !stage.alreadyOwned, mySessionGen = mySessionGen)
+                        return@launch
+                    }
+                    val core = coreClientProvider()
+                    withContext(ioDispatcher) {
+                        pushWeatherCoordinatesToCore(core, _uiState.value.config)
+                        runCatching { core?.let { SoulbeetWorkScheduler.syncLibrary(appContext, it) } }
+                    }
+                    if (sessionGen.get() != mySessionGen) return@launch
+                    val found = core?.let {
+                        withContext(ioDispatcher) { findLocalTrackByArtistTitle(it, request.artist, request.title) }
+                    }
+                    if (found != null) {
+                        songArrived(key, request, found.id, isNew = !stage.alreadyOwned, mySessionGen = mySessionGen)
                     } else {
-                        withContext(ioDispatcher) {
-                            pushWeatherCoordinatesToCore(core, _uiState.value.config)
-                            runCatching { core?.let { SoulbeetWorkScheduler.syncLibrary(appContext, it) } }
-                        }
-                        if (sessionGen.get() != mySessionGen) return@launch
-                        val resolvedLocal = core?.let {
-                            withContext(ioDispatcher) {
-                                findLocalTrackByArtistTitle(it, artist, title)
-                            }
-                        }
-                        _uiState.update { state ->
-                            val nextMap = if (resolvedLocal != null) {
-                                state.trackAcquireStates + (key to TrackAcquireState.InLibrary(resolvedLocal.id))
-                            } else {
-                                state.trackAcquireStates - key
-                            }
-                            state.copy(
-                                trackAcquireStates = nextMap,
-                                ownedRemoteTrackIds = if (resolvedLocal != null) {
-                                    state.ownedRemoteTrackIds + (key to resolvedLocal.id)
-                                } else {
-                                    state.ownedRemoteTrackIds
-                                },
-                            )
-                        }
+                        _uiState.update { it.copy(trackAcquireStates = it.trackAcquireStates - key) }
                         refreshLibrarySnapshot()
-                        showNotice(localized(R.string.search_added_named, title))
+                        showNotice(localized(R.string.search_added_named, request.title))
                     }
                 }
             }
@@ -8165,30 +7974,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     candidates = stage.results,
                     bestScore = stage.bestScore,
                     threshold = stage.threshold,
-                    artist = artist,
-                    title = title,
-                    album = existing?.album,
-                    recordingMbid = recordingMbid,
-                    durationSecs = existing?.durationSecs,
+                    request = request,
                 )
-                _uiState.update { state ->
-                    state.copy(trackAcquireStates = state.trackAcquireStates + (key to choiceState))
-                }
+                setTrackAcquire(key, choiceState)
                 openDownloadOptions(key, choiceState, byItself = true)
             }
 
             is FfiAcquireAndPlayStage.Failed -> {
-                if (reqId.isNotEmpty()) {
-                    localAcquireRequestIds.remove(reqId)
-                }
-                val friendly = friendlyAcquireFailureMessage(stage.message)
-                _uiState.update { state ->
-                    state.copy(
-                        trackAcquireStates = state.trackAcquireStates +
-                            (key to (existing?.failed(friendly) ?: TrackAcquireState.Failed(friendly))),
-                    )
-                }
-                showNotice(friendly, isError = true)
+                acquireRequests.remove(reqId)
+                val why = localized(downloadFailure(stage.code, stage.problem))
+                setTrackAcquire(key, TrackAcquireState.Failed(why, request))
+                showNotice(why, isError = true)
             }
         }
     }
@@ -8200,8 +7996,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val batchId = autoDownloadEventBatchId(event)
         if (batchId.isBlank()) return
         pruneExpiredAutoDownloadBuffers(nowMs)
-        val currentMap = _uiState.value.albumDownloadStates
-        val entry = findAlbumDownloadByBatchId(currentMap, batchId)
+        val entry = findAlbumDownloadByBatchId(_uiState.value.albumDownloadStates, batchId)
         if (entry == null) {
             val queue = pendingAutoDownloadEvents.computeIfAbsent(batchId) { mutableListOf() }
             synchronized(queue) {
@@ -8212,67 +8007,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             return
         }
-        val (key, existing) = entry
-        val inFlight = existing as? AlbumDownloadState.InFlight
+        val (key, download) = entry
+        val request = download.request
 
         when (event) {
-            is FfiAutoDownloadEvent.Searching -> {
-                if (inFlight != null) {
-                    _uiState.update { st ->
-                        st.copy(albumDownloadStates = st.albumDownloadStates + (key to inFlight.copy(stageLabel = "Searching…")))
-                    }
-                }
-            }
+            // The server is still at it, whatever a new list of the transfers said.
+            is FfiAutoDownloadEvent.Searching,
+            is FfiAutoDownloadEvent.ScoringResults,
+            -> setAlbumDownload(key, request.copy(isSettled = false))
 
-            is FfiAutoDownloadEvent.ScoringResults -> {
-                if (inFlight != null) {
-                    _uiState.update { st ->
-                        st.copy(albumDownloadStates = st.albumDownloadStates + (key to inFlight.copy(stageLabel = "Matching sources…")))
-                    }
-                }
-            }
-
-            is FfiAutoDownloadEvent.PickedSource -> {
-                if (inFlight != null) {
-                    _uiState.update { st ->
-                        st.copy(albumDownloadStates = st.albumDownloadStates + (key to inFlight.copy(stageLabel = "Starting download…")))
-                    }
-                }
-            }
-
-            is FfiAutoDownloadEvent.Downloading -> {
-                if (inFlight != null) {
-                    _uiState.update { st ->
-                        st.copy(albumDownloadStates = st.albumDownloadStates + (key to inFlight.copy(stageLabel = "Downloading…")))
-                    }
-                }
-            }
+            is FfiAutoDownloadEvent.PickedSource,
+            is FfiAutoDownloadEvent.Downloading,
+            -> setAlbumDownload(key, request.copy(hasFiles = true, isSettled = false))
 
             is FfiAutoDownloadEvent.FallbackToManual -> {
-                val albumTitle = inFlight?.albumTitle ?: _uiState.value.remoteAlbumDetail?.album?.title.orEmpty()
-                val artist = inFlight?.artist ?: _uiState.value.remoteAlbumDetail?.album?.artist.orEmpty()
-                val albumId = inFlight?.albumId ?: _uiState.value.remoteAlbumDetail?.album?.id.orEmpty()
                 val manual = AlbumDownloadState.NeedsManualChoice(
-                    batchId = event.batchId,
                     searchId = event.searchId,
                     candidates = event.results,
                     reason = event.reason,
-                    albumTitle = albumTitle,
-                    artist = artist,
-                    albumId = albumId,
+                    request = request,
                 )
-                _uiState.update { st ->
-                    st.copy(albumDownloadStates = st.albumDownloadStates + (key to manual))
-                }
+                setAlbumDownload(key, manual)
                 openDownloadOptions(key, manual, byItself = true)
             }
 
             is FfiAutoDownloadEvent.Failed -> {
-                val friendly = friendlyAcquireFailureMessage(event.message)
-                _uiState.update { st ->
-                    st.copy(albumDownloadStates = st.albumDownloadStates + (key to AlbumDownloadState.Failed(friendly)))
-                }
-                showNotice(friendly, isError = true)
+                val why = localized(albumFailure(event.code, event.problem))
+                setAlbumDownload(key, AlbumDownloadState.Failed(why, request))
+                showNotice(why, isError = true)
             }
         }
     }
@@ -8305,212 +8067,80 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Why the files of a request did not come, or null while it is not over or was stopped. */
+    private fun lostFiles(files: FfiStanding?): String? = when (files) {
+        is FfiStanding.Failed -> localized(problemText(files.problem))
+        FfiStanding.NeedsMatch -> localized(R.string.downloads_state_needs_match)
+        else -> null
+    }
+
     internal fun reconcileAcquisitionsFromTransferSnapshot(
         snapshot: FfiTransferSnapshot,
         nowMs: Long = System.currentTimeMillis(),
     ) {
         val state = _uiState.value
-        val trackStates = state.trackAcquireStates
-        val albumStates = state.albumDownloadStates
-        if (trackStates.isEmpty() && albumStates.isEmpty()) return
+        if (state.trackAcquireStates.isEmpty() && state.albumDownloadStates.isEmpty()) {
+            settledLists = snapshot.lists
+            return
+        }
 
-        var tracksChanged = false
-        var albumsChanged = false
+        fun isOrphaned(startedAtMs: Long, hasFiles: Boolean): Boolean {
+            val elapsedMs = nowMs - startedAtMs
+            return snapshot.connected &&
+                (hasFiles && elapsedMs >= ORPHAN_ACTIVE_TRANSFER_TIMEOUT_MS || elapsedMs >= ORPHAN_INFLIGHT_MAX_TIMEOUT_MS)
+        }
+
         var shouldSyncLibrary = false
-        val nextTracks = trackStates.toMutableMap()
-        val nextAlbums = albumStates.toMutableMap()
-
-        for ((key, value) in trackStates) {
-            if (value !is TrackAcquireState.InFlight) continue
-            val batchId = value.batchId?.takeIf { it.isNotBlank() }
-            val jobId = value.jobId?.takeIf { it.isNotBlank() }
-            val trackedKeys = value.trackedTransferKeys
-            val normArtist = normalizeOwnershipToken(value.artist)
-            val normTitle = normalizeOwnershipToken(value.title)
-
-            val matchedItems = snapshot.items.filter { item ->
-                (batchId != null && item.batchId == batchId) ||
-                    (jobId != null && item.id == jobId) ||
-                    (trackedKeys.isNotEmpty() && (item.id in trackedKeys || item.item in trackedKeys)) ||
-                    (batchId == null && jobId == null && normArtist.isNotEmpty() && normTitle.isNotEmpty() &&
-                        normalizeOwnershipToken(item.artist) == normArtist &&
-                        normalizeOwnershipToken(item.title) == normTitle)
-            }
-            if (matchedItems.isEmpty()) {
-                if (snapshot.connected) {
-                    val elapsedMs = nowMs - value.startedAtMs
-                    val hasServerKey = batchId != null || jobId != null || trackedKeys.isNotEmpty()
-                    val isPastSearchStage = trackedKeys.isNotEmpty() ||
-                        value.stageLabel.startsWith("Downloading") ||
-                        value.stageLabel.endsWith("%") ||
-                        value.stageLabel == "Importing…" ||
-                        value.stageLabel == "Saving…"
-                    val isOrphaned = (hasServerKey && isPastSearchStage && elapsedMs >= ORPHAN_ACTIVE_TRANSFER_TIMEOUT_MS) ||
-                        elapsedMs >= ORPHAN_INFLIGHT_MAX_TIMEOUT_MS
-                    if (isOrphaned) {
-                        val ownedId = state.ownedRemoteTrackIds[key]
-                        if (!ownedId.isNullOrBlank()) {
-                            nextTracks[key] = TrackAcquireState.InLibrary(ownedId)
-                        } else {
-                            nextTracks.remove(key)
-                            shouldSyncLibrary = true
-                        }
-                        tracksChanged = true
-                    }
-                }
-                continue
-            }
-
-            val allInLibrary = matchedItems.all { it.state == FfiTransferState.IN_LIBRARY }
-            val anyActive = matchedItems.any { it.isActive }
-            val anyOrganizing = matchedItems.any { it.state == FfiTransferState.ORGANIZING }
-            val allCancelled = matchedItems.all { it.state == FfiTransferState.CANCELLED }
-            val anyNeedsMatch = matchedItems.any { it.state == FfiTransferState.NEEDS_MATCH || it.needsAttention }
-            val anyFailed = matchedItems.any { it.state == FfiTransferState.FAILED }
-
+        val nextTracks = state.trackAcquireStates.toMutableMap()
+        for ((key, asked) in state.trackAcquireStates) {
+            if (asked !is TrackAcquireState.InFlight) continue
+            val files = snapshot.standing(asked.jobId, asked.batchId, asked.trackedTransferKeys)
+            val why = lostFiles(files)
             when {
-                allInLibrary -> {
-                    if (value.stageLabel != "Saving…") {
-                        nextTracks[key] = value.copy(stageLabel = "Saving…")
-                        tracksChanged = true
-                    }
-                    shouldSyncLibrary = true
-                }
-                !anyActive && allCancelled -> {
+                why != null -> nextTracks[key] = TrackAcquireState.Failed(why, asked)
+                // Its listener stopped it, and no late word brings it back.
+                files == FfiStanding.Free -> {
                     nextTracks.remove(key)
-                    tracksChanged = true
+                    acquireRequests.values.removeIf { (row, _) -> row == key }
                 }
-                !anyActive && anyNeedsMatch -> {
-                    nextTracks[key] = value.failed("Needs attention in Activity")
-                    tracksChanged = true
-                }
-                !anyActive && anyFailed -> {
-                    val err = matchedItems.firstOrNull { !it.error.isNullOrBlank() }?.error
-                        ?: "Download couldn't complete"
-                    nextTracks[key] = value.failed(friendlyAcquireFailureMessage(err))
-                    tracksChanged = true
-                }
-                anyOrganizing -> {
-                    if (value.stageLabel != "Importing…") {
-                        nextTracks[key] = value.copy(stageLabel = "Importing…")
-                        tracksChanged = true
-                    }
-                }
-                anyActive -> {
-                    val maxProg = matchedItems.maxOfOrNull { it.progress } ?: 0.0
-                    val pct = maxProg.roundToInt().coerceIn(0, 100)
-                    val nextLabel = if (pct in 1..99) {
-                        "$pct%"
+                files == FfiStanding.Ready -> shouldSyncLibrary = true
+                files is FfiStanding.Getting -> nextTracks[key] = asked.copy(hasFiles = true)
+                isOrphaned(asked.startedAtMs, asked.hasFiles || asked.trackedTransferKeys.isNotEmpty()) -> {
+                    val ownedId = state.ownedRemoteTrackIds[key]
+                    if (ownedId.isNullOrBlank()) {
+                        nextTracks.remove(key)
+                        shouldSyncLibrary = true
                     } else {
-                        "Downloading…"
-                    }
-                    if (value.stageLabel != nextLabel) {
-                        nextTracks[key] = value.copy(stageLabel = nextLabel)
-                        tracksChanged = true
+                        nextTracks[key] = TrackAcquireState.InLibrary(ownedId)
                     }
                 }
             }
         }
 
-        for ((key, value) in albumStates) {
-            if (value !is AlbumDownloadState.InFlight) continue
-            val batchId = value.batchId?.takeIf { it.isNotBlank() }
-            val trackedKeys = value.trackedTransferKeys
-            val group = snapshot.groups.firstOrNull { g ->
-                (batchId != null && g.batchId == batchId) ||
-                    (trackedKeys.isNotEmpty() && g.items.any { it.id in trackedKeys || it.item in trackedKeys })
-            }
-            val matchedItems = group?.items ?: if (trackedKeys.isNotEmpty()) {
-                snapshot.items.filter { it.id in trackedKeys || it.item in trackedKeys }
-            } else {
-                emptyList()
-            }
-            if (group == null && matchedItems.isEmpty()) {
-                if (snapshot.connected) {
-                    val elapsedMs = nowMs - value.startedAtMs
-                    val hasServerKey = batchId != null || trackedKeys.isNotEmpty()
-                    val isPastSearchStage = trackedKeys.isNotEmpty() ||
-                        value.stageLabel.startsWith("Downloading") ||
-                        value.stageLabel == "Importing…"
-                    val isOrphaned = (hasServerKey && isPastSearchStage && elapsedMs >= ORPHAN_ACTIVE_TRANSFER_TIMEOUT_MS) ||
-                        elapsedMs >= ORPHAN_INFLIGHT_MAX_TIMEOUT_MS
-                    if (isOrphaned) {
-                        val localMatch = findMatchingLocalAlbum(state.albums, value.artist, value.albumTitle)
-                        if (localMatch != null) {
-                            nextAlbums[key] = AlbumDownloadState.InLibrary(albumId = localMatch.id)
-                        } else {
-                            nextAlbums.remove(key)
-                            shouldSyncLibrary = true
-                        }
-                        albumsChanged = true
-                    }
-                }
-                continue
-            }
-
-            val anyOrganizing = matchedItems.any { it.state == FfiTransferState.ORGANIZING }
-            val anyActive = (group?.activeCount ?: 0u) > 0u || matchedItems.any { it.isActive }
-            val completedCount = group?.completedCount?.toInt()
-                ?: matchedItems.count { it.state == FfiTransferState.IN_LIBRARY }
-            val hasNeedsAttention = (group?.needsAttentionCount ?: 0u) > 0u ||
-                matchedItems.any { it.state == FfiTransferState.NEEDS_MATCH || it.needsAttention }
-            val allCancelled = matchedItems.isNotEmpty() && matchedItems.all { it.state == FfiTransferState.CANCELLED }
-            val anyFailed = matchedItems.any { it.state == FfiTransferState.FAILED }
-            val allInLibrary = !anyActive &&
-                completedCount > 0 &&
-                !hasNeedsAttention &&
-                !anyFailed &&
-                !allCancelled
-            val allFailed = !anyActive &&
-                completedCount == 0 &&
-                anyFailed
-
+        // What the server said while nobody listened is lost, and a new list says what became of it.
+        val isNewList = snapshot.lists != settledLists
+        settledLists = snapshot.lists
+        val nextAlbums = state.albumDownloadStates.toMutableMap()
+        for ((key, asked) in state.albumDownloadStates) {
+            if (asked !is AlbumDownloadState.InFlight) continue
+            val files = snapshot.standing(null, asked.batchId, asked.trackedTransferKeys)
+            val why = lostFiles(files)
             when {
-                allInLibrary -> {
-                    val localMatch = findMatchingLocalAlbum(state.albums, value.artist, value.albumTitle)
-                    nextAlbums[key] = AlbumDownloadState.InLibrary(albumId = localMatch?.id)
-                    albumsChanged = true
+                why != null -> nextAlbums[key] = AlbumDownloadState.Failed(why, asked)
+                files == FfiStanding.Free -> nextAlbums.remove(key)
+                files is FfiStanding.Getting -> nextAlbums[key] = asked.copy(hasFiles = true)
+                asked.isSettled -> Unit
+                files == FfiStanding.Ready ||
+                    isNewList && asked.batchId != null ||
+                    isOrphaned(asked.startedAtMs, asked.hasFiles || asked.trackedTransferKeys.isNotEmpty()) -> {
+                    nextAlbums[key] = asked.copy(isSettled = true)
                     shouldSyncLibrary = true
                 }
-                !anyActive && allCancelled -> {
-                    nextAlbums.remove(key)
-                    albumsChanged = true
-                }
-                !anyActive && hasNeedsAttention -> {
-                    nextAlbums[key] = AlbumDownloadState.Failed("Needs attention in Activity")
-                    albumsChanged = true
-                }
-                allFailed -> {
-                    val err = matchedItems.firstOrNull { !it.error.isNullOrBlank() }?.error
-                        ?: "Album download couldn't complete"
-                    nextAlbums[key] = AlbumDownloadState.Failed(friendlyAcquireFailureMessage(err))
-                    albumsChanged = true
-                }
-                anyActive -> {
-                    val rawProgress = group?.percent?.toDouble()
-                        ?: matchedItems.map { it.progress }.average().takeIf { !it.isNaN() }
-                        ?: 0.0
-                    val pct = rawProgress.roundToInt().coerceIn(0, 100)
-                    val nextLabel = when {
-                        anyOrganizing -> "Importing…"
-                        pct in 1..99 -> "Downloading $pct%"
-                        else -> "Downloading…"
-                    }
-                    if (value.stageLabel != nextLabel || value.progress != rawProgress) {
-                        nextAlbums[key] = value.copy(stageLabel = nextLabel, progress = rawProgress)
-                        albumsChanged = true
-                    }
-                }
             }
         }
 
-        if (tracksChanged || albumsChanged) {
-            _uiState.update { st ->
-                st.copy(
-                    trackAcquireStates = if (tracksChanged) nextTracks else st.trackAcquireStates,
-                    albumDownloadStates = if (albumsChanged) nextAlbums else st.albumDownloadStates,
-                )
-            }
+        if (nextTracks != state.trackAcquireStates || nextAlbums != state.albumDownloadStates) {
+            _uiState.update { it.copy(trackAcquireStates = nextTracks, albumDownloadStates = nextAlbums) }
         }
         if (shouldSyncLibrary) {
             scheduleCoreDomainSync(delayMs = 200L)
@@ -8531,7 +8161,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) = openDownloadOptions(
         SourcePickFor(
             key = key,
-            target = FfiPickTarget.Album(state.albumId, state.albumTitle, state.artist),
+            target = state.request.run { FfiPickTarget.Album(albumId, albumTitle, artist) },
             reason = state.reason,
             searchId = state.searchId,
             earlier = state.candidates,
@@ -8547,11 +8177,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         SourcePickFor(
             key = key,
             target = FfiPickTarget.Song(
-                title = state.title,
-                artist = state.artist,
-                album = state.album,
-                recordingMbid = state.recordingMbid,
-                seconds = state.durationSecs?.takeIf { it > 0L }?.toUInt(),
+                title = state.request.title,
+                artist = state.request.artist,
+                album = state.request.album,
+                recordingMbid = state.request.recordingMbid,
+                seconds = state.request.durationSecs?.toUInt(),
             ),
             reason = FfiManualReason.NoConfidentMatch,
             searchId = state.searchId,
@@ -8577,13 +8207,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Plays a song unless the listener chose other music or another device since it was [asked] for. */
+    /** Whether it plays, which it does not once other music was chosen than when it was [asked] for. */
     private suspend fun playAcquiredSongById(
         songId: String,
         fallbackTitle: String,
         asked: Pair<Long, String?>?,
         prefetchedTrack: FfiTrack? = null,
-        showPlayingNotice: Boolean = true,
-    ) {
+    ): Boolean {
         val core = coreClientProvider()
         val track = prefetchedTrack ?: withContext(ioDispatcher) {
             core?.getTrack(songId) ?: run {
@@ -8595,15 +8225,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         refreshLibrarySnapshot()
-        if (asked != musicChoice()) return
+        if (asked != musicChoice()) return false
         if (track != null) {
             playTrack(track, sourceLabel = "Library")
-            if (showPlayingNotice && !_uiState.value.isRemoteControlling) {
-                showNotice("Playing \"${track.title}\"")
+            if (!_uiState.value.isRemoteControlling) {
+                showNotice(localized(R.string.search_playing_named, track.title))
             }
         } else {
             playContainer("${AutoBrowseTree.PREFIX_TRACK}$songId", fallbackTitle)
         }
+        return true
     }
 
     // =========================================================================
@@ -10046,36 +9677,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun clearOrphanedInFlightStatesAfterRestart() {
-        localAcquireRequestIds.clear()
+        acquireRequests.clear()
         pendingAutoDownloadEvents.clear()
         _uiState.update { state ->
             val snap = state.transferSnapshot
-            val liveItems = snap?.items.orEmpty()
-            val liveGroups = snap?.groups.orEmpty()
             val nextTracks = state.trackAcquireStates.filterValues { st ->
-                if (st !is TrackAcquireState.InFlight) return@filterValues true
-                liveItems.any { item ->
-                    item.isActive && (
-                        (!st.batchId.isNullOrBlank() && item.batchId == st.batchId) ||
-                            (!st.jobId.isNullOrBlank() && item.id == st.jobId) ||
-                            (st.trackedTransferKeys.isNotEmpty() &&
-                                (item.id in st.trackedTransferKeys || item.item in st.trackedTransferKeys))
-                        )
-                }
+                st !is TrackAcquireState.InFlight ||
+                    snap?.standing(st.jobId, st.batchId, st.trackedTransferKeys) is FfiStanding.Getting
             }
             val nextAlbums = state.albumDownloadStates.filterValues { st ->
-                if (st !is AlbumDownloadState.InFlight) return@filterValues true
-                val matchesGroup = liveGroups.any { g ->
-                    g.activeCount > 0u && (
-                        (!st.batchId.isNullOrBlank() && g.batchId == st.batchId) ||
-                            (st.trackedTransferKeys.isNotEmpty() &&
-                                g.items.any { it.id in st.trackedTransferKeys || it.item in st.trackedTransferKeys })
-                        )
-                }
-                val matchesItem = st.trackedTransferKeys.isNotEmpty() && liveItems.any { item ->
-                    item.isActive && (item.id in st.trackedTransferKeys || item.item in st.trackedTransferKeys)
-                }
-                matchesGroup || matchesItem
+                st !is AlbumDownloadState.InFlight ||
+                    snap?.standing(null, st.batchId, st.trackedTransferKeys) is FfiStanding.Getting
             }
             if (nextTracks.size == state.trackAcquireStates.size &&
                 nextAlbums.size == state.albumDownloadStates.size
@@ -10489,15 +10101,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val localHint = refreshedLocalSearch?.localTracks ?: trackSnap.searchResults?.localTracks.orEmpty()
                 freshlyOwnedRemote.putAll(resolveOwnedRemoteTracks(core, onlineSearchTracks, localHint))
             }
-            val openRemoteAlbum = trackSnap.remoteAlbumDetail
-            if (openRemoteAlbum != null && openRemoteAlbum.tracks.isNotEmpty()) {
-                freshlyOwnedRemote.putAll(
-                    resolveOwnedRemoteAlbumTracks(core, openRemoteAlbum.album, openRemoteAlbum.tracks, albums),
-                )
-            }
-            val openRemoteArtist = trackSnap.remoteArtistDetail?.detail
-            if (openRemoteArtist != null && openRemoteArtist.topTracks.isNotEmpty()) {
-                freshlyOwnedRemote.putAll(resolveOwnedRemoteTracks(core, openRemoteArtist.topTracks, emptyList()))
+            val fresh = trackSnap.copy(albums = albums).catalog
+            for (page in trackSnap.catalogPages) {
+                freshlyOwnedRemote += when (page) {
+                    is RemoteAlbumDetailUi -> resolveOwnedRemoteAlbumTracks(core, page.tracks, fresh.inLibrary(page.album))
+                    is RemoteArtistDetailUi -> resolveOwnedRemoteTracks(core, page.detail?.topTracks.orEmpty(), emptyList())
+                    is RemoteSongDetailUi -> resolveOwnedRemoteTracks(core, listOf(page.song), emptyList())
+                }
             }
 
             // Reconcile any in-flight trackAcquireStates against local SQLite library,
@@ -10539,28 +10149,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     is TrackAcquireState.InLibrary -> {
                         if (st.songId !in liveReferencedSongIds) {
                             prunedTrackAcquireKeys.add(k)
-                        }
-                    }
-                    else -> Unit
-                }
-            }
-
-            // Reconcile any in-flight albumDownloadStates against local SQLite albums,
-            // and prune any stale InLibrary entries whose local album was deleted.
-            val liveAlbumIds = albums.mapTo(HashSet()) { it.id }
-            val prunedAlbumDownloadKeys = HashSet<String>()
-            val reconciledAlbumStates = HashMap<String, AlbumDownloadState>()
-            for ((k, st) in trackSnap.albumDownloadStates) {
-                when (st) {
-                    is AlbumDownloadState.InFlight -> {
-                        val localMatch = findMatchingLocalAlbum(albums, st.artist, st.albumTitle)
-                        if (localMatch != null) {
-                            reconciledAlbumStates[k] = AlbumDownloadState.InLibrary(albumId = localMatch.id)
-                        }
-                    }
-                    is AlbumDownloadState.InLibrary -> {
-                        if (st.albumId != null && st.albumId !in liveAlbumIds) {
-                            prunedAlbumDownloadKeys.add(k)
                         }
                     }
                     else -> Unit
@@ -10666,11 +10254,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     state.trackAcquireStates
                 }
-                val nextAlbumDownloadStates = if (prunedAlbumDownloadKeys.isNotEmpty() || reconciledAlbumStates.isNotEmpty()) {
-                    (state.albumDownloadStates - prunedAlbumDownloadKeys) + reconciledAlbumStates
-                } else {
-                    state.albumDownloadStates
-                }
                 val sameActiveTrack = activeLocalTrackId != null &&
                     state.playback.currentTrackId == activeLocalTrackId
                 libraryTracks.apply(state, rereadTracks).copy(
@@ -10694,7 +10277,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     searchResults = nextSearchResults,
                     ownedRemoteTrackIds = nextOwnedRemoteTrackIds,
                     trackAcquireStates = nextTrackAcquireStates,
-                    albumDownloadStates = nextAlbumDownloadStates,
                     currentTrackDetails = if (sameActiveTrack && freshCurrentTrack != null) {
                         freshCurrentTrack
                     } else {
@@ -11738,29 +11320,6 @@ internal fun formatReleaseYear(releaseDate: String?): String? {
     return if (prefix.all { it.isDigit() }) prefix else null
 }
 
-internal fun formatRemoteAlbumMeta(album: FfiOnlineAlbumMatch): String {
-    val parts = mutableListOf<String>()
-    formatReleaseYear(album.releaseDate)?.let { parts.add(it) }
-    val types = album.releaseTypes.map { it.trim() }.filter { it.isNotEmpty() }
-    if (types.isNotEmpty()) {
-        parts.add(types.joinToString(" / "))
-    }
-    val trackCount = album.trackCount
-    if (trackCount != null && trackCount > 0u) {
-        parts.add(if (trackCount == 1u) "1 track" else "$trackCount tracks")
-    }
-    return parts.joinToString(" · ")
-}
-
-internal fun formatDownloadAlbumQueuedMessage(albumTitle: String): String {
-    val trimmed = albumTitle.trim()
-    return if (trimmed.isNotEmpty()) {
-        "Queued \"$trimmed\" for download"
-    } else {
-        "Queued album for download"
-    }
-}
-
 internal fun defaultAscendingForTrackSort(sort: FfiTrackSort): Boolean = when (sort) {
     FfiTrackSort.TITLE,
     FfiTrackSort.ARTIST,
@@ -12292,7 +11851,7 @@ internal fun albumDownloadKey(album: FfiOnlineAlbumMatch): String {
 /**
  * Resolves the `trackAcquireStates` map key for an incoming WS [FfiAcquireAndPlayEvent],
  * mirroring Web's correlation order:
- * 1. Exact `requestId` match on an `InFlight` entry.
+ * 1. Exact `requestId` match, whatever became of the entry meanwhile.
  * 2. Direct `acquireTrackKey(recordingMbid, artist, title)` match.
  * 3. Unique `InFlight` entry whose normalized `(artist, title)` matches (covering WS events
  *    that race ahead of the HTTP `Started` response for provider-ID-keyed rows).
@@ -12303,9 +11862,7 @@ internal fun resolveAcquireEventKey(
 ): ResolvedAcquireKey {
     val reqId = event.requestId.trim()
     if (reqId.isNotEmpty()) {
-        val byReq = states.entries.firstOrNull { (_, st) ->
-            st is TrackAcquireState.InFlight && st.requestId == reqId
-        }
+        val byReq = states.entries.firstOrNull { (_, st) -> st.request?.requestId == reqId }
         if (byReq != null) {
             return ResolvedAcquireKey(byReq.key)
         }
@@ -12356,88 +11913,14 @@ internal fun findAlbumDownloadByBatchId(
     batchId: String,
 ): Pair<String, AlbumDownloadState>? {
     if (batchId.isBlank()) return null
-    val matched = states.entries.firstOrNull { (_, st) ->
-        when (st) {
-            is AlbumDownloadState.InFlight -> st.batchId == batchId
-            is AlbumDownloadState.NeedsManualChoice -> st.batchId == batchId
-            is AlbumDownloadState.InLibrary,
-            is AlbumDownloadState.Failed,
-            -> false
-        }
-    } ?: return null
+    val matched = states.entries.firstOrNull { (_, st) -> st.request.batchId == batchId } ?: return null
     return matched.key to matched.value
-}
-
-internal fun friendlyAcquireFailureMessage(raw: String?): String {
-    val trimmed = raw?.trim().orEmpty()
-    if (trimmed.isEmpty()) return "Couldn't get this right now. Try again."
-    val lower = trimmed.lowercase(java.util.Locale.ROOT)
-    return when {
-        "no usable" in lower || "no download backend" in lower || "no backend" in lower ->
-            "No download source is connected right now."
-        "timed out" in lower || "timeout" in lower || "sockettimeout" in lower ->
-            "Timed out waiting for a source. Try again."
-        "offline" in lower || "connect online" in lower ->
-            "Connect online to download."
-        "queue download http" in lower ||
-            "unexpected download queue response" in lower ||
-            "none of the selected files could be queued" in lower ||
-            "search id" in lower ||
-            "invalid album id" in lower ||
-            "hydrate" in lower ->
-            "Couldn't start this download right now. Try again."
-        "search start http" in lower ||
-            "search poll http" in lower ||
-            "http 5" in lower ||
-            "http 4" in lower ||
-            "failed to connect" in lower ||
-            "unable to resolve host" in lower ||
-            "connection refused" in lower ||
-            "connection reset" in lower ||
-            "broken pipe" in lower ||
-            "unexpected end of stream" in lower ||
-            "unknownhost" in lower ||
-            "connectexception" in lower ||
-            "socketexception" in lower ||
-            "eofexception" in lower ||
-            "network is unreachable" in lower ->
-            "Couldn't reach the server right now. Try again."
-        "slskd" in lower ||
-            "ytdlp" in lower ||
-            "yt-dlp" in lower ||
-            "airdcpp" in lower ||
-            "gdstudio" in lower ||
-            "beets" in lower ||
-            "navidrome" in lower ||
-            "subsonic" in lower ||
-            "core client" in lower ||
-            "uniffi" in lower ||
-            "sqlx" in lower ||
-            "sqlite" in lower ||
-            "exception" in lower ->
-            "Couldn't start this download right now. Try again."
-        else -> trimmed.replace("\u2014", ":").take(140)
-    }
 }
 
 internal fun normalizeOwnershipToken(raw: String): String =
     raw.trim()
         .lowercase(java.util.Locale.ROOT)
         .replace(Regex("""\s+"""), " ")
-
-internal fun findMatchingLocalAlbum(
-    albums: List<FfiAlbum>,
-    artist: String,
-    title: String,
-): FfiAlbum? {
-    val normArtist = normalizeOwnershipToken(artist)
-    val normTitle = normalizeOwnershipToken(title)
-    if (normTitle.isEmpty()) return null
-    return albums.firstOrNull { al ->
-        normalizeOwnershipToken(al.name) == normTitle &&
-            (normArtist.isEmpty() || normalizeOwnershipToken(al.artistName) == normArtist)
-    }
-}
 
 internal suspend fun findLocalTrackByArtistTitle(
     core: CoreClient,
@@ -12487,12 +11970,10 @@ internal suspend fun resolveOwnedRemoteTracks(
 
 internal suspend fun resolveOwnedRemoteAlbumTracks(
     core: CoreClient,
-    album: FfiOnlineAlbumMatch,
     remoteTracks: List<FfiOnlineTrackMatch>,
-    localAlbums: List<FfiAlbum>,
+    localAlbum: FfiAlbum?,
 ): Map<String, String> {
     if (remoteTracks.isEmpty()) return emptyMap()
-    val localAlbum = findMatchingLocalAlbum(localAlbums, album.artist, album.title)
     val hint = if (localAlbum != null) {
         runCatching { core.listTracksByAlbum(localAlbum.id) }.getOrDefault(emptyList())
     } else {

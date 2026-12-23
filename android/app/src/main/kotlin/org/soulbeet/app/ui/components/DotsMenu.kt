@@ -102,13 +102,17 @@ enum class MenuTone {
     DANGER,
 }
 
-/** Three dots and the entries behind them. [title] and [subtitle] head the sheet of a small window. */
+/**
+ * Three dots and the entries behind them. [title] and [subtitle] head the sheet of a small window, and
+ * with [named] the menu too.
+ */
 @Composable
 fun DotsMenu(
     label: String,
     title: String,
     modifier: Modifier = Modifier,
     subtitle: String? = null,
+    named: Boolean = false,
     /** The dots stand in a circle, as in a row of buttons. */
     circle: Boolean = false,
     enabled: Boolean = true,
@@ -150,6 +154,7 @@ fun DotsMenu(
             Menu(
                 title = title,
                 subtitle = subtitle,
+                named = named,
                 fromEnd = if (circle) 0.dp else dotsToEnd,
                 onClose = { open = false },
                 content = content,
@@ -174,6 +179,7 @@ internal fun Modifier.quietCircle(enabled: Boolean): Modifier {
 internal fun Menu(
     title: String,
     subtitle: String?,
+    named: Boolean = false,
     fromEnd: Dp,
     onClose: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
@@ -240,6 +246,7 @@ internal fun Menu(
                     .width(IntrinsicSize.Max)
                     .padding(MenuPadding),
             ) {
+                if (named) MenuHead(title, subtitle)
                 CompositionLocalProvider(LocalCloseMenu provides onClose) { content() }
             }
         }
@@ -270,6 +277,33 @@ internal class MenuPlace(
         val x = (anchorBounds.right - fromEnd).coerceAtMost(page.width - margin) - popupContentSize.width
         return IntOffset(x.coerceAtLeast(margin), if (fitsBelow) below else above)
     }
+}
+
+/** What the menu is about, on the line of its entries. */
+@Composable
+private fun MenuHead(title: String, subtitle: String?) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    Column(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 2.dp)) {
+        Text(
+            text = title,
+            style = type.body.copy(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold),
+            color = colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.semantics { heading() },
+        )
+        subtitle?.let {
+            Text(
+                text = it,
+                style = type.bodySm.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                color = colors.textSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+    MenuDivider()
 }
 
 @Composable
@@ -350,7 +384,7 @@ fun MenuEntry(
             modifier = Modifier.size(20.dp),
         )
         Spacer(Modifier.width(12.dp))
-        Column(if (count != null) Modifier.weight(1f) else Modifier) {
+        Column(if (count != null) Modifier.weight(1f).alignByBaseline() else Modifier) {
             Text(
                 text = label,
                 style = type.body.copy(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
@@ -369,7 +403,7 @@ fun MenuEntry(
                 text = it,
                 style = type.monoSm.copy(lineHeight = 20.sp),
                 color = colors.textSecondary,
-                modifier = Modifier.padding(start = 12.dp),
+                modifier = Modifier.alignByBaseline().padding(start = 12.dp),
             )
         }
     }

@@ -3,11 +3,14 @@ package org.soulbeet.app.ui
 import android.view.WindowManager.LayoutParams
 import android.view.inspector.WindowInspector
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -31,12 +34,15 @@ import org.soulbeet.app.data.FolderCheck
 import org.soulbeet.app.pickReason
 import org.soulbeet.app.pickResult
 import org.soulbeet.app.theme.SoulbeetTheme
+import org.soulbeet.app.transferList
 import org.soulbeet.app.ui.components.PickNoticePopup
 import org.soulbeet.app.ui.screens.CatalogActions
 import org.soulbeet.app.ui.screens.RemoteAlbumDetailSheet
 import org.soulbeet.core.FfiManualReason
 import org.soulbeet.core.FfiPickHeading
 import org.soulbeet.core.FfiPickWhy
+import org.soulbeet.core.FfiStanding
+import org.soulbeet.core.FfiTransferSnapshot
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -49,6 +55,11 @@ class AlbumDownloadButtonsTest {
     private val album = catalogAlbum("Driftwood Codes")
     private val tracks = listOf("Tidal Memory", "Rust and Salt", "Lighthouse Arithmetic").map { catalogSong(it) }
 
+    private val asking = AlbumDownloadState.InFlight(
+        batchId = "b", albumTitle = album.title, artist = album.artist, albumId = album.id,
+    )
+    private val transfers = mutableStateOf<FfiTransferSnapshot?>(null)
+
     private fun show(notice: PickNotice? = null) {
         compose.setContent {
             SoulbeetTheme {
@@ -57,11 +68,13 @@ class AlbumDownloadButtonsTest {
                     state = AppUiState(
                         folder = FolderCheck.READY,
                         albumDownloadStates = states.value?.let { mapOf(albumDownloadKey(album) to it) }.orEmpty(),
+                        transferSnapshot = transfers.value,
                     ),
                     actions = CatalogActions(
                         pressAlbum = { asked += "press" },
                         getAlbum = { asked += "album" },
                         chooseAlbum = { asked += "sources" },
+                        chooseEdition = { asked += "edition" },
                         pressSong = { asked += "press ${it.title}" },
                         openArtistNamed = { id, name, _ -> asked += "artist $id $name" },
                         viewTransfers = { asked += "transfers" },
@@ -95,27 +108,27 @@ class AlbumDownloadButtonsTest {
         compose.onNodeWithText("Download only").performClick()
         openMenu()
         compose.onNodeWithText("Choose a source").performClick()
-        assertEquals(listOf("album", "sources"), asked)
+        openMenu()
+        compose.onNodeWithText("Choose album edition").performClick()
+        assertEquals(listOf("album", "sources", "edition"), asked)
     }
 
     @Test
     fun songsThatNeedAChoiceAskForItInTheSamePlace() {
         states.value = AlbumDownloadState.NeedsManualChoice(
-            batchId = "b", searchId = "s", candidates = emptyList(), reason = FfiManualReason.NoConfidentMatch,
-            albumTitle = album.title, artist = album.artist, albumId = album.id,
+            searchId = "s", candidates = emptyList(), reason = FfiManualReason.NoConfidentMatch, request = asking,
         )
         show()
         compose.saveScreen("album-choose")
-        button("Choose a source: Driftwood Codes").performClick()
+        button("Choose a source for Driftwood Codes").performClick()
         assertEquals(listOf("press"), asked)
         compose.onNodeWithText("Choose a source").assertExists()
     }
 
     @Test
     fun theSongsComeWithTheirAlbumAndAreNotAskedForAgain() {
-        states.value = AlbumDownloadState.InFlight(
-            stageLabel = "", albumTitle = album.title, artist = album.artist, albumId = album.id, progress = 42.0,
-        )
+        states.value = asking
+        transfers.value = transferList(requests = mapOf("b" to FfiStanding.Getting(42u)))
         show()
         compose.saveScreen("album-getting")
         compose.onNodeWithText("42%").assertExists()
@@ -127,10 +140,21 @@ class AlbumDownloadButtonsTest {
     }
 
     @Test
+    fun whyAnAlbumDidNotComeIsReadOnItsPageAndInItsMenu() {
+        states.value = AlbumDownloadState.Failed("No matching files were found.", asking)
+        show()
+        compose.onNodeWithText("No matching files were found.").assertIsDisplayed()
+        compose.saveScreen("album-failed")
+        button("Retry Driftwood Codes").performClick()
+        assertEquals(listOf("press"), asked)
+        openMenu()
+        compose.onAllNodesWithText("No matching files were found.").assertCountEquals(2)
+        compose.onNodeWithText("View transfer").assertDoesNotExist()
+    }
+
+    @Test
     fun theAnswerStandsAtTheLowerEdgeOfTheAlbum() {
-        states.value = AlbumDownloadState.InFlight(
-            stageLabel = "Downloading…", albumTitle = album.title, artist = album.artist, albumId = album.id,
-        )
+        states.value = asking
         show(PickNotice.Queued(allQueued))
         compose.saveScreen("album-queued")
         val message = compose.onNodeWithText("Queued \"Driftwood Codes\" (3 tracks) for download")

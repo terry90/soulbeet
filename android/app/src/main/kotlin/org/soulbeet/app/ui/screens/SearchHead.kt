@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -92,7 +93,8 @@ internal fun SearchTopBar(
                 .heightIn(min = 56.dp)
                 .padding(start = 16.dp),
         ) {
-            SoulbeetPixelLogo(size = 26.dp)
+            // One of its 16 columns is empty, so the beet itself stands on the margin.
+            SoulbeetPixelLogo(size = 26.dp, modifier = Modifier.offset(x = -(26.dp / 16)))
             Spacer(Modifier.width(12.dp))
             SearchField(query, offlineOnly, busy, onQueryChange, onSubmit, Modifier.weight(1f))
             Spacer(Modifier.width(4.dp))
@@ -218,19 +220,20 @@ internal fun SearchMore(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val more = stringResource(R.string.nav_more)
-    val news = listOfNotNull(
-        needsAttentionTransfers.takeIf { it > 0 }?.let {
-            stringResource(R.string.android_app_transfers_attention_cd, it.toString())
-        },
-        unreadNotifications.takeIf { it > 0 }?.let {
-            stringResource(R.string.android_topbar_notifications_unread_cd, it)
-        },
-    )
+    val attention = needsAttentionTransfers.takeIf { it > 0 }?.let {
+        stringResource(R.string.android_app_transfers_attention_cd, it.toString())
+    }
+    val unread = unreadNotifications.takeIf { it > 0 }?.let {
+        stringResource(R.string.android_topbar_notifications_unread_cd, it)
+    }
     val waiting = needsAttentionTransfers + unreadNotifications
     val transfers = needsAttentionTransfers + activeTransfers
     Box {
         DotsMenu(
-            label = (listOf(more) + news).joinToString(", "),
+            label = when {
+                attention != null && unread != null -> stringResource(R.string.nav_more_waiting_both, attention, unread)
+                else -> (attention ?: unread)?.let { stringResource(R.string.nav_more_waiting, it) } ?: more
+            },
             title = more,
             // The dots end on the page margin, their button at the edge of the page.
             dotsToEnd = 16.dp,
@@ -263,6 +266,8 @@ internal fun SearchMore(
             MenuEntry(Icons.Filled.Settings, stringResource(R.string.android_topbar_settings_cd), onOpenSettings)
         }
         if (waiting > 0) {
+            // Gold waits for the listener, the accent is only news.
+            val decides = needsAttentionTransfers > 0
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -270,7 +275,7 @@ internal fun SearchMore(
                     .padding(end = 5.dp)
                     .heightIn(min = 16.dp)
                     .widthIn(min = 16.dp)
-                    .background(colors.accentSolid, SoulbeetShapes.full)
+                    .background(if (decides) colors.gold else colors.accentSolid, SoulbeetShapes.full)
                     .padding(horizontal = 4.dp, vertical = 1.dp)
                     .clearAndSetSemantics {},
             ) {
@@ -279,7 +284,7 @@ internal fun SearchMore(
                 Text(
                     text = if (waiting > 9) "9+" else "$waiting",
                     style = type.monoXs.copy(fontSize = size, lineHeight = line),
-                    color = colors.textPrimary,
+                    color = if (decides) colors.sunken else colors.textPrimary,
                     maxLines = 1,
                     softWrap = false,
                 )

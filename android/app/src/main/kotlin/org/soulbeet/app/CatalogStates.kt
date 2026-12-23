@@ -1,0 +1,134 @@
+package org.soulbeet.app
+
+import org.soulbeet.core.FfiAlbum
+import org.soulbeet.core.FfiOnlineAlbumMatch
+import org.soulbeet.core.FfiOnlineTrackMatch
+import org.soulbeet.core.FfiStanding
+import org.soulbeet.core.FfiTransferSnapshot
+
+/** What stands in the action slot of a row of the catalog. */
+sealed interface CatalogSlot {
+    /** A cloud for a song, an arrow for an album. */
+    data object Get : CatalogSlot
+
+    data class Getting(val percent: Int? = null) : CatalogSlot
+
+    /** Several sources were found and none is clearly the right one. */
+    data object Choose : CatalogSlot
+
+    data class Failed(val reason: String? = null) : CatalogSlot
+
+    /** It is in the library now. */
+    data object Ready : CatalogSlot
+}
+
+/** How far the own request is, `Asked` of `lib/shared/src/standing.rs`. */
+internal enum class Asked { NO, RUNNING, SENT, CHOOSE, FAILED }
+
+/**
+ * Where the songs and albums of the catalog stand. What the transfers mean for them is worked out in
+ * the core, and comes with every list of them.
+ */
+internal class CatalogStates(private val state: AppUiState) {
+    private val transfers = state.transferSnapshot
+    private val library: Map<String, FfiAlbum> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        // With the most songs, when the library has more editions of it.
+        buildMap {
+            for (album in state.albums) {
+                val key = album.libraryKey ?: continue
+                if (album.songCount > (get(key)?.songCount ?: -1L)) put(key, album)
+            }
+        }
+    }
+
+    fun of(song: FfiOnlineTrackMatch): CatalogSlot {
+        val request = state.trackAcquireStates[acquireTrackKey(song)]
+        return catalogSlot(
+            asked = when (request) {
+                is TrackAcquireState.InFlight -> Asked.RUNNING
+                is TrackAcquireState.NeedsManualChoice -> Asked.CHOOSE
+                is TrackAcquireState.Failed -> Asked.FAILED
+                is TrackAcquireState.InLibrary, null -> Asked.NO
+            },
+            // Its files only say how far it is, because only the request says when it can play.
+            own = files(song) as? FfiStanding.Getting,
+            named = named(song),
+            inLibrary = songId(song) != null,
+            reason = (request as? TrackAcquireState.Failed)?.message,
+        )
+    }
+
+    fun of(album: FfiOnlineAlbumMatch): CatalogSlot {
+        val request = state.albumDownloadStates[albumDownloadKey(album)]
+        return catalogSlot(
+            asked = when (request) {
+                is AlbumDownloadState.InFlight -> if (request.isSettled) Asked.SENT else Asked.RUNNING
+                is AlbumDownloadState.NeedsManualChoice -> Asked.CHOOSE
+                is AlbumDownloadState.Failed -> Asked.FAILED
+                null -> Asked.NO
+            },
+            own = files(album),
+            named = named(album),
+            inLibrary = hasWhole(album),
+            reason = (request as? AlbumDownloadState.Failed)?.message,
+        )
+    }
+
+    private fun files(song: FfiOnlineTrackMatch) = state.trackAcquireStates[acquireTrackKey(song)]?.request
+        ?.let { transfers?.standing(it.jobId, it.batchId, it.trackedTransferKeys) }
+
+    private fun files(album: FfiOnlineAlbumMatch) = state.albumDownloadStates[albumDownloadKey(album)]?.request
+        ?.let { transfers?.standing(null, it.batchId, it.trackedTransferKeys) }
+
+    private fun named(song: FfiOnlineTrackMatch) = song.nameKey?.let { transfers?.onItsWay?.songs?.get(it) }
+
+    private fun named(album: FfiOnlineAlbumMatch) = album.nameKey?.let { transfers?.onItsWay?.albums?.get(it) }
+
+    /** Whether Transfers has anything to show for it. */
+    fun isListed(song: FfiOnlineTrackMatch): Boolean = (files(song) ?: named(song)) != null
+
+    fun isListed(album: FfiOnlineAlbumMatch): Boolean = (files(album) ?: named(album)) != null
+
+    /** The song of the library that [song] became or always was. */
+    fun songId(song: FfiOnlineTrackMatch): String? {
+        val key = acquireTrackKey(song)
+        val id = (state.trackAcquireStates[key] as? TrackAcquireState.InLibrary)?.songId ?: state.ownedRemoteTrackIds[key]
+        return id?.takeIf { it.isNotBlank() }
+    }
+
+    /** What the library has of [album], even when it is only a song of it. */
+    fun inLibrary(album: FfiOnlineAlbumMatch): FfiAlbum? = album.libraryKey?.let(library::get)
+
+    /** Whether nothing of [album] is left to download. */
+    fun hasWhole(album: FfiOnlineAlbumMatch): Boolean {
+        val songs = inLibrary(album)?.songCount ?: return false
+        return songs > 0L && songs >= (album.trackCount?.toLong() ?: 0L)
+    }
+}
+
+/**
+ * The order of `decide` in `lib/shared/src/standing.rs`, whose tests read the same table of cases. [own] is
+ * what the files of the own request say, [named] what anything of the same name does.
+ */
+internal fun catalogSlot(
+    asked: Asked,
+    own: FfiStanding?,
+    named: FfiStanding?,
+    inLibrary: Boolean,
+    reason: String? = null,
+): CatalogSlot = when {
+    own is FfiStanding.Getting -> CatalogSlot.Getting(own.percent?.toInt())
+    named is FfiStanding.Getting -> CatalogSlot.Getting(named.percent?.toInt())
+    asked == Asked.RUNNING && own == null -> CatalogSlot.Getting()
+    inLibrary || own == FfiStanding.Ready -> CatalogSlot.Ready
+    asked == Asked.CHOOSE -> CatalogSlot.Choose
+    asked == Asked.FAILED || own is FfiStanding.Failed || own == FfiStanding.NeedsMatch -> CatalogSlot.Failed(reason)
+    else -> CatalogSlot.Get
+}
+
+/** What the files of a request say together. Null when the list has none of them. */
+internal fun FfiTransferSnapshot.standing(jobId: String?, batchId: String?, files: Set<String>): FfiStanding? {
+    val known = onItsWay?.requests ?: return null
+    val sent = if (files.isEmpty()) null else items.firstOrNull { it.item in files || it.id in files }
+    return listOfNotNull(jobId, batchId, sent?.batchId, sent?.item).firstNotNullOfOrNull(known::get)
+}

@@ -304,7 +304,8 @@ sealed interface AcquireAndPlayOutcome {
         val jobId: String?,
         val stage: String = "acquiring",
     ) : AcquireAndPlayOutcome
-    data class Failed(val message: String) : AcquireAndPlayOutcome
+    /** [answer] is what the server sent, or null when it was not reached. */
+    data class Failed(val message: String, val answer: String?) : AcquireAndPlayOutcome
 }
 
 data class LoginOptionsResult(
@@ -726,7 +727,8 @@ class SoulbeetApiClient(
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     return@use AcquireAndPlayOutcome.Failed(
-                        extractErrorMessage(raw) ?: "Acquire failed (HTTP ${response.code})",
+                        message = extractErrorMessage(raw) ?: "Acquire failed (HTTP ${response.code})",
+                        answer = raw,
                     )
                 }
                 val obj = JSONObject(raw)
@@ -748,7 +750,7 @@ class SoulbeetApiClient(
                 )
             }
         } catch (e: Exception) {
-            AcquireAndPlayOutcome.Failed(e.localizedMessage ?: "Acquisition request failed")
+            AcquireAndPlayOutcome.Failed(e.localizedMessage ?: "Acquisition request failed", answer = null)
         }
     }
 

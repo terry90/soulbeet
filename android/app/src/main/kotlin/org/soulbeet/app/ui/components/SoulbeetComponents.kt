@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextAlign
@@ -636,12 +637,14 @@ fun CompactStarBadge(
  *
  * Uses a centered fixed-width (`24.dp`) tabular-mono slot instead of `TextAlign.End` so single-,
  * double-, and triple-digit numbers sit optically centered when paired with matching row start
- * padding and gap (e.g. `8.dp` start padding + `8.dp` spacer).
+ * padding and gap (e.g. `8.dp` start padding + `8.dp` spacer). With [onMargin] they begin on the line
+ * of the cover and the headings above them.
  */
 @Composable
 fun TrackIndexCell(
     number: Int,
     modifier: Modifier = Modifier,
+    onMargin: Boolean = false,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -649,7 +652,7 @@ fun TrackIndexCell(
         text = "$number",
         style = type.monoSm,
         color = colors.textMuted,
-        textAlign = TextAlign.Center,
+        textAlign = if (onMargin) TextAlign.Start else TextAlign.Center,
         maxLines = 1,
         softWrap = false,
         modifier = modifier.widthIn(min = 24.dp),
@@ -1370,11 +1373,13 @@ internal fun SheetContent(
 internal fun SheetList(
     rowSpacing: Dp = 8.dp,
     contentKey: Any? = Unit,
+    /** Kept by whoever shows the sheet again where it was. */
+    place: LazyListState? = null,
     content: LazyListScope.() -> Unit,
 ) {
     SheetContent {
         // Keep the position across refreshes, but start a different album or playlist at its heading.
-        val listState = key(contentKey) { rememberLazyListState() }
+        val listState = place ?: key(contentKey) { rememberLazyListState() }
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxWidth(),
