@@ -461,7 +461,12 @@ test('turning continuing off and a save that fails move nothing in Playback', as
     await save(playback.getByRole('button', { name: 'Retry' }).first());
     await expect(playback.getByRole('alert')).toHaveCount(1);
     await save(keep);
+    // The variety says so until it is saved itself.
+    await save(playback.getByRole('button', { name: 'Retry' }));
     await expect(playback.getByRole('alert')).toHaveCount(0);
+    await expect(variety.getByRole('radio', { name: 'Adventurous' })).toBeChecked();
+    await save(variety.getByRole('radio', { name: 'Balanced' }));
+    await expect(variety.getByRole('radio', { name: 'Balanced' })).toBeChecked();
   }
 });
 
