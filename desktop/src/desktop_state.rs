@@ -5479,6 +5479,7 @@ impl DesktopStudio {
             let domain_sync_gen = Arc::new(AtomicU64::new(0));
             let pending_import_titles: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
             let mut last_server_epoch: Option<String> = None;
+            let mut first_answer = false;
             let mut applied_revisions = shared::events::DomainRevisions::default();
             let mut last_local_hour: u32 = chrono::Timelike::hour(&chrono::Local::now());
             let mut mixes_valid_until_ms: Option<i64> =
@@ -5511,12 +5512,14 @@ impl DesktopStudio {
                             && !core_sync.is_offline_only()
                     };
                     let status = studio_sync.sync_status;
-                    if silent_sync::sync_silently(&core_sync, status, current).await {
+                    let tell = studio_sync.tell_lost_removals(&core_sync);
+                    let show = async {
                         studio_sync.adopt_history(&core_sync);
                         studio_sync.sync_locale_from_core(&core_sync, Some(player));
                         studio_sync.refresh_cache_and_playlists().await;
                         studio_sync.bump_library();
-                    }
+                    };
+                    silent_sync::sync_silently(&core_sync, status, current, show, tell).await;
                 });
             };
 
@@ -5604,6 +5607,7 @@ impl DesktopStudio {
                                     None => {
                                         last_server_epoch = Some(server_epoch);
                                         applied_revisions = revisions;
+                                        first_answer = true;
                                     }
                                     Some(prev) if prev != server_epoch => {
                                         last_server_epoch = Some(server_epoch);
@@ -5763,7 +5767,22 @@ impl DesktopStudio {
                             Err(broadcast::error::RecvError::Closed) => break,
                         }
                     }
-                    _ = liveness_interval.tick() => {}
+                    _ = liveness_interval.tick() => {
+                        if first_answer {
+                            let missed = silent_sync::missed_the_start(&studio.sync_status.peek());
+                            first_answer = missed.is_none();
+                            if missed == Some(true) {
+                                trigger_silent_domain_sync(
+                                    &domain_sync_gen,
+                                    &core,
+                                    &gen_arc,
+                                    my_gen,
+                                    studio,
+                                    player,
+                                );
+                            }
+                        }
+                    }
                     _ = boundary_interval.tick() => {
                         let cur_hour = chrono::Timelike::hour(&chrono::Local::now());
                         let now_ms = Utc::now().timestamp_millis();
@@ -6562,7 +6581,7 @@ impl DesktopStudio {
         }
     }
 
-    /// Says which deletions of the last run did not happen, as soon as the server can tell.
+    /// Says which deletions did not happen, as soon as the server can tell.
     async fn tell_lost_removals(self, core: &SoulbeetCore) {
         let (left, account) = (self.removal_file.peek().clone(), self.account());
         let until = tokio::time::Instant::now() + Duration::from_secs(15);
@@ -13439,6 +13458,58 @@ mod tests {
         core.drain_outbox_last(&AtomicBool::new(false)).await.unwrap();
         forget_if_answered(&core, &left, &base, &deleted).await;
         assert!(left.of_account(&base).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_server_that_was_away_is_asked_about_a_deletion_when_it_is_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let is_away = Arc::new(AtomicBool::new(true));
+        let away = is_away.clone();
+        let (base, _) = curation_server(move |path| match path {
+            _ if away.load(Ordering::SeqCst) => Some((503, serde_json::json!({}))),
+            path if path.starts_with("/api/curation/") => still_there(true),
+            path if path.starts_with("/rest/") => Some(empty_library()),
+            _ => Some((404, serde_json::json!({}))),
+        })
+        .await;
+        let (core, left) = signed_in(tmp.path(), &base).await;
+        core.set_navidrome_credentials(music_sign_in(&base)).await;
+        left.remember(&base, &leaving_song("a"), Removal::Delete);
+        let dom = VirtualDom::new(|| rsx! {});
+        let status = dom.in_scope(ScopeId::ROOT, || Signal::new(SyncUiStatus::default()));
+        let told = std::cell::RefCell::new(Vec::new());
+        let sync = || {
+            let tell = async {
+                let lost = lost(&core, &left, &base).await;
+                told.borrow_mut().extend(lost);
+            };
+            silent_sync::sync_silently(&core, status, || true, async {}, tell)
+        };
+
+        sync().await;
+        assert!(told.borrow().is_empty());
+        is_away.store(false, Ordering::SeqCst);
+        sync().await;
+        assert_eq!(*told.borrow(), [(leaving_song("a"), Removal::Delete)]);
+    }
+
+    fn music_sign_in(base: &str) -> NavidromeCredentials {
+        NavidromeCredentials {
+            base_url: base.into(),
+            username: "listener".into(),
+            subsonic_salt: "salt".into(),
+            subsonic_token: "token".into(),
+            api_version: "1.16.1".into(),
+            client_name: "Soulbeet".into(),
+        }
+    }
+
+    fn empty_library() -> (u16, serde_json::Value) {
+        let library = serde_json::json!({
+            "status": "ok", "artists": {}, "albumList2": {}, "playlists": {}, "starred2": {},
+            "genres": {}, "searchResult3": {},
+        });
+        (200, serde_json::json!({ "subsonic-response": library }))
     }
 
     #[tokio::test]

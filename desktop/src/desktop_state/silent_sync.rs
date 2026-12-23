@@ -1,22 +1,33 @@
+use std::future::Future;
+
 use client_core::SoulbeetCore;
 use dioxus::prelude::*;
 
 use super::SyncUiStatus;
 
-/// Syncs without a notice and, on success, removes the failure an earlier sync left on the page.
-/// True when it succeeded and `current` still holds.
+/// Syncs without a notice. If that worked and `current` still holds, the failure an earlier sync
+/// left on the page goes, `show` brings what is new and `tell` says what the server can tell again.
 pub(super) async fn sync_silently(
     core: &SoulbeetCore,
     mut status: Signal<SyncUiStatus>,
     current: impl Fn() -> bool,
-) -> bool {
+    show: impl Future<Output = ()>,
+    tell: impl Future<Output = ()>,
+) {
     if core.sync_now(false).await.is_err() || !current() {
-        return false;
+        return;
     }
     if status.peek().last_error.is_some() {
         status.write().last_error = None;
     }
-    true
+    show.await;
+    tell.await;
+}
+
+/// The server answers for the first time. Whether it was away for the sync at the start, or `None`
+/// as long as that one still runs.
+pub(super) fn missed_the_start(status: &SyncUiStatus) -> Option<bool> {
+    (!status.syncing).then_some(status.last_error.is_some())
 }
 
 #[cfg(test)]
@@ -70,9 +81,14 @@ mod tests {
             })
         });
         let shown = || status.peek().last_error.clone();
+        let steps = &std::cell::RefCell::new(Vec::new());
+        let sync = |current: bool| {
+            let step = |name| async move { steps.borrow_mut().push(name) };
+            sync_silently(&core, status, move || current, step("show"), step("tell"))
+        };
 
-        assert!(!sync_silently(&core, status, || true).await, "no Navidrome yet");
-        assert_eq!(shown().as_deref(), Some("database is locked"));
+        sync(true).await;
+        assert_eq!(shown().as_deref(), Some("database is locked"), "no Navidrome yet");
 
         core.set_navidrome_credentials(NavidromeCredentials {
             base_url: empty_navidrome().await,
@@ -83,10 +99,24 @@ mod tests {
             client_name: "Soulbeet".into(),
         })
         .await;
-        assert!(!sync_silently(&core, status, || false).await, "another account is open");
-        assert_eq!(shown().as_deref(), Some("database is locked"));
+        sync(false).await;
+        assert_eq!(shown().as_deref(), Some("database is locked"), "another account is open");
+        assert!(steps.borrow().is_empty());
 
-        assert!(sync_silently(&core, status, || true).await);
+        sync(true).await;
         assert_eq!(shown(), None);
+        assert_eq!(*steps.borrow(), ["show", "tell"]);
+    }
+
+    #[test]
+    fn the_first_answer_asks_for_a_sync_only_if_the_one_at_the_start_failed() {
+        let status = |syncing, failure: Option<&str>| SyncUiStatus {
+            syncing,
+            last_error: failure.map(Into::into),
+            ..Default::default()
+        };
+        assert_eq!(missed_the_start(&status(true, None)), None);
+        assert_eq!(missed_the_start(&status(false, None)), Some(false));
+        assert_eq!(missed_the_start(&status(false, Some("offline"))), Some(true));
     }
 }
