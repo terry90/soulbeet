@@ -54,7 +54,7 @@ use tokio::sync::{oneshot, watch};
 use tracing::{info, warn};
 
 use replace::{Removals, Settled};
-use retry::{keeps_retry, skipped_duplicate, RetryStore};
+use retry::{keeps_retry, skipped_duplicate, Recorded, RetryStore};
 use rows::{row_with_state, rows_for_done, rows_with_state};
 
 const WORKER_STOPPED: &str = "import worker stopped";
@@ -1668,6 +1668,23 @@ impl Shared {
         }
     }
 
+    /// `RetryStore::record`, with what it let go told to the ledger and to the listener. Under the
+    /// emit lock, so that no newer row of the same item is overwritten. Returns the evicted jobs,
+    /// whose files `cleanup_evicted` deletes.
+    async fn keep(&self, job: &Arc<ImportJob>, keep: bool) -> Vec<Arc<ImportJob>> {
+        let Recorded { dropped, evicted, ended } = self.retries.record(job, keep);
+        self.dismiss(dropped);
+        if let Some(owner) = job.owner.as_ref().filter(|_| !ended.is_empty()) {
+            warn!(
+                "{} kept imports of user {} made room for a newer one",
+                evicted.len(),
+                owner.user_id
+            );
+            self.deps.emit(&owner.user_id, DownloadEvent::Progress(ended)).await;
+        }
+        evicted
+    }
+
     /// Deletes staged files belonging to whole jobs evicted by `MAX_JOBS_PER_USER`,
     /// skipping any path still referenced by a remaining kept, queued, or in-flight job.
     pub(super) async fn cleanup_evicted(&self, evicted: Vec<Arc<ImportJob>>) {
@@ -1813,9 +1830,7 @@ impl Shared {
                 let mut deferred_emit: Option<(UserId, Vec<DownloadProgress>)> = None;
                 let mut deferred_kept: Option<Arc<ImportJob>> = None;
                 let mut scan_user: Option<UserId> = None;
-                let (evicted, dropped) = if let Some((user_id, imp_rows, skip_rows)) =
-                    partitioned_rows
-                {
+                let evicted = if let Some((user_id, imp_rows, skip_rows)) = partitioned_rows {
                     let settled_job = ImportJob {
                         stamps: stamps_for(&imported_files),
                         files: imported_files.clone(),
@@ -1840,7 +1855,7 @@ impl Shared {
                         ..job.clone()
                     });
                     // Clear old retry entries for the already-imported rows.
-                    let rec_imp = self.retries.record(&Arc::new(settled_job.clone()), false);
+                    let mut evicted = self.keep(&Arc::new(settled_job.clone()), false).await;
 
                     let done_imp_rows = rows_for_done(&imp_rows, &settled_job, &outcome);
                     if let Some(import) = settled_job.stored() {
@@ -1869,8 +1884,6 @@ impl Shared {
 
                     let mut all_rows = done_imp_rows;
                     all_rows.extend(done_skip_rows);
-                    let mut dropped = rec_imp.dropped;
-                    let mut evicted = rec_imp.evicted;
                     if copy_only_partial_cleanup {
                         // Defer inserting kept_job into retries until CopyOnly cleanup completes
                         // (under the second emit_lock alongside deferred_emit) so a fast retry
@@ -1878,14 +1891,12 @@ impl Shared {
                         deferred_kept = Some(kept_job);
                         deferred_emit = Some((user_id, all_rows));
                     } else {
-                        let rec_skip = self.retries.record(&kept_job, has_remaining);
-                        dropped.extend(rec_skip.dropped);
-                        evicted.extend(rec_skip.evicted);
+                        evicted.extend(self.keep(&kept_job, has_remaining).await);
                         self.deps
                             .emit(&user_id, DownloadEvent::Progress(all_rows))
                             .await;
                     }
-                    (evicted, dropped)
+                    evicted
                 } else {
                     let files = if remaining_files.is_empty() {
                         job.files.clone()
@@ -1900,12 +1911,11 @@ impl Shared {
                         last_run,
                         ..job.clone()
                     });
-                    let (evicted, dropped) = if copy_only_partial_cleanup {
+                    let evicted = if copy_only_partial_cleanup {
                         deferred_kept = Some(kept_job.clone());
-                        (Vec::new(), Vec::new())
+                        Vec::new()
                     } else {
-                        let rec = self.retries.record(&kept_job, has_remaining);
-                        (rec.evicted, rec.dropped)
+                        self.keep(&kept_job, has_remaining).await
                     };
                     if let Some(owner) = &kept_job.owner {
                         let rows = if has_remaining {
@@ -1942,9 +1952,8 @@ impl Shared {
                                 .await;
                         }
                     }
-                    (evicted, dropped)
+                    evicted
                 };
-                self.dismiss(dropped);
                 (evicted, deferred_emit, deferred_kept, scan_user)
             };
 
@@ -1969,9 +1978,7 @@ impl Shared {
             if deferred_kept.is_some() || deferred_emit.is_some() {
                 let _emit = self.emit_lock.lock().await;
                 if let Some(kept_job) = deferred_kept {
-                    let rec = self.retries.record(&kept_job, has_remaining);
-                    self.dismiss(rec.dropped);
-                    evicted.extend(rec.evicted);
+                    evicted.extend(self.keep(&kept_job, has_remaining).await);
                 }
                 if let Some((user_id, rows)) = deferred_emit {
                     self.deps
@@ -2001,7 +2008,7 @@ impl Shared {
         // DownloadState::Imported so callers never observe stale staging files.
         let (evicted, deferred_emit) = {
             let _emit = self.emit_lock.lock().await;
-            let recorded = self.retries.record(&job, keep);
+            let evicted = self.keep(&job, keep).await;
             let mut deferred_emit = None;
             if let Some(owner) = &job.owner {
                 let rows = rows_for_done(&owner.rows, &job, &outcome);
@@ -2018,8 +2025,7 @@ impl Shared {
                         .await;
                 }
             }
-            self.dismiss(recorded.dropped);
-            (recorded.evicted, deferred_emit)
+            (evicted, deferred_emit)
         };
 
         // Every owned download job has a cleanup root (`process::import_job`). A promote has
