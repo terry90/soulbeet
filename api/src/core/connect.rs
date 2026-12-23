@@ -1120,7 +1120,7 @@ impl ConnectHub {
             .clone()
             .filter(|id| id != from_device_id && id != target_device_id);
         room.leaves(
-            [Some(from_device_id), other_active.as_deref()],
+            [other_active.as_deref(), Some(from_device_id)],
             target_device_id,
             &sanitized_snapshot,
         );

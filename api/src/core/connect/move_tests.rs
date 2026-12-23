@@ -609,3 +609,17 @@ async fn the_newest_tries_are_remembered_and_the_oldest_forgotten() {
     room.says("kitchen", written(5_000, playing)).await;
     assert_eq!(told(&mut inboxes[1], "kitchen"), ["pause"]);
 }
+
+/// From the browser to the kitchen and on to the TV within one song.
+#[tokio::test]
+async fn the_way_back_to_the_room_before_does_not_ask() {
+    let (room, _inboxes) = Room::new(&["browser", "kitchen", "tv"]).await;
+    room.moves("browser", "kitchen", Some("m1"), sample_snapshot("a", true)).await;
+    room.says("browser", sample_snapshot("a", false)).await;
+    room.says("kitchen", answers("m1", true, sample_snapshot("a", true))).await;
+    room.moves("browser", "tv", Some("m2"), sample_snapshot("a", true)).await;
+    room.says("kitchen", answers("m1", true, sample_snapshot("a", false))).await;
+    room.says("tv", answers("m2", true, sample_snapshot("a", true))).await;
+    assert!(!room.asks("kitchen").await);
+    assert!(!room.asks("browser").await);
+}
