@@ -695,6 +695,12 @@ class PlaylistImportSheetTest {
     @Test @Config(sdk = [34], qualifiers = "en-w640dp-h360dp-land-xhdpi")
     fun aSecondTapOnBackInALowSheet() = backTwiceKeepsTheSongs("640-land")
 
+    @Test @Config(sdk = [34], qualifiers = "de-w640dp-h360dp-land-xhdpi")
+    fun aSecondTapOnBackInALowGermanSheet() = backTwiceKeepsTheSongs("640-land-de")
+
+    @Test @Config(sdk = [34], qualifiers = "fr-w640dp-h360dp-land-xhdpi")
+    fun aSecondTapOnBackInALowFrenchSheet() = backTwiceKeepsTheSongs("640-land-fr")
+
     @Test @Config(sdk = [34], qualifiers = "ru-w568dp-h320dp-land-xhdpi")
     fun aSecondTapOnBackInALowRussianSheet() = backTwiceKeepsTheSongs("568-land-ru")
 
