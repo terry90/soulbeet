@@ -21,7 +21,8 @@ test.describe.configure({ timeout: 180_000 });
 
 const titles = glassAtlas.tracks.map((track) => track.title);
 const [first, second] = titles as [string, string];
-const album = `Queued "${glassAtlas.title}" (${titles.length} tracks) for download`;
+const queued = (count: number) => `Queued "${glassAtlas.title}" (${count} tracks) for download`;
+const album = queued(titles.length);
 
 type Answer = 'queued' | 'not shared' | 'busy';
 
@@ -383,14 +384,21 @@ test('a song whose answer was lost is asked for and not sent again', async ({ co
     await route.abort();
   });
   const source = await openSources(page);
+  // These downloads are real. Another test looks for the file of the first song.
+  const taken = titles.slice(1);
+  for (const title of taken) await source.getByRole('checkbox', { name: title }).click();
   const asked = page.waitForResponse('**/api/downloads/sent', { timeout: 60_000 });
-  await downloadSource(page, source);
+  await barOf(page)
+    .getByRole('button', { name: `Download (${taken.length})` })
+    .click();
 
-  await expect(barOf(page)).toContainText(`${titles.length} not confirmed`);
+  await expect(barOf(page)).toContainText(`${taken.length} not confirmed`);
   await expect(barOf(page).getByRole('button')).toHaveText(['View transfers']);
-  await expect(source.getByRole('checkbox')).toHaveCount(0);
-  expect(await (await asked).json()).toEqual(titles.map(() => 'queued'));
-  await expect(page.getByText(album)).toBeVisible();
+  for (const title of taken) {
+    await expect(source.getByRole('checkbox', { name: title })).toHaveCount(0);
+  }
+  expect(await (await asked).json()).toEqual(taken.map(() => 'queued'));
+  await expect(page.getByText(queued(taken.length))).toBeVisible();
   expect(sent).toBe(1);
 });
 
