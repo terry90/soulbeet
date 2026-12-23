@@ -100,7 +100,7 @@ pub(super) fn PlaylistLinkForm(
                     kind: FieldKind::Link,
                     no_autocorrect: true,
                     enterkeyhint: "go",
-                    class: "min-w-0 @min-[440px]:flex-1",
+                    class: "min-w-0 text-ellipsis @min-[440px]:flex-1",
                     placeholder: t.home_onboarding_playlist_url_placeholder(),
                     invalid: missing_link,
                     described_by: NOTES,

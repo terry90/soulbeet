@@ -775,6 +775,8 @@ test('every way fits a phone, and the whole Preview button stands above the bar'
 
   await page.setViewportSize({ width: 320, height: 640 });
   await assertNoHorizontalOverflow();
+  // A long address ends in dots, not in half a letter.
+  await expect(page.getByLabel('Public playlist link')).toHaveCSS('text-overflow', 'ellipsis');
   await openWay(page, DISK);
   const folderPath = page.getByText(folder.path, { exact: true });
   await expect(folderPath).toBeVisible();
