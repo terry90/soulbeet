@@ -43,8 +43,8 @@ use ui::{
 use crate::assets::StudioAssets;
 use crate::audio_mpv::ensure_c_numeric_locale;
 use crate::desktop_state::{
-    fail_closed_guard_preview, use_desktop_studio, DesktopConfig, DesktopStudioProvider,
-    PlaylistAddition,
+    fail_closed_guard_preview, play_inspected, use_desktop_studio, DesktopConfig,
+    DesktopStudioProvider, PlaylistAddition,
 };
 use crate::views::settings::{settings_commands, SettingsTarget};
 use crate::views::{
@@ -568,10 +568,8 @@ fn DesktopShell() -> Element {
                     on_rate: move |(track, rating)| studio.rate_track(player, track, rating),
                     on_start_radio: move |track| studio.start_local_radio(player, track),
                     on_share: move |track| studio.open_share_track(&track),
-                    on_play_inspected: Some(EventHandler::new(move |track: ui::PlayerTrack| {
-                        if studio.has_song_to_play(&track) {
-                            player.play_track(track);
-                        }
+                    on_play_inspected: Some(EventHandler::new(move |track| {
+                        play_inspected(studio.notices, player, track);
                     })),
                     on_play_next_inspected: Some(EventHandler::new(move |track: ui::PlayerTrack| {
                         if studio.has_song_to_play(&track) {

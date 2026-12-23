@@ -650,6 +650,21 @@ fn has_song(track: &PlayerTrack) -> bool {
     !track.id.is_empty() && track.discovery_track_id.as_deref() != Some(track.id.as_str())
 }
 
+fn song_or_notice(notices: ui::Notices, track: &PlayerTrack) -> bool {
+    let ready = has_song(track);
+    if !ready {
+        notices.show(ui::i18n::active_translator().discover_preview_pending().to_string());
+    }
+    ready
+}
+
+/// Play now in the details of `track`.
+pub fn play_inspected(notices: ui::Notices, player: PlayerContext, track: PlayerTrack) {
+    if song_or_notice(notices, &track) {
+        player.play_track(track);
+    }
+}
+
 /// Whether the pressed pick can play, or any of them when all were asked for.
 fn picks_can_play(picks: &[PlayerTrack], pressed: Option<usize>) -> bool {
     match pressed {
@@ -3409,12 +3424,7 @@ impl DesktopStudio {
 
     /// Whether `track` has a song by now. Says so when it has none, and what plays goes on.
     pub fn has_song_to_play(&self, track: &PlayerTrack) -> bool {
-        let ready = has_song(track);
-        if !ready {
-            let notices = self.notices;
-            notices.show(ui::i18n::active_translator().discover_preview_pending().to_string());
-        }
-        ready
+        song_or_notice(self.notices, track)
     }
 
     /// Shuffles `tracks` (respecting `player.offline_only()`) and starts playback from the top.
@@ -12593,6 +12603,47 @@ pub(crate) mod tests {
         ];
         assert_eq!(sent[..2], [dropped(true), dropped(false)]);
         assert_eq!(sent[2..], hidden);
+    }
+
+    #[tokio::test]
+    async fn play_now_in_the_details_says_that_a_pick_has_no_song_and_changes_nothing() {
+        let mut dom = VirtualDom::new(|| {
+            let notices = ui::use_notices();
+            rsx! { ui::FloatingNotice { notices } }
+        });
+        dom.rebuild_in_place();
+        let mut press = |song: &str| {
+            let sent = dom.in_scope(ScopeId::APP, || {
+                let sent = CopyValue::new(Vec::new());
+                let player = PlayerContext::new(
+                    Signal::new(PlayerState::default()),
+                    Signal::new(0.0),
+                    Signal::new(0.0),
+                    Memo::new(|| false),
+                    Callback::new(move |command| {
+                        let mut sent = sent;
+                        sent.write().push(command);
+                    }),
+                );
+                let pick = PlayerTrack {
+                    id: song.to_string(),
+                    discovery_track_id: Some("dt-1".to_string()),
+                    ..Default::default()
+                };
+                play_inspected(consume_context(), player, pick);
+                let sent = sent.peek().clone();
+                sent
+            });
+            dom.render_immediate(&mut dioxus::core::NoOpMutations);
+            (sent, dioxus_ssr::render(&dom))
+        };
+        for waiting in ["", "dt-1"] {
+            let (sent, html) = press(waiting);
+            assert!(sent.is_empty(), "{sent:?}");
+            assert!(html.contains("ready yet."), "{html}");
+        }
+        let (sent, _) = press("song-1");
+        assert!(matches!(sent.as_slice(), [PlayerCommand::PlayTrack(track)] if track.id == "song-1"), "{sent:?}");
     }
 
     #[tokio::test]

@@ -51,7 +51,7 @@ pub use mix_context::{
     BrowserGeoResult,
 };
 pub use session::{clear_persisted_web_session, is_remote_connect_device_active};
-pub use studio_context::{use_studio, WebStudioContext};
+pub use studio_context::{play_inspected, use_studio, WebStudioContext};
 #[cfg(test)]
 pub(crate) use types::{count_acquire_needs_attention, count_total_needs_attention};
 pub(crate) use types::is_player_track_hidden_by_pending_drop;

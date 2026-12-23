@@ -155,9 +155,9 @@ class VibeStudioController(
         }
     }
 
-    /** Asks again with the filters as they are now. */
+    /** Asks again with the filters as they are now. An empty library can have songs by now. */
     fun retryMood(config: PersistedAppConfig) {
-        if (_state.value.capabilities == null) loadCapabilities(config)
+        if ((_state.value.capabilities?.totalTracks ?: 0L) == 0L) loadCapabilities(config)
         requestPreview(config, _state.value.filter, immediate = true)
     }
 
@@ -213,8 +213,11 @@ class VibeStudioController(
         updateFilter(filter = VibeFilterUi(), config = config, immediate = true)
     }
 
-    fun clearTuningMix() {
-        _state.update { it.copy(tuningMix = null) }
+    /** The filters of the edited mix become a new one, and the old one stays as it was. */
+    fun saveAsNewMix() {
+        _state.update {
+            it.copy(tuningMix = null, editingMix = null, showSaveMixSheet = true, saveMixFailed = null)
+        }
     }
 
     fun jumpToEra(startYear: Int, endYear: Int, config: PersistedAppConfig) {
@@ -302,8 +305,8 @@ class VibeStudioController(
     }
 
     /**
-     * Loads the songs of the filters on screen, or of [preset]. A second mood takes over from the
-     * first, and [stillWanted] says whether the player is still free for the mix.
+     * Loads the songs of the filters on screen, or of [preset]. Other filters take over from the
+     * mix that is starting, and [stillWanted] says whether the player is still free for the mix.
      */
     suspend fun startMood(
         config: PersistedAppConfig,
@@ -312,8 +315,7 @@ class VibeStudioController(
     ): MoodStart {
         val current = _state.value
         val filter = preset?.filter ?: current.filter
-        val busy = if (preset == null) current.startingMood != null else current.startingMood?.filter == filter
-        if (busy || !useLibrary(config)) return MoodStart.Ignored
+        if (current.startingMood?.filter == filter || !useLibrary(config)) return MoodStart.Ignored
         if (preset == null && !current.moodStage(trouble = null).playable) return MoodStart.Ignored
         val press = ++moodStarts
         _state.update { it.copy(startingMood = StartingMood(filter, preset?.id)) }

@@ -144,7 +144,8 @@ fun PlayAMoodView(
     Column(modifier.reachUp(16.dp).fillMaxWidth().testTag("PlayAMood")) {
         vibeState.tuningMix?.let { mix ->
             Spacer(Modifier.height(8.dp))
-            EditingStrip(title = mix.displayTitle, onSaveAsNew = onSaveAsNew)
+            val canSave = stage.playable && vibeState.startingMood == null
+            EditingStrip(mix.displayTitle, canSave, onSaveAsNew)
             Spacer(Modifier.height(8.dp))
         }
         QuickMoodsHeading(canReset = !vibeState.filter.isEmpty, onReset = onResetFilter)
@@ -202,7 +203,7 @@ private fun VibePresetUi.sleeve(): String = when (id) {
 private fun VibePresetUi.asMood() = Mood(sleeve = sleeve(), title = localizedTitle(), hint = localizedSubtitle())
 
 @Composable
-private fun EditingStrip(title: String, onSaveAsNew: () -> Unit) {
+private fun EditingStrip(title: String, canSave: Boolean, onSaveAsNew: () -> Unit) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     // With large text the button would leave the name a few letters per line.
@@ -220,13 +221,14 @@ private fun EditingStrip(title: String, onSaveAsNew: () -> Unit) {
     val save: @Composable () -> Unit = {
         TextButton(
             onClick = onSaveAsNew,
+            enabled = canSave,
             contentPadding = if (stacked) PaddingValues(end = 12.dp) else PaddingValues(horizontal = 12.dp),
             modifier = Modifier.heightIn(min = 48.dp),
         ) {
             Text(
                 stringResource(R.string.vibe_mood_save_as_new),
                 style = type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, lineHeight = 18.sp),
-                color = colors.textPrimary,
+                color = if (canSave) colors.textPrimary else colors.textDisabled,
             )
         }
     }
@@ -524,7 +526,8 @@ fun SaveLivingMixSheet(
 
     val isDuplicateDraft = editingMix != null && editingMix.slug.isBlank()
 
-    var title by rememberSaveable(editingMix, defaultTitle) {
+    // A newer suggestion never replaces what was typed.
+    var title by rememberSaveable(editingMix) {
         mutableStateOf(editingMix?.displayTitle ?: defaultTitle)
     }
     var subtitle by rememberSaveable(editingMix) {

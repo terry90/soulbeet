@@ -30,8 +30,9 @@ use crate::views::{
     SsoLinkNotice,
 };
 use crate::web_player::{
-    clear_persisted_web_session, is_remote_connect_device_active, use_studio, AcquireTrackState,
-    ManualChoiceModalState, PlaylistModalState, WebStudioContext, WebStudioProvider,
+    clear_persisted_web_session, is_remote_connect_device_active, play_inspected, use_studio,
+    AcquireTrackState, ManualChoiceModalState, PlaylistModalState, WebStudioContext,
+    WebStudioProvider,
 };
 use crate::Route;
 
@@ -643,10 +644,8 @@ fn StudioShellContent() -> Element {
                         }
                     },
                     on_share: move |track| studio.open_share_track(&track),
-                    on_play_inspected: Some(EventHandler::new(move |track: ui::PlayerTrack| {
-                        if studio.has_song_to_play(&track) {
-                            player.play_track(track);
-                        }
+                    on_play_inspected: Some(EventHandler::new(move |track| {
+                        play_inspected(studio.notices, player, track);
                     })),
                     on_play_next_inspected: Some(EventHandler::new(move |track: ui::PlayerTrack| {
                         if studio.has_song_to_play(&track) {

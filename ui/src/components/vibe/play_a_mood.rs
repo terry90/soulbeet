@@ -91,7 +91,7 @@ pub fn PlayAMoodPanel(
     capabilities: Option<VibeCapabilities>,
     filter: VibeFilter,
     stage: MoodStage,
-    starting: Option<StartedWith>,
+    starting: Option<(VibeFilter, StartedWith)>,
     samples: Vec<ContextualMixTrack>,
     #[props(default)] editing_mix: Option<ContextualMixDefinition>,
     saving_mix: bool,
@@ -129,18 +129,13 @@ pub fn PlayAMoodPanel(
             t,
         )
     });
-    let matching_count = match stage {
-        MoodStage::Match { count, .. } => count,
-        MoodStage::Updating { last } | MoodStage::Stale { last, .. } => last,
-        MoodStage::Checking
-        | MoodStage::FirstFailed(_)
-        | MoodStage::NoMatch
-        | MoodStage::EmptyLibrary => 0,
-    };
+    let started_with = starting.as_ref().map(|(_, with)| *with);
+    let starting_card =
+        starting.and_then(|(mix, with)| (with == StartedWith::MoodCard).then_some(mix));
     let result = MoodResultProps {
         stage,
         tier,
-        starting,
+        starting: started_with,
         editing: editing_mix.is_some(),
         on_play,
         on_retry,
@@ -148,6 +143,7 @@ pub fn PlayAMoodPanel(
         on_reset: EventHandler::new(move |()| on_filter_change.call(VibeFilter::default())),
         on_save: EventHandler::new(move |()| show_save_modal.set(true)),
     };
+    let can_save = result.can_save();
 
     rsx! {
         div { class: "beet-mood min-w-0", "data-testid": "play-a-mood",
@@ -165,8 +161,12 @@ pub fn PlayAMoodPanel(
                     }
                     button {
                         r#type: "button",
-                        class: "min-h-[44px] shrink-0 max-w-[45%] rounded-[8px] text-right text-[14px] font-semibold leading-[18px] text-beet-text-primary hover:text-beet-accent-text cursor-pointer transition-colors",
+                        aria_disabled: if can_save { "false" } else { "true" },
+                        class: if can_save { "min-h-[44px] shrink-0 max-w-[45%] rounded-[8px] text-right text-[14px] font-semibold leading-[18px] text-beet-text-primary hover:text-beet-accent-text cursor-pointer transition-colors" } else { "min-h-[44px] shrink-0 max-w-[45%] rounded-[8px] text-right text-[14px] font-semibold leading-[18px] text-beet-text-disabled cursor-not-allowed transition-colors" },
                         onclick: move |_| async move {
+                            if !can_save {
+                                return;
+                            }
                             // The dialog gives the focus back to where it was when it opened, and
                             // this button goes away.
                             focus(heading).await;
@@ -200,7 +200,7 @@ pub fn PlayAMoodPanel(
                 MoodCards {
                     presets: capabilities.presets.clone(),
                     filter: filter.clone(),
-                    starting: starting == Some(StartedWith::MoodCard),
+                    starting: starting_card,
                     can_start: stage.moods_can_start(),
                     on_filter_change,
                     on_play_mood,
@@ -222,7 +222,7 @@ pub fn PlayAMoodPanel(
             if show_save_modal() {
                 SaveLivingMixModal {
                     filter: filter.clone(),
-                    matching_count,
+                    matching_count: stage.count(),
                     editing_mix,
                     saving: saving_mix,
                     error: save_error,
@@ -238,7 +238,8 @@ pub fn PlayAMoodPanel(
 fn MoodCards(
     presets: Vec<VibePreset>,
     filter: VibeFilter,
-    starting: bool,
+    /// The filters of the mood that was pressed, whichever is chosen by now.
+    starting: Option<VibeFilter>,
     can_start: bool,
     on_filter_change: EventHandler<VibeFilter>,
     on_play_mood: EventHandler<VibeFilter>,
@@ -250,6 +251,7 @@ fn MoodCards(
             for preset in presets {
                 {
                     let selected = same_filter(&preset.filter, &filter);
+                    let starting = starting.as_ref().is_some_and(|mix| same_filter(&preset.filter, mix));
                     let (title, hint) = localize_preset_copy(&preset, t);
                     let (to_select, to_play) = (preset.filter.clone(), preset.filter.clone());
                     rsx! {
@@ -259,7 +261,7 @@ fn MoodCards(
                             title,
                             hint,
                             selected,
-                            starting: starting && selected,
+                            starting,
                             can_start,
                             on_select: move |()| on_filter_change.call(to_select.clone()),
                             on_play: move |()| on_play_mood.call(to_play.clone()),
@@ -806,15 +808,29 @@ mod tests {
         }
     }
 
+    fn mix(slug: &str, name: &str) -> ContextualMixDefinition {
+        serde_json::from_value(serde_json::json!({
+            "slug": slug, "owner_user_id": "u1", "kind": "moment", "i18n_key": "", "custom_name": name,
+        }))
+        .unwrap()
+    }
+
     #[component]
-    fn Panel(tier: Option<AudioAnalysisTier>, filter: VibeFilter, stage: MoodStage) -> Element {
+    fn Panel(
+        tier: Option<AudioAnalysisTier>,
+        filter: VibeFilter,
+        stage: MoodStage,
+        #[props(default)] starting: Option<(VibeFilter, StartedWith)>,
+        #[props(default)] editing_mix: Option<ContextualMixDefinition>,
+    ) -> Element {
         rsx! {
             PlayAMoodPanel {
                 capabilities: tier.map(capabilities),
                 filter,
                 stage,
-                starting: None,
+                starting,
                 samples: Vec::new(),
+                editing_mix,
                 saving_mix: false,
                 save_error: None,
                 on_filter_change: |_| {},
@@ -830,9 +846,18 @@ mod tests {
     }
 
     fn html(tier: Option<AudioAnalysisTier>, filter: VibeFilter, stage: MoodStage) -> String {
-        let mut dom = VirtualDom::new_with_props(Panel, PanelProps { tier, filter, stage });
+        page(PanelProps { tier, filter, stage, starting: None, editing_mix: None })
+    }
+
+    fn page(props: PanelProps) -> String {
+        let mut dom = VirtualDom::new_with_props(Panel, props);
         dom.rebuild_in_place();
         dioxus_ssr::render(&dom)
+    }
+
+    fn buttons(html: &str, name: &str) -> Vec<String> {
+        let buttons = html.split("<button").filter_map(|part| part.split("</button>").next());
+        buttons.filter(|part| part.contains(name)).map(str::to_string).collect()
     }
 
     const FOUND: MoodStage = MoodStage::Match { count: 24, total: 120 };
@@ -888,11 +913,6 @@ mod tests {
     #[test]
     fn the_moods_and_save_are_held_back_while_nothing_can_be_played() {
         let page = |stage| html(Some(AudioAnalysisTier::FullAudio), VibeFilter::default(), stage);
-        let buttons = |html: &str, name: &str| -> Vec<String> {
-            let named = |part: &&str| part.contains(name);
-            let buttons = html.split("<button").filter_map(|part| part.split("</button>").next());
-            buttons.filter(named).map(str::to_string).collect()
-        };
         for why in [NoAnswer::OfflineOnly, NoAnswer::NoServer] {
             let cards = buttons(&page(MoodStage::Stale { last: 142, why }), "Play Late Night Calm");
             assert_eq!(cards.len(), 1);
@@ -909,6 +929,48 @@ mod tests {
             assert!(!save.contains("invisible"), "{stage:?}");
             assert_eq!(save.contains("aria-disabled=\"true\""), !saves, "{stage:?}: {save}");
         }
+    }
+
+    #[test]
+    fn a_new_mix_is_saved_only_when_an_edited_one_could_be() {
+        let calm = quick_moods().remove(0).filter;
+        for (stage, starting, saves) in [
+            (FOUND, None, true),
+            (FOUND, Some(StartedWith::PlayMix), false),
+            (FOUND, Some(StartedWith::MoodCard), false),
+            (MoodStage::Updating { last: 142 }, None, false),
+            (MoodStage::Stale { last: 142, why: NoAnswer::Failed }, None, false),
+            (MoodStage::NoMatch, None, false),
+        ] {
+            let html = page(PanelProps {
+                tier: Some(AudioAnalysisTier::FullAudio),
+                filter: calm.clone(),
+                stage,
+                starting: starting.map(|with| (calm.clone(), with)),
+                editing_mix: Some(mix("rainy", "Rainy Midnight")),
+            });
+            let save = buttons(&html, ">Save as new").pop().expect("it is in the line of the mix");
+            assert_eq!(save.contains("aria-disabled=\"false\""), saves, "{stage:?} {starting:?}: {save}");
+        }
+    }
+
+    #[test]
+    fn the_mood_that_was_pressed_turns_whichever_is_chosen_meanwhile() {
+        let [calm, sunny] = [0, 1].map(|mood| quick_moods().remove(mood).filter);
+        let turning = |filter: &VibeFilter, with| {
+            let html = page(PanelProps {
+                tier: Some(AudioAnalysisTier::FullAudio),
+                filter: filter.clone(),
+                stage: FOUND,
+                starting: Some((calm.clone(), with)),
+                editing_mix: None,
+            });
+            ["Play Late Night Calm", "Play Upbeat"]
+                .map(|name| buttons(&html, name).pop().unwrap().contains("animate-spin"))
+        };
+        assert_eq!(turning(&calm, StartedWith::MoodCard), [true, false]);
+        assert_eq!(turning(&sunny, StartedWith::MoodCard), [true, false]);
+        assert_eq!(turning(&calm, StartedWith::PlayMix), [false, false]);
     }
 
     #[test]

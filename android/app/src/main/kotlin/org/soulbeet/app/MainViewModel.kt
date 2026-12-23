@@ -5121,7 +5121,7 @@ class MainViewModel @JvmOverloads constructor(
 
     fun openSaveLivingMixSheet() = vibeStudioController.openSaveMixSheet()
 
-    fun clearTuningLivingMix() = vibeStudioController.clearTuningMix()
+    fun saveAsNewLivingMix() = vibeStudioController.saveAsNewMix()
 
     fun openEditLivingMixSheet(mix: ContextualMixDefinitionUi) = vibeStudioController.openEditMixSheet(mix)
 

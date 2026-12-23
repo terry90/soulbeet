@@ -132,7 +132,8 @@ private fun moodWords(stage: MoodStage, tier: AudioAnalysisTierUi?): MoodWords =
     )
     is MoodStage.Updating -> MoodWords(
         stringResource(R.string.vibe_mood_updating_short),
-        stringResource(R.string.vibe_mood_last_count, counted(stage.last)),
+        // Nothing matched before, which is no help now.
+        if (stage.last == 0) "" else stringResource(R.string.vibe_mood_last_count, counted(stage.last)),
         busy = true,
     )
     is MoodStage.Stale -> wordsWithoutAnswer(
@@ -195,7 +196,7 @@ internal fun MoodBar(
     val stood = remember { StandingAction() }
     val held = !stood.take(moodActionFor(stage, starting = starting != null && starting.card == null))
     val action = stood.action
-    // Play mix comes where Reset filters and Retry stood.
+    // Play mix comes where Reset filters and Retry stood, and Save where the wider ones began.
     val place = remember { PressPlace() }
     Column(
         Modifier
@@ -208,7 +209,7 @@ internal fun MoodBar(
     ) {
         HorizontalDivider(color = colors.borderDefault)
         BoxWithConstraints(modifier) {
-            val room = barRoom(maxWidth)
+            val room = barRoom(maxWidth, stage.named)
             Row(
                 Modifier.fillMaxWidth().heightIn(min = room.height).padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -219,7 +220,7 @@ internal fun MoodBar(
                 val press = { pressed: () -> Unit -> { if (place.press() && !held) pressed() } }
                 when (action) {
                     is MoodAction.Play -> {
-                        SaveMixButton(editing, ready = stage.playable && starting == null, onSave)
+                        SaveMixButton(editing, ready = stage.playable && starting == null, press(onSave))
                         PlayMixButton(action, withWords, press { if (action.ready) onPlay() })
                     }
                     MoodAction.Retry ->
@@ -328,13 +329,25 @@ private fun MoodAction.kind(): PillKind = when (this) {
 /** Everything the bar can say beside [button], and what that button can say. */
 private data class PillWords(val button: List<String>, val beside: List<MoodWords>)
 
+/** Numbers with as many digits as [count], for both endings of the word after them. */
+private fun countsLike(count: Int): List<Int> {
+    val few = when (count) {
+        in 0..999 -> 142
+        in 1_000..9_999 -> 2_384
+        in 10_000..99_999 -> 42_384
+        else -> 642_384
+    }
+    return listOf(few, few + 3)
+}
+
 @Composable
-private fun everyWord(): Map<PillKind, PillWords> {
+private fun everyWord(count: Int): Map<PillKind, PillWords> {
     val full = AudioAnalysisTierUi.FULL_AUDIO
+    val like = countsLike(count)
     return mapOf(
         PillKind.PLAY to PillWords(
             listOf(stringResource(R.string.vibe_mood_play_mix), stringResource(R.string.vibe_mood_starting)),
-            listOf(MoodStage.Match(142, 2_384), MoodStage.Match(42, 2_384), MoodStage.Updating(2_384)).map { moodWords(it, full) },
+            (listOf(42) + like).map { moodWords(MoodStage.Match(it, it), full) } + moodWords(MoodStage.Updating(like.first()), full),
         ),
         PillKind.RETRY to PillWords(
             listOf(stringResource(R.string.vibe_mood_retry)),
@@ -366,12 +379,15 @@ private fun everyWord(): Map<PillKind, PillWords> {
  */
 private data class BarRoom(val pills: Map<PillKind, Boolean>, val height: Dp, val textSize: Float)
 
-/** It depends on the language and the width alone, so nothing changes shape between two states. */
+/**
+ * It depends on the language, the width and the digits of [count] alone, so nothing changes shape
+ * while a count is on its way.
+ */
 @Composable
-private fun barRoom(width: Dp): BarRoom {
+private fun barRoom(width: Dp, count: Int): BarRoom {
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
-    val every = everyWord()
+    val every = everyWord(count)
     val styles = Triple(titleStyle(), lineStyle(), pillStyle())
     return remember(every, density, width, styles) { measuredRoom(every, width, density, measurer, styles) }
 }

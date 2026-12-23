@@ -51,6 +51,14 @@ sealed interface MoodStage {
     /** Only a settled, positive count can be played, saved or sampled. */
     val playable: Boolean get() = this is Match
 
+    /** How many songs the words name, the older number while there is no new one. */
+    val named: Int get() = when (this) {
+        is Match -> count
+        is Updating -> last
+        is Stale -> last
+        else -> 0
+    }
+
     /** Why there is no answer, if there is none. */
     val trouble: NoAnswer? get() = when (this) {
         is FirstFailed -> why

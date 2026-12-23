@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -103,6 +105,7 @@ import org.soulbeet.media.AutoArtworkRenderer
 import org.soulbeet.media.CoverArtContentProvider
 import org.soulbeet.media.MediaPlaybackUiState
 import java.io.File
+import java.text.NumberFormat
 import java.time.Duration
 import java.util.Locale
 import kotlin.math.abs
@@ -215,7 +218,7 @@ class PlayAMoodComposeTest {
                             onUpdateMoodFilter = { vibe.value = vibe.value.copy(filter = it) },
                             onResetMoodFilter = { actions += "reset" },
                             onPlayMoodPreviewTrack = { actions += "sample ${it.songId}" },
-                            onClearTuningLivingMix = { actions += "save as new" },
+                            onSaveAsNewLivingMix = { actions += "save as new" },
                             onTuneLivingMix = {
                                 vibe.value = found.copy(tuningMix = it, filter = checkNotNull(it.selectionRules?.vibe))
                             },
@@ -250,6 +253,8 @@ class PlayAMoodComposeTest {
             "stale" to found.copy(moodPreview = found.moodPreview.unanswered(filter, NoAnswer.FAILED)),
             "none" to found.copy(moodPreview = MoodPreview(filter, reply.copy(matchingCount = 0, tracks = emptyList()))),
             "empty" to found.copy(
+                // What the server lists for a library without songs.
+                capabilities = VibeCapabilitiesUi(),
                 moodPreview = MoodPreview(filter, reply.copy(matchingCount = 0, eligibleTotal = 0, tracks = emptyList())),
             ),
             "loading" to VibeStudioUiState(discoverMode = DiscoverStudioMode.PLAY_A_MOOD, capabilitiesLoading = true),
@@ -346,6 +351,7 @@ class PlayAMoodComposeTest {
         compose.onNodeWithText("142 songs match").assertExists()
         compose.onNodeWithText("Plays up to 50").assertExists()
         compose.onNodeWithTag("MoodMain").assertIsEnabled().performClick()
+        pause()
         compose.onNodeWithTag("MoodSave").assertIsEnabled().performClick()
         compose.runOnIdle { vibe.value = states.getValue("updating") }
         compose.onNodeWithText("Before: 142").assertExists()
@@ -429,6 +435,66 @@ class PlayAMoodComposeTest {
 
         compose.onNodeWithContentDescription("Play Deep Cuts").performClick().performClick()
         compose.runOnIdle { assertEquals(listOf("reset", "play", "start deep_cuts"), actions) }
+    }
+
+    @Test
+    fun aPressMeantForTheButtonBeforeSavesNothing() {
+        vibe.value = states.getValue("none")
+        show()
+        val reset = bounds("MoodMain")
+        compose.onNodeWithContentDescription("Reset filters").performClick()
+        compose.runOnIdle { vibe.value = found }
+        assertTrue("Save comes where Reset filters stood", bounds("MoodSave").right > reset.left)
+        compose.onNodeWithTag("MoodSave").performClick()
+        compose.runOnIdle { assertEquals(listOf("reset"), actions) }
+        pause()
+        compose.onNodeWithTag("MoodSave").performClick()
+        compose.runOnIdle { assertEquals(listOf("reset", "save"), actions) }
+    }
+
+    private fun counted(count: Int): String {
+        compose.runOnIdle {
+            vibe.value = found.copy(
+                moodPreview = MoodPreview(filter, reply.copy(matchingCount = count, eligibleTotal = 200_000)),
+            )
+        }
+        return NumberFormat.getIntegerInstance(Locale.getDefault()).format(count)
+    }
+
+    private fun everyCountStaysOnItsLine() {
+        show()
+        for (count in listOf(7, 42, 142, 145, 2_384, 2_385, 12_384, 12_385, 123_845)) {
+            val title = compose.onNodeWithText("${counted(count)} ", substring = true, useUnmergedTree = true)
+            val (top, bottom) = title.getUnclippedBoundsInRoot().run { top to bottom }
+            assertTrue("$count takes ${bottom - top}", bottom - top < 30.dp)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "en-w360dp-h800dp-xhdpi")
+    fun everyCountStaysOnItsLineInEnglish() = everyCountStaysOnItsLine()
+
+    @Test
+    @Config(qualifiers = "de-w390dp-h844dp-xhdpi")
+    fun everyCountStaysOnItsLineInGerman() {
+        everyCountStaysOnItsLine()
+        counted(2_384)
+        capture("android-de-many")
+    }
+
+    @Test
+    @Config(qualifiers = "es-w390dp-h844dp-xhdpi")
+    fun everyCountStaysOnItsLineInSpanish() = everyCountStaysOnItsLine()
+
+    @Test
+    fun aCountOfNothingIsNotNamed() {
+        vibe.value = states.getValue("none")
+        show()
+        val title = compose.onNodeWithText("No songs match").getUnclippedBoundsInRoot().top
+        compose.runOnIdle { vibe.value = states.getValue("none").run { copy(moodPreview = moodPreview.asking()) } }
+        compose.onNodeWithText("Updating").assertExists()
+        compose.onAllNodesWithText("Before:", substring = true).assertCountEquals(0)
+        assertEquals(title, compose.onNodeWithText("Updating").getUnclippedBoundsInRoot().top)
     }
 
     @Test
@@ -619,12 +685,13 @@ class PlayAMoodComposeTest {
     }
 
     @Test
-    fun aTypedNameSurvivesARotation() {
+    fun aTypedNameSurvivesARotationAndANewerSuggestion() {
         val restored = StateRestorationTester(compose)
+        var suggestion by mutableStateOf("Late Night Calm")
         restored.setContent {
             SoulbeetTheme {
                 SaveLivingMixSheet(
-                    editingMix = null, defaultTitle = "Late Night Calm", activeFilter = filter, isSaving = false,
+                    editingMix = null, defaultTitle = suggestion, activeFilter = filter, isSaving = false,
                     errorMessage = null, onDismiss = {}, onSaveNew = {}, onUpdateExisting = { _, _, _, _, _, _, _ -> },
                 )
             }
@@ -635,6 +702,8 @@ class PlayAMoodComposeTest {
         restored.emulateSavedInstanceStateRestore()
         compose.onNodeWithText("Sunday Slow").assertExists()
         compose.onNodeWithText("Morning", substring = true).assertIsSelected()
+        compose.runOnIdle { suggestion = "Quiet" }
+        compose.onNodeWithText("Sunday Slow").assertExists()
     }
 
     @Test
@@ -754,6 +823,13 @@ class PlayAMoodComposeTest {
         assertEquals(16f, (bounds("MoodBar").top - undo.bottom).value, 2.6f)
         capture("android-editing")
         compose.onNodeWithText("Save as new").performClick()
+        compose.runOnIdle { assertEquals(listOf("save as new"), actions) }
+        // It waits for the same things as Save.
+        val edited = vibe.value.tuningMix
+        for (name in listOf("updating", "starting", "stale", "none", "empty")) {
+            compose.runOnIdle { vibe.value = states.getValue(name).copy(tuningMix = edited) }
+            compose.onNodeWithText("Save as new").assertIsNotEnabled().performClick()
+        }
         compose.runOnIdle { assertEquals(listOf("save as new"), actions) }
     }
 

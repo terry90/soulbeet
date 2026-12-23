@@ -527,7 +527,7 @@ private fun MainStudioShell(
                     onUpdateMoodFilter = viewModel::updateMoodFilter,
                     onResetMoodFilter = viewModel::resetMoodFilter,
                     onPlayMoodPreviewTrack = viewModel::playMoodPreviewTrack,
-                    onClearTuningLivingMix = viewModel::clearTuningLivingMix,
+                    onSaveAsNewLivingMix = viewModel::saveAsNewLivingMix,
                     onDismissLivingMixEditor = viewModel::dismissLivingMixEditor,
                     onSaveVibeAsLivingMix = viewModel::saveVibeAsLivingMix,
                     onUpdateExistingLivingMix = viewModel::updateExistingLivingMix,
