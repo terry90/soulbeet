@@ -1,5 +1,8 @@
 //! What became of a changed setting, in a place that was there before.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 
@@ -14,6 +17,29 @@ fn shorter(reason: &str) -> [String; 2] {
     [reason.to_string(), first]
 }
 
+type Press = Rc<RefCell<dyn FnMut(())>>;
+
+/// What Retry does. An `Option<EventHandler>` that is `None` while a change is saved and `Some`
+/// once it failed belongs to a drawing that is dropped two drawings later, and the page panics.
+#[derive(Clone, Default)]
+pub struct Retry(Option<Press>);
+
+impl<F: FnMut(()) + 'static> From<F> for Retry {
+    fn from(press: F) -> Self {
+        Self(Some(Rc::new(RefCell::new(press))))
+    }
+}
+
+impl PartialEq for Retry {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+
 /// Runs like the text it covers, with Retry as its last word. A `reason` that would need more lines
 /// than that text is shortened.
 #[component]
@@ -23,7 +49,7 @@ pub fn SettingStatus(
     #[props(default)]
     problem: String,
     #[props(default)] reason: String,
-    #[props(default)] on_retry: Option<EventHandler<()>>,
+    #[props(default, into)] on_retry: Retry,
     /// What Retry asks for again, if it switches the deletion of files. See `deletion_press`.
     #[props(default)]
     starts_deletion: Option<bool>,
@@ -71,7 +97,7 @@ pub fn SettingStatus(
                             }
                         },
                         {words(reason)}
-                        if on_retry.is_some() {
+                        if on_retry.0.is_some() {
                             " "
                             span { class: RETRY, "{t.errors_retry()}" }
                         }
@@ -79,14 +105,14 @@ pub fn SettingStatus(
                 }
             }
             span { role: "alert", {words(&said)} }
-            if let Some(retry) = on_retry {
+            if let Some(retry) = on_retry.0 {
                 " "
                 button {
                     r#type: "button",
                     "data-starts-deletion": starts_deletion.map(|on| on.to_string()),
                     // One word for the eye, 44 high for the finger.
                     class: "relative {RETRY} text-beet-leaf-text underline underline-offset-4 cursor-pointer before:absolute before:-inset-x-[8px] before:top-1/2 before:h-[44px] before:-translate-y-1/2",
-                    onclick: move |_| retry.call(()),
+                    onclick: move |_| (retry.borrow_mut())(()),
                     "{t.errors_retry()}"
                 }
             }
@@ -166,13 +192,11 @@ mod tests {
             dom.rebuild_in_place();
             dioxus_ssr::render(&dom)
         };
-        let dom = VirtualDom::new(|| rsx! {});
-        let on_retry = dom.in_scope(ScopeId::ROOT, || EventHandler::new(|()| {}));
         let status = SettingStatusProps {
             saving: false,
             problem: "Couldn’t save.".into(),
             reason: "The server is busy.".into(),
-            on_retry: Some(on_retry),
+            on_retry: Retry::from(|()| {}),
             starts_deletion: Some(true),
         };
         let refused = html(status.clone());
@@ -181,5 +205,26 @@ mod tests {
         assert!(refused.contains("Retry") && refused.contains("data-starts-deletion=\"true\""));
         let saving = html(SettingStatusProps { saving: true, ..status });
         assert!(saving.contains("Saving...") && !saving.contains("Retry"), "{saving}");
+    }
+
+    /// A page draws a failed row again and again, as when another row is saved.
+    #[test]
+    fn retry_outlives_the_drawing_that_brought_it() {
+        thread_local!(static SAVING: std::cell::Cell<bool> = const { std::cell::Cell::new(true) });
+        let mut dom = VirtualDom::new(|| {
+            let status = if SAVING.get() {
+                rsx! { SettingStatus { saving: true } }
+            } else {
+                rsx! { SettingStatus { problem: "Couldn’t save.", on_retry: |()| {} } }
+            };
+            rsx! { InPlaceOf { sentence: "A song stays", status } }
+        });
+        dom.rebuild_in_place();
+        SAVING.set(false);
+        for _ in 0..4 {
+            dom.mark_dirty(ScopeId::APP);
+            dom.render_immediate(&mut dioxus::core::NoOpMutations);
+            assert!(dioxus_ssr::render(&dom).contains("Retry"));
+        }
     }
 }
