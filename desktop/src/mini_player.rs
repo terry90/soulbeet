@@ -679,6 +679,35 @@ mod tests {
         }
     }
 
+    /// The page can be on the screen some tenths of a second after it was built.
+    #[tokio::test(start_paused = true)]
+    async fn the_line_of_undo_counts_from_the_moment_it_is_in_the_page() {
+        dioxus::html::set_event_converter(Box::new(SerializedHtmlEventConverter));
+        // The clock begins at its first use, which can lie after the one that is held still here.
+        ui::monotonic_ms();
+        tokio::time::advance(std::time::Duration::from_secs(1)).await;
+        let snap = dropped(playing(true, "FLAC"), "Paper Lanterns");
+        let mut dom = window(&Shown { snap, ..Default::default() });
+        let mounted: Vec<ElementId> = dom
+            .rebuild_to_vec()
+            .edits
+            .into_iter()
+            .filter_map(|edit| match edit {
+                Mutation::NewEventListener { name, id } if name == "mounted" => Some(id),
+                _ => None,
+            })
+            .collect();
+        tokio::time::advance(std::time::Duration::from_millis(300)).await;
+        for target in mounted {
+            let data = PlatformEventData::new(Box::new(()));
+            let event = Event::new(Rc::new(data) as Rc<dyn Any>, false);
+            dom.runtime().handle_event("mounted", event, target);
+        }
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        let page = dioxus_ssr::render(&dom);
+        assert!(page.contains("animation-delay:-1300ms;"), "{page}");
+    }
+
     /// The line of the word is what `truncate` cuts, and a cedilla hangs out of one of 11 px.
     #[test]
     fn the_words_in_the_badges_have_a_line_of_16_px() {
