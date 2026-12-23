@@ -192,6 +192,7 @@ pub fn StudioRightDrawer(
                 }
                 button {
                     r#type: "button",
+                    "data-drawer-close": "true",
                     aria_label: "{i18n.player_close_drawer()}",
                     title: "{i18n.player_close_drawer()}",
                     class: "group relative z-10 self-center size-[44px] -mr-[16px] shrink-0 inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary cursor-pointer",

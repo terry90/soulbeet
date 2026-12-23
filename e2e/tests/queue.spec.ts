@@ -3,7 +3,7 @@
 import { expect, type Locator, type Page, test } from '@playwright/test';
 import { main, notice, openLibrary, refusal, undo } from '../helpers/library.js';
 
-const queue = (page: Page) => page.locator('#queue-panel');
+const queue = (page: Page) => page.locator('#drawer-queue-panel');
 const titles = (page: Page) => queue(page).locator('[data-queue-play]').allTextContents();
 const minus = (page: Page, title: string) => queue(page).getByRole('button', { name: `Remove ${title} from queue` });
 /** A mouse reaches the handle and the minus once it is over their row. */
@@ -45,6 +45,72 @@ test('removed songs come back to their places, and only the keyboard moves the f
   await expect(notice(page)).toHaveText('Removed Song 3');
   await page.keyboard.press('Control+z');
   await expect.poll(() => titles(page)).toEqual(whole);
+});
+
+test('neither a click nor a key leaves the focus on the minus of the next playing song', async ({ context, page }) => {
+  await openLibrary(context, page);
+  await playAlbum(page);
+  await uncover(page, 'Song 1');
+  await minus(page, 'Song 1').click();
+  await expect.poll(() => titles(page)).toEqual(songs(2, 3, 4, 5, 6, 7, 8));
+  await expect(minus(page, 'Song 2')).not.toBeFocused();
+  await page.keyboard.press('Space');
+  await expect(queue(page).locator('.beet-eq-bar')).toHaveCount(0);
+  expect(await titles(page), 'Space pauses').toEqual(songs(2, 3, 4, 5, 6, 7, 8));
+
+  await minus(page, 'Song 2').focus();
+  await page.keyboard.press('Enter');
+  await expect.poll(() => titles(page)).toEqual(songs(3, 4, 5, 6, 7, 8));
+  await expect(page.locator('#queue-songs')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(300);
+  expect(await titles(page)).toEqual(songs(3, 4, 5, 6, 7, 8));
+});
+
+test('the keyboard goes to Close when the queue is empty, and to the song that Undo brings back', async ({ context, page }) => {
+  await openLibrary(context, page);
+  await playAlbum(page);
+  await queue(page).getByRole('button', { name: 'Edit', exact: true }).click();
+  await queue(page).getByRole('button', { name: 'Clear up next' }).click();
+  await minus(page, 'Song 1').focus();
+  await page.keyboard.press('Enter');
+  await expect(queue(page)).toContainText('Queue is empty');
+  await expect(page.getByRole('button', { name: 'Close drawer' })).toBeFocused();
+  await undo(page).focus();
+  await page.keyboard.press('Enter');
+  await expect(queue(page).getByRole('button', { name: 'Play Song 1', exact: true })).toBeFocused();
+});
+
+test('a song that leaves Endless by keyboard keeps the focus on its handle', async ({ context, page }) => {
+  await openLibrary(context, page);
+  await page.route('**/api/endless/next', (route) => route.fulfill({ json: {
+    tracks: ['Drift', 'Ember', 'Fern', 'Gale'].map((title) => ({ song_id: title.toLowerCase(), title, artist: 'Vela Norte', duration: 60 })),
+    feel: 'balanced', used_sonic: false,
+  } }));
+  await playAlbum(page);
+  await queue(page).getByRole('button', { name: 'Play Song 7', exact: true }).click();
+  await queue(page).getByRole('switch', { name: 'Keep playing when the queue ends' }).click();
+  const upNext = queue(page).getByRole('list', { name: 'Up next', exact: true });
+  const handle = (title: string) => queue(page).getByRole('button', { name: `Move ${title}`, exact: true });
+  await expect(handle('Fern')).toHaveCount(1);
+
+  await handle('Fern').focus();
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Add to up next' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(dialog).toHaveCount(0);
+  await expect(upNext.getByRole('button', { name: 'Play Fern' })).toHaveCount(1);
+  await expect(handle('Fern')).toBeFocused();
+
+  await handle('Drift').focus();
+  await page.keyboard.press('Enter');
+  await dialog.getByRole('button', { name: 'Move up' }).focus();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(upNext.getByRole('button', { name: 'Play Drift' })).toHaveCount(1);
+  await expect(handle('Drift')).toBeFocused();
 });
 
 test.describe('in German with large letters', () => {

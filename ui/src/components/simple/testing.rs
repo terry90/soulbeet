@@ -156,19 +156,27 @@ pub(crate) fn resize(dom: &mut VirtualDom, target: ElementId, width: f64) {
 /// Builds `dom`, runs what its mounting starts, and returns the element whose computed attribute
 /// `name` has `value` in it.
 pub(crate) fn element_with(dom: &mut VirtualDom, name: &str, value: &str) -> ElementId {
+    elements_with(dom, name, [value])[0]
+}
+
+/// The same for several values.
+pub(crate) fn elements_with<const N: usize>(
+    dom: &mut VirtualDom,
+    name: &str,
+    values: [&str; N],
+) -> [ElementId; N] {
     let built = dom.rebuild_to_vec();
     settle(dom);
-    built
-        .edits
-        .into_iter()
-        .find_map(|edit| match edit {
+    values.map(|value| {
+        let found = built.edits.iter().find_map(|edit| match edit {
             Mutation::SetAttribute {
                 name: n,
                 value: AttributeValue::Text(text),
                 id,
                 ..
-            } if n == name && text.contains(value) => Some(id),
+            } if *n == name && text.contains(value) => Some(*id),
             _ => None,
-        })
-        .unwrap_or_else(|| panic!("{value} in {}", dioxus_ssr::render(dom)))
+        });
+        found.unwrap_or_else(|| panic!("{value} in {}", dioxus_ssr::render(dom)))
+    })
 }

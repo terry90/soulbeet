@@ -16,7 +16,6 @@ use super::queue_move::{
 use super::queue_row::{PlayingCard, QueueRow};
 
 const HEADING: &str = "text-[15px] leading-[20px] font-semibold text-beet-text-primary";
-const PANEL_ID: &str = "queue-panel";
 const LIST_ID: &str = "queue-songs";
 const DONE_ID: &str = "queue-done";
 
@@ -41,28 +40,26 @@ fn row_keys(entries: &[QueueDisplayEntry]) -> Vec<String> {
         .collect()
 }
 
-/// Remembers whether the last press anywhere came from the keyboard. A press of a mouse or a finger
-/// leaves the focus alone, so that Space still plays and pauses.
+/// Remembers from the first queue on whether the last press anywhere came from the keyboard. A press
+/// of a mouse or a finger leaves the focus alone, so that Space still plays and pauses.
 const PRESS_SCRIPT: &str = r#"
-const panel = document.getElementById("{PANEL_ID}");
-if (!panel) return;
-const over = new AbortController();
+if (window.beetPress !== undefined) return;
+window.beetPress = "";
 document.addEventListener("click", (event) => {
-    if (!panel.isConnected) return over.abort();
-    panel.dataset.pressed = event.detail === 0 ? "keyboard" : "pointer";
-}, { capture: true, signal: over.signal });
+    window.beetPress = event.detail === 0 ? "keyboard" : "pointer";
+}, { capture: true });
 "#;
 
-/// Focuses what `find` returns after a press of the keyboard, unless the listener has moved on.
+/// Focuses what `find` returns after a press of the keyboard, unless the listener has moved on. An
+/// empty queue has nothing to focus, so Close of the drawer gets it.
 fn focus_after_press(find: &str) {
     document::eval(&format!(
         r#"setTimeout(() => {{
-            const panel = document.getElementById("{PANEL_ID}");
             const list = document.getElementById("{LIST_ID}");
             const now = document.activeElement;
             const free = !now || now === document.body || now.disabled || !now.isConnected;
-            if (panel?.dataset.pressed !== "keyboard" || !free) return;
-            ({find} ?? list)?.focus({{ preventScroll: true }});
+            if (window.beetPress !== "keyboard" || !free) return;
+            ({find} ?? list ?? document.querySelector("[data-drawer-close]"))?.focus({{ preventScroll: true }});
         }}, 50);"#
     ));
 }
@@ -84,6 +81,20 @@ fn focus_next_row(part: Part, at: usize) {
 fn focus_returned_row(queue_index: usize) {
     focus_after_press(&format!(
         r#"list?.querySelector('[data-queue-index="{queue_index}"] [data-queue-play]')"#
+    ));
+}
+
+/// The handle of a moved song, whose row is a new one if it left Endless. A song that is alone in
+/// its part has no handle.
+fn focus_moved_row(song: &QueuedSong) {
+    let (at, id) = (song.at, serde_json::json!(song.id));
+    focus_after_press(&format!(
+        r#"((row) => row?.querySelector("[data-queue-handle]") ?? row?.querySelector("[data-queue-play]"))(
+                ((rows) => rows.find((row) => +row.dataset.slot === {at})
+                    ?? rows.findLast((row) => row.closest('[data-part="up-next"]')))(
+                    [...list?.querySelectorAll("[data-song]") ?? []].filter((row) => row.dataset.song === {id}),
+                ),
+            )"#
     ));
 }
 
@@ -160,6 +171,7 @@ pub(super) fn QueuePanel(
     let mut editing = use_signal(|| false);
     let mut moving = use_signal(|| None::<QueuedSong>);
     let mut spoken = use_signal(String::new);
+    use_hook(|| document::eval(PRESS_SCRIPT));
 
     // What came back while the queue was closed no longer asks for the focus.
     use_hook(|| undo.settle());
@@ -188,12 +200,22 @@ pub(super) fn QueuePanel(
     let mut change = use_hook(|| CopyValue::new(SongChange::default()));
     let seen = change.peek().next(&state, monotonic_ms());
     change.set(seen);
-    let remove = move |part: Part, at: usize, queue_index: usize| {
-        if monotonic_ms() < change.peek().rest_until_ms {
-            return;
-        }
+    let mut playing_removed = use_signal(|| 0_usize);
+    let mut remove = move |part: Part, at: usize, queue_index: usize| {
         undo.remove(queue_index);
+        if part == Part::Playing {
+            playing_removed += 1;
+        }
         focus_next_row(part, at);
+    };
+    // Up next gets shorter, and the switch of Endless comes under a second press.
+    let mut switch_rests_until_ms = use_hook(|| CopyValue::new(0_u64));
+    let mut press_minus = move |part: Part, at: usize, queue_index: usize| {
+        let now = monotonic_ms();
+        switch_rests_until_ms.set(now + u64::from(UNDO_REST_MS));
+        if now >= change.peek().rest_until_ms {
+            remove(part, at, queue_index);
+        }
     };
 
     if count == 0 {
@@ -229,7 +251,7 @@ pub(super) fn QueuePanel(
                 is_endless: part == Part::Endless,
                 on_artist_click,
                 on_move: move |song| moving.set(Some(song)),
-                on_remove: move |_| remove(part, at, queue_index),
+                on_remove: move |_| press_minus(part, at, queue_index),
             }
         }
     };
@@ -244,11 +266,7 @@ pub(super) fn QueuePanel(
 
     rsx! {
         div {
-            id: PANEL_ID,
             class: "flex-1 min-h-0 flex flex-col [container-type:inline-size]",
-            onmounted: move |_| {
-                document::eval(&PRESS_SCRIPT.replace("{PANEL_ID}", PANEL_ID));
-            },
             QueueToolbar {
                 count,
                 device,
@@ -281,15 +299,15 @@ pub(super) fn QueuePanel(
                     style: "padding-bottom:{end_room}px",
                     if let Some(entry) = sections.now_playing {
                         div { role: "list", "data-part": Part::Playing.id(), aria_label: "{t.player_now_playing()}",
-                            {
-                                let (at, queue_index) = (entry.display_index, entry.queue_index);
-                                rsx! {
-                                    PlayingCard {
-                                        entry,
-                                        is_playing: state.status.is_playing(),
-                                        on_artist_click,
-                                        on_remove: move |_| remove(Part::Playing, at, queue_index),
-                                    }
+                            // After a removal the next song needs a minus without the focus, so
+                            // another element. Only a list reads keys.
+                            for (at , queue_index) in [(entry.display_index, entry.queue_index)] {
+                                PlayingCard {
+                                    key: "{playing_removed}",
+                                    entry: entry.clone(),
+                                    is_playing: state.status.is_playing(),
+                                    on_artist_click,
+                                    on_remove: move |_| press_minus(Part::Playing, at, queue_index),
                                 }
                             }
                         }
@@ -315,9 +333,14 @@ pub(super) fn QueuePanel(
                         finding: state.endless_loading,
                         paused: state.endless && state.repeat != RepeatMode::Off,
                         remote,
-                        on_toggle: move |on| match on_toggle_endless {
-                            Some(toggle) => toggle.call(on),
-                            None => player.set_endless(on),
+                        on_toggle: move |on| {
+                            if monotonic_ms() < *switch_rests_until_ms.peek() {
+                                return;
+                            }
+                            match on_toggle_endless {
+                                Some(toggle) => toggle.call(on),
+                                None => player.set_endless(on),
+                            }
                         },
                         on_feel: move |feel| match on_change_endless_feel {
                             Some(change) => change.call(feel),
@@ -356,16 +379,24 @@ pub(super) fn QueuePanel(
                             }
                         }
                     },
-                    on_promote: move |queue_index| {
-                        moving.set(None);
-                        player.promote_to_manual(queue_index);
+                    on_promote: {
+                        let song = song.clone();
+                        move |queue_index| {
+                            moving.set(None);
+                            player.promote_to_manual(queue_index);
+                            focus_moved_row(&song);
+                        }
                     },
                     on_remove: move |queue_index| {
                         let part = Part::at(&player.state_signal().peek().display_sections(), song.at);
                         moving.set(None);
                         remove(part, song.at, queue_index);
                     },
-                    on_close: move |_| moving.set(None),
+                    on_close: move |_| {
+                        if let Some(song) = moving.take() {
+                            focus_moved_row(&song);
+                        }
+                    },
                 }
             }
         }
@@ -657,7 +688,7 @@ fn EndlessRow(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::simple::{click, click_and_find, element_with};
+    use crate::components::simple::{click, click_and_find, element_with, elements_with};
     use crate::{
         use_queue_undo_host, use_undo_host, PlaybackStatus, PlayerCommand, PlayerProvider,
         PlayerTrack, UndoNotices, UndoPlace,
@@ -844,6 +875,39 @@ mod tests {
         click(&mut dom, *undo.last().unwrap());
         let html = dioxus_ssr::render(&dom);
         assert!(places(&html, &["Play Lantern", "Play Frame", "Play Wisteria"]).is_sorted());
+    }
+
+    #[tokio::test]
+    async fn remove_in_the_dialog_works_right_after_the_song_has_changed() {
+        let mut dom = open(state());
+        let [handle, frame, minus] =
+            elements_with(&mut dom, "aria-label", ["Move Wisteria", "Play Frame", "Remove Drift from queue"]);
+        let dialog = click_and_find(&mut dom, handle, "click");
+        click(&mut dom, frame);
+        // The row may have moved under the pointer, the dialog has not.
+        click(&mut dom, minus);
+        assert!(dioxus_ssr::render(&dom).contains("Play Drift"));
+        click(&mut dom, *dialog.last().unwrap());
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains("Play Wisteria") && html.contains("Removed Wisteria"), "{html}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_switch_of_endless_takes_no_press_right_after_a_minus() {
+        let mut dom = open(state());
+        let [minus, switch] =
+            elements_with(&mut dom, "aria-label", ["Remove Wisteria from queue", "Keep playing when the queue ends"]);
+        let is_on = |dom: &VirtualDom| {
+            let html = dioxus_ssr::render(dom);
+            let switch = &html[html.find("role=\"switch\"").unwrap()..];
+            switch[..switch.find('>').unwrap()].contains("aria-checked=\"true\"")
+        };
+        click(&mut dom, minus);
+        click(&mut dom, switch);
+        assert!(is_on(&dom), "the second press on the minus that was there");
+        tokio::time::advance(std::time::Duration::from_millis(500)).await;
+        click(&mut dom, switch);
+        assert!(!is_on(&dom));
     }
 
     #[test]

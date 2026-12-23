@@ -59,16 +59,28 @@ class QueueOrderTest {
     @Test
     fun aMinusRestsOnlyWhenAnotherSongPlaysAndNoneHasLeft() {
         var now = 1_000L
-        val change = SongChange { now }
-        change.follow(playingAt = 1, count = 6)
-        assertFalse("the queue has only just opened", change.rests)
-        change.follow(playingAt = 1, count = 5)
-        change.follow(playingAt = 0, count = 4)
-        assertFalse("removing songs one after the other is no reason to wait", change.rests)
-        change.follow(playingAt = 1, count = 4)
-        assertTrue(change.rests)
+        val rests = QueueRests { now }
+        rests.follow(playingAt = 1, count = 6)
+        assertTrue("the queue has only just opened", rests.takesMinus())
+        rests.follow(playingAt = 1, count = 5)
+        rests.follow(playingAt = 0, count = 4)
+        assertTrue("removing songs one after the other is no reason to wait", rests.takesMinus())
+        rests.follow(playingAt = 1, count = 4)
+        assertFalse(rests.takesMinus())
         now += 500
-        assertFalse(change.rests)
+        assertTrue(rests.takesMinus())
+    }
+
+    @Test
+    fun theSwitchRestsAfterEveryPressOnAMinus() {
+        var now = 1_000L
+        val rests = QueueRests { now }
+        assertTrue(rests.takesSwitch())
+        rests.takesMinus()
+        now += 499
+        assertFalse(rests.takesSwitch())
+        now += 1
+        assertTrue(rests.takesSwitch())
     }
 
     private val rows = (3..6).map { RowBounds(at = it, top = (it - 3) * 64, height = 64) }

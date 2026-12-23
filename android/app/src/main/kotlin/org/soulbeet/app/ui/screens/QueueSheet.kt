@@ -161,9 +161,9 @@ internal fun QueueContent(
 
     val byKeyboard = LocalInputModeManager.current.inputMode == InputMode.Keyboard
     val focus = remember { QueueFocus() }
-    LaunchedEffect(sections.order) { focus.follow(sections) }
-    val change = remember { SongChange(SystemClock::elapsedRealtime) }
-    SideEffect { change.follow(playingAt, entries.size) }
+    LaunchedEffect(sections.places) { focus.follow(sections) }
+    val rests = remember { QueueRests(SystemClock::elapsedRealtime) }
+    SideEffect { rests.follow(playingAt, entries.size) }
     val undoRoom = rememberUndoRoom(least = 88.dp)
 
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
@@ -192,11 +192,12 @@ internal fun QueueContent(
                     editing = editing && canEdit,
                     actions = actions,
                     focus = focus,
+                    byKeyboard = byKeyboard,
                     onRemove = { row ->
                         if (byKeyboard) focus.afterRemoval(sections, row)
                         actions.onRemove(row.entry.index)
                     },
-                    canTakeMinus = { !change.rests },
+                    rests = rests,
                     end = undoRoom.height,
                 )
             }
@@ -214,14 +215,16 @@ internal fun QueueContent(
 
 private fun canLoad(state: AppUiState) = !state.isRemoteControlling && state.isLoadingQueue
 
-/** Where the keyboard goes when a row it was on is gone, or when Undo brings rows back. */
+/** Where the keyboard goes when a row it was on is gone or moved, or when Undo brings rows back. */
 private class QueueFocus {
+    private enum class On { Row, Handle, Minus }
+
     /** [find] gets the queue as it is afterwards. Without a row in sight Edit or Done takes the focus. */
-    private class Waiting(val order: List<String>, val onRemove: Boolean, val find: (QueueSections) -> String?)
+    private class Waiting(val places: List<List<String>>, val on: On, val find: (QueueSections) -> String?)
 
     private var waiting: Waiting? = null
     private var key by mutableStateOf<String?>(null)
-    private var onRemove = false
+    private var on by mutableStateOf(On.Row)
     private val requester = FocusRequester()
     val edit = FocusRequester()
 
@@ -229,33 +232,49 @@ private class QueueFocus {
     fun afterRemoval(sections: QueueSections, row: QueueRow) {
         val part = sections.parts.indexOfFirst { row in it }
         val at = sections.parts.getOrNull(part)?.indexOf(row) ?: 0
-        waiting = Waiting(sections.order, onRemove = true) { now ->
+        waiting = Waiting(sections.places, On.Minus) { now ->
             now.parts.getOrNull(part)?.let { it.getOrNull(at) ?: it.lastOrNull() }?.key
         }
     }
 
     fun afterClear(sections: QueueSections) {
-        waiting = Waiting(sections.order, onRemove = false) { null }
+        waiting = Waiting(sections.places, On.Row) { null }
     }
 
     fun afterUndo(sections: QueueSections) {
         val before = sections.order.toSet()
-        waiting = Waiting(sections.order, onRemove = false) { now -> now.order.firstOrNull { it !in before } }
+        waiting = Waiting(sections.places, On.Row) { now -> now.order.firstOrNull { it !in before } }
     }
 
+    fun afterPromotion(sections: QueueSections, row: QueueRow) {
+        waiting = Waiting(sections.places, On.Handle) { row.key }
+    }
+
+    /** In another part its row is a new one, which has never had the focus. */
+    suspend fun afterMoves(row: QueueRow) = focus(row.key, On.Handle)
+
     suspend fun follow(sections: QueueSections) {
-        val before = waiting?.takeIf { it.order != sections.order } ?: return
+        val before = waiting?.takeIf { it.places != sections.places } ?: return
         waiting = null
-        onRemove = before.onRemove
-        key = before.find(sections)
+        focus(before.find(sections), before.on)
+    }
+
+    private suspend fun focus(key: String?, on: On) {
+        this.on = on
+        this.key = key
         withFrameNanos {}
         // The row may be one the list has scrolled past.
         if (key == null || !requester.requestFocusIfPresent()) edit.requestFocusIfPresent()
     }
 
-    fun onRow(row: QueueRow) = if (key == row.key && !onRemove) Modifier.focusRequester(requester) else Modifier
+    fun onRow(row: QueueRow) = on(row, On.Row)
 
-    fun onRemoveOf(row: QueueRow) = if (key == row.key && onRemove) Modifier.focusRequester(requester) else Modifier
+    fun onHandleOf(row: QueueRow) = on(row, On.Handle)
+
+    fun onMinusOf(row: QueueRow) = on(row, On.Minus)
+
+    private fun on(row: QueueRow, on: On) =
+        if (key == row.key && this.on == on) Modifier.focusRequester(requester) else Modifier
 }
 
 @Composable
@@ -300,8 +319,9 @@ private fun QueueList(
     editing: Boolean,
     actions: QueueActions,
     focus: QueueFocus,
+    byKeyboard: Boolean,
     onRemove: (QueueRow) -> Unit,
-    canTakeMinus: () -> Boolean,
+    rests: QueueRests,
     end: Dp,
 ) {
     val colors = LocalSoulbeetColors.current
@@ -358,9 +378,9 @@ private fun QueueList(
                 .padding(bottom = RowGap),
             onPlay = { actions.onPlay(row.entry.index) },
             onHandle = { asked = AskedSong(row.entry.track.id, row.at, fromEndless = row in sections.endless) },
-            onRemove = { if (canTakeMinus()) onRemove(row) },
+            onRemove = { if (rests.takesMinus()) onRemove(row) },
             body = focus.onRow(row),
-            handle = Modifier.dragHandle(
+            handle = focus.onHandleOf(row).dragHandle(
                 onTake = {
                     drag.take(row).also { if (it) haptics.performHapticFeedback(HapticFeedbackType.LongPress) }
                 },
@@ -375,7 +395,7 @@ private fun QueueList(
                 },
                 onCancel = drag::cancel,
             ),
-            remove = focus.onRemoveOf(row),
+            remove = focus.onMinusOf(row),
         )
     }
 
@@ -389,8 +409,9 @@ private fun QueueList(
                         isPlaying = state.effectivePlayback.isPlaying,
                         canRemove = canRemove,
                         onPlay = { actions.onPlay(row.entry.index) },
-                        onRemove = { if (canTakeMinus()) onRemove(row) },
+                        onRemove = { if (rests.takesMinus()) onRemove(row) },
                         modifier = Modifier.padding(horizontal = Margin),
+                        body = focus.onRow(row),
                     )
                 }
             }
@@ -421,6 +442,7 @@ private fun QueueList(
                     isPaused = state.effectiveEndlessEnabled && state.effectiveRepeatMode != Player.REPEAT_MODE_OFF,
                     isRemote = remote,
                     actions = actions,
+                    onSwitch = { if (rests.takesSwitch()) actions.onSetEndless(it) },
                     modifier = placed(ENDLESS).padding(top = if (sections.upNext.isEmpty()) 12.dp else 12.dp - RowGap),
                 )
             }
@@ -465,13 +487,17 @@ private fun QueueList(
             },
             onPromote = {
                 asked = null
+                if (byKeyboard) focus.afterPromotion(sections, movingRow)
                 actions.onPromote(movingRow.entry.index)
             },
             onRemove = {
                 asked = null
                 onRemove(movingRow)
             },
-            onClose = { asked = null },
+            onClose = {
+                asked = null
+                if (byKeyboard) scope.launch { focus.afterMoves(movingRow) }
+            },
         )
     }
 }

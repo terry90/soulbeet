@@ -36,6 +36,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
@@ -108,6 +109,7 @@ class QueueSheetTest {
                         onUndo = { asked += "undo $it" },
                         onOpenSave = { asked += "save" },
                         onSave = { asked += "save as $it" },
+                        onSetEndless = { asked += "endless $it" },
                         onSetEndlessFeel = { asked += it },
                         onRefreshEndless = { asked += "refresh" },
                     ),
@@ -266,7 +268,7 @@ class QueueSheetTest {
         compose.setContent {
             SoulbeetTheme {
                 CompositionLocalProvider(LocalInputModeManager provides keyboard) {
-                    QueueContent(state, "test.art", QueueActions(onRemove = ::remove, onUndo = { state = initial }))
+                    QueueContent(state, "test.art", QueueActions(onRemove = ::remove, onPromote = ::promote, onUndo = { state = initial }))
                 }
             }
         }
@@ -279,6 +281,11 @@ class QueueSheetTest {
         val left = titles.filterIndexed { at, _ -> at != index }
         state = queueState(left, left.indexOf("Moth Lantern"), setOf("Driftwood"))
             .copy(undoNotice = notice(UndoMessage.Text(R.string.player_removed_song, titles[index])))
+    }
+
+    private fun promote(index: Int) {
+        val titles = state.queueTracks.map { it.title }
+        state = queueState(titles, titles.indexOf("Moth Lantern"), setOf("Driftwood") - titles[index])
     }
 
     private fun minus(title: String) = compose.onNodeWithContentDescription(removeName(title))
@@ -298,6 +305,31 @@ class QueueSheetTest {
         done.assertIsFocused()
         compose.onNodeWithText(text(R.string.modal_undo)).performClick()
         compose.onNode(isFocused() and hasText("Opener")).assertExists()
+    }
+
+    @Test
+    fun theKeyboardNeverStaysOnTheMinusOfThePlayingSong() {
+        showForKeyboard()
+        minus("Moth Lantern").performClick()
+        compose.onNodeWithText(text(R.string.modal_done)).assertIsFocused()
+    }
+
+    @Test
+    fun theKeyboardGoesToTheOnlySongThatUndoBringsBack() {
+        showForKeyboard(queueState(listOf("Moth Lantern"), playing = 0))
+        minus("Moth Lantern").performClick()
+        compose.onNodeWithText(text(R.string.player_queue_empty_title)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.modal_undo)).performClick()
+        compose.onNode(isFocused() and hasText("Moth Lantern")).assertExists()
+    }
+
+    @Test
+    fun theKeyboardStaysWithASongThatLeavesEndless() {
+        showForKeyboard()
+        val handle = compose.onNodeWithContentDescription(text(R.string.player_move_song, "Driftwood"))
+        handle.performClick()
+        compose.onNodeWithText(text(R.string.player_add_to_up_next)).performClick()
+        handle.assertIsFocused()
     }
 
     @Test
@@ -325,9 +357,26 @@ class QueueSheetTest {
         minus("Wisteria").performClick()
         minus("Cold Frame").performClick()
         assertTrue("$asked", asked.isEmpty())
+        // The dialog names its song and has not moved.
+        compose.onNodeWithContentDescription(text(R.string.player_move_song, "Greenhouse Radio")).performClick()
+        compose.onNodeWithText(text(R.string.player_remove_from_queue)).performClick()
+        assertEquals(listOf("remove 4"), asked)
         ShadowSystemClock.advanceBy(Duration.ofMillis(500))
         minus("Wisteria").performClick()
-        assertEquals(listOf("remove 3"), asked)
+        assertEquals("remove 3", asked.last())
+    }
+
+    @Test
+    fun theSwitchOfEndlessTakesNoPressRightAfterAMinus() {
+        show()
+        compose.onNodeWithText(text(R.string.modal_edit)).performClick()
+        val switch = compose.onNodeWithContentDescription(text(R.string.player_endless_toggle_aria))
+        minus("Greenhouse Radio").performClick()
+        switch.performClick()
+        assertEquals(listOf("remove 4"), asked)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(500))
+        switch.performClick()
+        assertEquals(2, asked.size)
     }
 
     @Test

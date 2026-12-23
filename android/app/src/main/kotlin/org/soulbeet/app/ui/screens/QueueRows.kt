@@ -96,6 +96,7 @@ internal fun PlayingCard(
     onPlay: () -> Unit,
     onRemove: () -> Unit,
     modifier: Modifier = Modifier,
+    body: Modifier = Modifier,
 ) {
     val colors = LocalSoulbeetColors.current
     val track = row.entry.track
@@ -106,6 +107,7 @@ internal fun PlayingCard(
             .semantics { stateDescription = nowPlaying }
             .clip(SoulbeetShapes.md)
             .background(colors.surfaceLow)
+            .then(body)
             .clickable(onClick = onPlay)
             .heightIn(min = 68.dp)
             .padding(RowInset),
@@ -335,6 +337,7 @@ internal fun EndlessPart(
     isPaused: Boolean,
     isRemote: Boolean,
     actions: QueueActions,
+    onSwitch: (on: Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSoulbeetColors.current
@@ -403,7 +406,7 @@ internal fun EndlessPart(
             val switchName = stringResource(R.string.player_endless_toggle_aria)
             Switch(
                 checked = enabled,
-                onCheckedChange = actions.onSetEndless,
+                onCheckedChange = onSwitch,
                 modifier = Modifier.semantics { contentDescription = switchName },
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = colors.leafInk,

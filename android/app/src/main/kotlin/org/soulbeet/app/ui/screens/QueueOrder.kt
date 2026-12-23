@@ -21,6 +21,9 @@ internal data class QueueSections(
 
     val movable: List<QueueRow> = parts.flatten()
 
+    /** Which songs stand in which part. A song that leaves Endless may keep its place in the order. */
+    val places: List<List<String>> = (parts + listOf(listOfNotNull(playing))).map { part -> part.map { it.key } }
+
     /** Every song, in the order they play. */
     val order: List<String> = (movable + listOfNotNull(playing)).sortedBy { it.at }.map { it.key }
 
@@ -84,17 +87,24 @@ internal data class AskedSong(
     }
 }
 
-/** Notices when another song plays although none has left the queue. */
-internal class SongChange(private val clockMs: () -> Long) {
+/** Keeps presses from what has just moved under the finger. */
+internal class QueueRests(private val clockMs: () -> Long) {
     private var playingAt = 0
     private var count = 0
-    private var restsUntilMs = 0L
+    private var minusRestsUntilMs = 0L
+    private var switchRestsUntilMs = 0L
 
-    /** The rows have just moved, so a minus now stands where another one was. */
-    val rests: Boolean get() = clockMs() < restsUntilMs
+    /** Whether a press on a minus counts. After it Up next is shorter, and the switch of Endless comes under the finger. */
+    fun takesMinus(): Boolean {
+        switchRestsUntilMs = clockMs() + UndoHost.PLACE_REST_MS
+        return clockMs() >= minusRestsUntilMs
+    }
 
+    fun takesSwitch(): Boolean = clockMs() >= switchRestsUntilMs
+
+    /** Another song plays although none has left the queue: every minus now stands where another one was. */
     fun follow(playingAt: Int, count: Int) {
-        if (this.count in 1..count && playingAt != this.playingAt) restsUntilMs = clockMs() + UndoHost.PLACE_REST_MS
+        if (this.count in 1..count && playingAt != this.playingAt) minusRestsUntilMs = clockMs() + UndoHost.PLACE_REST_MS
         this.playingAt = playingAt
         this.count = count
     }
