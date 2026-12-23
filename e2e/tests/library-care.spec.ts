@@ -115,7 +115,7 @@ async function reviewFiles(page: Page) {
   return page.getByRole('dialog');
 }
 
-for (const [width, height] of [[390, 844], [844, 390], [1024, 600], [1440, 900]] as const) {
+for (const [width, height] of [[390, 844], [390, 640], [844, 390], [1024, 600], [1440, 900]] as const) {
   test.describe(`replace window at ${width} x ${height}`, () => {
     test.use({ viewport: { width, height } });
 
