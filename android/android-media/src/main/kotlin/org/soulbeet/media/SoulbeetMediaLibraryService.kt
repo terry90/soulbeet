@@ -2131,7 +2131,10 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                         if (!mediaSession.isMediaNotificationController(controller)) {
                             sessionPlayer.rejectSelection(controller)
                         }
-                        if (error != null) mediaSession.sendError(controller, error)
+                        if (error != null) {
+                            mediaSession.sendError(controller, error)
+                            if (waitsForAttempt) tryAgainSoon()
+                        }
                         // Media3 controllers optimistically show the requested queue. Reapplying
                         // the current commands republishes PlayerInfo after the failed request
                         // is acknowledged, without changing the player's position or play state.
@@ -2380,7 +2383,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         val target = displayed.context ?: return SessionResult(SessionError.ERROR_INVALID_STATE)
         val currentPlayer = player ?: return SessionResult(SessionError.ERROR_INVALID_STATE)
         val radioRequest = if (action == AutoCustomActions.ACTION_START_RADIO) {
-            supersedePlayback(queueReplaced = true)
+            supersedePlayback(queueReplaced = true, songStays = true)
         } else {
             0L
         }
@@ -2703,7 +2706,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
 
         override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
             if (playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE) return
-            val waited = transientRetryJob?.isActive == true
+            val waited = waitsForAttempt
             supersedePlayback()
             if (waited) player?.let { failPlayback(it, retryCause) }
         }
@@ -4396,18 +4399,26 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         }
     }
 
+    /** The listener reads that the song is tried again, and nothing of it is loaded yet. */
+    private val waitsForAttempt: Boolean
+        get() = repository.playbackState.value.notice == PlaybackNotice.Trying && player?.lostSource == true
+
+    private fun tryAgainSoon() {
+        player?.let { tryAgainAfter(it, retryCause, AutomaticAttempts.FIRST_DELAY_MS) }
+    }
+
     /** [songStays] for a change of the songs around the current one. Its next attempt goes on waiting. */
     private fun supersedePlayback(
         transitionReason: Int? = null,
         queueReplaced: Boolean = false,
         songStays: Boolean = false,
     ): Long {
-        val waiting = songStays && transientRetryJob?.isActive == true
+        val waiting = songStays && waitsForAttempt
         if (!songStays) resetTransientRetryState()
         pendingAutoResumeOnEndlessAppend = false
         if (queueReplaced && !isCuttingQueue) dropQueueCuts()
         val request = transportIntent.advance(transitionReason, queueReplaced = queueReplaced)
-        if (waiting) player?.let { tryAgainAfter(it, retryCause, AutomaticAttempts.FIRST_DELAY_MS) }
+        if (waiting) tryAgainSoon()
         return request
     }
 

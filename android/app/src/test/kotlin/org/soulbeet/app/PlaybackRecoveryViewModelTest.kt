@@ -212,6 +212,31 @@ class PlaybackRecoveryViewModelTest {
     }
 
     @Test
+    fun aRefusedRadioOrChoiceLeavesNoAttemptBehind() {
+        val choices = mapOf<String, (MainViewModel, MediaControllerBridge) -> Unit>(
+            "radio" to { vm, _ -> vm.startTrackRadio() },
+            "another playlist" to { _, car -> car.playContainer("playlist:gone", "Another playlist") },
+        )
+        for ((name, choose) in choices) {
+            source = { throw unreachable }
+            asked.set(0)
+            withPausedSong("first", "second", "third") { vm ->
+                val car = MediaControllerBridge(ApplicationProvider.getApplicationContext())
+                car.connect()
+                settle()
+                vm.playUntil("$name: trying") { it == PlaybackNotice.Trying }
+                val before = asked.get()
+                choose(vm, car)
+                waitFor("$name: its end") { notice == PlaybackNotice.Failed(PlaybackFailure.SERVER) }
+                assertTrue("$name: asked again", asked.get() > before)
+                assertFalse("$name: one press plays", repository.playbackState.value.playWhenReady)
+                assertEquals(listOf("first", "second", "third"), vm.uiState.value.playback.queueTrackIds)
+                car.release()
+            }
+        }
+    }
+
+    @Test
     fun aQueueChangedWhileASavedSongIsLookedForStillEndsInAReason() = withPausedSong("first", "second", "third") { vm ->
         source = { throw unreachable }
         vm.togglePlayPause()
