@@ -505,14 +505,15 @@ async fn every_change_of_a_playlist_ends_when_the_page_that_asked_is_gone() {
                 app.leave_page();
             }
             app.server.held.send_replace(None);
-            app.until(path, |app| !*app.studio.playlist_mutating.peek()).await;
-            app.rest().await;
-
-            assert_eq!(app.playlists().await, listed(&after), "{path}, back: {goes_back}");
             let notice = notice(app.t());
-            assert!(app.html().contains(&notice), "{path}, back: {goes_back}: {}", app.html());
-            let expected = !goes_back && path != "/api/playlists/remove-tracks";
-            assert_eq!(app.dom.in_scope(ScopeId::APP, || *told.peek()), expected, "{path}, back: {goes_back}");
+            app.until(&notice, |app| !*app.studio.playlist_mutating.peek() && app.html().contains(&notice)).await;
+            assert_eq!(app.playlists().await, listed(&after), "{path}, back: {goes_back}");
+            if goes_back || path == "/api/playlists/remove-tracks" {
+                app.rest().await;
+                assert!(!app.dom.in_scope(ScopeId::APP, || *told.peek()), "{path}, back: {goes_back}");
+            } else {
+                app.until("the page hears of it", |_| *told.peek()).await;
+            }
         }
     }
 }
@@ -523,11 +524,9 @@ async fn a_change_the_server_refuses_leaves_the_playlist_and_says_why() {
     library.replies.insert("/api/playlists/update", (409, json!({ "message": "Name in use" })));
     let mut app = App::new(library).await;
     app.on_page(|mut studio| studio.update_playlist("mine".into(), Some("Other".into()), None, None, None));
-    app.until("the answer", |app| !*app.studio.playlist_mutating.peek()).await;
-    app.rest().await;
-    assert_eq!(app.playlists().await, listed(&[("mine", "Mine", &["a"]), ("other", "Other", &["z"])]));
     let failed = app.t().library_err_update_playlist("Name in use");
-    assert!(app.html().contains(&failed), "{}", app.html());
+    app.until(&failed, |app| !*app.studio.playlist_mutating.peek() && app.html().contains(&failed)).await;
+    assert_eq!(app.playlists().await, listed(&[("mine", "Mine", &["a"]), ("other", "Other", &["z"])]));
 }
 
 #[tokio::test]
@@ -633,7 +632,8 @@ async fn stopping_later_songs_keeps_the_rest_and_stopping_the_first_download_giv
     app.until("the first download", |app| app.studio.collections.is_loading(&other)).await;
     app.on_page(|mut studio| studio.stop_offline_download(other, "Other".into()));
     app.server.held.send_replace(None);
-    app.rest().await;
+    let given_up = app.t().library_offline_removed_toast("Other");
+    app.until(&given_up, |app| app.html().contains(&given_up)).await;
     assert_eq!(app.saved().await, ["a", "late"]);
     let kept = app.core.list_pinned_targets().await.unwrap();
     assert_eq!(kept.into_iter().map(|pin| pin.target).collect::<Vec<_>>(), [PinTarget::Playlist("mine".into())]);
@@ -1033,11 +1033,11 @@ async fn entries_that_wait_for_another_change_say_so() {
         studio.selected_playlist_id.set(Some("mine".into()));
         studio.update_playlist("other".into(), Some("Renamed".into()), None, None, None);
     });
-    app.rest().await;
+    app.until("the page is open", |app| app.has_button(t.library_playlist_actions())).await;
     app.click(t.library_playlist_actions());
-    app.rest().await;
     // Edit, Duplicate and Delete.
-    assert_eq!(app.html().matches(t.library_playlist_change_running()).count(), 3, "{}", app.html());
+    let reasons = |app: &App| app.html().matches(t.library_playlist_change_running()).count();
+    app.until("the menu says why", |app| reasons(app) == 3).await;
     app.server.held.send_replace(None);
     app.until("the change", |app| !*app.studio.playlist_mutating.peek()).await;
     app.turn().await;
@@ -1078,11 +1078,12 @@ async fn a_playlist_of_the_listener_named_like_a_mix_keeps_its_name_and_its_menu
         ("their-mix", "Bob's Drive", t.mix_detail_actions_menu_aria(), &mix_entries[1..], &own_entries[..]),
     ] {
         app.on_page(|mut studio| studio.selected_playlist_id.set(None));
-        app.rest().await;
+        app.until("no page is open", |app| !app.html().contains("</h3>")).await;
+        app.buttons.clear();
         app.on_page(|mut studio| studio.selected_playlist_id.set(Some(id.into())));
-        app.rest().await;
+        app.until("the page is open", |app| app.html().contains(&format!(">{name}</h3>")) && app.has_button(actions)).await;
         app.click(actions);
-        app.rest().await;
+        app.until("the menu is open", |app| app.html().contains(r#"role="menu""#)).await;
         let html = app.html();
         let menu = &html[html.find(r#"role="menu""#).unwrap_or_else(|| panic!("{id}: no menu"))..];
         for entry in there {
@@ -1091,7 +1092,6 @@ async fn a_playlist_of_the_listener_named_like_a_mix_keeps_its_name_and_its_menu
         for entry in not_there {
             assert!(!menu.contains(entry), "{id}: {entry}");
         }
-        assert!(html.contains(&format!(">{name}</h3>")), "{id}: {html}");
     }
 }
 
