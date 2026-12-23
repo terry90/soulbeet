@@ -1,5 +1,7 @@
 //! What the listener decides about a song: Drop, Keep, the heart and Remove.
 
+use std::sync::atomic::Ordering;
+
 use client_core::db::upsert_discovery_track;
 use client_core::error::CoreResult;
 use client_core::models::OutboxMutation;
@@ -11,7 +13,7 @@ use ui::{
 };
 
 use super::silent_sync::sync_silently;
-use super::{discard_error, spawn_studio_task, DesktopStudio};
+use super::{discard_error, spawn_studio_task, DesktopStudio, SavedLocalPlayerState};
 
 impl DesktopStudio {
     /// Every button, key and menu entry that decides about a song ends here.
@@ -151,8 +153,19 @@ impl DesktopStudio {
 
     /// A dropped song leaves the player that waits, also when it is the current one there.
     pub(super) fn take_out_of_saved_player(&mut self, song_id: &str) {
-        if let Some(saved) = self.saved_local_player.write().as_mut() {
-            saved.take_out(song_id);
+        self.change_saved_player(|saved| saved.take_out(song_id));
+    }
+
+    /// A load on its way, or a song that mpv holds, belongs to the song that stood here before.
+    pub(super) fn change_saved_player(&mut self, change: impl FnOnce(&mut SavedLocalPlayerState)) {
+        let mut saved = self.saved_local_player.write();
+        let Some(saved) = saved.as_mut() else {
+            return;
+        };
+        let before = saved.state.current_track.as_ref().map(|track| track.id.clone());
+        change(saved);
+        if saved.state.current_track.as_ref().map(|track| &track.id) != before.as_ref() {
+            self.load_gen.peek().fetch_add(1, Ordering::SeqCst);
         }
     }
 

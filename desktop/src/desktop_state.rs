@@ -4250,15 +4250,10 @@ impl DesktopStudio {
             | PlayerCommand::SetEndlessLoading(_) => {}
             // It left the queue of this computer before another device was controlled.
             cmd @ PlayerCommand::RestoreToQueue(_) => {
-                if let Some(SavedLocalPlayerState {
-                    state,
-                    position_secs,
-                    duration_secs,
-                    ..
-                }) = self.saved_local_player.write().as_mut()
-                {
+                self.change_saved_player(|saved| {
+                    let SavedLocalPlayerState { state, position_secs, duration_secs, .. } = saved;
                     state.apply_local_command(&cmd, position_secs, duration_secs);
-                }
+                });
             }
         }
     }

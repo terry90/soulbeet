@@ -1152,6 +1152,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_place_of_a_song_dropped_elsewhere_never_goes_to_the_next_one() {
+        let music = Arc::new(Music::default());
+        music.held.store(true, Ordering::SeqCst);
+        let mut rig = Rig::with_account(music_server(music.clone()).await).await;
+        rig.press(last_time());
+        rig.until(async {
+            while !music.asked.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        rig.control(Some(true));
+        rig.act(|studio, _| studio.take_out_of_saved_player("a"));
+        music.held.store(false, Ordering::SeqCst);
+        let loads = rig.loads(SOON).await;
+        assert!(loads.is_empty(), "the late address of the dropped song: {loads:?}");
+
+        rig.act(|studio, player| studio.set_controlled_device(player, None));
+        assert_eq!(rig.state().current_track.unwrap().id, "b");
+        assert_eq!(rig.state().status, PlaybackStatus::Paused);
+        assert!(rig.loads(SOON).await.is_empty(), "it waits for Play");
+        rig.press(PlayerCommand::TogglePlayPause);
+        assert_eq!(rig.next_load().await, PLAYS, "from its beginning");
+    }
+
+    #[tokio::test]
     async fn play_and_pause_from_another_device_say_what_they_want() {
         let mut rig = Rig::new(NOWHERE).await;
         rig.play(80.0).await;
