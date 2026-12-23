@@ -1,5 +1,5 @@
-// One window plays and another window decides about its songs. The room both are in is the real
-// one. The music and what the server does with a decision are answered here.
+// One window plays and another window decides about its songs, or moves the music. The room both are
+// in is the real one. The music and what the server does with a decision are answered here.
 
 import { type Browser, type BrowserContext, expect, type Page, test, type WebSocketRoute } from '@playwright/test';
 import { freshSession, loginViaApi } from '../helpers/app.js';
@@ -124,6 +124,10 @@ class Library {
 /** The connection of a window to the room, which a test can cut. */
 class Room {
   readonly commands: Command[] = [];
+  /** Everything that moves music, in the order this window sent it. */
+  readonly moves: string[] = [];
+  /** Music that is sent to this window never arrives. */
+  deaf = false;
   private isCut = false;
   private socket: WebSocketRoute | undefined;
 
@@ -135,7 +139,13 @@ class Room {
       socket.onMessage((message) => {
         const sent = JSON.parse(message.toString()) as { type: string; command?: Command };
         if (sent.type === 'send_command') this.commands.push(sent.command!);
+        if (['transfer_to', 'claim_active'].includes(sent.type)) this.moves.push(sent.type);
         server.send(message);
+      });
+      server.onMessage((message) => {
+        const { command } = JSON.parse(message.toString()) as { command?: Command };
+        if (this.deaf && command?.type === 'transfer_playback') return;
+        socket.send(message);
       });
     });
   }
@@ -306,7 +316,7 @@ test('Play All says why it cannot play while the other window is away, and plays
   await page.clock.install();
   const { kitchen, library, room, there } = await openTwoWindows(browser, context, page, baseURL!);
   const playAll = page.getByRole('main').getByRole('button', { name: 'Play All', exact: true });
-  const elsewhere = (window: Page) => player(window).getByText(/^(Listening on|Controlling) /);
+  const elsewhere = (window: Page) => player(window).getByText(/^(Playing|Paused) on /);
   try {
     await page.goto('/library?tab=tracks');
     await expect(player(page)).toContainText('Song 1');
@@ -345,6 +355,103 @@ test('Play All says why it cannot play while the other window is away, and plays
     await expect(elsewhere(page)).toHaveCount(0);
     await expect(drop(page)).not.toHaveAttribute('aria-disabled', 'true');
     expect(room.commands).toEqual([]);
+  } finally {
+    await kitchen.close();
+  }
+});
+
+const devices = (page: Page) => page.getByRole('dialog', { name: 'Devices' });
+const strip = (page: Page) => player(page).locator('[data-music-strip]:visible');
+const row = (page: Page, name: string | RegExp) => devices(page).getByRole('listitem').filter({ hasText: name }).getByRole('button').first();
+
+/** Opens Devices from the player. */
+async function openDevices(page: Page) {
+  await page.getByRole('button', { name: 'Connect devices' }).click();
+  await expect(devices(page)).toBeVisible();
+}
+
+test('the music comes to this window and goes back with one message each, and never plays twice', async ({ baseURL, browser, context, page }) => {
+  const { kitchen, room, roomThere, there } = await openTwoWindows(browser, context, page, baseURL!);
+  try {
+    await expect(strip(page)).toHaveText(/^Playing on /);
+    await openDevices(page);
+    await row(page, 'This browser').dblclick();
+    await expect(inPlayer(there, 'Play')).toBeVisible();
+    await expect(strip(page)).toHaveCount(0);
+    await expect(inPlayer(page, 'Pause')).toBeVisible();
+    await expect(player(page)).toContainText('Song 1');
+    await expect(devices(page).getByText('Playing on this browser').last()).toBeVisible();
+    expect(room.moves).toEqual(['claim_active']);
+
+    // The other window still holds the same song, so nothing is asked.
+    await page.waitForTimeout(600);
+    await row(page, 'Another browser').dblclick();
+    await expect(strip(page)).toHaveText(/^Playing on /);
+    await expect(inPlayer(there, 'Pause')).toBeVisible();
+    await expect(strip(there)).toHaveCount(0);
+    expect(room.moves).toEqual(['claim_active', 'transfer_to']);
+    expect(roomThere.moves).toEqual([]);
+    await page.keyboard.press('Escape');
+    await expect(devices(page)).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Connect devices' })).toBeFocused();
+  } finally {
+    await kitchen.close();
+  }
+});
+
+test('a window with music of its own is asked about first', async ({ baseURL, browser, context, page }) => {
+  const { kitchen, room, there } = await openTwoWindows(browser, context, page, baseURL!);
+  try {
+    await openDevices(page);
+    await row(page, 'This browser').click();
+    await expect(inPlayer(there, 'Play')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.goto('/library?tab=tracks');
+    await page.getByRole('main').getByText('Song 5', { exact: true }).click();
+    await expect(player(page)).toContainText('Song 5');
+    await openDevices(page);
+    const kitchenRow = row(page, 'Another browser');
+    await expect(kitchenRow).toContainText('Song 1');
+    const before = await devices(page).getByRole('heading', { name: 'Devices' }).boundingBox();
+    await kitchenRow.click();
+    await expect(devices(page).getByText('What should play there?')).toBeVisible();
+    expect(await devices(page).getByRole('heading', { name: 'Devices' }).boundingBox(), 'nothing moves').toEqual(before);
+    await page.waitForTimeout(1_000);
+    expect(room.moves, 'the first tap changes nothing').toEqual(['claim_active']);
+    await expect(player(there)).toContainText('Song 1');
+
+    await devices(page).getByRole('button', { name: /^Song 5 / }).click();
+    await expect(player(there)).toContainText('Song 5');
+    await expect(inPlayer(there, 'Pause')).toBeVisible();
+    await expect(strip(page)).toHaveText(/^Playing on /);
+    expect(room.moves).toEqual(['claim_active', 'transfer_to']);
+  } finally {
+    await kitchen.close();
+  }
+});
+
+test('without an answer the music waits here and says so, and starts only when the listener wants it', async ({ baseURL, browser, context, page }) => {
+  const { kitchen, room, roomThere, there } = await openTwoWindows(browser, context, page, baseURL!);
+  try {
+    await openDevices(page);
+    await row(page, 'This browser').click();
+    await expect(inPlayer(page, 'Pause')).toBeVisible();
+    await expect(strip(page)).toHaveCount(0);
+    roomThere.deaf = true;
+    await page.waitForTimeout(600);
+    await row(page, 'Another browser').click();
+    await expect(strip(page)).toHaveText(/^Moving to /);
+    await expect(inPlayer(there, 'Play')).toBeVisible();
+    await expect(strip(page)).toHaveText(/ did not answer\. Paused here\.$/, { timeout: 15_000 });
+    await page.waitForTimeout(2_000);
+    for (const window of [there, page]) await expect(inPlayer(window, 'Play')).toBeVisible();
+    await expect(player(page)).toContainText('Song 1');
+
+    await devices(page).getByRole('button', { name: 'Play here', exact: true }).click();
+    await expect(strip(page)).toHaveCount(0);
+    await expect(inPlayer(page, 'Pause')).toBeVisible();
+    await expect(inPlayer(there, 'Play')).toBeVisible();
+    expect(room.moves).toEqual(['claim_active', 'transfer_to']);
   } finally {
     await kitchen.close();
   }
