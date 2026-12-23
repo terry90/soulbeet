@@ -9,6 +9,7 @@ use std::rc::Rc;
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use shared::download::{ImportChoice, MatchChoices};
+use shared::freshness::Freshness;
 use shared::transfers::{SongStatus, TransferAction, TransferSection};
 use soulbeet_i18n::{use_i18n, Translator};
 
@@ -572,7 +573,7 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
         }
     };
     // How far it is came over the connection, whoever asked for it.
-    let is_old = held.is_some() || freshness.is_reconnecting();
+    let is_old = held.is_some() || freshness.is_reconnecting() || freshness == Freshness::Off;
     let is_moving = row.section == TransferSection::InProgress || !row.stoppable.is_empty();
     let note_tone = match is_moving && is_old {
         true => "text-beet-text-secondary",
@@ -1034,10 +1035,10 @@ fn MenuItem(
 mod tests {
     use super::super::rows::{acquire_row, transfer_row, AcquireStage, AcquireTransferRow};
     use super::super::status::testing::{becomes, use_list_that_is};
+    use super::super::status::use_outdated_page_provider;
     use super::*;
     use dioxus::core::{ElementId, Mutation};
     use shared::download::{DownloadProgress, DownloadState as State, MatchKind};
-    use shared::freshness::Freshness;
     use shared::transfers::transfer_cards;
     use soulbeet_i18n::Locale;
     use std::cell::{Cell, RefCell};
@@ -1711,42 +1712,78 @@ mod tests {
         }
     }
 
+    /// The list with nothing but a song that was asked for here.
+    #[component]
+    fn ListOfOwn(stage: AcquireStage) -> Element {
+        let own = AcquireTransferRow {
+            key: "own".into(),
+            title: "Roygbiv".into(),
+            artist: "Boards of Canada".into(),
+            stage,
+            service: None,
+            job_id: None,
+        };
+        let handlers = ListHandlers {
+            on_action: use_callback(|(key, action): (String, TransferAction)| {
+                ask(format!("{action:?} {key}"));
+            }),
+            stop: None,
+            load_choices: use_callback(|_| {
+                Box::pin(async { Err(String::new()) })
+                    as Pin<Box<dyn Future<Output = Result<MatchChoices, String>>>>
+            }),
+            import: use_callback(|_| {
+                Box::pin(async { Ok(()) }) as Pin<Box<dyn Future<Output = Result<(), String>>>>
+            }),
+            matches: None,
+            sources: None,
+        };
+        let rows = vec![acquire_row(Translator(Locale::En), &own)];
+        rsx! { TransferList { rows, handlers, on_clear: |_| {} } }
+    }
+
+    #[test]
+    fn a_song_asked_for_here_turns_only_while_news_of_it_can_come() {
+        let page = |freshness, is_outdated| {
+            let mut dom = VirtualDom::new_with_props(
+                |(freshness, is_outdated): (Freshness, bool)| {
+                    use_list_that_is(freshness);
+                    let is_outdated = use_signal(|| is_outdated);
+                    use_outdated_page_provider(is_outdated.into());
+                    rsx! { ListOfOwn { stage: AcquireStage::Downloading } }
+                },
+                (freshness, is_outdated),
+            );
+            dom.rebuild_in_place();
+            html(&dom)
+        };
+        for (freshness, is_outdated, turns) in [
+            (Freshness::Asking, false, true),
+            (Freshness::Live, false, true),
+            (Freshness::Stale, false, false),
+            (Freshness::Live, true, false),
+            (Freshness::Stale, true, false),
+        ] {
+            let html = page(freshness, is_outdated);
+            let of = format!("{freshness:?} {is_outdated}: {html}");
+            assert_eq!(html.contains("animate-spin"), turns, "{of}");
+            assert!(html.contains("Downloading"), "{of}");
+            assert!(!html.contains("aria-disabled=true"), "{of}");
+        }
+    }
+
     #[test]
     fn a_row_that_answers_a_request_made_here_is_never_old() {
         let page = |freshness| {
             let mut dom = VirtualDom::new_with_props(
                 |freshness: Freshness| {
                     use_list_that_is(freshness);
-                    let own = AcquireTransferRow {
-                        key: "own".into(),
-                        title: "Roygbiv".into(),
-                        artist: "Boards of Canada".into(),
-                        stage: AcquireStage::Failed {
-                            reason: "No source has this song".into(),
-                            told: None,
-                            can_pick_source: false,
-                        },
-                        service: None,
-                        job_id: None,
+                    let failed = AcquireStage::Failed {
+                        reason: "No source has this song".into(),
+                        told: None,
+                        can_pick_source: false,
                     };
-                    let handlers = ListHandlers {
-                        on_action: use_callback(|(key, action): (String, TransferAction)| {
-                            ask(format!("{action:?} {key}"));
-                        }),
-                        stop: None,
-                        load_choices: use_callback(|_| {
-                            Box::pin(async { Err(String::new()) })
-                                as Pin<Box<dyn Future<Output = Result<MatchChoices, String>>>>
-                        }),
-                        import: use_callback(|_| {
-                            Box::pin(async { Ok(()) })
-                                as Pin<Box<dyn Future<Output = Result<(), String>>>>
-                        }),
-                        matches: None,
-                        sources: None,
-                    };
-                    let rows = vec![acquire_row(Translator(Locale::En), &own)];
-                    rsx! { TransferList { rows, handlers, on_clear: |_| {} } }
+                    rsx! { ListOfOwn { stage: failed } }
                 },
                 freshness,
             );
