@@ -43,6 +43,7 @@ import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.CultureSteeringOption
 import org.soulbeet.app.data.DeleteGuardPreviewUi
 import org.soulbeet.app.data.ListenerProtectionUi
+import org.soulbeet.app.data.OfflineShown
 import org.soulbeet.app.sharedSong
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.components.AlbumDeleteGuardSheet
@@ -266,7 +267,7 @@ class SheetScrollingTest {
         val inbox = (11 downTo 0).fold(Inbox()) { inbox, nth -> inbox.arrived(sharedSong("$nth", "Song $nth")).first }
         show {
             NotificationsSheet(
-                inbox = inbox, offlineOnly = false, artAuthority = "test.art",
+                inbox = inbox, offline = OfflineShown.ONLINE, artAuthority = "test.art",
                 notice = UiNotice(message, isConfirmation = true), onDismissNotice = {},
                 actions = NotificationActions(
                     close = {}, markAllRead = {}, retry = {}, open = { actions += it.id }, dismiss = {}, goOnline = {},

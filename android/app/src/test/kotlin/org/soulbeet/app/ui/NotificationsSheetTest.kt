@@ -97,7 +97,7 @@ class NotificationsSheetTest {
     @get:Rule val compose = createComposeRule()
 
     private var inbox by mutableStateOf(Inbox())
-    private var offlineOnly by mutableStateOf(false)
+    private var offline by mutableStateOf(OfflineShown.ONLINE)
     private val asked = mutableListOf<String>()
 
     private fun ago(minutes: Long) = Instant.now().minus(Duration.ofMinutes(minutes)).toString()
@@ -131,7 +131,7 @@ class NotificationsSheetTest {
         compose.setContent {
             SoulbeetTheme {
                 NotificationsSheet(
-                    inbox = inbox, offlineOnly = offlineOnly, artAuthority = "test.art", notice = null, onDismissNotice = {},
+                    inbox = inbox, offline = offline, artAuthority = "test.art", notice = null, onDismissNotice = {},
                     actions = NotificationActions(
                         close = { asked += "close" }, markAllRead = { asked += "all" }, retry = { asked += "retry" },
                         open = { asked += "open ${it.id}" }, dismiss = { asked += "dismiss $it" },
@@ -278,6 +278,71 @@ class NotificationsSheetTest {
     }
 
     /** The way back stands in place of what cannot work without the server, and no row moves. */
+    private fun offlineOnlyHasTheWayBack(name: String) {
+        inbox = listed(messages)
+        show()
+        val markAll = hasContentDescription(text(R.string.notifications_mark_all_read))
+        val retry = hasContentDescription(text(R.string.android_common_retry))
+        val word = text(org.soulbeet.media.R.string.player_go_online)
+        val goOnline = hasClickAction() and (hasText(word) or hasContentDescription(word, substring = true))
+        fun places() = listOf(
+            bounds(isHeading()),
+            bounds(hasContentDescription(text(R.string.android_common_close))),
+            bounds(hasText("Greenhouse Radio"), unmerged = true),
+        )
+        val before = places()
+        fun change(next: OfflineShown) {
+            offline = next
+            put(inbox)
+        }
+
+        change(OfflineShown.ON)
+        compose.saveScreen("$name-offline")
+        assertEquals(name, before, places())
+        compose.onNode(markAll).assertDoesNotExist()
+        val pair = bounds(goOnline)
+        assertTrue("$name: $pair", pair.left >= before[0].right + 12.dp && pair.right <= before[1].left + 0.6.dp)
+        assertTrue("$name: $pair", pair.width >= 48.dp && pair.height >= 48.dp)
+        compose.onNode(goOnline).performClick()
+        assertEquals(listOf("online"), asked)
+
+        put(listed(messages).look().let { (asking, look) -> asking.notListed(look) })
+        compose.onNode(retry).assertDoesNotExist()
+
+        change(OfflineShown.GOING_ONLINE)
+        compose.saveScreen("$name-connecting")
+        assertEquals(name, before, places())
+        inbox = listed(messages)
+        change(OfflineShown.ONLINE)
+        assertEquals(name, before, places())
+        compose.onNode(markAll).performClick()
+        assertEquals(listOf("online", "all"), asked)
+    }
+
+    @Test fun offlineOnlyHasTheWayBackInEnglish() = offlineOnlyHasTheWayBack("en-390")
+
+    @Test
+    @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun offlineOnlyHasTheWayBackInGermanOnASmallPhone() = offlineOnlyHasTheWayBack("de-320")
+
+    @Test
+    @Config(qualifiers = "ru-w390dp-h844dp-xhdpi")
+    fun offlineOnlyHasTheWayBackInRussian() = offlineOnlyHasTheWayBack("ru-390")
+
+    @Test
+    fun offlineOnlyHoldsDismissBackAndSaysWhy() {
+        inbox = listed(messages)
+        offline = OfflineShown.ON
+        show()
+        compose.onNodeWithContentDescription("More options for Night Garden").performClick()
+        compose.onNodeWithText("Offline only is on.").assertIsDisplayed()
+        compose.saveScreen("more-offline")
+        compose.onNodeWithText("Dismiss").performClick()
+        assertEquals(emptyList<String>(), asked)
+    }
+
+    private val longTitle = "The Long Way Home Through the Orchard, Past the Mill and Over the Frozen River, Pt. 2 (Live)"
+
     @Test
     @Config(qualifiers = "en-w320dp-h640dp-xhdpi")
     fun aLongTitleStandsWholeInTheList() {
@@ -363,12 +428,15 @@ class NotificationsSheetTest {
         assertEquals(title, bounds(isHeading()))
 
         inbox = Inbox()
-        offlineOnly = true
+        offline = OfflineShown.ON
         compose.waitForIdle()
         compose.saveScreen("offline")
         assertEquals(title, bounds(isHeading()))
         compose.onNodeWithText(text(org.soulbeet.media.R.string.player_go_online)).performClick()
         assertEquals(listOf("retry", "online"), asked)
+        offline = OfflineShown.GOING_ONLINE
+        compose.onNodeWithText("Connecting...").performClick()
+        assertEquals("one press is enough", listOf("retry", "online"), asked)
     }
 
     private val ages = mapOf(

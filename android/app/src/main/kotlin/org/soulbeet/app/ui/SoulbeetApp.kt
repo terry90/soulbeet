@@ -1137,7 +1137,7 @@ private fun MainStudioShell(
     if (shareInbox.isOpen) {
         NotificationsSheet(
             inbox = shareInbox.inbox,
-            offlineOnly = state.config.offlineOnly,
+            offline = state.offlineShown,
             artAuthority = viewModel.artAuthority,
             notice = state.notice,
             onDismissNotice = viewModel::dismissNotice,
