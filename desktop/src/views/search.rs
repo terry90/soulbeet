@@ -10,21 +10,25 @@ use dioxus::prelude::*;
 use shared::catalog_search::{CatalogAnswer, CatalogAsk, CatalogMiss, CatalogTrouble};
 use shared::download::DownloadQuery;
 use shared::metadata::{
-    ArtistCatalog, CatalogAlbum, CatalogAlbumDetail, CatalogProvider, CatalogTrack,
+    AlbumEdition, ArtistCatalog, CatalogAlbum, CatalogAlbumDetail, CatalogProvider, CatalogTrack,
 };
+use shared::recommendation::ContextualMixSummary;
 use shared::search_norm::album_dedup_key;
+use shared::standing::OnItsWay;
 use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
-    catalog_page, use_catalog_search, use_player, CatalogActions, CatalogAlbumPage,
+    bare_album, catalog_page, use_catalog_search, use_player, CatalogActions, CatalogAlbumPage,
     CatalogArtistPage, CatalogResults, CatalogSlot, CatalogSongPage, DirectSearchPage,
     DownloadOptions, FolderCheck, IconSearch, NoticeCard, PageMiss, Pending, SearchBack,
-    SearchCommandSet, SearchField, SearchFilter, SearchHead, SearchTabs, StudioNavSection,
+    SearchCommandSet, SearchField, SearchFilter, SearchHead, SearchMixes, SearchTabs,
+    StudioNavSection,
 };
 
 use crate::desktop_state::{
     load_cached_track_ids, load_pending_discovery_map, load_tracks_for_album,
     local_track_to_player_track, remote_track_acquire_key, use_desktop_studio,
 };
+use crate::album_editions::EditionsPicker;
 use crate::local_album::LocalAlbumDetail;
 use crate::source_picks::SourcePicks;
 use library::{LibraryArtistPage, LibraryResults};
@@ -33,6 +37,8 @@ use library::{LibraryArtistPage, LibraryResults};
 #[derive(Debug, Clone, PartialEq)]
 struct Page {
     request: u64,
+    /// The row that gets the focus back.
+    opened_by: Option<String>,
     miss: Option<PageMiss>,
     shows: PageOf,
 }
@@ -90,8 +96,7 @@ struct SearchPlace {
     is_direct: Signal<bool>,
     pages: Signal<Vec<Page>>,
     requests: CopyValue<u64>,
-    /// The row that opened the first page, and once that page is left the row to go back to.
-    opened_by: CopyValue<Option<String>>,
+    /// The row to go back to, right after its page was left.
     returned: Signal<Option<String>>,
     ask: Callback<u64>,
 }
@@ -100,15 +105,13 @@ impl SearchPlace {
     /// Shows a page over the one that is open. `row` is what was pressed, `known` that nothing has
     /// to be asked for it.
     fn open(self, shows: PageOf, row: Option<String>, known: bool) {
-        let (mut pages, mut requests, mut opened_by) = (self.pages, self.requests, self.opened_by);
+        let (mut pages, mut requests) = (self.pages, self.requests);
         self.set_direct(false);
         let request = *requests.peek() + 1;
         requests.set(request);
-        if pages.peek().is_empty() {
-            opened_by.set(row);
-        }
         pages.write().push(Page {
             request,
+            opened_by: row,
             miss: None,
             shows,
         });
@@ -119,10 +122,8 @@ impl SearchPlace {
 
     fn back(self) {
         let (mut pages, mut returned) = (self.pages, self.returned);
-        if pages.peek().len() == 1 {
-            returned.set(self.opened_by.peek().clone());
-        }
-        pages.write().pop();
+        let left = pages.write().pop();
+        returned.set(left.and_then(|page| page.opened_by));
     }
 
     /// Back to the results.
@@ -185,12 +186,14 @@ async fn ask_catalog(core: &SoulbeetCore, shows: PageOf) -> Result<PageOf, Catal
     }
 }
 
-/// The album in the library that the catalog calls `album`.
+/// The album in the library that the catalog calls `album`, with the most songs when there are more
+/// editions of it.
 async fn owned_album(core: &SoulbeetCore, album: &CatalogAlbum) -> Option<LocalAlbum> {
     let wanted = album_dedup_key(&album.artist, &album.title);
-    let found = core.search_local(&album.title, 100).await.ok()?;
+    let found = core.search_local(&wanted.1, 100).await.ok()?;
     (found.local_albums.into_iter())
-        .find(|owned| album_dedup_key(&owned.artist_name, &owned.name) == wanted)
+        .filter(|owned| album_dedup_key(&owned.artist_name, &owned.name) == wanted)
+        .max_by_key(|owned| owned.song_count)
 }
 
 /// The place in Search, and what the rows of the catalog do. Belongs to the shell, as Download
@@ -208,7 +211,7 @@ pub fn use_catalog(on_open_settings: Callback<()>) {
     let pages = use_signal(Vec::<Page>::new);
     let returned = use_signal(|| None::<String>);
     let requests = use_hook(|| CopyValue::new(0));
-    let opened_by = use_hook(|| CopyValue::new(None));
+    let mut editions = use_signal(|| None::<CatalogAlbum>);
     let ask = use_callback(move |request: u64| {
         let mut pages = pages;
         let shows = (pages.write().iter_mut())
@@ -236,10 +239,10 @@ pub fn use_catalog(on_open_settings: Callback<()>) {
         is_direct,
         pages,
         requests,
-        opened_by,
         returned,
         ask,
     });
+    use_context_provider(|| EditionsOf(editions));
 
     // The pages are part of Search, wherever they are asked for.
     let mut pressed = use_hook(|| CopyValue::new(None::<String>));
@@ -278,34 +281,46 @@ pub fn use_catalog(on_open_settings: Callback<()>) {
         });
     });
 
+    let on_its_way = use_memo(move || {
+        let snapshot = studio.transfers_snapshot.read();
+        OnItsWay::of(snapshot.cards.iter().flat_map(|card| card.rows.iter()))
+    });
     let song_key = |track: &CatalogTrack| remote_track_acquire_key(&track.clone().into());
     let song_state = move |track: &CatalogTrack| {
         let key = song_key(track);
-        let stages = studio.acquiring_tracks.read();
-        let asked = stages.get(&key);
-        if asked.is_none() && studio.acquired_tracks.read().contains_key(&key) {
-            return (CatalogSlot::Ready, None);
-        }
-        let snapshot = studio.transfers_snapshot.read();
-        let rows = snapshot.cards.iter().flat_map(|card| card.rows.iter());
-        ui::song_state(asked.map(|badge| (badge, None)), rows, &track.artist, &track.title)
+        let (stages, requests) =
+            (studio.acquiring_tracks.read(), studio.active_acquire_requests.read());
+        let job = (requests.values()).find(|request| request.row_key == key);
+        let job = job.and_then(|request| request.job_id.as_deref());
+        let asked = stages.get(&key).map(|badge| (badge, job));
+        let has_come = studio.acquired_tracks.read().contains_key(&key);
+        ui::song_state(&on_its_way.read(), asked, has_come, track)
     };
     let album_state = move |album: &CatalogAlbum| {
-        let snapshot = studio.transfers_snapshot.read();
-        albums.state(album, snapshot.cards.iter().flat_map(|card| card.rows.iter()))
+        let pages = pages.read();
+        let songs = (pages.iter()).find_map(|page| match &page.shows {
+            PageOf::Album { album: shown, tracks } if shown.id == album.id => tracks.as_deref(),
+            _ => None,
+        });
+        albums.state(album, songs.unwrap_or_default(), &on_its_way.read())
     };
     let get_song = use_callback(move |(track, play): (CatalogTrack, bool)| {
-        studio.acquire_remote(player, RemoteCatalogTrack::from(track), play);
+        match song_state(&track).slot {
+            CatalogSlot::InTransfers { .. } => picks.view_transfers(),
+            _ => studio.acquire_remote(player, RemoteCatalogTrack::from(track), play),
+        }
     });
     let get_album = use_callback(move |album: CatalogAlbum| {
         if player.offline_only() {
             studio.notices.show(t.search_held_offline().into());
             return;
         }
-        // It may be on its way without having been asked for here.
-        let running = matches!(album_state(&album).0, CatalogSlot::Getting { .. });
-        if !running && folder.peek() == FolderCheck::Ready {
-            albums.get(album);
+        match album_state(&album).slot {
+            // It may be on its way without having been asked for here.
+            CatalogSlot::Getting { .. } => {}
+            CatalogSlot::InTransfers { .. } => picks.view_transfers(),
+            _ if folder.peek() == FolderCheck::Ready => albums.get(album),
+            _ => {}
         }
     });
     // Download options is a page of Search as well.
@@ -328,7 +343,7 @@ pub fn use_catalog(on_open_settings: Callback<()>) {
         album_state: use_callback(move |album| album_state(&album)),
         press_song: use_callback(move |track: CatalogTrack| {
             let key = song_key(&track);
-            match song_state(&track).0 {
+            match song_state(&track).slot {
                 CatalogSlot::Ready => {
                     let song = studio.acquired_tracks.peek().get(&key).cloned();
                     if let Some(song) = song {
@@ -350,7 +365,7 @@ pub fn use_catalog(on_open_settings: Callback<()>) {
             }
         }),
         press_album: use_callback(move |album: CatalogAlbum| {
-            match (album_state(&album).0, albums.found(&album.id)) {
+            match (album_state(&album).slot, albums.found(&album.id)) {
                 (CatalogSlot::Ready, _) => play_album.call(album),
                 (CatalogSlot::Choose, Some((search_id, found))) => {
                     let query = DownloadQuery::new(Vec::new()).album(album.to_album());
@@ -374,14 +389,55 @@ pub fn use_catalog(on_open_settings: Callback<()>) {
             let row = Some(id.clone()).filter(|id| !id.is_empty());
             show(PageOf::Artist { id, name, catalog: None }, row, false);
         }),
-        editions: None,
+        editions: Some(use_callback(move |album: CatalogAlbum| {
+            if player.offline_only() {
+                studio.notices.show(t.search_held_offline().into());
+                return;
+            }
+            editions.set(Some(album));
+        })),
         sources,
+        look_up: use_callback(move |(artist, title)| albums.look_up(artist, title)),
         view_transfers: use_callback(move |()| picks.view_transfers()),
         open_settings: on_open_settings,
         pressed,
         returned,
     };
     use_context_provider(|| actions);
+}
+
+/// The album whose editions are shown.
+#[derive(Clone, Copy)]
+struct EditionsOf(Signal<Option<CatalogAlbum>>);
+
+/// The editions of an album of the catalog, wherever it was asked. The one picked opens as a page.
+#[component]
+pub fn CatalogEditions() -> Element {
+    let EditionsOf(mut album) = use_context();
+    let actions = use_context::<CatalogActions>();
+    let shown = album.read().clone();
+    rsx! {
+        for shown in shown {
+            EditionsPicker {
+                key: "{shown.id}",
+                artist: shown.artist.clone(),
+                title: shown.title.clone(),
+                active: shown.id.clone(),
+                on_select: move |edition: AlbumEdition| {
+                    album.set(None);
+                    let mut pressed = actions.pressed;
+                    pressed.set(Some(shown.id.clone()));
+                    actions.open_album.call(bare_album(
+                        edition.id,
+                        edition.title,
+                        shown.artist.clone(),
+                        CatalogProvider::Musicbrainz,
+                    ));
+                },
+                on_close: move |()| album.set(None),
+            }
+        }
+    }
 }
 
 #[component]
@@ -443,7 +499,9 @@ pub fn SearchView() -> Element {
         }
     });
     use_effect(move || {
-        if pages.read().is_empty() && returned.peek().is_some() {
+        // It has the focus once the page below is drawn, and no row takes it later.
+        pages.read();
+        if returned.peek().is_some() {
             returned.set(None);
         }
     });
@@ -477,7 +535,8 @@ pub fn SearchView() -> Element {
         }
     });
 
-    let mut was_direct = use_hook(|| CopyValue::new(false));
+    // The words Direct search was opened with.
+    let mut left_with = use_hook(|| CopyValue::new(None::<String>));
     use_effect(move || {
         let words = query();
         let has_core = studio.core.read().is_some();
@@ -490,9 +549,14 @@ pub fn SearchView() -> Element {
             direct.close();
         }
         // What is typed on the page of Direct search is not for the catalog.
-        let came_back = was_direct.replace(is_direct());
         if is_direct() {
+            left_with.write().get_or_insert(words);
             return;
+        }
+        let left_with = left_with.take();
+        let came_back = left_with.is_some();
+        if left_with.is_some_and(|left_with| left_with != words) {
+            place.close();
         }
         if offline_only || !has_core {
             return catalog.clear();
@@ -518,7 +582,6 @@ pub fn SearchView() -> Element {
     });
     // Direct search opens with the same words, and searches only when it is told to.
     let choose_source = use_callback(move |()| {
-        place.close();
         direct.close();
         place.set_direct(true);
     });
@@ -618,7 +681,7 @@ pub fn SearchView() -> Element {
                 aria_labelledby: "search-{filter().as_slug()}-tab",
                 class: "pt-[20px] sm:pt-[24px] space-y-[24px] sm:space-y-[32px]",
                 match page {
-                    Some(Page { request, miss, shows }) => match shows {
+                    Some(Page { request, miss, shows, .. }) => match shows {
                         PageOf::LibraryArtist { id, name } => rsx! {
                             LibraryArtistPage {
                                 key: "{request}",
@@ -720,10 +783,34 @@ pub fn SearchView() -> Element {
     }
 }
 
-/// Before anything is written.
+/// Before anything is written: mixes to start, or what can be found here.
 #[component]
 fn SearchIdle(offline_only: bool) -> Element {
     let t = use_i18n();
+    let mut studio = use_desktop_studio();
+    let player = use_player();
+    let mixes = ui::mixes_for_search(&studio.overlaid_contextual_mixes());
+    // A mix is on the server.
+    if !offline_only && !mixes.is_empty() {
+        return rsx! {
+            SearchMixes {
+                mixes,
+                name: move |(mix, title): (ContextualMixSummary, String)| match mix.navidrome_playlist_id {
+                    Some(id) => rsx! {
+                        button {
+                            r#type: "button",
+                            class: ui::MIX_NAME,
+                            onclick: move |_| studio.open_playlist_detail(id.clone()),
+                            "{title}"
+                        }
+                    },
+                    None => rsx! { p { class: "text-[14px] font-semibold text-beet-text-primary truncate", "{title}" } },
+                },
+                on_play: move |slug| studio.play_contextual_mix_by_slug(player, slug),
+            }
+            p { class: "text-[13px] leading-[18px] text-beet-text-tertiary", "{t.search_desktop_empty_online()}" }
+        };
+    }
     rsx! {
         div { class: "py-[32px] text-center space-y-2",
             IconSearch { size: 28, class: "mx-auto text-beet-text-disabled".to_string() }
@@ -764,7 +851,6 @@ mod tests {
                 is_direct: Signal::new(false),
                 pages,
                 requests: CopyValue::new(0),
-                opened_by: CopyValue::new(None),
                 returned: Signal::new(None),
                 ask: Callback::new(move |request| {
                     let mut asked = asked;
@@ -787,7 +873,7 @@ mod tests {
             answer_page(&mut pages.write(), 2, Err(CatalogTrouble::TimedOut));
             assert_eq!(shown(), [artist("Static Harbor, all")]);
             assert_eq!(pages.peek()[0].miss, None);
-            assert_eq!(*place.returned.peek(), None, "a page is still open");
+            assert_eq!(place.returned.peek().as_deref(), Some("row 2"));
             place.back();
             assert!(pages.peek().is_empty());
             assert_eq!(place.returned.peek().as_deref(), Some("row 1"));

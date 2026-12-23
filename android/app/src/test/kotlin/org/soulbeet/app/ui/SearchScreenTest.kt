@@ -1,5 +1,6 @@
 package org.soulbeet.app.ui
 
+import android.content.res.Configuration
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.height
@@ -19,12 +20,14 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -66,6 +69,16 @@ import org.soulbeet.core.FfiOnlineTrackMatch
 import org.soulbeet.core.FfiSearchResults
 import org.soulbeet.core.FfiTrack
 import java.time.Duration
+import java.util.Locale
+import org.robolectric.RuntimeEnvironment
+import org.soulbeet.app.R
+import org.soulbeet.app.nameKey
+import org.soulbeet.app.transferList
+import org.soulbeet.core.FfiAlbum
+import org.soulbeet.core.FfiArtist
+import org.soulbeet.core.FfiStanding
+import org.soulbeet.core.FfiTransferProblem
+import org.soulbeet.media.R as MediaR
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -137,6 +150,12 @@ class SearchScreenTest {
         }
     }
 
+    private fun askedFor(plays: Boolean = false) =
+        TrackAcquireState.InFlight(jobId = "j-1", artist = tidal.artist, title = tidal.title, plays = (1L to null).takeIf { plays })
+
+    private fun words(tag: String) = RuntimeEnvironment.getApplication()
+        .createConfigurationContext(Configuration().apply { setLocale(Locale.forLanguageTag(tag)) })
+
     private fun found(
         local: List<FfiTrack> = emptyList(),
         songs: List<FfiOnlineTrackMatch> = listOf(tidal, catalogSong("Rust and Salt")),
@@ -149,7 +168,7 @@ class SearchScreenTest {
 
     private fun SemanticsNodeInteraction.box(): Rect = fetchSemanticsNode().boundsInRoot
 
-    private fun more() = compose.onNodeWithContentDescription("More, ", substring = true)
+    private fun more() = compose.onNodeWithContentDescription("More: ", substring = true)
 
     private fun tab(name: String) = compose.onNode(hasText(name) and isSelectable())
 
@@ -172,6 +191,7 @@ class SearchScreenTest {
         state = state.copy(catalog = CatalogSearch().begin(CatalogAsk("tidal")))
         compose.waitForIdle()
         assertEquals("while it searches", before, places())
+        compose.saveScreen("search-searching")
         state = state.copy(catalog = CatalogSearch(ask = CatalogAsk("tidal")), searchResults = found())
         compose.waitForIdle()
         assertEquals("with the songs", before, places())
@@ -232,33 +252,120 @@ class SearchScreenTest {
         val next = cloud("Rust and Salt").box()
         assertEquals("one pitch", px(64.dp), next.top - slot.top, 1f)
 
-        val getting = TrackAcquireState.InFlight(stageLabel = "", artist = tidal.artist, title = tidal.title)
+        val getting = askedFor()
         set(getting)
         compose.onNodeWithContentDescription("Downloading Tidal Memory").assertIsNotEnabled().performClick()
         assertEquals(emptyList<String>(), opened)
         assertEquals(slot, compose.onNodeWithContentDescription("Downloading Tidal Memory").box())
         compose.onNodeWithText("Downloading…").assertExists()
 
-        set(getting.copy(stageLabel = "42%"))
+        state = state.copy(transferSnapshot = transferList(requests = mapOf("j-1" to FfiStanding.Getting(42u))))
+        compose.waitForIdle()
         assertEquals(slot, compose.onNodeWithContentDescription("Downloading Tidal Memory, 42%").box())
         compose.saveScreen("search-getting")
 
-        set(getting.failed("Nobody shares it"))
-        val retry = compose.onNodeWithContentDescription("Retry: Tidal Memory")
+        state = state.copy(transferSnapshot = null)
+        set(TrackAcquireState.Failed("Nobody shares it", getting))
+        val retry = compose.onNodeWithContentDescription("Retry Tidal Memory")
         assertEquals(slot, retry.box())
         compose.onNodeWithText("Couldn’t download").assertExists()
+        compose.onNodeWithText("Nobody shares it").assertDoesNotExist()
+        compose.saveScreen("search-failed")
+
+        set(TrackAcquireState.NeedsManualChoice("s", emptyList(), 0.0, 0.0, getting))
+        assertEquals(slot, compose.onNodeWithContentDescription("Choose a source for Tidal Memory").box())
+        compose.onNodeWithText("Choose a source").assertExists()
+        compose.saveScreen("search-choose")
 
         set(getting)
         compose.onNodeWithContentDescription("Downloading Tidal Memory").performClick()
         set(TrackAcquireState.InLibrary("s-1"))
         val play = compose.onNodeWithContentDescription("Play Tidal Memory")
         assertEquals(slot, play.box())
+        compose.saveScreen("search-ready")
         assertEquals("the rows below stay", next, cloud("Rust and Salt").box())
         play.performClick()
         assertEquals("that press was meant for what stood there", emptyList<String>(), opened)
         ShadowSystemClock.advanceBy(Duration.ofMillis(500))
         play.performClick()
         assertEquals(listOf("press Tidal Memory"), opened)
+    }
+
+    @Test
+    fun theMenuNamesItsSongAndSaysWhyItDidNotCome() {
+        query = "tidal"
+        val failed = TrackAcquireState.Failed("Nobody shares it", askedFor())
+        state = state.copy(searchResults = found(), trackAcquireStates = mapOf(acquireTrackKey(tidal) to failed))
+        show()
+        val names = compose.onAllNodesWithText("Tidal Memory").fetchSemanticsNodes().size
+        compose.onNodeWithContentDescription("More options for Tidal Memory").performClick()
+        compose.onAllNodesWithText("Tidal Memory").assertCountEquals(names + 1)
+        compose.onNodeWithText("Nobody shares it").assertIsDisplayed()
+        compose.onNodeWithText("View transfer").assertDoesNotExist()
+        compose.saveScreen("search-options-failed")
+        state = state.copy(
+            transferSnapshot = transferList(requests = mapOf("j-1" to FfiStanding.Failed(FfiTransferProblem.SOURCE_OFFLINE))),
+        )
+        compose.onNodeWithText("View transfer").assertIsDisplayed()
+    }
+
+    @Test
+    fun anAlbumThatIsAlreadyOnItsWayTakesNoPress() {
+        query = "tidal"
+        val coming = mapOf(nameKey("Static Harbor", "Driftwood Codes") to FfiStanding.Getting(30u))
+        state = state.copy(searchResults = found(), transferSnapshot = transferList(albums = coming))
+        show()
+        val slot = compose.onNodeWithContentDescription("Downloading Driftwood Codes, 30%").assertIsNotEnabled()
+        slot.performClick()
+        assertEquals(emptyList<String>(), opened)
+        compose.onNodeWithContentDescription("More options for Driftwood Codes").performClick()
+        compose.saveScreen("search-album-options")
+        compose.onNodeWithText("Download only").assertIsNotEnabled()
+        compose.onNodeWithText("Choose album edition").assertDoesNotExist()
+        compose.onNodeWithText("View transfer").assertIsDisplayed()
+    }
+
+    @Test
+    fun aCoverTakesThePlaceTheNoteHad() {
+        query = "tidal"
+        state = state.copy(searchResults = found())
+        show()
+        val places = { listOf(cloud().box(), compose.onNodeWithText("Tidal Memory").box()) }
+        val before = places()
+        state = state.copy(searchResults = found(songs = listOf(tidal.copy(coverUrl = "https://covers.invalid/7.jpg"), catalogSong("Rust and Salt"))))
+        compose.waitForIdle()
+        assertEquals(before, places())
+        compose.onNodeWithText("T").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "en-w390dp-h2400dp-xhdpi")
+    fun bothHalvesShowArtistsThenTracksThenAlbums() {
+        query = "tidal"
+        val own = FfiArtist(id = "a", name = "Mira Vale", albumCount = 1L, coverArtId = null, starred = false, musicbrainzId = null, updatedAt = 0L)
+        val album = FfiAlbum(
+            id = "al", name = "Glasshouse", artistId = "a", artistName = "Mira Vale", year = 2019L, genre = null, songCount = 9L,
+            durationSecs = 0L, coverArtId = null, starred = false, createdAt = null, updatedAt = 0L,
+        )
+        state = state.copy(
+            searchResults = found(local = listOf(owned("s-1", "Low Tide"))).copy(localArtists = listOf(own), localAlbums = listOf(album)),
+        )
+        show(2300.dp)
+        fun tops(word: String) = compose.onAllNodes(hasText(word) and !isSelectable()).fetchSemanticsNodes().map { it.boundsInRoot.top }
+        val (artists, tracks, albums) = listOf("Artists", "Tracks", "Albums").map(::tops)
+        for (half in 0..1) {
+            val order = listOf(artists[half], tracks[half], albums[half])
+            assertEquals("half $half", order.sorted(), order)
+        }
+        assertTrue("the library first", albums[0] < artists[1])
+        compose.saveScreen("search-order")
+    }
+
+    @Test
+    fun theBadgeIsGoldOnlyWhenSomethingWaitsForAnAnswer() {
+        show()
+        compose.onNodeWithContentDescription("More: Server transfers: 1 needing attention, Notifications: 2 unread").assertExists()
+        compose.saveScreen("search-empty")
     }
 
     @Test
@@ -274,6 +381,7 @@ class SearchScreenTest {
         assertEquals(listOf("settings"), opened)
         state = state.copy(folder = FolderCheck.UNKNOWN)
         compose.onNodeWithText("Music folder not checked").assertExists()
+        compose.saveScreen("search-folder-unknown")
         compose.onNodeWithText("Try Again").performClick()
         assertEquals(listOf("settings", "check"), opened)
         state = state.copy(folder = FolderCheck.CHECKING)
@@ -286,7 +394,7 @@ class SearchScreenTest {
     @Test
     fun offlineOnlyLeavesTheLibraryAndMovesNothingAboveIt() {
         query = "tidal"
-        state = state.copy(searchResults = found(local = listOf(owned("s-1", "Tidal Memory"))))
+        state = state.copy(searchResults = found(local = listOf(owned("s-1", "Tidal Memory"))), offlineTrackIds = setOf("s-1"))
         show()
         val heading = compose.onNodeWithText("In your library")
         val before = listOf(field.box(), heading.box())
@@ -298,6 +406,8 @@ class SearchScreenTest {
         compose.onNodeWithText("Catalog").assertDoesNotExist()
         compose.onNodeWithText("Rust and Salt").assertDoesNotExist()
         compose.saveScreen("search-offline")
+        compose.onNodeWithContentDescription("Play Tidal Memory").performClick()
+        assertEquals(listOf("library Tidal Memory"), opened)
     }
 
     @Test
@@ -327,6 +437,41 @@ class SearchScreenTest {
         compose.saveScreen("search-320")
     }
 
+    /** The row, its menu and what a missing folder says, with the longest words. */
+    private fun fitsAtTheSmallestWidth(tag: String) {
+        val app = words(tag)
+        query = "tidal"
+        val failed = TrackAcquireState.Failed(app.getString(R.string.downloads_problem_source_offline), askedFor())
+        state = state.copy(searchResults = found(), trackAcquireStates = mapOf(acquireTrackKey(tidal) to failed))
+        show(584.dp)
+        compose.saveScreen("search-320-$tag")
+        val retry = app.getString(R.string.search_retry_named, tidal.title)
+        list.performScrollToNode(hasContentDescription(retry))
+        val button = compose.onNodeWithContentDescription(retry).assertIsDisplayed().box()
+        assertTrue("$button", button.right <= px(320.dp))
+        compose.onNodeWithContentDescription(app.getString(R.string.android_common_more_options_item_cd, tidal.title)).performClick()
+        compose.onNodeWithText(app.getString(R.string.downloads_problem_source_offline)).assertIsDisplayed()
+        compose.onNodeWithText(app.getString(R.string.search_pick_a_source)).assertIsDisplayed()
+        compose.saveScreen("search-320-$tag-options")
+        compose.onNodeWithText(app.getString(R.string.search_pick_a_source)).performClick()
+        assertEquals(listOf("sources Tidal Memory"), opened)
+        state = state.copy(folder = FolderCheck.MISSING, trackAcquireStates = emptyMap())
+        val settings = app.getString(MediaR.string.search_open_settings)
+        list.performScrollToNode(hasText(settings))
+        compose.saveScreen("search-320-$tag-folder")
+        // The words, because the button may reach further than they do.
+        val words = compose.onNodeWithText(settings, useUnmergedTree = true).box()
+        assertTrue("$words", words.left >= px(16.dp) && words.right <= px(304.dp) + 1f)
+        compose.onNodeWithText(settings).performClick()
+        assertEquals("settings", opened.last())
+    }
+
+    @Test @Config(sdk = [34], qualifiers = "de-w320dp-h640dp-xhdpi", fontScale = 2f)
+    fun germanWithLargeText() = fitsAtTheSmallestWidth("de")
+
+    @Test @Config(sdk = [34], qualifiers = "ru-w320dp-h640dp-xhdpi", fontScale = 2f)
+    fun russianWithLargeText() = fitsAtTheSmallestWidth("ru")
+
     private fun everythingIsInReach(name: String, height: Dp) {
         query = "tidal"
         state = state.copy(searchResults = found())
@@ -350,12 +495,33 @@ class SearchScreenTest {
     @Test @Config(sdk = [34], qualifiers = "en-w1280dp-h800dp-land-xhdpi")
     fun tablet() = everythingIsInReach("search-tablet", 744.dp)
 
+    private fun artistsStandOnTheMargin() {
+        query = "tidal"
+        state = state.copy(searchResults = found())
+        show(584.dp)
+        tab("Artists").performClick()
+        val name = compose.onNodeWithText("Static Harbor", useUnmergedTree = true)
+        val tile = compose.onNode(hasText("Static Harbor") and hasClickAction()).box()
+        assertEquals(px(16.dp), tile.left, 1f)
+        assertTrue("${name.box()} in $tile", name.box().left >= tile.left && name.box().right <= tile.right)
+    }
+
+    @Test @Config(sdk = [34], qualifiers = "en-w320dp-h640dp-xhdpi")
+    fun nothingOfAnArtistStandsLeftOfTheMargin() = artistsStandOnTheMargin()
+
+    @Test @Config(sdk = [34], qualifiers = "en-w320dp-h640dp-xhdpi", fontScale = 2f)
+    fun nothingOfAnArtistStandsLeftOfTheMarginInLargeText() = artistsStandOnTheMargin()
+
     @Test
     fun theTabsShowOneKindAndSayWhichIsChosen() {
         query = "tidal"
         state = state.copy(searchResults = found())
         show()
+        tab("Albums").performClick().assertIsSelected()
+        compose.onNodeWithText("Tidal Memory").assertDoesNotExist()
+        compose.saveScreen("search-tab-albums")
         tab("Artists").performClick().assertIsSelected()
+        compose.saveScreen("search-tab-artists")
         compose.onNodeWithText("Static Harbor").assertExists()
         compose.onNodeWithText("Tidal Memory").assertDoesNotExist()
     }

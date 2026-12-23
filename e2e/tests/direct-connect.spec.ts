@@ -13,6 +13,7 @@ import {
   catalogRow,
   downloadAlbumRow,
   downloadTrackRow,
+  expectNotDownloaded,
   freshSession,
   openConfigTab,
   openDownloadsPanel,
@@ -130,7 +131,7 @@ test('a file only a passive peer has is not offered to a passive AirDC++', async
   const row = catalogRow(page, track.title);
   await downloadTrackRow(row);
 
-  await expect(row.getByTitle('No source has this song')).toBeVisible({ timeout: 120_000 });
+  await expectNotDownloaded(row, 'No source has this song', 120_000);
   const state = await airdcppState();
   expect(state.queued.filter((q) => q.target.includes(track.title))).toEqual([]);
 });
@@ -247,7 +248,7 @@ test('turning Direct Connect off stops searching it and takes it off the status 
   await performSearch(page, track.title, 'TRACK');
   const row = catalogRow(page, track.title);
   await downloadTrackRow(row);
-  await expect(row.getByTitle('No source has this song')).toBeVisible({ timeout: 120_000 });
+  await expectNotDownloaded(row, 'No source has this song', 120_000);
   expect((await airdcppState()).searches).toBe(before);
 
   await openServiceStatus(page);

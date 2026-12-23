@@ -2047,6 +2047,7 @@ mod tests {
             library_check: None,
             import_sent: false,
             check_sent: false,
+            asked_album: None,
         }
     }
 

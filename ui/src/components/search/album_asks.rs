@@ -4,17 +4,15 @@
 use std::collections::HashMap;
 
 use dioxus::prelude::*;
-use shared::download::{
-    AutoDownloadEvent, DownloadProgress, DownloadState, DownloadableGroup, ManualReason,
-};
-use shared::metadata::CatalogAlbum;
-use shared::search_norm::canonical_album_key;
-use shared::transfers::problem;
+use shared::download::{AutoDownloadEvent, DownloadableGroup, ManualReason};
+use shared::metadata::{CatalogAlbum, CatalogTrack};
+use shared::search_norm::{album_dedup_key, canonical_album_key, canonical_artist_key};
+use shared::standing::{has_whole_album, Asked, OnItsWay};
 
-use super::catalog_view::{is_running, percent_of, CatalogState};
-use super::{CatalogSlot, Pending, PickMessage, PickNotice};
+use super::catalog_view::{catalog_state, CatalogState};
+use super::{Pending, PickMessage, PickNotice};
 use crate::i18n::active_translator;
-use crate::{failure_code_message, problem_text, sleep_ms};
+use crate::{album_failure, sleep_ms};
 
 /// By then the files of an album that was sent are among the transfers.
 const LISTED_AFTER_MS: u32 = 5_000;
@@ -29,6 +27,9 @@ enum Step {
     Coming,
     /// From here on only the transfers know more.
     Sent,
+    /// The connection was gone while the server looked, so its last word may be lost. The transfers
+    /// and the library decide, until it says more.
+    Missed,
     /// None of the sources is clearly the right one.
     Choose {
         search_id: String,
@@ -40,9 +41,36 @@ enum Step {
 #[derive(Debug, Clone, PartialEq)]
 struct Ask {
     turn: u64,
+    artist: String,
     title: String,
     batch: Option<String>,
     step: Step,
+    /// A new list came before the server had answered.
+    overtaken: bool,
+}
+
+impl Ask {
+    fn waits(&self) -> bool {
+        matches!(self.step, Step::Asked | Step::Coming)
+    }
+
+    fn asked(&self) -> Asked<'_> {
+        let batch = self.batch.as_deref();
+        match self.step {
+            Step::Asked | Step::Coming => Asked::Running(batch),
+            Step::Sent | Step::Missed => Asked::Sent(batch),
+            Step::Choose { .. } => Asked::Choose(batch),
+            Step::Failed(_) => Asked::Failed(batch),
+        }
+    }
+}
+
+/// An album of the library, by its names there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryAlbum {
+    pub artist: String,
+    pub title: String,
+    pub songs: u32,
 }
 
 /// Belongs to the shell, so an answer counts after Search was left.
@@ -50,21 +78,30 @@ struct Ask {
 pub struct AlbumAsks {
     asks: Signal<HashMap<String, Ask>>,
     turns: CopyValue<u64>,
+    /// The turn from which on answers of the library count.
+    looks: CopyValue<u64>,
     early: CopyValue<Vec<AutoDownloadEvent>>,
     notice: PickNotice,
     send: Callback<CatalogAlbum, Pending<Result<String, String>>>,
+    look: Callback<String, Pending<Option<Vec<LibraryAlbum>>>>,
+    /// How many songs the library has of the albums that were looked up.
+    library: Signal<HashMap<(String, String), u32>>,
     run: Callback<Pending<()>>,
 }
 
 /// `send` asks the server for an album and answers with its batch, or with why it was refused.
+/// `look` finds the albums of the library for a name, or none when it cannot be asked.
 /// `said` is what the server tells about automatic downloads and is emptied here.
 pub fn use_album_asks_provider(
     notice: PickNotice,
     send: Callback<CatalogAlbum, Pending<Result<String, String>>>,
+    look: Callback<String, Pending<Option<Vec<LibraryAlbum>>>>,
     mut said: Signal<Vec<AutoDownloadEvent>>,
 ) -> AlbumAsks {
     let asks = use_signal(HashMap::new);
+    let library = use_signal(HashMap::new);
     let turns = use_hook(|| CopyValue::new(0));
+    let looks = use_hook(|| CopyValue::new(0));
     let early = use_hook(|| CopyValue::new(Vec::new()));
     let run = use_callback(|task: Pending<()>| {
         spawn(task);
@@ -72,9 +109,12 @@ pub fn use_album_asks_provider(
     let albums = use_context_provider(|| AlbumAsks {
         asks,
         turns,
+        looks,
         early,
         notice,
         send,
+        look,
+        library,
         run,
     });
     use_effect(move || {
@@ -91,34 +131,50 @@ pub fn use_album_asks() -> AlbumAsks {
 }
 
 impl AlbumAsks {
-    /// What the slot of an album shows, given everything among the transfers.
-    pub fn state<'a>(
+    /// What the slot of an album shows, given what is on its way and its `songs` as far as they are
+    /// known.
+    pub fn state(
         self,
         album: &CatalogAlbum,
-        transfers: impl Iterator<Item = &'a DownloadProgress> + Clone,
+        songs: &[CatalogTrack],
+        on_its_way: &OnItsWay,
     ) -> CatalogState {
         let asks = self.asks.read();
-        album_state(asks.get(&album.id), transfers, &album.title)
+        let ask = asks.get(&album.id);
+        let names = album_dedup_key(&album.artist, &album.title);
+        let in_library = self.library.read().get(&names).copied().unwrap_or(0);
+        let asked = ask.map(Ask::asked).unwrap_or_default();
+        let standing = on_its_way.album(
+            asked,
+            has_whole_album(in_library, album.track_count),
+            (&album.artist, &album.title),
+            songs.iter().map(|song| (song.artist.as_str(), song.title.as_str())),
+        );
+        let why = ask.and_then(|ask| match &ask.step {
+            Step::Failed(why) => Some(why.clone()),
+            _ => None,
+        });
+        let listed = on_its_way.lists_album(asked, &album.artist, &album.title);
+        catalog_state(standing, why, listed)
     }
 
     /// Asks once, however many times it is called before the album is there.
     pub fn get(self, album: CatalogAlbum) {
         let id = album.id.clone();
-        let waits = |ask: &Ask| matches!(ask.step, Step::Asked | Step::Coming);
-        if self.asks.peek().get(&id).is_some_and(waits) {
+        if self.asks.peek().get(&id).is_some_and(Ask::waits) {
             return;
         }
-        let mut turns = self.turns;
-        *turns.write() += 1;
-        let turn = *turns.peek();
+        let turn = self.next_turn();
         let mut asks = self.asks;
         asks.write().insert(
             id.clone(),
             Ask {
                 turn,
+                artist: album.artist.clone(),
                 title: album.title.clone(),
                 batch: None,
                 step: Step::Asked,
+                overtaken: false,
             },
         );
         self.run.call(Box::pin(async move {
@@ -131,6 +187,9 @@ impl AlbumAsks {
                 Ok(batch) => {
                     if let Some(ask) = asks.write().get_mut(&id) {
                         ask.batch = Some(batch.clone());
+                        if ask.overtaken {
+                            ask.step = Step::Missed;
+                        }
                     }
                     let mut early = self.early;
                     let (own, others) = std::mem::take(&mut *early.write())
@@ -143,6 +202,65 @@ impl AlbumAsks {
                 Err(why) => self.fail(&id, why),
             }
         }));
+    }
+
+    /// A new complete list of the transfers is here. What the server said before it may be lost, so
+    /// every album still on its way is settled: by its files in the list, then by the library.
+    /// Otherwise it is free again.
+    pub fn listed(self) {
+        let mut asks = self.asks;
+        if !asks.peek().values().any(Ask::waits) {
+            return;
+        }
+        let mut names = Vec::new();
+        for ask in asks.write().values_mut().filter(|ask| ask.waits()) {
+            names.push((ask.artist.clone(), ask.title.clone()));
+            match (&ask.batch, &ask.step) {
+                // Its answer still has to come and says whether there is a batch at all.
+                (None, _) => ask.overtaken = true,
+                (_, Step::Coming) => ask.step = Step::Sent,
+                _ => ask.step = Step::Missed,
+            }
+        }
+        for (artist, title) in names {
+            self.look_up(artist, Some(title));
+        }
+    }
+
+    /// Finds out what the library has of an album, or of everything of an artist.
+    pub fn look_up(self, artist: String, title: Option<String>) {
+        let turn = self.next_turn();
+        let (mut library, looks) = (self.library, self.looks);
+        self.run.call(Box::pin(async move {
+            // The library may have another edition of the album.
+            let text = title.as_deref().map(canonical_album_key);
+            let Some(found) = self.look.call(text.unwrap_or_else(|| artist.clone())).await else {
+                return;
+            };
+            if turn < *looks.peek() {
+                // The account it was asked for was left.
+                return;
+            }
+            let artist_key = canonical_artist_key(&artist);
+            let names = title.map(|title| album_dedup_key(&artist, &title));
+            let mut library = library.write();
+            library.retain(|known, _| match &names {
+                Some(names) => known != names,
+                None => known.0 != artist_key,
+            });
+            for album in found {
+                let songs = library.entry(album_dedup_key(&album.artist, &album.title));
+                let songs = songs.or_default();
+                *songs = album.songs.max(*songs);
+            }
+        }));
+    }
+
+    fn next_turn(self) -> u64 {
+        let mut turns = self.turns;
+        let turn = turns() + 1;
+        turns.set(turn);
+        turn
     }
 
     /// Takes what the server says about its search for an album.
@@ -161,7 +279,15 @@ impl AlbumAsks {
         };
         let t = active_translator();
         match event {
-            AutoDownloadEvent::Searching { .. } | AutoDownloadEvent::ScoringResults { .. } => {}
+            AutoDownloadEvent::Searching { .. } | AutoDownloadEvent::ScoringResults { .. } => {
+                // It is not lost, the server still looks.
+                let mut asks = self.asks;
+                if let Some(ask) = asks.write().get_mut(&id) {
+                    if ask.step == Step::Missed {
+                        ask.step = Step::Asked;
+                    }
+                };
+            }
             AutoDownloadEvent::PickedSource {
                 quality,
                 track_count,
@@ -193,7 +319,7 @@ impl AlbumAsks {
                 self.tell(why, false, None);
             }
             AutoDownloadEvent::Failed { failure, .. } => {
-                self.fail(&id, failure_code_message(failure.code, t).to_string());
+                self.fail(&id, album_failure(&failure, t).to_string());
             }
         }
     }
@@ -214,12 +340,15 @@ impl AlbumAsks {
         }
     }
 
-    /// What one server was asked for says nothing about another.
+    /// What one account was asked for says nothing about another, and in Offline Only nobody says
+    /// what becomes of it.
     pub fn forget(self) {
-        let mut asks = self.asks;
-        let mut early = self.early;
+        let (mut asks, mut early, mut library) = (self.asks, self.early, self.library);
+        let mut looks = self.looks;
+        looks.set(self.next_turn());
         asks.write().clear();
         early.write().clear();
+        library.write().clear();
     }
 
     fn set(self, id: &str, step: Step) {
@@ -232,7 +361,7 @@ impl AlbumAsks {
     fn coming(self, id: &str, title: &str, detail: String) {
         let mut asks = self.asks;
         let turn = match self.asks.peek().get(id) {
-            Some(ask) if ask.step == Step::Asked => ask.turn,
+            Some(ask) if matches!(ask.step, Step::Asked | Step::Missed) => ask.turn,
             // It is told once.
             _ => return,
         };
@@ -269,52 +398,13 @@ impl AlbumAsks {
     }
 }
 
-fn album_state<'a>(
-    ask: Option<&Ask>,
-    transfers: impl Iterator<Item = &'a DownloadProgress> + Clone,
-    title: &str,
-) -> CatalogState {
-    let batch = ask.and_then(|ask| ask.batch.as_deref());
-    let label = canonical_album_key(title);
-    let rows = transfers.filter(|row| match batch {
-        Some(batch) => row.batch_id.as_deref() == Some(batch),
-        // It was asked for on another device, or from a page of sources.
-        None => {
-            let named = || row.batch_label.as_deref().map(canonical_album_key);
-            is_running(row) && !label.is_empty() && named().as_ref() == Some(&label)
-        }
-    });
-    if rows.clone().any(is_running) {
-        return (CatalogSlot::Getting { percent: percent_of(rows) }, None);
-    }
-    match ask.map(|ask| &ask.step) {
-        Some(Step::Choose { .. }) => return (CatalogSlot::Choose, None),
-        Some(Step::Failed(why)) => return (CatalogSlot::Failed, Some(why.clone())),
-        Some(Step::Asked | Step::Coming) if rows.clone().next().is_none() => {
-            return (CatalogSlot::Getting { percent: None }, None);
-        }
-        _ => {}
-    }
-    // What has come can play. Transfers knows about the rest.
-    if rows.clone().any(|row| row.state == DownloadState::Imported) {
-        return (CatalogSlot::Ready, None);
-    }
-    match rows.clone().next() {
-        None => (CatalogSlot::Get, None),
-        Some(_) => {
-            let why = (rows.clone().find(|row| row.state != DownloadState::Cancelled))
-                .map(|row| problem_text(active_translator(), problem(row)).to_string());
-            (CatalogSlot::Failed, why)
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::search::{bare_album, use_pick_notice};
+    use crate::components::search::{bare_album, use_pick_notice, CatalogSlot};
     use crate::components::simple::settle;
     use futures::channel::oneshot;
+    use shared::download::{AskedAlbum, DownloadProgress, DownloadState};
     use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
     use shared::metadata::CatalogProvider;
     use std::cell::RefCell;
@@ -324,6 +414,9 @@ mod tests {
     thread_local! {
         static SENT: RefCell<Vec<oneshot::Sender<Answer>>> = const { RefCell::new(Vec::new()) };
         static ASKS: RefCell<Option<AlbumAsks>> = const { RefCell::new(None) };
+        /// What is among the transfers, and what the library has.
+        static ROWS: RefCell<Vec<DownloadProgress>> = const { RefCell::new(Vec::new()) };
+        static LIBRARY: RefCell<Vec<LibraryAlbum>> = const { RefCell::new(Vec::new()) };
     }
 
     fn album(title: &str) -> CatalogAlbum {
@@ -338,9 +431,14 @@ mod tests {
             SENT.with_borrow_mut(|sent| sent.push(tx));
             Box::pin(async move { rx.await.unwrap_or(Err("gone".into())) })
         });
-        let asks = use_album_asks_provider(notice, send, use_signal(Vec::new));
+        let look = use_callback(|_| -> Pending<Option<Vec<LibraryAlbum>>> {
+            Box::pin(std::future::ready(Some(LIBRARY.with_borrow(Clone::clone))))
+        });
+        let asks = use_album_asks_provider(notice, send, look, use_signal(Vec::new));
         ASKS.set(Some(asks));
-        let (slot, why) = asks.state(&album("Driftwood Codes"), std::iter::empty());
+        let on_its_way = ROWS.with_borrow(|rows| OnItsWay::of(rows));
+        let CatalogState { slot, reason: why, .. } =
+            asks.state(&album("Driftwood Codes"), &[], &on_its_way);
         let told = notice.message().map(|message| (message.text, message.detail));
         rsx! { "{slot:?} {why:?} {told:?}" }
     }
@@ -354,6 +452,7 @@ mod tests {
     fn with(dom: &mut VirtualDom, act: impl FnOnce(AlbumAsks)) -> String {
         let asks = ASKS.with_borrow(|asks| asks.expect("mounted"));
         dom.in_scope(ScopeId::APP, || act(asks));
+        dom.mark_dirty(ScopeId::APP);
         settle(dom);
         dioxus_ssr::render(dom).replace("&#34;", "\"")
     }
@@ -365,13 +464,45 @@ mod tests {
         dioxus_ssr::render(dom).replace("&#34;", "\"")
     }
 
-    fn row(batch: &str, state: DownloadState, size: u64, come: u64) -> DownloadProgress {
-        serde_json::from_value::<DownloadProgress>(serde_json::json!({
-            "id": format!("{batch}-{size}"), "source": "archive", "item": "Tidal Memory",
-            "size": size, "transferred": come, "state": state, "percent": 0.0, "error": null,
-            "batch_id": batch, "batch_label": "Driftwood Codes",
-        }))
-        .expect("a transfer")
+    fn row(batch: &str, artist: &str, state: DownloadState, percent: f64) -> DownloadProgress {
+        let file = DownloadProgress::queued(batch.into(), "peer".into(), batch.into(), 100);
+        DownloadProgress {
+            percent,
+            asked_album: Some(AskedAlbum {
+                artist: artist.into(),
+                title: "Driftwood Codes".into(),
+            }),
+            ..file.with_state(state).with_batch(batch.into(), "Driftwood Codes".into())
+        }
+    }
+
+    fn event(what: &str) -> AutoDownloadEvent {
+        let batch_id = "batch-1".to_string();
+        match what {
+            "searching" => AutoDownloadEvent::Searching {
+                batch_id,
+                query: String::new(),
+                backend_count: 1,
+            },
+            "downloading" => AutoDownloadEvent::Downloading { batch_id },
+            _ => AutoDownloadEvent::Failed {
+                batch_id,
+                failure: Failure::new(
+                    FailureCode::SearchNoResults,
+                    Stage::SourceSearch,
+                    RetryAdvice::SameSourceLater,
+                    "raw words",
+                ),
+            },
+        }
+    }
+
+    /// The album was asked for, and the server has answered with its batch.
+    fn asked() -> VirtualDom {
+        let mut dom = start();
+        with(&mut dom, |asks| asks.get(album("Driftwood Codes")));
+        answer(&mut dom, Ok("batch-1".into()));
+        dom
     }
 
     #[tokio::test]
@@ -392,17 +523,7 @@ mod tests {
     async fn an_event_that_comes_before_its_answer_counts() {
         let mut dom = start();
         with(&mut dom, |asks| asks.get(album("Driftwood Codes")));
-        let shown = with(&mut dom, |asks| {
-            asks.hear(AutoDownloadEvent::Failed {
-                batch_id: "batch-1".into(),
-                failure: Failure::new(
-                    FailureCode::SearchNoResults,
-                    Stage::SourceSearch,
-                    RetryAdvice::SameSourceLater,
-                    "raw words",
-                ),
-            });
-        });
+        let shown = with(&mut dom, |asks| asks.hear(event("failed")));
         assert!(shown.starts_with("Getting"), "{shown}");
         let shown = answer(&mut dom, Ok("batch-1".into()));
         assert!(shown.starts_with("Failed Some(\"No matching files were found.\")"), "{shown}");
@@ -416,9 +537,7 @@ mod tests {
 
     #[tokio::test]
     async fn sources_that_need_a_choice_wait_in_the_row() {
-        let mut dom = start();
-        with(&mut dom, |asks| asks.get(album("Driftwood Codes")));
-        answer(&mut dom, Ok("batch-1".into()));
+        let mut dom = asked();
         let shown = with(&mut dom, |asks| {
             asks.hear(AutoDownloadEvent::FallbackToManual {
                 batch_id: "batch-1".into(),
@@ -435,34 +554,117 @@ mod tests {
         assert!(shown.starts_with("Get "), "{shown}");
     }
 
-    #[test]
-    fn the_files_of_an_album_say_how_far_it_is() {
-        use DownloadState::{Cancelled, Imported, InProgress, Queued};
-        let ask = |step| Ask {
-            turn: 1,
-            title: "Driftwood Codes".into(),
-            batch: Some("b1".into()),
-            step,
+    #[tokio::test]
+    async fn an_album_whose_last_message_was_lost_is_free_after_the_next_list() {
+        let mut dom = asked();
+        let shown = with(&mut dom, |asks| asks.listed());
+        assert!(shown.starts_with("Get "), "{shown}");
+        with(&mut dom, |asks| {
+            asks.get(album("Driftwood Codes"));
+            asks.get(album("Driftwood Codes"));
+        });
+        assert_eq!(SENT.with_borrow(Vec::len), 1, "a press asks once more");
+    }
+
+    #[tokio::test]
+    async fn after_a_new_list_the_files_and_the_library_say_what_became_of_an_album() {
+        let own = |state, percent| vec![row("batch-1", "Static Harbor", state, percent)];
+        let after_list = |rows: Vec<DownloadProgress>, songs: u32| {
+            let mut dom = asked();
+            ROWS.set(rows);
+            LIBRARY.set(vec![LibraryAlbum {
+                artist: "Static Harbor".into(),
+                title: "Driftwood Codes".into(),
+                songs,
+            }]);
+            let shown = with(&mut dom, |asks| asks.listed());
+            ROWS.take();
+            LIBRARY.take();
+            shown
         };
-        let sent = ask(Step::Sent);
-        let slot = |rows: &[DownloadProgress], ask: Option<&Ask>| {
-            album_state(ask, rows.iter(), "Driftwood Codes").0
+        let coming = after_list(own(DownloadState::InProgress, 40.0), 0);
+        assert!(coming.starts_with("Getting { percent: Some(40) }"), "{coming}");
+        let come = after_list(own(DownloadState::Imported, 100.0), 0);
+        assert!(come.starts_with("Ready"), "{come}");
+        let lost = after_list(own(DownloadState::Failed("raw words".into()), 0.0), 0);
+        assert!(lost.starts_with("Failed Some(\"The download did not finish\")"), "{lost}");
+        assert!(after_list(vec![], 9).starts_with("Ready"), "the library has it");
+        assert!(after_list(vec![], 0).starts_with("Get "));
+    }
+
+    #[tokio::test]
+    async fn what_the_server_says_after_a_new_list_still_counts() {
+        let mut dom = asked();
+        with(&mut dom, |asks| asks.listed());
+        let shown = with(&mut dom, |asks| asks.hear(event("searching")));
+        assert!(shown.starts_with("Getting"), "the server still looks: {shown}");
+        with(&mut dom, |asks| asks.listed());
+        let shown = with(&mut dom, |asks| asks.hear(event("failed")));
+        assert!(shown.starts_with("Failed"), "{shown}");
+        with(&mut dom, |asks| asks.get(album("Driftwood Codes")));
+        answer(&mut dom, Ok("batch-1".into()));
+        with(&mut dom, |asks| asks.listed());
+        let shown = with(&mut dom, |asks| asks.hear(event("downloading")));
+        assert!(shown.starts_with("Getting"), "{shown}");
+    }
+
+    #[tokio::test]
+    async fn a_list_that_comes_before_the_answer_does_not_hold_the_album() {
+        let mut dom = start();
+        with(&mut dom, |asks| asks.get(album("Driftwood Codes")));
+        let shown = with(&mut dom, |asks| {
+            asks.listed();
+            asks.get(album("Driftwood Codes"));
+        });
+        assert!(shown.starts_with("Getting"), "it is not answered yet: {shown}");
+        assert_eq!(SENT.with_borrow(Vec::len), 1);
+        assert!(answer(&mut dom, Ok("batch-1".into())).starts_with("Get "));
+    }
+
+    #[tokio::test]
+    async fn what_was_asked_before_offline_only_or_by_another_account_is_let_go() {
+        let mut dom = asked();
+        let shown = with(&mut dom, AlbumAsks::forget);
+        assert!(shown.starts_with("Get "), "{shown}");
+        with(&mut dom, |asks| asks.get(album("Driftwood Codes")));
+        assert_eq!(SENT.with_borrow(Vec::len), 1);
+        with(&mut dom, AlbumAsks::forget);
+        let shown = answer(&mut dom, Err("Offline".into()));
+        assert!(shown.starts_with("Get "), "its answer comes too late: {shown}");
+    }
+
+    #[tokio::test]
+    async fn another_album_with_the_same_title_stays_free() {
+        let mut dom = start();
+        ROWS.set(vec![row("theirs", "Hollow Pines", DownloadState::InProgress, 50.0)]);
+        let shown = with(&mut dom, |_| ());
+        assert!(shown.starts_with("Get "), "{shown}");
+        ROWS.set(vec![row("theirs", "Static Harbor", DownloadState::InProgress, 50.0)]);
+        let shown = with(&mut dom, |_| ());
+        ROWS.take();
+        assert!(shown.starts_with("Getting { percent: Some(50) }"), "{shown}");
+    }
+
+    #[tokio::test]
+    async fn one_song_in_the_library_is_not_the_album() {
+        let mut dom = start();
+        let mut state = |songs: u32, track_count: Option<u32>| {
+            LIBRARY.set(vec![LibraryAlbum {
+                artist: "Static Harbor".into(),
+                title: "Driftwood Codes (Deluxe Edition)".into(),
+                songs,
+            }]);
+            with(&mut dom, |asks| {
+                asks.look_up("Static Harbor".into(), Some("Driftwood Codes".into()));
+            });
+            let album = CatalogAlbum { track_count, ..album("Driftwood Codes") };
+            let mut slot = None;
+            with(&mut dom, |asks| slot = Some(asks.state(&album, &[], &OnItsWay::default()).slot));
+            slot.unwrap()
         };
-        let half = [row("b1", InProgress, 100, 50), row("b1", Queued, 300, 0)];
-        assert_eq!(slot(&half, Some(&sent)), CatalogSlot::Getting { percent: Some(12) });
-        // Another device asked for it.
-        let theirs = [row("b2", InProgress, 100, 50)];
-        assert_eq!(slot(&theirs, None), CatalogSlot::Getting { percent: Some(50) });
-        assert_eq!(slot(&theirs, Some(&sent)), CatalogSlot::Get);
-        let part = [row("b1", Imported, 100, 100), row("b1", Cancelled, 100, 0)];
-        assert_eq!(slot(&part, Some(&sent)), CatalogSlot::Ready);
-        assert_eq!(slot(&part, Some(&ask(Step::Asked))), CatalogSlot::Ready);
-        let none = [row("b1", Cancelled, 100, 0)];
-        assert_eq!(slot(&none, Some(&sent)), CatalogSlot::Failed);
-        let lost = [none[0].clone(), row("b1", DownloadState::Failed("raw words".into()), 100, 0)];
-        let why = album_state(Some(&sent), lost.iter(), "Driftwood Codes").1;
-        assert_eq!(why.as_deref(), Some("The download did not finish"));
-        assert_eq!(slot(&[], Some(&sent)), CatalogSlot::Get);
-        assert_eq!(slot(&[], Some(&ask(Step::Asked))), CatalogSlot::Getting { percent: None });
+        assert_eq!(state(1, Some(10)), CatalogSlot::Get);
+        assert_eq!(state(10, Some(10)), CatalogSlot::Ready);
+        assert_eq!(state(1, None), CatalogSlot::Ready);
+        LIBRARY.take();
     }
 }

@@ -1010,6 +1010,9 @@
     <string name="errors_code_rate_limited">Demasiadas solicitudes. Espera un momento e inténtalo de nuevo.</string>
     <string name="errors_code_scan_failed">Falló el escaneo de la biblioteca de Navidrome.</string>
     <string name="errors_code_search_lost">Se perdió la búsqueda activa en el backend. Vuelve a buscar.</string>
+    <string name="errors_code_search_no_results">No se encontraron archivos coincidentes.</string>
+    <string name="errors_code_search_rate_limited">La búsqueda está limitada temporalmente. Espera y vuelve a intentarlo.</string>
+    <string name="errors_code_search_timeout">La búsqueda agotó el tiempo de espera.</string>
     <string name="errors_code_settings_unreadable">Soulbeet no pudo leer su base de datos de ajustes.</string>
     <string name="errors_code_slskd_too_old">Tu versión de slskd es demasiado antigua. Actualiza slskd.</string>
     <string name="errors_code_unknown_handle">La referencia solicitada es desconocida.</string>
@@ -1090,6 +1093,8 @@
     <string name="modal_select_all">Seleccionar todo</string>
     <string name="modal_undo">Deshacer</string>
     <string name="nav_more">Más</string>
+    <string name="nav_more_waiting">Más: %1$s</string>
+    <string name="nav_more_waiting_both">Más: %1$s, %2$s</string>
     <string name="player_add_to_up_next">Añadir a continuación</string>
     <string name="player_available_offline">Disponible sin conexión</string>
     <string name="player_clear_up_next">Quitar siguientes</string>
@@ -1250,6 +1255,7 @@
         <item quantity="one">La canción ya se está descargando</item>
         <item quantity="other">%1$d canciones ya se están descargando</item>
     </plurals>
+    <string name="search_already_in_library">%1$s ya está en tu biblioteca</string>
     <string name="search_back_to_search">Búsqueda directa, volver a búsqueda</string>
     <string name="search_bar_aria">Buscar música</string>
     <string name="search_best_match">Mejor coincidencia</string>
@@ -1276,7 +1282,9 @@
     <string name="search_catalog_too_long">El catálogo tardó demasiado</string>
     <string name="search_checking_folder">Comprobando…</string>
     <string name="search_choose_a_source">Elegir una fuente</string>
+    <string name="search_choose_edition_aria">Elegir edición del álbum</string>
     <string name="search_choose_other_source">Elegir otra fuente</string>
+    <string name="search_choose_source_named">Elegir una fuente para %1$s</string>
     <string name="search_clear_search">Limpiar búsqueda</string>
     <plurals name="search_coverage_of_tracks">
         <item quantity="one">%2$s/%1$d canción</item>
@@ -1284,7 +1292,9 @@
     </plurals>
     <string name="search_dc_rate_note">Las búsquedas Direct Connect se ejecutan de una en una (~20‑30 s)</string>
     <string name="search_desktop_downloading">Descargando…</string>
+    <string name="search_desktop_eps">EPs</string>
     <string name="search_desktop_return_default">Volver al catálogo predeterminado</string>
+    <string name="search_desktop_singles">Sencillos</string>
     <string name="search_direct_empty_body">Escribe arriba un artista, álbum, canción o archivo y elige qué quieres buscar.</string>
     <string name="search_direct_empty_title">Busca directamente en tus fuentes</string>
     <string name="search_direct_failed">No se pudo acceder a las fuentes</string>
@@ -1304,6 +1314,7 @@
     <string name="search_download_play">Descargar y reproducir</string>
     <string name="search_download_play_song">Descargar y reproducir %1$s</string>
     <string name="search_downloading_named">Descargando %1$s</string>
+    <string name="search_downloading_named_percent">Descargando %1$s, %2$s %%</string>
     <string name="search_editions_btn">Ediciones</string>
     <string name="search_filter_all">Todo</string>
     <string name="search_filters">Filtros</string>
@@ -1344,6 +1355,7 @@
     <string name="search_no_source_on">No hay ninguna fuente activada</string>
     <string name="search_no_source_on_admin">Activa una en los ajustes.</string>
     <string name="search_no_source_on_detail">Un admin puede activar una en los ajustes del servidor.</string>
+    <string name="search_not_downloaded_named">No se descargó %1$s</string>
     <string name="search_other_artists_named">Otros artistas llamados %1$s</string>
     <plurals name="search_others_queued">
         <item quantity="one">La otra canción está en cola.</item>
@@ -1358,6 +1370,7 @@
         <item quantity="one">\"%2$s\" (%1$d canción) en cola de descarga</item>
         <item quantity="other">\"%2$s\" (%1$d canciones) en cola de descarga</item>
     </plurals>
+    <string name="search_queued_item_download">\"%1$s\" en cola de descarga</string>
     <plurals name="search_queued_n_download">
         <item quantity="one">%1$d canción en cola de descarga</item>
         <item quantity="other">%1$d canciones en cola de descarga</item>
@@ -1395,6 +1408,14 @@
         <item quantity="one">Inténtalo de nuevo en %1$d segundo.</item>
         <item quantity="other">Inténtalo de nuevo en %1$d segundos.</item>
     </plurals>
+    <string name="search_release_album">Álbum</string>
+    <string name="search_release_compilation">Recopilatorio</string>
+    <string name="search_release_ep">EP</string>
+    <string name="search_release_live">En directo</string>
+    <string name="search_release_remix">Remix</string>
+    <string name="search_release_single">Sencillo</string>
+    <string name="search_release_soundtrack">Banda sonora</string>
+    <string name="search_releases_incomplete">No están todos</string>
     <plurals name="search_result_needs_source">
         <item quantity="one">%2$s en cola, %1$d necesita una fuente</item>
         <item quantity="other">%2$s en cola, %1$d necesitan una fuente</item>
@@ -1421,6 +1442,7 @@
         <item quantity="other">%1$d canciones sin enviar</item>
     </plurals>
     <string name="search_retry_n">Reintentar (%1$s)</string>
+    <string name="search_retry_named">Reintentar %1$s</string>
     <string name="search_scope_files">Archivos / Canciones</string>
     <string name="search_scope_folders">Carpetas / Álbumes</string>
     <string name="search_searching">Buscando…</string>

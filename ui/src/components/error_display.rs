@@ -248,10 +248,27 @@ pub fn friendly_failure_message(failure: &Failure, t: Translator) -> String {
     }
 }
 
-/// Why the server does not get a song, from what it sent beside its error, in the words of Transfers.
+/// Why the server could not get a song or an album: in the words of Transfers, or in those of the
+/// code where Transfers has only general ones.
+pub fn download_failure(failure: &Failure, t: Translator) -> &'static str {
+    match TransferProblem::of(failure) {
+        TransferProblem::DownloadFailed => failure_code_message(failure.code, t),
+        problem => crate::problem_text(t, problem),
+    }
+}
+
+/// `download_failure` of an album. What Transfers says when nobody has something names a song.
+pub fn album_failure(failure: &Failure, t: Translator) -> &'static str {
+    match TransferProblem::of(failure) {
+        TransferProblem::NotFound => failure_code_message(failure.code, t),
+        _ => download_failure(failure, t),
+    }
+}
+
+/// `download_failure` from what the server sent beside its error.
 pub fn refused_song(details: Option<&serde_json::Value>, t: Translator) -> Option<String> {
     let failure = Failure::deserialize(details?).ok()?;
-    Some(crate::problem_text(t, TransferProblem::of(&failure)).to_string())
+    Some(download_failure(&failure, t).to_string())
 }
 
 #[cfg(test)]
@@ -349,10 +366,10 @@ mod tests {
             why(&broken, Locale::De).as_deref(),
             Some(german.downloads_problem_not_added())
         );
-        // A code Transfers has no words for gets its general ones.
+        // Transfers has no words for this one.
         assert_eq!(
-            why(&failure("rate_limited", "input"), Locale::En).as_deref(),
-            Some("The download did not finish")
+            why(&failure("rate_limited", "input"), Locale::De).as_deref(),
+            Some(german.errors_code_rate_limited())
         );
         assert_eq!(why(&serde_json::Value::Null, Locale::En), None);
     }

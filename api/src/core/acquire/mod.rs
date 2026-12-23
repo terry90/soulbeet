@@ -33,7 +33,7 @@ use crate::transfer_registry::{
 };
 use dioxus::logger::tracing::info;
 use shared::download::{
-    DownloadEvent, DownloadProgress, DownloadQuery, DownloadableGroup, DownloadableItem,
+    AskedAlbum, DownloadEvent, DownloadProgress, DownloadQuery, DownloadableGroup, DownloadableItem,
     EnqueueStatus, JobSlot, QueuedDownload,
 };
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
@@ -96,6 +96,8 @@ pub(super) fn request_stopped(e: &tokio::task::JoinError) -> Failure {
 pub struct NewBatch {
     pub batch_id: String,
     pub label: String,
+    /// The whole album it brings, for the clients to know it by.
+    pub album: Option<AskedAlbum>,
     pub backend: String,
     pub target: PathBuf,
     pub import_mode: ImportMode,
@@ -134,6 +136,7 @@ impl NewBatch {
             self.backend,
         );
         batch
+            .with_album(self.album)
             .with_duplicates(self.duplicates)
             .with_verify_policy(self.verify_policy)
     }
@@ -841,6 +844,7 @@ mod tests {
         NewBatch {
             batch_id: uuid::Uuid::new_v4().to_string(),
             label: "Come Over".to_string(),
+            album: None,
             backend: running.backend.clone(),
             target,
             import_mode: running.import_mode,
@@ -866,6 +870,7 @@ mod tests {
         NewBatch {
             batch_id: uuid::Uuid::new_v4().to_string(),
             label: label.to_string(),
+            album: None,
             backend: DEFAULT_DOWNLOAD_BACKEND.to_string(),
             target: PathBuf::from("/music"),
             import_mode: ImportMode::Singleton,

@@ -94,7 +94,7 @@ pub fn SearchField(
                 evt.prevent_default();
                 on_submit.call(());
             },
-            div { class: "flex items-center h-[44px] sm:h-[48px] pl-[11px] rounded-[12px] bg-beet-surface border border-beet-border-default focus-within:border-beet-accent/60 focus-within:bg-beet-surface-high transition-colors",
+            div { class: "flex items-center h-[44px] sm:h-[48px] pl-[11px] rounded-[12px] bg-beet-surface border border-beet-border-default focus-within:border-beet-leaf-solid focus-within:bg-beet-surface-high transition-colors",
                 span { class: "w-[18px] h-[18px] shrink-0 inline-flex text-beet-text-tertiary",
                     if busy {
                         IconLoader { size: 18, class: "text-beet-leaf-text".to_string() }
@@ -117,7 +117,8 @@ pub fn SearchField(
                         on_input.call(evt.value());
                     },
                     onkeydown: move |evt| {
-                        if evt.key() == Key::Escape && !text.peek().is_empty() {
+                        // Escape leaves the suggestions of an input method first.
+                        if evt.key() == Key::Escape && !evt.is_composing() && !text.peek().is_empty() {
                             evt.prevent_default();
                             evt.stop_propagation();
                             clear();
@@ -187,13 +188,14 @@ pub(crate) fn SearchMore(
     let commands = use_hook(try_consume_context::<SearchCommands>).and_then(|c| (c.0)());
     let mut dots = use_signal(|| None::<Rc<MountedData>>);
     let waiting = needs_attention_count as u64 + unread_notifications;
-    let mut label = t.nav_more().to_string();
-    if needs_attention_count > 0 {
-        label = format!("{label}, {}", t.nav_transfers_attention_title(needs_attention_count as u64));
-    }
-    if unread_notifications > 0 {
-        label = format!("{label}, {}", t.nav_notifications_unread_aria(unread_notifications));
-    }
+    let attention = t.nav_transfers_attention_title(needs_attention_count as u64);
+    let unread = t.nav_notifications_unread_aria(unread_notifications);
+    let label = match (needs_attention_count > 0, unread_notifications > 0) {
+        (true, true) => t.nav_more_waiting_both(attention, unread),
+        (true, false) => t.nav_more_waiting(attention),
+        (false, true) => t.nav_more_waiting(unread),
+        (false, false) => t.nav_more().to_string(),
+    };
     let transfers = needs_attention_count + active_transfers_count;
 
     rsx! {
@@ -269,7 +271,9 @@ pub(crate) fn SearchMore(
             if waiting > 0 {
                 span {
                     aria_hidden: "true",
-                    class: "absolute top-[1px] right-[5px] min-w-[16px] h-[16px] px-[4px] rounded-full bg-beet-accent-solid text-beet-text-primary tabular-nums-mono text-[10px] leading-none font-bold inline-flex items-center justify-center pointer-events-none",
+                    // Gold waits for the listener, magenta is only news.
+                    class: if needs_attention_count > 0 { "bg-beet-gold text-beet-sunken" } else { "bg-beet-accent-solid text-beet-text-primary" },
+                    class: "absolute top-[1px] right-[5px] min-w-[16px] h-[16px] px-[4px] rounded-full tabular-nums-mono text-[10px] leading-none font-bold inline-flex items-center justify-center pointer-events-none",
                     if waiting > 9 { "9+" } else { "{waiting}" }
                 }
             }
@@ -444,6 +448,8 @@ mod tests {
             crate::components::simple::settle(&mut dom);
             let html = dioxus_ssr::render(&dom);
             assert!(html.contains(">5<") && html.contains("3 unread"), "{html}");
+            let dots_say = "aria-label=\"More: 2 transfers need attention, Notifications (3 unread)\"";
+            assert!(html.contains(dots_say) && html.contains("bg-beet-gold"), "{html}");
             // The layer and its box come before the entries.
             let clicks = click_and_find(&mut dom, dots, "click");
             click(&mut dom, clicks[clicks.len() - wanted.len() + at]);

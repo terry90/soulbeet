@@ -1,5 +1,6 @@
 //! Lets the Download options page reach the server, and keeps it while another section is shown.
 
+use client_core::error::CoreError;
 use client_core::models::RemoteCatalogAlbum;
 use client_core::sources::SourcesClient;
 use dioxus::prelude::*;
@@ -7,8 +8,9 @@ use shared::download::DownloadQuery;
 use shared::metadata::CatalogAlbum;
 use shared::source_pick::{SendRequest, Unanswered};
 use ui::{
-    use_album_asks_provider, use_direct_search, use_folder_answer_provider, use_pick_held,
-    use_pick_notice, use_player, use_source_pick, DirectSearch, FolderAnswer, FolderCheck, Pending,
+    album_failure, use_album_asks_provider, use_direct_search, use_folder_answer_provider,
+    use_pick_held, use_pick_notice, use_player, use_source_pick, DirectSearch, FolderAnswer,
+    FolderCheck, LibraryAlbum, Pending,
     PickHandle, PickHeld, PickNotice, PickServer,
 };
 
@@ -49,10 +51,31 @@ pub fn use_source_picks(transfers_open: Signal<bool>) -> SourcePicks {
             };
             let album = RemoteCatalogAlbum::from(album);
             let batch = core.download_remote_album(&album).await;
-            batch.map_err(|error| discard_error(t, &error))
+            batch.map_err(|error| match error {
+                CoreError::DownloadRefused(failure) => album_failure(&failure, t).to_string(),
+                error => discard_error(t, &error),
+            })
         })
     });
-    let albums = use_album_asks_provider(notice, send, studio.auto_downloads);
+    let look = use_callback(move |text: String| -> Pending<Option<Vec<LibraryAlbum>>> {
+        let core = studio.core.peek().clone();
+        Box::pin(async move {
+            let found = core?.search_local(&text, 100).await.ok()?;
+            let albums = found.local_albums.into_iter().map(|album| LibraryAlbum {
+                artist: album.artist_name,
+                title: album.name,
+                songs: u32::try_from(album.song_count).unwrap_or(0),
+            });
+            Some(albums.collect())
+        })
+    });
+    let albums = use_album_asks_provider(notice, send, look, studio.auto_downloads);
+    let lists = use_memo(move || studio.transfers_snapshot.read().lists);
+    use_effect(move || {
+        if lists() > 0 {
+            albums.listed();
+        }
+    });
     let on_queued = use_callback(move |query: DownloadQuery| {
         for track in &query.tracks {
             studio.song_was_sent(track);
@@ -82,6 +105,8 @@ pub fn use_source_picks(transfers_open: Signal<bool>) -> SourcePicks {
     use_effect(move || {
         if online() {
             folder.check();
+        } else {
+            albums.forget();
         }
     });
     use_context_provider(|| SourcePicks {

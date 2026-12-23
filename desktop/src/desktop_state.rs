@@ -2587,6 +2587,8 @@ impl PinDownloads {
 #[derive(Clone, Debug)]
 pub struct ActiveAcquireRequest {
     pub row_key: String,
+    /// The job of the server that works on it, once it has said so.
+    pub job_id: Option<String>,
     pub remote: RemoteCatalogTrack,
     /// What was chosen to play when it was asked for. It plays only while that is still so, and
     /// never when it is none.
@@ -6427,8 +6429,9 @@ impl DesktopStudio {
         } else {
             self.downloads_only.write().insert(row_key.clone());
         }
-        let request = ActiveAcquireRequest {
+        let mut request = ActiveAcquireRequest {
             row_key,
+            job_id: None,
             plays: play.then(|| player.music_choice()),
             remote,
         };
@@ -6457,10 +6460,10 @@ impl DesktopStudio {
                 } => {
                     studio.pending_acquire_events.write().take(&id);
                     studio
-                        .finish_acquire(player, core_opt.as_deref(), request, Some(navidrome_song_id), codec)
+                        .finish_acquire(player, core_opt.as_deref(), request, Some(navidrome_song_id), codec, true)
                         .await;
                 }
-                AcquireAndPlayInitialStatus::Started { .. } => {
+                AcquireAndPlayInitialStatus::Started { job_id, .. } => {
                     if !studio.acquiring_tracks.peek().contains_key(&request.row_key) {
                         // The server was left in the meantime.
                         return;
@@ -6469,6 +6472,7 @@ impl DesktopStudio {
                         let title = &request.remote.title;
                         studio.notices.show(t.search_queued_item_download(title));
                     }
+                    request.job_id = Some(job_id);
                     studio.active_acquire_requests.write().insert(id.clone(), request);
                     let Some(core) = core_opt else {
                         return;
@@ -6530,8 +6534,9 @@ impl DesktopStudio {
         request: ActiveAcquireRequest,
         song_id: Option<String>,
         codec: Option<String>,
+        already_owned: bool,
     ) {
-        let ActiveAcquireRequest { row_key, remote, plays } = request;
+        let ActiveAcquireRequest { row_key, remote, plays, .. } = request;
         let local = match (core, song_id.as_deref()) {
             (None, _) => None,
             (Some(core), Some(id)) => core.get_track(id).await.ok().flatten(),
@@ -6572,18 +6577,24 @@ impl DesktopStudio {
             // The server was left in the meantime.
             return;
         }
+        let t = self.settings_translator();
+        let in_library = if already_owned {
+            t.search_already_in_library(&remote.title)
+        } else {
+            t.search_added_named(&remote.title)
+        };
         let Some(track) = track else {
+            self.notices.show(in_library);
             return;
         };
         self.acquired_tracks.write().insert(row_key, track.clone());
-        let t = self.settings_translator();
         if may_play(plays.as_ref(), &player.music_choice()) {
             player.play_track(track);
             if self.controlled_device_id.peek().is_none() {
                 self.notices.show(t.search_playing_named(&remote.title));
             }
         } else {
-            self.notices.show(t.search_added_named(&remote.title));
+            self.notices.show(in_library);
         }
     }
 
@@ -8800,6 +8811,7 @@ async fn handle_desktop_acquire_event(
         AcquireAndPlayStage::Ready {
             navidrome_song_id,
             codec,
+            already_owned,
             ..
         } => {
             studio
@@ -8808,7 +8820,7 @@ async fn handle_desktop_acquire_event(
                 .remove(&event.request_id);
             let _ = core.sync_now(false).await;
             studio
-                .finish_acquire(player, Some(core), request, navidrome_song_id, codec)
+                .finish_acquire(player, Some(core), request, navidrome_song_id, codec, already_owned)
                 .await;
             studio.bump_library();
             studio.refresh_pinned_downloads(core.clone(), None);

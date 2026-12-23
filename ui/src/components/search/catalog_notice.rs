@@ -442,7 +442,7 @@ pub fn use_said_once<Q: PartialEq + 'static, W: Clone + 'static>(
 #[component]
 pub fn SpokenEnd(words: Option<String>) -> Element {
     rsx! {
-        div { role: "status", class: "sr-only", {words} }
+        div { role: "status", class: "sr-only", "data-says": "search", {words} }
     }
 }
 

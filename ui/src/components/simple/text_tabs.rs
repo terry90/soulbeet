@@ -64,7 +64,7 @@ pub fn TextTabs(
                         if at == selected {
                             "text-beet-text-primary"
                         } else {
-                            "text-beet-text-tertiary hover:text-beet-text-primary"
+                            "text-beet-text-secondary hover:text-beet-text-primary"
                         },
                     ),
                     onmounted: {

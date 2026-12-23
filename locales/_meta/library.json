@@ -2226,6 +2226,74 @@
     "context": "Message when a song that was downloaded without playing it is in the library",
     "android": "app"
   },
+  "search.already_in_library": {
+    "context": "Message when a song that was asked for turned out to be in the library",
+    "android": "app"
+  },
+  "search.choose_source_named": {
+    "context": "Spoken name of the button when several sources were found",
+    "android": "app"
+  },
+  "search.retry_named": {
+    "context": "Spoken name of the button after a download failed",
+    "android": "app"
+  },
+  "search.downloading_named_percent": {
+    "context": "Spoken in the place of the cloud while a song or an album is on its way",
+    "android": "app"
+  },
+  "search.not_downloaded_named": {
+    "context": "Spoken when the download of a song or an album failed",
+    "android": "app"
+  },
+  "search.releases_incomplete": {
+    "context": "Beside the heading of the releases of an artist when the catalog left some out",
+    "android": "app"
+  },
+  "search.release_album": {
+    "context": "Kind of a release of the catalog",
+    "android": "app"
+  },
+  "search.release_ep": {
+    "context": "Kind of a release of the catalog",
+    "android": "app"
+  },
+  "search.release_single": {
+    "context": "Kind of a release of the catalog",
+    "android": "app"
+  },
+  "search.release_compilation": {
+    "context": "Kind of a release of the catalog",
+    "android": "app"
+  },
+  "search.release_live": {
+    "context": "Kind of a release of the catalog",
+    "android": "app"
+  },
+  "search.release_remix": {
+    "context": "Kind of a release of the catalog",
+    "android": "app"
+  },
+  "search.release_soundtrack": {
+    "context": "Kind of a release of the catalog",
+    "android": "app"
+  },
+  "search.queued_item_download": {
+    "context": "Message when an album was asked for",
+    "android": "app"
+  },
+  "search.choose_edition_aria": {
+    "context": "Entry of the menu of an album of the catalog",
+    "android": "app"
+  },
+  "search.desktop_eps": {
+    "context": "Tab over the releases of an artist",
+    "android": "app"
+  },
+  "search.desktop_singles": {
+    "context": "Tab over the releases of an artist",
+    "android": "app"
+  },
   "search.playing_named": {
     "context": "Message when a downloaded song starts to play",
     "android": "app"

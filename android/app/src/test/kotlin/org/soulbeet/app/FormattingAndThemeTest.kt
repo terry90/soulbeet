@@ -891,54 +891,6 @@ class FormattingAndThemeTest {
     }
 
     @Test
-    fun remoteCatalogFormattingHelpersHandleFansYearsAndAlbumMeta() {
-        assertNull(formatFanCount(null))
-        assertNull(formatFanCount(0uL))
-        assertEquals("1 fan", formatFanCount(1uL))
-        assertEquals("842 fans", formatFanCount(842uL))
-        assertEquals("12K fans", formatFanCount(12_000uL))
-        assertEquals("48.5K fans", formatFanCount(48_500uL))
-        assertEquals("2M fans", formatFanCount(2_000_000uL))
-        assertEquals("4.3M fans", formatFanCount(4_300_000uL))
-
-        assertEquals("2013", formatReleaseYear("2013-05-17"))
-        assertEquals("1997", formatReleaseYear("1997"))
-        assertNull(formatReleaseYear("  "))
-        assertNull(formatReleaseYear("abcd-01-01"))
-
-        val album = org.soulbeet.core.FfiOnlineAlbumMatch(
-            id = "al-1",
-            title = "Random Access Memories",
-            artist = "Daft Punk",
-            artistId = "27",
-            releaseDate = "2013-05-17",
-            coverUrl = null,
-            mbid = null,
-            releaseTypes = listOf("Album"),
-            trackCount = 13u,
-            provider = "deezer",
-        )
-        assertEquals("2013 · Album · 13 tracks", formatRemoteAlbumMeta(album))
-        assertEquals("2013 · 1 track", formatRemoteAlbumMeta(album.copy(releaseTypes = emptyList(), trackCount = 1u)))
-    }
-
-    @Test
-    fun downloadAlbumQueuedMessageUsesHumanReadableTitleWithoutRawBatchId() {
-        assertEquals(
-            "Queued \"Random Access Memories\" for download",
-            formatDownloadAlbumQueuedMessage("Random Access Memories"),
-        )
-        assertEquals(
-            "Queued \"Agents of Fortune\" for download",
-            formatDownloadAlbumQueuedMessage("  Agents of Fortune  "),
-        )
-        assertEquals(
-            "Queued album for download",
-            formatDownloadAlbumQueuedMessage("   "),
-        )
-    }
-
-    @Test
     fun mixSleeveMotifsUseMeetViewBoxWithoutHeroVerticalCropping() {
         val wideSeasonalAndFallback = listOf(
             MixMotif.MORNING,

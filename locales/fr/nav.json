@@ -6,6 +6,8 @@
   "nav.activity": "Activité",
   "nav.settings": "Paramètres",
   "nav.more": "Plus",
+  "nav.more_waiting": "Plus : {what}",
+  "nav.more_waiting_both": "Plus : {transfers}, {notifications}",
   "nav.whats_new": "Nouveautés",
   "nav.playlists": "Playlists",
   "nav.downloads": "Téléchargements",

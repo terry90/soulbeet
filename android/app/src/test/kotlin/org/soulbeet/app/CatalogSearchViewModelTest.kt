@@ -194,22 +194,24 @@ class CatalogSearchViewModelTest {
         assertFalse(model.direct.ui.value.isOpen)
     }
 
+    private fun missedPage(model: MainViewModel) = (model.uiState.value.catalogPages.last() as RemoteAlbumDetailUi).miss?.why
+
     @Test
     fun anAlbumThatDidNotOpenIsAskedForAgain() = test { model ->
         model.openRemoteAlbum(album)
         advanceUntilIdle()
         albumAnswers.last().completeExceptionally(catalogMissed(FfiCatalogWhy.FAILED))
         advanceUntilIdle()
-        assertEquals(FfiCatalogWhy.FAILED, model.uiState.value.remoteAlbumDetail?.miss?.why)
+        assertEquals(FfiCatalogWhy.FAILED, missedPage(model))
 
-        repeat(2) { model.retryRemoteAlbum() }
+        repeat(2) { model.retryCatalogPage() }
         advanceUntilIdle()
         assertEquals(2, albumAnswers.size)
-        assertEquals("the card stays meanwhile", FfiCatalogWhy.FAILED, model.uiState.value.remoteAlbumDetail?.miss?.why)
-        model.closeRemoteAlbum()
+        assertEquals("the card stays meanwhile", FfiCatalogWhy.FAILED, missedPage(model))
+        model.closeCatalogPage()
         albumAnswers.last().completeExceptionally(catalogMissed(FfiCatalogWhy.NOT_THERE))
         advanceUntilIdle()
-        assertNull(model.uiState.value.remoteAlbumDetail)
+        assertEquals(emptyList<CatalogPage>(), model.uiState.value.catalogPages)
     }
 
     @Test

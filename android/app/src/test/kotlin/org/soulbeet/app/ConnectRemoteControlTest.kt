@@ -46,6 +46,7 @@ import org.soulbeet.core.FfiActiveDiscoveryPlay
 import org.soulbeet.core.FfiDiscoveryHistory
 import org.soulbeet.core.FfiDiscoveryMixSettings
 import org.soulbeet.core.FfiDiscoveryPlay
+import org.soulbeet.core.FfiDownloadRefusal
 import org.soulbeet.core.FfiDrainReport
 import org.soulbeet.core.FfiEndlessFeel
 import org.soulbeet.core.FfiEndlessRequest
@@ -54,6 +55,7 @@ import org.soulbeet.core.FfiEndlessSettings
 import org.soulbeet.core.FfiEndlessState
 import org.soulbeet.core.FfiEndlessSync
 import org.soulbeet.core.FfiEndlessTrack
+import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiHttpHeader
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiLibraryStats
@@ -1637,8 +1639,12 @@ class ConnectRemoteControlTest {
         override suspend fun disconnectTransfersWs() = Unit
         override suspend fun disconnectWs() = Unit
         val askedAlbums = mutableListOf<String>()
+        var albumRefusal: FfiException? = null
+        var songRefusal: FfiDownloadRefusal? = null
+        override fun refusal(body: String): FfiDownloadRefusal? = songRefusal
         override suspend fun downloadRemoteAlbum(album: FfiOnlineAlbumMatch): String {
             askedAlbums.add(album.id)
+            albumRefusal?.let { throw it }
             return "batch-${album.id}"
         }
         override suspend fun downloadTrack(trackId: String, profile: FfiAudioQualityProfile, pinned: Boolean, pinSource: String?): FfiDownloadOutcome = throw UnsupportedOperationException()

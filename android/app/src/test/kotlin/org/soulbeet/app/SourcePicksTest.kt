@@ -224,7 +224,6 @@ class SourcePicksTest {
     fun `the album and the song say that they are downloading`() {
         val album = AppUiState().downloading(driftwood, allQueued).albumDownloadStates["driftwood"]
         album as AlbumDownloadState.InFlight
-        assertEquals("Downloading…", album.stageLabel)
         assertEquals(setOf("t1", "t2", "t3"), album.trackedTransferKeys)
 
         val song = SourcePickFor("song", FfiPickTarget.Song("Rust and Salt", "Static Harbor", null, "mbid", 245u))

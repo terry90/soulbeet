@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListScope
@@ -49,6 +50,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -68,14 +70,14 @@ import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import org.soulbeet.app.AppUiState
-import org.soulbeet.app.DecisionSong
 import org.soulbeet.app.CatalogCard
+import org.soulbeet.app.CatalogStates
+import org.soulbeet.app.DecisionSong
 import org.soulbeet.app.MUSICBRAINZ
 import org.soulbeet.app.R
 import org.soulbeet.app.SearchFilter
 import org.soulbeet.app.acquireTrackKey
 import org.soulbeet.app.data.ContextualMixUi
-import org.soulbeet.app.findMatchingLocalAlbum
 import org.soulbeet.app.formatFanCount
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
@@ -150,7 +152,7 @@ internal fun SearchScreen(
     val states = rememberCatalogStates(state)
 
     val library = foundInLibrary(state, results)
-    val catalogFound = foundInCatalog(state, results, library)
+    val catalogFound = foundInCatalog(state, results, library, states)
     // Held back until the library has answered, so that the card never moves.
     val waitsForLibrary = state.isSearching || results == null && state.catalog.ask == null
     val isAsking = state.catalog.isRunning || waitsForLibrary
@@ -549,7 +551,12 @@ private class CatalogFound(
     val items = (if (artists.isEmpty()) 0 else 2) + listOf(songs, albums).sumOf { if (it.isEmpty()) 0 else it.size + 1 }
 }
 
-private fun foundInCatalog(state: AppUiState, results: FfiSearchResults?, library: LibraryFound): CatalogFound {
+private fun foundInCatalog(
+    state: AppUiState,
+    results: FfiSearchResults?,
+    library: LibraryFound,
+    states: CatalogStates,
+): CatalogFound {
     val filter = state.searchFilter
     val all = filter == SearchFilter.ALL
     // What stands above already is not offered again.
@@ -560,7 +567,8 @@ private fun foundInCatalog(state: AppUiState, results: FfiSearchResults?, librar
         emptyList()
     }
     val albums = if (all || filter == SearchFilter.ALBUMS) {
-        results?.onlineAlbums.orEmpty().filter { findMatchingLocalAlbum(library.albums, it.artist, it.title) == null }
+        val above = library.albums.mapTo(HashSet()) { it.id }
+        results?.onlineAlbums.orEmpty().filterNot { states.hasWhole(it) && states.inLibrary(it)?.id in above }
     } else {
         emptyList()
     }
@@ -605,10 +613,10 @@ private fun LazyListScope.catalogResults(
     if (artists.isNotEmpty()) {
         item(key = "catalog_artists") { CatalogSubheading(stringResource(R.string.android_library_cat_artists)) }
         item(key = "catalog_artists_row") {
-            // The first picture stands on the margin, the row runs to the edges of the page.
+            // The first tile stands on the margin, the row runs to the edges of the page.
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(horizontal = 2.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp),
                 modifier = Modifier.reachesOver(start = 16.dp, end = 16.dp),
             ) {
                 itemsIndexed(artists, key = { at, artist -> "rar_${at}_${artist.id}" }) { _, artist ->
@@ -622,7 +630,7 @@ private fun LazyListScope.catalogResults(
             CatalogSubheading(stringResource(R.string.android_library_cat_tracks)) { CatalogLegend(state.folder, actions) }
         }
         itemsIndexed(songs, key = { at, song -> "rtr_${at}_${acquireTrackKey(song)}" }) { _, song ->
-            CatalogSong(song, states.of(song), state.folder, actions, wide = wide)
+            CatalogSong(song, states.of(song), state.folder, actions, wide = wide, listed = states.isListed(song))
         }
     }
     if (albums.isNotEmpty()) {
@@ -632,7 +640,7 @@ private fun LazyListScope.catalogResults(
             }
         }
         itemsIndexed(albums, key = { at, album -> "ral_${at}_${album.id}" }) { _, album ->
-            CatalogAlbum(album, states.of(album), state.folder, actions)
+            CatalogAlbum(album, states.of(album), state.folder, actions, listed = states.isListed(album))
         }
     }
     if (gap != null) {
@@ -708,7 +716,8 @@ internal fun RemoteArtwork(
     fallbackTitle: String,
     size: Dp? = null,
     shape: Shape = SoulbeetShapes.xs,
-    preferMusicIcon: Boolean = false,
+    /** Stands in the place of a picture. Without it the first letter does. */
+    fallback: ImageVector? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSoulbeetColors.current
@@ -735,7 +744,7 @@ internal fun RemoteArtwork(
             contentAlignment = Alignment.Center,
         ) {
             val initial = fallbackTitle.trim().firstOrNull()?.uppercaseChar()?.toString()
-            if (!preferMusicIcon && initial != null) {
+            if (fallback == null && initial != null) {
                 Text(
                     text = initial,
                     style = if (size != null && size >= 96.dp) type.display else type.titleMd,
@@ -743,7 +752,7 @@ internal fun RemoteArtwork(
                 )
             } else {
                 Icon(
-                    imageVector = Icons.Filled.MusicNote,
+                    imageVector = fallback ?: Icons.Filled.MusicNote,
                     contentDescription = null,
                     tint = colors.textMuted,
                     modifier = Modifier.size(
@@ -762,7 +771,8 @@ internal fun RemoteArtwork(
                 .data(cleanUrl)
                 .crossfade(true)
                 .build(),
-            contentDescription = fallbackTitle,
+            // Its name always stands beside it.
+            contentDescription = null,
             contentScale = ContentScale.Crop,
             loading = { placeholder(false) },
             error = { placeholder(false) },
@@ -786,10 +796,11 @@ private fun RemoteArtistCard(
 
     Column(
         modifier = modifier
-            .width(104.dp)
+            // Its widest part begins and ends the tile, so nothing stands left of the first one.
+            .widthIn(min = 76.dp, max = 104.dp)
             .clip(SoulbeetShapes.md)
             .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 6.dp),
+            .padding(vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -798,13 +809,12 @@ private fun RemoteArtistCard(
             fallbackTitle = artist.name,
             size = 76.dp,
             shape = SoulbeetShapes.full,
-            preferMusicIcon = false,
         )
         Text(
             text = artist.name,
             style = type.bodySm,
             color = colors.textPrimary,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
         )

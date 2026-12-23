@@ -24,6 +24,7 @@ import org.soulbeet.core.FfiPickSongState
 import org.soulbeet.core.FfiPickSort
 import org.soulbeet.core.FfiPickView
 import org.soulbeet.core.FfiPickWhy
+import org.soulbeet.core.FfiTransferProblem
 
 @StringRes
 internal fun sortName(sort: FfiPickSort): Int = when (sort) {
@@ -237,8 +238,21 @@ private fun otherReason(title: String?, songs: Int, @StringRes message: Int): St
     }
 }
 
+/** Why the server could not get something: in the words of Transfers, or where these are only general in those of the [code]. */
 @StringRes
-private fun failureText(code: String): Int = when (code) {
+internal fun downloadFailure(code: String, problem: FfiTransferProblem): Int =
+    codeText(code).takeIf { problem == FfiTransferProblem.DOWNLOAD_FAILED } ?: problemText(problem)
+
+/** [downloadFailure] of an album. What Transfers says when nobody has something names a song. */
+@StringRes
+internal fun albumFailure(code: String, problem: FfiTransferProblem): Int =
+    if (problem == FfiTransferProblem.NOT_FOUND) R.string.errors_code_search_no_results else downloadFailure(code, problem)
+
+@StringRes
+private fun failureText(code: String): Int = codeText(code) ?: R.string.errors_code_enqueue_failed
+
+@StringRes
+private fun codeText(code: String): Int? = when (code) {
     "invalid_input" -> R.string.errors_code_invalid_input
     "unknown_handle" -> R.string.errors_code_unknown_handle
     "expired_handle" -> R.string.errors_code_expired_handle
@@ -250,10 +264,14 @@ private fun failureText(code: String): Int = when (code) {
     "backend_response_unreadable" -> R.string.errors_code_backend_response_unreadable
     "settings_unreadable" -> R.string.errors_code_settings_unreadable
     "search_lost" -> R.string.errors_code_search_lost
+    "search_timeout" -> R.string.errors_code_search_timeout
+    "search_rate_limited" -> R.string.errors_code_search_rate_limited
+    "already_in_flight_other_user" -> R.string.errors_code_already_in_flight_other_user
     "already_in_flight_other_folder" -> R.string.errors_code_already_in_flight_other_folder
     "slskd_too_old" -> R.string.errors_code_slskd_too_old
     "import_target_unwritable" -> R.string.errors_code_import_target_unwritable
-    else -> R.string.errors_code_enqueue_failed
+    "enqueue_failed" -> R.string.errors_code_enqueue_failed
+    else -> null
 }
 
 @Composable

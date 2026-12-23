@@ -8,7 +8,7 @@ use super::{FolderCheck, CATALOG_PAGE_TITLE_ID};
 use crate::components::song_rows::SONG_ROW;
 use crate::components::track_row::{TrackIndex, ROW_BUTTON};
 use crate::{
-    use_press_place, IconChevronLeft, IconChevronRight, IconCloudPlay, IconDisc3,
+    use_press_place, IconActivity, IconChevronLeft, IconChevronRight, IconCloudPlay, IconDisc3,
     IconDownload, IconLoader, IconMusic, IconPlay, IconRefreshCw, IconSlidersHorizontal,
     StudioMenuButton,
 };
@@ -78,7 +78,7 @@ pub fn CatalogLegend(
                 }
             },
             FolderCheck::Checking => rsx! {
-                span { role: "status", class: "text-[13px] leading-[18px] text-right text-beet-text-tertiary",
+                span { class: "text-[13px] leading-[18px] text-right text-beet-text-tertiary",
                     "{t.search_checking_folder()}"
                 }
             },
@@ -107,6 +107,10 @@ pub enum CatalogSlot {
     /// Several sources were found and none is clearly the right one.
     Choose,
     Failed,
+    /// Downloaded, and Transfers says what is left to do. Another download would bring it twice.
+    InTransfers {
+        needs_attention: bool,
+    },
     /// It is in the library now.
     Ready,
 }
@@ -117,11 +121,12 @@ impl CatalogSlot {
             (Self::Get, CatalogKind::Song) => t.search_download_play_song(title),
             (Self::Get, CatalogKind::Album) => t.search_download_named(title),
             (Self::Getting { percent }, _) => match percent {
-                Some(percent) => format!("{}, {percent}%", t.search_downloading_named(title)),
+                Some(percent) => t.search_downloading_named_percent(title, percent),
                 None => t.search_downloading_named(title),
             },
-            (Self::Choose, _) => format!("{}: {title}", t.search_pick_a_source()),
-            (Self::Failed, _) => format!("{}: {title}", t.modal_retry()),
+            (Self::Choose, _) => t.search_choose_source_named(title),
+            (Self::Failed, _) => t.search_retry_named(title),
+            (Self::InTransfers { .. }, _) => format!("{}: {title}", t.search_view_transfer()),
             (Self::Ready, _) => t.player_play_track_aria(title),
         }
     }
@@ -133,6 +138,12 @@ impl CatalogSlot {
             Self::Getting { .. } => Some((t.search_desktop_downloading().to_string(), None)),
             Self::Choose => Some((t.search_pick_a_source().to_string(), None)),
             Self::Failed => Some((t.search_download_failed().to_string(), Some(t.modal_retry()))),
+            Self::InTransfers { needs_attention: true } => {
+                Some((t.activity_badge_attention().to_string(), None))
+            }
+            Self::InTransfers { needs_attention: false } => {
+                Some((t.downloads_state_imported().to_string(), None))
+            }
         }
     }
 }
@@ -150,10 +161,13 @@ fn CatalogSlotButton(
     let t = use_i18n();
     let mut place = use_press_place();
     let getting = matches!(slot, CatalogSlot::Getting { .. });
-    // Nothing starts without a folder, but what is in the library plays.
-    let waits = getting || (!can_download && slot != CatalogSlot::Ready);
+    // Nothing starts without a folder, but what is here plays or leads to Transfers.
+    let is_here = matches!(slot, CatalogSlot::Ready | CatalogSlot::InTransfers { .. });
+    let waits = getting || (!can_download && !is_here);
     let tone = match slot {
-        CatalogSlot::Failed | CatalogSlot::Choose => "text-beet-gold",
+        CatalogSlot::Failed | CatalogSlot::Choose | CatalogSlot::InTransfers { .. } => {
+            "text-beet-gold"
+        }
         _ => "text-beet-leaf-text",
     };
     let label = slot.label(kind, &title, t);
@@ -182,6 +196,7 @@ fn CatalogSlotButton(
                 CatalogSlot::Getting { percent: None } => rsx! { IconLoader { size: 18 } },
                 CatalogSlot::Choose => rsx! { IconSlidersHorizontal { size: 22 } },
                 CatalogSlot::Failed => rsx! { IconRefreshCw { size: 22 } },
+                CatalogSlot::InTransfers { .. } => rsx! { IconActivity { size: 22 } },
                 CatalogSlot::Ready => rsx! { IconPlay { size: 22, filled: true } },
             }
         }
@@ -190,7 +205,7 @@ fn CatalogSlotButton(
 
 /// What the slot is doing, in the place of the artist.
 #[component]
-fn SlotNote(slot: CatalogSlot, reason: Option<String>) -> Element {
+fn SlotNote(slot: CatalogSlot, can_download: bool) -> Element {
     let t = use_i18n();
     let getting = matches!(slot, CatalogSlot::Getting { .. });
     let Some((note, more)) = slot.note(t) else {
@@ -199,14 +214,46 @@ fn SlotNote(slot: CatalogSlot, reason: Option<String>) -> Element {
     rsx! {
         // What does not fit beside the words goes away whole.
         p {
-            role: "status",
-            title: reason,
             class: "flex flex-wrap h-[18px] overflow-hidden text-[13px] leading-[18px]",
             class: if getting { "text-beet-leaf-text" } else { "text-beet-gold" },
             span { class: "whitespace-nowrap", "{note}" }
-            if let Some(more) = more {
+            // Without a folder nothing can be tried again.
+            if let Some(more) = more.filter(|_| can_download) {
                 span { class: "whitespace-nowrap", aria_hidden: "true", "\u{a0}· {more}" }
             }
+        }
+    }
+}
+
+/// The dots of a song or an album. The menu says what it acts on, and why it did not come.
+#[component]
+fn CatalogMenu(
+    title: String,
+    artist: String,
+    reason: Option<String>,
+    children: Element,
+) -> Element {
+    let t = use_i18n();
+    rsx! {
+        StudioMenuButton {
+            label: t.search_more_options_for(&title),
+            class: "{ROW_BUTTON} pointer-coarse:w-[44px] pointer-coarse:h-[44px] -mr-[10px] text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high",
+            size: 16,
+            title: title.clone(),
+            subtitle: artist.clone(),
+            header: rsx! {
+                // The sheet has its own head with the same words.
+                div { class: "group-data-[form=sheet]/menu:hidden w-0 min-w-full px-[10px] pt-[6px] pb-[8px] mb-[6px] border-b border-beet-border-default",
+                    p { class: "text-[14px] leading-[20px] font-semibold text-beet-text-primary truncate", "{title}" }
+                    p { class: "text-[12px] leading-[17px] text-beet-text-secondary line-clamp-2", "{artist}" }
+                }
+                if let Some(reason) = reason {
+                    p { class: "w-0 min-w-full px-[10px] pt-[2px] pb-[8px] text-[13px] leading-[18px] text-beet-gold [overflow-wrap:anywhere]",
+                        "{reason}"
+                    }
+                }
+            },
+            {children}
         }
     }
 }
@@ -230,8 +277,11 @@ pub fn CatalogRow(
     #[props(default)]
     album: Option<String>,
     #[props(default)] length: Option<String>,
+    /// Stands in the place of the artist, on the page of the artist.
+    #[props(default)]
+    facts: Option<String>,
     #[props(default)] slot: CatalogSlot,
-    /// Why it went wrong, as a tooltip over what the row says about it.
+    /// Why it went wrong. The menu says it.
     #[props(default)]
     reason: Option<String>,
     /// There is a folder to download to.
@@ -294,11 +344,7 @@ pub fn CatalogRow(
                     button {
                         r#type: "button",
                         title: "{title}",
-                        onmounted: move |evt: MountedEvent| async move {
-                            if returned {
-                                let _ = evt.set_focus(true).await;
-                            }
-                        },
+                        onmounted: move |evt: MountedEvent| focus_if(returned, evt),
                         class: "{TITLE} cursor-pointer hover:text-beet-leaf-text transition-colors",
                         onclick: move |_| open.call(()),
                         "{title}"
@@ -307,12 +353,15 @@ pub fn CatalogRow(
                     p { title: "{title}", class: TITLE, "{title}" }
                 }
                 if slot.note(t).is_some() {
-                    SlotNote { slot: slot.clone(), reason }
+                    SlotNote { slot: slot.clone(), can_download }
+                } else if let Some(facts) = facts {
+                    p { class: "text-[13px] leading-[18px] text-beet-text-secondary truncate", "{facts}" }
                 } else {
                     div { class: "flex items-center min-w-0 text-[13px] leading-[18px] text-beet-text-secondary",
                         if let Some(open) = on_artist {
                             button {
                                 r#type: "button",
+                                onmounted: move |evt: MountedEvent| focus_if(returned && on_open.is_none(), evt),
                                 class: "min-w-0 truncate text-left hover:text-beet-text-primary hover:underline cursor-pointer",
                                 onclick: move |_| open.call(()),
                                 "{artist}"
@@ -346,14 +395,7 @@ pub fn CatalogRow(
             }
             div { class: "shrink-0 flex items-center -ml-[4px] sm:ml-0",
                 CatalogSlotButton { kind, title: title.clone(), slot: slot.clone(), can_download, on_press: on_slot }
-                StudioMenuButton {
-                    label: t.search_more_options_for(&title),
-                    class: "{ROW_BUTTON} pointer-coarse:w-[44px] pointer-coarse:h-[44px] -mr-[10px] text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high",
-                    size: 16,
-                    title: title.clone(),
-                    subtitle: artist.clone(),
-                    {children}
-                }
+                CatalogMenu { title: title.clone(), artist: artist.clone(), reason, {children} }
             }
             if let CatalogSlot::Getting { percent } = slot {
                 div {
@@ -384,8 +426,13 @@ pub fn CatalogDetailHead(
     #[props(default)]
     facts: Option<String>,
     #[props(default)] slot: CatalogSlot,
-    #[props(default)] reason: Option<String>,
+    /// Why it went wrong.
+    #[props(default)]
+    reason: Option<String>,
     can_download: bool,
+    /// The listener comes back from the page of the artist.
+    #[props(default)]
+    returned: bool,
     on_slot: EventHandler<()>,
     #[props(default)] on_artist: Option<EventHandler<()>>,
     /// The entries behind the dots.
@@ -427,6 +474,7 @@ pub fn CatalogDetailHead(
                 if let Some(open) = on_artist {
                     button {
                         r#type: "button",
+                        onmounted: move |evt: MountedEvent| focus_if(returned, evt),
                         class: "{artist_line} hover:text-beet-text-primary hover:underline cursor-pointer",
                         onclick: move |_| open.call(()),
                         "{artist}"
@@ -435,23 +483,28 @@ pub fn CatalogDetailHead(
                     p { class: "{artist_line}", "{artist}" }
                 }
                 if slot.note(t).is_some() {
-                    SlotNote { slot: slot.clone(), reason }
+                    SlotNote { slot: slot.clone(), can_download }
+                    if let Some(reason) = reason.clone() {
+                        p { class: "text-[13px] leading-[18px] text-beet-text-secondary [overflow-wrap:anywhere]",
+                            "{reason}"
+                        }
+                    }
                 } else if let Some(facts) = facts {
                     p { class: "text-[13px] leading-[18px] text-beet-text-tertiary", "{facts}" }
                 }
             }
             div { class: "shrink-0 flex items-center -ml-[4px] sm:ml-0",
                 CatalogSlotButton { kind, title: title.clone(), slot, can_download, on_press: on_slot }
-                StudioMenuButton {
-                    label: t.search_more_options_for(&title),
-                    class: "{ROW_BUTTON} pointer-coarse:w-[44px] pointer-coarse:h-[44px] -mr-[10px] text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high",
-                    size: 16,
-                    title,
-                    subtitle: artist,
-                    {children}
-                }
+                CatalogMenu { title, artist, reason, {children} }
             }
         }
+    }
+}
+
+/// Gives the focus back to what opened a page, once that page was left.
+pub async fn focus_if(returned: bool, evt: MountedEvent) {
+    if returned {
+        let _ = evt.set_focus(true).await;
     }
 }
 
@@ -460,15 +513,16 @@ pub fn CatalogDetailHead(
 #[component]
 pub fn SearchBack(
     #[props(into)] label: String,
+    /// The listener comes back to this page, and what they had opened gets the focus.
+    #[props(default)]
+    returning: bool,
     on_back: EventHandler<()>,
 ) -> Element {
     rsx! {
         button {
             r#type: "button",
             class: "inline-flex items-center gap-[4px] max-w-full h-[44px] -ml-[5px] pr-[8px] rounded-[8px] text-[14px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
-            onmounted: move |evt: MountedEvent| async move {
-                let _ = evt.set_focus(true).await;
-            },
+            onmounted: move |evt: MountedEvent| focus_if(!returning, evt),
             onclick: move |_| on_back.call(()),
             IconChevronLeft { size: 20 }
             span { class: "min-w-0 truncate", "{label}" }
@@ -558,6 +612,7 @@ mod tests {
                 {row(CatalogKind::Song, CatalogSlot::Getting { percent: Some(42) }, true)}
                 {row(CatalogKind::Song, CatalogSlot::Get, false)}
                 {row(CatalogKind::Song, CatalogSlot::Ready, false)}
+                {row(CatalogKind::Song, CatalogSlot::InTransfers { needs_attention: true }, false)}
             }
         });
         let buttons = Buttons::of(&mut dom);
@@ -566,6 +621,9 @@ mod tests {
         assert_eq!(DONE.take(), [""; 0]);
         click(&mut dom, buttons.named("Play Tidal Memory"));
         assert_eq!(DONE.take(), ["slot"], "what is in the library plays without a folder");
+        click(&mut dom, buttons.named("View transfer: Tidal Memory"));
+        assert_eq!(DONE.take(), ["slot"], "what waits in Transfers is not downloaded again");
+        assert!(dioxus_ssr::render(&dom).contains("Needs attention"));
     }
 
     #[test]
@@ -590,6 +648,9 @@ mod tests {
         assert!(running.contains("width: 42%") && !running.contains("Static Harbor"));
         let failed = html(CatalogKind::Song, CatalogSlot::Failed);
         assert!(failed.contains("Couldn’t download") && failed.contains("· Retry"), "{failed}");
+        assert!(failed.contains("aria-label=\"Retry Tidal Memory\""), "{failed}");
+        let choose = html(CatalogKind::Song, CatalogSlot::Choose);
+        assert!(choose.contains("aria-label=\"Choose a source for Tidal Memory\""), "{choose}");
         let idle = html(CatalogKind::Song, CatalogSlot::Get);
         for html in [&running, &failed, &idle] {
             assert!(html.contains(SONG_ROW), "one size: {html}");
@@ -618,11 +679,61 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_of_a_row_opens_without_doing_anything() {
+    fn the_menu_of_a_row_opens_without_doing_anything_and_names_its_song() {
         let mut dom = VirtualDom::new(|| row(CatalogKind::Song, CatalogSlot::Get, true));
         let dots = Buttons::of(&mut dom).named(DOTS);
+        let before = dioxus_ssr::render(&dom).matches("Tidal Memory</p>").count();
         click(&mut dom, dots);
-        assert!(dioxus_ssr::render(&dom).contains("entries"));
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("entries"));
+        assert!(html.matches("Tidal Memory</p>").count() > before, "{html}");
         assert_eq!(DONE.take(), [""; 0]);
+    }
+
+    #[test]
+    fn why_nothing_came_is_read_in_the_menu_and_on_the_page_without_pointing_at_it() {
+        const WHY: &str = "The source went offline";
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                CatalogRow {
+                    kind: CatalogKind::Song,
+                    title: "Tidal Memory",
+                    artist: "Static Harbor",
+                    slot: CatalogSlot::Failed,
+                    reason: WHY.to_string(),
+                    can_download: true,
+                    on_slot: |()| {},
+                    "entries"
+                }
+            }
+        });
+        let dots = Buttons::of(&mut dom).named(DOTS);
+        assert!(!dioxus_ssr::render(&dom).contains(WHY), "the row keeps its two words");
+        click(&mut dom, dots);
+        assert!(dioxus_ssr::render(&dom).contains(&format!(">{WHY}<")));
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                CatalogDetailHead {
+                    kind: CatalogKind::Album,
+                    title: "Driftwood Codes",
+                    artist: "Static Harbor",
+                    slot: CatalogSlot::Failed,
+                    reason: WHY.to_string(),
+                    can_download: true,
+                    on_slot: |()| {},
+                    "entries"
+                }
+            }
+        });
+        dom.rebuild_in_place();
+        assert!(dioxus_ssr::render(&dom).contains(&format!(">{WHY}<")));
+    }
+
+    #[test]
+    fn without_a_folder_a_lost_song_offers_no_retry() {
+        let mut dom = VirtualDom::new(|| row(CatalogKind::Song, CatalogSlot::Failed, false));
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("Couldn’t download") && !html.contains("· Retry"), "{html}");
     }
 }

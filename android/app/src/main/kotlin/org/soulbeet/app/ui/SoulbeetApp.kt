@@ -143,6 +143,7 @@ import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.app.ui.screens.AddToPlaylistSheet
 import org.soulbeet.app.ui.screens.AlbumEditionsSheet
 import org.soulbeet.app.ui.screens.CatalogActions
+import org.soulbeet.app.ui.screens.CatalogPageSheet
 import org.soulbeet.app.ui.screens.ConnectDevicesSheet
 import org.soulbeet.app.ui.screens.ContainerDetailSheet
 import org.soulbeet.app.ui.screens.DirectSearchActions
@@ -160,9 +161,6 @@ import org.soulbeet.app.ui.screens.NotificationsInboxSheet
 import org.soulbeet.app.ui.screens.NowPlayingSheet
 import org.soulbeet.app.ui.screens.QueueActions
 import org.soulbeet.app.ui.screens.OnboardingScreen
-import org.soulbeet.app.ui.screens.RemoteAlbumDetailSheet
-import org.soulbeet.app.ui.screens.RemoteArtistDetailSheet
-import org.soulbeet.app.ui.screens.RemoteSongSheet
 import org.soulbeet.app.ui.screens.SearchMore
 import org.soulbeet.app.ui.screens.SearchScreen
 import org.soulbeet.app.ui.screens.SearchTopBar
@@ -369,7 +367,8 @@ private fun MainStudioShell(
             chooseSong = viewModel::openDownloadOptions,
             chooseAlbum = viewModel::openDownloadOptions,
             openSong = viewModel::openRemoteTrack,
-            openAlbum = viewModel::openRemoteAlbumHere,
+            chooseEdition = { viewModel.openAlbumEditions(it.id, it.title, it.artist) },
+            openAlbum = viewModel::openRemoteAlbum,
             openArtist = viewModel::openRemoteArtist,
             openArtistNamed = viewModel::openRemoteArtistNamed,
             viewTransfers = viewTransfers,
@@ -391,9 +390,7 @@ private fun MainStudioShell(
         state.albumDeletion != null ||
         state.albumEditions != null ||
         state.songRemoval != null ||
-        state.remoteAlbumDetail != null ||
-        state.remoteArtistDetail != null ||
-        state.remoteSongDetail != null ||
+        state.catalogPages.isNotEmpty() ||
         state.addToPlaylist != null ||
         state.selectedContainer != null ||
         state.selectedMixDetail != null ||
@@ -421,9 +418,7 @@ private fun MainStudioShell(
             state.albumEditions != null -> viewModel.dismissAlbumEditions()
             state.albumDeletion != null -> viewModel.dismissAlbumGuardSheet()
             state.songRemoval != null -> viewModel.dismissGuardSheet()
-            state.remoteSongDetail != null -> viewModel.closeRemoteTrack()
-            state.remoteAlbumDetail != null -> viewModel.closeRemoteAlbum()
-            state.remoteArtistDetail != null -> viewModel.closeRemoteArtist()
+            state.catalogPages.isNotEmpty() -> viewModel.closeCatalogPage()
             state.selectedContainer != null -> viewModel.closeContainerDetail()
             state.selectedMixDetail != null -> viewModel.closeMixDetail()
             state.showChangePasswordDialog -> if (!state.passwordChangeInFlight) viewModel.dismissChangePasswordDialog()
@@ -1093,48 +1088,19 @@ private fun MainStudioShell(
     val noticeInSheet = @Composable {
         PickNoticePopup(pickNotice, viewTransfers, viewModel.sourcePicks::dismissNotice)
     }
-    val remoteAlbum = state.remoteAlbumDetail
-    val remoteArtist = state.remoteArtistDetail
-    val remoteSong = state.remoteSongDetail
-    if (remoteSong != null) {
-        RemoteSongSheet(
-            song = remoteSong,
-            state = state,
-            actions = catalogActions,
-            onDismiss = viewModel::closeRemoteTrack,
-            onDismissNotice = viewModel::dismissNotice,
-            pickNotice = noticeInSheet,
-        )
-    } else if (remoteAlbum != null) {
-        RemoteAlbumDetailSheet(
-            detail = remoteAlbum,
-            state = state,
-            actions = catalogActions,
-            onDismiss = viewModel::closeRemoteAlbum,
-            onRetry = viewModel::retryRemoteAlbum,
-            onSettings = {
-                viewModel.closeRemoteAlbum()
-                viewModel.setShowSettingsSheet(true)
-            },
-            onDismissNotice = viewModel::dismissNotice,
-            onBackToArtist = if (remoteAlbum.returnToArtist != null) viewModel::closeRemoteAlbum else null,
-            pickNotice = noticeInSheet,
-        )
-    } else if (remoteArtist != null) {
-        RemoteArtistDetailSheet(
-            detail = remoteArtist,
-            state = state,
-            actions = catalogActions,
-            onDismiss = viewModel::closeRemoteArtist,
-            onRetry = viewModel::retryRemoteArtist,
-            onSettings = {
-                viewModel.closeRemoteArtist()
-                viewModel.setShowSettingsSheet(true)
-            },
-            onDismissNotice = viewModel::dismissNotice,
-            pickNotice = noticeInSheet,
-        )
-    }
+    CatalogPageSheet(
+        pages = state.catalogPages,
+        state = state,
+        actions = catalogActions,
+        onBack = viewModel::closeCatalogPage,
+        onRetry = viewModel::retryCatalogPage,
+        onSettings = {
+            viewModel.closeCatalogPages()
+            viewModel.setShowSettingsSheet(true)
+        },
+        onDismissNotice = viewModel::dismissNotice,
+        pickNotice = noticeInSheet,
+    )
 
     sourcePick?.let { shown ->
         DownloadOptionsSheet(

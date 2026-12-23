@@ -71,6 +71,21 @@ impl DownloadQuery {
         self
     }
 
+    /// The album this asks for when `picked` files are the whole of it.
+    pub fn whole_album(&self, picked: usize) -> Option<AskedAlbum> {
+        let album = self.album.as_ref()?;
+        // Without its songs nobody knows how many it has, but one file is rarely all of it.
+        let whole = match self.tracks.len() {
+            0 => picked > 1,
+            songs => picked >= songs,
+        };
+        let named = !album.artist.trim().is_empty() && !album.title.trim().is_empty();
+        (whole && named).then(|| AskedAlbum {
+            artist: album.artist.clone(),
+            title: album.title.clone(),
+        })
+    }
+
     pub fn backend(mut self, backend: impl Into<String>) -> Self {
         self.backend = Some(backend.into());
         self
@@ -462,6 +477,10 @@ pub struct DownloadProgress {
     /// Human-readable batch label (album name)
     #[serde(default)]
     pub batch_label: Option<String>,
+    /// The whole album this row was asked for with, as the catalog names it. The label is what its
+    /// source calls it. None for songs, and from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_album: Option<AskedAlbum>,
     /// Where the downloaded file sits on disk once known
     #[serde(default)]
     pub local_path: Option<String>,
@@ -515,6 +534,13 @@ pub struct DownloadProgress {
     /// The same for another look at the library.
     #[serde(skip)]
     pub check_sent: bool,
+}
+
+/// An album by the names the catalog gives it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskedAlbum {
+    pub artist: String,
+    pub title: String,
 }
 
 /// Whether Navidrome lists an imported row's file.
@@ -583,6 +609,7 @@ impl DownloadProgress {
             backend: None,
             batch_id: None,
             batch_label: None,
+            asked_album: None,
             local_path: None,
             import_output: None,
             retryable: false,
@@ -1759,6 +1786,63 @@ mod tests {
             RetryAdvice::SameSourceLater,
             "stopped",
         )
+    }
+
+    #[test]
+    fn a_row_says_which_album_it_was_asked_for_with_and_an_older_one_still_loads() {
+        let album = AskedAlbum {
+            artist: "Static Harbor".into(),
+            title: "Glass Atlas".into(),
+        };
+        let asked = DownloadProgress {
+            asked_album: Some(album.clone()),
+            ..row("a", Some("b1"), DownloadState::Queued)
+        };
+        let mut wire = serde_json::to_value(&asked).unwrap();
+        assert_eq!(
+            serde_json::from_value::<DownloadProgress>(wire.clone()).unwrap(),
+            asked
+        );
+        wire.as_object_mut().unwrap().remove("asked_album").unwrap();
+        let older: DownloadProgress = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(older.asked_album, None);
+        assert_eq!(serde_json::to_value(&older).unwrap(), wire);
+    }
+
+    #[test]
+    fn only_all_songs_of_an_album_are_the_album() {
+        let track = |title: &str| Track {
+            id: title.into(),
+            title: title.into(),
+            artist: "Static Harbor".into(),
+            album_id: None,
+            album_title: None,
+            release_date: None,
+            duration: None,
+            mbid: None,
+            release_mbid: None,
+        };
+        let album = |title: &str| Album {
+            id: "a1".into(),
+            title: title.into(),
+            artist: "Static Harbor".into(),
+            release_date: None,
+            mbid: None,
+            cover_url: None,
+            release_types: None,
+            first_release_date: None,
+        };
+        let known = DownloadQuery::new(vec![track("One"), track("Two")]).album(album("Glass Atlas"));
+        let named = |album: Option<AskedAlbum>| album.map(|album| (album.artist, album.title));
+        let whole = Some(("Static Harbor".to_string(), "Glass Atlas".to_string()));
+        assert_eq!(named(known.whole_album(2)), whole);
+        assert_eq!(named(known.whole_album(1)), None);
+        let unknown = DownloadQuery::new(vec![]).album(album("Glass Atlas"));
+        assert_eq!(named(unknown.whole_album(2)), whole);
+        assert_eq!(named(unknown.whole_album(1)), None);
+        assert_eq!(named(DownloadQuery::new(vec![track("One")]).whole_album(1)), None);
+        let nameless = DownloadQuery::new(vec![]).album(album(" "));
+        assert_eq!(named(nameless.whole_album(9)), None);
     }
 
     #[test]

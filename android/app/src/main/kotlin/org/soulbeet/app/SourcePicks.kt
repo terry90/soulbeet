@@ -163,8 +163,8 @@ internal fun AppUiState.downloading(of: SourcePickFor, songs: FfiPickQueued): Ap
         is FfiPickTarget.Album -> copy(
             albumDownloadStates = albumDownloadStates + (
                 of.key to AlbumDownloadState.InFlight(
-                    stageLabel = "Downloading…",
                     trackedTransferKeys = songs.transfers.toSet(),
+                    hasFiles = true,
                     albumTitle = target.title,
                     artist = target.artist,
                     albumId = target.id,
@@ -174,13 +174,14 @@ internal fun AppUiState.downloading(of: SourcePickFor, songs: FfiPickQueued): Ap
         is FfiPickTarget.Song -> copy(
             trackAcquireStates = trackAcquireStates + (
                 of.key to TrackAcquireState.InFlight(
-                    stageLabel = "Downloading…",
                     trackedTransferKeys = songs.transfers.toSet(),
+                    hasFiles = true,
                     artist = target.artist,
                     title = target.title,
                     album = target.album,
                     recordingMbid = target.recordingMbid,
                     durationSecs = target.seconds?.toLong(),
+                    plays = null,
                 )
                 ),
         )

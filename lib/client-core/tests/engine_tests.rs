@@ -349,7 +349,8 @@ async fn handle_remote_search(
                 cover_url: Some("https://cdn.example.com/ram.jpg".to_string()),
                 mbid: Some("mb-al-ram".to_string()),
                 release_types: Some(vec!["Album".to_string()]),
-                track_count: Some(13),
+                // As many as the library has of it.
+                track_count: Some(2),
                 provider,
             },
             CatalogAlbum {

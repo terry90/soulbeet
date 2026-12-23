@@ -1010,6 +1010,9 @@
     <string name="errors_code_rate_limited">Too many requests. Please wait a moment and try again.</string>
     <string name="errors_code_scan_failed">Navidrome library scan failed.</string>
     <string name="errors_code_search_lost">The active search was lost on the backend. Run the search again.</string>
+    <string name="errors_code_search_no_results">No matching files were found.</string>
+    <string name="errors_code_search_rate_limited">Search is temporarily rate-limited. Wait a moment and retry.</string>
+    <string name="errors_code_search_timeout">The search timed out before finishing.</string>
     <string name="errors_code_settings_unreadable">Soulbeet could not read its settings database.</string>
     <string name="errors_code_slskd_too_old">Your slskd version is too old. Please upgrade slskd.</string>
     <string name="errors_code_unknown_handle">The requested item reference is unknown.</string>
@@ -1090,6 +1093,8 @@
     <string name="modal_select_all">Select all</string>
     <string name="modal_undo">Undo</string>
     <string name="nav_more">More</string>
+    <string name="nav_more_waiting">More: %1$s</string>
+    <string name="nav_more_waiting_both">More: %1$s, %2$s</string>
     <string name="player_add_to_up_next">Add to up next</string>
     <string name="player_available_offline">Available offline</string>
     <string name="player_clear_up_next">Clear up next</string>
@@ -1250,6 +1255,7 @@
         <item quantity="one">Track is already downloading</item>
         <item quantity="other">%1$d tracks are already downloading</item>
     </plurals>
+    <string name="search_already_in_library">%1$s is already in your library</string>
     <string name="search_back_to_search">Direct search, back to search</string>
     <string name="search_bar_aria">Search music</string>
     <string name="search_best_match">Best match</string>
@@ -1276,7 +1282,9 @@
     <string name="search_catalog_too_long">Catalog took too long</string>
     <string name="search_checking_folder">Checking…</string>
     <string name="search_choose_a_source">Choose a source</string>
+    <string name="search_choose_edition_aria">Choose album edition</string>
     <string name="search_choose_other_source">Choose another source</string>
+    <string name="search_choose_source_named">Choose a source for %1$s</string>
     <string name="search_clear_search">Clear search</string>
     <plurals name="search_coverage_of_tracks">
         <item quantity="one">%2$s/%1$d track</item>
@@ -1284,7 +1292,9 @@
     </plurals>
     <string name="search_dc_rate_note">Direct Connect searches run one at a time (~20‑30s)</string>
     <string name="search_desktop_downloading">Downloading…</string>
+    <string name="search_desktop_eps">EPs</string>
     <string name="search_desktop_return_default">Return to default catalog</string>
+    <string name="search_desktop_singles">Singles</string>
     <string name="search_direct_empty_body">Type an artist, album, song or file name above, then choose what to look for.</string>
     <string name="search_direct_empty_title">Search your sources directly</string>
     <string name="search_direct_failed">Couldn’t reach the sources</string>
@@ -1304,6 +1314,7 @@
     <string name="search_download_play">Download &amp; play</string>
     <string name="search_download_play_song">Download and play %1$s</string>
     <string name="search_downloading_named">Downloading %1$s</string>
+    <string name="search_downloading_named_percent">Downloading %1$s, %2$s%%</string>
     <string name="search_editions_btn">Editions</string>
     <string name="search_filter_all">All</string>
     <string name="search_filters">Filters</string>
@@ -1344,6 +1355,7 @@
     <string name="search_no_source_on">No source is switched on</string>
     <string name="search_no_source_on_admin">Switch one on in the settings.</string>
     <string name="search_no_source_on_detail">An admin can switch one on in the server’s settings.</string>
+    <string name="search_not_downloaded_named">Couldn’t download %1$s</string>
     <string name="search_other_artists_named">Other artists named %1$s</string>
     <plurals name="search_others_queued">
         <item quantity="one">The other song is queued.</item>
@@ -1358,6 +1370,7 @@
         <item quantity="one">Queued \"%2$s\" (%1$d track) for download</item>
         <item quantity="other">Queued \"%2$s\" (%1$d tracks) for download</item>
     </plurals>
+    <string name="search_queued_item_download">Queued \"%1$s\" for download</string>
     <plurals name="search_queued_n_download">
         <item quantity="one">Queued %1$d track for download</item>
         <item quantity="other">Queued %1$d tracks for download</item>
@@ -1395,6 +1408,14 @@
         <item quantity="one">Try again in %1$d second.</item>
         <item quantity="other">Try again in %1$d seconds.</item>
     </plurals>
+    <string name="search_release_album">Album</string>
+    <string name="search_release_compilation">Compilation</string>
+    <string name="search_release_ep">EP</string>
+    <string name="search_release_live">Live</string>
+    <string name="search_release_remix">Remix</string>
+    <string name="search_release_single">Single</string>
+    <string name="search_release_soundtrack">Soundtrack</string>
+    <string name="search_releases_incomplete">Not all are listed</string>
     <plurals name="search_result_needs_source">
         <item quantity="one">%2$s queued, %1$d needs a source</item>
         <item quantity="other">%2$s queued, %1$d need a source</item>
@@ -1421,6 +1442,7 @@
         <item quantity="other">%1$d not sent</item>
     </plurals>
     <string name="search_retry_n">Retry %1$s</string>
+    <string name="search_retry_named">Retry %1$s</string>
     <string name="search_scope_files">Files / Tracks</string>
     <string name="search_scope_folders">Folders / Albums</string>
     <string name="search_searching">Searching…</string>

@@ -22,6 +22,7 @@ use shared::search_norm::{
     album_dedup_key, base_song_title_key, canonical_artist_key, classify_track_variant,
     fold_search_text, track_dedup_key, TrackVariantKind,
 };
+use shared::standing::{has_whole_album, OnItsWay};
 use soulbeet_i18n::use_i18n;
 use ui::{
     bare_album, catalog_page, friendly_error, use_album_asks, use_catalog_search,
@@ -35,7 +36,7 @@ use ui::{
 use crate::auth::use_auth;
 use crate::catalog::catalog_miss;
 use crate::navidrome_web::{
-    fetch_album_tracks, search_navidrome, NavidromeSearchHits, SubsonicAlbumSummary,
+    fetch_album_tracks, find_albums, search_navidrome, NavidromeSearchHits, SubsonicAlbumSummary,
 };
 use crate::source_picks::SourcePicks;
 use crate::web_player::{acquire_key, use_studio};
@@ -219,6 +220,8 @@ struct EditionsModalState {
 struct Page {
     /// Which answer belongs to it.
     request: u64,
+    /// The row that gets the focus back.
+    opened_by: String,
     miss: Option<PageMiss>,
     shows: PageOf,
 }
@@ -349,18 +352,22 @@ impl LocalTrackIndex {
     }
 }
 
-fn build_local_album_index(albums: &[SubsonicAlbumSummary]) -> HashSet<(String, String)> {
-    albums
-        .iter()
-        .map(|a| album_dedup_key(&a.artist, &a.name))
-        .collect()
+/// How many songs the library has of each album.
+fn build_local_album_index(albums: &[SubsonicAlbumSummary]) -> HashMap<(String, String), u32> {
+    let mut index = HashMap::new();
+    for album in albums {
+        let songs = index.entry(album_dedup_key(&album.artist, &album.name)).or_default();
+        *songs = album.song_count.max(*songs);
+    }
+    index
 }
 
 fn is_remote_album_owned(
     album: &CatalogAlbum,
-    local_album_keys: &HashSet<(String, String)>,
+    local_albums: &HashMap<(String, String), u32>,
 ) -> bool {
-    local_album_keys.contains(&album_dedup_key(&album.artist, &album.title))
+    let songs = local_albums.get(&album_dedup_key(&album.artist, &album.title));
+    has_whole_album(songs.copied().unwrap_or(0), album.track_count)
 }
 
 fn matches_triage_query(query: &str, artist: &str, title: &str, album: &str) -> bool {
@@ -405,6 +412,30 @@ fn parse_duration_secs(raw: Option<&str>) -> Option<u32> {
         ),
         _ => None,
     }
+}
+
+/// The library comes above the catalog. When it is late, the first row in view keeps its place, so
+/// that no finger lands on another one.
+async fn hold_first_row() {
+    let held = document::eval(
+        "const panel = document.querySelector('[role=tabpanel][id^=search-]'); \
+        const rows = [...(panel?.querySelectorAll('[role=listitem]') ?? [])]; \
+        const row = rows.find((row) => row.getBoundingClientRect().top >= 64); \
+        if (row) { \
+            const top = row.getBoundingClientRect().top; \
+            let box = row.parentElement; \
+            while (box && !(/auto|scroll/.test(getComputedStyle(box).overflowY) && box.scrollHeight > box.clientHeight)) box = box.parentElement; \
+            box ??= document.scrollingElement; \
+            const watch = new MutationObserver(() => { \
+                const by = row.isConnected ? row.getBoundingClientRect().top - top : 0; \
+                if (by) { watch.disconnect(); box.scrollTop += by; } \
+            }); \
+            watch.observe(panel, { childList: true, subtree: true }); \
+            setTimeout(() => watch.disconnect(), 1000); \
+        } \
+        return true;",
+    );
+    let _ = held.await;
 }
 
 async fn sleep_ms(ms: u32) {
@@ -468,7 +499,6 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
     let mut enabled_backends = use_signal::<Vec<BackendMeta>>(Vec::new);
     let folder = use_folder_answer();
     let albums = use_album_asks();
-    let mut opened_by = use_signal(|| None::<String>);
     let mut returned = use_signal(|| None::<String>);
     let mut pressed = use_hook(|| CopyValue::new(None::<String>));
 
@@ -562,6 +592,10 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
             sleep_ms(delay).await;
         }
         let hits = search_navidrome(&lookup.session, &lookup.query).await;
+        // A listener who asked again looks at the line that answers, not at the first row.
+        if !*asks_library_again.peek() {
+            hold_first_row().await;
+        }
         library_missed.set(hits.is_err().then(|| lookup.clone()));
         asks_library_again.set(false);
         found.set(Some((lookup, hits.unwrap_or_default())));
@@ -677,13 +711,16 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
             _ => {}
         }
         let incoming_q = left_open.unwrap_or(incoming_q);
-        close_detail();
-
         let next_tab = incoming_q
             .tab
             .as_deref()
             .and_then(SearchFilter::from_slug)
             .unwrap_or(SearchFilter::All);
+        // The way to Direct search and back names the same search, and its pages stay.
+        let words = incoming_q.q.as_deref().unwrap_or_default().trim();
+        if words != search.peek().trim() || next_tab != *filter_tab.peek() {
+            close_detail();
+        }
         if *filter_tab.peek() != next_tab {
             filter_tab.set(next_tab);
         }
@@ -803,14 +840,10 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         });
     });
     let mut open_page = move |shows: PageOf, row: String, known: bool| {
-        // The row that opened a page gets the focus back when the page is left with Back.
-        let row = pressed.take().unwrap_or(row);
-        if pages.peek().is_empty() {
-            opened_by.set(Some(row));
-        }
         let request = detail_requests.begin();
         pages.write().push(Page {
             request,
+            opened_by: pressed.take().unwrap_or(row),
             miss: None,
             shows,
         });
@@ -851,13 +884,13 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
     });
     let go_back = use_callback(move |()| {
         close_editions();
-        if pages.peek().len() == 1 {
-            returned.set(opened_by.peek().clone());
-        }
-        pages.write().pop();
+        let left = pages.write().pop();
+        returned.set(left.map(|page| page.opened_by));
     });
+    // It has the focus once the page below is drawn, and no row takes it later.
     use_effect(move || {
-        if pages.read().is_empty() && returned.peek().is_some() {
+        pages.read();
+        if returned.peek().is_some() {
             returned.set(None);
         }
     });
@@ -913,15 +946,19 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         });
     });
 
+    let on_its_way = use_memo(move || OnItsWay::of(studio.downloads.read().values()));
     let album_state = move |album: &CatalogAlbum| {
-        let downloads = studio.downloads.read();
-        albums.state(album, downloads.values())
+        let known = album_cache.read();
+        let songs = known.get(&album.id).map(|detail| detail.tracks.as_slice());
+        albums.state(album, songs.unwrap_or_default(), &on_its_way.read())
     };
     let download_album = use_callback(move |album: CatalogAlbum| {
-        // It may be on its way without having been asked for here.
-        let running = matches!(album_state(&album).0, CatalogSlot::Getting { .. });
-        if !running && folder.peek() == FolderCheck::Ready {
-            albums.get(album);
+        match album_state(&album).slot {
+            // It may be on its way without having been asked for here.
+            CatalogSlot::Getting { .. } => {}
+            CatalogSlot::InTransfers { .. } => studio.open_downloads_drawer(),
+            _ if folder.peek() == FolderCheck::Ready => albums.get(album),
+            _ => {}
         }
     });
 
@@ -958,10 +995,11 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         let choice = player.music_choice();
         spawn(async move {
             let wanted = album_dedup_key(&album.artist, &album.title);
-            let query = format!("{} {}", album.artist, album.title);
-            let hits = search_navidrome(&info, &query).await.unwrap_or_default();
-            let owned = (hits.albums.into_iter())
-                .find(|owned| album_dedup_key(&owned.artist, &owned.name) == wanted);
+            let found = find_albums(&info, &wanted.1).await.unwrap_or_default();
+            // The one with the most songs, when there are more editions of it.
+            let owned = (found.into_iter())
+                .filter(|owned| album_dedup_key(&owned.artist, &owned.name) == wanted)
+                .max_by_key(|owned| owned.song_count);
             match owned {
                 Some(owned) if player.music_choice() == choice => play_local_album.call(owned.id),
                 Some(_) => {}
@@ -976,13 +1014,12 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
     };
     let song_state = move |track: &CatalogTrack| {
         let (states, key) = (studio.acquire_states.read(), song_key(track));
-        let asked = states.get(&key);
-        if asked.is_none() && studio.acquired_songs.read().contains_key(&key) {
-            return (CatalogSlot::Ready, None);
-        }
-        let asked = asked.map(|state| (&state.badge, state.job_id.as_deref()));
-        let downloads = studio.downloads.read();
-        ui::song_state(asked, downloads.values(), &track.artist, &track.title)
+        let asked = states.get(&key).map(|state| (&state.badge, state.job_id.as_deref()));
+        let has_come = studio.acquired_songs.read().contains_key(&key);
+        let mut state = ui::song_state(&on_its_way.read(), asked, has_come, track);
+        // Transfers shows the requests of this page as well.
+        state.listed |= asked.is_some();
+        state
     };
     let get_song = use_callback(move |(track, play): (CatalogTrack, bool)| {
         let request = build_acquire_request(&track, play);
@@ -993,7 +1030,8 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         album_state: use_callback(move |album| album_state(&album)),
         press_song: use_callback(move |track: CatalogTrack| {
             let key = song_key(&track);
-            match song_state(&track).0 {
+            match song_state(&track).slot {
+                CatalogSlot::InTransfers { .. } => studio.open_downloads_drawer(),
                 CatalogSlot::Choose => studio.open_acquire_picker(&key),
                 CatalogSlot::Failed => studio.retry_acquire(auth, player, &key),
                 CatalogSlot::Ready => {
@@ -1006,7 +1044,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
             }
         }),
         press_album: use_callback(move |album: CatalogAlbum| {
-            match (album_state(&album).0, albums.found(&album.id)) {
+            match (album_state(&album).slot, albums.found(&album.id)) {
                 (CatalogSlot::Ready, _) => play_catalog_album.call(album),
                 (CatalogSlot::Choose, Some((search_id, found))) => {
                     let query = DownloadQuery::new(vec![]).album(album.to_album());
@@ -1022,6 +1060,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         open_artist: open_catalog_artist,
         editions: Some(open_editions_picker),
         sources: open_source_picker,
+        look_up: use_callback(move |(artist, title)| albums.look_up(artist, title)),
         view_transfers: use_callback(move |()| studio.open_downloads_drawer()),
         open_settings: use_callback(move |()| {
             nav.push(Route::settings("library", None));
@@ -1040,7 +1079,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
     });
     // Direct search opens with the same words, and searches only when it is told to.
     let choose_source = use_callback(move |()| {
-        close_detail();
+        close_editions();
         direct.close();
         direct_mode.set(true);
         let words = search.peek().trim().to_string();
@@ -1231,7 +1270,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                     aria_labelledby: "search-{active_filter.as_slug()}-tab",
                     class: "pt-[20px] sm:pt-[24px] space-y-[24px] sm:space-y-[32px]",
                     match page {
-                        Some(Page { request, miss, shows }) => rsx! {
+                        Some(Page { request, miss, shows, .. }) => rsx! {
                             match shows {
                                 PageOf::Artist { name, catalog, .. } => rsx! {
                                     CatalogArtistPage {
@@ -1314,6 +1353,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                     error: modal.error,
                     on_select: move |edition: AlbumEdition| {
                         close_editions();
+                        pressed.set(Some(modal.album.id.clone()));
                         let album = bare_album(
                             edition.id,
                             edition.title,
@@ -1530,7 +1570,7 @@ mod tests {
             cover_art_url: None,
         }];
         let keys = build_local_album_index(&local);
-        let remote = CatalogAlbum {
+        let mut remote = CatalogAlbum {
             id: "deezer:album:123".into(),
             title: "Agents of Fortune (Deluxe Edition)".into(),
             artist: "Blue Öyster Cult".into(),
@@ -1540,10 +1580,15 @@ mod tests {
             cover_url: None,
             mbid: None,
             release_types: Some(vec!["Album".into()]),
-            track_count: Some(14),
+            track_count: Some(10),
             provider: CatalogProvider::Deezer,
         };
         assert!(is_remote_album_owned(&remote, &keys));
+        remote.track_count = None;
+        assert!(is_remote_album_owned(&remote, &keys));
+        // Four songs of it are not in the library.
+        remote.track_count = Some(14);
+        assert!(!is_remote_album_owned(&remote, &keys));
     }
 
     #[test]

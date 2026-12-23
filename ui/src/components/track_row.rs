@@ -1,6 +1,6 @@
 use dioxus::prelude::*;
 use shared::download::AcquireAndPlayStage;
-use shared::transfers::{SongStatus, TransferProblem};
+use shared::transfers::SongStatus;
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 
 use super::album_row::{use_row_presses, AlbumHeart, AlbumRow, ALBUM_ROW_BUTTON};
@@ -104,7 +104,7 @@ impl AcquireStageBadge {
                 message: Some(t.track_row_ambiguous_match().to_string()),
             }),
             AcquireAndPlayStage::Failed { failure } => Some(Self::Failed {
-                message: Some(crate::problem_text(t, TransferProblem::of(failure)).to_string()),
+                message: Some(crate::download_failure(failure, t).to_string()),
             }),
             AcquireAndPlayStage::Ready { .. } => None,
         }

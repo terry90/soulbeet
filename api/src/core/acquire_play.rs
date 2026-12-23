@@ -444,6 +444,7 @@ async fn try_enqueue_picked(
     let fresh = NewBatch {
         batch_id: batch_id.to_string(),
         label: format!("{artist} - {title}"),
+        album: None,
         backend: routed_id.clone(),
         target,
         import_mode: ImportMode::Singleton,

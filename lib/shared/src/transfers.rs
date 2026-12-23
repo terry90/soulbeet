@@ -793,16 +793,7 @@ impl TransferCard {
 
     /// How much of it is downloaded, without the songs that were cancelled.
     pub fn percent(&self) -> u8 {
-        let shares: Vec<f64> = (self.rows.iter())
-            .filter_map(|row| match row.state {
-                DownloadState::Cancelled => None,
-                DownloadState::Queued | DownloadState::InProgress | DownloadState::Failed(_) => {
-                    Some(row.percent.clamp(0.0, 100.0))
-                }
-                _ => Some(100.0),
-            })
-            .collect();
-        whole_percent(shares.iter().sum::<f64>() / shares.len().max(1) as f64)
+        percent_of(&self.rows)
     }
 
     /// The songs whose download can still be stopped.
@@ -854,6 +845,20 @@ impl TransferCard {
 /// Whether the song is still on its way for the first time, which the badges count.
 pub fn is_active(row: &DownloadProgress) -> bool {
     row.in_flight() && !row.is_missed()
+}
+
+/// How much of `rows` is downloaded, without the songs that were cancelled.
+pub(crate) fn percent_of<'a>(rows: impl IntoIterator<Item = &'a DownloadProgress>) -> u8 {
+    let shares: Vec<f64> = (rows.into_iter())
+        .filter_map(|row| match row.state {
+            DownloadState::Cancelled => None,
+            DownloadState::Queued | DownloadState::InProgress | DownloadState::Failed(_) => {
+                Some(row.percent.clamp(0.0, 100.0))
+            }
+            _ => Some(100.0),
+        })
+        .collect();
+    whole_percent(shares.iter().sum::<f64>() / shares.len().max(1) as f64)
 }
 
 /// Whether the row's download can still be stopped.
@@ -911,10 +916,10 @@ pub fn history_items(cards: &[TransferCard]) -> Vec<String> {
 }
 
 /// The songs on the list, to find those a catalog names.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ListedSongs(Vec<ListedSong>);
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct ListedSong {
     status: SongStatus,
     /// What its title can be, since a file name can say more than the title.

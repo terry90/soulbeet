@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -555,7 +556,8 @@ fun CompactStarBadge(
  *
  * Uses a centered fixed-width (`24.dp`) tabular-mono slot instead of `TextAlign.End` so single-,
  * double-, and triple-digit numbers sit optically centered when paired with matching row start
- * padding and gap (e.g. `8.dp` start padding + `8.dp` spacer).
+ * padding and gap (e.g. `8.dp` start padding + `8.dp` spacer). With `TextAlign.Start` they begin on
+ * the line of the cover and the headings above them.
  */
 @Composable
 fun TrackIndexCell(
@@ -1150,11 +1152,13 @@ internal fun SheetList(
     contentKey: Any? = Unit,
     undoNotice: UndoNotice? = null,
     onUndo: (key: String) -> Unit = {},
+    /** Kept by whoever shows the sheet again where it was. */
+    place: LazyListState? = null,
     content: LazyListScope.() -> Unit,
 ) {
     SheetContent {
         // Keep the position across refreshes, but start a different album or playlist at its heading.
-        val listState = key(contentKey) { rememberLazyListState() }
+        val listState = place ?: key(contentKey) { rememberLazyListState() }
         Box {
             LazyColumn(
                 state = listState,

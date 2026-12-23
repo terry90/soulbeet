@@ -11,6 +11,7 @@ import {
   downloadAlbumRow,
   downloadOptions,
   downloadSource,
+  expectNotDownloaded,
   freshSession,
   openDownloadsPanel,
   openLibraryTab,
@@ -161,7 +162,7 @@ test('a user who never takes lossy files is not offered them', async ({ context,
 
   // Soulseek has no peer for it, and YouTube Music is not asked.
   const card = catalogRow(page, semaphoreGardens.title);
-  await expect(card.getByTitle('No matching files were found.')).toBeVisible({ timeout: 90_000 });
+  await expectNotDownloaded(card, 'No matching files were found.');
   await expect(page.getByText(`Lossy, from ${YOUTUBE}`)).toHaveCount(0);
 });
 
@@ -171,7 +172,7 @@ test('a rate limit from YouTube shows on the status line', async ({ context, pag
   // YouTube Music answers the search for this album with a rate limit.
   await autoDownload(page, rateLimitedRelease.title);
   const card = catalogRow(page, rateLimitedRelease.title);
-  await expect(card.getByTitle('No matching files were found.')).toBeVisible({ timeout: 90_000 });
+  await expectNotDownloaded(card, 'No matching files were found.');
 
   await openServiceStatus(page);
   await expect(

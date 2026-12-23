@@ -903,6 +903,9 @@
   .mb-\[8px\] {
     margin-bottom: 8px;
   }
+  .mb-\[9px\] {
+    margin-bottom: 9px;
+  }
   .mb-\[12px\] {
     margin-bottom: 12px;
   }
@@ -3714,6 +3717,9 @@
   .pt-\[2\.5px\] {
     padding-top: 2.5px;
   }
+  .pt-\[2px\] {
+    padding-top: 2px;
+  }
   .pt-\[4px\] {
     padding-top: 4px;
   }
@@ -5118,6 +5124,9 @@
   :is(:where(.group\/menu)[data-form="sheet"] .group-data-\[form\=sheet\]\/menu\:block) {
     display: block;
   }
+  :is(:where(.group\/menu)[data-form="sheet"] .group-data-\[form\=sheet\]\/menu\:hidden) {
+    display: none;
+  }
   :is(:where(.group\/menu)[data-form="sheet"] .group-data-\[form\=sheet\]\/menu\:inline-flex) {
     display: inline-flex;
   }
@@ -5344,12 +5353,6 @@
   }
   .empty\:hidden:empty {
     display: none;
-  }
-  .focus-within\:border-beet-accent\/60:focus-within {
-    border-color: color-mix(in srgb, #ff00ff 60%, transparent);
-    @supports (color: color-mix(in lab, red, red)) {
-      border-color: color-mix(in oklab, var(--color-beet-accent) 60%, transparent);
-    }
   }
   .focus-within\:border-beet-leaf-solid:focus-within {
     border-color: var(--color-beet-leaf-solid);

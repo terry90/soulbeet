@@ -88,14 +88,16 @@ impl Reader {
     }
 
     fn listen(&mut self) -> Vec<String> {
-        const REGION: &str = "<div role=\"status\" class=\"sr-only\">";
+        const REGION: &str = "<div role=\"status\" class=\"sr-only\" data-says=\"search\">";
+        const DOWNLOADS: &str = "role=\"status\" class=\"sr-only\" data-says=\"downloads\"";
         loop {
             self.dom.render_immediate(&mut dioxus::core::NoOpMutations);
             let html = render(&self.dom);
             let (_, region) = html.split_once(REGION).expect("a region from the start on");
             let (says, rest) = region.split_once("</div>").unwrap();
             assert!(
-                !rest.contains("role=\"status\"") && !html.contains("role=\"alert\""),
+                !rest.replace(DOWNLOADS, "").contains("role=\"status\"")
+                    && !html.contains("role=\"alert\""),
                 "{html}"
             );
             if says != self.region {

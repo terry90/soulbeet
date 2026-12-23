@@ -11,6 +11,7 @@ import {
   downloadSource,
   downloadsPanel,
   downloadTrackRow,
+  expectNotDownloaded,
   freshSession,
   letDoubleTapPass,
   openDownloadsPanel,
@@ -279,8 +280,7 @@ test('reports a failed search when slskd is unreachable', async ({ context, page
   const row = catalogRow(page, 'Undertow');
   await downloadTrackRow(row);
 
-  // The row says that it failed, with the reason as its tooltip.
-  await expect(row.getByTitle('The download did not finish')).toBeVisible({ timeout: 90_000 });
+  await expectNotDownloaded(row, 'Could not reach the download backend.');
 });
 
 test('cancels a transfer stuck in the remote queue', async ({ context, page }) => {

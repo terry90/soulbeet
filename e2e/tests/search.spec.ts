@@ -3,7 +3,7 @@
 // filtering, album tracklists, artist discographies, deep-catalog switch) and
 // automatic MusicBrainz fallback.
 
-import type { Locator, Page } from '@playwright/test';
+import type { Locator, Page, WebSocketRoute } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 import {
   catalogRow,
@@ -303,6 +303,8 @@ test('looking around downloads nothing, and every way to get a song asks once', 
   for (const name of ['Download & play', 'Download only']) {
     await expect(page.getByRole('menuitem', { name })).toBeDisabled();
   }
+  // Transfers shows the request while its source is looked for.
+  await expect(page.getByRole('menuitem', { name: 'View transfer' })).toBeVisible();
   expect(asked).toEqual(['/api/acquire-and-play']);
   expect(request).toMatchObject({ req: { play_now: true } });
 });
@@ -326,6 +328,230 @@ test('Download only asks once and starts no music', async ({ context, page }) =>
   await expect(row).toContainText('Downloading…');
   expect(asked).toEqual(['/api/acquire-and-play']);
   expect(request).toMatchObject({ req: { prefer_fast: false, play_now: false } });
+});
+
+type Row = Record<string, unknown> & { item: string };
+
+const song = (title: string, over: Record<string, unknown> = {}) => ({
+  id: `deezer:track:${title}`, title, artist: 'Static Harbor', artist_id: 'deezer:artist:1',
+  album_id: 'deezer:album:1', album_title: 'Driftwood Codes', duration_secs: 245, provider: 'deezer', ...over,
+});
+const record = (title: string, over: Record<string, unknown> = {}) => ({
+  id: `deezer:album:${title}`, title, artist: 'Static Harbor', artist_id: 'deezer:artist:1',
+  release_date: '2019-05-10', release_types: ['Album'], track_count: 3, provider: 'deezer', ...over,
+});
+
+/** The catalog answers with exactly this. */
+async function answerCatalog(page: Page, found: { tracks?: object[]; albums?: object[] }) {
+  await page.route('**/api/metadata/search/unified', (route) =>
+    route.fulfill({ json: { query: 'tidal', provider: 'deezer', tracks: [], albums: [], artists: [], ...found } }));
+}
+
+/** The transfers are what a test says they are. `drop` ends the connection, and the app makes a new one. */
+async function answerTransfers(page: Page) {
+  const open = new Set<WebSocketRoute>();
+  const list = { rows: [] as Row[], connections: 0 };
+  await page.routeWebSocket(/\/api\/downloads\/updates/, (socket) => {
+    open.add(socket);
+    list.connections += 1;
+    socket.onClose(() => open.delete(socket));
+    setTimeout(() => socket.send(Buffer.from(JSON.stringify({ Snapshot: list.rows }))), 50);
+  });
+  return Object.assign(list, {
+    say: (event: object) => open.forEach((socket) => socket.send(Buffer.from(JSON.stringify(event)))),
+    drop: async () => {
+      const before = list.connections;
+      const sockets = [...open];
+      open.clear();
+      await Promise.all(sockets.map((socket) => socket.close()));
+      await expect.poll(() => list.connections, { timeout: 45_000 }).toBeGreaterThan(before);
+    },
+  });
+}
+
+const file = (item: string, over: Record<string, unknown> = {}): Row => ({
+  id: item, source: 'peer', item, size: 100, transferred: 42, state: 'InProgress', percent: 42, speed: 0, error: null,
+  backend: 'slskd', batch_id: null, batch_label: null, index: null, ...over,
+});
+
+/** The same row on the way, by the name of its button. */
+const isComing = (row: Locator) => row.getByRole('button', { name: /^Downloading / });
+
+test('a download marks the song and the album with its whole name and no other', async ({ context, page }) => {
+  const transfers = await answerTransfers(page);
+  transfers.rows = [
+    file('Music\\Static Harbor\\Glass Atlas\\01 - Northern Line.flac'),
+    file('new\\01 Undertow.flac', {
+      batch_id: 'b1', batch_label: 'Hollow Pines - Greatest Hits',
+      asked_album: { artist: 'Hollow Pines', title: 'Greatest Hits' },
+    }),
+  ];
+  await answerCatalog(page, {
+    tracks: [song('Northern Line'), song('Northern Line (Live)'), song('Glass Atlas')],
+    albums: [record('Greatest Hits'), record('Greatest Hits', { id: 'deezer:album:2', artist: 'Hollow Pines' })],
+  });
+  await freshSession(context, page, 'search-names');
+  const asked = countDownloads(page);
+  await performSearch(page, 'northern line', 'ALL');
+  const rows = catalogSection(page).getByRole('listitem');
+  await expect(isComing(rows.nth(0))).toHaveAccessibleName('Downloading Northern Line, 42%');
+  for (const free of [1, 2]) await expect(isComing(rows.nth(free))).toHaveCount(0);
+  const [other, asksFor] = [rows.filter({ hasText: 'Static Harbor' }).last(), rows.last()];
+  await expect(isComing(asksFor)).toHaveAccessibleName('Downloading Greatest Hits, 42%');
+  await expect(other.getByRole('button', { name: 'Download Greatest Hits' })).toBeEnabled();
+  // Asked for on another device, so it is not asked for again.
+  await isComing(asksFor).click({ force: true });
+  expect(asked).toEqual([]);
+});
+
+test('an album whose last message was lost is free after the connection came back', async ({ context, page }) => {
+  const transfers = await answerTransfers(page);
+  await answerCatalog(page, { albums: [record('Driftwood Codes')] });
+  await page.route('**/api/auto-download', (route) => route.fulfill({ json: { Accepted: { batch_id: 'batch-1' } } }));
+  await freshSession(context, page, 'search-lost');
+  const asked = countDownloads(page);
+  await performSearch(page, 'driftwood', 'ALL');
+  const row = catalogRow(page, 'Driftwood Codes');
+  const arrow = row.getByRole('button', { name: 'Download Driftwood Codes' });
+  await arrow.click();
+  await expect(isComing(row)).toBeVisible();
+  expect(asked).toHaveLength(1);
+
+  // The server said that it failed while nobody listened.
+  await transfers.drop();
+  await expect(arrow).toBeVisible({ timeout: 15_000 });
+  await arrow.click();
+  await expect(isComing(row)).toBeVisible();
+  expect(asked).toHaveLength(2);
+
+  // This time its files are among the transfers.
+  const album = { batch_id: 'batch-1', batch_label: 'Driftwood Codes' };
+  transfers.rows = [file('new\\01 Tidal Memory.flac', album), file('new\\02 Undertow.flac', { ...album, percent: 0 })];
+  await transfers.drop();
+  await expect(isComing(row)).toHaveAccessibleName('Downloading Driftwood Codes, 21%');
+  transfers.rows = transfers.rows.map((one) => ({ ...one, state: 'ImportSkipped', percent: 100 }));
+  transfers.say({ Progress: transfers.rows });
+  await expect(row).toContainText('Couldn’t download');
+  await row.getByRole('button', { name: /^More options for / }).click();
+  await expect(row.getByText('Could not be added to your library')).toBeVisible();
+  await expect(row.getByRole('menuitem', { name: 'View transfer' })).toBeVisible();
+});
+
+test('the focus comes back to what opened a page, one page at a time', async ({ context, page }) => {
+  await freshSession(context, page, 'search-focus');
+  await performSearch(page, 'Blue oyster', 'ALL');
+  const row = catalogRow(page, 'Agents of Fortune');
+  const back = page.getByRole('button', { name: 'Back to results' });
+  const name = 'Blue Öyster Cult';
+
+  // The tile of an artist, and from their page an album and the way back to them.
+  const tile = catalogSection(page).getByRole('button', { name: new RegExp(`^${name}`) }).first();
+  await tile.click();
+  await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
+  const release = page.getByRole('list', { name: 'Albums, EPs & Singles' }).getByRole('button', {
+    name: 'Agents of Fortune', exact: true,
+  });
+  await release.click();
+  await expect(page.getByRole('heading', { name: 'Agents of Fortune', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: `Back to ${name}` }).click();
+  await expect(release).toBeFocused();
+  await back.click();
+  await expect(tile).toBeFocused();
+
+  // The artist of an album, on its page.
+  await row.getByRole('button', { name: 'Agents of Fortune', exact: true }).click();
+  const artist = page.getByRole('main').getByRole('button', { name, exact: true }).first();
+  await artist.click();
+  await page.getByRole('button', { name: 'Back to Agents of Fortune' }).click();
+  await expect(artist).toBeFocused();
+});
+
+/** A music server that finds exactly this, once `held` is over. */
+async function answerLibrary(page: Page, found: object, held?: Promise<void>) {
+  await page.route('**/api/client/bootstrap', async (route) => {
+    const response = await route.fetch();
+    if (!response.ok()) return route.fulfill({ response });
+    const navidrome = {
+      base_url: 'http://navidrome.invalid', username: 'ann', subsonic_salt: '', subsonic_token: '',
+      api_version: '1.16.1', client_name: 'soulbeet',
+    };
+    return route.fulfill({ response, json: { ...((await response.json()) as object), navidrome } });
+  });
+  await page.route('http://navidrome.invalid/rest/**', async (route) => {
+    const isSearch = route.request().url().includes('search3');
+    if (isSearch) await held;
+    await route.fulfill({
+      headers: { 'access-control-allow-origin': '*' },
+      json: { 'subsonic-response': { status: 'ok', version: '1.16.1', ...(isSearch && { searchResult3: found }) } },
+    });
+  });
+}
+
+const ownSong = (at: number) => ({
+  id: `own-${at}`, title: `Tidal Song ${at}`, artist: 'Mira Vale', album: 'Glasshouse', duration: 200,
+});
+
+test('a library that answers late moves no row from under the finger', async ({ context, page }) => {
+  await page.setViewportSize({ width: 390, height: 700 });
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  await answerLibrary(page, { song: [0, 1, 2, 3, 4, 5].map(ownSong) }, held);
+  await answerCatalog(page, { tracks: Array.from({ length: 20 }, (_, at) => song(`Wave ${at}`)) });
+  await freshSession(context, page, 'search-late');
+  await openSoulseekSearch(page);
+  await page.locator('#search-query').fill('tidal');
+  const row = catalogRow(page, 'Wave 0');
+  // The catalog does not wait longer than this for the library.
+  await expect(row).toBeVisible({ timeout: 5_000 });
+  const before = await row.boundingBox();
+  answer();
+  await expect(page.getByText('Tidal Song 0')).toBeAttached();
+  await page.waitForTimeout(300);
+  expect(Math.abs((await row.boundingBox())!.y - before!.y)).toBeLessThan(1);
+});
+
+test('the library shows artists, tracks and albums in the order of the catalog', async ({ context, page }) => {
+  await answerLibrary(page, {
+    artist: [{ id: 'a', name: 'Tidal Glass', albumCount: 1 }],
+    album: [{ id: 'l', name: 'Tidal Garden', artist: 'Mira Vale', artistId: 'm', songCount: 9 }],
+    song: [ownSong(0)],
+  });
+  await answerCatalog(page, { tracks: [song('Wave')], albums: [record('Driftwood Codes')] });
+  await freshSession(context, page, 'search-order');
+  await performSearch(page, 'tidal', 'ALL');
+  await expect(page.getByText('Tidal Song 0')).toBeVisible();
+  const headings = page.getByRole('tabpanel').getByRole('heading');
+  await expect(headings.filter({ hasText: /^(Artists|Tracks|Albums)$/ })).toHaveText([
+    'Artists', 'Tracks', 'Albums', 'Tracks', 'Albums',
+  ]);
+});
+
+test('Enter and Space on a row open it or download once, whichever has the focus', async ({ context, page }) => {
+  await answerCatalog(page, { tracks: [song('Tidal Memory')] });
+  await page.route('**/api/acquire-and-play', (route) =>
+    route.fulfill({
+      json: { request_id: 'r', status: { kind: 'started', batch_id: 'b', job_id: 'j', backend_ids: ['slskd'] } },
+    }));
+  await freshSession(context, page, 'search-keys');
+  const asked = countDownloads(page);
+  await performSearch(page, 'tidal', 'ALL');
+  const row = catalogRow(page, 'Tidal Memory');
+  const title = row.getByRole('button', { name: 'Tidal Memory', exact: true });
+  for (const key of ['Enter', 'Space']) {
+    await title.focus();
+    await page.keyboard.press(key);
+    await expect(page.getByRole('heading', { name: 'Driftwood Codes', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Back to results' }).press(key);
+    await expect(title).toBeFocused();
+  }
+  expect(asked).toEqual([]);
+  await row.getByRole('button', { name: 'Download and play Tidal Memory' }).focus();
+  await page.keyboard.press('Space');
+  await page.keyboard.press('Enter');
+  await expect(isComing(row)).toBeFocused();
+  expect(asked).toEqual(['/api/acquire-and-play']);
 });
 
 /** Where the head and the tabs stand. */

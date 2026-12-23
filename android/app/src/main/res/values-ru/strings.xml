@@ -1064,6 +1064,9 @@
     <string name="errors_code_rate_limited">Слишком много запросов. Подождите немного и повторите попытку.</string>
     <string name="errors_code_scan_failed">Ошибка сканирования медиатеки Navidrome.</string>
     <string name="errors_code_search_lost">Активный поиск был потерян на стороне источника. Запустите поиск заново.</string>
+    <string name="errors_code_search_no_results">Подходящие файлы не найдены.</string>
+    <string name="errors_code_search_rate_limited">Поиск временно ограничен. Подождите немного и повторите.</string>
+    <string name="errors_code_search_timeout">Превышено время ожидания поиска.</string>
     <string name="errors_code_settings_unreadable">Soulbeet не удалось прочитать базу данных настроек.</string>
     <string name="errors_code_slskd_too_old">Версия slskd устарела. Обновите slskd.</string>
     <string name="errors_code_unknown_handle">Указанная ссылка не найдена.</string>
@@ -1148,6 +1151,8 @@
     <string name="modal_select_all">Выбрать все</string>
     <string name="modal_undo">Отменить</string>
     <string name="nav_more">Ещё</string>
+    <string name="nav_more_waiting">Ещё: %1$s</string>
+    <string name="nav_more_waiting_both">Ещё: %1$s, %2$s</string>
     <string name="player_add_to_up_next">Включить следующим</string>
     <string name="player_available_offline">Доступно офлайн</string>
     <string name="player_clear_up_next">Убрать следующие</string>
@@ -1338,6 +1343,7 @@
         <item quantity="many">%1$d треков уже загружаются</item>
         <item quantity="other">%1$d треков уже загружаются</item>
     </plurals>
+    <string name="search_already_in_library">%1$s уже в вашей медиатеке</string>
     <string name="search_back_to_search">Прямой поиск, назад к поиску</string>
     <string name="search_bar_aria">Поиск музыки</string>
     <string name="search_best_match">Лучшее совпадение</string>
@@ -1366,7 +1372,9 @@
     <string name="search_catalog_too_long">Каталог не ответил вовремя</string>
     <string name="search_checking_folder">Проверка…</string>
     <string name="search_choose_a_source">Выбрать источник</string>
+    <string name="search_choose_edition_aria">Выбрать издание альбома</string>
     <string name="search_choose_other_source">Выбрать другой источник</string>
+    <string name="search_choose_source_named">Выбрать источник для «%1$s»</string>
     <string name="search_clear_search">Очистить поиск</string>
     <plurals name="search_coverage_of_tracks">
         <item quantity="one">%2$s/%1$d трек</item>
@@ -1376,7 +1384,9 @@
     </plurals>
     <string name="search_dc_rate_note">Поиск Direct Connect выполняется по одному запросу (~20‑30 с)</string>
     <string name="search_desktop_downloading">Загрузка…</string>
+    <string name="search_desktop_eps">EP</string>
     <string name="search_desktop_return_default">Вернуться к обычному каталогу</string>
+    <string name="search_desktop_singles">Синглы</string>
     <string name="search_direct_empty_body">Введите выше исполнителя, альбом, трек или имя файла и выберите, что искать.</string>
     <string name="search_direct_empty_title">Прямой поиск по вашим источникам</string>
     <string name="search_direct_failed">Источники недоступны</string>
@@ -1396,6 +1406,7 @@
     <string name="search_download_play">Загрузить и включить</string>
     <string name="search_download_play_song">Загрузить и включить %1$s</string>
     <string name="search_downloading_named">Загружается %1$s</string>
+    <string name="search_downloading_named_percent">Загружается %1$s, %2$s %%</string>
     <string name="search_editions_btn">Издания</string>
     <string name="search_filter_all">Все</string>
     <string name="search_filters">Фильтры</string>
@@ -1440,6 +1451,7 @@
     <string name="search_no_source_on">Ни один источник не включён</string>
     <string name="search_no_source_on_admin">Включите его в настройках.</string>
     <string name="search_no_source_on_detail">Администратор может включить его в настройках сервера.</string>
+    <string name="search_not_downloaded_named">Не удалось загрузить «%1$s»</string>
     <string name="search_other_artists_named">Другие исполнители с именем %1$s</string>
     <plurals name="search_others_queued">
         <item quantity="one">Остальные треки в очереди: %1$d.</item>
@@ -1458,6 +1470,7 @@
         <item quantity="many">«%2$s» (%1$d треков) в очереди загрузки</item>
         <item quantity="other">«%2$s» (%1$d треков) в очереди загрузки</item>
     </plurals>
+    <string name="search_queued_item_download">«%1$s» добавлено в загрузки</string>
     <plurals name="search_queued_n_download">
         <item quantity="one">%1$d трек поставлен в очередь загрузки</item>
         <item quantity="few">%1$d трека поставлены в очередь загрузки</item>
@@ -1511,6 +1524,14 @@
         <item quantity="many">Повторите через %1$d секунд.</item>
         <item quantity="other">Повторите через %1$d секунд.</item>
     </plurals>
+    <string name="search_release_album">Альбом</string>
+    <string name="search_release_compilation">Сборник</string>
+    <string name="search_release_ep">EP</string>
+    <string name="search_release_live">Концерт</string>
+    <string name="search_release_remix">Ремикс</string>
+    <string name="search_release_single">Сингл</string>
+    <string name="search_release_soundtrack">Саундтрек</string>
+    <string name="search_releases_incomplete">Показаны не все</string>
     <plurals name="search_result_needs_source">
         <item quantity="one">%2$s в очереди, %1$d без источника</item>
         <item quantity="few">%2$s в очереди, %1$d без источника</item>
@@ -1549,6 +1570,7 @@
         <item quantity="other">%1$d треков не отправлено</item>
     </plurals>
     <string name="search_retry_n">Повторить (%1$s)</string>
+    <string name="search_retry_named">Повторить загрузку «%1$s»</string>
     <string name="search_scope_files">Файлы / Треки</string>
     <string name="search_scope_folders">Папки / Альбомы</string>
     <string name="search_searching">Поиск…</string>

@@ -113,7 +113,7 @@ const button = (page: Page, name: string) => page.getByRole('main').getByRole('b
 const tab = (page: Page, name: string) => page.getByRole('tab', { name, exact: true });
 const player = (page: Page) => page.getByRole('contentinfo', { name: 'Audio player' });
 const heading = (page: Page) => page.getByRole('heading', { name: 'Catalog', exact: true });
-const spoken = (page: Page) => page.getByRole('main').locator('[role=status].sr-only');
+const spoken = (page: Page) => page.getByRole('main').locator('[data-says=search]');
 const boxOf = async (of: Locator) => (await of.boundingBox())!;
 
 async function searchFor(page: Page, words: string): Promise<void> {
