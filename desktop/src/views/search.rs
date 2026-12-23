@@ -679,7 +679,7 @@ pub fn SearchView() -> Element {
                                     let mut pages = place.pages;
                                     if let Some(page) = pages.write().last_mut() {
                                         page.releases = kind;
-                                    }
+                                    };
                                 },
                             }
                         },
