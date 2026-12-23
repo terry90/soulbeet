@@ -74,7 +74,10 @@ test('an account is deleted only by the button that names it', async ({ page }) 
   // Two quick presses only ask.
   await red.dblclick();
   await expect(question).toContainText('The music in its folders stays.');
+  await page.waitForTimeout(600);
+  // Enter answers nothing.
   await page.keyboard.press('Enter');
+  await expect(question).toBeVisible();
   await question.getByRole('button', { name: 'Cancel' }).click();
   await expect(question).toHaveCount(0);
   await expect(red).toBeFocused();

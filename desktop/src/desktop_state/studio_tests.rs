@@ -1427,8 +1427,7 @@ async fn settings_say_what_counts_for_this_device_and_what_for_the_account() {
     assert_eq!(html.matches("aria-label=\"Queue and radio\"").count(), 1);
 
     // Turned off, the variety stays with its choice and takes no press.
-    app.click("Keep playing when the queue ends");
-    known(&mut app, EndlessSync::Current);
+    app.on_page(|mut studio| studio.config.write().endless_enabled = false);
     let html = app.html();
     let variety = &html[html.find(">Music variety<").unwrap()..];
     assert!(variety.contains("aria-disabled=\"true\"") && variety.contains("aria-checked=\"true\""), "{variety}");

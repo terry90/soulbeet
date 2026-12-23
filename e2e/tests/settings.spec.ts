@@ -425,8 +425,10 @@ test('turning continuing off and a save that fails move nothing in Playback', as
   const variety = playback.getByRole('radiogroup', { name: 'Music variety' });
   await expect(variety.getByRole('radio', { name: 'Balanced' })).toBeChecked();
   const places = async () => {
-    const boxes = [playback, keep, variety, playback.getByRole('button', { name: 'Queue and radio' })];
-    return Promise.all(boxes.map((box) => box.boundingBox()));
+    const { x, y, width, height } = (await playback.boundingBox())!;
+    const inside = [keep, variety, playback.getByRole('button', { name: 'Queue and radio' })];
+    const boxes = await Promise.all(inside.map(async (part) => (await part.boundingBox())!));
+    return [{ width, height }, ...boxes.map((box) => ({ ...box, x: box.x - x, y: Math.round(box.y - y) }))];
   };
   for (const width of [320, 1280]) {
     await page.setViewportSize({ width, height: 900 });

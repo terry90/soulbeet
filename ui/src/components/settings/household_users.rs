@@ -556,6 +556,10 @@ fn sign_in_words(user: &UserSummary, t: Translator) -> String {
     }
 }
 
+fn longer(a: &'static str, b: &'static str) -> &'static str {
+    if a.chars().count() < b.chars().count() { b } else { a }
+}
+
 /// Everything about one account. Nothing in it moves while it is open, so the red button at its
 /// end never comes to lie under a finger.
 #[component]
@@ -603,7 +607,11 @@ fn PersonEditor(household: Household, user: UserSummary, own: bool) -> Element {
                             h3 { class: TITLE, "{t.settings_users_role_title()}" }
                             SettingBadge { label: role, tone, mono: true }
                         }
-                        InPlaceOf { sentence: role_note, status: household.status(&user.id, Part::Role) }
+                        // As high as the longer sentence, so the change of a role moves nothing.
+                        InPlaceOf {
+                            sentence: longer(t.settings_users_role_admin_note(), t.settings_users_role_member_note()),
+                            status: household.status(&user.id, Part::Role).unwrap_or_else(|| rsx! { p { class: DETAIL, "{role_note}" } }),
+                        }
                     }
                     button {
                         id: "user-role",
@@ -721,7 +729,8 @@ fn DeleteQuestion(household: Household, user: UserSummary) -> Element {
                 household.asks_to_delete.set(false);
                 household.act(user.id.clone(), Act::Delete);
             },
-            on_cancel: move |()| household.asks_to_delete.set(false),
+            // The second of two quick presses falls beside the window and would close it.
+            on_cancel: move |()| if place.press() { household.asks_to_delete.set(false) },
         }
     }
 }
