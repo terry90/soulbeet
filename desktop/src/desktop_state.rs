@@ -9084,6 +9084,11 @@ fn finish_connect_load(studio: &mut DesktopStudio, player: PlayerContext, genera
     dispatch_connect_edits(studio, player, edits);
 }
 
+/// A moved queue can lose all its songs while it is loaded.
+fn will_play(was_playing: bool, player: PlayerContext) -> bool {
+    was_playing && player.current_track().is_some()
+}
+
 /// Drains ready deferred Connect edits into a freshly hydrated local queue before
 /// checkpointing, loading libmpv, checking Endless refill, or publishing snapshots.
 fn apply_hydrated_connect_edits(
@@ -9455,8 +9460,8 @@ fn apply_connect_command(
                 studio.push_mini_snapshot(player);
                 // Avoid flashing `is_playing: false` while libmpv transitions from `Loading` to
                 // `Playing` when `snapshot.is_playing == true`; `MpvEvent::StateChanged(Playing)`
-                // publishes once playback begins.
-                if !snapshot.is_playing {
+                // publishes once playback begins. Without a song nothing begins.
+                if !will_play(snapshot.is_playing, player) {
                     studio.publish_connect_snapshot(player);
                 }
             });
@@ -12769,6 +12774,17 @@ mod tests {
 
             assert!(player.bring_back(edits, vec!["b".into()], 1).is_empty());
             assert_eq!(ids(player), "b c d");
+
+            // Nothing is left of the next one: no sound will tell the others about it.
+            let moved = ["b", "c", "d"].map(String::from);
+            edits.write().begin_move(10, 0, moved.to_vec());
+            for (row, id) in moved.iter().enumerate() {
+                assert!(edits.write().take_out_later(10, row, Some(id)));
+            }
+            assert!(will_play(true, player) && !will_play(false, player));
+            apply_hydrated_connect_edits(&mut edits.write(), player, 10);
+            assert_eq!(ids(player), "");
+            assert!(!will_play(true, player));
         });
     }
 
