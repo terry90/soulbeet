@@ -23,6 +23,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,7 +47,7 @@ internal fun TvDevice(deviceName: String, onDisconnect: (() -> Unit)?) {
     val type = LocalSoulbeetTypography.current
     val label = stringResource(R.string.android_settings_disconnect_server)
     var focused by remember(onDisconnect != null) { mutableStateOf(false) }
-    var confirming by remember(onDisconnect != null) { mutableStateOf(false) }
+    var confirming by rememberSaveable(onDisconnect != null) { mutableStateOf(false) }
     val action = if (onDisconnect == null) Modifier else Modifier
         .onFocusChanged { focused = it.isFocused }
         .clip(SoulbeetShapes.full)

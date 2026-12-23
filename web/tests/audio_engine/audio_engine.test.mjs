@@ -1523,3 +1523,151 @@ test("A source retry while metadata is delayed releases only one qualifying list
   deck.simulateTimeUpdate(51);
   assert.deepEqual(h.historyEvents().map((e) => e.type), ["scrobbleNowPlaying", "scrobbleSubmit"]);
 });
+
+// =============================================================================
+// RECOVERY: one automatic second try per song, then one failure
+// =============================================================================
+
+const kinds = (h) => h.events.map((e) => e.type);
+
+test("A failing stream reports the second try, then one failure, and Retry starts from the original file", () => {
+  const h = createAudioEngineHarness({ isIos: true });
+  const deck = h.engine._audioElement();
+  const gen = h.engine.loadTrack({ ...makeTrack("w"), seekSecs: 40 });
+  h.clearEvents();
+
+  deck.simulateError(4);
+  assert.deepEqual(h.events, [{ type: "recovering", gen, trackId: "w" }]);
+  assert.equal(deck.getAttribute("src"), "/api/stream/w?format=mp3");
+
+  deck.simulateError(4);
+  assert.deepEqual(kinds(h), ["recovering", "error"]);
+  assert.deepEqual(
+    deck.srcHistory,
+    ["/api/stream/w", "/api/stream/w?format=mp3"],
+    "never a third request without the listener"
+  );
+
+  h.clearEvents();
+  const retry = h.engine.loadTrack({ ...makeTrack("w"), seekSecs: 40 });
+  assert.equal(retry, gen + 1);
+  assert.equal(deck.getAttribute("src"), "/api/stream/w", "a failed second try is not remembered");
+  deck.simulateMetadata(180);
+  deck.simulatePlaying();
+  assert.equal(deck.currentTime, 40);
+  assert.deepEqual(kinds(h), ["loadedmetadata", "playing"]);
+});
+
+const rejectPlay = (name) => () => {
+  const err = new Error(name);
+  err.name = name;
+  return Promise.reject(err);
+};
+
+// Firefox rejects play() before it sends the error event, Chromium after it.
+test("A song that cannot load is one failure in every browser, never a refused play", async () => {
+  for (const order of ["rejection first", "error first", "rejection only"]) {
+    const h = createAudioEngineHarness({ isIos: true });
+    const deck = h.engine._audioElement();
+    deck.playBehavior = rejectPlay("NotSupportedError");
+    const gen = h.engine.loadTrack(makeTrack("f"));
+    h.clearEvents();
+    if (order === "error first") {
+      deck.simulateError(4);
+      deck.simulateError(4);
+      await h.flushMicrotasks();
+    } else {
+      await h.flushMicrotasks();
+      await h.flushMicrotasks();
+      if (order === "rejection first") deck.simulateError(4);
+    }
+    assert.deepEqual(
+      h.events.filter((e) => e.type !== "buffering"),
+      [{ type: "recovering", gen, trackId: "f" }, { type: "error", gen, trackId: "f" }],
+      order
+    );
+    assert.deepEqual(deck.srcHistory, ["/api/stream/f", "/api/stream/f?format=mp3"], order);
+  }
+});
+
+test("A browser that wants a tap first is told apart from a song that fails", async () => {
+  const h = createAudioEngineHarness({ isIos: true });
+  const deck = h.engine._audioElement();
+  deck.playBehavior = rejectPlay("NotAllowedError");
+  h.engine.loadTrack(makeTrack("t"));
+  h.clearEvents();
+  await h.flushMicrotasks();
+  assert.deepEqual(h.events.map((e) => [e.type, e.notAllowed]), [["playRejected", true]]);
+});
+
+test("The next song failing while the listener is away reports its own second try", () => {
+  const h = createAudioEngineHarness({ isIos: true });
+  const deck = h.engine._audioElement();
+  h.engine.loadTrack({ ...makeTrack("a", { duration: 100 }), nextTrack: makeTrack("b") });
+  deck.simulateMetadata(100);
+  deck.simulatePlaying();
+  deck.simulateEnded();
+  const gen = h.engine.getSnapshot().gen;
+  h.clearEvents();
+  deck.simulateError(4);
+  deck.simulateError(4);
+  assert.deepEqual(h.events.slice(0, 2).map((e) => [e.type, e.gen, e.trackId]), [
+    ["recovering", gen, "b"],
+    ["error", gen, "b"],
+  ]);
+});
+
+test("A pause wins over the second try", () => {
+  const h = createAudioEngineHarness({ isIos: true });
+  const deck = h.engine._audioElement();
+  h.engine.loadTrack(makeTrack("p"));
+  deck.simulateMetadata(180);
+  deck.simulatePlaying();
+  deck.simulateTimeUpdate(30);
+  h.engine.pause();
+  h.clearEvents();
+  const plays = deck.playCalls;
+  deck.simulateError(3);
+  assert.equal(deck.playCalls, plays, "a paused song never starts by itself");
+  assert.deepEqual(kinds(h), []);
+});
+
+test("A pause, another song or an emptied player ends the second try", () => {
+  const ends = {
+    pause: (h) => h.engine.pause(),
+    song: (h) => h.engine.loadTrack(makeTrack("next")),
+    // Sign-out and a switch to another device empty the player.
+    clear: (h) => h.engine.clear(),
+  };
+  for (const [name, end] of Object.entries(ends)) {
+    const h = createAudioEngineHarness({ isIos: true });
+    const deck = h.engine._audioElement();
+    h.engine.loadTrack(makeTrack("s"));
+    h.clearEvents();
+    deck.simulateError(4);
+    assert.deepEqual(kinds(h), ["recovering"], name);
+    end(h);
+    h.clearEvents();
+    const plays = deck.playCalls;
+    deck.simulateMetadata(180);
+    assert.equal(h.events.filter((e) => e.trackId === "s" && e.type !== "loadedmetadata").length, 0, name);
+    if (name === "song") {
+      assert.equal(deck.getAttribute("src"), "/api/stream/next");
+    } else {
+      assert.equal(deck.playCalls, plays, `${name} never starts the song`);
+    }
+  }
+});
+
+test("The lock screen starts a failed song once, through the app", () => {
+  const h = createAudioEngineHarness({ isIos: true });
+  const deck = h.engine._audioElement();
+  h.engine.loadTrack({ ...makeTrack("l"), fallbackUrl: "", mediaActions: { play: true } });
+  deck.simulateError(2);
+  deck.paused = true;
+  const plays = deck.playCalls;
+  h.clearEvents();
+  h.mediaSession.handlers.get("play")();
+  assert.equal(deck.playCalls, plays);
+  assert.deepEqual(kinds(h), ["mediaAction"]);
+});

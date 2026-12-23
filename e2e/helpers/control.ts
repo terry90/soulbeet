@@ -76,6 +76,11 @@ export async function setNavidromeDown(down: boolean): Promise<void> {
   await post('/_control/navidrome', { down });
 }
 
+/** Has the stubs' Navidrome proxy take connections and never answer, or work again. */
+export async function setNavidromeSilent(silent: boolean): Promise<void> {
+  await post('/_control/navidrome', { silent });
+}
+
 /** Has the slskd stub remove a delivered batch destination directory (it wrote it, as root). */
 export async function removeStubDownloads(destination: string): Promise<void> {
   const response = await fetch(

@@ -228,9 +228,10 @@ impl MediaControlsBridge {
             None
         };
         let playback = match status {
-            PlaybackStatus::Playing | PlaybackStatus::Loading | PlaybackStatus::Buffering => {
-                MediaPlayback::Playing { progress }
-            }
+            PlaybackStatus::Playing
+            | PlaybackStatus::Loading
+            | PlaybackStatus::Buffering
+            | PlaybackStatus::Recovering(_) => MediaPlayback::Playing { progress },
             PlaybackStatus::Paused => MediaPlayback::Paused { progress },
             PlaybackStatus::Idle | PlaybackStatus::Error(_) => MediaPlayback::Stopped,
         };

@@ -79,6 +79,10 @@ val LocalPageEnd = compositionLocalOf { 0.dp }
 private val PageMargin = 16.dp
 private val Gap = 4.dp
 
+/** The most a menu takes, and always takes when an entry has a hint. */
+private val MenuWidth = 280.dp
+private val MenuPadding = 6.dp
+
 /** From the last of the dots to the end of their 48 dp button. */
 private val DotsToEnd = 22.dp
 
@@ -105,6 +109,8 @@ fun DotsMenu(
     /** Something chosen here is under way. */
     busy: Boolean = false,
     tint: Color = LocalSoulbeetColors.current.textSecondary,
+    /** From the last of the dots to the end of their button. Less than the default moves them out of its middle. */
+    dotsToEnd: Dp = DotsToEnd,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
@@ -131,7 +137,7 @@ fun DotsMenu(
                     imageVector = Icons.Filled.MoreVert,
                     contentDescription = null,
                     tint = if (open) colors.textPrimary else tint,
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.offset(x = DotsToEnd - dotsToEnd).size(20.dp),
                 )
             }
         }
@@ -139,7 +145,7 @@ fun DotsMenu(
             Menu(
                 title = title,
                 subtitle = subtitle,
-                fromEnd = if (circle) 0.dp else DotsToEnd,
+                fromEnd = if (circle) 0.dp else dotsToEnd,
                 onClose = { open = false },
                 content = content,
             )
@@ -224,9 +230,9 @@ private fun Menu(
         ) {
             Column(
                 Modifier
-                    .widthIn(min = 208.dp, max = 280.dp)
+                    .widthIn(min = 208.dp, max = MenuWidth)
                     .width(IntrinsicSize.Max)
-                    .padding(6.dp),
+                    .padding(MenuPadding),
             ) {
                 CompositionLocalProvider(LocalCloseMenu provides onClose) { content() }
             }
@@ -320,6 +326,7 @@ fun MenuEntry(
     val strength = if (enabled) 1f else 0.5f
     Row(
         modifier = Modifier
+            .then(if (hint != null) Modifier.widthIn(min = MenuWidth - MenuPadding * 2) else Modifier)
             .fillMaxWidth()
             .clip(SoulbeetShapes.sm)
             .clickable(enabled = enabled, role = Role.Button) {

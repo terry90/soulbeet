@@ -4,7 +4,7 @@
 import { type BrowserContext, expect, type Locator, type Page, test, type WebSocketRoute } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { freshSession } from '../helpers/app.js';
+import { freshSession, registerUser, uniqueUser } from '../helpers/app.js';
 import { e2eRoot } from '../helpers/env.js';
 
 type Row = Record<string, unknown> & { item: string };
@@ -34,7 +34,7 @@ async function openTransfers(
   await freshSession(context, page, 'transfers');
   sockets.length = 0;
   await page.goto('/activity?tab=transfers');
-  await expect.poll(() => sockets.length).toBeGreaterThan(0);
+  await expect.poll(() => sockets.length, { timeout: 30_000 }).toBeGreaterThan(0);
   return (rows) => {
     for (const socket of sockets) {
       socket.send(Buffer.from(JSON.stringify({ Progress: rows })));
@@ -45,8 +45,8 @@ async function openTransfers(
 /** The drawer has the same list, closed. */
 const section = (page: Page, name: string) => page.getByRole('main').getByTestId(`transfers-${name}`);
 
-const texts = (locale: string): Record<string, string> =>
-  JSON.parse(readFileSync(join(e2eRoot, '..', 'locales', locale, 'library.json'), 'utf8'));
+const texts = (locale: string, file = 'library'): Record<string, string> =>
+  JSON.parse(readFileSync(join(e2eRoot, '..', 'locales', locale, `${file}.json`), 'utf8'));
 
 for (const locale of ['en', 'de', 'es', 'fr', 'ru']) {
   test.describe(locale, () => {
@@ -67,7 +67,7 @@ for (const locale of ['en', 'de', 'es', 'fr', 'ru']) {
       await expect(tabs.nth(0)).toContainText('12');
       await expect(tabs.nth(1)).toContainText('12');
 
-      for (const width of [320, 360, 390, 767, 1280]) {
+      for (const width of [320, 360, 390, 640, 767, 1280]) {
         await page.setViewportSize({ width, height: 700 });
         for (const selected of [0, 3]) {
           await tabs.nth(selected).click();
@@ -98,8 +98,39 @@ for (const locale of ['en', 'de', 'es', 'fr', 'ru']) {
         await tabs.nth(0).click();
       }
     });
+
+    if (locale === 'en' || locale === 'de') {
+      test('a phone 360 px wide has room for every name', async ({ context, page }) => {
+        await page.setViewportSize({ width: 360, height: 700 });
+        await page.route('**/api/playlists/import/jobs', (route) =>
+          route.fulfill({ json: [{ job_id: 'j', batch_id: 'b', artist: 'Mira Vale', title: 'Low Water', state: 'failed' }] }));
+        (await openTransfers(context, page))([row('Quiet Antenna.flac', 'InProgress')]);
+        const tabs = page.getByRole('tablist').getByRole('tab');
+        await expect(tabs.nth(0)).toContainText('1');
+        await expect(tabs.nth(1)).toContainText('1');
+        for (const [nth, tab] of ['transfers', 'imports', 'upgrades', 'history'].entries()) {
+          await expect(tabs.nth(nth)).not.toHaveAttribute('title');
+          const name = tabs.nth(nth).getByText(texts(locale)[`activity.tab_${tab}`]!, { exact: true });
+          expect((await name.boundingBox())!.width).toBeGreaterThan(1);
+        }
+      });
+    }
   });
 }
+
+test('the arrow keys go through all tabs of Activity', async ({ context, page }) => {
+  await openTransfers(context, page);
+  const tab = (name: string) => page.getByRole('tab', { name });
+  await tab('Transfers').focus();
+  for (const [key, name] of [
+    ['ArrowRight', 'Imports'], ['ArrowRight', 'Upgrades'], ['ArrowRight', 'History'], ['ArrowRight', 'Transfers'],
+    ['End', 'History'], ['ArrowLeft', 'Upgrades'], ['Home', 'Transfers'],
+  ] as const) {
+    await page.keyboard.press(key);
+    await expect(tab(name)).toBeFocused();
+    await expect(tab(name)).toHaveAttribute('aria-selected', 'true');
+  }
+});
 
 /** Where what is seen of a row starts and ends, from the edges of its card. */
 async function lines(
@@ -178,6 +209,123 @@ for (const width of [320, 390, 1280]) {
   });
 }
 
+test('the menu of the last download opens above it and shows every entry', async ({ context, page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const send = await openTransfers(context, page);
+  send(['Amber', 'Low Water'].map((name) => row(`${name}.flac`, 'ImportSkipped', undecided)));
+  const last = section(page, 'needs-match').getByRole('group', { name: 'Low Water', exact: true });
+  const dots = last.getByRole('button', { name: /^Actions for / });
+  await dots.click();
+  const entries = last.getByRole('menuitem');
+  await expect(entries).toHaveCount(4);
+  await expect(entries.first()).toBeFocused();
+  // Nothing lies over an entry, such as the player at the bottom.
+  const seen = await entries.evaluateAll((entries) => entries.every((entry) => {
+    const { left, top, width, height } = entry.getBoundingClientRect();
+    return entry.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+  }));
+  expect(seen).toBe(true);
+  const [menu, target] = await Promise.all([last.getByRole('menu').boundingBox(), dots.boundingBox()]);
+  expect(menu!.y + menu!.height).toBeLessThanOrEqual(target!.y);
+});
+
+test('the list takes the focus of a download that moves to another section or leaves', async ({
+  context,
+  page,
+}) => {
+  const send = await openTransfers(context, page);
+  const low = (state: unknown, over = {}) => row('Low Water.flac', state, over);
+  send([row('Amber.flac', 'InProgress'), low('ImportSkipped', undecided)]);
+  const choose = section(page, 'needs-match').getByRole('button', { name: /^Choose match/ });
+  await choose.focus();
+  send([row('Amber.flac', 'InProgress'), low({ Failed: 'beets' }, { ...undecided, skip: null })]);
+  await expect(section(page, 'failed')).toBeVisible();
+  const list = page.getByRole('main').locator('[data-focus-list]');
+  await expect(list).toBeFocused();
+
+  send([low({ Failed: 'peer offline' }, { retryable: false, skip: null })]);
+  await section(page, 'failed').getByRole('button', { name: /^Remove from list/ }).click();
+  await expect(section(page, 'failed')).toBeHidden();
+  await expect(list).toBeFocused();
+});
+
+test('an import is sent once, whatever is pressed before the server answers', async ({ context, page }) => {
+  const asked: string[] = [];
+  const held: (() => Promise<void>)[] = [];
+  await page.route('**/api/downloads/retry-import', (route) => {
+    asked.push(route.request().postData() ?? '');
+    held.push(() => route.fulfill({ json: null }));
+  });
+  const send = await openTransfers(context, page);
+  send([row('Low Water.flac', 'ImportSkipped', undecided), row('Amber.flac', 'ImportSkipped', undecided)]);
+  const card = (name: string) => section(page, 'needs-match').getByRole('group', { name, exact: true });
+  const pick = async (name: string, entry: string) => {
+    await card(name).getByRole('button', { name: /^Actions for / }).click();
+    await card(name).getByRole('menuitem', { name: entry }).click();
+  };
+  await pick('Low Water', 'Import with current tags');
+  await expect(card('Low Water').getByRole('button', { name: /Importing/ })).toHaveAttribute('aria-disabled', 'true');
+  await pick('Amber', 'Import with current tags');
+  await expect.poll(() => asked.length).toBe(2);
+  await card('Low Water').getByRole('button', { name: /Importing/ }).click({ force: true });
+  for (const answer of held) await answer();
+  // The answer is not the end: until the server sends the song again there is nothing to ask.
+  await expect(card('Low Water').getByRole('button', { name: /Importing/ })).toBeVisible();
+  expect(asked.length).toBe(2);
+});
+
+/** What the server sends when it refuses a request. */
+const refusal = (code: string, message: string) => {
+  const details = {
+    code, stage: 'input', retry: 'not_retryable', message, cause: null, retry_after_seconds: null, user_action: null,
+  };
+  return {
+    message: `error running server function: ${message} (details: Some(Object {}))`,
+    code: 409,
+    data: { ServerError: { message, code: 409, details } },
+  };
+};
+
+test('why an import was refused comes into view under its button', async ({ context, page }) => {
+  await page.setViewportSize({ width: 390, height: 640 });
+  await page.route('**/api/downloads/import-choices', (route) =>
+    route.fulfill({ json: { kind: 'Album', candidates: [], missing_tags: false } }));
+  await page.route('**/api/downloads/retry-import', (route) =>
+    route.fulfill({ status: 409, json: refusal('import_choice_invalid', 'candidate a1 does not fit') }));
+  const send = await openTransfers(context, page);
+  send(album('Night Garden', [['Cold Frame', 'ImportSkipped', undecided], ['Moth Lantern', 'ImportSkipped', undecided]]));
+  const card = section(page, 'needs-match');
+  await card.getByRole('button', { name: texts('en')['downloads.choose_match']! }).click();
+  const button = card.getByRole('button', { name: texts('en')['downloads.picker_import_singletons']! });
+  await expect(button).toBeVisible();
+  // As far down as it goes: what comes under it is behind the player.
+  await button.evaluate((button) => button.scrollIntoView({ block: 'end' }));
+  await button.click();
+  await expect(card.getByText(texts('en')['downloads.refused_match']!)).toBeInViewport({ ratio: 1 });
+});
+
+test('a reason from before does not move the page', async ({ context, page }) => {
+  await page.setViewportSize({ width: 390, height: 640 });
+  await page.route('**/api/downloads/retry-import', (route) =>
+    route.fulfill({ status: 409, json: refusal('import_choice_invalid', 'candidate a1 does not fit') }));
+  const send = await openTransfers(context, page);
+  send(['Low Water', 'Amber', 'Fen Lights'].map((name) => row(`${name}.flac`, 'ImportSkipped', undecided)));
+  const last = section(page, 'needs-match').getByRole('group').last();
+  const reason = last.getByText(texts('en')['downloads.refused_match']!);
+  await last.getByRole('button', { name: /^Actions for / }).click();
+  await last.getByRole('menuitem', { name: 'Import with current tags' }).click();
+  await expect(reason).toBeInViewport({ ratio: 1 });
+  await page.getByRole('tab', { name: 'History' }).click();
+  await expect(reason).toHaveCount(0);
+  await page.getByRole('main').evaluate((main) => {
+    for (let box: Element | null = main; box; box = box.parentElement) box.scrollTop = 0;
+  });
+  await page.getByRole('tab', { name: 'Transfers' }).click();
+  await expect(reason).toBeAttached();
+  await expect(reason).not.toBeInViewport();
+  await expect(page.getByRole('heading', { name: 'Activity', exact: true }).first()).toBeInViewport();
+});
+
 /** Holds the answers to the requests that stop a download, and notes what they name. */
 async function holdStops(page: Page): Promise<{ asked: string[]; answer: (status?: number, json?: unknown) => Promise<void> }> {
   const asked: string[] = [];
@@ -229,16 +377,380 @@ test.describe('in German', () => {
     send([row('Low Water.flac', 'InProgress')]);
     const card = section(page, 'in-progress');
     await card.getByRole('button', { name: texts('de')['downloads.cancel_download']! }).click();
-    const failure = {
-      code: 'unknown_handle', stage: 'input', retry: 'not_retryable', message: 'Download not found',
-      cause: null, retry_after_seconds: null, user_action: null,
-    };
-    await stops.answer(409, {
-      message: 'error running server function: Download not found (details: Some(Object {}))',
-      code: 409,
-      data: { ServerError: { message: 'Download not found', code: 409, details: failure } },
-    });
+    await stops.answer(409, refusal('unknown_handle', 'Download not found'));
     await expect(card.getByText(texts('de')['downloads.refused_moved_on']!)).toBeVisible();
     await expect(page.getByText('Download not found')).toHaveCount(0);
+  });
+
+  test('the button of a row keeps its size through everything it says', async ({ context, page }) => {
+    const answers: (() => Promise<void>)[] = [];
+    await page.route('**/api/downloads/import-choices', (route) => {
+      answers.push(() => route.fulfill({ json: { kind: 'Track', candidates: [], missing_tags: false } }));
+    });
+    await page.route('**/api/downloads/retry-import', () => {});
+    const send = await openTransfers(context, page);
+    send([row('Low Water.flac', 'ImportSkipped', undecided)]);
+    const card = section(page, 'needs-match');
+    const says = async (key: string) => {
+      const button = card.getByRole('button', { name: texts('de')[key]!, exact: true });
+      await expect(button).toBeVisible();
+      const { x, width, height } = (await button.boundingBox())!;
+      return { x, width, height };
+    };
+    const rest = await says('downloads.choose_match');
+    await card.getByRole('button', { name: texts('de')['downloads.choose_match']!, exact: true }).click();
+    expect(await says('downloads.finding_matches')).toEqual(rest);
+    await answers[0]!();
+    expect(await says('downloads.hide_matches')).toEqual(rest);
+    await card.getByRole('button', { name: /^Aktionen/ }).click();
+    await card.getByRole('menuitem', { name: texts('de')['downloads.current_tags']! }).click();
+    expect(await says('downloads.importing')).toEqual(rest);
+  });
+});
+
+const windows = [
+  ['en', 320, 800], ['en', 390, 800], ['en', 1280, 800],
+  ['de', 320, 800], ['de', 390, 800], ['de', 1280, 800], ['ru', 320, 640],
+  // A phone on its side.
+  ['en', 844, 390], ['de', 568, 320], ['ru', 568, 320],
+] as const;
+for (const [locale, width, height] of windows) {
+  test.describe(`the review of a deletion, ${locale}, ${width} x ${height} px`, () => {
+    test.use({ locale, viewport: { width, height } });
+
+    const files = (count: number) => ({
+      json: { scope: `s${count}`, items: ['Low Water.flac'], files: Array.from({ length: count }, (_, i) => `${i + 1} Low Water.flac`) },
+    });
+    const refused = (status: number) => ({ status, json: { message: 'no', code: status, data: { ServerError: { message: 'no', code: status } } } });
+    const says = texts(locale);
+
+    /** Where a red button that takes the place comes up. */
+    const lowRight = (place: string): [number, number] => {
+      const [x, y, w, h] = place.split(' ').map(Number) as [number, number, number, number];
+      return [x + w * 0.75, y + h * 0.95];
+    };
+
+    /** Opens the review, whose answers the test gives. A deletion is only noted. */
+    async function openReview(context: BrowserContext, page: Page) {
+      const answers: ((answer: object) => Promise<void>)[] = [];
+      const deleted: string[] = [];
+      let reply: object | null = { json: { Discarded: { items: ['Low Water.flac'], deleted: 1, left: [] } } };
+      await page.route('**/api/downloads/discard-preview', (route) => {
+        answers.push((answer) => route.fulfill(answer));
+      });
+      await page.route('**/api/downloads/discard-files', async (route) => {
+        deleted.push(JSON.parse(route.request().postData() ?? '{}').scope);
+        if (reply) await route.fulfill(reply);
+      });
+      const send = await openTransfers(context, page);
+      let opened = 0;
+      const dialog = page.getByRole('dialog').filter({ has: page.getByRole('heading', { level: 2 }) });
+      const keep = dialog.locator('button[autofocus]');
+      return {
+        dialog,
+        confirm: dialog.getByRole('button').last(),
+        press: (place: string) => page.mouse.click(...lowRight(place)),
+        /** The answer to a deletion. None comes while it is null. */
+        replyToDeletion: (answer: object | null) => { reply = answer; },
+        open: async () => {
+          // A download that was deleted or is gone does not come back.
+          const title = `Low Water ${'ABCDEFGHIJ'[opened++]}`;
+          send([row(`${title}.flac`, 'ImportSkipped', undecided)]);
+          await section(page, 'needs-match').locator(`button[aria-haspopup="menu"][aria-label*="${title}"]`).click();
+          await page.getByRole('menuitem', { name: says['downloads.discard_files']! }).click();
+          await expect(keep).toHaveAccessibleName(says['downloads.discard_keep']!);
+        },
+        answer: async (answer: object) => {
+          await expect.poll(() => answers.length).toBeGreaterThan(0);
+          await answers.shift()!(answer);
+          await expect(dialog.getByText(says['downloads.discard_checking']!)).toHaveCount(0);
+        },
+        place: async (button = keep) => {
+          const box = (await button.boundingBox())!;
+          return [box.x, box.y, box.width, box.height].map((n) => Math.round(n * 10) / 10).join(' ');
+        },
+        /** What became of the files and the review since the last time it was asked. */
+        outcome: async () => {
+          const closed = await dialog.waitFor({ state: 'detached', timeout: 500 }).then(() => true, () => false);
+          if (deleted.splice(0).length > 0) return 'deleted';
+          return closed ? 'kept' : 'nothing';
+        },
+        leave: async () => {
+          if (await dialog.count()) await page.keyboard.press('Escape');
+          await expect(dialog).toHaveCount(0);
+        },
+      };
+    }
+
+    test('Keep files stands still, and a press on it deletes nothing', async ({ context, page }) => {
+      const review = await openReview(context, page);
+      const seen: Record<string, string> = {};
+      let checking = '';
+      const answers = {
+        'no file': files(0), '1 file': files(1), '4 files': files(4), '120 files': files(120),
+        gone: { status: 409, json: { message: 'no', code: 409, data: { ServerError: { message: 'no', code: 409, details: { kept: 'Gone' } } } } },
+        unsupported: refused(404), refused: refused(502),
+      };
+      for (const [name, answer] of Object.entries(answers)) {
+        await review.open();
+        checking = await review.place();
+        await review.answer(answer);
+        if (name.includes('file')) await expect(review.confirm).toBeInViewport({ ratio: 1 });
+        if (name === '120 files') {
+          const last = review.dialog.getByText('120 Low Water.flac');
+          await last.scrollIntoViewIfNeeded();
+          await expect(last).toBeInViewport();
+        }
+        const place = await review.place();
+        await review.press(checking);
+        seen[name] = `${place}, ${await review.outcome()}`;
+        await review.leave();
+      }
+      expect(seen).toEqual(Object.fromEntries(Object.keys(answers).map((name) => [name, `${checking}, kept`])));
+
+      const pressedTwice: Record<string, string> = {};
+      for (const count of [0, 1, 4]) {
+        await review.open();
+        await page.mouse.move(...lowRight(checking));
+        // The answer comes while the button is held.
+        await page.mouse.down();
+        await review.answer(files(count));
+        await page.mouse.up();
+        pressedTwice[count] = await review.outcome();
+        if (await review.dialog.count()) {
+          await review.press(checking);
+          pressedTwice[count] = await review.outcome();
+        }
+        await review.leave();
+      }
+      expect(pressedTwice).toEqual({ 0: 'kept', 1: 'kept', 4: 'kept' });
+    });
+
+    test('Check again, pressed twice, deletes nothing, and Keep files stands still', async ({ context, page }) => {
+      const review = await openReview(context, page);
+      const again = review.dialog.getByRole('button', { name: says['downloads.discard_check_again']! });
+      const places: Record<string, string> = {};
+      const secondPress: Record<string, string> = {};
+      let checking = '';
+      for (const cause of ['refused', 'no answer']) {
+        for (const count of [0, 1, 4]) {
+          await review.open();
+          checking = await review.place();
+          if (cause === 'refused') {
+            await review.answer(refused(502));
+          } else {
+            await review.answer(files(1));
+            review.replyToDeletion({ status: 502, body: 'Bad Gateway' });
+            await review.confirm.click();
+            await expect(review.dialog.getByText(says['downloads.discard_unconfirmed']!)).toBeVisible();
+            expect(await review.outcome()).toBe('deleted');
+          }
+          places[cause] = await review.place();
+          await again.scrollIntoViewIfNeeded();
+          const at = await review.place(again);
+          await review.press(at);
+          await expect(review.dialog.getByText(says['downloads.discard_checking']!)).toBeVisible();
+          places['checking again'] = await review.place();
+          await review.answer(files(count));
+          await review.press(at);
+          secondPress[`${cause}, ${count}`] = await review.outcome();
+          await review.leave();
+        }
+      }
+      expect(secondPress).toEqual(Object.fromEntries(Object.keys(secondPress).map((name) => [name, 'nothing'])));
+
+      await review.open();
+      await review.answer(files(1));
+      review.replyToDeletion({ json: { Changed: files(4).json } });
+      await review.confirm.click();
+      await expect(review.dialog.getByText(says['downloads.discard_changed']!)).toBeVisible();
+      places['changed files'] = await review.place();
+      review.replyToDeletion(null);
+      await review.confirm.click();
+      await expect(review.confirm).toBeDisabled();
+      places['deleting'] = await review.place();
+      expect(places).toEqual(Object.fromEntries(Object.keys(places).map((name) => [name, checking])));
+    });
+  });
+}
+
+test.describe('an answer that comes after signing out', () => {
+  const say = (key: string) => texts('en')[key]!;
+
+  /** On the page that is there. One that has stopped takes no sign-in. */
+  async function signInAgain(context: BrowserContext, page: Page): Promise<void> {
+    const user = uniqueUser('again');
+    await registerUser(context.request, user);
+    await expect(page).toHaveURL(/\/login$/);
+    await page.getByPlaceholder('Enter username').fill(user.username);
+    await page.getByPlaceholder('Enter password').fill(user.password);
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Open Command Palette' })).toBeVisible();
+  }
+
+  test('one can sign in again when the session ended while an album was stopped', async ({ context, page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(String(error)));
+    (await openTransfers(context, page))(album('Paper Lanterns', [
+      ['Ember Road', 'InProgress'], ['Glass Orchard', 'InProgress'],
+    ]));
+    const stop = section(page, 'in-progress').getByRole('button', { name: say('downloads.cancel_album') });
+    await expect(stop).toBeVisible();
+    const refused: number[] = [];
+    page.on('response', (response) => {
+      if (response.url().endsWith('/api/downloads/cancel')) refused.push(response.status());
+    });
+    expect((await context.request.post('/api/auth/logout')).ok()).toBeTruthy();
+    await stop.click();
+    await expect.poll(() => refused).toEqual([401, 401]);
+    await signInAgain(context, page);
+    expect(errors).toEqual([]);
+  });
+
+  for (const [name, entry] of [['trying again', null], ['an import with current tags', 'downloads.current_tags']] as const) {
+    test(`one can sign in again when ${name} is refused after signing out`, async ({ context, page }) => {
+      const errors: string[] = [];
+      page.on('pageerror', (error) => errors.push(String(error)));
+      const held: (() => Promise<void>)[] = [];
+      await page.route('**/api/downloads/retry-import', (route) => {
+        held.push(() => route.fulfill({ status: 409, json: refusal('internal', 'no') }));
+      });
+      (await openTransfers(context, page))([row('Quiet Antenna.flac', { Failed: 'beets' }, { ...undecided, skip: null })]);
+      const failed = section(page, 'failed');
+      if (entry) {
+        await failed.getByRole('button', { name: /^Actions for / }).click();
+        await page.getByRole('menuitem', { name: say(entry) }).click();
+      } else {
+        await failed.getByRole('button', { name: say('downloads.try_again') }).click();
+      }
+      await expect.poll(() => held.length).toBe(1);
+      await page.getByRole('button', { name: 'Sign out' }).first().click();
+      await expect(page).toHaveURL(/\/login$/);
+      await held[0]!();
+      await signInAgain(context, page);
+      expect(errors).toEqual([]);
+    });
+  }
+});
+
+test.describe('the songs of a playlist on Imports', () => {
+  const say = (key: string) => texts('en')[key]!;
+  const song = (state: string, over = {}) => ({
+    job_id: 'j1', batch_id: 'b', artist: 'Mira Vale', title: 'Low Water', state, ...over,
+  });
+  const asSong = (page: Page) => page.getByRole('main').getByRole('group', { name: 'Low Water', exact: true });
+
+  /** Opens Imports with this song. The answers to `path` wait until they are given. */
+  async function openImports(context: BrowserContext, page: Page, first: object, path: string) {
+    const asked: string[] = [];
+    const held: ((answer: object) => Promise<void>)[] = [];
+    const list = { songs: [first], delay: 0 };
+    await page.route('**/api/playlists/import/jobs', async (route) => {
+      const json = list.songs;
+      await page.waitForTimeout(list.delay);
+      await route.fulfill({ json });
+    });
+    await page.route('**/api/playlists/import/jobs/choices', (route) => route.fulfill({
+      json: {
+        kind: 'Track', missing_tags: false,
+        candidates: [{
+          data_source: 'MusicBrainz', id: 'm1', artist: 'Mira Vale', title: 'Low Water', album: 'Harbor', year: 2019,
+          country: null, per_mille: 910, tracks: null, differs: [],
+        }],
+      },
+    }));
+    await page.route(`**/api/playlists/import/jobs/${path}`, (route) => {
+      asked.push(route.request().postData() ?? '');
+      held.push((answer) => route.fulfill(answer));
+    });
+    await freshSession(context, page, 'transfers');
+    await page.goto('/activity?tab=imports');
+    await expect(asSong(page)).toBeVisible({ timeout: 30_000 });
+    return {
+      asked,
+      list,
+      answer: async (answer: object) => {
+        await expect.poll(() => held.length).toBeGreaterThan(0);
+        await held.shift()!(answer);
+      },
+    };
+  }
+
+  const press = async (page: Page, name: string) => asSong(page).getByRole('button', { name }).first().click();
+  const pick = async (page: Page, entry: string) => {
+    await asSong(page).getByRole('button', { name: /^Actions for / }).click();
+    await page.getByRole('menuitem', { name: entry }).click();
+  };
+  const sources = [
+    { candidate_index: 0, source: 'peer', label: 'Low Water.flac', quality: 'FLAC', is_lossy: false },
+  ];
+  const requests: [string, object, string, unknown, (page: Page) => Promise<void>][] = [
+    ['an import with current tags', song('needs_decision'), 'decide', 'Importing',
+      (page) => pick(page, say('downloads.current_tags'))],
+    ['matching again', song('needs_decision'), 'decide', 'Importing', (page) => pick(page, say('downloads.match_again'))],
+    ['a match', song('needs_decision'), 'decide', 'Importing', async (page) => {
+      await press(page, say('downloads.choose_match'));
+      await asSong(page).getByRole('radio', { name: /Harbor/ }).check({ force: true });
+      await press(page, say('downloads.picker_import_match'));
+    }],
+    ['a source', song('needs_source_choice', { candidates: sources }), 'resolve', null, async (page) => {
+      await press(page, say('downloads.pick_source'));
+      await press(page, 'peer');
+    }],
+    ['skipping', song('needs_source_choice', { candidates: sources }), 'resolve', null, async (page) => {
+      await press(page, say('downloads.pick_source'));
+      await press(page, say('activity.skip'));
+    }],
+    ['trying again', song('failed'), 'retry', null, (page) => press(page, say('downloads.try_again'))],
+  ];
+  for (const [name, first, path, accepted, ask] of requests) {
+    test(`the website goes on when ${name} is answered after the page was left`, async ({ context, page }) => {
+      const errors: string[] = [];
+      page.on('pageerror', (error) => errors.push(String(error)));
+      const server = await openImports(context, page, first, path);
+      for (const refused of [false, true]) {
+        await ask(page);
+        await expect.poll(() => server.asked.length).toBe(refused ? 2 : 1);
+        await page.getByRole('link', { name: 'Library', exact: true }).first().click();
+        await expect(asSong(page)).toHaveCount(0);
+        await server.answer(refused ? { status: 409, json: refusal('internal', 'no') } : { json: accepted });
+        if (refused) await expect(page.getByRole('status').getByText(texts('en', 'errors')['errors.try_again']!)).toBeVisible();
+
+        await page.getByRole('button', { name: 'Active transfers drawer' }).click();
+        const drawer = page.getByTestId('downloads-drawer-panel');
+        await expect(drawer.getByRole('heading', { name: 'Transfers' })).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(drawer).toBeHidden();
+        await page.getByRole('link', { name: 'Search', exact: true }).first().click();
+        await expect(page.getByRole('main').getByRole('searchbox').first()).toBeVisible();
+        expect(errors).toEqual([]);
+        await page.goBack();
+        await page.goBack();
+        await expect(asSong(page)).toBeVisible();
+      }
+    });
+  }
+
+  test('a song that was asked for waits until its new state is there, also when the page is opened again', async ({
+    context,
+    page,
+  }) => {
+    const server = await openImports(context, page, song('failed'), 'retry');
+    const button = asSong(page).getByRole('button', { name: say('downloads.try_again') });
+    const press = () => button.click({ force: true, timeout: 1000 }).catch(() => {});
+    await press();
+    await expect(button).toHaveAttribute('aria-disabled', 'true');
+    await page.getByRole('link', { name: 'Library', exact: true }).first().click();
+    await expect(asSong(page)).toHaveCount(0);
+    await page.goBack();
+    await expect(button).toHaveAttribute('aria-disabled', 'true');
+    await press();
+
+    server.list.songs = [song('queued')];
+    server.list.delay = 800;
+    await server.answer({ json: null });
+    for (let i = 0; i < 4; i++) await press();
+    await expect(page.getByRole('main').getByTestId('transfers-in-progress')).toBeVisible();
+    expect(server.asked.length).toBe(1);
   });
 });

@@ -1,218 +1,300 @@
-//! Deterministic 5-second Undo state machine for Pending Discovery drops.
-//!
-//! Dropping a staged discovery track hides it optimistically from triage lists immediately
-//! without blocking playback, and only commits `api::curation_drop` once the 5-second Undo
-//! snackbar expires (or when a subsequent drop displaces it).
+//! Songs that stay out of sight while their Drop or deletion can still be undone or is on its way.
 
-use std::collections::HashSet;
+use std::future::Future;
 
-/// A staged pending-discovery drop awaiting either Undo or timer expiration.
-#[derive(Debug, Clone, PartialEq, Eq)]
+use dioxus::prelude::*;
+use serde::{Deserialize, Serialize};
+use soulbeet_i18n::Translator;
+
+use crate::{PlayerContext, PlayerTrack, QueueCut, UndoHost, UndoOffer};
+
+/// The next Drop sends the one before, see [`UndoOffer::alone`].
+const UNDO_DROPS: &str = "drops";
+/// Nothing shortens the five seconds of a deletion, so several can wait.
+const UNDO_DELETIONS: &str = "deletions";
+
+/// How a song leaves for good once Undo is over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Removal {
+    /// Out of Discovery.
+    Drop,
+    /// The file goes.
+    Delete,
+    /// The file stays for other listeners, without this listener's favorite.
+    Hide,
+}
+
+impl Removal {
+    pub fn notice(self, t: Translator, title: &str) -> String {
+        match self {
+            Self::Drop => t.undo_dropped(title),
+            Self::Delete => t.undo_deleting(title),
+            Self::Hide => t.undo_hiding(title),
+        }
+    }
+
+    pub fn failure(self, t: Translator, title: &str, error: &str) -> String {
+        match self {
+            Self::Drop => t.undo_drop_failed(title, error),
+            Self::Delete => t.undo_delete_failed(title, error),
+            Self::Hide => t.undo_hide_failed(title, error),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingDropItem {
-    /// Unique toast key so repeated drops reset the 5-second countdown bar cleanly.
-    pub key: String,
     pub song_id: String,
     pub discovery_track_id: Option<String>,
     pub title: String,
-    pub artist: String,
+}
+
+impl From<&PlayerTrack> for PendingDropItem {
+    fn from(track: &PlayerTrack) -> Self {
+        Self {
+            song_id: track.id.clone(),
+            discovery_track_id: track.discovery_track_id.clone(),
+            title: track.title.clone(),
+        }
+    }
 }
 
 impl PendingDropItem {
-    /// Identifier set used to hide this track from triage lists while pending commit.
-    pub fn matches_id(&self, id: &str) -> bool {
-        self.song_id == id
-            || self
-                .discovery_track_id
-                .as_deref()
-                .is_some_and(|did| did == id)
+    /// The library and Discovery ID, as far as the song has them.
+    pub fn ids(&self) -> impl Iterator<Item = &str> {
+        [Some(self.song_id.as_str()), self.discovery_track_id.as_deref()]
+            .into_iter()
+            .flatten()
+            .filter(|id| !id.is_empty())
     }
 
-    pub fn snackbar_message(&self) -> String {
-        format!("Dropped \"{}\" by {}", self.title, self.artist)
+    /// The same song again is the same action.
+    pub fn undo_key(&self) -> String {
+        format!("remove:{}", self.ids().next().unwrap_or_default())
     }
 }
 
-/// Manages optimistic hiding, single active Undo toast, flushing displaced drops, and
-/// restoring items if Undo is clicked or server commit fails.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PendingDropQueue {
-    active: Option<PendingDropItem>,
-    hidden_ids: HashSet<String>,
-    next_seq: u64,
-}
+pub struct PendingDropQueue(Vec<(PendingDropItem, Removal)>);
 
 impl PendingDropQueue {
-    pub fn new() -> Self {
-        Self::default()
+    pub fn hide(&mut self, item: PendingDropItem, removal: Removal) {
+        if !self.waits(&item) {
+            self.0.push((item, removal));
+        }
     }
 
-    /// Currently visible Undo toast item, if any.
-    pub fn active(&self) -> Option<&PendingDropItem> {
-        self.active.as_ref()
+    pub fn show(&mut self, item: &PendingDropItem) {
+        self.0.retain(|(other, _)| other != item);
     }
 
-    /// Returns `true` if `id` (either `song_id` or `discovery_track_id`) is optimistically
-    /// hidden while awaiting Undo expiration or in-flight server commit.
+    /// The song, by either ID, can still be brought back or is on its way.
+    pub fn waits(&self, item: &PendingDropItem) -> bool {
+        item.ids().any(|id| self.is_hidden(id))
+    }
+
+    /// Drops and deletions leave every list. A song that is only hidden leaves the mixes.
+    pub fn leaves(&self, track: &PlayerTrack) -> bool {
+        let item = PendingDropItem::from(track);
+        self.0
+            .iter()
+            .filter(|(_, removal)| *removal != Removal::Hide)
+            .any(|(other, _)| other.ids().any(|id| item.ids().any(|own| own == id)))
+    }
+
+    /// The hidden song with this library or Discovery ID.
+    pub fn find(&self, id: &str) -> Option<&PendingDropItem> {
+        self.0.iter().map(|(item, _)| item).find(|item| item.ids().any(|own| own == id))
+    }
+
     pub fn is_hidden(&self, id: &str) -> bool {
-        self.hidden_ids.contains(id)
+        self.find(id).is_some()
     }
 
-    /// Iterates over all optimistically hidden IDs (`song_id` and `discovery_track_id`)
-    /// awaiting Undo expiration or in-flight server commit.
     pub fn hidden_ids(&self) -> impl Iterator<Item = &str> {
-        self.hidden_ids.iter().map(String::as_str)
+        self.0.iter().flat_map(|(item, _)| item.ids())
     }
+}
 
-    /// Stages `item` as the active pending drop and hides its IDs optimistically.
-    ///
-    /// If another drop was already waiting in the Undo bar, returns that previous item
-    /// so the caller commits it immediately (zero dropped mutations!).
-    pub fn stage_drop(
-        &mut self,
-        song_id: String,
-        discovery_track_id: Option<String>,
-        title: String,
-        artist: String,
-    ) -> Option<PendingDropItem> {
-        let displaced = self.active.take();
-        self.next_seq = self.next_seq.saturating_add(1);
-        let key = format!("drop-{}-{}", self.next_seq, song_id);
+/// Drops and deletions of songs, each with five seconds to take it back.
+#[derive(Clone, Copy)]
+pub struct SongRemovals {
+    pub player: PlayerContext,
+    pub undo: UndoHost,
+    pub waiting: Signal<PendingDropQueue>,
+}
 
-        if !song_id.is_empty() {
-            self.hidden_ids.insert(song_id.clone());
+impl SongRemovals {
+    /// Hides the song and takes it out of the queue. False, and nothing happens, if it already
+    /// waits. One of `undone`, `commit` and `leave` runs, once. `commit` gets what left the queue.
+    pub fn offer<F: Future<Output = ()> + 'static>(
+        mut self,
+        item: &PendingDropItem,
+        removal: Removal,
+        t: Translator,
+        undone: impl FnOnce() + 'static,
+        commit: impl FnOnce(Option<QueueCut>) -> F + 'static,
+        leave: impl FnOnce() + 'static,
+    ) -> bool {
+        if self.waiting.peek().waits(item) {
+            return false;
         }
-        if let Some(ref did) = discovery_track_id {
-            if !did.is_empty() {
-                self.hidden_ids.insert(did.clone());
-            }
-        }
+        let cut = self.player.remove_track_from_queue(&item.song_id);
+        self.waiting.write().hide(item.clone(), removal);
 
-        self.active = Some(PendingDropItem {
-            key,
-            song_id,
-            discovery_track_id,
-            title,
-            artist,
+        let (back, left) = (item.clone(), cut.clone());
+        let offer = UndoOffer::new(item.undo_key(), removal.notice(t, &item.title))
+            .on_undo(move || {
+                self.waiting.write().show(&back);
+                if let Some(cut) = cut {
+                    self.player.restore_to_queue(cut);
+                }
+                undone();
+            })
+            .on_commit(move || commit(left))
+            .on_leave(leave);
+        self.undo.offer(match removal {
+            Removal::Drop => offer.group(UNDO_DROPS).alone(),
+            Removal::Delete | Removal::Hide => offer.group(UNDO_DELETIONS),
         });
-
-        displaced
+        true
     }
+}
 
-    /// Cancels the active pending drop (Undo clicked): un-hides the track immediately
-    /// with zero server mutation.
-    pub fn undo_active(&mut self) -> Option<PendingDropItem> {
-        let item = self.active.take()?;
-        self.unhide(&item);
-        Some(item)
-    }
-
-    /// Pops the active pending drop ONLY when its unique `key` matches the expiring toast,
-    /// preventing a stale timer callback from committing a newer drop.
-    pub fn commit_active_if_key(&mut self, key: &str) -> Option<PendingDropItem> {
-        if self.active.as_ref().is_some_and(|item| item.key == key) {
-            self.active.take()
-        } else {
-            None
-        }
-    }
-
-    /// Drains the active pending drop unconditionally (used when flushing on sign-out).
-    pub fn drain_active(&mut self) -> Option<PendingDropItem> {
-        self.active.take()
-    }
-
-    /// Called after a server drop commit succeeds to clear tracking for `item`.
-    pub fn finish_committed(&mut self, item: &PendingDropItem) {
-        self.unhide(item);
-    }
-
-    /// Called if a server drop commit fails so the track reappears in triage immediately.
-    pub fn restore_failed(&mut self, item: &PendingDropItem) {
-        self.unhide(item);
-    }
-
-    fn unhide(&mut self, item: &PendingDropItem) {
-        self.hidden_ids.remove(&item.song_id);
-        if let Some(ref did) = item.discovery_track_id {
-            self.hidden_ids.remove(did);
-        }
-    }
+/// Forgets every Drop and deletion that is still open, for a change of account.
+pub fn withdraw_removals(undo: UndoHost) {
+    undo.withdraw_group(UNDO_DROPS);
+    undo.withdraw_group(UNDO_DELETIONS);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn optimistic_hide_and_undo_restores_without_server_commit() {
-        let mut q = PendingDropQueue::new();
-        let displaced = q.stage_drop(
-            "song-1".into(),
-            Some("disc-1".into()),
-            "Midnight City".into(),
-            "M83".into(),
-        );
-        assert!(displaced.is_none());
-        assert!(q.is_hidden("song-1"));
-        assert!(q.is_hidden("disc-1"));
-        assert_eq!(
-            q.active().unwrap().snackbar_message(),
-            "Dropped \"Midnight City\" by M83"
-        );
-
-        let undone = q.undo_active().unwrap();
-        assert_eq!(undone.song_id, "song-1");
-        assert!(q.active().is_none());
-        assert!(!q.is_hidden("song-1"));
-        assert!(!q.is_hidden("disc-1"));
+    fn item(song: &str, discovery: Option<&str>) -> PendingDropItem {
+        PendingDropItem {
+            song_id: song.into(),
+            discovery_track_id: discovery.map(Into::into),
+            title: song.into(),
+        }
     }
 
     #[test]
-    fn timer_commit_keeps_hidden_until_server_finishes_or_restores_on_failure() {
-        let mut q = PendingDropQueue::new();
-        q.stage_drop(
-            "song-2".into(),
-            Some("disc-2".into()),
-            "Veridis Quo".into(),
-            "Daft Punk".into(),
-        );
+    fn a_song_is_hidden_by_both_ids_until_it_is_shown_again() {
+        let (first, second) = (item("s1", Some("d1")), item("", Some("d2")));
+        let mut queue = PendingDropQueue::default();
+        queue.hide(first.clone(), Removal::Drop);
+        queue.hide(second.clone(), Removal::Drop);
+        assert!(["s1", "d1", "d2"].iter().all(|id| queue.is_hidden(id)));
+        assert!(!queue.is_hidden(""));
+        assert_eq!(second.undo_key(), "remove:d2");
 
-        let active_key = q.active().unwrap().key.clone();
-        // Stale timer key must NEVER commit the active drop
-        assert!(q.commit_active_if_key("drop-999-stale").is_none());
-        assert!(q.active().is_some());
-
-        let committed = q.commit_active_if_key(&active_key).unwrap();
-        assert!(q.active().is_none());
-        // Still hidden while HTTP call is in flight
-        assert!(q.is_hidden("song-2"));
-        assert!(q.is_hidden("disc-2"));
-
-        // If server fails, track reappears immediately
-        q.restore_failed(&committed);
-        assert!(!q.is_hidden("song-2"));
-        assert!(!q.is_hidden("disc-2"));
+        queue.show(&first);
+        assert_eq!(queue.hidden_ids().collect::<Vec<_>>(), ["d2"]);
     }
 
     #[test]
-    fn consecutive_drop_flushes_previous_item_for_immediate_commit() {
-        let mut q = PendingDropQueue::new();
-        assert!(q
-            .stage_drop("s1".into(), Some("d1".into()), "A".into(), "Art".into())
-            .is_none());
-        let displaced = q
-            .stage_drop("s2".into(), Some("d2".into()), "B".into(), "Art".into())
-            .expect("first item must be returned to commit");
-        assert_eq!(displaced.song_id, "s1");
-        assert_eq!(q.active().unwrap().song_id, "s2");
-        assert!(q.is_hidden("s1"));
-        assert!(q.is_hidden("s2"));
+    fn a_song_that_is_only_hidden_stays_in_the_library() {
+        let track = |id: &str| PlayerTrack { id: id.into(), ..Default::default() };
+        let mut queue = PendingDropQueue::default();
+        queue.hide(item("kept", None), Removal::Hide);
+        queue.hide(item("gone", None), Removal::Delete);
+        queue.hide(item("", Some("d1")), Removal::Drop);
+        assert!(queue.waits(&item("kept", None)) && !queue.leaves(&track("kept")));
+        assert!(queue.leaves(&track("gone")) && !queue.leaves(&track("")));
+        let preview = PlayerTrack { discovery_track_id: Some("d1".into()), ..track("other") };
+        assert!(queue.leaves(&preview));
+    }
 
-        // Undoing s2 restores s2 while s1 stays hidden until its commit settles
-        q.undo_active();
-        assert!(!q.is_hidden("s2"));
-        assert!(q.is_hidden("s1"));
-        q.finish_committed(&displaced);
-        assert!(!q.is_hidden("s1"));
+    use crate::undo::tests::{with_host, Log};
+    use crate::{sleep_ms, PlayerCommand, PlayerState};
+
+    /// Two copies of every song, so that a removal has more than one slot to restore.
+    fn listening_to(ids: &[&str]) -> PlayerContext {
+        let song = |id: &&str| PlayerTrack { id: id.to_string(), title: id.to_string(), ..Default::default() };
+        let mut state = Signal::new(PlayerState::default());
+        let (pos, dur) = (Signal::new(0.0), Signal::new(0.0));
+        let apply = Callback::new(move |cmd: PlayerCommand| {
+            state.write().apply_local_command(&cmd, &mut 0.0, &mut 0.0);
+        });
+        let player = PlayerContext::new(state, pos, dur, Memo::new(|| false), apply);
+        player.play_queue(ids.iter().chain(ids).map(song).collect(), 0);
+        player
+    }
+
+    fn queue_of(player: PlayerContext) -> String {
+        let state = player.state_signal();
+        let state = state.peek();
+        state.queue.iter().map(|t| t.id.as_str()).collect::<Vec<_>>().join(" ")
+    }
+
+    fn remove(songs: SongRemovals, log: &Log, id: &str, removal: Removal) -> bool {
+        let (undone, sent, left) = (log.clone(), log.clone(), log.clone());
+        let (a, b, c) = (id.to_string(), id.to_string(), id.to_string());
+        songs.offer(
+            &item(id, None),
+            removal,
+            Translator::default(),
+            move || undone.borrow_mut().push(format!("undo {a}")),
+            move |_| async move { sent.borrow_mut().push(format!("send {b}")) },
+            move || left.borrow_mut().push(format!("leave {c}")),
+        )
+    }
+
+    #[test]
+    fn a_song_that_waits_for_undo_cannot_be_removed_again() {
+        for removal in [Removal::Delete, Removal::Drop, Removal::Hide] {
+            let log = with_host(move |undo, log, _| async move {
+                let player = listening_to(&["a", "b"]);
+                let songs = SongRemovals { player, undo, waiting: Signal::new(Default::default()) };
+                assert!(remove(songs, &log, "b", removal));
+                sleep_ms(2_000).await;
+                for again in [Removal::Delete, Removal::Drop, Removal::Hide] {
+                    assert!(!remove(songs, &log, "b", again));
+                }
+                sleep_ms(100).await;
+                assert!(log.borrow().is_empty(), "nothing is sent before the five seconds are over");
+                assert_eq!(queue_of(player), "a a");
+
+                assert!(undo.undo("remove:b"));
+                assert_eq!(queue_of(player), "a b a b");
+                assert!(!songs.waiting.peek().is_hidden("b"));
+                sleep_ms(6_000).await;
+            });
+            assert_eq!(log, ["undo b"], "{removal:?}");
+        }
+    }
+
+    #[test]
+    fn a_deletion_keeps_its_five_seconds_whatever_follows() {
+        let log = with_host(|undo, log, _| async move {
+            let player = listening_to(&["a", "b", "c", "d"]);
+            let songs = SongRemovals { player, undo, waiting: Signal::new(Default::default()) };
+            remove(songs, &log, "a", Removal::Delete);
+            sleep_ms(1_000).await;
+            remove(songs, &log, "b", Removal::Delete);
+            remove(songs, &log, "c", Removal::Drop);
+            sleep_ms(1_000).await;
+            remove(songs, &log, "d", Removal::Drop);
+            sleep_ms(1_000).await;
+            assert_eq!(*log.borrow(), ["send c"], "only the older Drop is sent early");
+            assert!(undo.undo("remove:a"));
+            sleep_ms(6_000).await;
+        });
+        assert_eq!(log, ["send c", "undo a", "send b", "send d"]);
+    }
+
+    #[test]
+    fn a_change_of_account_forgets_drops_and_deletions() {
+        let log = with_host(|undo, log, _| async move {
+            let player = listening_to(&["a", "b"]);
+            let songs = SongRemovals { player, undo, waiting: Signal::new(Default::default()) };
+            remove(songs, &log, "a", Removal::Delete);
+            remove(songs, &log, "b", Removal::Drop);
+            withdraw_removals(undo);
+            assert!(undo.latest().is_none());
+            sleep_ms(6_000).await;
+        });
+        assert!(log.is_empty());
     }
 }

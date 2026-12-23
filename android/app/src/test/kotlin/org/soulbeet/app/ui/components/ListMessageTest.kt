@@ -1,6 +1,9 @@
 package org.soulbeet.app.ui.components
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Context
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityManager
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.runtime.LaunchedEffect
@@ -27,11 +30,13 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.requestFocus
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.R
@@ -40,6 +45,7 @@ import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.focusSheet
 import org.soulbeet.app.ui.screens.ShareHistorySheet
 import org.soulbeet.core.FfiShareDirection
+import org.soulbeet.media.R as MediaR
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -49,6 +55,7 @@ class ListMessageTest {
 
     private val resources get() = ApplicationProvider.getApplicationContext<Context>().resources
     private var retries = 0
+    private var goneOnline = 0
 
     private fun string(id: Int): String = resources.getString(id)
 
@@ -58,12 +65,13 @@ class ListMessageTest {
 
     private fun retry() = compose.onNode(hasText(string(R.string.android_common_retry)) and hasClickAction())
 
-    private fun open(state: State<ShareHistoryUiState>, offlineOnly: Boolean = false) {
+    private fun open(state: State<ShareHistoryUiState>) {
         compose.setContent {
             SoulbeetTheme {
                 ShareHistorySheet(
                     historyState = state.value, currentUsername = "alice", notice = null, onDismissNotice = {},
-                    onDismiss = {}, onSelectDirection = {}, onRefresh = { retries += 1 }, offlineOnly = offlineOnly,
+                    onDismiss = {}, onSelectDirection = {}, onRefresh = { retries += 1 },
+                    onGoOnline = { goneOnline += 1 },
                 )
             }
         }
@@ -129,6 +137,8 @@ class ListMessageTest {
             assertEquals("$direction", loading, heading())
             retry().assertDoesNotExist()
         }
+        compose.runOnIdle { state.value = ShareHistoryUiState(isOpen = true, offline = true) }
+        assertEquals("offline", loading, heading())
     }
 
     @Test
@@ -152,16 +162,60 @@ class ListMessageTest {
         theSheetKeepsItsHeight()
     }
 
+    /** Taller than the screen, so that the sheet would keep its height by itself. */
     @Test
-    fun `offline only is no failure`() {
-        val state = mutableStateOf(ShareHistoryUiState(isOpen = true, error = "Timed out"))
-        open(state, offlineOnly = true)
+    @Config(qualifiers = "ru-w320dp-h2400dp-xhdpi")
+    fun `the sheet keeps its height with large text in Russian on a narrow phone`() {
+        RuntimeEnvironment.setFontScale(2f)
+        theSheetKeepsItsHeight()
+    }
+
+    @Test
+    fun `the same failure again is a change for TalkBack`() {
+        val manager = shadowOf(
+            ApplicationProvider.getApplicationContext<Context>().getSystemService(AccessibilityManager::class.java),
+        )
+        manager.setEnabledAccessibilityServiceList(listOf(AccessibilityServiceInfo()))
+        manager.setEnabled(true)
+        val busy = mutableStateOf(false)
+        compose.setContent {
+            SoulbeetTheme {
+                ListMessage(
+                    Icons.Outlined.WarningAmber, "Could not load", line = "Timed out",
+                    action = "Retry", busy = busy.value, failed = true, roomFor = "Could not load",
+                )
+            }
+        }
+        val region = { compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion)).fetchSemanticsNode().id }
+        /** How often the region told of a change. They are collected for a moment first. */
+        val changes = {
+            compose.mainClock.advanceTimeBy(1_000)
+            compose.waitForIdle()
+            manager.sentAccessibilityEvents.count {
+                it.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED && shadowOf(it).virtualDescendantId == region()
+            }
+        }
+        val id = region()
+        compose.runOnIdle { busy.value = true }
+        val before = changes()
+        compose.runOnIdle { busy.value = false }
+        val after = changes()
+        assertEquals("the region stays", id, region())
+        assertTrue("$before, then $after", after > before)
+    }
+
+    @Test
+    fun `offline only is no failure and can be ended here`() {
+        val state = mutableStateOf(ShareHistoryUiState(isOpen = true, error = "Timed out", offline = true))
+        open(state)
         compose.onNodeWithText(string(R.string.android_common_offline_only_mode))
             .assert(hasText(string(R.string.activity_shares_offline_hint)))
         for (text in listOf("Timed out", string(R.string.activity_err_load_shares))) {
             compose.onNodeWithText(text).assertDoesNotExist()
         }
         retry().assertDoesNotExist()
+        compose.onNode(hasText(string(MediaR.string.player_go_online)) and hasClickAction()).performClick()
+        assertEquals(listOf(1, 0), listOf(goneOnline, retries))
         compose.onNodeWithContentDescription(string(R.string.android_share_refresh_history_cd)).assertDoesNotExist()
     }
 }

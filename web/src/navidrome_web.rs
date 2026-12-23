@@ -9,7 +9,7 @@
 use serde::Deserialize;
 use shared::client::NavidromeSessionInfo;
 #[cfg(feature = "web")]
-use ui::web_cover_art_url;
+use ui::{web_cover_art_url, PlaybackFailure};
 use ui::PlayerTrack;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -471,19 +471,40 @@ pub fn is_subsonic_auth_error(err: &str) -> bool {
     err.contains("Navidrome error 40:")
 }
 
+/// What the listener reads about a failed request, and what it means for the song it was about.
+#[cfg(feature = "web")]
+struct SubsonicError {
+    cause: PlaybackFailure,
+    message: &'static str,
+}
+
+#[cfg(feature = "web")]
+impl SubsonicError {
+    const fn new(cause: PlaybackFailure, message: &'static str) -> Self {
+        Self { cause, message }
+    }
+}
+
+#[cfg(feature = "web")]
+impl From<SubsonicError> for String {
+    fn from(err: SubsonicError) -> Self {
+        err.message.to_string()
+    }
+}
+
 #[cfg(feature = "web")]
 async fn fetch_subsonic<T: serde::de::DeserializeOwned>(
     info: &NavidromeSessionInfo,
     endpoint: &str,
     params: &[(&str, &str)],
-) -> Result<T, String> {
+) -> Result<T, SubsonicError> {
     use futures::future::{select, Either};
     use futures::pin_mut;
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::JsFuture;
 
     let url = ui::subsonic_rest_url(info, endpoint, params);
-    let window = web_sys::window().ok_or_else(|| "Browser window unavailable".to_string())?;
+    let window = web_sys::window().ok_or(SubsonicError::new(PlaybackFailure::Load, "Browser window unavailable"))?;
 
     let controller = web_sys::AbortController::new().ok();
     let init = web_sys::RequestInit::new();
@@ -500,44 +521,50 @@ async fn fetch_subsonic<T: serde::de::DeserializeOwned>(
     let resp_val = match select(fetch_fut, timeout_fut).await {
         Either::Left((res, _)) => res.map_err(|e| {
             dioxus::logger::tracing::warn!("Navidrome fetch failed on {endpoint}: {e:?}");
-            "Could not reach your music server.".to_string()
+            SubsonicError::new(PlaybackFailure::Server, "Could not reach your music server.")
         })?,
         Either::Right((_, _)) => {
             if let Some(ref ctrl) = controller {
                 ctrl.abort();
             }
             dioxus::logger::tracing::warn!("Navidrome request timed out on {endpoint}");
-            return Err("Your music server took too long to respond.".to_string());
+            return Err(SubsonicError::new(
+                PlaybackFailure::Server,
+                "Your music server took too long to respond.",
+            ));
         }
     };
 
     let resp: web_sys::Response = resp_val.dyn_into().map_err(|_| {
         dioxus::logger::tracing::warn!("Unexpected Navidrome response type on {endpoint}");
-        "Could not read the response from your music server.".to_string()
+        SubsonicError::new(PlaybackFailure::Load, "Could not read the response from your music server.")
     })?;
     if !resp.ok() {
         let status = resp.status();
         dioxus::logger::tracing::warn!("Navidrome HTTP {status} on {endpoint}");
-        if status == 401 || status == 403 {
-            return Err("Music server sign-in expired. Please reconnect in Settings.".to_string());
-        }
-        return Err("Your music server returned an error. Please try again.".to_string());
+        let cause = PlaybackFailure::from_http_status(status);
+        let message = if cause == PlaybackFailure::NoServer {
+            "Music server sign-in expired. Please reconnect in Settings."
+        } else {
+            "Your music server returned an error. Please try again."
+        };
+        return Err(SubsonicError::new(cause, message));
     }
     let text_promise = resp.text().map_err(|_| {
         dioxus::logger::tracing::warn!("Could not read Navidrome response body on {endpoint}");
-        "Could not read the response from your music server.".to_string()
+        SubsonicError::new(PlaybackFailure::Load, "Could not read the response from your music server.")
     })?;
     let text_val = JsFuture::from(text_promise).await.map_err(|_| {
         dioxus::logger::tracing::warn!("Failed reading Navidrome response text on {endpoint}");
-        "Could not read the response from your music server.".to_string()
+        SubsonicError::new(PlaybackFailure::Load, "Could not read the response from your music server.")
     })?;
     let text = text_val.as_string().ok_or_else(|| {
         dioxus::logger::tracing::warn!("Navidrome response was not text on {endpoint}");
-        "Could not read the response from your music server.".to_string()
+        SubsonicError::new(PlaybackFailure::Load, "Could not read the response from your music server.")
     })?;
     let env: SubsonicEnvelope<T> = serde_json::from_str(&text).map_err(|e| {
         dioxus::logger::tracing::warn!("Invalid Navidrome JSON on {endpoint}: {e}");
-        "Received an unexpected response from your music server.".to_string()
+        SubsonicError::new(PlaybackFailure::Load, "Received an unexpected response from your music server.")
     })?;
     if env.response.status != "ok" {
         if let Some(err) = env.response.error {
@@ -546,18 +573,52 @@ async fn fetch_subsonic<T: serde::de::DeserializeOwned>(
                 "Navidrome Subsonic error {} on {endpoint}: {msg}",
                 err.code
             );
-            if err.code == 40 {
-                return Err("Music server sign-in expired. Please reconnect in Settings.".to_string());
-            }
-            return Err("Your music server could not complete that request.".to_string());
+            let message = if err.code == 40 {
+                "Music server sign-in expired. Please reconnect in Settings."
+            } else {
+                "Your music server could not complete that request."
+            };
+            return Err(SubsonicError::new(PlaybackFailure::from_subsonic_code(i64::from(err.code)), message));
         }
         dioxus::logger::tracing::warn!(
             "Navidrome returned status '{}' on {endpoint}",
             env.response.status
         );
-        return Err("Your music server could not complete that request.".to_string());
+        return Err(SubsonicError::new(
+            PlaybackFailure::Load,
+            "Your music server could not complete that request.",
+        ));
     }
     Ok(env.response.data)
+}
+
+/// Longest wait for the reason of a failed stream before the server counts as not answering.
+#[cfg(feature = "web")]
+const STREAM_CHECK_TIMEOUT_MS: u32 = 4_000;
+
+/// Finds out why the stream of `song_id` failed by asking for the song's details. It never opens
+/// the stream again.
+#[cfg(feature = "web")]
+pub async fn find_stream_failure(info: &NavidromeSessionInfo, song_id: &str) -> PlaybackFailure {
+    use futures::future::{select, Either};
+    use futures::pin_mut;
+
+    let params = [("id", song_id)];
+    let details = fetch_subsonic::<SongDetailData>(info, "getSong", &params);
+    let timeout = ui::sleep_ms(STREAM_CHECK_TIMEOUT_MS);
+    pin_mut!(details);
+    pin_mut!(timeout);
+    let failure = match select(details, timeout).await {
+        Either::Left((Ok(_), _)) => PlaybackFailure::Load,
+        Either::Left((Err(err), _)) => err.cause,
+        Either::Right(_) => PlaybackFailure::Server,
+    };
+    // A server on this device answers without a network.
+    let online = web_sys::window().is_none_or(|window| window.navigator().on_line());
+    if failure == PlaybackFailure::Server && !online {
+        return PlaybackFailure::Offline;
+    }
+    failure
 }
 
 #[cfg(feature = "web")]
@@ -1033,9 +1094,10 @@ pub async fn send_scrobble(info: &NavidromeSessionInfo, song_id: &str, submissio
         Ok(_) => true,
         Err(err) => {
             dioxus::logger::tracing::warn!(
-                "Navidrome scrobble failed for {song_id} (submission={sub}): {err}"
+                "Navidrome scrobble failed for {song_id} (submission={sub}): {}",
+                err.message
             );
-            !is_subsonic_auth_error(&err)
+            !is_subsonic_auth_error(err.message)
         }
     }
 }

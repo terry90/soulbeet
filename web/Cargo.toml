@@ -16,6 +16,9 @@ js-sys = "0.3"
 web-sys = { version = "0.3.91", features = [
     "AbortController",
     "AbortSignal",
+    "Blob",
+    "BlobPropertyBag",
+    "Headers",
     "RequestInit",
     "Storage",
     "Window",

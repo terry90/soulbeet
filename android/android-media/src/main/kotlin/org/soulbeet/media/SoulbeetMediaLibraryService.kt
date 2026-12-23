@@ -46,6 +46,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
@@ -1275,14 +1276,11 @@ internal object MediaLibraryResolver {
             containerId == AutoBrowseTree.LIB_OFFLINE -> "Downloads"
             containerId == AutoBrowseTree.FOR_YOU_TRIAGE -> "New Picks"
             containerId == AutoBrowseTree.RADIO_SHUFFLE -> "Library Shuffle"
-            containerId.startsWith(AutoBrowseTree.PREFIX_RADIO_MOOD) -> {
-                when (containerId.removePrefix(AutoBrowseTree.PREFIX_RADIO_MOOD)) {
-                    "upbeat" -> "Upbeat Radio"
-                    "chill" -> "Chill Radio"
-                    "late_night" -> "Late Night Radio"
-                    else -> "Mood Radio"
-                }
-            }
+            containerId.startsWith(AutoBrowseTree.PREFIX_RADIO_MOOD) ->
+                runCatching { core.autoChildrenWithOffline(AutoBrowseTree.TAB_RADIO, core.isOfflineOnly()) }
+                    .getOrDefault(emptyList())
+                    .firstOrNull { it.id == containerId }
+                    ?.title
             containerId.startsWith(AutoBrowseTree.PREFIX_RADIO_GENRE) -> {
                 val genre = containerId.removePrefix(AutoBrowseTree.PREFIX_RADIO_GENRE)
                 if (genre.isNotBlank()) "$genre Radio" else "Genre Radio"
@@ -1461,8 +1459,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     private var progressPollingJob: Job? = null
     private var trackRefreshJob: Job? = null
     private var transientRetryJob: Job? = null
-    private var transientRetryCount: Int = 0
-    private var transientRetryMediaId: String? = null
+    private val automaticAttempts = AutomaticAttempts()
     private var streamBaseOffsetMs: Long = 0L
     private var isReloadingForTimeOffset: Boolean = false
     private var currentTrackContext: TrackActionContext? = null
@@ -1490,6 +1487,13 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     private val queueGeneration = AtomicLong(0L)
     private val transportIntent = TransportIntent()
     private val queueCommandMutex = Mutex()
+
+    /** What Undo can still bring back, by key. Emptied when another queue takes over. */
+    private val queueCuts = LinkedHashMap<String, KeptCut>()
+    private var isCuttingQueue = false
+    private var shuffleDeal = 0L
+    private var endlessEdition = 0L
+    private var endlessHold: EndlessHold? = null
     private var endlessJob: Job? = null
     private var endlessEnabled: Boolean = true
     private var endlessFeel: FfiEndlessFeel = FfiEndlessFeel.BALANCED
@@ -1679,6 +1683,15 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 supersedePlayback(queueReplaced = true)
             },
         )
+        serviceScope.launch {
+            combine(
+                repository.playbackState.map { it.notice }.distinctUntilChanged(),
+                repository.localeVersion,
+            ) { notice, _ -> notice }.collect { notice ->
+                val text = notice?.let { localizedContext().getString(it.label) }
+                sessionPlayer.showNotice(text, failed = notice is PlaybackNotice.Failed)
+            }
+        }
         val sessionBuilder = MediaLibrarySession.Builder(this, sessionPlayer, libraryCallback)
         packageManager.getLaunchIntentForPackage(packageName)?.let { launchIntent ->
             launchIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -2287,6 +2300,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                     handleQueueCustomCommand(action, args, customCommand.customExtras, core, request)
                 }
             }
+            if (isQueueCutAction(action)) {
+                return@future handleQueueCutCommand(action, args)
+            }
             if (isEndlessCustomAction(action)) {
                 val core = resolveCore()
                 return@future handleEndlessCustomCommand(action, args, customCommand.customExtras, core)
@@ -2446,6 +2462,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         override fun onEvents(player: Player, events: Player.Events) {
             val currentPlayer = this@SoulbeetMediaLibraryService.player ?: return
             if (player !== currentPlayer) return
+            if (currentPlayer.playerError != null || repository.playbackState.value.notice != null) {
+                sessionPlayer.publishNotice()
+            }
             if (events.containsAny(
                     Player.EVENT_TIMELINE_CHANGED,
                     Player.EVENT_MEDIA_ITEM_TRANSITION,
@@ -2572,6 +2591,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                     if (pendingPin != null && currentPlayer.shuffleModeEnabled && !isApplyingCustomShuffleOrder) {
                         val pinnedIdx = pendingPin.startIndex.coerceIn(0, currentPlayer.mediaItemCount - 1)
                         val endlessIndices = collectEndlessRawIndices(currentPlayer)
+                        shuffleDeal++
                         val order = ShuffleOrderHelper.buildFreshShuffleOrder(
                             count = currentPlayer.mediaItemCount,
                             currentIndex = pinnedIdx,
@@ -2613,6 +2633,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             ) {
                 val curIdx = currentPlayer.currentMediaItemIndex.coerceIn(0, currentPlayer.mediaItemCount - 1)
                 val endlessIndices = collectEndlessRawIndices(currentPlayer)
+                shuffleDeal++
                 val order = ShuffleOrderHelper.buildFreshShuffleOrder(
                     count = currentPlayer.mediaItemCount,
                     currentIndex = curIdx,
@@ -2667,7 +2688,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             if (isPlaying) {
                 if (untouchedPhoneQueue != null) maybeTriggerEndlessRefill(currentPlayer, autoResumeIfEnded = false)
                 pendingAutoResumeOnEndlessAppend = false
-                resetTransientRetryState()
+                repository.setNotice(null)
                 startProgressPolling()
             } else {
                 progressPollingJob?.cancel()
@@ -2680,7 +2701,13 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-            if (!playWhenReady) supersedePlayback()
+            val notice = repository.playbackState.value.notice
+            if (!playWhenReady) {
+                supersedePlayback()
+                if (notice !is PlaybackNotice.Failed) repository.setNotice(null)
+            } else if (notice is PlaybackNotice.Failed) {
+                repository.setNotice(PlaybackNotice.Retrying)
+            }
             val currentPlayer = player ?: return
             val currentState = repository.playbackState.value
             val durMs = repository.effectiveDurationMs(currentPlayer.duration)
@@ -2760,35 +2787,32 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             val currentPlayer = player ?: return
             val request = transportIntent.generation
             if (!transportIntent.canResume(request, currentPlayer)) return
+            // The listener asked for this song, so only the listener decides what comes next.
+            val asked = repository.playbackState.value.notice == PlaybackNotice.Retrying
             val core = coreOrNull() ?: run {
-                repository.setLastError(AutoLibraryState.unavailable().message)
+                val signedOut = SoulbeetCoreProvider.isExplicitlyUnconfigured()
+                failPlayback(currentPlayer, if (signedOut) PlaybackFailure.NO_SERVER else PlaybackFailure.LOAD)
                 return
             }
             val offline = offlinePlayback(currentPlayer) || core.isOfflineOnly()
-            val currentItemId = currentPlayer.currentMediaItem?.mediaId
-            if (currentItemId != transientRetryMediaId) {
-                transientRetryJob?.cancel()
-                transientRetryJob = null
-                transientRetryMediaId = currentItemId
-                transientRetryCount = 0
-            }
-            if (PlaybackErrorPolicy.shouldRetry(error) &&
-                !offline &&
-                isDeviceOnline() &&
-                transientRetryCount < MAX_TRANSIENT_PLAYBACK_RETRIES
-            ) {
-                val attempt = ++transientRetryCount
-                val backoffMs = TRANSIENT_RETRY_BACKOFF_MS.getOrElse(attempt - 1) { 2_000L }
-                transientRetryJob?.cancel()
-                transientRetryJob = serviceScope.launch {
-                    transportIntent.retry(request, currentPlayer, backoffMs) { player }
+            val online = isDeviceOnline()
+            if (!asked && !offline && online && PlaybackErrorPolicy.shouldRetry(error)) {
+                val delayMs = automaticAttempts.nextDelayMs(effectivePositionMs(currentPlayer))
+                if (delayMs != null) {
+                    repository.setNotice(PlaybackNotice.Trying)
+                    transientRetryJob?.cancel()
+                    transientRetryJob = serviceScope.launch {
+                        transportIntent.retry(request, currentPlayer, delayMs) { player }
+                    }
+                    return
                 }
-                return
             }
-            if (PlaybackErrorPolicy.shouldSkipToCachedTrack(error, offline)) {
-                skipToNextCachedTrack(currentPlayer, core)
+            val offlineOnly = repository.playbackState.value.offlineOnly || core.isOfflineOnly()
+            val failure = playbackFailureOf(error, offlineOnly, online)
+            if (!asked && PlaybackErrorPolicy.shouldSkipToCachedTrack(error, offline)) {
+                skipToNextCachedTrack(currentPlayer, core, failure)
             } else {
-                repository.setLastError("I couldn’t play this song. Try another one.")
+                failPlayback(currentPlayer, failure)
             }
         }
     }
@@ -3829,6 +3853,91 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         }
     }
 
+    private class KeptCut(val cut: QueueCut, val shuffleDeal: Long?, val endlessEdition: Long)
+
+    /** Keeps Endless from filling a cleared queue while it can still be brought back. */
+    private class EndlessHold(val key: String, val untilMs: Long)
+
+    private fun isQueueCutAction(action: String): Boolean =
+        action == AutoCustomActions.ACTION_CUT_QUEUE ||
+            action == AutoCustomActions.ACTION_RESTORE_QUEUE_CUT ||
+            action == AutoCustomActions.ACTION_FORGET_QUEUE_CUT
+
+    private fun isEndlessHeld(): Boolean = endlessHold.let { it != null && SystemClock.elapsedRealtime() < it.untilMs }
+
+    private fun currentShuffleDeal(currentPlayer: Player): Long? =
+        shuffleDeal.takeIf { currentPlayer.shuffleModeEnabled }
+
+    private fun dropQueueCuts() {
+        queueCuts.clear()
+        endlessHold = null
+        repository.updateQueueCuts(emptySet())
+    }
+
+    private fun handleQueueCutCommand(action: String, args: Bundle): SessionResult {
+        val currentPlayer = player ?: return SessionResult(SessionError.ERROR_INVALID_STATE)
+        val key = args.getString(AutoCustomActions.EXTRA_CUT_KEY)
+            ?: return SessionResult(SessionError.ERROR_BAD_VALUE)
+        val trackId = args.getString(AutoBrowseTree.EXTRA_TRACK_ID).orEmpty()
+        if (endlessHold?.key == key) endlessHold = null
+        when (action) {
+            AutoCustomActions.ACTION_CUT_QUEUE -> cutQueue(
+                currentPlayer,
+                key,
+                when {
+                    args.getBoolean(AutoCustomActions.EXTRA_CUT_UP_NEXT) -> QueuePick.UpNext
+                    args.containsKey(AutoCustomActions.EXTRA_INDEX) ->
+                        QueuePick.Entry(args.getInt(AutoCustomActions.EXTRA_INDEX), trackId)
+                    else -> QueuePick.Copies(trackId)
+                },
+            )
+            AutoCustomActions.ACTION_RESTORE_QUEUE_CUT -> {
+                val kept = queueCuts.remove(key)
+                    ?: return SessionResult(SessionError.ERROR_INVALID_STATE)
+                changeQueue(currentPlayer) {
+                    QueueCutter.restore(
+                        player = currentPlayer,
+                        cut = kept.cut,
+                        keepEndless = endlessEnabled && kept.endlessEdition == endlessEdition,
+                        sameShuffle = kept.shuffleDeal != null &&
+                            kept.shuffleDeal == currentShuffleDeal(currentPlayer),
+                    ) { order -> applyCustomShuffleOrder(currentPlayer, order) }
+                }
+            }
+            else -> queueCuts.remove(key)
+        }
+        repository.updateQueueCuts(queueCuts.keys.toSet())
+        maybeTriggerEndlessRefill(
+            currentPlayer = currentPlayer,
+            autoResumeIfEnded = currentPlayer.playbackState == Player.STATE_ENDED && currentPlayer.playWhenReady,
+        )
+        return SessionResult(SessionResult.RESULT_SUCCESS)
+    }
+
+    private fun cutQueue(currentPlayer: ExoPlayer, key: String, pick: QueuePick) {
+        val indices = QueueCutter.indicesOf(currentPlayer, pick)
+        if (indices.isEmpty()) return
+        if (pick == QueuePick.UpNext) {
+            cancelEndlessJob()
+            endlessHold = EndlessHold(key, SystemClock.elapsedRealtime() + ENDLESS_HOLD_MS)
+        }
+        val deal = currentShuffleDeal(currentPlayer)
+        val cut = changeQueue(currentPlayer) { QueueCutter.cut(currentPlayer, indices) } ?: return
+        if (currentPlayer.mediaItemCount == 0) repository.clearActiveTrack()
+        queueCuts[key] = KeptCut(cut, deal, endlessEdition)
+    }
+
+    private fun <T> changeQueue(currentPlayer: ExoPlayer, change: () -> T): T {
+        isMutatingEndlessTail = true
+        isCuttingQueue = true
+        try {
+            return change().also { syncRepositoryQueueFromPlayer(currentPlayer) }
+        } finally {
+            isMutatingEndlessTail = false
+            isCuttingQueue = false
+        }
+    }
+
     private suspend fun loadEndlessSettingsFromCore(core: CoreClient) {
         repository.syncEndlessSettings(core, { coreOrNull() === core }, replay = true)
         if (coreOrNull() !== core) return
@@ -3864,6 +3973,8 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     }
 
     private fun stripUnplayedEndlessItems(currentPlayer: ExoPlayer) {
+        endlessEdition++
+        endlessHold = null
         val indicesToRemove = EndlessQueueHelper.collectUnplayedEndlessIndicesDescending(currentPlayer)
         if (indicesToRemove.isEmpty()) return
         isMutatingEndlessTail = true
@@ -4025,6 +4136,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         forceBypassCooldown: Boolean = false,
     ) {
         if (!endlessEnabled) return
+        if (isEndlessHeld()) return
         if (installingPhoneQueue) return
         if (untouchedPhoneQueue != null && !currentPlayer.isPlaying && !forceBypassCooldown) return
         if (currentPlayer.repeatMode != Player.REPEAT_MODE_OFF) return
@@ -4181,6 +4293,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
 
         queueGeneration.incrementAndGet()
         cancelEndlessJob()
+        dropQueueCuts()
         pendingAutoResumeOnEndlessAppend = false
         consecutiveEndlessFailures = 0
         lastEndlessFailureMs = 0L
@@ -4202,7 +4315,13 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         return true
     }
 
-    private fun skipToNextCachedTrack(currentPlayer: ExoPlayer, core: CoreClient) {
+    /** Keeps the song and its place, and waits for the listener. */
+    private fun failPlayback(currentPlayer: ExoPlayer, failure: PlaybackFailure) {
+        currentPlayer.pause()
+        repository.setNotice(PlaybackNotice.Failed(failure))
+    }
+
+    private fun skipToNextCachedTrack(currentPlayer: ExoPlayer, core: CoreClient, failure: PlaybackFailure) {
         val request = transportIntent.generation
         val currentIndex = currentPlayer.currentMediaItemIndex
         val queueIds = extractQueueTrackIds(currentPlayer)
@@ -4214,14 +4333,27 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 currentPlayer.currentMediaItemIndex != currentIndex ||
                 extractQueueTrackIds(currentPlayer) != queueIds
             ) return@launch
+            val left = currentPlayer.currentMediaItem
             val next = ShuffleOrderHelper.nextCachedIndex(currentPlayer, offlineIds)
             if (next == null) {
-                repository.setLastError("This song needs a connection. Try a downloaded song.")
+                failPlayback(currentPlayer, failure)
                 return@launch
             }
+            announceSkip(left?.mediaMetadata?.title?.toString().orEmpty())
             currentPlayer.seekTo(next, 0L)
             // prepare preserves playWhenReady, including a pause during recovery.
             currentPlayer.prepare()
+        }
+    }
+
+    private fun announceSkip(title: String) {
+        repository.reportSkippedToSaved(title)
+        val session = mediaLibrarySession ?: return
+        val message = localizedContext().getString(R.string.player_skipped_to_saved, title)
+        for (controller in session.connectedControllers) {
+            if (NotificationCustomLayout.isAndroidAutoController(session, controller)) {
+                session.sendError(controller, SessionError(SessionError.ERROR_IO, message))
+            }
         }
     }
 
@@ -4231,14 +4363,14 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     ): Long {
         resetTransientRetryState()
         pendingAutoResumeOnEndlessAppend = false
+        if (queueReplaced && !isCuttingQueue) dropQueueCuts()
         return transportIntent.advance(transitionReason, queueReplaced = queueReplaced)
     }
 
     private fun resetTransientRetryState() {
         transientRetryJob?.cancel()
         transientRetryJob = null
-        transientRetryCount = 0
-        transientRetryMediaId = null
+        automaticAttempts.reset()
     }
 
     private fun isDeviceOnline(): Boolean = runCatching {
@@ -4324,12 +4456,12 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         const val ACTION_RESTORE_PHONE_QUEUE: String = "org.soulbeet.media.RESTORE_PHONE_QUEUE"
         const val ACTION_SEEK_NON_SEEKABLE_STREAM: String = "org.soulbeet.media.SEEK_NON_SEEKABLE_STREAM"
         const val EXTRA_SEEK_TARGET_MS: String = "target_ms"
+        /** Longer than Undo lasts, in case the app never says that it is over. */
+        private const val ENDLESS_HOLD_MS: Long = 10_000L
         private const val BACK_BUFFER_DURATION_MS: Int = 30_000
         private const val UNIFIED_RADIO_LIMIT: UInt = 20u
         private const val PROGRESS_POLL_INTERVAL_MS: Long = 1_000L
         private const val TASK_REMOVED_SAVE_TIMEOUT_MS: Long = 1_500L
-        private const val MAX_TRANSIENT_PLAYBACK_RETRIES: Int = 2
-        private val TRANSIENT_RETRY_BACKOFF_MS: LongArray = longArrayOf(1_000L, 2_000L)
         private const val MAX_COVER_ART_PREFETCH_BATCH: Int = 24
         private const val COVER_ART_PREFETCH_CONCURRENCY: Int = 2
         private const val COVER_ART_PREFETCH_SIZE_PX: UInt = 512u

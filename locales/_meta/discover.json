@@ -147,13 +147,6 @@
       "BPM"
     ]
   },
-  "discover.nav_unlinked_username": {
-    "slot": "banner",
-    "context": "Banner explaining Navidrome linking requirement",
-    "protected_terms": [
-      "Navidrome"
-    ]
-  },
   "discover.no_listening_data": {
     "slot": "status",
     "context": "Empty listening data state in Discovery",
@@ -166,13 +159,6 @@
     "context": "Prompt to connect Navidrome in Discover header",
     "protected_terms": [
       "Navidrome"
-    ]
-  },
-  "discover.connect_server_mood": {
-    "slot": "status",
-    "context": "Prompt to connect Soulbeet server for Play a Mood",
-    "protected_terms": [
-      "Soulbeet"
     ]
   },
   "discover.connect_server_mixes": {
@@ -568,6 +554,534 @@
   },
   "discover.offline_only_active": {
     "context": "Also under a menu entry that needs the server, as the reason why it is off",
+    "android": "app"
+  },
+  "discover.preview_pending": {
+    "slot": "android_toast",
+    "max_chars": 80,
+    "context": "Notice on Discover",
+    "android": "app"
+  },
+  "vibe.energy.quiet": {
+    "slot": "android_chip",
+    "max_chars": 13,
+    "context": "How energetic the songs are",
+    "android": "app"
+  },
+  "vibe.energy.mellow": {
+    "slot": "android_chip",
+    "max_chars": 10,
+    "context": "How energetic the songs are",
+    "android": "app"
+  },
+  "vibe.energy.warm": {
+    "slot": "android_chip",
+    "max_chars": 14,
+    "context": "How energetic the songs are",
+    "android": "app"
+  },
+  "vibe.energy.lively": {
+    "slot": "android_chip",
+    "max_chars": 14,
+    "context": "How energetic the songs are",
+    "android": "app"
+  },
+  "vibe.energy.electric": {
+    "slot": "android_chip",
+    "max_chars": 14,
+    "context": "How energetic the songs are",
+    "android": "app"
+  },
+  "vibe.energy.any": {
+    "slot": "android_chip",
+    "max_chars": 21,
+    "context": "How energetic the songs are",
+    "android": "app"
+  },
+  "vibe.energy.range": {
+    "slot": "android_chip",
+    "max_chars": 19,
+    "context": "How energetic the songs are",
+    "android": "app"
+  },
+  "vibe.energy.and_up": {
+    "slot": "android_chip",
+    "max_chars": 18,
+    "context": "How energetic the songs are",
+    "android": "app"
+  },
+  "vibe.energy.up_to": {
+    "slot": "android_chip",
+    "max_chars": 18,
+    "context": "How energetic the songs are",
+    "android": "app"
+  },
+  "vibe.pace.any": {
+    "slot": "android_chip",
+    "max_chars": 19,
+    "context": "How fast the songs are",
+    "android": "app"
+  },
+  "vibe.pace.range": {
+    "slot": "android_chip",
+    "max_chars": 21,
+    "context": "How fast the songs are",
+    "android": "app"
+  },
+  "vibe.pace.min_plus": {
+    "slot": "android_chip",
+    "max_chars": 13,
+    "context": "How fast the songs are",
+    "android": "app"
+  },
+  "vibe.pace.up_to": {
+    "slot": "android_chip",
+    "max_chars": 20,
+    "context": "How fast the songs are",
+    "android": "app"
+  },
+  "vibe.pace.slow": {
+    "slot": "android_chip",
+    "max_chars": 12,
+    "context": "How fast the songs are",
+    "android": "app"
+  },
+  "vibe.pace.fast": {
+    "slot": "android_chip",
+    "max_chars": 11,
+    "context": "How fast the songs are",
+    "android": "app"
+  },
+  "vibe.feel.acoustic": {
+    "slot": "android_chip",
+    "max_chars": 14,
+    "context": "Feel of a song",
+    "android": "app"
+  },
+  "vibe.feel.instrumental": {
+    "slot": "android_chip",
+    "max_chars": 16,
+    "context": "Feel of a song",
+    "android": "app"
+  },
+  "vibe.feel.vocals": {
+    "slot": "android_chip",
+    "max_chars": 10,
+    "context": "Feel of a song",
+    "android": "app"
+  },
+  "vibe.feel.danceable": {
+    "slot": "android_chip",
+    "max_chars": 15,
+    "context": "Feel of a song",
+    "android": "app"
+  },
+  "vibe.feel.chill": {
+    "slot": "android_chip",
+    "max_chars": 13,
+    "context": "Feel of a song",
+    "android": "app"
+  },
+  "vibe.feel.warm": {
+    "slot": "android_chip",
+    "max_chars": 14,
+    "context": "Feel of a song",
+    "android": "app"
+  },
+  "vibe.feel.upbeat": {
+    "slot": "android_chip",
+    "max_chars": 14,
+    "context": "Feel of a song",
+    "android": "app"
+  },
+  "vibe.feel.melancholic": {
+    "slot": "android_chip",
+    "max_chars": 17,
+    "context": "Feel of a song",
+    "android": "app"
+  },
+  "vibe.feel.moody": {
+    "slot": "android_chip",
+    "max_chars": 17,
+    "context": "Feel of a song",
+    "android": "app"
+  },
+  "vibe.feel.late_night": {
+    "slot": "android_chip",
+    "max_chars": 14,
+    "context": "Feel of a song",
+    "android": "app"
+  },
+  "vibe.feel.party": {
+    "slot": "android_chip",
+    "max_chars": 13,
+    "context": "Feel of a song",
+    "android": "app"
+  },
+  "vibe.feel.intimate": {
+    "slot": "android_chip",
+    "max_chars": 13,
+    "context": "Feel of a song",
+    "android": "app"
+  },
+  "vibe.feel.high_energy": {
+    "slot": "android_chip",
+    "max_chars": 19,
+    "context": "Feel of a song",
+    "android": "app"
+  },
+  "vibe.rotation.everything": {
+    "slot": "android_chip",
+    "max_chars": 14,
+    "context": "How often a song was played",
+    "android": "app"
+  },
+  "vibe.rotation.favorites": {
+    "slot": "android_chip",
+    "max_chars": 13,
+    "context": "How often a song was played",
+    "android": "app"
+  },
+  "vibe.rotation.unheard": {
+    "slot": "android_chip",
+    "max_chars": 18,
+    "context": "How often a song was played",
+    "android": "app"
+  },
+  "vibe.rotation.rediscover": {
+    "slot": "android_chip",
+    "max_chars": 19,
+    "context": "How often a song was played",
+    "android": "app"
+  },
+  "vibe.preset.late_night_calm.title": {
+    "slot": "android_status",
+    "max_chars": 22,
+    "context": "Name or line of a quick mood",
+    "android": "app"
+  },
+  "vibe.preset.late_night_calm.subtitle": {
+    "slot": "android_subtitle",
+    "max_chars": 49,
+    "context": "Name or line of a quick mood",
+    "android": "app"
+  },
+  "vibe.preset.upbeat_sunny.title": {
+    "slot": "android_status",
+    "max_chars": 23,
+    "context": "Name or line of a quick mood",
+    "android": "app"
+  },
+  "vibe.preset.upbeat_sunny.subtitle": {
+    "slot": "android_subtitle",
+    "max_chars": 50,
+    "context": "Name or line of a quick mood",
+    "android": "app"
+  },
+  "vibe.preset.focus_instrumental.title": {
+    "slot": "android_status",
+    "max_chars": 27,
+    "context": "Name or line of a quick mood",
+    "android": "app"
+  },
+  "vibe.preset.focus_instrumental.subtitle": {
+    "slot": "android_subtitle",
+    "max_chars": 49,
+    "context": "Name or line of a quick mood",
+    "android": "app"
+  },
+  "vibe.preset.deep_cuts.title": {
+    "slot": "android_status",
+    "max_chars": 18,
+    "context": "Name or line of a quick mood",
+    "android": "app"
+  },
+  "vibe.preset.deep_cuts.subtitle": {
+    "slot": "android_subtitle",
+    "max_chars": 63,
+    "context": "Name or line of a quick mood",
+    "android": "app"
+  },
+  "vibe.mood.quick_moods": {
+    "slot": "android_section_title",
+    "max_chars": 23,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.reset": {
+    "slot": "android_button",
+    "max_chars": 17,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.select_preset": {
+    "slot": "android_a11y",
+    "max_chars": 21,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.play_title": {
+    "slot": "android_a11y",
+    "max_chars": 22,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.basic_audio_fallback": {
+    "slot": "android_status",
+    "max_chars": 39,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.basic_audio_detail": {
+    "slot": "android_subtitle",
+    "max_chars": 109,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.library_only_title": {
+    "slot": "android_status",
+    "max_chars": 44,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.library_only_fallback": {
+    "slot": "android_subtitle",
+    "max_chars": 88,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.energy": {
+    "slot": "android_label",
+    "max_chars": 11,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.pace": {
+    "slot": "android_label",
+    "max_chars": 9,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.feel": {
+    "slot": "android_label",
+    "max_chars": 14,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.any_feel": {
+    "slot": "android_status",
+    "max_chars": 23,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.chosen_of": {
+    "slot": "android_status",
+    "max_chars": 21,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.style": {
+    "slot": "android_label",
+    "max_chars": 10,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.all_library_styles": {
+    "slot": "android_status",
+    "max_chars": 21,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.era": {
+    "slot": "android_label",
+    "max_chars": 10,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.any_era": {
+    "slot": "android_status",
+    "max_chars": 19,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.rotation": {
+    "slot": "android_label",
+    "max_chars": 12,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.rotation_everything_hint": {
+    "slot": "android_subtitle",
+    "max_chars": 28,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.rotation_favorites_hint": {
+    "slot": "android_subtitle",
+    "max_chars": 33,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.rotation_unheard_hint": {
+    "slot": "android_subtitle",
+    "max_chars": 22,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.rotation_rediscover_hint": {
+    "slot": "android_subtitle",
+    "max_chars": 29,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.songs_match": {
+    "slot": "android_status",
+    "max_chars": 27,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.plays_up_to": {
+    "slot": "android_status",
+    "max_chars": 27,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.plays_all": {
+    "slot": "android_status",
+    "max_chars": 21,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.last_preview": {
+    "slot": "android_status",
+    "max_chars": 42,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.checking_library": {
+    "slot": "android_status",
+    "max_chars": 34,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.load_failed": {
+    "slot": "android_toast",
+    "max_chars": 40,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.check_connection": {
+    "slot": "android_status",
+    "max_chars": 28,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.retry": {
+    "slot": "android_button",
+    "max_chars": 20,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.updating_short": {
+    "slot": "android_status",
+    "max_chars": 18,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.changes_kept": {
+    "slot": "android_status",
+    "max_chars": 33,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.preview_failed_short": {
+    "slot": "android_status",
+    "max_chars": 27,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.no_match": {
+    "slot": "android_status",
+    "max_chars": 29,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.widen_short": {
+    "slot": "android_status",
+    "max_chars": 30,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.reset_filters": {
+    "slot": "android_button",
+    "max_chars": 29,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.starting": {
+    "slot": "android_button",
+    "max_chars": 14,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.play_mix": {
+    "slot": "android_button",
+    "max_chars": 18,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.start_failed": {
+    "slot": "android_toast",
+    "max_chars": 84,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.samples": {
+    "slot": "android_section_title",
+    "max_chars": 20,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.editing": {
+    "slot": "android_status",
+    "max_chars": 27,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.editing_note": {
+    "slot": "android_status",
+    "max_chars": 33,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.save_as_new": {
+    "slot": "android_button",
+    "max_chars": 29,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.save_failed": {
+    "slot": "android_toast",
+    "max_chars": 96,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.update_living_mix": {
+    "slot": "android_button",
+    "max_chars": 24,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.save_living_mix": {
+    "slot": "android_button",
+    "max_chars": 33,
+    "context": "Play a mood",
+    "android": "app"
+  },
+  "discover.saved_living_mix_toast": {
+    "slot": "android_toast",
+    "max_chars": 40,
+    "context": "Notice on Discover",
     "android": "app"
   }
 }

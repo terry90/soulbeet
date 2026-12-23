@@ -24,6 +24,7 @@ use crate::navidrome_web::{
     fetch_album_list, fetch_album_tracks, fetch_playlist_tracks, AlbumListSort,
     SubsonicAlbumSummary, SubsonicPlaylistSummary,
 };
+use crate::playlist_imports::use_import_service;
 use crate::views::SettingsTab;
 use crate::web_player::use_studio;
 use crate::Route;
@@ -1051,8 +1052,17 @@ fn SessionHome(user_id: String) -> Element {
     let mut playlist_import_open = use_signal(|| false);
     let mut playlist_import_initial_url = use_signal(|| None::<String>);
     let mut checklist_dismissed = use_signal(load_checklist_dismissed);
-    let mut editing_guide = use_signal(|| false);
-    let mut playlist_started = use_signal(|| None::<String>);
+    let editing_guide = use_signal(|| false);
+    let playlist_started = use_signal(|| None::<String>);
+    let import_service = use_import_service(move |imported| {
+        let (mut started, mut editing) = (playlist_started, editing_guide);
+        if let Ok(mut started) = started.try_write() {
+            *started = imported.batch_id.clone();
+        }
+        if let Ok(mut editing) = editing.try_write() {
+            *editing = false;
+        };
+    });
 
     let navidrome_status = auth.navidrome_status();
     let is_admin = auth.is_admin();
@@ -1665,23 +1675,19 @@ fn SessionHome(user_id: String) -> Element {
 
             if playlist_import_open() {
                 PlaylistImportModal {
+                    service: import_service.clone(),
                     initial_url: playlist_import_initial_url(),
                     on_close: move |_| {
                         playlist_import_open.set(false);
                         playlist_import_initial_url.set(None);
                     },
-                    on_imported: move |result: shared::playlist_import::CommitPlaylistImportResponse| {
-                        playlist_started.set(result.batch_id);
-                        editing_guide.set(false);
-                        studio.refresh_playlists();
-                    },
-                    on_view_activity: Some(EventHandler::new(move |_| {
+                    on_view_activity: move |_| {
                         playlist_import_open.set(false);
                         playlist_import_initial_url.set(None);
                         nav.push(Route::ActivityPage {
                             tab: Some("imports".to_string()),
                         });
-                    })),
+                    },
                 }
             }
         }
@@ -2049,6 +2055,7 @@ mod tests {
             job_id: None,
             request: None,
             index: None,
+            import_sent: false,
         }
     }
 

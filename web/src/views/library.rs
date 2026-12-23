@@ -4,19 +4,16 @@
 use std::collections::HashSet;
 
 use dioxus::prelude::*;
-use shared::navidrome::{
-    LibrarySongItem, LibrarySongSort, LibrarySongsQuery, LibraryStats, TopPlayedTrack,
-};
+use shared::navidrome::{LibraryStats, TopPlayedTrack};
 use soulbeet_i18n::format::format_number;
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 use ui::{
-    dashboard::StatsOverview, friendly_error, normalize_mix_slug, playlist_mix_sleeve,
-    use_player, web_cover_art_url, ArtFallbackKind, ConfirmModal,
-    CoverImage, IconChevronDown, IconChevronUp, IconFolderInput, IconListMusic, IconListPlus,
-    IconLoader, IconPencil, IconPlay, IconPlus, IconRefreshCw, IconSearch,
-    IconShuffle, IconTrash2, IconX, LibraryCareStudio, LibraryImportModal, MenuTone,
-    PlayerTrack, PlaylistArtwork, PlaylistCategory, PlaylistImportModal, SelectOption, StudioMenuButton,
-    StudioMenuDivider, StudioMenuItem, StudioSelect, TrackRow, TrackRowState,
+    dashboard::StatsOverview, friendly_error, normalize_mix_slug, playlist_mix_sleeve, use_player,
+    web_cover_art_url, ArtFallbackKind, ConfirmModal, CoverImage, IconFolderInput, IconListMusic,
+    IconLoader, IconPencil, IconPlay, IconRefreshCw, IconSearch, IconShuffle, IconTrash2, IconX,
+    LibraryCareStudio, LibraryImportModal, MenuTone, PlayerTrack, PlaylistArtwork,
+    PlaylistCategory, PlaylistImportModal, PlaylistLibraryButtons, StudioMenuButton,
+    StudioMenuDivider, StudioMenuItem, TrackRow, TrackRowState,
 };
 
 use crate::auth::use_auth;
@@ -25,14 +22,13 @@ use crate::navidrome_web::{
     SubsonicAlbumSummary, SubsonicArtistSummary, SubsonicPlaylistSummary, ALBUM_LIST_PAGE_SIZE,
 };
 use crate::views::album_card_menu::AlbumCardMenu;
+use crate::views::library_songs::{use_library_songs, LibrarySongsPanel};
+use crate::playlist_imports::use_import_service;
 use crate::views::SearchRouteQuery;
 use crate::web_player::use_studio;
 use crate::Route;
 
-const TRACKS_PAGE_SIZE: u32 = 100;
-const TRACKS_QUEUE_CAP: usize = 500;
-const TRACKS_QUEUE_FETCH_LIMIT: u32 = 200;
-const TRACKS_SEARCH_DEBOUNCE_MS: u32 = 300;
+const TRACKS_PAGE_SIZE: usize = 100;
 
 /// Formats a non-negative integer with English thousands separators (e.g., `1444` -> `"1,444"`).
 #[cfg(test)]
@@ -40,37 +36,11 @@ fn format_count(n: u64) -> String {
     format_number(Locale::En, n)
 }
 
-fn tracks_count_summary_localized(t: Translator, total: u64, is_filtered: bool) -> String {
-    let formatted = format_number(t.0, total);
-    if is_filtered {
-        t.library_matching_track_count(total, formatted)
-    } else {
-        t.library_formatted_track_count(total, formatted)
-    }
-}
-
-#[cfg(test)]
-fn tracks_count_summary(total: u64, is_filtered: bool) -> String {
-    tracks_count_summary_localized(Translator::new(Locale::En), total, is_filtered)
-}
-
-fn tracks_badge_text_localized(
-    locale: Locale,
-    unfiltered_total: Option<u64>,
-    current_total: Option<u64>,
-) -> Option<String> {
+/// The number on the Tracks tab. A filter never changes it.
+fn tracks_badge_text(locale: Locale, unfiltered_total: Option<u64>) -> Option<String> {
     unfiltered_total
-        .or(current_total)
         .filter(|&n| n > 0)
         .map(|n| format_number(locale, n))
-}
-
-#[cfg(test)]
-fn tracks_badge_text(
-    unfiltered_total: Option<u64>,
-    current_total: Option<u64>,
-) -> Option<String> {
-    tracks_badge_text_localized(Locale::En, unfiltered_total, current_total)
 }
 
 fn album_sort_label(sort: AlbumListSort, t: Translator) -> &'static str {
@@ -81,129 +51,6 @@ fn album_sort_label(sort: AlbumListSort, t: Translator) -> &'static str {
         AlbumListSort::Recent => t.library_sort_recent(),
         AlbumListSort::Frequent => t.library_sort_frequent(),
     }
-}
-
-fn track_sort_label(sort: LibrarySongSort, t: Translator) -> &'static str {
-    match sort {
-        LibrarySongSort::Title => t.library_sort_title(),
-        LibrarySongSort::Artist => t.library_sort_artist(),
-        LibrarySongSort::Album => t.library_sort_album(),
-        LibrarySongSort::RecentlyAdded => t.library_sort_recently_added(),
-        LibrarySongSort::PlayCount => t.library_sort_frequent(),
-        LibrarySongSort::Rating => t.library_sort_rating(),
-        LibrarySongSort::Year => t.library_sort_year(),
-        LibrarySongSort::Duration => t.library_sort_duration(),
-    }
-}
-
-fn format_library_codec_badge(suffix: Option<&str>, bit_rate: Option<u32>) -> Option<String> {
-    let ext = suffix?.trim().to_ascii_uppercase();
-    if ext.is_empty() {
-        return None;
-    }
-    if matches!(ext.as_str(), "FLAC" | "ALAC" | "WAV" | "AIFF") {
-        return Some(ext);
-    }
-    if let Some(br) = bit_rate.filter(|&b| b > 0) {
-        Some(format!("{ext} {br}"))
-    } else {
-        Some(ext)
-    }
-}
-
-fn library_song_to_player_track_localized(item: &LibrarySongItem, t: Translator) -> PlayerTrack {
-    let cover_id = item
-        .cover_art_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(item.id.as_str())
-        .to_string();
-    let cover_art_url = (!cover_id.is_empty()).then(|| web_cover_art_url(&cover_id, 256));
-    let artist = if item.artist.trim().is_empty() {
-        t.modal_unknown_artist().to_string()
-    } else {
-        item.artist.clone()
-    };
-    let album = (!item.album.trim().is_empty()).then(|| item.album.clone());
-    PlayerTrack {
-        id: item.id.clone(),
-        title: item.title.clone(),
-        artist,
-        album_id: item.album_id.clone(),
-        album,
-        cover_art_url,
-        cover_art_id: (!cover_id.is_empty()).then_some(cover_id),
-        duration_secs: (item.duration > 0).then_some(item.duration),
-        is_discovery: false,
-        discovery_track_id: None,
-        days_remaining: None,
-        starred: item.starred,
-        rating: item.user_rating.unwrap_or(0).min(5),
-        codec_badge: format_library_codec_badge(item.suffix.as_deref(), item.bit_rate),
-        suffix: item.suffix.clone(),
-        content_type: None,
-        is_offline_cached: false,
-        reason_label: None,
-        replay_gain: None,
-        origin: shared::endless::QueueItemOrigin::Manual,
-    }
-}
-
-#[cfg(test)]
-fn library_song_to_player_track(item: &LibrarySongItem) -> PlayerTrack {
-    library_song_to_player_track_localized(item, Translator::new(Locale::En))
-}
-
-/// Merges a fetched `get_library_songs` page into `existing`, deduplicating song IDs
-/// while advancing the server offset by the raw page length returned by Navidrome.
-fn merge_library_song_page(
-    existing: &mut Vec<LibrarySongItem>,
-    page: Vec<LibrarySongItem>,
-    offset: u32,
-    total: u64,
-) -> (u32, bool) {
-    let raw_len = page.len() as u32;
-    let next_offset = offset.saturating_add(raw_len);
-    let mut seen: HashSet<String> = existing.iter().map(|s| s.id.clone()).collect();
-    for song in page {
-        if seen.insert(song.id.clone()) {
-            existing.push(song);
-        }
-    }
-    let has_more = raw_len > 0 && u64::from(next_offset) < total;
-    (next_offset, has_more)
-}
-
-fn empty_tracks_message_localized(
-    t: Translator,
-    has_navidrome: bool,
-    offline_only: bool,
-    applied_query: &str,
-) -> String {
-    if offline_only {
-        t.library_empty_tracks_offline().to_string()
-    } else if !has_navidrome {
-        t.library_empty_tracks_connect().to_string()
-    } else if !applied_query.is_empty() {
-        t.library_empty_tracks_query(applied_query)
-    } else {
-        t.library_empty_tracks_none().to_string()
-    }
-}
-
-#[cfg(test)]
-fn empty_tracks_message(
-    has_navidrome: bool,
-    offline_only: bool,
-    applied_query: &str,
-) -> String {
-    empty_tracks_message_localized(
-        Translator::new(Locale::En),
-        has_navidrome,
-        offline_only,
-        applied_query,
-    )
 }
 
 /// Merges a fetched `getAlbumList2` page into `existing`, deduplicating album IDs
@@ -442,6 +289,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
     let mut library_import_modal_open = use_signal(|| false);
     let mut delete_playlist_target = use_signal(|| None::<(String, String)>);
     let mut deleting_playlist = use_signal(|| false);
+    let import_service = use_import_service(|_| {});
     let on_view_activity = use_callback(move |()| {
         import_modal_open.set(false);
         navigator.push(Route::ActivityPage {
@@ -466,25 +314,8 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
     let mut artists_req_id = use_signal(|| 0u64);
     let mut loaded_artists_key = use_signal(|| None::<(String, String)>);
 
-    // Tracks tab state (server-side sorted, filtered, and paginated)
-    let mut tracks_items = use_signal(Vec::<LibrarySongItem>::new);
-    let mut tracks_total = use_signal(|| None::<u64>);
-    let mut tracks_unfiltered_total = use_signal(|| None::<u64>);
-    let mut tracks_query_input = use_signal(String::new);
-    let mut tracks_applied_query = use_signal(String::new);
-    let mut tracks_sort = use_signal(LibrarySongSort::default);
-    let mut tracks_ascending = use_signal(|| LibrarySongSort::default().default_ascending());
-    let mut tracks_offset = use_signal(|| 0u32);
-    let mut tracks_has_more = use_signal(|| false);
-    let mut tracks_loading = use_signal(|| false);
-    let mut tracks_loading_more = use_signal(|| false);
-    let mut tracks_queue_action = use_signal(|| None::<bool>);
-    let mut tracks_queue_req_id = use_signal(|| 0u64);
-    let mut tracks_error = use_signal(|| None::<String>);
-    let mut tracks_req_id = use_signal(|| 0u64);
-    let mut tracks_debounce_gen = use_signal(|| 0u64);
-    let mut loaded_tracks_key =
-        use_signal(|| None::<(String, String, String, LibrarySongSort, bool)>);
+    let tracks = use_library_songs(move || active_tab() == LibraryTab::Tracks);
+    let tracks_total = use_memo(move || tracks.read().unfiltered_total());
 
     let load_artists = use_callback(move |()| {
         if player.offline_only() {
@@ -517,100 +348,10 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
         });
     });
 
-    let load_tracks_page = use_callback(move |append: bool| {
-        if player.offline_only() {
-            return;
-        }
-        let Some(info) = studio.navidrome_info() else {
-            return;
-        };
-        if append && (*tracks_loading.peek() || *tracks_loading_more.peek()) {
-            return;
-        }
-        let applied_query = tracks_applied_query.peek().trim().to_string();
-        let sort = *tracks_sort.peek();
-        let ascending = *tracks_ascending.peek();
-        let offset = if append { *tracks_offset.peek() } else { 0 };
-        let req_id = tracks_req_id.peek().wrapping_add(1);
-        tracks_req_id.set(req_id);
-        if append {
-            tracks_loading_more.set(true);
-        } else {
-            loaded_tracks_key.set(Some((
-                info.base_url.clone(),
-                info.username.clone(),
-                applied_query.clone(),
-                sort,
-                ascending,
-            )));
-            tracks_loading.set(true);
-            tracks_loading_more.set(false);
-            let next_q_req = tracks_queue_req_id.peek().wrapping_add(1);
-            tracks_queue_req_id.set(next_q_req);
-            tracks_queue_action.set(None);
-            tracks_error.set(None);
-            tracks_offset.set(0);
-            tracks_has_more.set(false);
-        }
-        let query_param = (!applied_query.is_empty()).then_some(applied_query.clone());
-        let is_unfiltered = query_param.is_none();
-        let req = LibrarySongsQuery {
-            query: query_param,
-            sort,
-            ascending,
-            starred_only: false,
-            offset,
-            limit: TRACKS_PAGE_SIZE,
-        };
-        spawn(async move {
-            let res = auth
-                .call(api::get_library_songs(req))
-                .await
-                .map_err(|e| friendly_error(&e));
-            if *tracks_req_id.peek() != req_id {
-                return;
-            }
-            match res {
-                Ok(page) => {
-                    let mut next = if append {
-                        tracks_items.peek().clone()
-                    } else {
-                        Vec::new()
-                    };
-                    let (next_offset, has_more) =
-                        merge_library_song_page(&mut next, page.songs, offset, page.total);
-                    tracks_items.set(next);
-                    tracks_total.set(Some(page.total));
-                    if is_unfiltered {
-                        tracks_unfiltered_total.set(Some(page.total));
-                    }
-                    tracks_offset.set(next_offset);
-                    tracks_has_more.set(has_more);
-                    tracks_error.set(None);
-                }
-                Err(e) => {
-                    if append {
-                        studio.show_toast(t.library_err_load_more_tracks(&e));
-                    } else {
-                        loaded_tracks_key.set(None);
-                        tracks_items.set(Vec::new());
-                        tracks_total.set(None);
-                        tracks_error.set(Some(e));
-                    }
-                }
-            }
-            tracks_loading.set(false);
-            tracks_loading_more.set(false);
-        });
-    });
-
-    // Lazy-load Artists or Tracks and invalidate stale session data on Navidrome session changes.
+    // Lazy-load Artists and invalidate stale session data on Navidrome session changes.
     use_effect(move || {
         let tab = active_tab();
         let offline = player.offline_only();
-        let applied_query = tracks_applied_query();
-        let sort = tracks_sort();
-        let ascending = tracks_ascending();
         let nav = studio
             .bootstrap
             .read()
@@ -619,13 +360,6 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
         match nav {
             Some(info) if !offline => {
                 let session_key = (info.base_url.clone(), info.username.clone());
-                let tracks_key = (
-                    info.base_url.clone(),
-                    info.username.clone(),
-                    applied_query,
-                    sort,
-                    ascending,
-                );
                 if loaded_artists_key
                     .peek()
                     .as_ref()
@@ -638,34 +372,10 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                     artists_error.set(None);
                     artists_loading.set(false);
                 }
-                if loaded_tracks_key
-                    .peek()
-                    .as_ref()
-                    .is_some_and(|k| k.0 != session_key.0 || k.1 != session_key.1)
-                {
-                    let next_req = tracks_req_id.peek().wrapping_add(1);
-                    tracks_req_id.set(next_req);
-                    loaded_tracks_key.set(None);
-                    tracks_items.set(Vec::new());
-                    tracks_total.set(None);
-                    tracks_unfiltered_total.set(None);
-                    tracks_offset.set(0);
-                    tracks_has_more.set(false);
-                    tracks_error.set(None);
-                    tracks_loading.set(false);
-                    tracks_loading_more.set(false);
-                    let next_q_req = tracks_queue_req_id.peek().wrapping_add(1);
-                    tracks_queue_req_id.set(next_q_req);
-                    tracks_queue_action.set(None);
-                }
                 if tab == LibraryTab::Artists
                     && loaded_artists_key.peek().as_ref() != Some(&session_key)
                 {
                     load_artists.call(());
-                } else if tab == LibraryTab::Tracks
-                    && loaded_tracks_key.peek().as_ref() != Some(&tracks_key)
-                {
-                    load_tracks_page.call(false);
                 }
             }
             None => {
@@ -680,27 +390,6 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                     artists_error.set(None);
                     artists_loading.set(false);
                 }
-                if loaded_tracks_key.peek().is_some()
-                    || *tracks_loading.peek()
-                    || *tracks_loading_more.peek()
-                    || tracks_queue_action.peek().is_some()
-                    || !tracks_items.peek().is_empty()
-                {
-                    let next_req = tracks_req_id.peek().wrapping_add(1);
-                    tracks_req_id.set(next_req);
-                    let next_q_req = tracks_queue_req_id.peek().wrapping_add(1);
-                    tracks_queue_req_id.set(next_q_req);
-                    loaded_tracks_key.set(None);
-                    tracks_items.set(Vec::new());
-                    tracks_total.set(None);
-                    tracks_unfiltered_total.set(None);
-                    tracks_offset.set(0);
-                    tracks_has_more.set(false);
-                    tracks_error.set(None);
-                    tracks_loading.set(false);
-                    tracks_loading_more.set(false);
-                    tracks_queue_action.set(None);
-                }
             }
             Some(_) => {
                 if *artists_loading.peek() {
@@ -709,137 +398,8 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                     artists_loading.set(false);
                     loaded_artists_key.set(None);
                 }
-                if *tracks_loading.peek()
-                    || *tracks_loading_more.peek()
-                    || tracks_queue_action.peek().is_some()
-                {
-                    let was_initial = *tracks_loading.peek();
-                    let next_req = tracks_req_id.peek().wrapping_add(1);
-                    tracks_req_id.set(next_req);
-                    let next_q_req = tracks_queue_req_id.peek().wrapping_add(1);
-                    tracks_queue_req_id.set(next_q_req);
-                    tracks_loading.set(false);
-                    tracks_loading_more.set(false);
-                    tracks_queue_action.set(None);
-                    if was_initial {
-                        loaded_tracks_key.set(None);
-                    }
-                }
             }
         }
-    });
-
-    let play_or_shuffle_tracks = use_callback(move |shuffle: bool| {
-        if player.offline_only() || tracks_queue_action.peek().is_some() {
-            return;
-        }
-        let loaded = tracks_items.peek().clone();
-        if loaded.is_empty() {
-            return;
-        }
-        let total = tracks_total.peek().unwrap_or(loaded.len() as u64);
-        let target_cap = (total as usize).min(TRACKS_QUEUE_CAP);
-
-        if (loaded.len() as u64) >= total || loaded.len() >= target_cap {
-            let queue: Vec<PlayerTrack> = loaded
-                .iter()
-                .map(|item| {
-                    let mut track = library_song_to_player_track_localized(item, t);
-                    studio.apply_curation_overrides(&mut track);
-                    track
-                })
-                .collect();
-            if !queue.is_empty() {
-                if shuffle {
-                    player.play_queue_shuffled(queue);
-                } else {
-                    player.play_queue(queue, 0);
-                }
-            }
-            return;
-        }
-
-        let applied_query = tracks_applied_query.peek().trim().to_string();
-        let query_param = (!applied_query.is_empty()).then_some(applied_query);
-        let sort = *tracks_sort.peek();
-        let ascending = *tracks_ascending.peek();
-        let mut next_offset = *tracks_offset.peek();
-        let queue_req_id = tracks_queue_req_id.peek().wrapping_add(1);
-        tracks_queue_req_id.set(queue_req_id);
-        tracks_queue_action.set(Some(shuffle));
-
-        spawn(async move {
-            let mut collected = loaded;
-            let mut seen: HashSet<String> = collected.iter().map(|s| s.id.clone()).collect();
-            let mut effective_total = total;
-
-            while collected.len() < TRACKS_QUEUE_CAP && u64::from(next_offset) < effective_total {
-                if *tracks_queue_req_id.peek() != queue_req_id || player.offline_only() {
-                    return;
-                }
-                let remaining = TRACKS_QUEUE_CAP - collected.len();
-                let limit = (remaining as u32).min(TRACKS_QUEUE_FETCH_LIMIT);
-                let req = LibrarySongsQuery {
-                    query: query_param.clone(),
-                    sort,
-                    ascending,
-                    starred_only: false,
-                    offset: next_offset,
-                    limit,
-                };
-                match auth.call(api::get_library_songs(req)).await {
-                    Ok(page) => {
-                        if *tracks_queue_req_id.peek() != queue_req_id || player.offline_only() {
-                            return;
-                        }
-                        effective_total = page.total;
-                        let raw_len = page.songs.len() as u32;
-                        if raw_len == 0 {
-                            break;
-                        }
-                        next_offset = next_offset.saturating_add(raw_len);
-                        for song in page.songs {
-                            if collected.len() >= TRACKS_QUEUE_CAP {
-                                break;
-                            }
-                            if seen.insert(song.id.clone()) {
-                                collected.push(song);
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        studio.show_toast(t.library_err_partial_load_tracks(
-                            collected.len(),
-                            friendly_error(&e),
-                        ));
-                        break;
-                    }
-                }
-            }
-
-            if *tracks_queue_req_id.peek() != queue_req_id {
-                return;
-            }
-            tracks_queue_action.set(None);
-            if player.offline_only() {
-                return;
-            }
-            let queue: Vec<PlayerTrack> = collected
-                .iter()
-                .map(|item| {
-                    let mut track = library_song_to_player_track_localized(item, t);
-                    studio.apply_curation_overrides(&mut track);
-                    track
-                })
-                .collect();
-            if !queue.is_empty() {
-                if shuffle {
-                    player.play_queue_shuffled(queue);
-                } else {
-                    player.play_queue(queue, 0);
-                }
-            }
-        });
     });
 
     let play_album_now = use_callback(move |(aid, name): (String, String)| {
@@ -1019,7 +579,6 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
     // import, retag, delete, or external Navidrome scan). Never flips loading spinners or clears
     // existing rows; unmounted tabs are marked dirty by rev mismatch and silently revalidate on visit.
     let mut artists_synced_rev = use_signal(|| *studio.library_rev.peek());
-    let mut tracks_synced_rev = use_signal(|| *studio.library_rev.peek());
     let mut albums_synced_rev = use_signal(|| *studio.library_rev.peek());
 
     use_effect(move || {
@@ -1045,77 +604,6 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                             artists_list.set(list);
                             artists_error.set(None);
                         }
-                    }
-                });
-            }
-            LibraryTab::Tracks => {
-                if *tracks_synced_rev.peek() == rev || loaded_tracks_key.peek().is_none() {
-                    return;
-                }
-                tracks_synced_rev.set(rev);
-                let applied_query = tracks_applied_query.peek().trim().to_string();
-                let sort = *tracks_sort.peek();
-                let ascending = *tracks_ascending.peek();
-                let current_len = tracks_items.peek().len();
-                let target_len = (current_len as u32).max(TRACKS_PAGE_SIZE);
-                let req_id = tracks_req_id.peek().wrapping_add(1);
-                tracks_req_id.set(req_id);
-                let query_param = (!applied_query.is_empty()).then_some(applied_query);
-                let is_unfiltered = query_param.is_none();
-                spawn(async move {
-                    const MAX_SONGS_PAGE: u32 = 200;
-                    let mut next = Vec::new();
-                    let mut offset = 0u32;
-                    let mut total = 0u64;
-                    let mut has_more = false;
-                    while offset < target_len {
-                        let page_limit = target_len
-                            .saturating_sub(offset)
-                            .clamp(1, MAX_SONGS_PAGE);
-                        let req = LibrarySongsQuery {
-                            query: query_param.clone(),
-                            sort,
-                            ascending,
-                            starred_only: false,
-                            offset,
-                            limit: page_limit,
-                        };
-                        let Ok(page) = auth.call(api::get_library_songs(req)).await else {
-                            return;
-                        };
-                        if *tracks_req_id.peek() != req_id {
-                            return;
-                        }
-                        let raw_len = page.songs.len();
-                        total = page.total;
-                        let (next_offset, page_has_more) =
-                            merge_library_song_page(&mut next, page.songs, offset, total);
-                        offset = next_offset;
-                        has_more = page_has_more;
-                        if raw_len == 0 || !has_more {
-                            break;
-                        }
-                    }
-                    if *tracks_req_id.peek() != req_id {
-                        return;
-                    }
-                    if *tracks_items.peek() != next {
-                        tracks_items.set(next);
-                    }
-                    if *tracks_total.peek() != Some(total) {
-                        tracks_total.set(Some(total));
-                    }
-                    if is_unfiltered && *tracks_unfiltered_total.peek() != Some(total) {
-                        tracks_unfiltered_total.set(Some(total));
-                    }
-                    if *tracks_offset.peek() != offset {
-                        tracks_offset.set(offset);
-                    }
-                    if *tracks_has_more.peek() != has_more {
-                        tracks_has_more.set(has_more);
-                    }
-                    if tracks_error.peek().is_some() {
-                        tracks_error.set(None);
                     }
                 });
             }
@@ -1200,7 +688,6 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
             || current_artists_key
                 .as_ref()
                 .is_some_and(|key| loaded_artists_key.read().as_ref() != Some(key)));
-    let deleted_songs = studio.deleted_song_ids.read().clone();
     let deleted_albums = studio.deleted_album_ids.read().clone();
     let playlists: Vec<_> = studio
         .playlists
@@ -1243,7 +730,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
         .cloned()
         .collect();
     let starred = studio.use_starred_tracks();
-    let starred_limit = use_signal(|| TRACKS_PAGE_SIZE as usize);
+    let starred_limit = use_signal(|| TRACKS_PAGE_SIZE);
     let triage = studio.visible_triage_tracks();
 
     // Honor any legacy Left Rail playlist selection by pushing the dedicated route.
@@ -1255,40 +742,10 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
     });
 
     let artists = artists_list.read().clone();
-    let library_song_items: Vec<_> = tracks_items
-        .read()
-        .iter()
-        .filter(|s| !deleted_songs.iter().any(|d| d == &s.id))
-        .cloned()
-        .collect();
-    let library_tracks: Vec<PlayerTrack> = library_song_items
-        .iter()
-        .map(|item| {
-            let mut track = library_song_to_player_track_localized(item, t);
-            studio.apply_curation_overrides(&mut track);
-            track
-        })
-        .collect();
-    let current_tracks_key = nav_info.as_ref().map(|info| {
-        (
-            info.base_url.clone(),
-            info.username.clone(),
-            tracks_applied_query(),
-            tracks_sort(),
-            tracks_ascending(),
-        )
-    });
-    let tracks_load_pending = !offline_only
-        && tracks_error.read().is_none()
-        && (bootstrap_pending
-            || current_tracks_key
-                .as_ref()
-                .is_some_and(|key| loaded_tracks_key.read().as_ref() != Some(key)));
-
     rsx! {
         div { class: "space-y-6",
             // Category Tabs
-            div { class: "flex flex-wrap items-center justify-between gap-3",
+            div { class: "mb-[16px] flex flex-wrap items-center justify-between gap-3",
                 div { class: "relative w-full min-w-0 sm:w-auto",
                     div {
                         role: "tablist",
@@ -1305,7 +762,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                             (
                                 LibraryTab::Tracks,
                                 t.library_tracks(),
-                                tracks_badge_text_localized(t.0, tracks_unfiltered_total(), tracks_total()),
+                                tracks_badge_text(t.0, tracks_total()),
                             ),
                             (
                                 LibraryTab::Albums,
@@ -1388,21 +845,9 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                     }
                 }
                 if active_tab() == LibraryTab::Playlists {
-                    div { class: "flex flex-wrap items-center gap-2",
-                        button {
-                            r#type: "button",
-                            class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-4 rounded-full border border-transparent bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 transition-[color,background-color,border-color,filter] cursor-pointer",
-                            onclick: move |_| studio.open_create_playlist("", Vec::new()),
-                            IconPlus { size: 15 }
-                            span { "{t.playlists_new_title()}" }
-                        }
-                        button {
-                            r#type: "button",
-                            class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-4 rounded-full bg-beet-accent-surface border border-beet-accent-solid/45 hover:bg-beet-accent-solid hover:text-beet-text-primary text-beet-accent-text text-[13px] font-medium transition-colors cursor-pointer",
-                            onclick: move |_| import_modal_open.set(true),
-                            IconListPlus { size: 15 }
-                            span { "{t.playlists_import_title()}" }
-                        }
+                    PlaylistLibraryButtons {
+                        on_new: move |()| studio.open_create_playlist("", Vec::new()),
+                        on_import: move |()| import_modal_open.set(true),
                     }
                 }
             }
@@ -1963,384 +1408,11 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                         }
                         }
                     },
-                    LibraryTab::Tracks => {
-                        let applied_q = tracks_applied_query();
-                        let is_filtered = !applied_q.is_empty();
-                        let query_input_val = tracks_query_input();
-                        let current_sort = tracks_sort();
-                        let is_asc = tracks_ascending();
-                        let total_count = tracks_total();
-                        let sort_options: Vec<SelectOption> = LibrarySongSort::ALL
-                            .iter()
-                            .map(|s| SelectOption::new(s.as_navidrome_sort(), track_sort_label(*s, t)))
-                            .collect();
-                        let queue_action = tracks_queue_action();
-                        let play_all_busy = queue_action == Some(false);
-                        let shuffle_busy = queue_action == Some(true);
-                        let queue_busy = queue_action.is_some();
-                        let play_all_title = if total_count.is_some_and(|total| total > TRACKS_QUEUE_CAP as u64) {
-                            t.library_play_up_to_matching(TRACKS_QUEUE_CAP)
-                        } else {
-                            t.library_play_all_matching().to_string()
-                        };
-                        let shuffle_title = if total_count.is_some_and(|total| total > TRACKS_QUEUE_CAP as u64) {
-                            t.library_shuffle_up_to_matching(TRACKS_QUEUE_CAP)
-                        } else {
-                            t.library_shuffle_all_matching().to_string()
-                        };
-
-                        rsx! {
-                            div { class: "space-y-4",
-                                // Toolbar: Filter input, Sort selector + direction, Play All / Shuffle / Refresh
-                                div { class: "flex flex-col gap-3",
-                                    div { class: "flex flex-wrap items-center gap-2.5",
-                                        // Search / filter input
-                                        div { class: "relative flex-1 min-w-[220px] max-w-md",
-                                            span { class: "pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-beet-text-tertiary inline-flex",
-                                                IconSearch { size: 15 }
-                                            }
-                                            input {
-                                                r#type: "search",
-                                                "data-search-input": "true",
-                                                value: "{query_input_val}",
-                                                disabled: offline_only || !has_navidrome,
-                                                placeholder: t.library_filter_tracks_placeholder(),
-                                                aria_label: t.library_filter_tracks_aria(),
-                                                class: "w-full min-h-[40px] py-1.5 pl-9 pr-11 rounded-[8px] bg-beet-surface border border-beet-border-subtle focus:border-beet-leaf-solid/60 focus:outline-none text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary disabled:opacity-40 disabled:cursor-not-allowed transition-colors",
-                                                oninput: move |evt| {
-                                                    let val = evt.value();
-                                                    tracks_query_input.set(val.clone());
-                                                    let gen = tracks_debounce_gen.peek().wrapping_add(1);
-                                                    tracks_debounce_gen.set(gen);
-                                                    spawn(async move {
-                                                        ui::sleep_ms(TRACKS_SEARCH_DEBOUNCE_MS).await;
-                                                        if *tracks_debounce_gen.peek() != gen {
-                                                            return;
-                                                        }
-                                                        let trimmed = val.trim().to_string();
-                                                        if *tracks_applied_query.peek() != trimmed {
-                                                            tracks_applied_query.set(trimmed);
-                                                        }
-                                                    });
-                                                },
-                                                onkeydown: move |evt: KeyboardEvent| {
-                                                    if matches!(evt.key(), Key::Enter) {
-                                                        let gen = tracks_debounce_gen.peek().wrapping_add(1);
-                                                        tracks_debounce_gen.set(gen);
-                                                        let trimmed = tracks_query_input.peek().trim().to_string();
-                                                        if *tracks_applied_query.peek() != trimmed {
-                                                            tracks_applied_query.set(trimmed);
-                                                        } else {
-                                                            load_tracks_page.call(false);
-                                                        }
-                                                    } else if matches!(evt.key(), Key::Escape) && !tracks_query_input.peek().is_empty() {
-                                                        let gen = tracks_debounce_gen.peek().wrapping_add(1);
-                                                        tracks_debounce_gen.set(gen);
-                                                        tracks_query_input.set(String::new());
-                                                        tracks_applied_query.set(String::new());
-                                                    }
-                                                },
-                                            }
-                                            if !query_input_val.is_empty() {
-                                                button {
-                                                    r#type: "button",
-                                                    aria_label: t.library_clear_track_filter(),
-                                                    title: t.library_clear_filter(),
-                                                    class: "absolute right-1 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer",
-                                                    onclick: move |_| {
-                                                        let gen = tracks_debounce_gen.peek().wrapping_add(1);
-                                                        tracks_debounce_gen.set(gen);
-                                                        tracks_query_input.set(String::new());
-                                                        tracks_applied_query.set(String::new());
-                                                    },
-                                                    IconX { size: 12 }
-                                                }
-                                            }
-                                        }
-
-                                        // Sort dropdown + direction toggle
-                                        div { class: "flex items-center gap-2 shrink-0",
-                                            StudioSelect {
-                                                value: current_sort.as_navidrome_sort().to_string(),
-                                                options: sort_options,
-                                                aria_label: t.library_sort_tracks_aria().to_string(),
-                                                disabled: offline_only || !has_navidrome,
-                                                class: "w-44 sm:w-48 shrink-0".to_string(),
-                                                on_change: move |val: String| {
-                                                    if let Some(next_sort) = LibrarySongSort::from_navidrome_sort(&val) {
-                                                        tracks_sort.set(next_sort);
-                                                        tracks_ascending.set(next_sort.default_ascending());
-                                                    }
-                                                },
-                                            }
-                                            button {
-                                                r#type: "button",
-                                                disabled: offline_only || !has_navidrome,
-                                                aria_label: if is_asc { t.library_sort_asc_aria() } else { t.library_sort_desc_aria() },
-                                                title: if is_asc { t.library_sort_asc_title() } else { t.library_sort_desc_title() },
-                                                class: "inline-flex items-center justify-center gap-1 min-h-[40px] py-1.5 px-3 rounded-[8px] bg-beet-surface border border-beet-border-subtle hover:border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
-                                                onclick: move |_| {
-                                                    let next = !*tracks_ascending.peek();
-                                                    tracks_ascending.set(next);
-                                                },
-                                                if is_asc {
-                                                    IconChevronUp { size: 14 }
-                                                    span { "{t.library_sort_asc_short()}" }
-                                                } else {
-                                                    IconChevronDown { size: 14 }
-                                                    span { "{t.library_sort_desc_short()}" }
-                                                }
-                                            }
-                                        }
-
-                                        // Playback & refresh actions
-                                        div { class: "flex items-center gap-2 ml-auto",
-                                            button {
-                                                r#type: "button",
-                                                disabled: library_tracks.is_empty() || offline_only || queue_busy,
-                                                title: "{play_all_title}",
-                                                class: "inline-flex items-center justify-center gap-1.5 min-h-[40px] py-1.5 px-4 rounded-full border border-transparent bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-[color,background-color,border-color,filter] cursor-pointer",
-                                                onclick: move |_| play_or_shuffle_tracks.call(false),
-                                                if play_all_busy {
-                                                    IconLoader { size: 14 }
-                                                    span { "{t.modal_loading()}" }
-                                                } else {
-                                                    IconPlay { size: 14, filled: true, class: "ml-0.5".to_string() }
-                                                    span { "{t.share_play_all()}" }
-                                                }
-                                            }
-                                            button {
-                                                r#type: "button",
-                                                disabled: library_tracks.is_empty() || offline_only || queue_busy,
-                                                title: "{shuffle_title}",
-                                                class: "inline-flex items-center justify-center gap-1.5 min-h-[40px] py-1.5 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[13px] font-medium disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
-                                                onclick: move |_| play_or_shuffle_tracks.call(true),
-                                                if shuffle_busy {
-                                                    IconLoader { size: 14 }
-                                                    span { "{t.library_shuffling()}" }
-                                                } else {
-                                                    IconShuffle { size: 14 }
-                                                    span { "{t.player_shuffle()}" }
-                                                }
-                                            }
-                                            if has_navidrome {
-                                                button {
-                                                    r#type: "button",
-                                                    disabled: tracks_loading() || tracks_loading_more() || offline_only,
-                                                    aria_label: t.library_refresh_tracks(),
-                                                    title: t.library_refresh_tracks(),
-                                                    class: "inline-flex items-center justify-center gap-1.5 min-w-[40px] min-h-[40px] py-1.5 px-3 rounded-full bg-beet-surface border border-beet-border-subtle hover:border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
-                                                    onclick: move |_| load_tracks_page.call(false),
-                                                    IconRefreshCw {
-                                                        size: 13,
-                                                        class: if tracks_loading() { "animate-spin motion-reduce:animate-none".to_string() } else { String::new() },
-                                                    }
-                                                    span { class: "hidden sm:inline", "{t.modal_refresh()}" }
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    // Accurate count bar
-                                    if total_count.is_some() || (tracks_loading() && !library_tracks.is_empty()) {
-                                        div { class: "flex items-center justify-between gap-2 text-[12px] text-beet-text-tertiary px-1",
-                                            div { class: "flex items-center gap-2",
-                                                if let Some(total) = total_count {
-                                                    span { class: "tabular-nums-mono text-beet-text-secondary font-medium",
-                                                        "{tracks_count_summary_localized(t, total, is_filtered)}"
-                                                    }
-                                                    if (library_tracks.len() as u64) < total {
-                                                        span { class: "tabular-nums-mono",
-                                                            "{t.library_showing_count_parens(format_number(t.0, library_tracks.len() as u64))}"
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            if tracks_loading() && !library_tracks.is_empty() {
-                                                span { class: "inline-flex items-center gap-1.5 text-beet-text-tertiary",
-                                                    IconLoader { size: 12 }
-                                                    span { "{t.modal_updating()}" }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // Track list states
-                                if (tracks_loading() || tracks_load_pending) && library_tracks.is_empty() {
-                                    {render_track_row_skeletons("trk-skel", t.library_loading_tracks_aria(), 8)}
-                                } else if let Some(err) = tracks_error() {
-                                    div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-6 text-center space-y-3",
-                                        p { class: "text-[13px] text-beet-text-secondary", "{t.library_err_load_tracks(&err)}" }
-                                        button {
-                                            r#type: "button",
-                                            disabled: tracks_loading() || offline_only,
-                                            class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-[12px] font-medium text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
-                                            onclick: move |_| load_tracks_page.call(false),
-                                            IconRefreshCw { size: 13 }
-                                            span { "{t.modal_retry()}" }
-                                        }
-                                    }
-                                } else if library_tracks.is_empty() {
-                                    div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-4",
-                                        p { class: "text-[13px] text-beet-text-secondary max-w-md mx-auto",
-                                            "{empty_tracks_message_localized(t, has_navidrome, offline_only, &applied_q)}"
-                                        }
-                                        if is_filtered {
-                                            button {
-                                                r#type: "button",
-                                                class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-[12px] font-medium text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer",
-                                                onclick: move |_| {
-                                                    let gen = tracks_debounce_gen.peek().wrapping_add(1);
-                                                    tracks_debounce_gen.set(gen);
-                                                    tracks_query_input.set(String::new());
-                                                    tracks_applied_query.set(String::new());
-                                                },
-                                                IconX { size: 12 }
-                                                span { "{t.library_clear_filter()}" }
-                                            }
-                                        } else if has_navidrome && !offline_only {
-                                            LibraryEmptyActions {
-                                                on_import_playlist: move |_| import_modal_open.set(true),
-                                                on_import_disk: move |_| library_import_modal_open.set(true),
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    div { class: "space-y-4",
-                                        div {
-                                            class: if tracks_loading() { "space-y-1 opacity-60 transition-opacity" } else { "space-y-1 transition-opacity" },
-                                            role: "list",
-                                            aria_label: t.library_tracks_aria(),
-                                            for (idx, (song, track)) in library_song_items.iter().zip(library_tracks.iter()).enumerate() {
-                                                {
-                                                    let t_next = track.clone();
-                                                    let t_queue = track.clone();
-                                                    let t_pl = track.clone();
-                                                    let t_star = track.clone();
-                                                    let t_rate = track.clone();
-                                                    let t_share = track.clone();
-                                                    let t_inspect = track.clone();
-                                                    let t_drop = track.clone();
-                                                    let on_drop_library = (!offline_only).then(|| {
-                                                        EventHandler::new(move |()| {
-                                                            studio.drop_track(auth, player, t_drop.clone());
-                                                        })
-                                                    });
-                                                    let song_id_star = song.id.clone();
-                                                    let song_id_rate = song.id.clone();
-                                                    let artist_id = song.artist_id.clone();
-                                                    let album_id = song.album_id.clone();
-                                                    let state = if offline_only && !track.is_offline_cached {
-                                                        TrackRowState::OfflineUnavailable
-                                                    } else {
-                                                        TrackRowState::Owned {
-                                                            is_offline_cached: track.is_offline_cached,
-                                                            starred: track.starred,
-                                                            rating: track.rating,
-                                                        }
-                                                    };
-                                                    rsx! {
-                                                        TrackRow {
-                                                            key: "lib-trk-{track.id}",
-                                                            title: track.title.clone(),
-                                                            artist: track.artist.clone(),
-                                                            album: track.album.clone(),
-                                                            cover_art_url: track.cover_art_url.clone(),
-                                                            duration_secs: track.duration_secs,
-                                                            codec_badge: track.codec_badge.clone(),
-                                                            is_playing: player.is_track_playing(&track.id),
-                                                            state,
-                                                            on_play: move |_| {
-                                                                let deleted = studio.deleted_song_ids.peek().clone();
-                                                                let queue: Vec<PlayerTrack> = tracks_items
-                                                                    .peek()
-                                                                    .iter()
-                                                                    .filter(|item| !deleted.iter().any(|d| d == &item.id))
-                                                                    .map(|item| {
-                                                                        let mut track = library_song_to_player_track_localized(item, t);
-                                                                        studio.apply_curation_overrides(&mut track);
-                                                                        track
-                                                                    })
-                                                                    .collect();
-                                                                if !queue.is_empty() {
-                                                                    let target_idx = idx.min(queue.len() - 1);
-                                                                    player.play_queue(queue, target_idx);
-                                                                }
-                                                            },
-                                                            on_play_next: move |_| {
-                                                                player.enqueue_next(t_next.clone());
-                                                            },
-                                                            on_add_to_queue: move |_| {
-                                                                player.enqueue_last(t_queue.clone());
-                                                            },
-                                                            on_add_to_playlist: move |_| {
-                                                                studio.open_add_to_playlist(t_pl.title.clone(), vec![t_pl.id.clone()]);
-                                                            },
-                                                            on_artist_click: move |artist| {
-                                                                if let Some(ref aid) = artist_id {
-                                                                    navigator.push(Route::ArtistDetailPage { id: aid.clone() });
-                                                                } else {
-                                                                    studio.navigate_to_artist(navigator, artist);
-                                                                }
-                                                            },
-                                                            on_album_click: move |album| {
-                                                                if let Some(ref aid) = album_id {
-                                                                    navigator.push(Route::AlbumDetailPage { id: aid.clone() });
-                                                                } else {
-                                                                    studio.navigate_to_album(navigator, album);
-                                                                }
-                                                            },
-                                                            on_star: move |next| {
-                                                                {
-                                                                    let mut items = tracks_items.write();
-                                                                    if let Some(slot) = items.iter_mut().find(|s| s.id == song_id_star) {
-                                                                        slot.starred = next;
-                                                                    }
-                                                                }
-                                                                studio.star_track(auth, player, t_star.clone(), next);
-                                                            },
-                                                            on_rate: move |r: u8| {
-                                                                let clamped = r.min(5);
-                                                                {
-                                                                    let mut items = tracks_items.write();
-                                                                    if let Some(slot) = items.iter_mut().find(|s| s.id == song_id_rate) {
-                                                                        slot.user_rating = (clamped > 0).then_some(clamped);
-                                                                    }
-                                                                }
-                                                                studio.rate_track(auth, player, t_rate.clone(), clamped);
-                                                            },
-                                                            on_share: move |_| studio.open_share_track(&t_share),
-                                                            on_inspect: move |_| studio.inspect_track(auth, t_inspect.clone()),
-                                                            on_drop: on_drop_library,
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        if tracks_has_more() {
-                                            div { class: "flex justify-center pt-2",
-                                                button {
-                                                    r#type: "button",
-                                                    disabled: tracks_loading_more() || tracks_loading() || offline_only,
-                                                    class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-5 rounded-full bg-beet-surface-high hover:bg-beet-surface-highest border border-beet-border-default text-[13px] font-medium text-beet-text-primary disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
-                                                    onclick: move |_| load_tracks_page.call(true),
-                                                    if tracks_loading_more() {
-                                                        IconLoader { size: 14 }
-                                                        span { "{t.modal_loading_more()}" }
-                                                    } else if let Some(total) = total_count {
-                                                        span {
-                                                            "{t.library_load_more_tracks_of(format_number(t.0, library_tracks.len() as u64), format_number(t.0, total))}"
-                                                        }
-                                                    } else {
-                                                        span { "{t.library_load_more_tracks()}" }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                    LibraryTab::Tracks => rsx! {
+                        LibrarySongsPanel {
+                            list: tracks,
+                            on_import_playlist: move |()| import_modal_open.set(true),
+                            on_import_disk: move |()| library_import_modal_open.set(true),
                         }
                     },
                     LibraryTab::Starred => rsx! {
@@ -2441,7 +1513,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                         }
                                     }
                                 }
-                                ui::TrackPageEnd { limit: starred_limit, total: starred.len(), page_size: TRACKS_PAGE_SIZE as usize }
+                                ui::TrackPageEnd { limit: starred_limit, total: starred.len(), page_size: TRACKS_PAGE_SIZE }
                                 }
                             }
                         }
@@ -2539,16 +1611,9 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
 
             if import_modal_open() {
                 PlaylistImportModal {
+                    service: import_service.clone(),
                     on_close: move |_| import_modal_open.set(false),
-                    on_imported: move |resp: shared::playlist_import::CommitPlaylistImportResponse| {
-                        studio.show_toast(t.library_imported_playlist_toast(
-                            &resp.playlist_name,
-                            resp.already_in_library,
-                            resp.queued_for_download,
-                        ));
-                        studio.refresh_playlists();
-                    },
-                    on_view_activity: Some(on_view_activity),
+                    on_view_activity,
                 }
             }
 
@@ -2605,7 +1670,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
 }
 
 #[component]
-fn LibraryEmptyActions(
+pub(super) fn LibraryEmptyActions(
     on_import_playlist: EventHandler<()>,
     on_import_disk: EventHandler<()>,
 ) -> Element {
@@ -2616,20 +1681,20 @@ fn LibraryEmptyActions(
                 to: Route::SearchPage {
                     query: SearchRouteQuery::default(),
                 },
-                class: "inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-4 rounded-full border border-transparent bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 transition-[color,background-color,border-color,filter]",
+                class: "inline-flex items-center justify-center gap-1.5 min-h-[44px] py-1.5 px-4 rounded-full border border-transparent bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 transition-[color,background-color,border-color,filter]",
                 IconSearch { size: 14 }
                 span { "{t.library_empty_cta_search()}" }
             }
             button {
                 r#type: "button",
-                class: "inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-4 rounded-full bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-beet-text-primary text-[13px] font-medium transition-colors cursor-pointer",
+                class: "inline-flex items-center justify-center gap-1.5 min-h-[44px] py-1.5 px-4 rounded-full bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-beet-text-primary text-[13px] font-medium transition-colors cursor-pointer",
                 onclick: move |_| on_import_playlist.call(()),
                 IconListMusic { size: 14 }
                 span { "{t.library_empty_cta_import_playlist()}" }
             }
             button {
                 r#type: "button",
-                class: "inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-4 rounded-full bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-beet-text-primary text-[13px] font-medium transition-colors cursor-pointer",
+                class: "inline-flex items-center justify-center gap-1.5 min-h-[44px] py-1.5 px-4 rounded-full bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-beet-text-primary text-[13px] font-medium transition-colors cursor-pointer",
                 onclick: move |_| on_import_disk.call(()),
                 IconFolderInput { size: 14 }
                 span { "{t.library_empty_cta_import_disk()}" }
@@ -3010,99 +2075,15 @@ mod tests {
             .contains("No albums found"));
     }
 
-    fn song_item(id: &str, title: &str) -> LibrarySongItem {
-        LibrarySongItem {
-            id: id.to_string(),
-            title: title.to_string(),
-            artist: "Static Harbor".to_string(),
-            artist_id: Some("ar-1".to_string()),
-            album: "Winter Songs".to_string(),
-            album_id: Some("al-1".to_string()),
-            duration: 215,
-            track_number: Some(1),
-            year: Some(2024),
-            genre: Some("Ambient".to_string()),
-            bit_rate: Some(320),
-            suffix: Some("mp3".to_string()),
-            starred: true,
-            user_rating: Some(4),
-            play_count: Some(12),
-            cover_art_id: Some(id.to_string()),
-            created: Some("2026-10-15T08:00:00Z".to_string()),
-        }
-    }
-
     #[test]
     fn format_count_and_tracks_summary_format_correctly() {
         assert_eq!(format_count(0), "0");
         assert_eq!(format_count(42), "42");
         assert_eq!(format_count(1444), "1,444");
         assert_eq!(format_count(1_234_567), "1,234,567");
-        assert_eq!(tracks_count_summary(1, false), "1 track");
-        assert_eq!(tracks_count_summary(1444, false), "1,444 tracks");
-        assert_eq!(tracks_count_summary(1, true), "1 matching track");
-        assert_eq!(tracks_count_summary(42, true), "42 matching tracks");
-        assert_eq!(tracks_badge_text(None, None), None);
-        assert_eq!(tracks_badge_text(Some(0), None), None);
-        assert_eq!(tracks_badge_text(Some(1444), Some(12)), Some("1,444".to_string()));
-        assert_eq!(tracks_badge_text(None, Some(12)), Some("12".to_string()));
-    }
-
-    #[test]
-    fn merge_library_song_page_deduplicates_and_checks_total() {
-        let mut songs = Vec::new();
-        let (next, has_more) = merge_library_song_page(
-            &mut songs,
-            vec![song_item("s1", "Alpha"), song_item("s2", "Beta")],
-            0,
-            3,
-        );
-        assert_eq!(next, 2);
-        assert!(has_more);
-        assert_eq!(songs.len(), 2);
-
-        let (next, has_more) = merge_library_song_page(
-            &mut songs,
-            vec![song_item("s2", "Beta"), song_item("s3", "Gamma")],
-            next,
-            3,
-        );
-        assert_eq!(next, 4);
-        assert!(!has_more);
-        assert_eq!(
-            songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
-            vec!["s1", "s2", "s3"]
-        );
-
-        // Empty page halts pagination even if total says more exist
-        let (next, has_more) = merge_library_song_page(&mut songs, Vec::new(), 4, 100);
-        assert_eq!(next, 4);
-        assert!(!has_more);
-    }
-
-    #[test]
-    fn library_song_to_player_track_maps_cover_codec_and_curation() {
-        let track = library_song_to_player_track(&song_item("s1", "Northern Line"));
-        assert_eq!(track.id, "s1");
-        assert_eq!(track.title, "Northern Line");
-        assert_eq!(track.artist, "Static Harbor");
-        assert_eq!(track.album.as_deref(), Some("Winter Songs"));
-        assert_eq!(track.duration_secs, Some(215));
-        assert!(track.starred);
-        assert_eq!(track.rating, 4);
-        assert_eq!(track.codec_badge.as_deref(), Some("MP3 320"));
-        assert!(track
-            .cover_art_url
-            .as_deref()
-            .is_some_and(|u| u.contains("s1")));
-    }
-
-    #[test]
-    fn empty_tracks_message_handles_all_states() {
-        assert!(empty_tracks_message(true, true, "").contains("Offline Only"));
-        assert!(empty_tracks_message(false, false, "").contains("Connect Navidrome"));
-        assert!(empty_tracks_message(true, false, "ambient").contains("ambient"));
-        assert!(empty_tracks_message(true, false, "").contains("No tracks found"));
+        assert_eq!(tracks_badge_text(Locale::En, None), None);
+        assert_eq!(tracks_badge_text(Locale::En, Some(0)), None);
+        assert_eq!(tracks_badge_text(Locale::En, Some(1444)), Some("1,444".to_string()));
     }
 
     #[test]

@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use client_core::models::PinTarget;
+use client_core::models::{PinTarget, SoulbeetAuth};
 use dioxus::prelude::*;
 use shared::playlist_mix::listed_mix;
 use shared::recommendation::{
@@ -19,10 +19,11 @@ use ui::i18n::{
 };
 use ui::soulbeet_i18n::use_locale_signal;
 use ui::{
-    normalize_mix_slug, use_i18n, use_player, CoverArtMode, DiscoverSubPanel, IconDiscover,
-    IconListMusic, IconLoader, IconPlay, IconRefreshCw, IconSettings, LivingMixesStudio, Locale,
-    MixSleeveCard, MixSleeveLayout, PlayAMoodPanel, PlayerTrack, SeasonalHeroCard,
-    StudioNavSection, TasteDnaBar, TrackRow, TrackRowState, Translator, YourSoundPortraitPanel,
+    normalize_mix_slug, use_i18n, use_mood_mixer, use_player, CoverArtMode, DiscoverSubPanel,
+    IconDiscover, IconListMusic, IconLoader, IconPlay, IconRefreshCw, IconSettings,
+    LivingMixesStudio, Locale, MixSleeveCard, MixSleeveLayout, MoodStart, MoodStartEnd,
+    PlayAMoodPanel, SeasonalHeroCard, StudioNavSection, TasteDnaBar, TrackRow,
+    TrackRowState, Translator, YourSoundPortraitPanel,
 };
 
 fn peek_translator(locale: Option<Signal<Locale>>) -> Translator {
@@ -31,7 +32,7 @@ fn peek_translator(locale: Option<Signal<Locale>>) -> Translator {
 
 use crate::desktop_state::{
     load_local_top_genres, load_pending_discovery_tracks, load_tracks_for_playlist,
-    use_desktop_studio,
+    use_desktop_studio, DesktopStudio,
 };
 
 #[component]
@@ -665,7 +666,7 @@ pub fn DiscoverView() -> Element {
                                 button {
                                     r#type: "button",
                                     class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 cursor-pointer",
-                                    onclick: move |_| studio.play_collection(player, play_all.clone(), 0, t.discover_new_picks_heading()),
+                                    onclick: move |_| studio.play_picks(player, play_all.clone(), None),
                                     IconPlay { size: 13, filled: true }
                                     span { "{t.discover_triage_all_count(visible_tracks.len())}" }
                                 }
@@ -715,7 +716,7 @@ pub fn DiscoverView() -> Element {
                                         codec_badge: track.codec_badge.clone(),
                                         is_playing: row_playing,
                                         state: row_state,
-                                        on_play: move |_| player.play_queue(queue_all.clone(), idx),
+                                        on_play: move |_| studio.play_picks(player, queue_all.clone(), Some(idx)),
                                         on_keep: move |_| studio.keep_track(player, t_keep.clone()),
                                         on_drop: move |_| studio.drop_track(player, t_drop.clone()),
                                         on_rate: move |r| studio.rate_track(player, t_rate.clone(), r),
@@ -739,44 +740,54 @@ pub fn DiscoverView() -> Element {
     }
 }
 
+type MoodConnection = Memo<Option<(String, Option<SoulbeetAuth>)>>;
+
+async fn fetch_mood_preview(
+    studio: DesktopStudio,
+    connection: MoodConnection,
+    request: VibePreviewRequest,
+) -> Option<VibePreviewResponse> {
+    let (client, connection) = (studio.http_client(), connection.peek().clone());
+    let (base, auth) = connection?;
+    crate::vibe_api::fetch_vibe_preview(&client, &base, auth.as_ref(), &request).await.ok()
+}
+
+async fn offline_track_ids(studio: DesktopStudio) -> HashSet<String> {
+    let core = studio.core.peek().clone();
+    let Some(core) = core else { return HashSet::new() };
+    core.list_offline_tracks()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|entry| entry.track_id)
+        .collect()
+}
+
 #[component]
 fn DesktopPlayAMoodView() -> Element {
     let locale = use_locale_signal();
     let mut studio = use_desktop_studio();
     let player = use_player();
     let server = studio.server;
-    let offline_only = player.offline_only() || server.read().offline_only;
-
-    let mut caps_tick = use_signal(|| 0u64);
-    let caps_res = use_resource(move || {
-        let _ = caps_tick();
-        let t = Translator(locale.map(|s| s()).unwrap_or(Locale::En));
+    // The preview belongs to one server, and to nobody while the app is offline.
+    let connection = use_memo(move || {
         let server = server();
         let offline = player.offline_only() || server.offline_only;
-        let client = studio.http_client();
-        async move {
-            if offline {
-                return Err(t.discover_offline_only_active().to_string());
-            }
-            let Some(base) = server.base_url else {
-                return Err(t.discover_connect_server_mood().to_string());
-            };
-            crate::vibe_api::fetch_vibe_capabilities(&client, &base, server.auth.as_ref()).await
-        }
+        server.base_url.filter(|_| !offline).map(|base| (base, server.auth))
     });
 
-    let mut filter = use_signal(|| {
-        studio
-            .vibe_initial_filter
-            .peek()
-            .clone()
-            .unwrap_or_default()
-    });
-    let mut preview = use_signal(|| None::<VibePreviewResponse>);
-    let mut preview_loading = use_signal(|| false);
-    let mut preview_error = use_signal(|| None::<String>);
-    let mut preview_req_id = use_signal(|| 0u64);
-    let mut playing_now = use_signal(|| false);
+    let mut mixer = use_mood_mixer(
+        || studio.vibe_initial_filter.peek().clone().unwrap_or_default(),
+        move || connection().map(|(base, _)| base),
+        move || {
+            let (client, connection) = (studio.http_client(), connection.peek().clone());
+            async move {
+                let (base, auth) = connection?;
+                crate::vibe_api::fetch_vibe_capabilities(&client, &base, auth.as_ref()).await.ok()
+            }
+        },
+        move |request| fetch_mood_preview(studio, connection, request),
+    );
     let mut saving_mix = use_signal(|| false);
     let mut save_error = use_signal(|| None::<String>);
     let mut save_success_tick = use_signal(|| 0u64);
@@ -784,157 +795,41 @@ fn DesktopPlayAMoodView() -> Element {
     use_effect(move || {
         if let Some(incoming) = (studio.vibe_initial_filter)() {
             studio.vibe_initial_filter.set(None);
-            filter.set(incoming);
+            mixer.filter.set(incoming);
         }
     });
 
-    use_effect(move || {
-        let current_filter = filter();
-        let server = server();
-        let offline = player.offline_only() || server.offline_only;
-        if offline {
-            preview_loading.set(false);
-            return;
-        }
-        let Some(base) = server.base_url else {
-            preview_loading.set(false);
-            return;
-        };
-        let auth = server.auth;
-        let client = studio.http_client();
-        let next_req = preview_req_id.peek().wrapping_add(1);
-        preview_req_id.set(next_req);
-        preview_loading.set(true);
-        preview_error.set(None);
-
+    let play = move |start: Option<MoodStart>| {
+        let Some(start) = start else { return };
+        let seed = chrono::Utc::now().timestamp_millis().unsigned_abs();
+        let reply = fetch_mood_preview(studio, connection, start.request(seed));
         spawn(async move {
-            ui::sleep_ms(140).await;
-            if *preview_req_id.peek() != next_req {
-                return;
-            }
-            let req = VibePreviewRequest {
-                filter: current_filter,
-                limit: Some(6),
-                shuffle_seed: None,
-            };
-            let res = crate::vibe_api::fetch_vibe_preview(&client, &base, auth.as_ref(), &req).await;
-            if *preview_req_id.peek() != next_req {
-                return;
-            }
-            match res {
-                Ok(resp) => {
-                    preview.set(Some(resp));
-                    preview_error.set(None);
-                }
-                Err(err) => {
-                    preview_error.set(Some(err));
-                }
-            }
-            preview_loading.set(false);
-        });
-    });
-
-    let caps_guard = caps_res.read();
-    let (capabilities, capabilities_loading, capabilities_error) = match &*caps_guard {
-        None => (None, true, None),
-        Some(Ok(c)) => (Some(c.clone()), false, None),
-        Some(Err(e)) => (None, false, Some(e.clone())),
-    };
-    drop(caps_guard);
-
-    let editing_mix = (studio.vibe_editing_mix)();
-
-    let on_play_now = move |active_filter: VibeFilter| {
-        if *playing_now.peek() {
-            return;
-        }
-        let cfg = studio.config.peek().clone();
-        if cfg.offline_only || player.offline_only() {
-            studio.notices.show(
-                peek_translator(locale)
-                    .discover_offline_mood_toast()
-                    .into(),
-            );
-            return;
-        }
-        let Some(base) = cfg
-            .soulbeet_base_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-        else {
-            return;
-        };
-        let auth = cfg.soulbeet_auth();
-        let client = studio.http_client();
-        let core_opt = studio.core.peek().clone();
-        playing_now.set(true);
-        spawn(async move {
-            let seed = chrono::Utc::now().timestamp_millis().unsigned_abs();
-            let req = VibePreviewRequest {
-                filter: active_filter,
-                limit: Some(50),
-                shuffle_seed: Some(seed),
-            };
-            match crate::vibe_api::fetch_vibe_preview(&client, &base, auth.as_ref(), &req).await {
-                Ok(resp) => {
-                    let cached_ids: HashSet<String> = if let Some(ref core) = core_opt {
-                        core.list_offline_tracks()
-                            .await
-                            .unwrap_or_default()
-                            .into_iter()
-                            .map(|e| e.track_id)
-                            .collect()
-                    } else {
-                        HashSet::new()
-                    };
-                    let tracks: Vec<PlayerTrack> = resp
-                        .tracks
+            let cached_ids = offline_track_ids(studio).await;
+            let t = peek_translator(locale);
+            match mixer.finish_start(player, start, reply).await {
+                MoodStartEnd::Play(songs) => {
+                    let songs = songs
                         .iter()
-                        .map(|t| {
-                            crate::vibe_api::contextual_track_to_desktop_player_track(t, &cached_ids)
+                        .map(|song| {
+                            crate::vibe_api::contextual_track_to_desktop_player_track(song, &cached_ids)
                         })
                         .collect();
-                    let t = peek_translator(locale);
-                    if tracks.is_empty() {
-                        studio.notices.show(t.discover_no_mood_matches_toast().into());
-                    } else {
-                        let count = tracks.len();
-                        let label = if resp.generated_title.trim().is_empty() {
-                            t.discover_mood_mix_fallback().to_string()
-                        } else {
-                            resp.generated_title
-                        };
-                        player.play_queue(tracks, 0);
-                        studio.notices.show(t.discover_playing_mood_toast(count as u64, &label));
-                    }
+                    player.play_queue(songs, 0);
                 }
-                Err(err) => {
-                    studio.notices.show(
-                        peek_translator(locale).discover_start_mix_failed(&err),
-                    );
-                }
+                MoodStartEnd::Empty => studio.notices.show(t.discover_no_mood_matches_toast().into()),
+                MoodStartEnd::Failed => studio.notices.show(t.vibe_mood_start_failed().into()),
+                MoodStartEnd::Superseded => {}
             }
-            playing_now.set(false);
         });
     };
 
-    let on_play_preview_track = move |track: ContextualMixTrack| {
-        let core_opt = studio.core.peek().clone();
+    let on_play_sample = move |track: ContextualMixTrack| {
         spawn(async move {
-            let cached_ids: HashSet<String> = if let Some(ref core) = core_opt {
-                core.list_offline_tracks()
-                    .await
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|e| e.track_id)
-                    .collect()
-            } else {
-                HashSet::new()
-            };
-            let pt = crate::vibe_api::contextual_track_to_desktop_player_track(&track, &cached_ids);
-            player.play_track(pt);
+            let cached_ids = offline_track_ids(studio).await;
+            player.play_track(crate::vibe_api::contextual_track_to_desktop_player_track(
+                &track,
+                &cached_ids,
+            ));
         });
     };
 
@@ -973,8 +868,8 @@ fn DesktopPlayAMoodView() -> Element {
                         peek_translator(locale).discover_saved_living_mix_toast(&name),
                     );
                 }
-                Err(err) => {
-                    save_error.set(Some(err));
+                Err(_) => {
+                    save_error.set(Some(peek_translator(locale).vibe_mood_save_failed().to_string()));
                 }
             }
             saving_mix.set(false);
@@ -982,29 +877,27 @@ fn DesktopPlayAMoodView() -> Element {
     };
 
     rsx! {
-        PlayAMoodPanel {
-            capabilities,
-            capabilities_loading,
-            capabilities_error,
-            filter: filter(),
-            editing_mix,
-            preview: preview(),
-            preview_loading: preview_loading(),
-            preview_error: preview_error(),
-            playing_now: playing_now(),
-            saving_mix: saving_mix(),
-            save_error: save_error(),
-            save_success_tick: save_success_tick(),
-            offline_mode: offline_only,
-            cover_mode: CoverArtMode::Desktop,
-            on_filter_change: move |next| filter.set(next),
-            on_play_now,
-            on_play_preview_track,
-            on_save_living_mix,
-            on_retry_capabilities: move |_| caps_tick += 1,
-            on_clear_editing_mix: Some(EventHandler::new(move |_| {
-                studio.vibe_editing_mix.set(None);
-            })),
+        div { class: "[--mood-side:1.5rem] [--mood-below:1.5rem]",
+            PlayAMoodPanel {
+                capabilities: mixer.capabilities(),
+                filter: (mixer.filter)(),
+                stage: mixer.stage(),
+                online: mixer.online(),
+                starting: mixer.starting(),
+                samples: mixer.samples(),
+                editing_mix: (studio.vibe_editing_mix)(),
+                saving_mix: saving_mix(),
+                save_error: save_error(),
+                save_success_tick: save_success_tick(),
+                cover_mode: CoverArtMode::Desktop,
+                on_filter_change: move |next| mixer.filter.set(next),
+                on_play: move |()| play(mixer.start_current(player)),
+                on_play_mood: move |mood| play(mixer.start_mood(player, mood)),
+                on_play_sample,
+                on_save_living_mix,
+                on_retry: move |()| mixer.retry(),
+                on_clear_editing_mix: move |()| studio.vibe_editing_mix.set(None),
+            }
         }
     }
 }

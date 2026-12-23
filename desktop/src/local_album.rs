@@ -208,7 +208,7 @@ pub fn LocalAlbumDetail(
         return rsx! { AlbumLoading {} };
     };
     if let Some((album, is_pinned, album_tracks)) = detail {
-        let album_tracks = Rc::new(album_tracks);
+        let album_tracks = Rc::new(studio.without_leaving(album_tracks));
         let art = desktop_cover_art_url(album.cover_art_id.as_deref());
         let owned_track_count = album_tracks.iter().filter(|t| !t.is_discovery).count();
         let can = AlbumMenuState::new(&album_tracks, has_server, offline_only);

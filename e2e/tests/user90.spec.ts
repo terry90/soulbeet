@@ -7,11 +7,13 @@ import { expect, test } from '@playwright/test';
 import { copyFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  downloadSource,
   downloadTrackRow,
   freshSession,
   openServiceStatus,
   performSearch,
   searchTrackSources,
+  sourceCards,
 } from '../helpers/app.js';
 import { e2eRoot, user90BrokenConfig, user90ConfigDirOnHost } from '../helpers/env.js';
 import { maritime } from '../fixtures/dataset.js';
@@ -49,14 +51,16 @@ test('a broken config is visible and refuses downloads', async ({ context, page 
   await performSearch(page, maritime.title, 'TRACK');
   const row = page.locator('li').filter({ hasText: maritime.title }).first();
   await downloadTrackRow(row);
-  await expect(row.getByRole('button', { name: 'Download' })).toHaveAttribute('title', BROKEN);
+  await expect(row.getByRole('button', { name: 'Download', exact: true })).toHaveAttribute('title', BROKEN);
 
   // A hand-picked source: the queue request is refused and the reason shown.
   await searchTrackSources(row);
-  await expect(page.getByText('Best match')).toBeVisible({ timeout: 60_000 });
-  await page.getByRole('button', { name: 'Select All' }).first().click();
-  await page.getByRole('button', { name: 'Start download' }).click();
-  await expect(page.locator('p').filter({ hasText: BROKEN })).toBeVisible();
+  const source = sourceCards(page, 'Soulseek').first();
+  await expect(source).toBeVisible({ timeout: 60_000 });
+  await downloadSource(page, source);
+  const bar = page.getByTestId('download-bar');
+  await expect(bar.getByRole('heading', { name: 'Nothing was queued' })).toBeVisible();
+  await expect(bar).toContainText('The library importer (Beets) is not working properly.');
 
   await banner.getByRole('link', { name: 'Check service status' }).click();
   await expect(page.getByRole('tab', { name: 'Account', exact: true })).toHaveAttribute('aria-selected', 'true');

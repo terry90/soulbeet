@@ -46,11 +46,13 @@ Because the identity provider only ever sees `/api/auth/oidc/callback`, adding A
 
 ### QR Device Pairing (`Link a Device`)
 
-Any signed-in user (whether authenticated via OIDC, password, or reverse-proxy header auth) can link a phone or desktop without re-entering their password.
+Any signed-in user (whether authenticated via OIDC, password, or reverse-proxy header auth) can link a phone, computer or TV without re-entering their password.
 
-1. Open **Settings > Account > Link a Device** in the Soulbeet web UI to generate a short-lived QR code and human-readable pairing code (`POST /api/auth/pairing/create`).
+1. Open **Settings > Account > Link a Device** in the web, desktop or Android app to generate a short-lived QR code and human-readable pairing code (`POST /api/auth/pairing/create`).
 2. On **Android**, scan the QR code during Onboarding using the built-in FOSS CameraX + ZXing scanner (or type the pairing code). On **Desktop**, choose **Pairing Code**, then paste the full pairing link or enter the server address and eight-character code.
-3. The native client redeems the code via `POST /api/auth/pairing/redeem`, while the browser polls `GET /api/auth/pairing/status` and shows confirmation (unused codes can be cancelled at any time via `POST /api/auth/pairing/revoke`).
+3. The native client redeems the code via `POST /api/auth/pairing/redeem`, while the app that made the code polls `GET /api/auth/pairing/status` and shows which device signed in (unused codes can be cancelled at any time via `POST /api/auth/pairing/revoke`, and closing the dialog does so).
+
+A code works once and for 90 seconds. The status answers `expires_in_secs` for a code that still waits, so an app can hide it in time without relying on its own clock. Too many codes in a short time answer `429` with `{"reason":"wait","seconds":42}` in the error details.
 
 ## Settings
 
@@ -98,6 +100,8 @@ Set `OIDC_LINK_BY_USERNAME=false` if any of these is true:
 -   Soulbeet runs with `REGISTRATION=navidrome`, and a Navidrome user may have the same name as a different person at the provider. A Navidrome user who signed in to Soulbeet once has an account, and the first single sign-on under that name joins it, with that user's Navidrome library, ratings and playlists.
 
 With it off, a first sign-in under the name of an existing account is refused. The owner signs in with their password and links single sign-on in **Settings > Account**.
+
+With `OIDC_AUTO_REGISTER` off, a refused first sign-in reads the same whether the name is free or taken, on the page, in its address and in the apps, so nobody can find out here which accounts exist. With it on, a free name gets an account, so this refusal does tell that the name is taken. The server log has the reason either way.
 
 ## Linking and unlinking
 
@@ -176,6 +180,7 @@ How inbound proxy authentication behaves:
 
 ## Notes
 
+-   **The provider button is missing**: when the login page could not ask Soulbeet for the ways to sign in, it shows **Retry options** in the button's place. The password form works meanwhile.
 -   **Signing out** of Soulbeet does not sign you out of the provider. On a shared computer, sign out at the provider too, or the next person to click **Sign in with ...** gets your account.
 -   **MCP clients**: signing in from an MCP client's authorization page goes back to it afterwards, as a password sign-in does, also after a failed single sign-on: the error page keeps the request. See [mcp.md](mcp.md).
 -   **Changing providers** requires unlinking accounts in **Settings > Users & Libraries**. Set passwords for accounts that lack one, then have listeners sign in with the new provider. Ordinary accounts can link by name or through **Settings > Account**. Admins must link in **Settings > Account**.

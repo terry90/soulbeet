@@ -63,24 +63,35 @@ internal fun ComposeTestRule.assertNoticeAbove(target: SemanticsNodeInteraction,
     }
 }
 
-/** Every window where Android puts it, saved as android-[name].png when SOULBEET_SCREENSHOT_DIR is set. */
-internal fun ComposeTestRule.saveWindows(name: String) {
-    val dir = System.getenv("SOULBEET_SCREENSHOT_DIR") ?: return
+/** What is on the screen, with every window where Android puts it. Robolectric gives all of them the origin. */
+internal fun ComposeTestRule.drawScreen(): Bitmap {
     waitForIdle()
-    val bitmap = runOnIdle {
+    return runOnIdle {
         val views = WindowInspector.getGlobalWindowViews()
         val screen = views.maxBy { it.height }
-        Bitmap.createBitmap(screen.width, screen.height, Bitmap.Config.ARGB_8888).also { bitmap ->
-            val canvas = Canvas(bitmap)
-            for (view in views) {
-                val params = view.layoutParams as LayoutParams
-                canvas.save()
+        val bitmap = Bitmap.createBitmap(screen.width, screen.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        for (view in views) {
+            val params = view.layoutParams as LayoutParams
+            val isDialog = params.type == LayoutParams.TYPE_APPLICATION && view.height < screen.height
+            if (isDialog) canvas.drawColor(0x99000000.toInt())
+            canvas.save()
+            if (isDialog) {
+                canvas.translate((screen.width - view.width) / 2f, (screen.height - view.height) / 2f)
+            } else {
                 canvas.translate(params.x.toFloat(), params.y.toFloat())
-                view.draw(canvas)
-                canvas.restore()
             }
+            view.draw(canvas)
+            canvas.restore()
         }
+        bitmap
     }
+}
+
+/** Saves [drawScreen] as android-[name].png when SOULBEET_SCREENSHOT_DIR is set. */
+internal fun ComposeTestRule.saveScreen(name: String) {
+    val dir = System.getenv("SOULBEET_SCREENSHOT_DIR") ?: return
+    val bitmap = drawScreen()
     File(dir).mkdirs()
     File(dir, "android-$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
 }

@@ -14,9 +14,9 @@ use super::panel::{
     BadgeTone, LoadError, SettingBadge, SettingList, SettingRow, SettingsSection,
     FORM_SECONDARY_BUTTON_CLASS, PRIMARY_BUTTON_CLASS,
 };
-use super::toggle::{save_switch, Toggle};
+use super::toggle::save_switch;
 use crate::components::error_display::friendly_failure_message;
-use crate::{friendly_error, use_auth, use_i18n, use_system_health, IconChevronDown};
+use crate::{friendly_error, use_auth, use_i18n, use_system_health, IconChevronDown, Toggle};
 
 fn backend_about(meta: &BackendMeta, t: Translator) -> Vec<&'static str> {
     let matches_canonical =

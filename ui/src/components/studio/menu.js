@@ -23,7 +23,7 @@ for (let el = trigger; el.parentElement; el = el.parentElement) {
 }
 
 const entries = () =>
-  [...menu.querySelectorAll('[role="menuitem"]:not([disabled]):not([aria-disabled="true"])')].filter(isDrawn);
+  [...menu.querySelectorAll('[role^="menuitem"]:not([disabled]):not([aria-disabled="true"])')].filter(isDrawn);
 const targets = (root) =>
   [...root.querySelectorAll('button:not([disabled]), a[href], input:not([disabled]), [tabindex]')]
     .filter((el) => el.tabIndex >= 0 && isDrawn(el));
@@ -139,7 +139,7 @@ on(layer, "click", (event) => {
   if (event.target.closest?.("[data-menu-close]")) {
     event.stopPropagation();
     layer.click();
-  } else if (event.target.closest?.('[role="menuitem"]:not([aria-disabled="true"])')) {
+  } else if (event.target.closest?.('[role^="menuitem"]:not([aria-disabled="true"])')) {
     trigger?.focus({ preventScroll: true });
   }
 }, true);

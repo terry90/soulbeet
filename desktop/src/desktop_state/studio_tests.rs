@@ -446,7 +446,7 @@ async fn every_change_of_a_playlist_ends_when_the_page_that_asked_is_gone() {
         (
             "/api/playlists/create",
             |mut studio, then| {
-                studio.create_playlist("Copy".into(), None, None, Some(vec!["a".into()]), true, then);
+                studio.create_playlist("Copy".into(), None, None, Some(vec!["a".into()]), true, then, None);
             },
             |t| t.library_created_playlist_toast("Copy"),
             vec![("mine", "Mine", &["a"]), ("new", "Copy", &["a"]), other],
@@ -520,7 +520,7 @@ async fn a_copy_opens_only_while_its_original_is_still_open() {
         app.server.held.send_replace(Some("/api/playlists/create"));
         app.on_page(|mut studio| {
             studio.selected_playlist_id.set(Some("mine".into()));
-            studio.create_playlist("Copy".into(), None, None, None, true, None);
+            studio.create_playlist("Copy".into(), None, None, None, true, None, None);
         });
         app.until("the server is asked", |app| app.server.was_asked("/api/playlists/create") == 1).await;
         if let Some(id) = opened_meanwhile {
@@ -539,7 +539,7 @@ async fn whatever_brings_new_songs_into_kept_music_downloads_them() {
     let ways: [Way; 4] = [
         ("a quiet sync", |mut studio| studio.sync_now(false)),
         ("a new playlist", |mut studio| {
-            studio.create_playlist("Copy".into(), None, None, Some(vec!["a".into()]), false, None);
+            studio.create_playlist("Copy".into(), None, None, Some(vec!["a".into()]), false, None, None);
         }),
         ("a song that is added", |mut studio| {
             studio.add_tracks_to_playlist("other".into(), "Other".into(), vec!["a".into()], None);

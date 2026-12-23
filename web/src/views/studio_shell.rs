@@ -5,20 +5,23 @@ use dioxus::router::Navigator;
 use shared::changelog::{changelog, running_version};
 use shared::download::DownloadableItem;
 use shared::recommendation::ContextualMixKind;
+use shared::source_pick::{song_quality, source_about};
 use shared::system::NavidromeStatus;
+use shared::transfers::TransferProblem;
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 use ui::{
-    format_mix_title, friendly_error, use_is_overlay_viewport, use_player, AcquireStage,
-    AcquireStageBadge, AcquireTransferRow, AddToPlaylistModal, AlbumDeleteGuardModal,
-    CommandPalette, CreateEditPlaylistModal, Downloads, DrawerTab, IconDownload, IconLoader, Modal,
-    MultiListenerGuardModal, PaletteCategory, PaletteCommand, SearchPrefill, SearchReset,
-    ShareModal, ShortcutsModal, SidebarPlaylistItem, StatusAction, StatusBanner, StudioMobileNav,
-    StudioNavSection, StudioPlayerBar, StudioRightDrawer, StudioSidebar, StudioTopBar,
-    TrackRetagModal, UndoSnackbar, WhatsNew,
+    format_mix_title, friendly_error, one_song_message, problem_text, use_is_overlay_viewport,
+    use_player, AcquireStage, AcquireStageBadge, AcquireTransferRow, AddToPlaylistModal,
+    AlbumDeleteGuardModal, CommandPalette, CreateEditPlaylistModal, Downloads, DrawerTab,
+    IconDownload, IconLoader, Modal, MultiListenerGuardModal, PaletteCategory, PaletteCommand,
+    SearchPrefill, SearchReset, ShareModal, ShortcutsModal, SidebarPlaylistItem, StatusAction,
+    StatusBanner, StudioMobileNav, StudioNavSection, StudioPlayerBar, StudioRightDrawer,
+    StudioSidebar, StudioTopBar, TrackRetagModal, WhatsNew,
 };
 
 use crate::auth::use_auth;
 use crate::shortcuts::use_studio_shortcuts;
+use crate::source_picks::request_refusal;
 use crate::views::settings::{focus_settings_group, SettingsFocus};
 use crate::views::{
     LiveNotificationToast, NotificationsDrawer, SearchRouteQuery, SettingsTab, SharedBatchModal,
@@ -30,7 +33,7 @@ use crate::web_player::{
 };
 use crate::Route;
 
-fn active_translator() -> Translator {
+pub(crate) fn active_translator() -> Translator {
     dioxus::core::Runtime::try_current()
         .and_then(|_| try_consume_context::<Signal<Locale>>())
         .map(|sig| Translator(sig()))
@@ -53,8 +56,11 @@ pub(crate) fn acquire_transfer_rows(
                 AcquireStageBadge::Importing | AcquireStageBadge::Indexing => AcquireStage::Adding,
                 AcquireStageBadge::NeedsManualChoice { .. } => AcquireStage::NeedsSource,
                 AcquireStageBadge::Failed { message } => AcquireStage::Failed {
-                    reason: spoken(message)
+                    reason: (item.failure.as_ref())
+                        .map(|failure| problem_text(t, TransferProblem::of(failure)).to_string())
+                        .or_else(|| spoken(message))
                         .unwrap_or_else(|| t.library_acquire_failed_body().to_string()),
+                    told: (item.failure.as_ref()).map(|failure| failure.message.clone()),
                     can_pick_source: item.manual_choice.is_some(),
                 },
             },
@@ -75,9 +81,7 @@ pub(crate) fn acquire_transfer_rows(
 #[derive(Clone, Copy)]
 pub(crate) struct StudioBackHistory(pub Signal<Vec<Route>>);
 
-/// Counts items requiring user attention across downloads (non-AlreadyInLibrary `ImportSkipped`
-/// and `Failed`, deduplicated by non-empty `batch_id` so multi-track albums count once) and
-/// acquisitions awaiting manual source choice (`NeedsManualChoice`) or failed (`Failed`).
+/// How many downloads and Instant Play requests wait for their listener.
 #[cfg(test)]
 fn count_needs_attention(
     downloads: &std::collections::HashMap<String, shared::download::DownloadProgress>,
@@ -314,10 +318,10 @@ fn StudioShellContent() -> Element {
     let mut logout_error = use_signal(|| None::<String>);
     let do_logout = move || {
         spawn(async move {
-            // Flush any staged pending-discovery drop and unregister Web Push on the server
+            // Send what Undo still holds back and unregister Web Push on the server
             // (short timeout so offline sign-out never blocks) before ending the session.
             // Only remove the local browser subscription once `auth.logout()` succeeds.
-            studio.flush_pending_drops_now(auth).await;
+            studio.undo.flush().await;
             crate::push_bridge::best_effort_unregister_push_on_server(1500).await;
             let failed = auth.logout().await.err();
             if failed.is_none() {
@@ -428,7 +432,6 @@ fn StudioShellContent() -> Element {
         Vec::new()
     };
 
-    let active_drop = studio.pending_drops.read().active().cloned();
     let current_guard_modal = studio.guard_modal.read().clone();
     let current_album_guard_modal = studio.album_guard_modal.read().clone();
     let current_playlist_modal = studio.playlist_modal.read().clone();
@@ -562,8 +565,8 @@ fn StudioShellContent() -> Element {
                     }
 
                     // Scrollable Main View Content
-                    main { class: "flex-1 min-h-0 overflow-y-auto studio-scrollbar px-4 sm:px-6 lg:px-8 py-6",
-                        div { class: "max-w-6xl mx-auto w-full pb-10 safe-x",
+                    main { class: "flex-1 min-h-0 overflow-y-auto studio-scrollbar px-4 sm:px-6 lg:px-8 py-6 flex flex-col",
+                        div { class: "grow shrink-0 max-w-6xl mx-auto w-full pb-10 safe-x",
                             Outlet::<Route> {}
                         }
                     }
@@ -605,7 +608,7 @@ fn StudioShellContent() -> Element {
                         if ids.is_empty() {
                             studio.show_toast(t.playlists_no_playable_queue());
                         } else {
-                            studio.open_create_playlist(t.playlists_queue_playlist_default(), ids);
+                            studio.playlist_modal.set(Some(PlaylistModalState::SaveQueue { song_ids: ids }));
                         }
                     },
                     on_share: move |track| studio.open_share_track(&track),
@@ -660,6 +663,8 @@ fn StudioShellContent() -> Element {
                 }
             }
 
+            ui::UndoNotices { place: ui::UndoPlace::Page, class: "beet-undo-page" }
+
             // Persistent 84px Bottom Player Bar
             StudioPlayerBar {
                 preview_can_count: studio.preview_can_count().filter(|_| {
@@ -687,6 +692,7 @@ fn StudioShellContent() -> Element {
                 },
                 on_artist_click: move |artist| studio.navigate_to_artist(nav, artist),
                 on_album_click: move |album| studio.navigate_to_album(nav, album),
+                on_open_settings: move |_| navigate_to_section(nav, StudioNavSection::Settings),
                 route_key: Some(route.to_string()),
                 connect_devices: (studio.connect_devices)(),
                 connect_status: (studio.connect_status)(),
@@ -721,25 +727,6 @@ fn StudioShellContent() -> Element {
                 needs_attention_count: needs_attention,
             }
 
-            if let Some(drop_item) = active_drop {
-                {
-                    let drop_key = drop_item.key.clone();
-                    rsx! {
-                        div { class: "pointer-events-none fixed bottom-[calc(var(--beet-bottom-chrome-h)+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-50 px-4 w-full max-w-md",
-                            div { class: "pointer-events-auto",
-                                UndoSnackbar {
-                                    message: drop_item.snackbar_message(),
-                                    action_label: t.modal_undo().to_string(),
-                                    duration_ms: 5000,
-                                    key_id: Some(drop_key.clone()),
-                                    on_undo: move |_| studio.undo_pending_drop(player),
-                                    on_dismiss: move |_| studio.dismiss_and_commit_active_drop(auth, drop_key.clone()),
-                                }
-                            }
-                        }
-                    }
-                }
-            }
             ui::FloatingNotice { notices: studio.notices }
 
             // Opens at once and keeps its buttons in place when the check answers
@@ -748,7 +735,6 @@ fn StudioShellContent() -> Element {
                     preview: modal_state.preview,
                     track_title: modal_state.track.title,
                     track_artist: Some(modal_state.track.artist),
-                    busy: modal_state.busy,
                     on_confirm: move |_| studio.confirm_guard_modal(auth, player),
                     on_cancel: move |_| studio.guard_modal.set(None),
                 }
@@ -799,6 +785,9 @@ fn StudioShellContent() -> Element {
                             },
                             on_close: move |_| studio.playlist_modal.set(None),
                         }
+                    },
+                    PlaylistModalState::SaveQueue { song_ids } => rsx! {
+                        SaveQueue { song_ids }
                     },
                     PlaylistModalState::AddTracks {
                         item_label,
@@ -902,7 +891,7 @@ fn StudioShellContent() -> Element {
                 }
             }
 
-            // Top-Right Actionable Live Notification Toast (never collides with bottom UndoSnackbar)
+            // Top-Right Actionable Live Notification Toast (never collides with the notice with Undo below)
             LiveNotificationToast {}
 
             // Notifications Inbox Slide-Over Drawer (mounted at shell root, mutually exclusive with Transfers)
@@ -1672,15 +1661,23 @@ fn ManualSourceChoiceModal(
                 items: vec![item.clone()],
                 search_id,
             };
-            match auth.call(api::download(req)).await {
-                Ok(_) => {
+            let answer = auth
+                .call(api::download(req))
+                .await
+                .map_err(|e| request_refusal(&e));
+            let answer = match &answer {
+                Ok(lines) => Ok(lines.as_slice()),
+                Err(refusal) => Err(refusal.as_ref()),
+            };
+            match one_song_message(t, &item, answer) {
+                Ok(queued) => {
                     studio.acquire_states.write().remove(&acq_key);
-                    studio.show_toast(t.search_queued_item_download(&item.title));
+                    studio.show_toast(queued);
                     studio.manual_choice_modal.set(None);
                     studio.open_downloads_drawer();
                 }
-                Err(e) => {
-                    err_msg.set(Some(friendly_error(&e)));
+                Err(why) => {
+                    err_msg.set(Some(why));
                     queueing.set(false);
                 }
             }
@@ -1721,7 +1718,7 @@ fn ManualSourceChoiceModal(
                                         "{group.title}"
                                     }
                                     p { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
-                                        "{group.source} · {group.quality}"
+                                        "{source_about(group)}"
                                     }
                                 }
                             }
@@ -1747,9 +1744,9 @@ fn ManualSourceChoiceModal(
                                                     }
                                                     p { class: "tabular-nums-mono text-[10px] text-beet-text-tertiary",
                                                         if let Some(lbl) = match_label {
-                                                            "{item.quality} · {lbl}"
+                                                            "{song_quality(item)} · {lbl}"
                                                         } else {
-                                                            "{item.quality}"
+                                                            "{song_quality(item)}"
                                                         }
                                                     }
                                                 }
@@ -1893,6 +1890,43 @@ fn NavidromeBanner() -> Element {
     }
 }
 
+#[component]
+fn SaveQueue(song_ids: Vec<String>) -> Element {
+    let mut studio = use_studio();
+    let auth = use_auth();
+    let t = use_i18n();
+    let mut saving = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+
+    rsx! {
+        ui::SaveQueueDialog {
+            song_count: song_ids.len(),
+            saving: saving(),
+            error: error(),
+            on_save: move |name: String| {
+                let song_ids = song_ids.clone();
+                saving.set(true);
+                error.set(None);
+                spawn(async move {
+                    let saved = auth
+                        .call(api::create_playlist(name, None, Some(false), Some(song_ids)))
+                        .await;
+                    saving.set(false);
+                    match saved {
+                        Ok(saved) => {
+                            studio.playlist_modal.set(None);
+                            studio.refresh_playlists();
+                            studio.notices.confirm(t.library_created_playlist_toast(&saved.name));
+                        }
+                        Err(err) => error.set(Some(ui::friendly_error(&err))),
+                    }
+                });
+            },
+            on_close: move |_| studio.playlist_modal.set(None),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1973,6 +2007,7 @@ mod tests {
             job_id: None,
             request: None,
             index: None,
+            import_sent: false,
         }
     }
 
@@ -2027,7 +2062,8 @@ mod tests {
         })
         .collect();
 
-        let dl_count = shared::transfers::attention_count(downloads.values());
+        let cards = shared::transfers::transfer_cards(downloads.values());
+        let dl_count = shared::transfers::attention_count(&cards);
         let extra_count = crate::web_player::count_acquire_needs_attention(acquires.values());
         let shell_count = count_needs_attention(&downloads, &acquires);
 

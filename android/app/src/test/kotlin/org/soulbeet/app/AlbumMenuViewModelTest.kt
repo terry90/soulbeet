@@ -105,12 +105,14 @@ class AlbumMenuViewModelTest {
     }
 
     private suspend fun viewModel(): MainViewModel {
-        val vm = MainViewModel(ApplicationProvider.getApplicationContext<Application>())
+        val vm = MainViewModel(
+            ApplicationProvider.getApplicationContext<Application>(),
+            apiClient = SoulbeetApiClient(httpClient = server()),
+        )
         vm.uiState.first { !it.isBooting }
         // The saved settings arrive on their own and would sign the test out again.
         ApplicationProvider.getApplicationContext<SoulbeetApplication>().preferencesStore.setOledMode(true)
         vm.uiState.first { it.config.oledMode }
-        vm.apiClient = SoulbeetApiClient(httpClient = server())
         vm.updateUiStateForTest {
             it.copy(
                 config = PersistedAppConfig(

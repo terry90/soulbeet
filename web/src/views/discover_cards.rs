@@ -638,6 +638,7 @@ pub fn MixSheetPreviewModal(
 
     rsx! {
         Modal {
+            grows: true,
             on_close,
             max_width_class: Some("max-w-3xl".to_string()),
             header: rsx! {

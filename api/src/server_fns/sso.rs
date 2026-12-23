@@ -11,7 +11,7 @@ use super::{
 };
 #[cfg(feature = "server")]
 use crate::{
-    auth::{sso_unlink_advice, PasswordProof, SsoError, SsoLinkResult, UserCtx},
+    auth::{sso_unlink_advice, PasswordProof, SsoLinkResult, UserCtx},
     config::CONFIG,
     db::DB,
     models::user::{User, UserChangeError},
@@ -54,7 +54,7 @@ pub async fn get_sign_in_methods() -> Result<SignInMethods, ServerFnError> {
 #[post("/api/auth/oidc/link", auth: AuthSession, cookies: Cookies, headers: HeaderMap, uri: Uri)]
 pub async fn start_sso_link(password: String) -> Result<String, ServerFnError> {
     let Some(config) = CONFIG.oidc() else {
-        return Err(refusal_error(SsoError::Disabled.message()));
+        return Err(refusal_error("Single sign-on is not configured on this server."));
     };
     let user = session_user(&auth.0.user_id).await?;
     if user.oidc_subject.is_some() {

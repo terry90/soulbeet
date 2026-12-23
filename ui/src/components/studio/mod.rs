@@ -8,9 +8,14 @@ pub mod cover_image;
 pub mod i18n;
 pub mod lyrics;
 pub mod menu;
+pub mod playback_failure;
 pub mod player_bar;
+mod queue_move;
+mod queue_panel;
+mod queue_row;
 pub mod right_drawer;
 pub mod share_modal;
+pub mod share_people;
 pub mod shared_music;
 pub mod shell;
 pub mod shortcuts_modal;
@@ -38,13 +43,19 @@ pub use menu::{
     restore_focus_to_trigger, use_close_menu, MenuTone, MenuTriggerRef, StudioMenu,
     StudioMenuButton, StudioMenuDivider, StudioMenuItem,
 };
+pub use playback_failure::{
+    playback_failure_detail, playback_notice_label, PlayButton, PlaybackNoticeLine,
+};
 pub use player_bar::{ConnectHubStatus, StudioPlayerBar};
 pub use right_drawer::{use_is_overlay_viewport, DrawerTab, StudioRightDrawer};
 pub use share_modal::{ShareButton, ShareModal, ShareModalTarget};
+pub use share_people::{ShareOutcome, SharePeople, SharePeopleState, SharePerson};
 pub use shared_music::{ShareDirection, SharedMusicMessage};
 pub use shell::{
     classify_local_playlist_category, classify_playlist_category, PlaylistCategory,
     SidebarPlaylistItem, StudioMobileNav, StudioNavSection, StudioSidebar, StudioTopBar,
 };
 pub use shortcuts_modal::ShortcutsModal;
-pub use undo_queue::{PendingDropItem, PendingDropQueue};
+pub use undo_queue::{
+    withdraw_removals, PendingDropItem, PendingDropQueue, Removal, SongRemovals,
+};

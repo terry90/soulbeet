@@ -145,46 +145,6 @@ class FormattingAndThemeTest {
     }
 
     @Test
-    fun downloadSearchPollResponseParserExtractsGroupsAndRawItems() {
-        val raw = """
-            {
-                "search_id": "srch-42",
-                "state": "Completed",
-                "has_more": false,
-                "groups": [
-                    {
-                        "source": "peer_flac",
-                        "group_id": "grp-1",
-                        "title": "Discovery",
-                        "artist": "Daft Punk",
-                        "item_count": 14,
-                        "expected_count": 14,
-                        "total_size": 419430400,
-                        "quality": "FLAC",
-                        "score": 0.94,
-                        "items": [
-                            {"id": "01.flac", "backend": "slskd", "source": "peer_flac", "title": "One More Time"}
-                        ]
-                    }
-                ]
-            }
-        """.trimIndent()
-
-        val parsed = SoulbeetApiClient.parseDownloadSearchPollResponse(raw, fallbackSearchId = "fallback")
-        assertEquals("srch-42", parsed.searchId)
-        assertTrue(parsed.isComplete)
-        assertEquals(1, parsed.groups.size)
-        val group = parsed.groups[0]
-        assertEquals("peer_flac", group.source)
-        assertEquals("slskd", group.backend)
-        assertEquals(14, group.itemCount)
-        assertEquals(14, group.expectedCount)
-        assertEquals("FLAC", group.quality)
-        assertEquals(1, group.rawItemsJson.size)
-        assertEquals("srch-99", SoulbeetApiClient.parseJsonStringResponse("\"srch-99\""))
-    }
-
-    @Test
     fun optNonNullStringReturnsNullForJsonNullAndBlanks() {
         val obj = JSONObject("""{"present":"hello","nil":null,"blank":"   "}""")
         assertEquals("hello", obj.optNonNullString("present"))

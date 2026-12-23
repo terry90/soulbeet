@@ -411,7 +411,13 @@ pub(crate) async fn ensure_with_origin(
     };
     let mut batch_id = None;
     let mut replaced: Vec<String> = Vec::new();
-    if !wanting.is_empty() {
+    // An import's batch also keeps the places of the tracks refused.
+    let refuses = |results: &[Option<EnsureItem>]| {
+        for_playlist
+            && origin == BatchOrigin::Import
+            && (results.iter()).any(|r| matches!(r, Some(EnsureItem::Refused(..))))
+    };
+    if !wanting.is_empty() || refuses(&results) {
         // Without a label given, the writer names the batch after the jobs it takes.
         let batch = NewJobBatch {
             id: uuid::Uuid::new_v4().to_string(),
@@ -483,6 +489,9 @@ pub(crate) async fn ensure_with_origin(
                     EnsureItem::Refused(failure, with_reference(facts))
                 }
             });
+        }
+        if refuses(&results) {
+            batch_id = Some(id);
         }
     }
     // Every item has its answer: one looked up, or one that waited for its job.

@@ -88,7 +88,7 @@ test('auto-download fetches an album only NetEase has and imports it', async ({
 
   await performSearch(page, semaphoreGardens.title, 'ALBUM');
   const card = page.locator('li').filter({ hasText: semaphoreGardens.title }).first();
-  await card.getByRole('button', { name: 'Download' }).click();
+  await card.getByRole('button', { name: 'Download', exact: true }).click();
 
   await openDownloadsPanel(page);
   for (const track of semaphoreGardensTracks) {

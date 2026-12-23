@@ -122,7 +122,7 @@ class CollectionSheetsTest {
     private fun open(dots: String, picture: String? = null) {
         named(dots).performClick()
         compose.waitForIdle()
-        picture?.let(compose::saveWindows)
+        picture?.let(compose::saveScreen)
     }
 
     /** What the open menu says, from top to bottom, with what is off marked. */
@@ -143,7 +143,7 @@ class CollectionSheetsTest {
     @Test
     fun theMenuOfAnAlbumHasTheEntriesOfTheWebsiteInTheirOrder() {
         showContainer()
-        compose.saveWindows("album")
+        compose.saveScreen("album")
         open("Album actions", "album-menu")
         assertEquals(listOf("Add to Queue", "Add to Playlist", "Share Album", "Editions", "Delete Album"), entries())
         named("Add to Queue").performClick()
@@ -180,7 +180,7 @@ class CollectionSheetsTest {
                 bottomBar = {
                     StudioBottomPanel(AppTab.LIBRARY, {}, "test.art", null, showPlayer = true) { tint ->
                         MiniPlayer(
-                            playing, MutableStateFlow(45_000L), "test.art", onExpand = {}, onOpenConnect = {}, onTogglePlayPause = {},
+                            playing, MutableStateFlow(45_000L), "test.art", onExpand = {}, onOpenConnect = {}, onTogglePlayPause = {}, onRecover = {},
                             onSeekTo = {}, onSkipNext = {}, onSkipPrevious = {}, onContextAction = {}, onArtworkTint = tint,
                         )
                     }
@@ -199,7 +199,7 @@ class CollectionSheetsTest {
             }
         }
         compose.onAllNodes(hasClickAction() and hasContentDescription("Track options")).onLast().performClick()
-        compose.saveWindows("song-menu-player")
+        compose.saveScreen("song-menu-player")
         val player = compose.onNodeWithTag("StudioBottomPanel", useUnmergedTree = true).fetchSemanticsNode().boundsInWindow
         compose.runOnIdle {
             val menu = WindowInspector.getGlobalWindowViews().last()
@@ -212,7 +212,7 @@ class CollectionSheetsTest {
     fun theMenuOfTheLowestSongStaysInsideTheWindow() {
         showContainer()
         compose.onAllNodes(hasClickAction() and hasContentDescription("Track options")).onLast().performClick()
-        compose.saveWindows("song-menu-low")
+        compose.saveScreen("song-menu-low")
         compose.runOnIdle {
             val windows = WindowInspector.getGlobalWindowViews()
             val screen = windows.maxOf { it.height }
@@ -225,7 +225,7 @@ class CollectionSheetsTest {
     /** Every word of the row and of the open menu is whole and inside the page. */
     private fun assertAlbumFits(width: Int, picture: String) {
         showContainer()
-        compose.saveWindows("album-$picture")
+        compose.saveScreen("album-$picture")
         open(RuntimeEnvironment.getApplication().getString(R.string.android_library_album_actions_cd), "album-menu-$picture")
         assertEquals(5, entries().size)
         val words = compose.onAllNodes(hasAnyAncestor(isPopup()) and keyIsDefined(GetTextLayoutResult), true)
@@ -297,7 +297,7 @@ class CollectionSheetsTest {
         detail.value = album.copy(isPinned = true)
         state.value = saved(4)
         showContainer()
-        compose.saveWindows("album-new-songs")
+        compose.saveScreen("album-new-songs")
         named("Download the rest (4 of 6)").performClick()
         compose.runOnIdle {
             assertEquals("rest", done.last())
@@ -362,7 +362,7 @@ class CollectionSheetsTest {
     fun theButtonsStandBeforeTheSongsOfAnAlbumAndStayWhereTheyAre() {
         detail.value = album.copy(tracks = emptyList(), songCount = tracks.size, isLoading = true)
         showContainer()
-        compose.saveWindows("album-loading")
+        compose.saveScreen("album-loading")
         val names = listOf("Play", "Shuffle", "Keep offline", "Album actions")
         val before = names.map { named(it).assertIsNotEnabled().getUnclippedBoundsInRoot() }
         compose.runOnIdle { detail.value = album }
@@ -407,7 +407,7 @@ class CollectionSheetsTest {
                 )
                 detail.value = album.copy(isPinned = kept)
             }
-            compose.saveWindows(picture)
+            compose.saveScreen(picture)
         }
         at(PinDownloadProgress(0, 6, PinDownloadPhase.QUEUED), true, "album-waiting")
         at(PinDownloadProgress(3, 6, PinDownloadPhase.DOWNLOADING), true, "album-downloading")
@@ -416,7 +416,7 @@ class CollectionSheetsTest {
         named("Download the rest (3 of 6)").performClick()
         compose.runOnIdle { assertEquals("rest", done.last()) }
         compose.runOnIdle { state.value = AppUiState(offlineTrackIds = tracks.map { it.id }.toSet()) }
-        compose.saveWindows("album-kept")
+        compose.saveScreen("album-kept")
         named("Remove offline copy").assertIsEnabled()
     }
 
@@ -458,7 +458,7 @@ class CollectionSheetsTest {
             assertEquals(listOf("refresh"), done)
             state.value = AppUiState(refreshingMixSlug = "rainy_day")
         }
-        compose.saveWindows("mix-refreshing")
+        compose.saveScreen("mix-refreshing")
         named(dots).performClick()
         compose.onNodeWithText("Refresh Mix").assertDoesNotExist()
         assertEquals(before, named(dots).getUnclippedBoundsInRoot())
@@ -483,7 +483,7 @@ class CollectionSheetsTest {
         }
         compose.onNodeWithText("Night Garden · Hollow Pines").assertExists()
         assertEquals(0, compose.onAllNodes(hasClickAction() and hasText("Delete", substring = true)).fetchSemanticsNodes().size)
-        compose.saveWindows("delete-checking")
+        compose.saveScreen("delete-checking")
         val cancel = named("Cancel").assertIsEnabled().getUnclippedBoundsInRoot()
         compose.runOnIdle {
             deletion.value = asked.copy(
@@ -495,7 +495,7 @@ class CollectionSheetsTest {
                 ),
             )
         }
-        compose.saveWindows("delete-checked")
+        compose.saveScreen("delete-checked")
         assertEquals(cancel, named("Cancel").getUnclippedBoundsInRoot())
         compose.runOnIdle { assertTrue(done.isEmpty()) }
     }
@@ -507,16 +507,16 @@ class CollectionSheetsTest {
         show {
             AlbumEditionsSheet(shown.value, onDismiss = {}, onPick = { done += it.id }, onRetry = { done += "retry" })
         }
-        compose.saveWindows("editions-loading")
+        compose.saveScreen("editions-loading")
         val heading = compose.onNodeWithText("Editions").getUnclippedBoundsInRoot()
         compose.runOnIdle { shown.value = shown.value.copy(editions = emptyList(), failed = true) }
-        compose.saveWindows("editions-failed")
+        compose.saveScreen("editions-failed")
         named("Retry").performClick()
         compose.runOnIdle { shown.value = shown.value.copy(failed = false) }
-        compose.saveWindows("editions-none")
+        compose.saveScreen("editions-none")
         named("Retry").assertDoesNotExist()
         compose.runOnIdle { shown.value = shown.value.copy(editions = listOf(found, found.copy(id = "r2", year = "2019"))) }
-        compose.saveWindows("editions")
+        compose.saveScreen("editions")
         assertEquals(heading, compose.onNodeWithText("Editions").getUnclippedBoundsInRoot())
         compose.onNode(hasClickAction() and hasText("2019", substring = true)).performClick()
         compose.runOnIdle { assertEquals(listOf("retry", "r2"), done) }

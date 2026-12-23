@@ -120,6 +120,8 @@ android {
         unitTests {
             isIncludeAndroidResources = true
             isReturnDefaultValues = true
+            // The cleaner of the objects from the core needs it under Robolectric.
+            all { it.jvmArgs("--add-exports=java.base/jdk.internal.ref=ALL-UNNAMED") }
         }
     }
 
