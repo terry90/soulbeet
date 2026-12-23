@@ -1,14 +1,12 @@
 //! Lets the Download options pages reach the server, and keeps them while another view is shown.
 
-use std::collections::HashSet;
-
 use dioxus::prelude::*;
 use shared::download::{DownloadQuery, SentFileState};
 use shared::failure::Failure;
 use shared::source_pick::{request_failure, SendRequest, Unanswered};
 use ui::{
-    use_pick_held, use_pick_notice, use_player, use_source_pick, Pending, PickHandle, PickHeld,
-    PickNotice, PickServer,
+    use_direct_search, use_pick_held, use_pick_notice, use_player, use_source_pick, DirectSearch,
+    Pending, PickHandle, PickHeld, PickNotice, PickServer,
 };
 
 use api::models::user_settings::LossyFallback;
@@ -21,12 +19,9 @@ use crate::web_player::use_studio;
 pub struct SourcePicks {
     /// The page for an album or a song of the catalog.
     pub album: PickHandle,
-    /// The results of Direct search, which stay after a download.
-    pub direct: PickHandle,
+    pub direct: DirectSearch,
     pub notice: PickNotice,
     pub held: Memo<Option<PickHeld>>,
-    /// The services that are ticked for Direct search.
-    pub direct_services: Signal<HashSet<String>>,
     /// What Search was last asked, so that a page that is still open has the same view around it.
     searched: Signal<SearchRouteQuery>,
 }
@@ -43,7 +38,7 @@ impl SourcePicks {
     pub fn left_open(self, asked: &SearchRouteQuery) -> Option<SearchRouteQuery> {
         let searched = self.searched.peek().clone();
         let is_direct = searched.mode.as_deref() == Some("direct");
-        let is_open = self.album.is_open_now() || (is_direct && self.direct.is_open_now());
+        let is_open = self.album.is_open_now() || (is_direct && self.direct.pick().is_open_now());
         let is_same = *asked == SearchRouteQuery::default() || asked.q == searched.q;
         (is_open && is_same).then_some(searched)
     }
@@ -56,21 +51,31 @@ pub fn use_source_picks() -> SourcePicks {
     let player = use_player();
     let notice = use_pick_notice();
     let album = use_pick(false, notice);
-    let direct = use_pick(true, notice);
-    use_hook(|| album.stand_beside(direct));
+    let found = use_pick(true, notice);
+    use_hook(|| album.stand_beside(found));
+    let direct = use_direct_search(found, use_services());
     let held = use_pick_held(
         move || player.offline_only(),
         move || (studio.ws_connected)(),
     );
-    let direct_services = use_signal(HashSet::new);
     let searched = use_signal(SearchRouteQuery::default);
     use_context_provider(|| SourcePicks {
         album,
         direct,
         notice,
         held,
-        direct_services,
         searched,
+    })
+}
+
+/// The ids of the services that are on.
+fn use_services() -> Callback<(), Pending<Option<Vec<String>>>> {
+    let auth = use_auth();
+    use_callback(move |()| -> Pending<_> {
+        Box::pin(async move {
+            let on = auth.call(api::get_enabled_download_backends()).await.ok()?;
+            Some(on.into_iter().map(|meta| meta.id.to_string()).collect())
+        })
     })
 }
 
@@ -83,12 +88,7 @@ fn use_pick(stays: bool, notice: PickNotice) -> PickHandle {
         *changes.write() += 1;
     });
     let server = PickServer {
-        services: use_callback(move |()| -> Pending<Option<Vec<String>>> {
-            Box::pin(async move {
-                let on = auth.call(api::get_enabled_download_backends()).await.ok()?;
-                Some(on.into_iter().map(|meta| meta.id.to_string()).collect())
-            })
-        }),
+        services: use_services(),
         takes_lossy: use_callback(move |()| -> Pending<bool> {
             Box::pin(async move {
                 let settings = auth.call(api::get_user_settings()).await;

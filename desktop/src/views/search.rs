@@ -5,19 +5,26 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
+use client_core::catalog::catalog_miss;
 use client_core::models::{
     LocalAlbum, RemoteAlbumDetail, RemoteArtistDetail, RemoteCatalogAlbum, RemoteCatalogArtist,
     RemoteCatalogResults, RemoteCatalogTrack, SearchResults,
 };
 use client_core::SoulbeetCore;
 use dioxus::prelude::*;
+use shared::catalog_search::{
+    CatalogAsk, CatalogMiss, CatalogOutcome, CatalogSection, CatalogTrouble,
+};
+use shared::metadata::CatalogProvider;
 use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
-    use_player, AcquireStageBadge, ChangingWords, DownloadOptions, IconCheck, IconChevronLeft,
-    IconChevronRight, IconDisc3, IconDownload, IconLoader, IconMusic, IconPlay, IconRefreshCw,
-    IconSearch, IconWifiOff, IconX, TrackRow, TrackRowState,
+    catalog_page, catalog_page_words, catalog_spoken, use_catalog_search, use_focus_after_notice,
+    use_player, AcquireStageBadge, CatalogNotice, CatalogPageNotice, ChangingWords,
+    DirectSearchPage, DownloadOptions, IconCheck, IconChevronLeft, IconChevronRight, IconDisc3,
+    IconDownload, IconLoader, IconMusic, IconPlay, IconRefreshCw, IconSearch,
+    IconSlidersHorizontal, IconWifiOff, IconX, Pending, SpokenEnd, StudioNavSection, TrackRow,
+    TrackRowState, CATALOG_HEADING_ID, FOCUS_RING,
 };
 
 use crate::desktop_state::{
@@ -34,6 +41,17 @@ enum SearchFilter {
     Tracks,
     Albums,
     Artists,
+}
+
+impl SearchFilter {
+    fn catalog_section(self) -> Option<CatalogSection> {
+        match self {
+            Self::All => None,
+            Self::Tracks => Some(CatalogSection::Tracks),
+            Self::Albums => Some(CatalogSection::Albums),
+            Self::Artists => Some(CatalogSection::Artists),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,16 +77,17 @@ enum CatalogDetailView {
         album_id: String,
         title_hint: String,
         artist_hint: String,
+        /// With a `miss` it is asked for again.
         loading: bool,
         detail: Option<RemoteAlbumDetail>,
-        error: Option<String>,
+        miss: Option<CatalogTrouble>,
     },
     Artist {
         artist_id: String,
         name: Option<String>,
         loading: bool,
         detail: Option<RemoteArtistDetail>,
-        error: Option<String>,
+        miss: Option<CatalogTrouble>,
     },
 }
 
@@ -111,6 +130,30 @@ impl CatalogDetailView {
                 .unwrap_or_else(|| t.library_sort_artist().to_string()),
         }
     }
+
+    /// Why it could not be shown, once nothing is on its way.
+    fn missed(&self) -> Option<CatalogTrouble> {
+        match self {
+            Self::Album {
+                loading: false,
+                miss,
+                ..
+            }
+            | Self::Artist {
+                loading: false,
+                miss,
+                ..
+            } => *miss,
+            _ => None,
+        }
+    }
+
+    /// It is asked for again.
+    fn asks_again(&mut self) {
+        if let Self::Album { loading, .. } | Self::Artist { loading, .. } = self {
+            *loading = true;
+        }
+    }
 }
 
 const ALBUM_BUTTON: &str =
@@ -121,13 +164,19 @@ const ALBUM_BUTTON: &str =
 struct SearchPlace {
     query: Signal<String>,
     details: Signal<Vec<CatalogDetailView>>,
+    is_direct: Signal<bool>,
 }
 
 /// Belongs to the shell, as Download options does.
 pub fn use_search_place() {
     let query = use_signal(String::new);
     let details = use_signal(Vec::new);
-    use_context_provider(|| SearchPlace { query, details });
+    let is_direct = use_signal(|| false);
+    use_context_provider(|| SearchPlace {
+        query,
+        details,
+        is_direct,
+    });
 }
 
 #[component]
@@ -137,24 +186,37 @@ pub fn SearchView() -> Element {
     let player = use_player();
     let offline_only = player.offline_only();
     let picks: SourcePicks = use_context();
-    let SourcePicks { pick, held, .. } = picks;
+    let SourcePicks {
+        pick, direct, held, ..
+    } = picks;
     let SearchPlace {
         mut query,
         details: mut detail_stack,
+        mut is_direct,
     } = use_context();
     use_hook(move || {
-        if !pick.is_open() {
+        let has_found = *is_direct.peek() && direct.pick().is_open_now();
+        if !pick.is_open() && !has_found {
+            is_direct.set(false);
             query.set(studio.search_seed_query.peek().clone());
             detail_stack.write().clear();
         }
     });
     let mut active_filter = use_signal(|| SearchFilter::All);
 
-    // Debounced remote search state (kept strictly decoupled from 0ms local search)
-    let mut remote_results = use_signal(|| None::<RemoteCatalogResults>);
-    let mut remote_loading = use_signal(|| false);
-    let mut remote_error = use_signal(|| None::<String>);
-    let remote_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
+    // Kept apart from the 0ms local search.
+    let catalog = use_catalog_search(use_callback(move |ask: CatalogAsk| {
+        let core = studio.core.peek().clone();
+        Box::pin(async move {
+            let core = core.ok_or(CatalogMiss::new(CatalogTrouble::NotConnected))?;
+            let provider = ask.provider.map(|provider| provider.as_str());
+            let answer = core.search_remote(&ask.query, provider, 20).await;
+            answer.map_err(|error| {
+                tracing::warn!("asking the catalog failed: {error}");
+                catalog_miss(&error)
+            })
+        }) as Pending<_>
+    }));
 
     // Drill-down navigation stack supporting Search -> Artist -> Album -> Back to Artist -> Back to Search
     let detail_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
@@ -167,6 +229,7 @@ pub fn SearchView() -> Element {
                 query.set(seeded);
             }
             detail_stack.write().clear();
+            is_direct.set(false);
             pick.close();
             studio.search_seed_query.set(String::new());
         }
@@ -179,31 +242,28 @@ pub fn SearchView() -> Element {
         let _offline = player.offline_only();
         let _rev = (studio.library_revision)();
         async move {
-            let c = core?;
-            if q.trim().is_empty() {
-                return None;
-            }
+            let Some(c) = core.filter(|_| !q.trim().is_empty()) else {
+                return (q, None);
+            };
             let cached = load_cached_track_ids(&c).await;
             let disc = load_pending_discovery_map(&c).await;
-            match c.search_local(&q, 40).await {
+            let found = match c.search_local(&q, 40).await {
                 Ok(res) => Some((res, cached, disc)),
                 Err(err) => {
                     tracing::warn!("local search failed: {err}");
                     None
                 }
-            }
+            };
+            (q, found)
         }
     });
 
-    // 2. Debounced (250ms) remote catalog search with monotonic request generation counter
+    // 2. The catalog, 250ms after the last key
+    let mut was_direct = use_hook(|| CopyValue::new(false));
     use_effect(move || {
-        let raw_q = query();
-        let core_opt = studio.core.read().clone();
+        let words = query();
+        let has_core = studio.core.read().is_some();
         let is_offline = player.offline_only();
-        let gen_arc = remote_gen.peek().clone();
-        let req_gen = gen_arc.fetch_add(1, Ordering::SeqCst) + 1;
-
-        let trimmed = raw_q.trim().to_string();
         if is_offline {
             detail_stack.write().retain(|v| {
                 matches!(
@@ -211,105 +271,32 @@ pub fn SearchView() -> Element {
                     CatalogDetailView::LocalArtist { .. } | CatalogDetailView::LocalAlbum { .. }
                 )
             });
+            if *is_direct.peek() {
+                is_direct.set(false);
+            }
+            direct.close();
         }
-        if is_offline || trimmed.is_empty() {
-            remote_loading.set(false);
-            remote_error.set(None);
-            remote_results.set(None);
+        // What is typed on the page of Direct search is not for the catalog.
+        let came_back = was_direct.replace(is_direct());
+        if is_direct() {
             return;
         }
-        let Some(core) = core_opt else {
-            remote_loading.set(false);
-            remote_error.set(None);
-            remote_results.set(None);
-            return;
-        };
-
-        if remote_results
-            .peek()
-            .as_ref()
-            .is_some_and(|r| !r.query.trim().eq_ignore_ascii_case(&trimmed))
-        {
-            remote_results.set(None);
+        if is_offline || !has_core {
+            return catalog.clear();
         }
-        remote_error.set(None);
-        remote_loading.set(true);
-
-        spawn(async move {
-            tokio::time::sleep(Duration::from_millis(250)).await;
-            if gen_arc.load(Ordering::SeqCst) != req_gen || core.is_offline_only() {
-                return;
-            }
-            match core.search_remote(&trimmed, None, 20).await {
-                Ok(res) => {
-                    if gen_arc.load(Ordering::SeqCst) != req_gen || core.is_offline_only() {
-                        return;
-                    }
-                    remote_results.set(Some(res));
-                    remote_error.set(None);
-                    remote_loading.set(false);
-                }
-                Err(err) => {
-                    if gen_arc.load(Ordering::SeqCst) != req_gen || core.is_offline_only() {
-                        return;
-                    }
-                    tracing::warn!("remote catalog search failed: {err}");
-                    remote_results.set(None);
-                    remote_error.set(Some(err.to_string()));
-                    remote_loading.set(false);
-                }
-            }
-        });
+        // Back with the same words the page still has what the catalog said to them.
+        let state = catalog.state();
+        let is_asked = (state.peek().ask()).is_some_and(|ask| ask.query == words.trim());
+        if !(came_back && is_asked) {
+            catalog.search(&words, None, 250);
+        }
     });
 
-    // Helper closure to execute a remote search immediately (Enter key or deeper catalog button)
-    let trigger_remote_now = move |provider: Option<&'static str>| {
-        if player.offline_only() {
-            return;
+    // Without waiting for another key
+    let search_now = move |provider: Option<CatalogProvider>| {
+        if !player.offline_only() && studio.core.peek().is_some() {
+            catalog.search(&query.peek(), provider, 0);
         }
-        let trimmed = query.peek().trim().to_string();
-        if trimmed.is_empty() {
-            return;
-        }
-        let Some(core) = studio.core.peek().clone() else {
-            return;
-        };
-        let gen_arc = remote_gen.peek().clone();
-        let req_gen = gen_arc.fetch_add(1, Ordering::SeqCst) + 1;
-        let mut remote_results = remote_results;
-        let mut remote_loading = remote_loading;
-        let mut remote_error = remote_error;
-        if remote_results
-            .peek()
-            .as_ref()
-            .is_some_and(|r| !r.query.trim().eq_ignore_ascii_case(&trimmed))
-        {
-            remote_results.set(None);
-        }
-        remote_error.set(None);
-        remote_loading.set(true);
-
-        spawn(async move {
-            match core.search_remote(&trimmed, provider, 20).await {
-                Ok(res) => {
-                    if gen_arc.load(Ordering::SeqCst) != req_gen || core.is_offline_only() {
-                        return;
-                    }
-                    remote_results.set(Some(res));
-                    remote_error.set(None);
-                    remote_loading.set(false);
-                }
-                Err(err) => {
-                    if gen_arc.load(Ordering::SeqCst) != req_gen || core.is_offline_only() {
-                        return;
-                    }
-                    tracing::warn!("immediate remote catalog search failed: {err}");
-                    remote_results.set(None);
-                    remote_error.set(Some(err.to_string()));
-                    remote_loading.set(false);
-                }
-            }
-        });
     };
 
     let open_local_artist = move |artist_id: String, artist_name: String| {
@@ -348,7 +335,7 @@ pub fn SearchView() -> Element {
             artist_hint,
             loading: true,
             detail: None,
-            error: None,
+            miss: None,
         });
 
         spawn_album_detail_fetch(core, album_id, gen_arc, req_gen, detail_stack);
@@ -372,7 +359,7 @@ pub fn SearchView() -> Element {
             name: name.clone(),
             loading: true,
             detail: None,
-            error: None,
+            miss: None,
         };
         {
             let mut stack = detail_stack.write();
@@ -382,7 +369,7 @@ pub fn SearchView() -> Element {
             stack.push(entry);
         }
 
-        spawn_artist_detail_fetch(core, artist_id, name, gen_arc, req_gen, detail_stack, t);
+        spawn_artist_detail_fetch(core, artist_id, name, gen_arc, req_gen, detail_stack);
     };
 
     let stack_snapshot = detail_stack.read().clone();
@@ -394,6 +381,44 @@ pub fn SearchView() -> Element {
     let downloading_albums = studio.downloading_albums.read().clone();
     let current_id = player.current_track().map(|t| t.id);
     let is_playing = player.is_playing();
+
+    let search_state = catalog.state();
+    let catalog_rows = search_state.read().answer().map(RemoteCatalogResults::rows);
+    let catalog_tab = active_filter().catalog_section();
+    // Held back until the library has answered, so that the card never moves.
+    let has_local = (local_res.read().as_ref()).is_some_and(|(words, _)| *words == *query.read());
+    let catalog_end = (search_state.read())
+        .end(catalog_rows.as_ref(), catalog_tab)
+        .filter(|_| has_local);
+    let catalog_asked = (search_state.read().ask())
+        .map(|ask| ask.query.clone())
+        .unwrap_or_default();
+    let spoken_end = match active_detail.missed() {
+        Some(trouble) => Some(catalog_page_words(
+            trouble,
+            &active_detail.breadcrumb_label(t),
+            t,
+        )),
+        None => catalog_spoken(
+            !detail_stack.read().is_empty() || !has_local || search_state.read().is_running(),
+            catalog_end,
+            catalog_rows.as_ref(),
+            catalog_tab,
+            &catalog_asked,
+            t,
+        ),
+    };
+    use_focus_after_notice(catalog_end.is_some());
+    let open_settings = use_callback(move |()| {
+        studio.active_section.set(StudioNavSection::Settings);
+    });
+    // Direct search opens with the same words, and searches only when it is told to.
+    let choose_source = use_callback(move |()| {
+        detail_gen.peek().fetch_add(1, Ordering::SeqCst);
+        detail_stack.write().clear();
+        direct.close();
+        is_direct.set(true);
+    });
 
     if pick.is_open() {
         return rsx! {
@@ -407,62 +432,85 @@ pub fn SearchView() -> Element {
         };
     }
 
+    if is_direct() {
+        return rsx! {
+            div { class: "min-h-full flex flex-col gap-[12px] max-w-6xl mx-auto px-6 pt-6 [--page-side:1.5rem]",
+                DirectSearchPage {
+                    direct,
+                    words: query,
+                    held: held(),
+                    on_back: move |()| is_direct.set(false),
+                    on_view_transfers: move |_| picks.view_transfers(),
+                }
+            }
+        };
+    }
+
     rsx! {
         div { class: "p-6 space-y-6 max-w-6xl mx-auto",
+            SpokenEnd { words: spoken_end }
             // Sticky Unified Search Bar
-            div { class: "flex items-center gap-3 px-4 h-12 rounded-[12px] bg-beet-surface border border-beet-border-default focus-within:border-beet-leaf-solid transition-colors",
-                IconSearch { size: 18, class: "text-beet-text-tertiary shrink-0".to_string() }
-                input {
-                    id: "search-query",
-                    r#type: "text",
-                    value: "{query}",
-                    placeholder: if offline_only {
-                        t.search_placeholder_desktop_offline()
-                    } else {
-                        t.search_placeholder_desktop_online()
-                    },
-                    class: "flex-1 bg-transparent text-[15px] text-beet-text-primary placeholder:text-beet-text-tertiary outline-none",
-                    oninput: move |evt| {
-                        let next = evt.value();
-                        query.set(next);
-                        if !detail_stack.peek().is_empty() {
-                            detail_gen.peek().fetch_add(1, Ordering::SeqCst);
-                            detail_stack.write().clear();
-                        }
-                    },
-                    onkeydown: move |evt| {
-                        if evt.key() == Key::Enter {
-                            evt.prevent_default();
+            div { class: "flex items-center gap-3",
+                div { class: "flex-1 min-w-0 flex items-center gap-3 px-4 h-12 rounded-[12px] bg-beet-surface border border-beet-border-default focus-within:border-beet-leaf-solid transition-colors",
+                    IconSearch { size: 18, class: "text-beet-text-tertiary shrink-0".to_string() }
+                    input {
+                        id: "search-query",
+                        r#type: "text",
+                        value: "{query}",
+                        placeholder: if offline_only {
+                            t.search_placeholder_desktop_offline()
+                        } else {
+                            t.search_placeholder_desktop_online()
+                        },
+                        class: "flex-1 bg-transparent text-[15px] text-beet-text-primary placeholder:text-beet-text-tertiary outline-none",
+                        oninput: move |evt| {
+                            let next = evt.value();
+                            query.set(next);
                             if !detail_stack.peek().is_empty() {
                                 detail_gen.peek().fetch_add(1, Ordering::SeqCst);
                                 detail_stack.write().clear();
                             }
-                            trigger_remote_now(None);
-                        }
-                    },
-                }
-                if !query().is_empty() {
-                    button {
-                        r#type: "button",
-                        aria_label: t.search_clear_search(),
-                        title: t.search_clear_search(),
-                        class: "w-7 h-7 rounded-full inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
-                        onclick: move |_| {
-                            remote_gen.peek().fetch_add(1, Ordering::SeqCst);
-                            detail_gen.peek().fetch_add(1, Ordering::SeqCst);
-                            query.set(String::new());
-                            detail_stack.write().clear();
-                            remote_results.set(None);
-                            remote_error.set(None);
-                            remote_loading.set(false);
                         },
-                        IconX { size: 14 }
+                        onkeydown: move |evt| {
+                            if evt.key() == Key::Enter {
+                                evt.prevent_default();
+                                if !detail_stack.peek().is_empty() {
+                                    detail_gen.peek().fetch_add(1, Ordering::SeqCst);
+                                    detail_stack.write().clear();
+                                }
+                                search_now(None);
+                            }
+                        },
+                    }
+                    if !query().is_empty() {
+                        button {
+                            r#type: "button",
+                            aria_label: t.search_clear_search(),
+                            title: t.search_clear_search(),
+                            class: "w-7 h-7 rounded-full inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
+                            onclick: move |_| {
+                                catalog.clear();
+                                detail_gen.peek().fetch_add(1, Ordering::SeqCst);
+                                query.set(String::new());
+                                detail_stack.write().clear();
+                            },
+                            IconX { size: 14 }
+                        }
+                    }
+                    if offline_only {
+                        span { class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-beet-leaf-surface text-beet-leaf-text tabular-nums-mono text-[10px] font-semibold shrink-0",
+                            IconWifiOff { size: 11 }
+                            "{t.search_desktop_offline_badge()}"
+                        }
                     }
                 }
-                if offline_only {
-                    span { class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-beet-leaf-surface text-beet-leaf-text tabular-nums-mono text-[10px] font-semibold shrink-0",
-                        IconWifiOff { size: 11 }
-                        "{t.search_desktop_offline_badge()}"
+                if !offline_only {
+                    button {
+                        r#type: "button",
+                        class: "shrink-0 h-[44px] px-[12px] rounded-[10px] inline-flex items-center gap-[8px] text-[14px] font-semibold text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer {FOCUS_RING}",
+                        onclick: move |_| choose_source.call(()),
+                        IconSlidersHorizontal { size: 18 }
+                        "{t.search_direct_search()}"
                     }
                 }
             }
@@ -556,7 +604,7 @@ pub fn SearchView() -> Element {
                     artist_hint,
                     loading,
                     detail,
-                    error,
+                    miss,
                 } => {
                     let prev_label = if stack_snapshot.len() > 1 {
                         Some(stack_snapshot[stack_snapshot.len() - 2].breadcrumb_label(t))
@@ -567,7 +615,6 @@ pub fn SearchView() -> Element {
                         .iter()
                         .map(|v| v.breadcrumb_label(t))
                         .collect();
-                    let retry_id = album_id.clone();
                     rsx! {
                         DetailNavHeader {
                             prev_label: prev_label,
@@ -582,7 +629,23 @@ pub fn SearchView() -> Element {
                             },
                         }
 
-                        if loading {
+                        if let Some(trouble) = miss {
+                            CatalogPageNotice {
+                                trouble,
+                                name: title_hint.clone(),
+                                asking: loading,
+                                on_try_again: move |()| {
+                                    let Some(core) = studio.core.peek().clone() else { return };
+                                    let gen_arc = detail_gen.peek().clone();
+                                    let req_gen = gen_arc.fetch_add(1, Ordering::SeqCst) + 1;
+                                    if let Some(top) = detail_stack.write().last_mut() {
+                                        top.asks_again();
+                                    }
+                                    spawn_album_detail_fetch(core, album_id.clone(), gen_arc, req_gen, detail_stack);
+                                },
+                                on_settings: open_settings,
+                            }
+                        } else if loading {
                             div { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-8 flex items-center justify-center gap-3 text-beet-text-secondary",
                                 IconLoader { size: 18, class: "animate-spin text-beet-leaf-text".to_string() }
                                 span { class: "text-[14px]",
@@ -591,38 +654,6 @@ pub fn SearchView() -> Element {
                                     } else {
                                         "{t.search_desktop_loading_album_named(&title_hint)}"
                                     }
-                                }
-                            }
-                        } else if let Some(err_msg) = error {
-                            div { class: "rounded-[14px] bg-beet-surface border border-beet-crimson-text/30 p-6 space-y-3",
-                                p { class: "text-[14px] font-semibold text-beet-crimson-text",
-                                    "{t.search_desktop_album_err()}"
-                                }
-                                p { class: "text-[13px] text-beet-text-secondary", "{err_msg}" }
-                                button {
-                                    r#type: "button",
-                                    class: "inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid text-[12px] font-semibold cursor-pointer",
-                                    onclick: move |_| {
-                                        if let Some(core) = studio.core.peek().clone() {
-                                            let gen_arc = detail_gen.peek().clone();
-                                            let req_gen = gen_arc.fetch_add(1, Ordering::SeqCst) + 1;
-                                            if let Some(CatalogDetailView::Album { loading, error, .. }) =
-                                                detail_stack.write().last_mut()
-                                            {
-                                                *loading = true;
-                                                *error = None;
-                                            }
-                                            spawn_album_detail_fetch(
-                                                core,
-                                                retry_id.clone(),
-                                                gen_arc,
-                                                req_gen,
-                                                detail_stack,
-                                            );
-                                        }
-                                    },
-                                    IconRefreshCw { size: 13 }
-                                    "{t.modal_retry()}"
                                 }
                             }
                         } else if let Some(album_detail) = detail {
@@ -654,7 +685,7 @@ pub fn SearchView() -> Element {
                     name,
                     loading,
                     detail,
-                    error,
+                    miss,
                 } => {
                     let prev_label = if stack_snapshot.len() > 1 {
                         Some(stack_snapshot[stack_snapshot.len() - 2].breadcrumb_label(t))
@@ -665,8 +696,6 @@ pub fn SearchView() -> Element {
                         .iter()
                         .map(|v| v.breadcrumb_label(t))
                         .collect();
-                    let retry_id = artist_id.clone();
-                    let retry_name = name.clone();
                     rsx! {
                         DetailNavHeader {
                             prev_label: prev_label,
@@ -681,7 +710,23 @@ pub fn SearchView() -> Element {
                             },
                         }
 
-                        if loading {
+                        if let Some(trouble) = miss {
+                            CatalogPageNotice {
+                                trouble,
+                                name: name.clone().unwrap_or_default(),
+                                asking: loading,
+                                on_try_again: move |()| {
+                                    let Some(core) = studio.core.peek().clone() else { return };
+                                    let gen_arc = detail_gen.peek().clone();
+                                    let req_gen = gen_arc.fetch_add(1, Ordering::SeqCst) + 1;
+                                    if let Some(top) = detail_stack.write().last_mut() {
+                                        top.asks_again();
+                                    }
+                                    spawn_artist_detail_fetch(core, artist_id.clone(), name.clone(), gen_arc, req_gen, detail_stack);
+                                },
+                                on_settings: open_settings,
+                            }
+                        } else if loading {
                             div { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-8 flex items-center justify-center gap-3 text-beet-text-secondary",
                                 IconLoader { size: 18, class: "animate-spin text-beet-leaf-text".to_string() }
                                 span { class: "text-[14px]",
@@ -690,40 +735,6 @@ pub fn SearchView() -> Element {
                                     } else {
                                         "{t.search_desktop_loading_artist_cat()}"
                                     }
-                                }
-                            }
-                        } else if let Some(err_msg) = error {
-                            div { class: "rounded-[14px] bg-beet-surface border border-beet-crimson-text/30 p-6 space-y-3",
-                                p { class: "text-[14px] font-semibold text-beet-crimson-text",
-                                    "{t.search_desktop_artist_cat_err()}"
-                                }
-                                p { class: "text-[13px] text-beet-text-secondary", "{err_msg}" }
-                                button {
-                                    r#type: "button",
-                                    class: "inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid text-[12px] font-semibold cursor-pointer",
-                                    onclick: move |_| {
-                                        if let Some(core) = studio.core.peek().clone() {
-                                            let gen_arc = detail_gen.peek().clone();
-                                            let req_gen = gen_arc.fetch_add(1, Ordering::SeqCst) + 1;
-                                            if let Some(CatalogDetailView::Artist { loading, error, .. }) =
-                                                detail_stack.write().last_mut()
-                                            {
-                                                *loading = true;
-                                                *error = None;
-                                            }
-                                            spawn_artist_detail_fetch(
-                                                core,
-                                                retry_id.clone(),
-                                                retry_name.clone(),
-                                                gen_arc,
-                                                req_gen,
-                                                detail_stack,
-                                                t,
-                                            );
-                                        }
-                                    },
-                                    IconRefreshCw { size: 13 }
-                                    "{t.modal_retry()}"
                                 }
                             }
                         } else if let Some(artist_detail) = detail {
@@ -765,7 +776,7 @@ pub fn SearchView() -> Element {
                         }
                     } else {
                         let local_binding = local_res.read();
-                        let local_data = local_binding.as_ref().and_then(|opt| opt.as_ref());
+                        let local_data = local_binding.as_ref().and_then(|(_, found)| found.as_ref());
 
                         let (local_tracks, local_albums, local_artists, elapsed_ms) = match local_data {
                             Some((res, cached, disc)) => {
@@ -785,17 +796,8 @@ pub fn SearchView() -> Element {
                             None => (Vec::new(), Vec::new(), Vec::new(), 0),
                         };
 
-                        let remote_data = if offline_only {
-                            None
-                        } else {
-                            remote_results.read().clone()
-                        };
-                        let is_remote_loading = !offline_only && remote_loading();
-                        let remote_err = if offline_only {
-                            None
-                        } else {
-                            remote_error.read().clone()
-                        };
+                        let is_remote_loading = search_state.read().is_running();
+                        let remote_data = search_state.read().answer().cloned();
 
                         let remote_tracks = remote_data
                             .as_ref()
@@ -823,9 +825,8 @@ pub fn SearchView() -> Element {
                         let has_visible_local = (show_artists && !local_artists.is_empty())
                             || (show_tracks && !local_tracks.is_empty())
                             || (show_albums && !local_albums.is_empty());
-                        let has_visible_remote = (show_artists && !remote_artists.is_empty())
-                            || (show_tracks && !remote_tracks.is_empty())
-                            || (show_albums && !remote_albums.is_empty());
+                        let has_visible_remote = (catalog_rows.as_ref())
+                            .is_some_and(|rows| rows.outcome(catalog_tab) == CatalogOutcome::Found);
 
                         let remote_provider = remote_data
                             .as_ref()
@@ -1026,11 +1027,14 @@ pub fn SearchView() -> Element {
                                 }
 
                                 // SECTION 2: REMOTE CATALOG (when online)
-                                if !offline_only {
+                                if !offline_only && (has_visible_remote || catalog_end.is_none()) {
                                     section { class: "space-y-5",
                                         div { class: "flex flex-wrap items-center justify-between gap-2",
                                             div { class: "flex items-center gap-2.5",
-                                                h3 { class: "text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary",
+                                                h3 {
+                                                    id: CATALOG_HEADING_ID,
+                                                    tabindex: "-1",
+                                                    class: "text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary outline-none",
                                                     "{t.search_catalog_heading()}"
                                                 }
                                                 if !remote_provider.is_empty() {
@@ -1043,21 +1047,6 @@ pub fn SearchView() -> Element {
                                                 span { class: "inline-flex items-center gap-1.5 text-[12px] text-beet-text-tertiary",
                                                     IconLoader { size: 13, class: "animate-spin text-beet-leaf-text".to_string() }
                                                     "{t.search_searching_catalog()}"
-                                                }
-                                            }
-                                        }
-
-                                        if let Some(err_msg) = remote_err.as_ref() {
-                                            div { class: "rounded-[12px] bg-beet-crimson-surface/40 border border-beet-crimson-text/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3",
-                                                span { class: "text-[13px] text-beet-crimson-text",
-                                                    "{t.search_desktop_catalog_failed(err_msg)}"
-                                                }
-                                                button {
-                                                    r#type: "button",
-                                                    class: "inline-flex items-center gap-1.5 h-7 px-3 rounded-full bg-beet-surface border border-beet-border-default text-beet-text-primary text-[12px] font-medium cursor-pointer",
-                                                    onclick: move |_| trigger_remote_now(None),
-                                                    IconRefreshCw { size: 12 }
-                                                    "{t.modal_retry()}"
                                                 }
                                             }
                                         }
@@ -1210,7 +1199,7 @@ pub fn SearchView() -> Element {
                                                         r#type: "button",
                                                         disabled: is_remote_loading,
                                                         class: "inline-flex items-center gap-2 text-[12px] font-medium text-beet-text-secondary hover:text-beet-leaf-text disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
-                                                        onclick: move |_| trigger_remote_now(Some("musicbrainz")),
+                                                        onclick: move |_| search_now(Some(CatalogProvider::Musicbrainz)),
                                                         IconDisc3 { size: 14 }
                                                         span { "{t.search_desktop_niche_btn()}" }
                                                     }
@@ -1223,7 +1212,7 @@ pub fn SearchView() -> Element {
                                                             r#type: "button",
                                                             disabled: is_remote_loading,
                                                             class: "text-[12px] font-medium text-beet-leaf-text hover:underline disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer",
-                                                            onclick: move |_| trigger_remote_now(None),
+                                                            onclick: move |_| search_now(None),
                                                             "{t.search_desktop_return_default()}"
                                                         }
                                                     }
@@ -1233,24 +1222,21 @@ pub fn SearchView() -> Element {
                                     }
                                 }
 
-                                // Empty States
-                                if !has_visible_local && !has_visible_remote && !is_remote_loading && remote_err.is_none() {
-                                    div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-6 text-center space-y-2.5",
-                                        if filter != SearchFilter::All && total_all > 0 {
-                                            p { class: "text-[13px] text-beet-text-secondary",
-                                                "{t.search_desktop_no_matching_filter(filter_plural_label(filter, t), &trimmed_q)}"
-                                            }
-                                            button {
-                                                r#type: "button",
-                                                class: "inline-flex items-center h-8 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary text-[12px] font-medium cursor-pointer",
-                                                onclick: move |_| active_filter.set(SearchFilter::All),
-                                                "{t.search_desktop_show_all_results(total_all as u64)}"
-                                            }
-                                        } else {
-                                            p { class: "text-[13px] text-beet-text-tertiary",
-                                                "{t.search_desktop_no_matches_for(&trimmed_q)}"
-                                            }
-                                        }
+                                if let Some(end) = catalog_end {
+                                    CatalogNotice {
+                                        end,
+                                        tab: catalog_tab,
+                                        query: catalog_asked,
+                                        on_try_again: move |()| catalog.try_again(),
+                                        on_musicbrainz: move |()| catalog.ask_musicbrainz(),
+                                        on_default: move |()| search_now(None),
+                                        on_choose_source: choose_source,
+                                        on_settings: open_settings,
+                                        on_show_all: move |()| active_filter.set(SearchFilter::All),
+                                    }
+                                } else if offline_only && !has_visible_local {
+                                    p { class: "text-[13px] text-beet-text-tertiary",
+                                        "{t.search_desktop_no_matches_for(&trimmed_q)}"
                                     }
                                 }
                             }
@@ -1270,7 +1256,9 @@ fn spawn_album_detail_fetch(
     mut detail_stack: Signal<Vec<CatalogDetailView>>,
 ) {
     spawn(async move {
-        let result = core.get_remote_album(&album_id).await;
+        let answer = core.get_remote_album(&album_id);
+        let result =
+            catalog_page(async { answer.await.map_err(|error| catalog_miss(&error)) }).await;
         if gen_arc.load(Ordering::SeqCst) != req_gen {
             return;
         }
@@ -1278,7 +1266,7 @@ fn spawn_album_detail_fetch(
             album_id: active_id,
             loading,
             detail,
-            error,
+            miss,
             ..
         }) = detail_stack.write().last_mut()
         {
@@ -1287,10 +1275,10 @@ fn spawn_album_detail_fetch(
                 match result {
                     Ok(data) => {
                         *detail = Some(data);
-                        *error = None;
+                        *miss = None;
                     }
-                    Err(err) => {
-                        *error = Some(err.to_string());
+                    Err(trouble) => {
+                        *miss = Some(trouble);
                     }
                 }
             }
@@ -1305,10 +1293,11 @@ fn spawn_artist_detail_fetch(
     gen_arc: Arc<AtomicU64>,
     req_gen: u64,
     mut detail_stack: Signal<Vec<CatalogDetailView>>,
-    t: Translator,
 ) {
     spawn(async move {
-        let result = core.get_remote_artist(&artist_id, name.as_deref()).await;
+        let answer = core.get_remote_artist(&artist_id, name.as_deref());
+        let result =
+            catalog_page(async { answer.await.map_err(|error| catalog_miss(&error)) }).await;
         if gen_arc.load(Ordering::SeqCst) != req_gen {
             return;
         }
@@ -1316,7 +1305,7 @@ fn spawn_artist_detail_fetch(
             artist_id: active_id,
             loading,
             detail,
-            error,
+            miss,
             ..
         }) = detail_stack.write().last_mut()
         {
@@ -1325,13 +1314,13 @@ fn spawn_artist_detail_fetch(
                 match result {
                     Ok(Some(data)) => {
                         *detail = Some(data);
-                        *error = None;
+                        *miss = None;
                     }
                     Ok(None) => {
-                        *error = Some(t.search_desktop_artist_not_found().to_string());
+                        *miss = Some(CatalogTrouble::NotThere);
                     }
-                    Err(err) => {
-                        *error = Some(err.to_string());
+                    Err(trouble) => {
+                        *miss = Some(trouble);
                     }
                 }
             }
@@ -2155,15 +2144,6 @@ fn RemoteArtistAvatar(url: Option<String>, name: String, size_class: String) -> 
                 span { "{initial}" }
             }
         }
-    }
-}
-
-fn filter_plural_label(filter: SearchFilter, t: Translator) -> &'static str {
-    match filter {
-        SearchFilter::All => t.search_desktop_kind_results(),
-        SearchFilter::Tracks => t.search_desktop_kind_tracks(),
-        SearchFilter::Albums => t.search_desktop_kind_albums(),
-        SearchFilter::Artists => t.search_desktop_kind_artists(),
     }
 }
 

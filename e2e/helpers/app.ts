@@ -229,8 +229,7 @@ function filterPillPattern(type: SearchFilterType): RegExp {
 
 /**
  * Opens the unified Studio search view (/search), which hosts the single-box
- * Deezer + MusicBrainz catalog search, multi-backend source picker, and the
- * service status line.
+ * Deezer + MusicBrainz catalog search and the multi-backend source picker.
  */
 export async function openSoulseekSearch(page: Page): Promise<void> {
   if (new URL(page.url()).pathname !== '/search') {
@@ -267,9 +266,14 @@ export async function performSearch(
   await input.press('Enter');
   await searchDone;
   await expect(page.getByText('Searching catalog...')).toBeHidden({ timeout: 45_000 });
-  await expect(page.getByRole('heading', { name: 'Catalog', exact: true })).toBeVisible({
-    timeout: 45_000,
-  });
+  await expect(
+    page.getByRole('heading', { name: 'Catalog', exact: true }).or(noticeCard(page)).first(),
+  ).toBeVisible({ timeout: 45_000 });
+}
+
+/** The card that says why there are no rows of the catalog, or no files. */
+export function noticeCard(page: Page): Locator {
+  return page.locator('[data-notice-card]');
 }
 
 /** Triggers auto-download for a catalog track row via its overflow menu. */

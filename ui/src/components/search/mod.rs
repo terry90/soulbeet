@@ -7,6 +7,9 @@ pub use catalog_notice::*;
 mod catalog_search;
 pub use catalog_search::{catalog_page, use_catalog_search, CatalogSearcher};
 
+mod direct_search;
+pub use direct_search::{use_direct_search, DirectSearch, DirectSearchPage};
+
 mod download_icon;
 pub use download_icon::{DownloadIcon, DownloadRowState};
 

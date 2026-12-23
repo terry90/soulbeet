@@ -6,15 +6,17 @@ use dioxus::prelude::*;
 use shared::download::DownloadQuery;
 use shared::source_pick::{SendRequest, Unanswered};
 use ui::{
-    use_pick_held, use_pick_notice, use_player, use_source_pick, Pending, PickHandle, PickHeld,
-    PickNotice, PickServer,
+    use_direct_search, use_pick_held, use_pick_notice, use_player, use_source_pick, DirectSearch,
+    Pending, PickHandle, PickHeld, PickNotice, PickServer,
 };
 
 use crate::desktop_state::{album_download_key, use_desktop_studio, DesktopStudio};
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct SourcePicks {
+    /// The page for an album of the catalog.
     pub pick: PickHandle,
+    pub direct: DirectSearch,
     pub notice: PickNotice,
     pub held: Memo<Option<PickHeld>>,
     transfers_open: Signal<bool>,
@@ -46,6 +48,9 @@ pub fn use_source_picks(transfers_open: Signal<bool>) -> SourcePicks {
         }
     });
     let pick = use_source_pick(server, false, notice, on_queued);
+    let found = use_source_pick(server, true, notice, on_queued);
+    use_hook(|| pick.stand_beside(found));
+    let direct = use_direct_search(found, server.services);
     let held = use_pick_held(
         move || player.offline_only(),
         move || studio.transfers_snapshot.read().connected,
@@ -55,9 +60,11 @@ pub fn use_source_picks(transfers_open: Signal<bool>) -> SourcePicks {
     use_effect(move || {
         address.read();
         pick.forget();
+        direct.forget();
     });
     use_context_provider(|| SourcePicks {
         pick,
+        direct,
         notice,
         held,
         transfers_open,

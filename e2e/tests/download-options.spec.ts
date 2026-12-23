@@ -335,7 +335,7 @@ test('the message of a direct search stands above the player', async ({ context,
   await expect(page.getByTestId('download-notice')).toBeVisible();
   await expectMessageAbove(page, barOf(page));
   expect(await barOf(page).boundingBox()).toEqual(bar);
-  await page.getByRole('button', { name: /^Direct search/ }).click();
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
   await expectMessageAbove(page, playerOf(page));
 });
 

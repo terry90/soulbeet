@@ -84,7 +84,9 @@ pub fn DownloadOptions(
     /// Part of a page that has its own head and its own width.
     #[props(default)]
     embedded: bool,
-    #[props(default)] footer_note: Option<String>,
+    /// What becomes of the songs that are picked here.
+    #[props(default)]
+    footer_note: Option<String>,
     #[props(default)] held: Option<PickHeld>,
     /// Where services are switched on, for a listener who can do that here.
     #[props(default)]
@@ -225,7 +227,7 @@ pub fn DownloadOptions(
                     "{t.search_lossy_hidden_note()}"
                 }
             }
-            if let Some(note) = footer_note {
+            if let Some(note) = footer_note.filter(|_| !is_empty) {
                 p { class: "mt-[12px] text-[12px] leading-[18px] text-beet-text-tertiary", "{note}" }
             }
             p { class: "sr-only", role: "status", "{words::announced(t, &view)}" }

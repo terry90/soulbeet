@@ -5,7 +5,7 @@
 
 import type { Locator, Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
-import { freshSession, performSearch } from '../helpers/app.js';
+import { freshSession, noticeCard, performSearch } from '../helpers/app.js';
 import {
   atticSignals,
   collectedDispatches,
@@ -80,9 +80,10 @@ test('collapses compilation duplicates and strips karaoke spam for a single-box 
   );
   await deepButton.click();
   await deepDone;
-  await expect(catalog.getByText('MusicBrainz', { exact: true })).toBeVisible({
-    timeout: RESULT_TIMEOUT,
-  });
+  const card = noticeCard(page);
+  await expect(card).toContainText('No catalog matches', { timeout: RESULT_TIMEOUT });
+  await card.getByRole('button', { name: 'Return to default catalog' }).click();
+  await expect(trackRows).toHaveCount(1, { timeout: RESULT_TIMEOUT });
 });
 
 test('filters by category pill and opens Deezer album tracklists and artist discographies', async ({
@@ -201,9 +202,8 @@ test('shows the empty state when nothing matches in either catalog', async ({ co
   const missing = 'definitely not in the catalog';
   await performSearch(page, missing, 'ALL');
 
-  await expect(catalogSection(page).getByText(`No catalog matches for "${missing}".`)).toBeVisible({
-    timeout: RESULT_TIMEOUT,
-  });
+  await expect(noticeCard(page)).toContainText('No catalog matches', { timeout: RESULT_TIMEOUT });
+  await expect(noticeCard(page)).toContainText(`Check “${missing}” or search another source.`);
 });
 
 test('opens a MusicBrainz artist discography (studio first, singles last) and expands albums', async ({

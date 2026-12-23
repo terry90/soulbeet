@@ -23,16 +23,27 @@ pub enum NoticeButton {
 #[derive(Clone, Copy, PartialEq)]
 pub struct NoticeLink {
     pub word: &'static str,
-    pub working: bool,
     pub onclick: Callback,
+    /// It asks what the button asks, so only one of them works at a time.
+    pub asks: bool,
+    pub working: bool,
 }
 
 impl NoticeLink {
     pub fn new(word: &'static str, onclick: Callback) -> Self {
         Self {
             word,
-            working: false,
             onclick,
+            asks: false,
+            working: false,
+        }
+    }
+
+    pub fn asking(word: &'static str, onclick: Callback, working: bool) -> Self {
+        Self {
+            asks: true,
+            working,
+            ..Self::new(word, onclick)
         }
     }
 }
@@ -55,11 +66,7 @@ pub fn NoticeCard(
     let busy = matches!(button, Some(NoticeButton::TryAgain { working: true, .. }))
         || links.iter().any(|link| link.working);
     let is_held = held.is_some();
-    let press = move |onclick: Callback| {
-        if !busy && !is_held {
-            onclick.call(());
-        }
-    };
+    let is_locked = busy || is_held;
     let button_class = format!(
         "{} !px-[16px] !gap-[8px] col-span-2 row-start-2 justify-self-start mt-[14px] \
          @[560px]:col-span-1 @[560px]:col-start-3 @[560px]:row-start-1 @[560px]:self-center \
@@ -93,8 +100,12 @@ pub fn NoticeCard(
                             class: if is_held { "opacity-50 !cursor-default" },
                             aria_busy: working,
                             // It keeps the keyboard focus while it waits.
-                            aria_disabled: busy || is_held,
-                            onclick: move |_| press(onclick),
+                            aria_disabled: is_locked,
+                            onclick: move |_| {
+                                if !is_locked {
+                                    onclick.call(());
+                                }
+                            },
                             span { class: "grid size-[16px] place-items-center",
                                 span {
                                     class: "col-start-1 row-start-1",
@@ -126,8 +137,12 @@ pub fn NoticeCard(
                                 r#type: "button",
                                 class: "relative inline-flex items-center min-h-[44px] rounded-[4px] text-[14px] leading-[20px] font-semibold text-beet-leaf-text hover:underline cursor-pointer {FOCUS_RING}",
                                 aria_busy: link.working,
-                                aria_disabled: busy || is_held,
-                                onclick: move |_| press(link.onclick),
+                                aria_disabled: link.asks && is_locked,
+                                onclick: move |_| {
+                                    if !(link.asks && is_locked) {
+                                        link.onclick.call(());
+                                    }
+                                },
                                 "{link.word}"
                                 if link.working {
                                     span { class: "absolute left-full ml-[4px]", IconLoader { size: 16 } }
@@ -209,10 +224,8 @@ pub fn CatalogNotice(
                 working: end.asking && !end.asking_musicbrainz,
                 onclick: on_try_again,
             };
-            let musicbrainz = NoticeLink {
-                working: end.asking_musicbrainz,
-                ..NoticeLink::new(t.search_musicbrainz(), on_musicbrainz)
-            };
+            let working = end.asking_musicbrainz;
+            let musicbrainz = NoticeLink::asking(t.search_musicbrainz(), on_musicbrainz, working);
             let links = (end.offers_musicbrainz.then_some(musicbrainz)).into_iter();
             (Some(again), links.chain([choose]).collect())
         }
@@ -221,7 +234,8 @@ pub fn CatalogNotice(
             (None, vec![show_all])
         }
         CatalogWhy::Empty(_) => {
-            let back = NoticeLink::new(t.search_desktop_return_default(), on_default);
+            let word = t.search_desktop_return_default();
+            let back = NoticeLink::asking(word, on_default, false);
             let links = (end.was_musicbrainz.then_some(back)).into_iter();
             (None, links.chain([choose]).collect())
         }
@@ -474,7 +488,7 @@ mod tests {
             asking: true,
             ..missed(CatalogTrouble::Failed)
         };
-        assert_eq!(pressed(end), [""; 0]);
+        assert_eq!(pressed(end), ["choose"], "it asks nobody");
         let mut dom = page(end, None);
         dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
@@ -517,6 +531,116 @@ mod tests {
         assert_eq!(texts(end, None)[2], "Try again");
         assert_eq!(search.again().unwrap().1, words);
         assert!(search.again().is_none(), "one question for one press");
+    }
+
+    /// What a page of the catalog says when it did not open, and what its buttons do.
+    fn page_of(trouble: CatalogTrouble, asking: bool) -> (Vec<String>, Vec<&'static str>) {
+        #[component]
+        fn Album(trouble: CatalogTrouble, asking: bool) -> Element {
+            let note = |name: &'static str| {
+                use_callback(move |()| PRESSED.with(|pressed| pressed.borrow_mut().push(name)))
+            };
+            rsx! {
+                CatalogPageNotice {
+                    trouble,
+                    name: "Driftwood Codes",
+                    asking,
+                    on_try_again: note("again"),
+                    on_settings: note("settings"),
+                }
+            }
+        }
+        PRESSED.with(|pressed| pressed.borrow_mut().clear());
+        let mut dom = VirtualDom::new_with_props(Album, AlbumProps { trouble, asking });
+        for button in listeners(&mut dom, "click") {
+            click(&mut dom, button);
+        }
+        let html = dioxus_ssr::render(&dom);
+        let pieces = html.split('<').filter_map(|part| part.split_once('>'));
+        let texts = pieces.map(|(_, text)| text.trim().to_string());
+        let pressed = PRESSED.with(|pressed| pressed.borrow().clone());
+        (texts.filter(|text| !text.is_empty()).collect(), pressed)
+    }
+
+    #[test]
+    fn an_album_that_did_not_open_says_the_same_as_a_search() {
+        let words = [
+            "Couldn’t reach the catalog",
+            "Try “Driftwood Codes” again.",
+            "Try again",
+        ];
+        let words = words.map(String::from).to_vec();
+        let (said, pressed) = page_of(CatalogTrouble::Failed, false);
+        assert_eq!((&said, pressed), (&words, vec!["again"]));
+        assert_eq!(page_of(CatalogTrouble::Failed, true), (words, vec![]));
+
+        let (said, pressed) = page_of(CatalogTrouble::NotConnected, false);
+        assert_eq!(
+            (said[0].as_str(), pressed),
+            ("No server connected", vec!["settings"])
+        );
+        let (said, pressed) = page_of(CatalogTrouble::NotThere, false);
+        assert_eq!(
+            (said.len(), pressed),
+            (2, vec![]),
+            "asking again would not find it: {said:?}"
+        );
+    }
+
+    #[test]
+    fn a_held_card_says_why_and_asks_nobody() {
+        fn Held() -> Element {
+            let onclick =
+                use_callback(|()| PRESSED.with(|pressed| pressed.borrow_mut().push("again")));
+            rsx! {
+                NoticeCard {
+                    title: "Couldn’t reach the sources",
+                    detail: "",
+                    button: NoticeButton::TryAgain { working: false, onclick },
+                    links: vec![NoticeLink::asking("Search MusicBrainz", onclick, false)],
+                    held: "Offline Only is on.",
+                }
+            }
+        }
+        PRESSED.with(|pressed| pressed.borrow_mut().clear());
+        let mut dom = VirtualDom::new(Held);
+        for button in listeners(&mut dom, "click") {
+            click(&mut dom, button);
+        }
+        assert!(dioxus_ssr::render(&dom).contains("Offline Only is on."));
+        assert_eq!(PRESSED.with(|pressed| pressed.borrow().len()), 0);
+    }
+
+    #[test]
+    fn a_reader_hears_the_end_of_a_search_and_nothing_before_it() {
+        let t = Translator(soulbeet_i18n::Locale::ALL[0]);
+        let rows = CatalogRows {
+            tracks: 2,
+            albums: 1,
+            artists: 0,
+            ..Default::default()
+        };
+        let says = |is_waiting, end, rows, tab| {
+            let words = catalog_spoken(is_waiting, end, rows, tab, "driftwood", t);
+            words.map(|(title, detail)| format!("{title}. {detail}"))
+        };
+        let failed = Some(missed(CatalogTrouble::Failed));
+        assert_eq!(says(true, failed, Some(&rows), None), None);
+        let heard = says(false, failed, Some(&rows), None).unwrap();
+        assert!(heard.starts_with(t.search_catalog_failed()), "{heard}");
+        assert_eq!(
+            says(false, None, Some(&rows), None),
+            Some(format!(
+                "{}. {}",
+                t.search_catalog_heading(),
+                t.search_catalog_matches(3)
+            ))
+        );
+        let albums = Some(CatalogSection::Albums);
+        assert!(says(false, None, Some(&rows), albums)
+            .unwrap()
+            .ends_with(&t.search_catalog_matches(1)));
+        assert_eq!(says(false, None, None, None), None, "nothing was asked");
     }
 
     #[test]
