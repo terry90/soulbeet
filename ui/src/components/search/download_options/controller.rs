@@ -157,6 +157,7 @@ pub fn use_source_pick(session: PickSession, stays: bool) -> PickHandle {
     use_hook(|| {
         let mut handles = session.handles;
         handles.write().push(handle);
+        focus::watch_presses();
     });
     handle
 }

@@ -24,6 +24,7 @@ fn focus_on(find: String, else_on: &str) {
 
 const NAME: &str = "((at) => at.getAttribute('aria-label') || at.textContent.trim())";
 const OPENER: &str = "window.soulbeetPickOpener";
+const PRESSED: &str = "window.soulbeetPressed";
 /// It is read only while it gets the focus, so that a phone keeps its keyboard down.
 const SEARCH_FIELD: &str = "document.getElementById('search-query')";
 
@@ -41,11 +42,23 @@ pub(super) fn on_song(key: &str) {
     focus_on(find, "null");
 }
 
+/// Not every browser gives a pressed button the focus.
+pub(super) fn watch_presses() {
+    document::eval(&format!(
+        "if ({PRESSED} === undefined) {{ \
+            {PRESSED} = null; \
+            document.addEventListener('click', (press) => {{ \
+                {PRESSED} = press.target.closest?.('button') ?? null; \
+            }}, true); \
+        }}"
+    ));
+}
+
 /// The button that opens the page goes away with the view around it, and is another one when the
 /// view is back. So it is known by its name and its place among those of the same name.
 pub(super) fn remember_opener() {
     document::eval(&format!(
-        "const at = document.activeElement; \
+        "const at = {PRESSED}?.isConnected ? {PRESSED} : document.activeElement; \
         const alike = (name) => Array.from(document.querySelectorAll('button')).filter((one) => {NAME}(one) === name); \
         {OPENER} = at?.tagName === 'BUTTON' \
             ? {{ name: {NAME}(at), nth: alike({NAME}(at)).indexOf(at) }} : null"
