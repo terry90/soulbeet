@@ -36,7 +36,8 @@ type Command = { type: string; index?: number; song_id?: string; song_ids?: stri
 /** The part of the server that holds the library of the listener, for both windows. */
 class Library {
   readonly waiting = new Set(['s1', 's2', 's3', 's4']);
-  readonly favorites = new Set<string>();
+  readonly favorites = new Set(['s5']);
+  readonly stars = new Map([['s5', 5]]);
   readonly decisions: Decision[] = [];
   private readonly news: WebSocketRoute[] = [];
   private revision = 1_000_000;
@@ -84,7 +85,8 @@ class Library {
       return route.fulfill({ response, json: { ...(await response.json()), navidrome } });
     });
     const shown = (song: (typeof songs)[number]) => ({
-      ...song, ...(this.favorites.has(song.id) ? { starred: '2026-01-01T00:00:00Z' } : {}),
+      ...song, userRating: this.stars.get(song.id),
+      ...(this.favorites.has(song.id) ? { starred: '2026-01-01T00:00:00Z' } : {}),
     });
     await page.route('**/rest/**', (route) => {
       const url = new URL(route.request().url());
@@ -104,7 +106,7 @@ class Library {
     });
     await page.route('**/api/navidrome/library-songs', (route) =>
       route.fulfill({ json: {
-        songs: songs.map((song) => ({ ...song, starred: this.favorites.has(song.id) })),
+        songs: songs.map((song) => ({ ...song, starred: this.favorites.has(song.id), user_rating: this.stars.get(song.id) })),
         total: songs.length, offset: 0, limit: 100,
       } }));
     await page.route(/\/api\/discovery\/(pending|triage)(\?|$)/, (route) =>
@@ -124,6 +126,12 @@ class Library {
 /** The connection of a window to the room, which a test can cut. */
 class Room {
   readonly commands: Command[] = [];
+  /** What the window told the room, by its kind. */
+  readonly told: string[] = [];
+  /** How often the window came into the room. */
+  joins = 0;
+  /** How long the room waits for what this window plays. */
+  lag = 0;
   private isCut = false;
   private socket: WebSocketRoute | undefined;
 
@@ -131,11 +139,14 @@ class Room {
     await page.routeWebSocket(/\/api\/ws\/connect/, (socket) => {
       if (this.isCut) return void socket.close();
       this.socket = socket;
+      this.joins += 1;
       const server = socket.connectToServer();
       socket.onMessage((message) => {
         const sent = JSON.parse(message.toString()) as { type: string; command?: Command };
+        this.told.push(sent.type);
         if (sent.type === 'send_command') this.commands.push(sent.command!);
-        server.send(message);
+        if (sent.type === 'update_state' && this.lag > 0) setTimeout(() => server.send(message), this.lag);
+        else server.send(message);
       });
     });
   }
@@ -159,6 +170,30 @@ const inPlayer = (page: Page, name: string) => player(page).getByRole('button', 
 const drop = (page: Page) => inPlayer(page, 'Drop discovery track');
 const keep = (page: Page) => inPlayer(page, 'Keep discovery track in library');
 
+const elsewhere = (page: Page) => player(page).getByText(/^(Listening on|Controlling) /);
+const reconnecting = (page: Page) => player(page).getByText(/^Reconnecting to /);
+
+/** Everything the player says from here on. */
+async function listen(page: Page): Promise<() => Promise<string[]>> {
+  await page.evaluate(() => {
+    const said: string[] = [];
+    Object.assign(window, { said });
+    const look = () => said.push(document.querySelector('[data-bottom-bar]')?.textContent ?? '');
+    new MutationObserver(look).observe(document.body, { subtree: true, childList: true, characterData: true });
+  });
+  return () => page.evaluate(() => (window as unknown as { said: string[] }).said);
+}
+
+/** A song that has only just come into the player takes no decision yet. */
+const playerHasSettled = (page: Page) => page.waitForTimeout(700);
+
+async function transfer(page: Page): Promise<void> {
+  await inPlayer(page, 'Connect devices').click();
+  await player(page).getByRole('button', { name: /^Transfer playback to / }).click();
+  await expect(elsewhere(page)).toBeVisible();
+  await playerHasSettled(page);
+}
+
 /** The kitchen plays the first song of the list and the other window controls it. */
 async function openTwoWindows(browser: Browser, context: BrowserContext, page: Page, baseURL: string) {
   const library = new Library();
@@ -178,6 +213,7 @@ async function openTwoWindows(browser: Browser, context: BrowserContext, page: P
     await expect(drop(window)).toBeVisible();
   }
   await expect(inPlayer(page, 'Pause')).toBeVisible();
+  await playerHasSettled(page);
   return { kitchen, library, room, roomThere, there };
 }
 
@@ -268,12 +304,13 @@ test('a double click in the list of new songs drops one, also in the queue of th
 test('control stays through a short break and ends when the other window is gone', async ({ baseURL, browser, context, page }) => {
   await page.clock.install();
   const { kitchen, library, room, roomThere, there } = await openTwoWindows(browser, context, page, baseURL!);
-  const reconnecting = player(page).getByText(/^Reconnecting to /);
+  roomThere.lag = 2_000;
+  const said = await listen(page);
   try {
     for (const cut of [room, roomThere]) {
       const before = await drop(page).boundingBox();
       await cut.cut();
-      await expect(reconnecting).toBeVisible();
+      await expect(reconnecting(page)).toBeVisible();
       await expect(player(page)).toContainText('Song 1');
       for (const button of [drop(page), keep(page)]) await expect(button).toHaveAttribute('aria-disabled', 'true');
       expect(await drop(page).boundingBox(), 'the buttons keep their places').toEqual(before);
@@ -281,16 +318,17 @@ test('control stays through a short break and ends when the other window is gone
       await page.keyboard.press('p');
       cut.mend();
       await page.clock.runFor(20_000);
-      await expect(reconnecting).toHaveCount(0, { timeout: 30_000 });
+      await expect(reconnecting(page)).toHaveCount(0, { timeout: 30_000 });
       await expect(drop(page)).not.toHaveAttribute('aria-disabled', 'true');
     }
+    expect((await said()).filter((text) => !text.includes('Song 1')), 'the song stays on the screen').toEqual([]);
     expect(room.removals()).toEqual([]);
     expect(library.decisions).toEqual([]);
 
     await there.close();
-    await expect(reconnecting).toBeVisible();
+    await expect(reconnecting(page)).toBeVisible();
     await page.clock.runFor(45_000);
-    await expect(reconnecting).toBeVisible();
+    await expect(reconnecting(page)).toBeVisible();
     const lost = page.getByText(/disconnected\. You’re back on this device\./);
     await expect(async () => {
       await page.clock.runFor(1_000);
@@ -306,7 +344,6 @@ test('Play All says why it cannot play while the other window is away, and plays
   await page.clock.install();
   const { kitchen, library, room, there } = await openTwoWindows(browser, context, page, baseURL!);
   const playAll = page.getByRole('main').getByRole('button', { name: 'Play All', exact: true });
-  const elsewhere = (window: Page) => player(window).getByText(/^(Listening on|Controlling) /);
   try {
     await page.goto('/library?tab=tracks');
     await expect(player(page)).toContainText('Song 1');
@@ -319,7 +356,7 @@ test('Play All says why it cannot play while the other window is away, and plays
     await expect(elsewhere(idle)).toBeVisible();
 
     await there.close();
-    await expect(player(page).getByText(/^Reconnecting to /)).toBeVisible();
+    await expect(reconnecting(page)).toBeVisible();
     for (let press = 0; press < 2; press += 1) {
       await playAll.click();
       await expect(page.getByText(/^Couldn’t reach .+\. Nothing was changed\.$/)).toBeVisible();
@@ -345,6 +382,139 @@ test('Play All says why it cannot play while the other window is away, and plays
     await expect(elsewhere(page)).toHaveCount(0);
     await expect(drop(page)).not.toHaveAttribute('aria-disabled', 'true');
     expect(room.commands).toEqual([]);
+  } finally {
+    await kitchen.close();
+  }
+});
+
+test('Local ends control at once while the connection is gone, and also afterwards', async ({ baseURL, browser, context, page }) => {
+  const { kitchen, room, there } = await openTwoWindows(browser, context, page, baseURL!);
+  try {
+    await room.cut();
+    await expect(reconnecting(page)).toBeVisible();
+    await inPlayer(page, 'Local').click();
+    await expect(reconnecting(page)).toHaveCount(0);
+    await expect(player(page)).not.toContainText('Song 1');
+
+    room.mend();
+    await expect.poll(() => room.joins, { timeout: 60_000 }).toBe(2);
+    await page.waitForTimeout(3_000);
+    await expect(elsewhere(page)).toHaveCount(0);
+    await expect(player(page)).not.toContainText('Song 1');
+    await expect(inPlayer(there, 'Pause')).toBeVisible();
+    expect(room.commands).toEqual([]);
+  } finally {
+    await kitchen.close();
+  }
+});
+
+test('Play here brings the music of a window that is gone, and it does not play twice when that one is back', async ({ baseURL, browser, context, page }) => {
+  const { kitchen, library, room, roomThere, there } = await openTwoWindows(browser, context, page, baseURL!);
+  try {
+    // A third window becomes the active one. Its own silence is not what the listener asked for.
+    const third = await kitchen.newPage();
+    await library.serve(third);
+    await third.goto('/library?tab=tracks');
+    await expect(elsewhere(third)).toBeVisible();
+
+    await roomThere.cut();
+    await expect(reconnecting(page)).toBeVisible();
+    await inPlayer(page, 'Play here').click();
+    await expect(reconnecting(page)).toHaveCount(0);
+    await expect(elsewhere(page)).toHaveCount(0);
+    await expect(player(page)).toContainText('Song 1');
+    await expect(inPlayer(page, 'Pause')).toBeVisible();
+    expect(room.told).not.toContain('claim_active');
+    expect(room.commands).toEqual([]);
+
+    await expect(inPlayer(there, 'Pause')).toBeVisible();
+    roomThere.mend();
+    await expect.poll(() => room.commands, { timeout: 60_000 }).toEqual([{ type: 'pause' }]);
+    await page.waitForTimeout(3_000);
+    expect(room.commands).toHaveLength(1);
+    await expect(player(page)).toContainText('Song 1');
+    await expect(inPlayer(page, 'Pause')).toBeVisible();
+    await expect(elsewhere(page)).toHaveCount(0);
+  } finally {
+    await kitchen.close();
+  }
+});
+
+for (const choice of ['Keep', 'Drop'] as const) {
+  test(`${choice} on the other window also counts for the queue that comes back here`, async ({ baseURL, browser, context, page }) => {
+    const { kitchen, there } = await openTwoWindows(browser, context, page, baseURL!);
+    try {
+      await inPlayer(page, 'Play here').click();
+      await expect(elsewhere(page)).toHaveCount(0);
+      await expect(inPlayer(page, 'Pause')).toBeVisible();
+      await transfer(page);
+      await expect(drop(page)).toBeVisible();
+
+      await (choice === 'Keep' ? keep(page) : drop(page)).click();
+      for (const window of [there, page]) {
+        await expect(player(window)).toContainText(choice === 'Keep' ? 'Song 1' : 'Song 2');
+        await expect(drop(window)).toHaveCount(choice === 'Keep' ? 0 : 1);
+      }
+      await inPlayer(page, 'Local').click();
+      await expect(elsewhere(page)).toHaveCount(0);
+      await expect(inPlayer(page, 'Play')).toBeVisible();
+      await expect(player(page)).toContainText(choice === 'Keep' ? 'Song 1' : 'Song 2');
+      await expect(drop(page)).toHaveCount(choice === 'Keep' ? 0 : 1);
+    } finally {
+      await kitchen.close();
+    }
+  });
+}
+
+test('a favorite with five stars keeps both when the music moves, in both directions', async ({ baseURL, browser, context, page }) => {
+  const { kitchen, there } = await openTwoWindows(browser, context, page, baseURL!);
+  const isFavorite = async (window: Page) => {
+    await expect(player(window)).toContainText('Song 5');
+    await expect(inPlayer(window, 'Remove from favorites')).toBeVisible();
+    await expect(player(window).getByRole('button', { name: /^Rated 5 out of 5 stars/ })).toBeVisible();
+  };
+  try {
+    await there.getByRole('main').getByText('Song 5', { exact: true }).click();
+    for (const window of [there, page]) await isFavorite(window);
+
+    await inPlayer(page, 'Play here').click();
+    await expect(elsewhere(page)).toHaveCount(0);
+    await expect(inPlayer(page, 'Pause')).toBeVisible();
+    await page.waitForTimeout(1_000);
+    for (const window of [there, page]) await isFavorite(window);
+
+    await transfer(page);
+    await expect(elsewhere(there)).toHaveCount(0);
+    await page.waitForTimeout(1_000);
+    for (const window of [there, page]) await isFavorite(window);
+  } finally {
+    await kitchen.close();
+  }
+});
+
+test('a deletion that was asked about before the break is not confirmed during it', async ({ baseURL, browser, context, page }) => {
+  const { kitchen, library, room, there } = await openTwoWindows(browser, context, page, baseURL!);
+  await page.route('**/api/curation/guard-preview/s5', (route) => route.fulfill({ json: {
+    song_id: 's5', is_pending_discovery: false, can_delete: true, sole_owner: true, other_listeners: [], own_playlists: [], block_reason: null,
+  } }));
+  try {
+    await there.getByRole('main').getByText('Song 5', { exact: true }).click();
+    await page.goto('/library?tab=tracks');
+    await expect(player(page)).toContainText('Song 5');
+    await playerHasSettled(page);
+    await page.getByRole('main').getByRole('button', { name: 'More actions for Song 5', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Delete from Library' }).click();
+    const sure = page.getByRole('dialog').getByRole('button', { name: 'Delete Permanently' });
+    await expect(sure).toBeVisible();
+
+    await room.cut();
+    await expect(reconnecting(page)).toBeVisible();
+    await sure.click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByText(/^Couldn’t reach .* Nothing was changed\.$/).first()).toBeVisible();
+    // Undo would have been over by now.
+    await page.waitForTimeout(7_000);
+    expect(library.decisions).toEqual([]);
   } finally {
     await kitchen.close();
   }
