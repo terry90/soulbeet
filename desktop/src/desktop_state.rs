@@ -6017,6 +6017,7 @@ impl DesktopStudio {
                 }
             }
             Err(err) => {
+                item.ids().for_each(|id| player.song_is_back(id));
                 self.pending_drops.write().show(&item);
                 let t = self.settings_translator();
                 self.notices
@@ -8543,6 +8544,7 @@ fn apply_desktop_remote_curation_patch(
     }
 
     if patch.dropped == Some(true) {
+        player.song_is_gone(song_id);
         let matches_id = |t: &PlayerTrack| {
             (!t.id.is_empty() && t.id == song_id)
                 || t.discovery_track_id
@@ -10257,7 +10259,10 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
 
     // Publish the configured player, including the listener's queue feedback.
     use_context_provider(|| player_ctx);
-    ui::use_queue_after_preview(player_ctx);
+    ui::use_queue_after_preview(player_ctx, move || {
+        let generation = connect_cmd_gen.peek().load(Ordering::SeqCst);
+        !player_ctx.offline_only() && connect_queue_edits.read().is_loading(generation)
+    });
     rsx! { {children} }
 }
 

@@ -513,6 +513,12 @@ impl WebStudioContext {
         }
     }
 
+    /// The server did not take it.
+    fn keep_song(&mut self, player: PlayerContext, item: &PendingDropItem, removal: Removal) {
+        item.ids().for_each(|id| player.song_is_back(id));
+        self.unhide_song(item, removal);
+    }
+
     async fn send_drop(
         mut self,
         auth: Auth,
@@ -532,7 +538,7 @@ impl WebStudioContext {
         waiting_drops::forget(&user_id, &item);
         match sent {
             Ok(result) if result.action == CurationAction::ConfirmationRequired => {
-                self.unhide_song(&item, removal);
+                self.keep_song(player, &item, removal);
                 self.show_toast(result.message);
             }
             Ok(result) => {
@@ -558,7 +564,7 @@ impl WebStudioContext {
                 }
             }
             Err(e) => {
-                self.unhide_song(&item, removal);
+                self.keep_song(player, &item, removal);
                 let reason = friendly_error(&e);
                 self.show_toast(removal.failure(current_translator(), &item.title, &reason));
             }
@@ -569,13 +575,14 @@ impl WebStudioContext {
         let (star, rate) = hide_requests(&item);
         let unstarred = auth.call(api::curation_star(star)).await;
         let rated = auth.call(api::curation_rate(rate)).await;
-        self.unhide_song(&item, Removal::Hide);
         match unstarred.and(rated) {
             Ok(_) => {
+                self.unhide_song(&item, Removal::Hide);
                 self.lower_song(player, &item.song_id);
                 self.notify_mix_drop_committed(&item.song_id, item.discovery_track_id.as_deref());
             }
             Err(e) => {
+                self.keep_song(player, &item, Removal::Hide);
                 let reason = friendly_error(&e);
                 self.show_toast(Removal::Hide.failure(current_translator(), &item.title, &reason));
             }
@@ -757,10 +764,12 @@ impl WebStudioContext {
                     for sid in &res.deleted_song_ids {
                         studio.mark_song_deleted(sid);
                         studio.starred_tracks.write().retain(|t| t.id != *sid);
+                        player.song_is_gone(sid);
                         player.remove_track_from_queue(sid);
                         studio.notify_mix_drop_committed(sid, None);
                     }
                     for sid in &res.protected_song_ids {
+                        player.song_is_gone(sid);
                         player.state_signal().write().apply_curation_update(
                             sid,
                             Some(false),

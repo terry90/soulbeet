@@ -808,12 +808,7 @@ pub(super) fn use_web_audio_engine(
                             }
                         }
                         "nexttrack" => {
-                            if st.has_next_track()
-                                || (st.endless
-                                    && st.repeat == RepeatMode::Off
-                                    && !st.offline_only
-                                    && st.current_track.is_some())
-                            {
+                            if crate::audio_bridge::next_leads_on(&st) {
                                 disp.call(PlayerCommand::Next);
                             }
                         }

@@ -625,6 +625,7 @@ pub(super) fn use_downloads_and_state_sync_ws(
                         if patch.dropped == Some(true) {
                             let sid = patch.song_id.trim();
                             if !sid.is_empty() {
+                                player_ctx.song_is_gone(sid);
                                 let is_remote =
                                     player_state.peek().remote_device_id.is_some();
                                 if is_remote {

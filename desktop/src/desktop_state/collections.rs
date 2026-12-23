@@ -172,6 +172,9 @@ impl DesktopStudio {
             match done {
                 Ok(done) => {
                     asked.set(None);
+                    for id in done.deleted_song_ids.iter().chain(&done.protected_song_ids) {
+                        player.song_is_gone(id);
+                    }
                     for id in &done.deleted_song_ids {
                         player.remove_track_from_queue(id);
                     }
