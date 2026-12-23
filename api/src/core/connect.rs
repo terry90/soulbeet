@@ -12,14 +12,13 @@ use std::sync::LazyLock;
 use shared::client::{
     ConnectCommand, ConnectDevice, ConnectServerEvent, DevicePlatform, PlaybackSnapshot,
 };
-use shared::device_move::MoveReceipt;
+use shared::device_move::{is_same_rest, song_of, Leaving, MoveReceipt, MAX_QUEUE_SONG_IDS};
 use tokio::sync::{broadcast, RwLock};
 
 use crate::auth::UserId;
 
 const MAX_DEVICE_ID_CHARS: usize = 128;
 const MAX_DEVICE_NAME_CHARS: usize = 128;
-const MAX_QUEUE_SONG_IDS: usize = 500;
 const MAX_QUEUE_TRACKS: usize = 100;
 const MAX_QUEUE_ITEM_FIELD_CHARS: usize = 256;
 const MAX_SUFFIX_CHARS: usize = 32;
@@ -72,6 +71,7 @@ fn sanitize_snapshot(mut snapshot: PlaybackSnapshot, user: &UserId) -> PlaybackS
         let move_id = sanitize_move_id(receipt.move_id)?;
         Some(MoveReceipt { move_id, ..receipt })
     });
+    snapshot.moved_away = false;
     snapshot.volume = sanitize_volume(snapshot.volume);
     snapshot.rating = snapshot.rating.map(|rating| rating.min(5));
     snapshot.suffix = snapshot
@@ -218,6 +218,9 @@ const MAX_DEVICES_PER_USER: usize = 64;
 
 struct UserConnectRoom {
     devices: HashMap<String, DeviceEntry>,
+    /// What devices held that are not on the list. It ends with the connection, except for music
+    /// that was moved away: the same device comes back without music of its own.
+    asleep: HashMap<String, Asleep>,
     /// Highest `conn_id` ever registered for each `device_id` in this room, with the unix
     /// timestamp when it was recorded so `prune_stale` can bound memory over time while still
     /// preventing superseded older sockets from resurrecting immediately after disconnect.
@@ -230,7 +233,9 @@ struct UserConnectRoom {
     open_move: Option<OpenMove>,
     /// Moves that were overtaken by another choice before their device answered. It may still
     /// start that music, for example when it comes back from a break.
-    withdrawn_moves: VecDeque<OpenMove>,
+    withdrawn_moves: VecDeque<WithdrawnMove>,
+    /// The music that goes from one device to another right now.
+    leaving: Option<Leaving>,
     sender: broadcast::Sender<ConnectEnvelope>,
 }
 
@@ -240,16 +245,36 @@ struct OpenMove {
     device_id: String,
 }
 
+struct Asleep {
+    conn_id: u64,
+    held: PlaybackSnapshot,
+}
+
+struct WithdrawnMove {
+    open: OpenMove,
+    /// The device has said something about it. Whoever presses play there afterwards is heard.
+    heard: bool,
+}
+
+/// Music on its way to a device, as it was sent.
+struct Sent<'a> {
+    target_device_id: &'a str,
+    snapshot: PlaybackSnapshot,
+    move_id: Option<String>,
+}
+
 impl UserConnectRoom {
     fn new() -> Self {
         let (sender, _) = broadcast::channel(128);
         Self {
             devices: HashMap::new(),
+            asleep: HashMap::new(),
             latest_conn_id: HashMap::new(),
             active_device_id: None,
             kept_songs: VecDeque::new(),
             open_move: None,
             withdrawn_moves: VecDeque::new(),
+            leaving: None,
             sender,
         }
     }
@@ -264,29 +289,80 @@ impl UserConnectRoom {
 
     /// The music goes to `device_id` now, so an open move to another device no longer counts.
     fn withdraw_move_elsewhere(&mut self, device_id: &str) {
+        self.leaving.take_if(|music| music.to != device_id);
         if let Some(open) = self.open_move.take_if(|open| open.device_id != device_id) {
             self.withdrawn_moves.truncate(MAX_WITHDRAWN_MOVES - 1);
-            self.withdrawn_moves.push_front(open);
+            self.withdrawn_moves.push_front(WithdrawnMove { open, heard: false });
         }
     }
 
     /// The device answers. `true` when it starts music that the listener has given up on by now.
-    fn hear_answer(&mut self, device_id: &str, snapshot: &PlaybackSnapshot) -> bool {
-        let Some(receipt) = &snapshot.receipt else {
+    fn hear_answer(&mut self, device_id: &str, snapshot: &mut PlaybackSnapshot) -> bool {
+        let Some(receipt) = &mut snapshot.receipt else {
             return false;
         };
         let is_this = |open: &OpenMove| {
             open.device_id == device_id && open.move_id == receipt.move_id
         };
+        if let Some(given_up) = self.withdrawn_moves.iter_mut().find(|was| is_this(&was.open)) {
+            let starts = snapshot.is_playing || !receipt.settled;
+            // It confirms nothing to the client that still waits for it.
+            receipt.settled = false;
+            if snapshot.is_playing {
+                snapshot.receipt = None;
+            }
+            return !std::mem::replace(&mut given_up.heard, true) && starts;
+        }
         if receipt.settled {
             self.open_move.take_if(|open| is_this(open));
         }
-        match self.withdrawn_moves.iter().position(is_this) {
-            Some(at) => {
-                self.withdrawn_moves.remove(at);
-                snapshot.is_playing || !receipt.settled
+        false
+    }
+
+    /// The music that is sent leaves the device that holds it, which is not always the sender.
+    fn leaves(&mut self, holders: [Option<&str>; 2], to: &str, sent: &PlaybackSnapshot) {
+        self.leaving = holders.into_iter().flatten().filter(|from| *from != to).find_map(|from| {
+            let held = self.devices.get(from)?.device.snapshot.as_ref()?;
+            // Nobody knows what a device holds that has not answered yet.
+            let known = !held.is_unanswered();
+            Leaving::new(from, to, sent).filter(|music| known && music.is_all_of(held))
+        });
+    }
+
+    /// `device_id` says what it plays or holds. `true` when music has arrived there, and what is
+    /// left of it on the other device is marked.
+    fn arrives(&mut self, device_id: &str, said: &PlaybackSnapshot) -> bool {
+        let there = |music: &mut Leaving| music.to == device_id && music.has_arrived(said);
+        let Some(music) = self.leaving.take_if(there) else {
+            return false;
+        };
+        let held = self.devices.get_mut(&music.from).and_then(|entry| entry.device.snapshot.as_mut());
+        let Some(held) = held.filter(|held| !held.is_playing && music.is_all_of(held)) else {
+            return false;
+        };
+        held.moved_away = true;
+        true
+    }
+
+    /// Takes a device off the list. Its connection may still be open, and then it comes back with
+    /// what it held. Nobody knows whether it still plays.
+    fn put_to_sleep(&mut self, device_id: &str) {
+        let Some(DeviceEntry { conn_id, device, .. }) = self.devices.remove(device_id) else {
+            return;
+        };
+        if let Some(held) = device.snapshot {
+            let held = PlaybackSnapshot { is_playing: false, ..held };
+            if self.asleep.len() >= MAX_DEVICES_PER_USER {
+                self.asleep.retain(|_, asleep| !asleep.held.moved_away);
             }
-            None => false,
+            self.asleep.insert(device_id.to_string(), Asleep { conn_id, held });
+        }
+    }
+
+    /// The connection of a device has ended, or another one takes its place.
+    fn forget_asleep(&mut self, device_id: &str) {
+        if self.asleep.get(device_id).is_some_and(|asleep| !asleep.held.moved_away) {
+            self.asleep.remove(device_id);
         }
     }
 
@@ -353,7 +429,7 @@ impl UserConnectRoom {
                 .map(|(id, _)| id.clone());
             match victim {
                 Some(id) => {
-                    self.devices.remove(&id);
+                    self.put_to_sleep(&id);
                     if self.active_device_id.as_deref() == Some(id.as_str()) {
                         self.active_device_id = None;
                     }
@@ -398,6 +474,7 @@ impl UserConnectRoom {
                     self.active_device_id = Some(device_id.to_string());
                 }
                 self.enforce_device_cap(device_id);
+                let asleep = self.asleep.remove(device_id).filter(|was| was.conn_id == conn_id);
                 self.devices.insert(
                     device_id.to_string(),
                     DeviceEntry {
@@ -407,7 +484,7 @@ impl UserConnectRoom {
                             platform,
                             is_active: self.active_device_id.as_deref() == Some(device_id),
                             last_seen_unix: now,
-                            snapshot: None,
+                            snapshot: asleep.map(|was| was.held),
                         },
                         conn_id,
                         awaiting_pause_ack: false,
@@ -516,6 +593,8 @@ impl ConnectHub {
                     if room.active_device_id.as_deref() == Some(old_id) {
                         room.active_device_id = Some(device_id.clone());
                     }
+                } else if room.asleep.get(old_id).is_some_and(|was| was.conn_id == old_conn_id) {
+                    room.asleep.remove(old_id);
                 }
             }
         }
@@ -533,6 +612,7 @@ impl ConnectHub {
         let now = Self::now_unix();
         room.enforce_device_cap(&device_id);
         room.latest_conn_id.insert(device_id.clone(), (conn_id, now));
+        room.forget_asleep(&device_id);
         room.devices.insert(
             device_id.clone(),
             DeviceEntry {
@@ -572,7 +652,12 @@ impl ConnectHub {
             .get(device_id)
             .is_some_and(|entry| entry.conn_id == conn_id);
         if owned {
-            room.devices.remove(device_id);
+            room.put_to_sleep(device_id);
+        }
+        if room.asleep.get(device_id).is_some_and(|asleep| asleep.conn_id == conn_id) {
+            room.forget_asleep(device_id);
+        }
+        if owned {
             if room.active_device_id.as_deref() == Some(device_id) {
                 room.active_device_id = room
                     .devices
@@ -683,7 +768,8 @@ impl ConnectHub {
         now_ms: i64,
     ) -> bool {
         room.settle(&mut snapshot);
-        let given_up = room.hear_answer(device_id, &snapshot);
+        let asleep = song_of(&snapshot).and_then(|_| room.asleep.remove(device_id));
+        let given_up = room.hear_answer(device_id, &mut snapshot);
         let can_promote = match room.devices.get_mut(device_id) {
             Some(entry) => {
                 entry.device.last_seen_unix = now;
@@ -722,11 +808,17 @@ impl ConnectHub {
                         return true;
                     }
                 }
+                let before = [entry.device.snapshot.as_ref(), asleep.as_ref().map(|was| &was.held)];
+                snapshot.moved_away = before
+                    .into_iter()
+                    .flatten()
+                    .any(|before| before.moved_away && is_same_rest(before, &snapshot));
                 entry.device.snapshot = Some(snapshot.clone());
                 snapshot.is_playing && !entry.awaiting_pause_ack
             }
             None => return false,
         };
+        let arrived = room.arrives(device_id, &snapshot);
         if can_promote {
             room.withdraw_move_elsewhere(device_id);
         }
@@ -773,8 +865,8 @@ impl ConnectHub {
             );
             room.refresh_active_flags();
             room.broadcast_all(room.device_list_event());
-        } else if can_promote && room.active_device_id.as_deref() == Some(device_id) {
-            // Device was already active (no previous active to pause).
+        } else if arrived {
+            room.broadcast_all(room.device_list_event());
         }
 
         room.broadcast_all(ConnectServerEvent::PlaybackUpdated {
@@ -868,7 +960,14 @@ impl ConnectHub {
                 },
             );
             if let Some(mut snapshot) = prev_snapshot {
+                if snapshot.is_unanswered() {
+                    // Nobody has played this music since it was sent there.
+                    snapshot.updated_at_unix = now;
+                    snapshot.updated_at_ms = now_ms;
+                }
                 snapshot.receipt = None;
+                snapshot.moved_away = false;
+                room.leaves([Some(prev_id), None], claiming_device_id, &snapshot);
                 room.send_to(
                     claiming_device_id,
                     ConnectServerEvent::Command {
@@ -958,30 +1057,20 @@ impl ConnectHub {
         if status == ConnStatus::Superseded {
             return status;
         }
-        Self::apply_transfer_to(
-            room,
-            user_id,
-            from_device_id,
-            target_device_id,
-            snapshot,
-            move_id,
-            now,
-            now_ms,
-        );
+        let sent = Sent { target_device_id, snapshot, move_id };
+        Self::apply_transfer_to(room, user_id, from_device_id, sent, now, now_ms);
         status
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn apply_transfer_to(
         room: &mut UserConnectRoom,
         user: &UserId,
         from_device_id: &str,
-        target_device_id: &str,
-        snapshot: PlaybackSnapshot,
-        move_id: Option<String>,
+        sent: Sent,
         now: i64,
         now_ms: i64,
     ) -> bool {
+        let Sent { target_device_id, snapshot, move_id } = sent;
         if from_device_id == target_device_id {
             return false;
         }
@@ -992,6 +1081,9 @@ impl ConnectHub {
         }
         let move_id = move_id.and_then(sanitize_move_id);
         room.withdraw_move_elsewhere(target_device_id);
+        // The listener wants the music there again. An answer to an earlier move is no reason to
+        // stop it.
+        room.withdrawn_moves.retain(|was| was.open.device_id != target_device_id);
         room.open_move = move_id
             .clone()
             .map(|move_id| OpenMove { move_id, device_id: target_device_id.to_string() });
@@ -1002,6 +1094,11 @@ impl ConnectHub {
             .active_device_id
             .clone()
             .filter(|id| id != from_device_id && id != target_device_id);
+        room.leaves(
+            [Some(from_device_id), other_active.as_deref()],
+            target_device_id,
+            &sanitized_snapshot,
+        );
 
         if let Some(sender_entry) = room.devices.get_mut(from_device_id) {
             sender_entry.device.last_seen_unix = now;
@@ -1110,16 +1207,8 @@ impl ConnectHub {
             return false;
         };
         if let ConnectCommand::TransferPlayback { snapshot, move_id, .. } = command {
-            return Self::apply_transfer_to(
-                room,
-                user,
-                from_device_id,
-                target_device_id,
-                snapshot,
-                move_id,
-                now,
-                now_ms,
-            );
+            let sent = Sent { target_device_id, snapshot, move_id };
+            return Self::apply_transfer_to(room, user, from_device_id, sent, now, now_ms);
         }
         if let Some(sender_entry) = room.devices.get_mut(from_device_id) {
             sender_entry.device.last_seen_unix = now;
@@ -1160,16 +1249,8 @@ impl ConnectHub {
             return (status, false);
         }
         if let ConnectCommand::TransferPlayback { snapshot, move_id, .. } = command {
-            let applied = Self::apply_transfer_to(
-                room,
-                user,
-                from_device_id,
-                target_device_id,
-                snapshot,
-                move_id,
-                now,
-                now_ms,
-            );
+            let sent = Sent { target_device_id, snapshot, move_id };
+            let applied = Self::apply_transfer_to(room, user, from_device_id, sent, now, now_ms);
             return (status, applied);
         }
         if !room.devices.contains_key(target_device_id) {
@@ -1267,7 +1348,12 @@ impl ConnectHub {
         let mut empty_users = Vec::new();
         for (user, room) in rooms.iter_mut() {
             let before = room.devices.len();
-            room.devices.retain(|_, e| e.device.last_seen_unix >= cutoff);
+            let idle = |e: &DeviceEntry| e.device.last_seen_unix < cutoff;
+            let gone: Vec<String> =
+                room.devices.iter().filter(|(_, e)| idle(e)).map(|(id, _)| id.clone()).collect();
+            for device_id in gone {
+                room.put_to_sleep(&device_id);
+            }
             room.latest_conn_id
                 .retain(|id, &mut (_, updated_at)| {
                     room.devices.contains_key(id) || updated_at >= cutoff
@@ -1336,6 +1422,7 @@ mod tests {
             suffix: None,
             content_type: None,
             receipt: None,
+            moved_away: false,
         }
     }
 

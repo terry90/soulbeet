@@ -3,9 +3,13 @@ package org.soulbeet.app.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -34,6 +38,7 @@ import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
@@ -47,20 +52,32 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -69,10 +86,15 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.collapse
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text as spokenText
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -83,20 +105,22 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.DeviceMove
-import org.soulbeet.app.DeviceNames
+import org.soulbeet.app.KnownDevice
 import org.soulbeet.app.Elsewhere
 import org.soulbeet.app.MoveQuestion
 import org.soulbeet.app.MusicPlace
-import org.soulbeet.app.MusicThere
 import org.soulbeet.app.PlaceMark
 import org.soulbeet.app.R
 import org.soulbeet.app.data.OfflineShown
+import org.soulbeet.app.asListed
+import org.soulbeet.app.buildPlaybackSnapshotFromState
+import org.soulbeet.app.deviceNames
 import org.soulbeet.app.elsewhere
 import org.soulbeet.app.givesWay
 import org.soulbeet.app.inOrderOfArrival
 import org.soulbeet.app.movesTo
 import org.soulbeet.app.musicPlace
-import org.soulbeet.app.musicThere
+import org.soulbeet.app.nameAndNumber
 import org.soulbeet.app.playsHere
 import org.soulbeet.app.playsOn
 import org.soulbeet.app.playsThere
@@ -117,8 +141,12 @@ import org.soulbeet.app.ui.components.devicePlatformIcon
 import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.app.ui.leavesItsPlaceEmpty
 import org.soulbeet.core.FfiConnectDevice
+import org.soulbeet.core.FfiConnectState
+import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiDevicePlatform
+import org.soulbeet.core.FfiMusicThere as MusicThere
 import org.soulbeet.core.FfiPlaybackSnapshot
+import org.soulbeet.core.musicThere
 
 /** Title, card and close button start and end here. */
 private val Outer = 16.dp
@@ -157,7 +185,9 @@ private data class DeviceRow(
     val name: String,
     val own: Boolean,
     val platform: FfiDevicePlatform,
-    /** False when it left while the list was open. */
+    /** It left while the list was open. */
+    val gone: Boolean,
+    /** False when it left, or while this phone reaches nobody. */
     val there: Boolean,
     val music: MusicThere,
     val coverArtId: String?,
@@ -170,10 +200,27 @@ private data class DeviceRow(
 private class DevicePlaces {
     private var order = emptyList<FfiConnectDevice>()
     private var inCard = ""
+    private var last: FfiConnectState? = null
+    private val said = mutableMapOf<String, FfiPlaybackSnapshot?>()
 
-    fun update(known: List<String>, online: List<FfiConnectDevice>, here: FfiConnectDevice, playsNow: String) {
+    /** What this phone heard last about the others, while it is not connected itself. */
+    fun lastHeard(now: FfiConnectState?): FfiConnectState? {
+        if (now != null) {
+            last = now
+            now.devices.forEach { said[it.deviceId] = now.snapshotOf(it.deviceId) }
+        }
+        return last
+    }
+
+    /** Also of a device that has left. */
+    fun lastMusic(deviceId: String): FfiPlaybackSnapshot? = said[deviceId]
+
+    /** [plays] has its place from the start, also when it is out of reach by then. */
+    fun update(known: List<KnownDevice>, online: List<FfiConnectDevice>, here: FfiConnectDevice, plays: FfiConnectDevice) {
         val first = order.isEmpty()
-        val now = inOrderOfArrival(known, online).filter { it.deviceId != here.deviceId }
+        val playsNow = plays.deviceId
+        val all = if (online.any { it.deviceId == playsNow }) online else online + plays
+        val now = inOrderOfArrival(known, all).filter { it.deviceId != here.deviceId }
         val kept = order.ifEmpty { listOf(here) }
         order = kept.map { old -> (now + here).firstOrNull { it.deviceId == old.deviceId } ?: old } +
             now.filter { new -> kept.none { it.deviceId == new.deviceId } }
@@ -230,51 +277,90 @@ internal fun DevicesContent(
     val colors = LocalSoulbeetColors.current
     val res = LocalContext.current.resources
     val config = state.config
-    val connect = state.connectState?.takeIf { it.connected && !config.offlineOnly }
-    val online = connect?.devices.orEmpty()
+    // An empty list only means that the connection is new.
+    val connect = state.connectState?.takeIf { it.connected && it.devices.isNotEmpty() && !config.offlineOnly }
+    val places = remember { DevicePlaces() }
+    val heard = places.lastHeard(connect)
+    val online = heard?.devices.orEmpty()
     val shown = state.effectivePlayback
     val movingSong = shown.currentTrackId ?: shown.queueTrackIds.firstOrNull()
     val hasMusic = movingSong != null
 
-    val places = remember { DevicePlaces() }
     val here = FfiConnectDevice(config.deviceId, config.deviceName, FfiDevicePlatform.ANDROID, false, 0L, null)
-    places.update(state.knownDevices, online, here, state.elsewhere?.id ?: config.deviceId)
-    val names = DeviceNames(state.knownDevices, places.all(), config.deviceId)
-    val elsewhere = state.elsewhere?.let { it.copy(name = names.of(it.id, it.name)) }
+    val names = state.deviceNames()
+    val elsewhere = state.elsewhere
+    val plays = elsewhere?.let { FfiConnectDevice(it.id, it.name, it.platform, false, 0L, null) } ?: here
+    places.update(state.knownDevices, online, here, plays)
+    val music = remember(state.playback, heard, movingSong) {
+        places.all().associate { device ->
+            val held = if (device.deviceId == config.deviceId) state.ownMusic() else places.lastMusic(device.deviceId)
+            device.deviceId to musicThere(held, movingSong)
+        }
+    }
     val rows = places.rows().map { device ->
         val own = device.deviceId == config.deviceId
-        val held = connect?.snapshotOf(device.deviceId)
+        // Without a connection nobody knows who left.
+        val gone = !own && connect != null && online.none { it.deviceId == device.deviceId }
         DeviceRow(
             id = device.deviceId,
             name = names.of(device.deviceId, device.name),
             own = own,
             platform = device.platform,
-            there = own || online.any { it.deviceId == device.deviceId },
-            music = if (own) state.ownMusicThere(movingSong) else held.musicThere(movingSong),
-            coverArtId = if (own) state.playback.coverArtId else held?.coverArtId,
+            gone = gone,
+            there = own || connect != null && !gone,
+            music = music.getValue(device.deviceId),
+            coverArtId = if (own) state.playback.coverArtId else places.lastMusic(device.deviceId)?.coverArtId,
         )
     }
-    val place = state.musicPlace(res, move, names)
+    val place = state.musicPlace(res, move)
     val none = when {
-        online.any { it.deviceId != config.deviceId } -> null
+        connect != null && online.any { it.deviceId != config.deviceId } -> null
         state.offlineShown != OfflineShown.ONLINE -> NoDevices.OFFLINE
         connect != null -> NoDevices.NONE
         state.isConnectingConnectWs || state.connectState?.connected == true -> NoDevices.LOOKING
         else -> NoDevices.UNREACHABLE
     }
     val words = QuestionWords(shown.title.takeIf { it.isNotBlank() }, shown.coverArtId, elsewhere, artAuthority)
+    val press = remember { PressPlace() }
+    val standing = rows.map { it.id } to question?.device?.deviceId
+    var stood by remember { mutableStateOf(standing) }
+    SideEffect {
+        // A new row at the end moves none of the others.
+        val (before, asked) = stood
+        if (rows.take(before.size).map { it.id } != before || asked != standing.second) press.changed()
+        stood = standing
+    }
     // The room of the list is decided once, so that title and card stay where they are.
-    val atFirst = remember { AtFirst(rows, none, words) }
+    val atFirst = remember { AtFirst(rows, none, words, state.knownDevices) }
     val waits = move?.takeUnless { it.isMoving }
+    // Rows that keep their last words say above them why they are off.
+    val cutOff = none?.takeIf { connect == null && rows.any { !it.own } }
     val goesTo = move?.takeIf { it.isMoving }?.let { it.to?.deviceId ?: config.deviceId }
+    val focus = remember { FocusPlaces() }
+    LaunchedEffect(focus.at, standing) {
+        // The new row stands there only with the next picture.
+        withFrameNanos {}
+        focus.at?.requestFocusIfPresent()
+    }
     // Kept here, the card and the list have other places when the phone is turned.
     var draft by rememberSaveable { mutableStateOf<String?>(null) }
+    val pencil = remember { FocusRequester() }
+    var toPencil by remember { mutableStateOf(false) }
+    LaunchedEffect(toPencil) {
+        if (!toPencil) return@LaunchedEffect
+        // It stands there again only with the next picture.
+        withFrameNanos {}
+        pencil.requestFocusIfPresent()
+        toPencil = false
+    }
     val renaming = Renaming(
         draft = draft,
-        open = { draft = config.deviceName },
+        pencil = pencil,
+        open = { focus.at = null; draft = config.deviceName },
         type = { draft = it.take(128) },
-        save = { draft?.trim()?.let(actions.rename); draft = null },
-        cancel = { draft = null },
+        save = { draft?.trim()?.let(actions.rename); draft = null; toPencil = true },
+        cancel = { draft = null; toPencil = true },
+        leave = { draft = null },
     )
 
     val window = LocalConfiguration.current
@@ -283,6 +369,9 @@ internal fun DevicesContent(
     val card = @Composable {
         Column(
             Modifier
+                .focusRequester(focus.card)
+                .focusWhile(focus.at == focus.card)
+                .focusable()
                 .fillMaxWidth()
                 .clip(SoulbeetShapes.md)
                 .background(colors.surface)
@@ -305,7 +394,7 @@ internal fun DevicesContent(
     val beside = low && window.screenWidthDp >= 600
     val list: @Composable (room: Modifier) -> Unit = { room ->
         // Beside the card the message about missing devices needs the whole height.
-        if (!beside || none == null || waits != null) Box(Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
+        if (!beside || none == null || cutOff != null || waits != null) Box(Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
             val label = stringResource(
                 if (hasMusic) R.string.player_devices_move_to else R.string.player_devices_control_another,
             )
@@ -316,42 +405,54 @@ internal fun DevicesContent(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .padding(start = Inner, end = Inner, top = 8.dp, bottom = 8.dp)
-                    .leavesItsPlaceEmpty(waits != null)
+                    .leavesItsPlaceEmpty(waits != null || cutOff != null)
                     .semantics { heading() },
             )
+            WhyOff(NoDevices.UNREACHABLE, state.offlineShown, actions.reconnect, actions.goOnline, Modifier.leavesItsPlaceEmpty(true))
             // Their room, whatever stands on them.
             listOf(null, atFirst.names.maxByOrNull { it.length }).distinct().forEach { from ->
                 WaitsForListener(from, true, actions, Modifier.leavesItsPlaceEmpty(true))
             }
             if (waits != null) {
-                val canTry = waits.to == null || online.any { it.deviceId == waits.to.deviceId }
-                WaitsForListener(waits.from?.let(names::short), canTry, actions)
+                val canTry = waits.to?.let { to -> connect != null && online.any { it.deviceId == to.deviceId } } != false
+                WaitsForListener(waits.from?.let(names::short), canTry, actions, whyOff = cutOff) { focus.at = focus.card }
+            } else if (cutOff != null) {
+                WhyOff(
+                    cutOff, state.offlineShown, actions.reconnect, actions.goOnline,
+                    Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
             }
         }
         Box(room.fillMaxWidth()) {
             ListRoom(atFirst)
             Column(if (low) Modifier.fillMaxWidth() else Modifier.matchParentSize().verticalScroll(rememberScrollState())) {
                 rows.forEachIndexed { index, row ->
-                    val asked = question?.takeIf { it.deviceId == row.id && hasMusic && row.there }
                     val after = rows.getOrNull(index - 1)
-                    DeviceRowView(
-                        row = row,
-                        line = index > 0 && asked == null && question?.deviceId != after?.id,
-                        hasMusic = hasMusic,
-                        ownName = config.deviceName,
-                        question = asked,
-                        words = words,
-                        arrives = goesTo == row.id,
-                        disabled = goesTo != null,
-                        renaming = renaming,
-                        actions = actions,
-                    )
+                    key(row.id) {
+                        DeviceRowView(
+                            row = row,
+                            line = index > 0 && question?.device?.deviceId.let { it != row.id && it != after?.id },
+                            hasMusic = hasMusic,
+                            ownName = config.deviceName,
+                            question = question?.takeIf { it.device.deviceId == row.id },
+                            words = words,
+                            arrives = goesTo == row.id,
+                            disabled = goesTo != null,
+                            press = press,
+                            focus = focus,
+                            place = focus.row(index),
+                            renaming = renaming,
+                            actions = actions,
+                        )
+                    }
                 }
-                if (none != null) NoDevicesRow(none, elsewhere == null && shown.isPlaying, state.offlineShown, actions.reconnect, actions.goOnline)
+                if (none != null && cutOff == null) {
+                    NoDevicesRow(none, elsewhere == null && shown.isPlaying, state.offlineShown, actions.reconnect, actions.goOnline)
+                }
             }
         }
     }
-    Column(Modifier.fillMaxWidth().padding(horizontal = Outer)) {
+    Column(Modifier.fillMaxWidth().remembersPresses(press).then(focus.untilMoved).padding(horizontal = Outer)) {
         Header(onDismiss)
         Spacer(Modifier.height(8.dp))
         if (beside) {
@@ -370,20 +471,52 @@ internal fun DevicesContent(
     }
 }
 
-/** What Devices showed when it opened. */
-private class AtFirst(val rows: List<DeviceRow>, val none: NoDevices?, val words: QuestionWords) {
-    /** The other devices. */
-    val names = (rows.filterNot { it.own }.map { it.name } + listOfNotNull(words.elsewhere?.name)).map(::shortName)
-}
+/**
+ * What was pressed may leave with its row or its question. Then what stands in its place takes the
+ * focus, or the card when nothing does.
+ */
+private class FocusPlaces {
+    val card = FocusRequester()
+    private val rows = mutableMapOf<Int, FocusRequester>()
 
-private fun AppUiState.ownMusicThere(movingSong: String?): MusicThere {
-    val song = playback.currentTrackId ?: playback.queueTrackIds.firstOrNull()
-    return when (song) {
-        null -> MusicThere.Nothing
-        movingSong -> MusicThere.Same(playback.isPlaying)
-        else -> MusicThere.Own(playback.title.takeIf { it.isNotBlank() }, playback.isPlaying)
+    fun row(index: Int) = rows.getOrPut(index) { FocusRequester() }
+
+    var at by mutableStateOf<FocusRequester?>(null)
+
+    /** The listener has gone on with the keys. */
+    val untilMoved = Modifier.onPreviewKeyEvent {
+        if (it.type == KeyEventType.KeyDown && it.key in MovesFocus) at = null
+        false
     }
 }
+
+private val MovesFocus = setOf(Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight, Key.Tab)
+
+/** What has the focus keeps it, whatever becomes of it. */
+@Composable
+private fun Modifier.focusWhile(may: Boolean): Modifier {
+    var has by remember { mutableStateOf(false) }
+    return onFocusChanged { has = it.isFocused }.focusProperties {
+        // Never true: a row that is touched must not take the focus.
+        if (!may && !has) canFocus = false
+    }
+}
+
+/** What Devices showed when it opened. */
+private class AtFirst(
+    val rows: List<DeviceRow>,
+    val none: NoDevices?,
+    val words: QuestionWords,
+    known: List<KnownDevice>,
+) {
+    /** The other devices, also those that may come back. */
+    val names = (known.map { it.label } + listOfNotNull(words.elsewhere?.name)).distinct().map { shortName(it) }
+}
+
+/** What this phone holds itself, also while it shows another device. */
+private fun AppUiState.ownMusic(): FfiPlaybackSnapshot =
+    buildPlaybackSnapshotFromState(playback, 0L, emptyList(), 1f, false, false, FfiConnectRepeatMode.OFF)
+        .asListed(config.deviceId, connectState)
 
 @Composable
 private fun text(size: Number, line: Number, weight: FontWeight = FontWeight.Normal): TextStyle =
@@ -458,6 +591,7 @@ private fun everyPlace(
         listOf(
             PlaceSaid(res.playsOn(name, playing = true), controls),
             PlaceSaid(res.playsOn(name, playing = false), controls),
+            PlaceSaid(res.playsThere(name, playing = false, away = false, hasMusic = false), controls),
             PlaceSaid(
                 res.playsThere(name, playing = false, away = true), res.getString(R.string.player_devices_tries_again),
             ),
@@ -506,23 +640,24 @@ private fun PlaceRow(
                 surface = surface,
             )
             Spacer(Modifier.width(12.dp))
-            if (typing) {
-                RenameField(renaming, Modifier.weight(1f))
-            } else {
-                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    canSay.filter { it.line != place.line || it.detail != place.detail }.forEach { PlaceWords(it, bars = true, hidden = true) }
-                    PlaceWords(
-                        PlaceSaid(place.line, place.detail, canRename),
-                        bars = mark != PlaceMark.Quiet,
-                        tone = if (mark == PlaceMark.Quiet) colors.textPrimary else tone,
-                        playing = mark is PlaceMark.Device && mark.playing,
-                        modifier = Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
-                    )
-                }
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                canSay.filter { it.line != place.line || it.detail != place.detail }.forEach { PlaceWords(it, bars = true, hidden = true) }
+                PlaceWords(
+                    PlaceSaid(place.line, place.detail, canRename),
+                    bars = mark != PlaceMark.Quiet,
+                    tone = if (mark == PlaceMark.Quiet) colors.textPrimary else tone,
+                    playing = mark is PlaceMark.Device && mark.playing,
+                    hidden = typing,
+                    modifier = Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+                )
+                if (typing) RenameField(renaming)
             }
         }
         if (canRename && !typing) {
-            IconButton(onClick = renaming.open, modifier = Modifier.align(Alignment.CenterEnd).size(48.dp)) {
+            IconButton(
+                onClick = renaming.open,
+                modifier = Modifier.align(Alignment.CenterEnd).focusRequester(renaming.pencil).size(48.dp),
+            ) {
                 Icon(
                     Icons.Outlined.Edit,
                     contentDescription = stringResource(R.string.player_connect_rename_aria),
@@ -578,13 +713,17 @@ private fun DeviceTile(icon: ImageVector, tint: Color, surface: Color) {
 /** The name of this phone while it is typed. [draft] is null while nobody does. */
 private class Renaming(
     val draft: String?,
+    /** Where the renaming starts, and where the focus goes when it ends. */
+    val pencil: FocusRequester,
     val open: () -> Unit,
     val type: (String) -> Unit,
     val save: () -> Unit,
     val cancel: () -> Unit,
+    /** The listener has pressed something else. */
+    val leave: () -> Unit,
 )
 
-/** Takes the place of the words. */
+/** Lies over the words, which keep their room. */
 @Composable
 private fun RenameField(renaming: Renaming, modifier: Modifier = Modifier) {
     val colors = LocalSoulbeetColors.current
@@ -646,6 +785,8 @@ private fun BoxScope.WaitsForListener(
     canTry: Boolean,
     actions: DeviceActions,
     modifier: Modifier = Modifier,
+    whyOff: NoDevices? = null,
+    onPress: () -> Unit = {},
 ) {
     val colors = LocalSoulbeetColors.current
     val stay = from?.let { stringResource(R.string.player_devices_play_on, it) } ?: stringResource(R.string.player_play_here)
@@ -654,12 +795,21 @@ private fun BoxScope.WaitsForListener(
         modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(top = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        WideButton(stay, colors.leafSolid, colors.leafInk, Modifier.weight(1f), Icons.Filled.PlayArrow, onClick = actions.stay)
+        WideButton(stay, colors.leafSolid, colors.leafInk, Modifier.weight(1f), Icons.Filled.PlayArrow) {
+            onPress()
+            actions.stay()
+        }
         if (canTry) {
             val line = BorderStroke(1.dp, colors.borderDefault)
-            WideButton(again, colors.surface, colors.textPrimary, Modifier.weight(1f), border = line, onClick = actions.tryAgain)
+            WideButton(again, colors.surface, colors.textPrimary, Modifier.weight(1f), border = line) {
+                onPress()
+                actions.tryAgain()
+            }
         } else {
-            Spacer(Modifier.weight(1f))
+            Text(
+                whyOff?.let { stringResource(it.title) }.orEmpty(), style = text(13, 18), color = colors.textSecondary,
+                modifier = Modifier.weight(1f).align(Alignment.CenterVertically),
+            )
         }
     }
 }
@@ -680,7 +830,7 @@ private fun WideButton(
             IconIfItFits(icon, ink) {
                 Text(
                     words, style = text(14 * it, 20 * it, FontWeight.SemiBold), color = ink,
-                    textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
                 )
             }
         }
@@ -722,12 +872,35 @@ private fun stateLine(row: DeviceRow, ownName: String, song: String?): String {
     }
     return when {
         row.own -> ownName
-        !row.there -> stringResource(R.string.player_devices_gone)
+        row.gone -> stringResource(R.string.player_devices_gone)
         music == MusicThere.Nothing -> stringResource(R.string.player_devices_nothing)
         else -> {
             val state = stringResource(if (playing) R.string.player_connect_playing else R.string.player_connect_paused)
             listOfNotNull(state, title).joinToString(" · ")
         }
+    }
+}
+
+/** One guard for the whole list. [focused] is off as well, but holds or gets the focus. */
+@Composable
+private fun Modifier.pressable(press: PressPlace, enabled: Boolean, focused: Boolean = false, onClick: () -> Unit): Modifier =
+    semantics { if (!enabled) disabled() }
+        .focusWhile(enabled || focused)
+        .clickable(null, if (enabled) LocalIndication.current else null, role = Role.Button) {
+            if (enabled && press.press()) onClick()
+        }
+
+/** Any press in here counts as the last one, also one beside a button or on a row that is off. */
+private fun Modifier.remembersPresses(press: PressPlace): Modifier = pointerInput(press) {
+    awaitEachGesture {
+        // Final comes after the button under the finger has asked about the press before.
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
+        var tap = true
+        do {
+            val event = awaitPointerEvent(PointerEventPass.Final)
+            tap = tap && event.changes.all { (it.position - down.position).getDistance() <= viewConfiguration.touchSlop }
+        } while (event.changes.any { it.pressed })
+        if (tap) press.changed()
     }
 }
 
@@ -742,21 +915,29 @@ private fun DeviceRowView(
     words: QuestionWords,
     arrives: Boolean,
     disabled: Boolean,
+    press: PressPlace,
+    focus: FocusPlaces,
+    place: FocusRequester,
     renaming: Renaming,
     actions: DeviceActions,
 ) {
     val colors = LocalSoulbeetColors.current
-    val press = remember { PressPlace() }
     val open = question != null
     val asks = hasMusic && row.there && row.music is MusicThere.Own
     val name = if (row.own) stringResource(R.string.player_devices_this_phone) else row.name
     val state = when {
+        open && row.gone -> stateLine(row, ownName, words.song)
         open && row.own -> stringResource(R.string.player_devices_what_here)
         open -> stringResource(R.string.player_devices_what_there)
         else -> stateLine(row, ownName, words.song)
     }
     val intoView = remember { BringIntoViewRequester() }
-    LaunchedEffect(open) { if (open) intoView.bringIntoView() }
+    val act = {
+        renaming.leave()
+        focus.at = place
+        if (open) actions.closeQuestion() else actions.moveTo(row.id, null)
+    }
+    LaunchedEffect(open) { if (open) press.whileMoving(intoView::bringIntoView) }
     Column(
         Modifier
             .fillMaxWidth()
@@ -786,13 +967,11 @@ private fun DeviceRowView(
                 Modifier
                     .fillMaxWidth()
                     .clip(SoulbeetShapes.md)
-                    .clickable(enabled = row.there && !disabled, role = Role.Button) {
-                        when {
-                            !press.press() -> Unit
-                            open -> actions.closeQuestion()
-                            else -> actions.moveTo(row.id, null)
-                        }
+                    .semantics {
+                        if (open) collapse { act(); true } else if (asks && !disabled) expand { act(); true }
                     }
+                    .focusRequester(place)
+                    .pressable(press, enabled = open || (row.there && !disabled), focused = focus.at == place, act)
                     .alpha(if (!row.there || (disabled && !arrives)) 0.45f else 1f)
                     .heightIn(min = rowHeight)
                     .padding(start = Inner, end = 36.dp, top = 4.dp, bottom = 4.dp),
@@ -800,10 +979,7 @@ private fun DeviceRowView(
             ) {
                 DeviceTile(devicePlatformIcon(row.platform), colors.textPrimary, colors.surfaceHighest)
                 Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                    Text(
-                        name, style = text(15, 20, FontWeight.SemiBold), color = colors.textPrimary,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
+                    DeviceName(name)
                     Text(
                         state, style = text(13, 18), color = colors.textSecondary,
                         maxLines = 2, overflow = TextOverflow.Ellipsis,
@@ -822,11 +998,27 @@ private fun DeviceRowView(
                         tint = colors.textSecondary,
                         modifier = Modifier.padding(end = 10.dp).size(20.dp).alpha(if (disabled) 0.45f else 1f),
                     )
-                    row.there && (hasMusic || row.own) -> RowMenu(row, name, words, !disabled, renaming.open, actions)
+                    row.there && (hasMusic || row.own) ->
+                        RowMenu(row, name, words, !disabled, renaming, { focus.at = place }, actions)
                 }
             }
         }
-        if (question != null) WhichMusic(row, question.held, words, actions)
+        if (question != null) WhichMusic(row, question.held, words, hasMusic, press, { focus.at = place }, actions)
+    }
+}
+
+/** On one line. The name gives way, never the number behind it. */
+@Composable
+private fun DeviceName(name: String) {
+    val (words, number) = nameAndNumber(name)
+    val style = text(15, 20, FontWeight.SemiBold)
+    val color = LocalSoulbeetColors.current.textPrimary
+    Row(Modifier.clearAndSetSemantics { spokenText = AnnotatedString(name) }) {
+        Text(
+            words, Modifier.weight(1f, fill = false), style = style, color = color,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+        if (number.isNotEmpty()) Text(number, style = style, color = color, maxLines = 1)
     }
 }
 
@@ -836,25 +1028,32 @@ private fun RowMenu(
     name: String,
     words: QuestionWords,
     enabled: Boolean,
-    onRenameOpen: () -> Unit,
+    renaming: Renaming,
+    onChoose: () -> Unit,
     actions: DeviceActions,
 ) {
+    val control = { id: String? ->
+        onChoose()
+        actions.control(id)
+    }
     DotsMenu(
         label = stringResource(R.string.player_devices_more, name),
         title = name,
         enabled = enabled,
         dotsToEnd = Inner,
-        modifier = Modifier.alpha(if (enabled) 1f else 0.45f),
+        modifier = Modifier
+            .alpha(if (enabled) 1f else 0.45f)
+            .then(if (row.own) Modifier.focusRequester(renaming.pencil) else Modifier),
     ) {
         if (row.own) {
             words.elsewhere?.let {
                 val stop = stringResource(R.string.player_devices_stop_controlling, shortName(it.name))
-                MenuEntry(Icons.Outlined.Close, stop, onClick = { actions.control(null) })
+                MenuEntry(Icons.Outlined.Close, stop, onClick = { control(null) })
             }
-            MenuEntry(Icons.Outlined.Edit, stringResource(R.string.player_devices_rename_this_phone), onClick = onRenameOpen)
+            MenuEntry(Icons.Outlined.Edit, stringResource(R.string.player_devices_rename_this_phone), onClick = renaming.open)
         } else {
             val only = stringResource(R.string.player_devices_control_only)
-            MenuEntry(Icons.Outlined.Tune, only, onClick = { actions.control(row.id) })
+            MenuEntry(Icons.Outlined.Tune, only, onClick = { control(row.id) })
         }
     }
 }
@@ -873,13 +1072,22 @@ private fun WhichMusic(
     row: DeviceRow,
     held: FfiPlaybackSnapshot,
     words: QuestionWords,
+    hasMusic: Boolean,
+    press: PressPlace,
+    onChoose: () -> Unit,
     actions: DeviceActions,
 ) {
-    val title = (held.musicThere(null) as? MusicThere.Own)?.title
+    val title = (musicThere(held, null) as? MusicThere.Own)?.title
     WhichMusic(
         row, title, held.coverArtId, words,
-        onMove = { actions.moveTo(row.id, held.givesWay()) },
-        onStay = { actions.control(row.id.takeUnless { _ -> row.own }) },
+        move = Modifier.pressable(press, row.there && hasMusic) {
+            onChoose()
+            actions.moveTo(row.id, held.givesWay())
+        },
+        stay = Modifier.pressable(press, row.there) {
+            onChoose()
+            actions.control(row.id.takeUnless { _ -> row.own })
+        },
     )
 }
 
@@ -889,8 +1097,8 @@ private fun WhichMusic(
     title: String?,
     coverArtId: String?,
     words: QuestionWords,
-    onMove: () -> Unit,
-    onStay: () -> Unit,
+    move: Modifier = Modifier,
+    stay: Modifier = Modifier,
 ) {
     val from = words.elsewhere?.let { shortName(it.name) }
     val name = shortName(row.name)
@@ -917,23 +1125,23 @@ private fun WhichMusic(
         )
     }
     Column(
-        Modifier.fillMaxWidth().padding(start = Inner, end = Inner, bottom = 14.dp),
+        Modifier.fillMaxWidth().padding(start = Inner, end = Inner, bottom = 14.dp).alpha(if (row.there) 1f else 0.45f),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Choice(words.coverArtId, words.artAuthority, words.song ?: ownQueue, "$moves $replaces", onMove)
-        Choice(coverArtId, words.artAuthority, title ?: ownQueue, stays.joinToString(" "), onStay)
+        Choice(words.coverArtId, words.artAuthority, words.song ?: ownQueue, "$moves $replaces", move)
+        Choice(coverArtId, words.artAuthority, title ?: ownQueue, stays.joinToString(" "), stay)
     }
 }
 
 @Composable
-private fun Choice(coverArtId: String?, artAuthority: String, title: String, words: String, onClick: () -> Unit) {
+private fun Choice(coverArtId: String?, artAuthority: String, title: String, words: String, pressed: Modifier) {
     val colors = LocalSoulbeetColors.current
     Row(
         Modifier
             .fillMaxWidth()
             .clip(SoulbeetShapes.md)
             .background(colors.surfaceHighest.copy(alpha = 0.7f))
-            .clickable(role = Role.Button, onClick = onClick)
+            .then(pressed)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -949,7 +1157,45 @@ private fun Choice(coverArtId: String?, artAuthority: String, title: String, wor
 }
 
 /** What stands in the place of the rows when no other device is there. */
-private enum class NoDevices { LOOKING, UNREACHABLE, OFFLINE, NONE }
+private enum class NoDevices(val title: Int) {
+    LOOKING(R.string.player_devices_looking),
+    UNREACHABLE(R.string.player_devices_unreachable),
+    OFFLINE(R.string.player_devices_offline),
+    NONE(R.string.player_devices_none),
+}
+
+/** In the line above rows that are off. */
+@Composable
+private fun BoxScope.WhyOff(
+    none: NoDevices,
+    offline: OfflineShown,
+    onReconnect: () -> Unit,
+    onGoOnline: () -> Unit,
+    modifier: Modifier,
+) {
+    val colors = LocalSoulbeetColors.current
+    val bad = none == NoDevices.UNREACHABLE
+    Row(
+        modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = Inner, top = 8.dp),
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        Text(
+            stringResource(none.title), style = text(14, 20, FontWeight.SemiBold),
+            color = if (bad) colors.gold else colors.textSecondary,
+            modifier = Modifier.weight(1f).padding(bottom = 8.dp),
+        )
+        if (bad) {
+            // On the line of the words, which stand where the label of the list was.
+            IconButton(onClick = onReconnect, modifier = Modifier.offset(y = 6.dp).size(48.dp)) {
+                Icon(
+                    Icons.Outlined.Refresh, stringResource(R.string.android_transfers_reconnect),
+                    Modifier.size(20.dp), tint = colors.leafText,
+                )
+            }
+        }
+        if (none == NoDevices.OFFLINE) Box(Modifier.offset(y = 6.dp)) { GoOnlineWords(offline, onGoOnline) }
+    }
+}
 
 @Composable
 private fun NoDevicesRow(
@@ -960,11 +1206,11 @@ private fun NoDevicesRow(
     onGoOnline: () -> Unit = {},
 ) {
     val colors = LocalSoulbeetColors.current
-    val (title, hint) = when (none) {
-        NoDevices.LOOKING -> R.string.player_devices_looking to null
-        NoDevices.OFFLINE -> R.string.player_devices_offline to R.string.player_devices_offline_hint
-        NoDevices.NONE -> R.string.player_devices_none to R.string.player_devices_none_hint
-        NoDevices.UNREACHABLE -> R.string.player_devices_unreachable to
+    val hint = when (none) {
+        NoDevices.LOOKING -> null
+        NoDevices.OFFLINE -> R.string.player_devices_offline_hint
+        NoDevices.NONE -> R.string.player_devices_none_hint
+        NoDevices.UNREACHABLE ->
             if (musicStays) R.string.player_devices_music_stays else R.string.player_devices_tries_again
     }
     val bad = none == NoDevices.UNREACHABLE
@@ -988,7 +1234,7 @@ private fun NoDevicesRow(
             )
         }
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
-            Text(stringResource(title), style = text(15, 20, FontWeight.SemiBold), color = colors.textPrimary)
+            Text(stringResource(none.title), style = text(15, 20, FontWeight.SemiBold), color = colors.textPrimary)
             hint?.let { Text(stringResource(it), style = text(13, 18), color = colors.textSecondary) }
             if (none == NoDevices.OFFLINE) GoOnlineWords(offline, onGoOnline)
             if (bad) {
@@ -1020,7 +1266,7 @@ private fun ListRoom(atFirst: AtFirst) {
         Box {
             atFirst.rows.forEach { row ->
                 val music = row.music as? MusicThere.Own ?: return@forEach
-                WhichMusic(row, music.title, null, atFirst.words, onMove = {}, onStay = {})
+                WhichMusic(row, music.title, null, atFirst.words)
             }
         }
     }

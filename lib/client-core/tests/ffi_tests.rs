@@ -863,6 +863,7 @@ async fn event_listener_callbacks_fire_and_reentrancy_never_deadlocks() {
             queue_tracks_offset: 0,
             endless: false,
             receipt: None,
+            moved_away: false,
         })
         .await
         .unwrap();
@@ -1043,6 +1044,7 @@ async fn validation_rejects_invalid_rating_and_non_finite_volume_and_resets_dead
                 queue_tracks_offset: 0,
                 endless: false,
                 receipt: None,
+                moved_away: false,
             })
             .await
             .unwrap_err();
@@ -1769,6 +1771,7 @@ fn ffi_connect_endless_snapshot_and_command_roundtrip() {
         queue_tracks_offset: 0,
         endless: true,
         receipt: Some(FfiMoveReceipt { move_id: "m1".into(), settled: true }),
+        moved_away: true,
     };
 
     let dto_snap: PlaybackSnapshotDto = ffi_snap.clone().try_into().unwrap();

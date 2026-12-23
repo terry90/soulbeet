@@ -230,6 +230,7 @@ fn DesktopShell() -> Element {
         &connect_devices,
         &cfg.device_id,
         controlled_device_id.as_deref().map(|id| (id, controlled_name.as_str())),
+        player.snapshot().song_to_move().is_some(),
     ));
 
     if let Some(track) = player.current_track() {

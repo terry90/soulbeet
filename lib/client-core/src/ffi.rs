@@ -1675,6 +1675,10 @@ pub struct FfiPlaybackSnapshot {
     /// The answer of the device to the music that was last sent to it.
     #[uniffi(default = None)]
     pub receipt: Option<FfiMoveReceipt>,
+    /// The music that is left on the device plays or waits on another one now. Only the server
+    /// writes it.
+    #[uniffi(default = false)]
+    pub moved_away: bool,
 }
 
 fn validate_volume(volume: f32) -> Result<f32, FfiError> {
@@ -1720,6 +1724,7 @@ impl TryFrom<FfiPlaybackSnapshot> for PlaybackSnapshotDto {
             suffix: None,
             content_type: None,
             receipt: v.receipt.map(Into::into),
+            moved_away: v.moved_away,
         })
     }
 }
@@ -1753,6 +1758,7 @@ impl From<PlaybackSnapshotDto> for FfiPlaybackSnapshot {
             endless: v.endless,
             active_play: v.active_play.map(Into::into),
             receipt: v.receipt.map(Into::into),
+            moved_away: v.moved_away,
         }
     }
 }

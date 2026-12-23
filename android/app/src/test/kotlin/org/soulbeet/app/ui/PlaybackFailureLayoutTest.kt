@@ -93,7 +93,7 @@ class PlaybackFailureLayoutTest {
     private fun text(id: Int, vararg args: Any) = RuntimeEnvironment.getApplication().getString(id, *args)
     private val pause get() = text(R.string.android_player_pause_cd)
     private val heart get() = text(R.string.player_favorite_short)
-    private val devices get() = text(R.string.android_topbar_connect_cd)
+    private val devices get() = text(R.string.player_devices_title)
     private val retry get() = text(MediaR.string.player_retry_song, song.title)
     private val load = PlaybackNotice.Failed(PlaybackFailure.LOAD)
 

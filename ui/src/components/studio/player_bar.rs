@@ -685,12 +685,7 @@ pub fn ConnectEqBars(
     #[props(default = "h-3")] height: &'static str,
     #[props(default)] still: bool,
 ) -> Element {
-    let bar = if still {
-        "w-[2px] [animation-play-state:paused]"
-    } else {
-        "w-[2px]"
-    };
-    rsx! { PlayingBars { bar, class: "gap-[2px] {height}" } }
+    rsx! { PlayingBars { bar: "w-[2px]", class: "gap-[2px] {height}", still } }
 }
 
 /// Persistent 84px studio bottom player bar shared across Web and Desktop.
@@ -846,7 +841,7 @@ pub fn StudioPlayerBar(
         names: &names,
         elsewhere: elsewhere.as_ref(),
         open: moves.open().as_ref(),
-        has_music: has_track || !state.queue.is_empty(),
+        has_music: state.song_to_move().is_some(),
         playing: state.status.is_active(),
     }
     .place(t, &connect_devices);
@@ -1044,8 +1039,12 @@ pub fn StudioPlayerBar(
                         aria_haspopup: "dialog",
                         "data-devices-button": "",
                         aria_expanded: if connect_open() { "true" } else { "false" },
-                        aria_label: "{t.player_connect_devices_aria()}",
-                        title: "{t.player_connect_devices_title()}",
+                        aria_label: "{t.player_devices_title()}",
+                        title: if connect_status == ConnectHubStatus::Unavailable && connect_devices.is_empty() {
+                            t.player_devices_unreachable()
+                        } else {
+                            t.player_devices_title()
+                        },
                         class: if connect_status == ConnectHubStatus::Unavailable && connect_devices.is_empty() {
                             "relative size-[40px] rounded-full before:absolute before:content-[''] before:-inset-x-[4px] before:-inset-y-[2px] inline-flex items-center justify-center text-beet-gold hover:bg-beet-surface-high active:scale-95 transition-colors cursor-pointer"
                         } else if is_remote_mode || connect_open() || other_device_count > 0 {
@@ -1551,11 +1550,11 @@ pub fn StudioPlayerBar(
                     aria_haspopup: "dialog",
                     "data-devices-button": "",
                     aria_expanded: if connect_open() { "true" } else { "false" },
-                    aria_label: "{t.player_connect_devices_aria()}",
+                    aria_label: "{t.player_devices_title()}",
                     title: if connect_status == ConnectHubStatus::Unavailable && connect_devices.is_empty() {
-                        t.player_connect_offline_title()
+                        t.player_devices_unreachable()
                     } else {
-                        t.player_connect_devices_title()
+                        t.player_devices_title()
                     },
                     class: if connect_status == ConnectHubStatus::Unavailable && connect_devices.is_empty() {
                         "relative w-[32px] h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-gold hover:bg-beet-surface-high cursor-pointer transition-colors"
@@ -1647,7 +1646,12 @@ pub fn StudioPlayerBar(
                 moves,
                 on_act: on_device,
                 on_rename: on_rename_device,
-                on_open_status,
+                on_open_status: on_open_status.map(|open| {
+                    EventHandler::new(move |()| {
+                        now_playing_open.set(false);
+                        open.call(());
+                    })
+                }),
                 on_go_online,
                 on_close: move |()| connect_open.set(false),
             }
@@ -1663,6 +1667,22 @@ mod tests {
 
     use super::*;
     use crate::components::simple::testing;
+
+    /// e2e/tests/still-bars.spec.ts shows the file in a browser and looks whether the bars move.
+    #[test]
+    fn the_browser_test_has_the_bars_as_they_are() {
+        let mut dom = VirtualDom::new(|| rsx! { ConnectEqBars { still: true } });
+        dom.rebuild_in_place();
+        let words = |html: &str| {
+            let between = |c: char| c.is_whitespace() || "<>\"".contains(c);
+            let mut words: Vec<String> =
+                html.split(between).filter(|w| !w.is_empty()).map(Into::into).collect();
+            words.sort();
+            words
+        };
+        let file = include_str!("../../../../e2e/fixtures/still-bars.html");
+        assert_eq!(words(&dioxus_ssr::render(&dom)), words(file));
+    }
 
     #[test]
     fn compute_hover_pct_clamps_and_handles_invalid_inputs() {

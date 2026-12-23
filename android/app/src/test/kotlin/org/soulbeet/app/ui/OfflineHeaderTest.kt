@@ -161,7 +161,7 @@ class OfflineHeaderTest {
     fun onlyTheButtonEndsTheModeAndNothingTurnsItOn() {
         width = 460
         show()
-        val names = listOf(R.string.android_topbar_connect_cd, R.string.android_topbar_settings_cd)
+        val names = listOf(R.string.player_devices_title, R.string.android_topbar_settings_cd)
         names.forEach { compose.onNodeWithContentDescription(words(it)).performClick() }
         compose.onNodeWithTag("header").performClick()
         assertEquals(listOf("connect", "settings"), pressed)

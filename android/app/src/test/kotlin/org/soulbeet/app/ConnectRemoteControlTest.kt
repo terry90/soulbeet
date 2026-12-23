@@ -97,6 +97,7 @@ import org.soulbeet.core.FfiVoiceMatchResult
 import org.soulbeet.core.SourcePickHandle
 import org.soulbeet.core.SourcePickListener
 import org.soulbeet.core.TransferEventListener
+import org.soulbeet.core.arrivingMusicStartsAtMs
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.QueueTrackMeta
@@ -386,17 +387,20 @@ class ConnectRemoteControlTest {
             durationMs = 180_000uL,
             updatedAtMs = 2_000_000L,
         )
-        assertEquals(34_200L, computeTransferStartPositionMs(playingMs, nowMs = 2_004_200L))
+        fun startsAt(sent: FfiPlaybackSnapshot, nowMs: Long, moveId: String? = null) =
+            arrivingMusicStartsAtMs(sent, moveId, nowMs).toLong()
+        assertEquals(34_200L, startsAt(playingMs, 2_004_200L))
+        assertEquals("paused before it was sent, whatever the clocks say", 30_000L, startsAt(playingMs, 2_034_200L, "m1"))
         // Clamps to durationMs
-        assertEquals(180_000L, computeTransferStartPositionMs(playingMs, nowMs = 2_500_000L))
+        assertEquals(180_000L, startsAt(playingMs, 2_500_000L))
 
         // Falls back to updatedAtUnix when updatedAtMs is 0
         val playingUnixOnly = playingMs.copy(updatedAtMs = 0L, updatedAtUnix = 2_000L)
-        assertEquals(33_000L, computeTransferStartPositionMs(playingUnixOnly, nowMs = 2_003_000L))
+        assertEquals(33_000L, startsAt(playingUnixOnly, 2_003_000L))
 
         // Paused snapshot does not advance, still clamps to durationMs
         val paused = playingMs.copy(isPlaying = false, positionMs = 200_000uL)
-        assertEquals(180_000L, computeTransferStartPositionMs(paused, nowMs = 2_010_000L))
+        assertEquals(180_000L, startsAt(paused, 2_010_000L))
     }
 
     @Test
@@ -548,6 +552,18 @@ class ConnectRemoteControlTest {
         assertEquals("web", resolveRemoteControlTarget(paused, "phone", "web", empty, null, automaticRemote = true))
         assertEquals("web", resolveRemoteControlTarget(paused, "phone", "web", phone, null))
         assertNull(resolveRemoteControlTarget(online.copy(activeDeviceId = "phone"), "phone", "web", empty, null, true))
+        // The music moves on to the TV, and the TV has not answered yet.
+        fun tvSays(settled: Boolean?, isPlaying: Boolean = true): FfiConnectState {
+            val receipt = settled?.let { FfiMoveReceipt("m1", it) }
+            val held = online.snapshots.getValue("web").copy(isPlaying = isPlaying, receipt = receipt)
+            val tv = FfiConnectDevice("tv", "Living room", FfiDevicePlatform.ANDROID, true, 1L, held)
+            return paused.copy(devices = paused.devices + tv, activeDeviceId = "tv", snapshots = paused.snapshots + ("tv" to held))
+        }
+        fun follows(state: FfiConnectState) = resolveRemoteControlTarget(state, "phone", "web", empty, null, automaticRemote = true)
+        assertEquals("web", follows(tvSays(settled = false)))
+        assertEquals("tv", follows(tvSays(settled = true)))
+        assertEquals("an older device says nothing about it", "tv", follows(tvSays(settled = null)))
+        assertNull(follows(tvSays(settled = null, isPlaying = false)))
         assertNull(resolveRemoteControlTarget(online, "phone", null, empty, "web"))
         assertNull(resolveRemoteControlTarget(online, "", null, empty, null))
         assertNull(resolveRemoteControlTarget(online, "web", null, empty, null))
@@ -833,7 +849,7 @@ class ConnectRemoteControlTest {
                 phone.updatePlaybackStatus(false, isBuffering = false, 0, 200_000, playWhenReady = false)
                 runCurrent()
                 controller.moves.ask(
-                    DeviceMove("m1", null, MoveEnd("kitchen", "Kitchen"), "a", "a", true, 0L, controller.moves.clock()),
+                    DeviceMove("m1", null, MoveEnd("kitchen", "Kitchen"), "a", "a", true, 0uL, controller.moves.clock().toULong()),
                 )
                 runCurrent()
                 assertNotNull(controller.moves.open.value)
@@ -844,6 +860,7 @@ class ConnectRemoteControlTest {
         } finally {
             controller.detachAndDisconnect(core)
             scope.cancel()
+            ControlledPlayer.show(null)
         }
     }
 
@@ -1220,26 +1237,7 @@ class ConnectRemoteControlTest {
             queueWindowStart = 54u,
             queueTracksOffset = 50u,
         )
-        val staleLocalSnap = sampleSnapshot(
-            songId = "local-stale-1",
-            title = "Stale Local",
-            isPlaying = false,
-            positionMs = 1_000uL,
-        )
-
-        var localBuilderCalled = false
-        val remoteSource = resolveTransferPlaybackSource(
-            isRemoteControlling = true,
-            controlledSnapshot = remoteSnap,
-            receivedAtWallMs = 5_000_000L,
-            optimisticRemoteSeek = null,
-            nowMs = 5_003_000L,
-            buildLocalSnapshot = {
-                localBuilderCalled = true
-                staleLocalSnap
-            },
-        )
-        assertFalse(localBuilderCalled)
+        val remoteSource = musicOfControlledDevice(remoteSnap, 5_000_000L, optimisticRemoteSeek = null, nowMs = 5_003_000L)
         assertEquals("remote-song-55", remoteSource.songId)
         assertEquals(43_000uL, remoteSource.positionMs)
         assertEquals(5_003_000L, remoteSource.updatedAtMs)
@@ -1247,15 +1245,10 @@ class ConnectRemoteControlTest {
         assertEquals(54u, remoteSource.queueWindowStart)
         assertEquals(50u, remoteSource.queueTracksOffset)
 
-        val local = resolveTransferPlaybackSource(
-            isRemoteControlling = false,
-            controlledSnapshot = null,
-            receivedAtWallMs = null,
-            optimisticRemoteSeek = null,
-            nowMs = 5_003_000L,
-            buildLocalSnapshot = { staleLocalSnap },
-        )
-        assertEquals(staleLocalSnap, local)
+        for (nothing in listOf(null, sampleSnapshot(songId = null, queueSongIds = emptyList()))) {
+            val shown = musicOfControlledDevice(nothing, null, optimisticRemoteSeek = null, nowMs = 5_003_000L)
+            assertFalse(shown.hasTransferableContent())
+        }
     }
 
     @Test

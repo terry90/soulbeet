@@ -399,7 +399,7 @@ impl ActiveDiscoveryPlay {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PlaybackSnapshot {
     #[serde(default)]
     pub song_id: Option<String>,
@@ -467,6 +467,10 @@ pub struct PlaybackSnapshot {
         skip_serializing_if = "Option::is_none"
     )]
     pub receipt: Option<MoveReceipt>,
+    /// The music that is left on this device plays or waits on another one now. Only the server
+    /// writes it. Older versions leave it out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub moved_away: bool,
 }
 
 impl PlaybackSnapshot {
@@ -505,6 +509,18 @@ impl PlaybackSnapshot {
             self.updated_at_ms
         } else {
             self.updated_at_unix.saturating_mul(1000)
+        }
+    }
+
+    /// Where music that arrives with this state starts. Whoever moves it with an id has paused
+    /// first, so the place is exact. An older source plays on until the message is through.
+    pub fn starts_at_ms(&self, move_id: Option<&str>, now_ms: i64) -> u64 {
+        let is_exact = move_id.is_some() || self.effective_updated_at_ms() <= 0;
+        let place = if is_exact { self.position_ms } else { self.interpolated_position_ms(now_ms) };
+        if self.duration_ms > 0 {
+            place.min(self.duration_ms)
+        } else {
+            place
         }
     }
 
@@ -805,6 +821,7 @@ mod tests {
             suffix: None,
             content_type: None,
             receipt: None,
+            moved_away: false,
         }
     }
 

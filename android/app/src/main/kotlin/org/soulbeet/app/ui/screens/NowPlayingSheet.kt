@@ -79,6 +79,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -111,6 +112,7 @@ import androidx.media3.common.Player
 import kotlinx.coroutines.flow.StateFlow
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.DeviceMove
+import org.soulbeet.app.elsewhere
 import org.soulbeet.app.musicPlace
 import org.soulbeet.app.R
 import org.soulbeet.app.data.FormattingUtils
@@ -127,6 +129,7 @@ import org.soulbeet.app.ui.components.DotsMenu
 import org.soulbeet.app.ui.components.MenuEntry
 import org.soulbeet.app.ui.components.PlayControlIcon
 import org.soulbeet.app.ui.components.MusicStrip
+import org.soulbeet.app.ui.components.rememberStripOpener
 import org.soulbeet.app.ui.leavesItsPlaceEmpty
 import org.soulbeet.app.ui.components.PlaybackNoticeLine
 import org.soulbeet.app.ui.components.PlaybackSeekBar
@@ -345,6 +348,7 @@ fun NowPlayingSheet(
     val away = state.awayDevice != null
     val isRemote = state.isRemoteControlling
     val place = state.musicPlace(LocalContext.current.resources, move)
+    val opener = rememberStripOpener(state.showConnectSheet, place)
     // The rows of a controlled device have their room as soon as the music is on its way there.
     val elsewhere = place.alone != null
     val effectiveShuffle = state.effectiveShuffleEnabled
@@ -631,6 +635,7 @@ fun NowPlayingSheet(
                 MusicStrip(
                     place = place,
                     inside = 14.dp,
+                    opener = opener,
                     onOpen = onOpenConnect,
                     announce = !state.showConnectSheet,
                     modifier = Modifier.padding(top = 4.dp),
@@ -1019,12 +1024,13 @@ fun NowPlayingSheet(
                     val showQueueCount = !(!isRemote && state.isLoadingQueue && queueCount == 0)
                     NowPlayingUtilityStrip(
                         // Keep the name pinned only when the device row scrolls away.
-                        deviceLabel = if (scrollRemoteControls && !landscape) controlledDevice?.name else null,
+                        deviceLabel = if (scrollRemoteControls && !landscape) state.elsewhere?.name else null,
                         isRemote = isRemote,
                         isConnectConnected = state.connectState?.connected == true,
                         showLyricsPanel = state.showLyricsPanel,
                         queueCount = queueCount,
                         showQueueCount = showQueueCount,
+                        devicesModifier = Modifier.focusRequester(opener.button),
                         onOpenConnect = onOpenConnect,
                         onToggleLyrics = onToggleLyrics,
                         onOpenQueue = onOpenQueue,
@@ -1172,6 +1178,7 @@ internal fun NowPlayingUtilityStrip(
     onToggleLyrics: () -> Unit,
     onOpenQueue: () -> Unit,
     modifier: Modifier = Modifier,
+    devicesModifier: Modifier = Modifier,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -1218,6 +1225,7 @@ internal fun NowPlayingUtilityStrip(
                 tint: Color,
                 onClick: () -> Unit,
                 modifier: Modifier = Modifier,
+                focus: Modifier = Modifier,
                 labelColor: Color = colors.textSecondary,
                 badge: String? = null,
                 // The first and the last end on the margin.
@@ -1225,14 +1233,14 @@ internal fun NowPlayingUtilityStrip(
                 end: Dp = 4.dp,
             ) {
                 if (iconsOnly) {
-                    IconButton(onClick = onClick, modifier = Modifier.size(48.dp)) {
+                    IconButton(onClick = onClick, modifier = focus.size(48.dp)) {
                         Icon(icon, if (badge == null) label else "$label $badge", tint = tint)
                     }
                 } else {
                     TextButton(
                         onClick = onClick,
                         contentPadding = PaddingValues(start = start, end = end, top = 4.dp, bottom = 4.dp),
-                        modifier = modifier.heightIn(min = 48.dp),
+                        modifier = modifier.then(focus).heightIn(min = 48.dp),
                     ) {
                         Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(3.dp))
@@ -1265,6 +1273,7 @@ internal fun NowPlayingUtilityStrip(
                 tint = if (isRemote || isConnectConnected) colors.leafText else colors.textMuted,
                 onClick = onOpenConnect,
                 modifier = Modifier.weight(1f, fill = false),
+                focus = devicesModifier,
                 labelColor = if (isRemote) colors.leafText else colors.textSecondary,
                 start = 0.dp,
             )

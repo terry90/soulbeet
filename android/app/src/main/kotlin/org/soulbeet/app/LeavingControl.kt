@@ -38,15 +38,19 @@ internal class LeftDevices {
     private val wasActive = mutableMapOf<String, Boolean>()
 
     /** Leaves the controlled device and the one that is active now. Both can be gone from the list. */
+    @Synchronized
     fun leave(state: FfiConnectState?, selfId: String, controlled: String?) {
         val active = state?.takeIf { it.connected }?.activeDeviceId
         listOfNotNull(controlled, active).filter { it != selfId }.forEach { wasActive.putIfAbsent(it, it == active) }
     }
 
+    @Synchronized
     operator fun contains(deviceId: String): Boolean = deviceId in wasActive
 
+    @Synchronized
     fun clear() = wasActive.clear()
 
+    @Synchronized
     fun hear(state: FfiConnectState?) {
         val devices = state?.takeIf { it.connected }?.devices.orEmpty()
         val stopped = devices.filter { it.deviceId != state?.activeDeviceId && wasActive[it.deviceId] == true }

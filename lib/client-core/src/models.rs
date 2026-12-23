@@ -920,6 +920,10 @@ pub struct PlaybackSnapshotDto {
         skip_serializing_if = "Option::is_none"
     )]
     pub receipt: Option<MoveReceipt>,
+    /// The music that is left on this device plays or waits on another one now. Only the server
+    /// writes it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub moved_away: bool,
 }
 
 impl PlaybackSnapshotDto {
@@ -1232,6 +1236,7 @@ mod tests {
             suffix: Some("flac".into()),
             content_type: Some("audio/flac".into()),
             receipt: Some(MoveReceipt { move_id: "m0".into(), settled: true }),
+            moved_away: true,
         };
         assert_eq!(dto_snap.true_queue_index(), 100);
         assert_eq!(dto_snap.active_queue_track_row(), Some(0));

@@ -285,6 +285,9 @@ pub fn DiscoveryDecision(
     /// Only for a window without a player of its own.
     #[props(default)]
     off: Option<DecisionOff>,
+    /// Answers a press while the device is away, where the notice of the player is not seen.
+    #[props(default)]
+    on_off: Option<EventHandler<()>>,
     #[props(default)] class: String,
 ) -> Element {
     let off = use_decision_off(song.ids.clone()).or(off);
@@ -341,7 +344,7 @@ pub fn DiscoveryDecision(
     };
 
     rsx! {
-        DecisionButtons { song, stage, size, on_decide, keeps_room, shortcuts, off, class }
+        DecisionButtons { song, stage, size, on_decide, keeps_room, shortcuts, off, on_off, class }
     }
 }
 
@@ -355,6 +358,7 @@ fn DecisionButtons(
     #[props(default)] keeps_room: bool,
     #[props(default)] shortcuts: bool,
     #[props(default)] off: Option<DecisionOff>,
+    #[props(default)] on_off: Option<EventHandler<()>>,
     #[props(default)] class: String,
 ) -> Element {
     let t = use_i18n();
@@ -399,6 +403,10 @@ fn DecisionButtons(
             let counts = pressed_on.counts_for(&song);
             let now = monotonic_ms();
             let before = std::mem::replace(&mut last_press.write()[at], now);
+            if let (Some(DecisionOff::Away), Some(on_off)) = (off, on_off) {
+                on_off.call(());
+                return;
+            }
             let Some(decision) = face.decision().filter(|_| !quiet) else {
                 return;
             };

@@ -301,9 +301,15 @@ pub fn TrackIndex(
     }
 }
 
-/// Three bars that move while a song plays, `bar` wide each.
+/// Three bars that move while a song plays, `bar` wide each. `still` holds them where they are.
 #[component]
-pub fn PlayingBars(bar: &'static str, #[props(into)] class: String) -> Element {
+pub fn PlayingBars(
+    bar: &'static str,
+    #[props(into)] class: String,
+    #[props(default)] still: bool,
+) -> Element {
+    // Not a class: the one of the animation comes later in the stylesheet and starts it again.
+    let still = if still { "animation-play-state:paused;" } else { "" };
     rsx! {
         span { class: "inline-flex items-end shrink-0 {class}", aria_hidden: "true",
             // Below zero, so that bars which never moved have three heights as well.
@@ -311,7 +317,7 @@ pub fn PlayingBars(bar: &'static str, #[props(into)] class: String) -> Element {
                 span {
                     key: "{delay}",
                     class: "{bar} h-full rounded-full bg-beet-leaf-glow beet-eq-bar",
-                    style: "animation-delay: {delay}ms;",
+                    style: "animation-delay:{delay}ms;{still}",
                 }
             }
         }

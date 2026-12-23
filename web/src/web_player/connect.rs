@@ -550,6 +550,7 @@ pub fn build_connect_snapshot_from_parts(
         updated_at_unix: now_ms / 1000,
         updated_at_ms: now_ms,
         receipt: None,
+        moved_away: false,
         shuffle: s.shuffle,
         repeat_mode: ui_repeat_to_connect(s.repeat),
         muted: s.muted,
@@ -1033,7 +1034,7 @@ fn local_update(
 }
 
 /// What this tab plays right now, for the other devices.
-fn own_update(studio: &WebStudioContext, player: PlayerContext) -> ConnectClientMessage {
+pub(super) fn own_update(studio: &WebStudioContext, player: PlayerContext) -> ConnectClientMessage {
     let status = player.state_signal().peek().status.clone();
     local_update(studio, &status, build_connect_snapshot(player))
 }
@@ -2906,7 +2907,7 @@ pub(super) fn take_command(
                 });
             }
         }
-        ConnectCommand::TransferPlayback { snapshot, .. } => {
+        ConnectCommand::TransferPlayback { snapshot, move_id, .. } => {
             // Settings on this handoff belong to the incoming queue, even if a
             // previous handoff is still waiting for its metadata.
             if studio.connect_hydration_gen.peek().is_some() {
@@ -2935,7 +2936,8 @@ pub(super) fn take_command(
                 player.set_endless(snapshot.endless);
             }
 
-            let target_secs = (snapshot.interpolated_position_ms(now_epoch_ms()) as f64) / 1000.0;
+            let target_secs =
+                snapshot.starts_at_ms(move_id.as_deref(), now_epoch_ms()) as f64 / 1000.0;
             let queue_ids = snapshot.queue_song_ids.clone();
             let requested_index = snapshot.queue_index;
             let should_play = snapshot.is_playing;

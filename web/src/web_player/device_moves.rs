@@ -32,6 +32,22 @@ pub(super) struct Tab {
     pub audio: Rc<Option<WebAudioEngine>>,
 }
 
+impl Tab {
+    /// A queue that another device sent, and the next songs of Endless, must not start here any
+    /// more. The rest of a queue whose song plays already is still filled in.
+    fn stops_what_is_still_loading(&self) {
+        let mut waits_for_endless = self.playback.resume_on_endless_append;
+        waits_for_endless.set(None);
+        let mut generation = self.studio.transfer_gen;
+        let current = *generation.peek();
+        if *self.studio.connect_hydration_gen.peek() == Some(current)
+            && self.studio.pending_connect_transfer.peek().is_none()
+        {
+            generation.set(current.wrapping_add(1));
+        }
+    }
+}
+
 impl MoveHost for Tab {
     fn moves(&self) -> DeviceMoves {
         self.studio.device_moves
@@ -90,6 +106,7 @@ impl MoveHost for Tab {
         if state.peek().status.is_active() {
             state.write().status = PlaybackStatus::Paused;
         }
+        self.stops_what_is_still_loading();
         persist_web_session_paused(
             self.player,
             self.auth.peek_user_id().as_deref(),
@@ -200,9 +217,13 @@ mod tests {
     use futures::channel::mpsc::{unbounded, UnboundedReceiver};
     use shared::client::DevicePlatform;
     use shared::device_move::{MovePhase, MoveReceipt, MOVE_SHOWN_MS};
-    use ui::{MoveMusic, PlayerTrack};
+    use ui::{MoveMusic, PlayerCommand, PlayerTrack};
 
     use super::*;
+    use crate::web_player::connect::{
+        dispatch_remote_player_command, own_update, PendingConnectTransfer,
+    };
+    use crate::web_player::player_host::dispatch_local_player_command;
     use crate::web_player::{use_studio, WebStudioProvider};
 
     const HERE: &str = "web-studio";
@@ -314,6 +335,29 @@ mod tests {
             });
         }
 
+        /// The kitchen plays what was sent, and this tab has the controls. Returns the music.
+        async fn kitchen_answers(&mut self) -> PlaybackSnapshot {
+            let (id, sent) = only_move(self.moves_sent());
+            let heard = with_receipt(&sent, &id, true);
+            self.run(|host| {
+                let mut studio = host.studio;
+                studio.connect_devices.set(vec![device("kitchen", true, Some(heard.clone()))]);
+                host.heard("kitchen", &heard)
+            });
+            self.pass(MOVE_SHOWN_MS + 50).await;
+            assert_eq!(self.controlled().as_deref(), Some("kitchen"));
+            sent
+        }
+
+        /// The songs that are shown here, and which of them is the current one.
+        fn queue(&mut self) -> (String, Option<usize>) {
+            self.run(|host| {
+                let state = host.playback.player_state.peek();
+                let ids: Vec<_> = state.queue.iter().map(|song| song.id.as_str()).collect();
+                (ids.join(" "), state.queue_index)
+            })
+        }
+
         fn controlled(&mut self) -> Option<String> {
             self.run(|host| host.connect.controlled_device_id.peek().clone())
         }
@@ -398,6 +442,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_dropped_song_that_waits_for_undo_stays_here_and_comes_back_here() {
+        let mut tab = Website::new(room());
+        tab.plays(PlaybackStatus::Playing);
+        let dropped = tab.run(|host| {
+            let dropped = host.player.remove_track_from_queue("s2").unwrap();
+            host.move_to("kitchen", None);
+            dropped
+        });
+        assert_eq!(tab.kitchen_answers().await.queue_song_ids, ["s1", "s1"]);
+        tab.run(|host| {
+            let undo = PlayerCommand::RestoreToQueue(Box::new(dropped));
+            let there = "kitchen".to_string();
+            dispatch_remote_player_command(host.studio, host.playback, host.connect, there, undo);
+            host.let_go();
+        });
+        assert!(tab.moves_sent().is_empty(), "the kitchen hears nothing of it");
+        assert_eq!(tab.queue(), ("s1 s2 s1".into(), Some(2)));
+    }
+
+    #[tokio::test]
+    async fn the_queue_behind_new_picks_stays_here_and_comes_back_here() {
+        let mut tab = Website::new(room());
+        tab.plays(PlaybackStatus::Playing);
+        tab.run(|host| {
+            let player = host.player;
+            let pick = PlayerTrack { id: "p1".into(), ..Default::default() };
+            player.preview(|| player.play_queue(vec![pick], 0));
+            host.move_to("kitchen", None);
+        });
+        assert_eq!(tab.kitchen_answers().await.queue_song_ids, ["p1"]);
+        tab.run(|host| host.let_go());
+        assert_eq!(tab.queue(), ("p1".into(), Some(0)));
+        assert!(tab.run(|host| host.player.leave_preview()));
+        assert_eq!(tab.queue(), ("s1 s2 s1".into(), Some(2)));
+        let place = tab.run(|host| *host.playback.position_secs.peek());
+        assert_eq!((place, tab.status()), (104.0, PlaybackStatus::Paused));
+    }
+
+    #[tokio::test]
     async fn an_older_device_confirms_with_the_song_it_plays() {
         let mut tab = Website::new(room());
         tab.plays(PlaybackStatus::Playing);
@@ -409,6 +492,87 @@ mod tests {
         tab.run(|host| host.heard("kitchen", &snapshot("s1", true)));
         tab.pass(50).await;
         assert_eq!(tab.controlled().as_deref(), Some("kitchen"));
+    }
+
+    #[test]
+    fn a_song_that_is_still_loading_plays_on_there() {
+        use ui::Recovery;
+        for (status, plays) in [
+            (PlaybackStatus::Loading, true),
+            (PlaybackStatus::Buffering, true),
+            (PlaybackStatus::Recovering(Recovery::Retry), true),
+            (PlaybackStatus::Playing, true),
+            (PlaybackStatus::Paused, false),
+        ] {
+            let mut tab = Website::new(room());
+            tab.plays(status.clone());
+            tab.run(|host| host.move_to("kitchen", None));
+            assert_eq!(only_move(tab.moves_sent()).1.is_playing, plays, "{status:?}");
+            assert_eq!(tab.status(), PlaybackStatus::Paused, "{status:?}");
+        }
+    }
+
+    #[test]
+    fn songs_that_endless_still_looks_up_do_not_start_here_after_a_move() {
+        let mut tab = Website::new(room());
+        tab.plays(PlaybackStatus::Paused);
+        let generation = tab.run(|host| {
+            let mut state = host.playback.player_state;
+            state.write().endless = true;
+            let generation = state.peek().queue_generation;
+            let mut waits = host.playback.resume_on_endless_append;
+            waits.set(Some(generation));
+            host.move_to("kitchen", None);
+            generation
+        });
+        assert!(!only_move(tab.moves_sent()).1.is_playing, "it had come to its end");
+        tab.run(|host| {
+            let found = PlayerTrack { id: "e1".into(), ..Default::default() };
+            let command = PlayerCommand::AppendEndless {
+                tracks: vec![found],
+                expected_generation: generation,
+            };
+            dispatch_local_player_command(host.studio, host.playback, command);
+        });
+        assert_eq!(tab.status(), PlaybackStatus::Paused);
+    }
+
+    #[test]
+    fn a_queue_that_is_still_looked_up_does_not_start_here_after_a_move() {
+        for song_plays in [false, true] {
+            let mut tab = Website::new(room());
+            tab.plays(PlaybackStatus::Playing);
+            let goes_on = tab.run(|host| {
+                let mut studio = host.studio;
+                let generation = *studio.transfer_gen.peek();
+                studio.connect_hydration_gen.set(Some(generation));
+                if song_plays {
+                    let rest = PendingConnectTransfer::hydrating(generation, snapshot("s1", true));
+                    studio.pending_connect_transfer.set(Some(rest));
+                }
+                host.move_to("kitchen", None);
+                let now = *studio.transfer_gen.peek();
+                now == generation
+            });
+            assert_eq!(goes_on, song_plays, "only the rest of a queue may still arrive");
+        }
+    }
+
+    #[test]
+    fn what_this_tab_says_about_itself_carries_its_answer() {
+        let mut tab = Website::new(room());
+        let said = |tab: &mut Website, status: PlaybackStatus| {
+            tab.plays(status);
+            tab.run(|host| match own_update(&host.studio, host.player) {
+                ConnectClientMessage::UpdateState { snapshot } => snapshot.receipt,
+                other => panic!("{other:?}"),
+            })
+        };
+        assert_eq!(said(&mut tab, PlaybackStatus::Paused), None);
+        assert!(tab.run(|host| host.studio.device_moves.arrives(Some("m1"), &snapshot("s1", true))));
+        let receipt = |settled| Some(MoveReceipt { move_id: "m1".into(), settled });
+        assert_eq!(said(&mut tab, PlaybackStatus::Loading), receipt(false));
+        assert_eq!(said(&mut tab, PlaybackStatus::Playing), receipt(true));
     }
 
     #[tokio::test]
@@ -612,7 +776,7 @@ mod tests {
             tab.run(|host| {
                 host.move_to("kitchen", replaces);
                 let open = host.studio.device_moves.question();
-                open.map(|open| (open.device_id.clone(), ui::gives_way(&open.held)))
+                open.map(|open| (open.device.device_id, ui::gives_way(&open.held)))
             })
         };
         let about = |song: &str| Some(("kitchen".to_string(), song.to_string()));
@@ -631,6 +795,40 @@ mod tests {
     }
 
     #[test]
+    fn a_question_is_over_when_the_listener_chooses_other_music() {
+        let kitchen = device("kitchen", false, Some(snapshot("s8", false)));
+        let mut tab = Website::new(vec![device(HERE, true, None), kitchen]);
+        tab.plays(PlaybackStatus::Playing);
+        tab.run(|host| host.move_to("kitchen", None));
+        assert!(tab.run(|host| host.studio.device_moves.question()).is_some());
+        tab.run(|host| host.player.set_volume(0.2));
+        assert!(tab.run(|host| host.studio.device_moves.question()).is_some(), "the same music");
+        tab.run(|host| host.player.next());
+        assert!(tab.run(|host| host.studio.device_moves.question()).is_none());
+    }
+
+    #[test]
+    fn music_that_was_moved_away_does_not_ask_on_its_way_home() {
+        for (moved_away, asks) in [(true, false), (false, true)] {
+            let mut tab = Website::new(room());
+            tab.plays(PlaybackStatus::Paused);
+            tab.run(|host| {
+                let mut left = host.own_music();
+                left.moved_away = moved_away;
+                let mut studio = host.studio;
+                studio.connect_devices.set(vec![
+                    device(HERE, false, Some(left)),
+                    device("kitchen", true, Some(snapshot("s5", true))),
+                ]);
+                host.control("kitchen");
+                host.bring_here(None);
+            });
+            assert_eq!(tab.run(|host| host.studio.device_moves.question()).is_some(), asks);
+            assert_eq!(tab.moves_sent().len(), usize::from(!asks));
+        }
+    }
+
+    #[test]
     fn coming_home_does_not_replace_the_music_that_is_here_without_a_question() {
         for reachable in [true, false] {
             let kitchen = device("kitchen", true, Some(snapshot("s5", true)));
@@ -645,7 +843,8 @@ mod tests {
                 host.bring_here(None);
             });
             let open = tab.run(|host| host.studio.device_moves.question()).unwrap();
-            assert_eq!((open.device_id.as_str(), ui::gives_way(&open.held).as_str()), (HERE, "s1"));
+            let device = open.device.device_id.as_str();
+            assert_eq!((device, ui::gives_way(&open.held).as_str()), (HERE, "s1"));
             assert_eq!(tab.controlled().as_deref(), Some("kitchen"));
             assert!(tab.moves_sent().is_empty());
         }

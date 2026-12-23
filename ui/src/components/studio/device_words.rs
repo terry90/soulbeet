@@ -1,9 +1,7 @@
 //! What the player says about the place where the music is, in every place that says it.
 
-use std::collections::HashMap;
-
 use shared::client::{ConnectDevice, DevicePlatform};
-use shared::device_move::{in_order_of_arrival, numbers_of_equal_names, DeviceMove, MoveEnd};
+use shared::device_move::{meet, DeviceMove, KnownDevice, MoveEnd};
 use soulbeet_i18n::Translator;
 
 use crate::components::vibe::CoverArtMode;
@@ -117,42 +115,56 @@ pub struct MusicPlace {
     pub moving: bool,
 }
 
-/// A name that leaves room for what is said about the device.
+/// A name that leaves room for what is said about the device. Its number is never cut off.
 pub fn short_name(name: &str) -> String {
     const LONGEST: usize = 24;
     let name = name.trim();
     if name.chars().count() <= LONGEST {
         return name.to_string();
     }
-    let kept: String = name.chars().take(LONGEST - 1).collect();
-    format!("{}…", kept.trim_end())
+    let (words, number) = name_and_number(name);
+    let room = LONGEST - 1 - number.len();
+    let kept: String = words.chars().take(room).collect();
+    format!("{}…{number}", kept.trim_end())
 }
 
-/// The names of the other devices, by their id. `known` is the order in which this app met them: the
-/// second one of a name gets a number, and keeps it.
+/// The number has the space before it, and is empty for a name that has none.
+pub fn name_and_number(name: &str) -> (&str, &str) {
+    let at = name.rfind(" (").filter(|at| {
+        name[at + 2..].strip_suffix(')').is_some_and(|number| number.parse::<u16>().is_ok())
+    });
+    name.split_at(at.unwrap_or(name.len()))
+}
+
+/// The names of the other devices this app met, by their id. Of equal names all but the first have
+/// a number.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct DeviceNames(HashMap<String, String>);
+pub struct DeviceNames(Vec<(String, String)>);
 
 impl DeviceNames {
-    pub fn new(known: &[String], devices: &[ConnectDevice], here: &str) -> Self {
-        let mut others = in_order_of_arrival(known, devices);
-        others.retain(|device| device.device_id != here);
-        let numbers = numbers_of_equal_names(others.iter().map(|device| device.name.as_str()));
-        let named = others.iter().zip(numbers).map(|(device, number)| {
-            let name = device.name.trim();
-            let name = number.map_or(name.to_string(), |number| format!("{name} ({number})"));
-            (device.device_id.clone(), name)
+    pub fn new(known: &[KnownDevice], devices: &[ConnectDevice], here: &str) -> Self {
+        let mut known = known.to_vec();
+        meet(&mut known, devices, here);
+        let named = known.into_iter().map(|met| {
+            let name = met.number.map_or(met.name.clone(), |number| format!("{} ({number})", met.name));
+            (met.id, name)
         });
         Self(named.collect())
     }
 
     /// `last` is how it was called when it was there.
     pub fn of(&self, id: &str, last: &str) -> String {
-        self.0.get(id).cloned().unwrap_or_else(|| last.trim().to_string())
+        let named = self.0.iter().find(|(known, _)| known == id);
+        named.map_or_else(|| last.trim().to_string(), |(_, name)| name.clone())
     }
 
-    fn short(&self, end: &MoveEnd) -> String {
+    pub(super) fn short(&self, end: &MoveEnd) -> String {
         short_name(&self.of(&end.device_id, &end.name))
+    }
+
+    /// Everything a sentence can call another device.
+    pub(super) fn all_short(&self) -> impl Iterator<Item = String> + '_ {
+        self.0.iter().map(|(_, name)| short_name(name))
     }
 }
 
@@ -172,7 +184,7 @@ impl Shown<'_> {
         match (self.open, self.elsewhere) {
             (Some(open), _) if open.is_moving() => self.moving(t, open, devices),
             (Some(open), _) => self.not_answered(t, open),
-            (None, Some(there)) => there_or_away(t, there),
+            (None, Some(there)) => self.there_or_away(t, there),
             (None, None) => self.here(t),
         }
     }
@@ -228,22 +240,24 @@ impl Shown<'_> {
         };
         MusicPlace { mark: PlaceMark::Warning, line, detail, alone: Some(alone), moving: false }
     }
-}
 
-fn there_or_away(t: Translator, there: &Elsewhere) -> MusicPlace {
-    let name = short_name(&there.name);
-    let playing = there.playing && !there.away;
-    let (line, detail) = if there.away {
-        (looks_for(t, &name), t.player_devices_tries_again())
-    } else {
-        (plays_on(t, &name, playing), t.player_devices_control_from_here())
-    };
-    MusicPlace {
-        mark: PlaceMark::Device { platform: there.platform, playing },
-        alone: Some(line.clone()),
-        line,
-        detail: detail.into(),
-        moving: false,
+    fn there_or_away(&self, t: Translator, there: &Elsewhere) -> MusicPlace {
+        let name = short_name(&there.name);
+        let playing = there.playing && !there.away;
+        let (line, detail) = if there.away {
+            (looks_for(t, &name), t.player_devices_tries_again())
+        } else if playing || self.has_music {
+            (plays_on(t, &name, playing), t.player_devices_control_from_here())
+        } else {
+            (t.player_devices_nothing_on(&name), t.player_devices_control_from_here())
+        };
+        MusicPlace {
+            mark: PlaceMark::Device { platform: there.platform, playing },
+            alone: Some(line.clone()),
+            line,
+            detail: detail.into(),
+            moving: false,
+        }
     }
 }
 
@@ -305,6 +319,14 @@ mod tests {
     }
 
     fn says(elsewhere: Option<&Elsewhere>, open: Option<&DeviceMove>) -> (String, String, Option<String>) {
+        says_with(true, elsewhere, open)
+    }
+
+    fn says_with(
+        has_music: bool,
+        elsewhere: Option<&Elsewhere>,
+        open: Option<&DeviceMove>,
+    ) -> (String, String, Option<String>) {
         let devices = [device("kitchen", "Kitchen"), device("living", "Living room")];
         let names = DeviceNames::new(&[], &devices, "here");
         let shown = Shown {
@@ -313,7 +335,7 @@ mod tests {
             names: &names,
             elsewhere,
             open,
-            has_music: true,
+            has_music,
             playing: true,
         };
         let place = shown.place(EN, &devices);
@@ -336,6 +358,17 @@ mod tests {
         let line = "Paused on Kitchen";
         let paused = there(false, false);
         assert_eq!(says(Some(&paused), None), strip(line, "You control it from here", Some(line)));
+    }
+
+    #[test]
+    fn a_device_without_music_is_not_said_to_be_paused() {
+        let line = "Nothing playing on Kitchen";
+        assert_eq!(
+            says_with(false, Some(&there(false, false)), None),
+            strip(line, "You control it from here", Some(line)),
+        );
+        let away = says_with(false, Some(&there(false, true)), None);
+        assert_eq!(away.0, "Reconnecting to Kitchen…");
     }
 
     #[test]
@@ -377,9 +410,12 @@ mod tests {
         assert!(short_name(long).chars().count() <= 24);
         assert_eq!(moves_to(EN, &short_name(long)), "Moving to Küchenlautsprecher im U…");
 
-        let devices = [device("b", "Kitchen"), device("here", "Kitchen"), device("a", "kitchen")];
-        let known = ["a".to_string(), "b".to_string()];
-        let names = DeviceNames::new(&known, &devices, "here");
+        assert_eq!(short_name("Samsung Internet on Android (2)"), "Samsung Internet on… (2)");
+        assert_eq!(short_name("Samsung Internet on Android (beta)"), "Samsung Internet on And…");
+
+        let mut known = Vec::new();
+        meet(&mut known, &[device("a", "kitchen"), device("b", "Kitchen")], "here");
+        let names = DeviceNames::new(&known, &[device("b", "Kitchen"), device("here", "Kitchen")], "here");
         assert_eq!(names.of("a", "?"), "kitchen");
         assert_eq!(names.of("b", "?"), "Kitchen (2)", "it was met second");
         assert_eq!(names.of("gone", " Attic "), "Attic");

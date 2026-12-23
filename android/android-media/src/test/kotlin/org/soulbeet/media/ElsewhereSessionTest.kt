@@ -1,8 +1,12 @@
 package org.soulbeet.media
 
+import android.app.ForegroundServiceStartNotAllowedException
+import android.app.Notification
 import android.app.NotificationManager
+import android.app.Service
 import android.content.Context
 import android.os.Looper
+import android.util.Base64
 import androidx.annotation.OptIn
 import androidx.media3.common.DeviceInfo
 import androidx.media3.common.Player
@@ -20,6 +24,12 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowService
+import java.io.File
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /** The notification and the lock screen while the phone controls another device. */
@@ -142,10 +152,79 @@ class ElsewhereSessionTest {
             )
             repository.elsewhere.value = kitchen(song.copy(currentTrackId = "s2", title = "Low Water"))
             waitFor { title() == "Low Water" }
+            repository.elsewhere.value = ElsewherePlayback(
+                MediaPlaybackUiState(title = "Nothing playing on Kitchen"), "", 0.4f, { 0L }, acts::add,
+            )
+            waitFor { title() == "Nothing playing on Kitchen" }
+            assertEquals("nothing to press", 0, shown.allNotifications.single().actions.orEmpty().size)
             repository.elsewhere.value = null
             waitFor { title() == null }
         } finally {
             service.destroy()
         }
+    }
+
+    /** The other device starts to play while the listener is in another app. */
+    @Test
+    @Config(shadows = [HiddenAppService::class])
+    fun aRefusedForegroundStillShowsTheNewSongAndItsLateCover() {
+        val repository = SoulbeetMediaRepository.shared
+        val service = Robolectric.buildService(SoulbeetMediaLibraryService::class.java).create()
+        val shown = shadowOf(context.getSystemService(NotificationManager::class.java))
+        val png = File(context.cacheDir, "cover_art/c2.png").apply {
+            checkNotNull(parentFile).mkdirs()
+            writeBytes(Base64.decode(DOT, Base64.DEFAULT))
+        }
+        val coverArrives = CountDownLatch(1)
+        val covers = context.contentResolver.acquireContentProviderClient(CoverArtContentProvider.authorityFor(context))
+            ?.localContentProvider as CoverArtContentProvider
+        covers.coreClientProvider = {
+            coverArrives.await(10, TimeUnit.SECONDS)
+            FakeCoreClient().apply { coverArtPaths["c2"] = png.absolutePath }
+        }
+        fun notification() = shown.allNotifications.singleOrNull()
+        fun title() = notification()?.extras?.getCharSequence("android.title")?.toString()
+        try {
+            repository.elsewhere.value = kitchen(song.copy(isPlaying = false))
+            waitFor { title() == "Paper Lanterns" }
+            Shadow.extract<HiddenAppService>(service.get()).isHidden = true
+
+            repository.elsewhere.value = kitchen(song.copy(currentTrackId = "s2", title = "Low Water", coverArtId = "c2"))
+            waitFor { title() == "Low Water" }
+            assertNull(notification()?.getLargeIcon())
+            coverArrives.countDown()
+            waitFor { notification()?.getLargeIcon() != null }
+            assertEquals("Low Water", title())
+        } finally {
+            coverArrives.countDown()
+            repository.elsewhere.value = null
+            service.destroy()
+        }
+    }
+
+    private companion object {
+        const val DOT = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    }
+}
+
+/** From Android 12 on nobody may start a service in the foreground while the app is not visible. */
+@Implements(Service::class)
+class HiddenAppService : ShadowService() {
+    var isHidden = false
+
+    private fun refuse() {
+        if (isHidden) throw ForegroundServiceStartNotAllowedException("not visible")
+    }
+
+    @Implementation
+    override fun startForeground(id: Int, notification: Notification?) {
+        refuse()
+        super.startForeground(id, notification)
+    }
+
+    @Implementation
+    override fun startForeground(id: Int, notification: Notification?, type: Int) {
+        refuse()
+        super.startForeground(id, notification, type)
     }
 }

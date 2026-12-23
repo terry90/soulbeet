@@ -839,6 +839,7 @@ mod tests {
             suffix: None,
             content_type: None,
             receipt: None,
+            moved_away: false,
         }
     }
 

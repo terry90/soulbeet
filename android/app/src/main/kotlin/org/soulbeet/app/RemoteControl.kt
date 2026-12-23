@@ -1,6 +1,10 @@
 package org.soulbeet.app
 
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.soulbeet.core.FfiConnectCommand
 import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectState
@@ -22,6 +26,62 @@ internal val AppUiState.decisionsOff: DecisionsOff
     )
 
 internal fun AppUiState.isDecisionOff(song: DecisionSong): Boolean = decisionsOff.of(song) != null
+
+/**
+ * Says whether the controlled device can be reached, with a screen and without one. When it stays away
+ * [lost] ends control. A device that is back but does not say what it plays has an empty player after a
+ * while, then it is [silent]. Time without a connection of this phone does not count.
+ */
+internal class DeviceReach(
+    private val scope: CoroutineScope,
+    private val lost: () -> Unit,
+    private val silent: (FfiConnectState?) -> Unit,
+) {
+    private var controlled: String? = null
+    private var away = false
+    private var isBack = false
+    private var waits: Job? = null
+    private var told: FfiConnectState? = null
+
+    @Synchronized
+    fun isAway(state: FfiConnectState?, deviceId: String?): Boolean {
+        if (deviceId != controlled) forget()
+        controlled = deviceId
+        told = state
+        val back = state.shows(deviceId)
+        away = deviceId != null && !(back && (!away || state?.snapshotOf(deviceId) != null))
+        val counts = away && state?.connected == true
+        if (!counts || back != isBack) rest()
+        isBack = back
+        if (counts && waits == null) {
+            waits = scope.launch {
+                delay(if (back) SILENT_DEVICE_COUNTS_AFTER_MS else DEVICE_RETURNS_WITHIN_MS)
+                over(back)
+            }
+        }
+        return away
+    }
+
+    @Synchronized
+    fun forget() {
+        rest()
+        away = false
+    }
+
+    private fun rest() {
+        waits?.cancel()
+        waits = null
+    }
+
+    private fun over(back: Boolean) {
+        val state = synchronized(this) {
+            waits = null
+            if (back) away = false
+            told
+        }
+        if (back) silent(state) else lost()
+    }
+}
 
 /** The controlled device still shows a song that is dropped for good. */
 internal fun AppUiState.afterDrop(songId: String): AppUiState =

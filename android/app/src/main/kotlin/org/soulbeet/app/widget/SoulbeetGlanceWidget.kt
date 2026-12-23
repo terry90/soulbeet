@@ -57,7 +57,9 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import org.soulbeet.app.MainActivity
+import org.soulbeet.app.LONGEST_NAME
 import org.soulbeet.app.R
+import org.soulbeet.app.SHORTEST_NAME
 import org.soulbeet.app.playsThere
 import org.soulbeet.app.shortName
 import org.soulbeet.core.FfiDevicePlatform
@@ -77,8 +79,8 @@ private const val WIDGET_NEXT_DP = 46
 /** The buttons with the gap above and the edge below them. */
 private const val WIDGET_ROW_DP = 54
 
-/** The icon and the edges of the device, and the gap before it. */
-private const val WIDGET_DEVICE_DP = 42
+/** The icon of the device and the bars, each with its gap. */
+private const val WIDGET_MARKS_DP = 38
 
 private val WidgetBgSurface = Color(0xFF1C0D2E)
 private val WidgetArtBg = Color(0xFF26133D)
@@ -220,12 +222,12 @@ internal fun SoulbeetWidgetContent(
                 context.getString(R.string.android_widget_ready_to_play)
             }
             val notice = snapshot.notice
+            // Another device without music has nothing to play. This phone goes on with its last queue.
+            val canPlay = hasTrack || notice != null || snapshot.deviceName.isBlank()
             val displaySubtitle = if (snapshot.notReached) {
                 context.getString(R.string.android_widget_not_reached)
             } else if (notice != null) {
                 context.getString(notice.label)
-            } else if (snapshot.deviceName.isNotBlank() && snapshot.deviceAway) {
-                context.resources.playsThere(shortName(snapshot.deviceName), playing = false, away = true)
             } else if (hasTrack) {
                 snapshot.artist.ifBlank { context.getString(R.string.android_widget_your_library) }
             } else {
@@ -286,9 +288,7 @@ internal fun SoulbeetWidgetContent(
                                 maxLines = 1,
                                 modifier = GlanceModifier.defaultWeight(),
                             )
-                            if (snapshot.deviceName.isNotBlank()) {
-                                WidgetDevice(context, snapshot, (widthDp - WIDGET_EDGES_DP - WIDGET_COVER_DP) / 2)
-                            } else if (snapshot.sleepTimerBadge.isNotBlank()) {
+                            if (snapshot.sleepTimerBadge.isNotBlank()) {
                                 Spacer(GlanceModifier.width(6.dp))
                                 Box(
                                     modifier = GlanceModifier
@@ -309,7 +309,9 @@ internal fun SoulbeetWidgetContent(
                             }
                         }
                         Spacer(GlanceModifier.height(2.dp))
-                        Text(
+                        if (snapshot.deviceName.isNotBlank() && notice == null && !snapshot.notReached) {
+                            WidgetPlace(context, snapshot, hasTrack, widthDp - WIDGET_EDGES_DP - WIDGET_COVER_DP)
+                        } else Text(
                             text = displaySubtitle,
                             style = TextStyle(
                                 color = ColorProvider(
@@ -348,14 +350,16 @@ internal fun SoulbeetWidgetContent(
 
                     Spacer(GlanceModifier.defaultWeight())
 
-                    Box(GlanceModifier.padding(top = 6.dp)) {
-                        WidgetPlayButton(context, snapshot, middleDp, openAction)
+                    if (canPlay) {
+                        Box(GlanceModifier.padding(top = 6.dp)) {
+                            WidgetPlayButton(context, snapshot, middleDp, openAction)
+                        }
                     }
 
                     Spacer(GlanceModifier.width(8.dp))
 
-                    // Next track
-                    Box(GlanceModifier.padding(top = 6.dp)) {
+                    // Next track. Without a song only its place is left.
+                    if (!hasTrack) Spacer(GlanceModifier.width(38.dp)) else Box(GlanceModifier.padding(top = 6.dp)) {
                         Box(
                             modifier = GlanceModifier
                                 .size(38.dp)
@@ -377,48 +381,34 @@ internal fun SoulbeetWidgetContent(
     }
 }
 
-/**
- * The device that plays the song, beside the title: the line below stays free for the artist and for
- * what went wrong, and nothing moves between them.
- */
+/** Where the song plays, in the line of the artist. A failure takes the same line while it lasts. */
 @Composable
-private fun WidgetDevice(context: Context, snapshot: WidgetPlaybackSnapshot, roomDp: Int) {
-    val whole = context.resources.playsThere(snapshot.deviceName, snapshot.isPlaying, snapshot.deviceAway)
+private fun WidgetPlace(context: Context, snapshot: WidgetPlaybackSnapshot, hasMusic: Boolean, roomDp: Int) {
+    fun says(name: String) = context.resources.playsThere(name, snapshot.isPlaying, snapshot.deviceAway, hasMusic)
     val icon = when (snapshot.devicePlatform) {
         FfiDevicePlatform.DESKTOP -> R.drawable.ic_device_computer
         FfiDevicePlatform.WEB -> R.drawable.ic_device_browser
         FfiDevicePlatform.ANDROID -> R.drawable.ic_device_phone
         FfiDevicePlatform.ANDROID_AUTO -> R.drawable.ic_device_car
     }
-    val name = fitted(context, snapshot.deviceName, roomDp - WIDGET_DEVICE_DP, 12f)
-    Spacer(GlanceModifier.width(8.dp))
+    // The name gives way, never its number or a word of the sentence.
+    val names = (LONGEST_NAME downTo SHORTEST_NAME).asSequence().map { shortName(snapshot.deviceName, it) }
+    val line = names.map(::says).firstOrNull { textWidthDp(context, it, 12f) <= roomDp - WIDGET_MARKS_DP }
+        ?: says(shortName(snapshot.deviceName))
     Row(
-        modifier = GlanceModifier
-            .cornerRadius(99.dp)
-            .background(ColorProvider(WidgetLeafSurface))
-            .padding(horizontal = 8.dp, vertical = 2.dp)
-            .semantics { contentDescription = whole },
+        modifier = GlanceModifier.fillMaxWidth().semantics { contentDescription = says(snapshot.deviceName) },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Image(provider = ImageProvider(icon), contentDescription = null, modifier = GlanceModifier.size(14.dp))
-        Spacer(GlanceModifier.width(4.dp))
+        Spacer(GlanceModifier.width(6.dp))
+        Image(ImageProvider(R.drawable.ic_widget_bars), contentDescription = null, modifier = GlanceModifier.size(12.dp))
+        Spacer(GlanceModifier.width(6.dp))
         Text(
-            text = name,
+            text = line,
             style = TextStyle(color = ColorProvider(WidgetLeafText), fontSize = 12.sp, fontWeight = FontWeight.Medium),
             maxLines = 1,
         )
     }
-}
-
-/** The widget cannot cut a text by itself without taking the room of the title. */
-internal fun fitted(context: Context, text: String, roomDp: Int, sizeSp: Float): String {
-    val clean = text.trim()
-    if (textWidthDp(context, clean, sizeSp) <= roomDp) return clean
-    var end = clean.length
-    while (end > 1 && textWidthDp(context, clean.take(end).trimEnd() + "…", sizeSp) > roomDp) {
-        end = clean.offsetByCodePoints(end, -1)
-    }
-    return clean.take(end).trimEnd() + "…"
 }
 
 /** The word of the one button, or null where two circles stand: beside Drop there is no room for a word. */
@@ -591,7 +581,8 @@ private fun WidgetPlayButton(
     Box(
         modifier = button.width(38.dp).run {
             when {
-                failure == null -> clickable(actionRunCallback<WidgetPlayPauseAction>())
+                failure == null ->
+                    clickable(actionRunCallback<WidgetPlayPauseAction>(actionParametersOf(WidgetSong.PLAYING to pause)))
                 stuck -> this
                 // Going online happens in the app.
                 else -> clickable(openAction)

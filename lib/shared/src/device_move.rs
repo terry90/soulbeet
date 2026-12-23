@@ -1,7 +1,6 @@
 //! A move of the music from one device to another: what the devices tell each other about it, and
 //! what the device that asked for it may say.
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde::{Deserialize, Serialize};
@@ -12,6 +11,9 @@ use crate::client::{ConnectDevice, PlaybackSnapshot};
 pub const MOVE_ANSWER_MS: u64 = 10_000;
 /// A move is shown at least this long, a flash cannot be read.
 pub const MOVE_SHOWN_MS: u64 = 500;
+
+/// The most songs of a queue that travel in a state. What lies around them stays on its device.
+pub const MAX_QUEUE_SONG_IDS: usize = 500;
 
 /// What a device says about the music that was last sent to it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +64,68 @@ pub fn song_of(snapshot: &PlaybackSnapshot) -> Option<&str> {
         .filter(|id| !id.trim().is_empty())
 }
 
+/// The whole queue of a device is in its state, and not only a part of a longer one.
+fn has_whole_queue(snapshot: &PlaybackSnapshot) -> bool {
+    snapshot.queue_window_start == 0 && snapshot.queue_song_ids.len() < MAX_QUEUE_SONG_IDS
+}
+
+/// Nobody has chosen anything between these two states of a device that is paused.
+pub fn is_same_rest(one: &PlaybackSnapshot, other: &PlaybackSnapshot) -> bool {
+    !one.is_playing
+        && !other.is_playing
+        && song_of(one) == song_of(other)
+        && one.queue_index == other.queue_index
+        && one.queue_song_ids == other.queue_song_ids
+}
+
+/// Music that has left a device. Once it has arrived elsewhere, what is left behind is no music of
+/// that device any more, and nobody is asked before it is replaced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Leaving {
+    pub from: String,
+    pub to: String,
+    song_id: String,
+    queue: Vec<String>,
+    playing: bool,
+}
+
+impl Leaving {
+    /// `None` when `sent` is only a part of a longer queue.
+    pub fn new(from: &str, to: &str, sent: &PlaybackSnapshot) -> Option<Self> {
+        let song_id = song_of(sent).filter(|_| has_whole_queue(sent))?.to_string();
+        let queue = sent.queue_song_ids.clone();
+        Some(Self { from: from.into(), to: to.into(), song_id, queue, playing: sent.is_playing })
+    }
+
+    /// `held` is the music that left.
+    pub fn is_all_of(&self, held: &PlaybackSnapshot) -> bool {
+        song_of(held) == Some(self.song_id.as_str()) && held.queue_song_ids == self.queue
+    }
+
+    /// `said` came from the destination itself.
+    pub fn has_arrived(&self, said: &PlaybackSnapshot) -> bool {
+        song_of(said) == Some(self.song_id.as_str())
+            && match &said.receipt {
+                Some(receipt) => receipt.settled,
+                None => said.is_playing == self.playing,
+            }
+    }
+}
+
+/// What this device holds itself. The server knows whether that was moved away, but it hears a
+/// little later than this device when somebody has chosen other music here.
+pub fn own_as_listed(
+    own: PlaybackSnapshot,
+    here: &str,
+    devices: &[ConnectDevice],
+) -> PlaybackSnapshot {
+    let listed = devices.iter().find(|device| device.device_id == here);
+    let moved_away = listed
+        .and_then(|device| device.snapshot.as_ref())
+        .is_some_and(|listed| listed.moved_away && is_same_rest(&own, listed));
+    PlaybackSnapshot { moved_away, ..own }
+}
+
 /// The other end of a move.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MoveEnd {
@@ -77,14 +141,16 @@ pub enum MovePhase {
     Unanswered,
 }
 
-/// What the list of devices says about a move.
+/// What a state or a list of devices says about an open move.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MoveInList {
+pub enum MoveAnswer {
     /// The other device said itself that it has the music.
     Confirmed,
     Open,
     /// The other device is not there.
     Gone,
+    /// The other device took other music that somebody else sent later. Nothing is left to decide.
+    Overtaken,
 }
 
 /// A move as the device that asked for it sees it.
@@ -101,9 +167,13 @@ pub struct DeviceMove {
     pub playing: bool,
     pub position_ms: u64,
     pub phase: MovePhase,
-    asked_at_ms: u64,
+    pub asked_at_ms: u64,
     /// The attempts before this one, for the same song to the same device.
-    earlier: Vec<String>,
+    pub earlier: Vec<String>,
+    /// The server has passed it on. What the other device says about moves before that is old.
+    pub passed_on: bool,
+    /// The move of another client to the same device, after this one.
+    pub later: Option<String>,
 }
 
 impl DeviceMove {
@@ -126,6 +196,8 @@ impl DeviceMove {
             phase: MovePhase::Moving,
             asked_at_ms: now_ms,
             earlier: Vec::new(),
+            passed_on: false,
+            later: None,
         }
     }
 
@@ -133,7 +205,15 @@ impl DeviceMove {
     pub fn again(self, id: String, now_ms: u64) -> Self {
         let mut earlier = self.earlier;
         earlier.push(self.id);
-        Self { id, earlier, phase: MovePhase::Moving, asked_at_ms: now_ms, ..self }
+        Self {
+            id,
+            earlier,
+            phase: MovePhase::Moving,
+            asked_at_ms: now_ms,
+            passed_on: false,
+            later: None,
+            ..self
+        }
     }
 
     pub fn is_moving(&self) -> bool {
@@ -144,38 +224,54 @@ impl DeviceMove {
         self.to.as_ref().is_some_and(|end| end.device_id == device_id)
     }
 
-    fn is_answered_by(&self, receipt: &MoveReceipt) -> bool {
-        receipt.settled && (receipt.move_id == self.id || self.earlier.contains(&receipt.move_id))
+    fn holds(&self, said: &PlaybackSnapshot) -> bool {
+        self.song_id.is_some() && song_of(said) == self.song_id.as_deref()
+    }
+
+    /// The first receipt of this move is the one the server writes when it passes the music on.
+    fn read(&mut self, said: &PlaybackSnapshot, receipt: &MoveReceipt) -> MoveAnswer {
+        if receipt.move_id == self.id || self.earlier.contains(&receipt.move_id) {
+            self.passed_on = true;
+            return if receipt.settled { MoveAnswer::Confirmed } else { MoveAnswer::Open };
+        }
+        if !receipt.settled {
+            if self.passed_on {
+                self.later = Some(receipt.move_id.clone());
+            }
+            return MoveAnswer::Open;
+        }
+        match &self.later {
+            // Two clients sent the same song there, or one of them wins.
+            Some(later) if *later == receipt.move_id && self.holds(said) => MoveAnswer::Confirmed,
+            Some(later) if *later == receipt.move_id => MoveAnswer::Overtaken,
+            _ => MoveAnswer::Open,
+        }
     }
 
     /// `said` came from the device itself just now, not from a list. A device that knows about
     /// receipts is taken at its word, for an older one the song that was sent has to be there.
-    pub fn confirmed_by(&self, device_id: &str, said: &PlaybackSnapshot) -> bool {
-        self.goes_to(device_id)
-            && match &said.receipt {
-                Some(receipt) => self.is_answered_by(receipt),
-                None => {
-                    self.song_id.is_some()
-                        && song_of(said) == self.song_id.as_deref()
-                        && said.is_playing == self.playing
-                }
-            }
+    pub fn heard(&mut self, device_id: &str, said: &PlaybackSnapshot) -> MoveAnswer {
+        if !self.goes_to(device_id) {
+            return MoveAnswer::Open;
+        }
+        match &said.receipt {
+            Some(receipt) => self.read(said, receipt),
+            None if self.holds(said) && said.is_playing == self.playing => MoveAnswer::Confirmed,
+            None => MoveAnswer::Open,
+        }
     }
 
     /// A list only repeats what the server believes. What counts in it is a receipt, which nobody
-    /// but the device writes.
-    pub fn in_list(&self, devices: &[ConnectDevice]) -> MoveInList {
+    /// but the device settles.
+    pub fn listed(&mut self, devices: &[ConnectDevice]) -> MoveAnswer {
         let Some(to) = &self.to else {
-            return MoveInList::Open;
+            return MoveAnswer::Open;
         };
         let Some(device) = devices.iter().find(|device| device.device_id == to.device_id) else {
-            return MoveInList::Gone;
+            return MoveAnswer::Gone;
         };
-        let receipt = device.snapshot.as_ref().and_then(|snapshot| snapshot.receipt.as_ref());
-        match receipt {
-            Some(receipt) if self.is_answered_by(receipt) => MoveInList::Confirmed,
-            _ => MoveInList::Open,
-        }
+        let said = device.snapshot.as_ref().and_then(|said| Some((said, said.receipt.as_ref()?)));
+        said.map_or(MoveAnswer::Open, |(said, receipt)| self.read(said, receipt))
     }
 
     /// How long the listener still waits for the answer.
@@ -259,7 +355,7 @@ impl MoveArrivals {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MusicThere {
     Nothing,
-    /// The song that would move is there already.
+    /// The song that would move is there already, in a queue that the listener does not lose.
     Same { playing: bool },
     Own { title: Option<String>, playing: bool },
 }
@@ -270,9 +366,14 @@ impl MusicThere {
     }
 
     pub fn in_state(snapshot: &PlaybackSnapshot, moving_song: Option<&str>) -> Self {
+        if snapshot.moved_away {
+            return Self::Nothing;
+        }
         let playing = snapshot.is_heard();
         match song_of(snapshot) {
-            Some(song) if Some(song) == moving_song => Self::Same { playing },
+            Some(song) if Some(song) == moving_song && has_whole_queue(snapshot) => {
+                Self::Same { playing }
+            }
             Some(_) => Self::Own { title: title_there(snapshot), playing },
             None if snapshot.queue_song_ids.is_empty() => Self::Nothing,
             None => Self::Own { title: None, playing },
@@ -326,26 +427,41 @@ pub fn on_device_tap(
     }
 }
 
-/// The number behind the name of a device when another one before it has the same name, in the
-/// order of `names`: none, 2, 3.
-pub fn numbers_of_equal_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<Option<usize>> {
-    let mut seen: HashMap<String, usize> = HashMap::new();
-    names
-        .into_iter()
-        .map(|name| {
-            let count = seen.entry(name.trim().to_lowercase()).or_default();
-            *count += 1;
-            (*count > 1).then_some(*count)
-        })
-        .collect()
+/// Another device that this client met. It stays known when it leaves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownDevice {
+    pub id: String,
+    pub name: String,
+    /// Behind the name if another device had it first. It is not given to anybody else.
+    pub number: Option<usize>,
+}
+
+/// Takes over who is new and who has another name by now.
+pub fn meet(known: &mut Vec<KnownDevice>, online: &[ConnectDevice], here: &str) {
+    let same = |one: &str, other: &str| one.trim().to_lowercase() == other.trim().to_lowercase();
+    for device in online.iter().filter(|device| device.device_id != here) {
+        let at = known.iter().position(|met| met.id == device.device_id);
+        let number = match at {
+            Some(at) if same(&known[at].name, &device.name) => known[at].number,
+            _ => {
+                let others = known.iter().filter(|met| met.id != device.device_id && same(&met.name, &device.name));
+                others.map(|met| met.number.unwrap_or(1) + 1).max()
+            }
+        };
+        let met = KnownDevice { id: device.device_id.clone(), name: device.name.trim().into(), number };
+        match at {
+            Some(at) => known[at] = met,
+            None => known.push(met),
+        }
+    }
 }
 
 /// The devices in the order in which this client met them, so that a row never moves under a
-/// finger and a number never changes its owner. `known` is what was shown before.
-pub fn in_order_of_arrival<'a>(known: &[String], online: &'a [ConnectDevice]) -> Vec<&'a ConnectDevice> {
+/// finger.
+pub fn in_order_of_arrival<'a>(known: &[KnownDevice], online: &'a [ConnectDevice]) -> Vec<&'a ConnectDevice> {
     let mut devices: Vec<&ConnectDevice> = online.iter().collect();
     devices.sort_by_key(|device| {
-        known.iter().position(|id| *id == device.device_id).unwrap_or(usize::MAX)
+        known.iter().position(|met| met.id == device.device_id).unwrap_or(usize::MAX)
     });
     devices
 }
@@ -384,6 +500,7 @@ mod tests {
         for said in [
             r#","receipt":{"move_id":"m1","settled":true}"#,
             r#","receipt":{"move_id":"m1","settled":false}"#,
+            r#","moved_away":true"#,
             "",
         ] {
             same_again::<ConnectClientMessage>(&format!(
@@ -435,7 +552,7 @@ mod tests {
             PlaybackUpdated { device_id: String, snapshot: OldSnapshot },
         }
         let song = || OldSnapshot { song_id: Some("s1".into()), is_playing: true, position_ms: 104_000 };
-        let receipt = r#","receipt":{"move_id":"m1","settled":true}"#;
+        let receipt = r#","receipt":{"move_id":"m1","settled":true},"moved_away":true"#;
 
         // An older server.
         let sent = format!(
@@ -489,6 +606,14 @@ mod tests {
         PlaybackSnapshot { receipt: Some(MoveReceipt { move_id: id.into(), settled }), ..snapshot }
     }
 
+    fn moved_away(snapshot: PlaybackSnapshot) -> PlaybackSnapshot {
+        PlaybackSnapshot { moved_away: true, ..snapshot }
+    }
+
+    fn long(songs: usize, snapshot: PlaybackSnapshot) -> PlaybackSnapshot {
+        PlaybackSnapshot { queue_song_ids: vec!["s1".into(); songs], ..snapshot }
+    }
+
     fn device(id: &str, snapshot: Option<PlaybackSnapshot>) -> ConnectDevice {
         ConnectDevice {
             device_id: id.into(),
@@ -507,7 +632,7 @@ mod tests {
 
     #[test]
     fn only_the_device_itself_confirms_a_move() {
-        let asked = to_kitchen(&playing("s1"));
+        let mut asked = to_kitchen(&playing("s1"));
         for (said, confirmed) in [
             // A device that knows about receipts.
             (answers("m2", true, playing("s1")), true),
@@ -521,30 +646,54 @@ mod tests {
             (playing("s2"), false),
             (empty(), false),
         ] {
-            assert_eq!(asked.confirmed_by("kitchen", &said), confirmed, "{said:?}");
-            assert!(!asked.confirmed_by("living", &said), "another device says nothing about it");
+            let answer = if confirmed { MoveAnswer::Confirmed } else { MoveAnswer::Open };
+            assert_eq!(asked.heard("kitchen", &said), answer, "{said:?}");
+            assert_eq!(asked.heard("living", &said), MoveAnswer::Open, "says nothing about it");
         }
-        let asked = to_kitchen(&paused("s1"));
-        assert!(asked.confirmed_by("kitchen", &paused("s1")), "a paused song is held there");
-        assert!(!asked.confirmed_by("kitchen", &playing("s1")), "and does not start by itself");
-        assert!(asked.confirmed_by("kitchen", &answers("m2", true, paused("s1"))));
+        let mut asked = to_kitchen(&paused("s1"));
+        for (said, answer) in [
+            (paused("s1"), MoveAnswer::Confirmed),
+            (playing("s1"), MoveAnswer::Open),
+            (answers("m2", true, paused("s1")), MoveAnswer::Confirmed),
+        ] {
+            assert_eq!(asked.heard("kitchen", &said), answer, "{said:?}");
+        }
     }
 
     #[test]
     fn a_list_of_devices_proves_nothing_but_a_receipt() {
-        let asked = to_kitchen(&playing("s1"));
-        for (kitchen, state) in [
-            (Some(playing("s1")), MoveInList::Open),
-            (Some(answers("m2", false, playing("s1"))), MoveInList::Open),
-            (Some(answers("m1", true, playing("s1"))), MoveInList::Open),
-            (Some(answers("m2", true, playing("s1"))), MoveInList::Confirmed),
-            (None, MoveInList::Open),
+        let mut asked = to_kitchen(&playing("s1"));
+        for (kitchen, answer) in [
+            (Some(playing("s1")), MoveAnswer::Open),
+            (Some(answers("m2", false, playing("s1"))), MoveAnswer::Open),
+            (Some(answers("m1", true, playing("s1"))), MoveAnswer::Open),
+            (Some(answers("m2", true, playing("s1"))), MoveAnswer::Confirmed),
+            (None, MoveAnswer::Open),
         ] {
             let list = [device("browser", None), device("kitchen", kitchen.clone())];
-            assert_eq!(asked.in_list(&list), state, "{kitchen:?}");
+            assert_eq!(asked.listed(&list), answer, "{kitchen:?}");
         }
-        assert_eq!(asked.in_list(&[device("browser", None)]), MoveInList::Gone);
-        assert_eq!(asked.in_list(&[]), MoveInList::Gone);
+        assert_eq!(asked.listed(&[device("browser", None)]), MoveAnswer::Gone);
+        assert_eq!(asked.listed(&[]), MoveAnswer::Gone);
+    }
+
+    /// The phone sends its music to the kitchen a moment after this device did.
+    #[test]
+    fn two_clients_that_choose_one_device_agree_about_the_end() {
+        for (song, end) in [("s1", MoveAnswer::Confirmed), ("s9", MoveAnswer::Overtaken)] {
+            let mut asked = to_kitchen(&playing("s1"));
+            // The kitchen has not read the move yet, and repeats its answer to an older one.
+            for old in [answers("m0", false, paused("s8")), answers("m0", true, playing("s8"))] {
+                assert_eq!(asked.heard("kitchen", &old), MoveAnswer::Open);
+            }
+            let list = |said| [device("kitchen", Some(said))];
+            assert_eq!(asked.listed(&list(answers("m2", false, playing("s1")))), MoveAnswer::Open);
+            assert_eq!(asked.heard("kitchen", &answers("m0", true, playing("s8"))), MoveAnswer::Open);
+            assert_eq!(asked.listed(&list(answers("p1", false, playing(song)))), MoveAnswer::Open);
+            let theirs = answers("p1", true, playing(song));
+            assert_eq!(asked.clone().listed(&list(theirs.clone())), end, "{song}");
+            assert_eq!(asked.heard("kitchen", &theirs), end, "{song}");
+        }
     }
 
     #[test]
@@ -555,19 +704,21 @@ mod tests {
         assert_eq!((asked.shown_for(11_000), asked.answer_due_in(11_000)), (0, 0));
         asked.phase = MovePhase::Unanswered;
         assert_eq!(asked.shown_for(1_000), 0);
-        assert!(asked.confirmed_by("kitchen", &answers("m2", true, playing("s1"))), "late");
+        let late = answers("m2", true, playing("s1"));
+        assert_eq!(asked.heard("kitchen", &late), MoveAnswer::Confirmed);
     }
 
     #[test]
     fn a_second_try_is_a_new_move_of_the_same_music() {
         let mut first = to_kitchen(&playing("s1"));
         first.phase = MovePhase::Unanswered;
-        let second = first.clone().again("m3".into(), 20_000);
+        let mut second = first.clone().again("m3".into(), 20_000);
         assert!(second.is_moving() && second.playing, "it still plays there, although it is paused here");
         assert_eq!((second.song_id.as_deref(), second.position_ms), (Some("s1"), 104_000));
         assert_eq!(second.answer_due_in(20_000), MOVE_ANSWER_MS);
         for (id, confirmed) in [("m3", true), ("m2", true), ("m1", false)] {
-            assert_eq!(second.confirmed_by("kitchen", &answers(id, true, playing("s1"))), confirmed, "{id}");
+            let answer = second.heard("kitchen", &answers(id, true, playing("s1")));
+            assert_eq!(answer == MoveAnswer::Confirmed, confirmed, "{id}");
         }
     }
 
@@ -624,6 +775,10 @@ mod tests {
             (Some(paused("s9")), Some("s1"), DeviceTap::Ask),
             (Some(playing("s9")), Some("s1"), DeviceTap::Ask),
             (Some(queue_only), Some("s7"), DeviceTap::Ask),
+            (Some(moved_away(paused("s9"))), Some("s1"), DeviceTap::Move),
+            (Some(long(500, paused("s1"))), Some("s1"), DeviceTap::Ask),
+            (Some(long(499, paused("s1"))), Some("s1"), DeviceTap::Move),
+            (Some(PlaybackSnapshot { queue_window_start: 3, ..paused("s1") }), Some("s1"), DeviceTap::Ask),
             (Some(paused("s9")), None, DeviceTap::Control),
             (None, None, DeviceTap::Control),
         ] {
@@ -631,6 +786,36 @@ mod tests {
             assert_eq!(on_device_tap("kitchen", &list, moving), does, "{kitchen:?} {moving:?}");
         }
         assert_eq!(on_device_tap("kitchen", &[], Some("s1")), DeviceTap::Nothing);
+    }
+
+    /// Between a choice here and the list that tells about it, the older list is wrong.
+    #[test]
+    fn music_that_was_moved_away_is_not_the_music_of_this_device() {
+        let list = [device("here", Some(moved_away(paused("s1")))), device("kitchen", None)];
+        for (own, moved) in [
+            (paused("s1"), true),
+            (PlaybackSnapshot { position_ms: 7, ..paused("s1") }, true),
+            (playing("s1"), false),
+            (paused("s2"), false),
+            (PlaybackSnapshot { queue_song_ids: vec!["s1".into()], ..paused("s1") }, false),
+            (PlaybackSnapshot { queue_index: 1, ..paused("s1") }, false),
+        ] {
+            assert_eq!(own_as_listed(own.clone(), "here", &list).moved_away, moved, "{own:?}");
+            assert!(!own_as_listed(own.clone(), "kitchen", &list).moved_away);
+            assert!(!own_as_listed(moved_away(own), "gone", &list).moved_away);
+        }
+    }
+
+    #[test]
+    fn music_that_is_moved_starts_exactly_where_it_was_paused() {
+        // The clock of this device is 30 s ahead of the one that sent the music.
+        let (sent, now) = (playing("s1"), 1_700_000_030_500);
+        assert_eq!(sent.starts_at_ms(Some("m1"), now), 104_000);
+        assert_eq!(sent.starts_at_ms(None, now), 134_000, "an older source has not paused first");
+        let undated = PlaybackSnapshot { updated_at_ms: 0, updated_at_unix: 0, ..sent.clone() };
+        assert_eq!(undated.starts_at_ms(None, now), 104_000);
+        let beyond = PlaybackSnapshot { position_ms: 900_000, is_playing: false, ..sent };
+        assert_eq!(beyond.starts_at_ms(None, now), beyond.duration_ms);
     }
 
     #[test]
@@ -646,13 +831,12 @@ mod tests {
     }
 
     #[test]
-    fn equal_names_get_numbers_and_rows_keep_their_place() {
-        let names = ["Firefox", "Kitchen", "firefox ", "Firefox", "Kitchen"];
-        assert_eq!(numbers_of_equal_names(names), [None, None, Some(2), Some(3), Some(2)]);
-
+    fn rows_keep_their_place() {
         let ids = |known: &[&str], online: &[&str]| {
-            let known: Vec<String> = known.iter().map(|id| id.to_string()).collect();
-            let online: Vec<ConnectDevice> = online.iter().map(|id| device(id, None)).collect();
+            let named = |ids: &[&str]| ids.iter().map(|id| device(id, None)).collect::<Vec<_>>();
+            let mut met = Vec::new();
+            meet(&mut met, &named(known), "here");
+            let (known, online) = (met, named(online));
             in_order_of_arrival(&known, &online)
                 .iter()
                 .map(|device| device.device_id.clone())
@@ -660,5 +844,22 @@ mod tests {
         };
         assert_eq!(ids(&[], &["a", "b"]), ["a", "b"]);
         assert_eq!(ids(&["c", "b"], &["a", "b", "c", "d"]), ["c", "b", "a", "d"]);
+    }
+
+    #[test]
+    fn a_number_stays_with_its_device_also_when_the_first_of_that_name_leaves() {
+        let named = |id: &str, name: &str| ConnectDevice { name: name.into(), ..device(id, None) };
+        let numbers = |known: &[KnownDevice]| {
+            known.iter().map(|met| (met.id.clone(), met.number)).collect::<Vec<_>>()
+        };
+        let mut known = Vec::new();
+        meet(&mut known, &[named("here", "Kitchen"), named("a", "Kitchen"), named("b", " kitchen")], "here");
+        assert_eq!(numbers(&known), [("a".into(), None), ("b".into(), Some(2))]);
+        meet(&mut known, &[named("b", "Kitchen")], "here");
+        meet(&mut known, &[named("c", "Kitchen"), named("a", "Attic")], "here");
+        assert_eq!(numbers(&known), [("a".into(), None), ("b".into(), Some(2)), ("c".into(), Some(3))]);
+        assert_eq!(known[0].name, "Attic");
+        meet(&mut known, &[named("a", "Kitchen")], "here");
+        assert_eq!(known[0].number, Some(4), "somebody else could mean the first one by now");
     }
 }

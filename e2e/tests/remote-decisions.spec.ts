@@ -136,6 +136,8 @@ class Room {
   joins = 0;
   /** How long the room waits for what this window plays. */
   lag = 0;
+  /** The connection breaks right after the next message of this kind. */
+  cutAfter: string | undefined;
   private isCut = false;
   private socket: WebSocketRoute | undefined;
 
@@ -152,6 +154,10 @@ class Room {
         if (['transfer_to', 'claim_active'].includes(sent.type)) this.moves.push(sent.type);
         if (sent.type === 'update_state' && this.lag > 0) setTimeout(() => server.send(message), this.lag);
         else server.send(message);
+        if (sent.type === this.cutAfter) {
+          this.cutAfter = undefined;
+          void this.cut();
+        }
       });
       server.onMessage((message) => {
         const { command } = JSON.parse(message.toString()) as { command?: Command };
@@ -185,7 +191,7 @@ const row = (page: Page, name: string | RegExp) => devices(page).getByRole('list
 
 /** Opens Devices from the player. */
 async function openDevices(page: Page) {
-  await page.getByRole('button', { name: 'Connect devices' }).click();
+  await page.getByRole('button', { name: 'Devices', exact: true }).click();
   await expect(devices(page)).toBeVisible();
 }
 
@@ -458,18 +464,64 @@ test('the music comes to this window and goes back with one message each, and ne
     await expect(devices(page).getByText('Playing on this browser').last()).toBeVisible();
     expect(room.moves).toEqual(['claim_active']);
 
-    // The other window still holds the same song, so nothing is asked.
-    await page.waitForTimeout(600);
+    // The music was moved away from the other window, so nothing is asked, whatever plays by now.
+    await expect(row(page, 'Another browser')).toContainText('Nothing playing');
+    await page.keyboard.press('Escape');
+    await inPlayer(page, 'Next track').click();
+    await expect(player(page)).toContainText('Song 2');
+    await openDevices(page);
+    await expect(row(page, 'Another browser')).toContainText('Nothing playing');
     await row(page, 'Another browser').dblclick();
     await expect(strip(page)).toHaveText(/^Playing on /);
     await expect(inPlayer(there, 'Pause')).toBeVisible();
+    await expect(player(there)).toContainText('Song 2');
     await expect(strip(there)).toHaveCount(0);
     await onlyHeardIn(there, page);
     expect(room.moves).toEqual(['claim_active', 'transfer_to']);
     expect(roomThere.moves).toEqual([]);
     await page.keyboard.press('Escape');
     await expect(devices(page)).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Connect devices' })).toBeFocused();
+    await expect(page.getByRole('button', { name: 'Devices', exact: true })).toBeFocused();
+  } finally {
+    await kitchen.close();
+  }
+});
+
+test('Devices works with the keyboard alone, closes with a click beside it, and leaves the player of a phone open', async ({ baseURL, browser, context, page }) => {
+  const { kitchen, there } = await openTwoWindows(browser, context, page, baseURL!);
+  const button = page.getByRole('button', { name: 'Devices', exact: true }).filter({ visible: true });
+  try {
+    await strip(page).focus();
+    await page.keyboard.press('Enter');
+    await expect(devices(page)).toBeVisible();
+    await expect(async () => {
+      await page.keyboard.press('Tab');
+      await expect(row(page, 'This browser')).toBeFocused({ timeout: 100 });
+    }).toPass({ intervals: [0], timeout: 5_000 });
+    await page.keyboard.press('Enter');
+    await onlyHeardIn(page, there);
+    await expect(row(page, 'Another browser')).toBeFocused();
+    await devices(page).getByRole('button', { name: 'Rename this device' }).press('Enter');
+    await page.keyboard.press('Escape');
+    await expect(devices(page).getByRole('button', { name: 'Rename this device' })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(devices(page)).toHaveCount(0);
+    await expect(button, 'the line that opened it is gone').toBeFocused();
+
+    await openDevices(page);
+    await page.mouse.click(300, 300);
+    await expect(devices(page)).toHaveCount(0);
+
+    await page.setViewportSize({ width: 390, height: 664 });
+    await page.getByRole('button', { name: 'Expand Now Playing' }).filter({ visible: true }).first().click();
+    const nowPlaying = page.getByRole('dialog', { name: 'Now Playing' });
+    await nowPlaying.getByRole('button', { name: 'Devices', exact: true }).click();
+    await expect(devices(page)).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(devices(page)).toHaveCount(0);
+    await expect(nowPlaying).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(nowPlaying).toHaveCount(0);
   } finally {
     await kitchen.close();
   }
@@ -478,10 +530,13 @@ test('the music comes to this window and goes back with one message each, and ne
 test('a window with music of its own is asked about first', async ({ baseURL, browser, context, page }) => {
   const { kitchen, room, there } = await openTwoWindows(browser, context, page, baseURL!);
   try {
-    await openDevices(page);
-    await row(page, 'This browser').click();
-    await page.keyboard.press('Escape');
     await page.goto('/library?tab=tracks');
+    await expect(strip(page)).toHaveText(/^Playing on /);
+    await openDevices(page);
+    await devices(page).getByRole('button', { name: 'More for This browser' }).click();
+    await page.getByRole('menuitem', { name: /^Stop controlling / }).click();
+    await expect(strip(page)).toHaveCount(0);
+    await page.keyboard.press('Escape');
     await page.getByRole('main').getByText('Song 5', { exact: true }).click();
     await expect(player(page)).toContainText('Song 5');
     await openDevices(page);
@@ -492,7 +547,7 @@ test('a window with music of its own is asked about first', async ({ baseURL, br
     await expect(devices(page).getByText('What should play there?')).toBeVisible();
     expect(await devices(page).getByRole('heading', { name: 'Devices' }).boundingBox(), 'nothing moves').toEqual(before);
     await page.waitForTimeout(1_000);
-    expect(room.moves, 'the first tap changes nothing').toEqual(['claim_active']);
+    expect(room.moves, 'the first tap changes nothing').toEqual([]);
     await onlyHeardIn(page, there);
 
     await devices(page).getByRole('button', { name: /^Song 5 / }).click();
@@ -500,7 +555,31 @@ test('a window with music of its own is asked about first', async ({ baseURL, br
     await expect(strip(there)).toHaveCount(0);
     await expect(player(there)).toContainText('Song 5');
     await onlyHeardIn(there, page);
+    expect(room.moves).toEqual(['transfer_to']);
+  } finally {
+    await kitchen.close();
+  }
+});
+
+test('an answer that comes after a break of the connection still brings the controls, and nothing plays twice', async ({ baseURL, browser, context, page }) => {
+  const { kitchen, room, there } = await openTwoWindows(browser, context, page, baseURL!);
+  try {
+    await openDevices(page);
+    await row(page, 'This browser').click();
+    await expect(inPlayer(page, 'Pause')).toBeVisible();
+    await expect(strip(page)).toHaveCount(0);
+    await page.waitForTimeout(600);
+    room.cutAfter = 'transfer_to';
+    await row(page, 'Another browser').click();
+    await expect(inPlayer(there, 'Pause')).toBeVisible();
+    await expect(strip(page)).toHaveText(/^Moving to /);
+    await onlyHeardIn(there, page);
+
+    room.mend();
+    await expect(strip(page)).toHaveText(/^Playing on /, { timeout: 30_000 });
+    await onlyHeardIn(there, page);
     expect(room.moves).toEqual(['claim_active', 'transfer_to']);
+    expect(room.commands).toEqual([]);
   } finally {
     await kitchen.close();
   }
@@ -523,7 +602,10 @@ test('without an answer the music waits here and says so, and starts only when t
     for (const window of [there, page]) expect(await isHeard(window), 'nothing starts by itself').toBe(false);
     await expect(player(page)).toContainText('Song 1');
 
-    await devices(page).getByRole('button', { name: 'Play here', exact: true }).click();
+    const here = devices(page).getByRole('button', { name: 'Play here', exact: true });
+    const [icon, words] = [await here.locator('svg').boundingBox(), await here.getByText('Play here').boundingBox()];
+    expect(words!.x - icon!.x - icon!.width, 'the triangle stands beside its word').toBeCloseTo(8, 0);
+    await here.click();
     await expect(strip(page)).toHaveCount(0);
     await onlyHeardIn(page, there);
     expect(room.moves).toEqual(['claim_active', 'transfer_to']);

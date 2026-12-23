@@ -4,17 +4,17 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 use shared::client::{ConnectDevice, DevicePlatform, PlaybackSnapshot};
-use shared::device_move::{in_order_of_arrival, title_there, DeviceMove, MusicThere};
+use shared::device_move::{in_order_of_arrival, title_there, KnownDevice, MusicThere};
 use soulbeet_i18n::{use_i18n, Translator};
 
 use super::device_words::{
-    looks_for, moves_to, plays_on, short_name, DeviceNames, Elsewhere, MusicPlace, PlaceMark, Shown, ThisDevice,
+    looks_for, moves_to, name_and_number, plays_on, short_name, DeviceNames, Elsewhere, MusicPlace, PlaceMark, Shown, ThisDevice,
 };
 use super::menu::{StudioMenuButton, StudioMenuItem};
 use super::player_bar::{ConnectEqBars, ConnectHubStatus, DevicePlatformIcon};
 use super::CoverImage;
 use crate::components::simple::{
-    use_press_place, Button, ButtonShape, ButtonSize, ButtonVariant, FieldLook, TextInput,
+    use_press_place, Button, ButtonShape, ButtonSize, ButtonVariant, FieldLook, PressPlace, TextInput,
 };
 use crate::{
     gives_way, use_player, DeviceAct, DeviceMoves, IconAlertTriangle, IconCheck, IconChevronDown,
@@ -41,32 +41,39 @@ struct Row {
     name: String,
     own: bool,
     platform: DevicePlatform,
-    /// `None` when the device is no longer there.
-    held: Option<Held>,
-}
-
-#[derive(Clone, PartialEq)]
-struct Held {
+    presence: Presence,
+    /// What it held when it was heard last.
     snapshot: Option<PlaybackSnapshot>,
     music: MusicThere,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Presence {
+    There,
+    Gone,
+    /// This app itself has no connection, which says nothing about the device.
+    Unknown,
+}
+
 impl Row {
+    fn is_there(&self) -> bool {
+        self.presence == Presence::There
+    }
+
     /// Its own music, which only the listener may replace.
     fn own_music(&self) -> Option<&PlaybackSnapshot> {
-        let held = self.held.as_ref()?;
-        held.snapshot.as_ref().filter(|_| matches!(held.music, MusicThere::Own { .. }))
+        self.snapshot.as_ref().filter(|_| matches!(self.music, MusicThere::Own { .. }))
     }
 
     fn state(&self, t: Translator, this: ThisDevice, own_name: &str) -> String {
         if self.own {
             return own_name.to_string();
         }
-        let Some(held) = &self.held else {
+        if self.presence == Presence::Gone {
             return t.player_devices_gone().to_string();
-        };
-        let title = held.snapshot.as_ref().and_then(title_there);
-        let state = match held.music {
+        }
+        let title = self.snapshot.as_ref().and_then(title_there);
+        let state = match self.music {
             MusicThere::Nothing => t.player_devices_nothing().to_string(),
             MusicThere::Same { playing } | MusicThere::Own { playing, .. } => {
                 let state = if playing { t.player_connect_playing() } else { t.player_connect_paused() };
@@ -89,7 +96,13 @@ struct Places {
 }
 
 impl Places {
-    fn update(&mut self, known: &[String], online: &[ConnectDevice], here: &ConnectDevice, in_card: &str) {
+    fn update(
+        &mut self,
+        known: &[KnownDevice],
+        online: &[ConnectDevice],
+        here: &ConnectDevice,
+        elsewhere: Option<&Elsewhere>,
+    ) {
         let first = self.order.is_empty();
         if first {
             self.order.push(here.clone());
@@ -100,51 +113,151 @@ impl Places {
                 None => self.order.push(device.clone()),
             }
         }
-        if self.in_card != in_card {
+        // It has a place too while it is away, for the moment when its control ends.
+        if let Some(there) = elsewhere.filter(|there| self.order.iter().all(|seen| seen.device_id != there.id)) {
+            let (device_id, name) = (there.id.clone(), there.name.clone());
+            self.order.push(ConnectDevice { device_id, name, platform: there.platform, snapshot: None, ..here.clone() });
+        }
+        let in_card = elsewhere.map_or(&here.device_id, |there| &there.id);
+        if self.in_card != *in_card {
             if !first {
                 let at = |id: &str| self.order.iter().position(|seen| seen.device_id == id);
                 if let (Some(before), Some(now)) = (at(&self.in_card), at(in_card)) {
                     self.order.swap(before, now);
                 }
             }
-            self.in_card = in_card.to_string();
+            self.in_card = in_card.clone();
         }
     }
 
+    /// `asked_here`: this device is in the card and needs a row for its question.
     fn rows(
         &self,
         names: &DeviceNames,
         online: &[ConnectDevice],
+        connected: bool,
         here: &str,
         moving_song: Option<&str>,
+        asked_here: bool,
     ) -> Vec<Row> {
-        (self.order.iter())
-            .filter(|device| device.device_id != self.in_card)
+        let first = self.order.iter().filter(|device| asked_here && device.device_id == here);
+        first
+            .chain(self.order.iter().filter(|device| device.device_id != self.in_card))
             .map(|device| {
                 let own = device.device_id == here;
-                let there = own || online.iter().any(|seen| seen.device_id == device.device_id);
+                let presence = match online.iter().any(|seen| seen.device_id == device.device_id) {
+                    there if there || own => Presence::There,
+                    _ if connected => Presence::Gone,
+                    _ => Presence::Unknown,
+                };
                 Row {
                     id: device.device_id.clone(),
                     name: names.of(&device.device_id, &device.name),
                     own,
                     platform: device.platform,
-                    held: there.then(|| Held {
-                        snapshot: device.snapshot.clone(),
-                        music: MusicThere::of(device, moving_song),
-                    }),
+                    presence,
+                    snapshot: device.snapshot.clone(),
+                    music: MusicThere::of(device, moving_song),
                 }
             })
             .collect()
     }
 }
 
-/// What stands in the place of the rows when no other device is there.
+/// Why no other device is there.
 #[derive(Clone, Copy, PartialEq)]
 enum NoDevices {
     Looking,
     Offline,
     Unreachable,
     None,
+}
+
+impl NoDevices {
+    fn title(self, t: Translator) -> &'static str {
+        match self {
+            Self::Looking => t.player_devices_looking(),
+            Self::Offline => t.player_devices_offline(),
+            Self::Unreachable => t.player_devices_unreachable(),
+            Self::None => t.player_devices_none(),
+        }
+    }
+
+    /// What helps, with the word of its button.
+    fn action(
+        self,
+        t: Translator,
+        on_open_status: Option<EventHandler<()>>,
+        on_go_online: Option<EventHandler<()>>,
+    ) -> Option<(&'static str, EventHandler<()>)> {
+        match self {
+            Self::Offline => on_go_online.map(|act| (t.player_go_online(), act)),
+            Self::Unreachable => on_open_status.map(|act| (t.settings_readiness_title(), act)),
+            Self::Looking | Self::None => None,
+        }
+    }
+}
+
+/// What a finger over the list aims at.
+#[derive(Clone, PartialEq)]
+struct Aim {
+    rows: Vec<String>,
+    nobody: bool,
+    asked: Option<String>,
+}
+
+impl Aim {
+    /// A place that was there before belongs to something else now.
+    fn is_other_than(&self, before: Option<&Self>) -> bool {
+        let Some(before) = before else {
+            return self.asked.is_some();
+        };
+        self.asked != before.asked
+            || !self.rows.starts_with(&before.rows)
+            || (before.nobody && self.rows.len() > before.rows.len())
+    }
+}
+
+/// The name of this device is changed in the card or in its row.
+#[derive(Clone, Copy, PartialEq)]
+struct Renaming {
+    open: Signal<bool>,
+    /// The next button that appears in the place of the field takes the focus.
+    gives_back: CopyValue<bool>,
+}
+
+impl Renaming {
+    fn start(mut self) {
+        self.gives_back.set(false);
+        self.open.set(true);
+    }
+
+    /// The listener did something else.
+    fn stop(mut self) {
+        if *self.open.peek() {
+            self.open.set(false);
+        }
+    }
+
+    fn done(mut self) {
+        self.gives_back.set(true);
+        self.open.set(false);
+    }
+
+    fn is_back(mut self, button: &MountedEvent) {
+        if *self.gives_back.peek() {
+            self.gives_back.set(false);
+            focus(Some(button.data()));
+        }
+    }
+}
+
+fn focus(target: Option<Rc<MountedData>>) {
+    if let Some(target) = target {
+        spawn(async move {
+            let _ = target.set_focus(true).await;
+        });
+    }
 }
 
 #[component]
@@ -164,13 +277,18 @@ pub fn DevicesSheet(
     on_close: EventHandler<()>,
 ) -> Element {
     let t = use_i18n();
-    let state = use_player().snapshot();
+    let player = use_player();
+    let state = player.snapshot();
     let notices = try_use_context::<Notices>();
-    let mut renaming = use_signal(|| false);
+    let renaming = Renaming { open: use_signal(|| false), gives_back: use_hook(|| CopyValue::new(false)) };
+    let mut press = use_press_place();
+    let mut aim = use_hook(|| CopyValue::new(None::<Aim>));
+    let mut words_here = use_hook(|| CopyValue::new(None::<QuestionWords>));
     let mut places = use_hook(|| CopyValue::new(Places::default()));
     let mut card = use_signal(|| None::<Rc<MountedData>>);
 
     let shown = use_hook(|| Rc::new(std::cell::Cell::new(false)));
+    let leaves_page = use_hook(|| Rc::new(std::cell::Cell::new(false)));
     let open = {
         let shown = shown.clone();
         move |_| {
@@ -182,6 +300,7 @@ pub fn DevicesSheet(
             document::eval(&format!("const id = \"{DIALOG}\";\n{script}"));
         }
     };
+    let opens_page = leaves_page.clone();
     use_drop(move || {
         moves.ask_which(None);
         if shown.get() {
@@ -191,19 +310,25 @@ pub fn DevicesSheet(
             document::eval(&format!(
                 r#"const dialog = document.getElementById("{DIALOG}");
                 if (dialog?.open) dialog.close();
-                const {{ back, held }} = window["{DIALOG}"] ?? {{}};
+                const {{ back, home, held }} = window["{DIALOG}"] ?? {{}};
                 delete window["{DIALOG}"];
                 held?.abort();
-                back?.focus({{ preventScroll: true }});"#
+                const seen = (one) => one?.isConnected && one !== document.body && one.getClientRects().length > 0;
+                const buttons = (home?.isConnected ? home : document).querySelectorAll("[data-devices-button]");
+                // The line over the player is gone once the music is here.
+                const next = seen(back) ? back : [...buttons].filter(seen).pop();
+                if (!{}) next?.focus({{ preventScroll: true }});"#,
+                leaves_page.get()
             ));
         }
     });
 
     let known = moves.known();
     let song = state.current_track.clone();
-    let moving_song = (song.as_ref().map(|track| track.id.clone()))
-        .or_else(|| state.queue.get(state.queue_index?).map(|track| track.id.clone()));
+    let moving_song = state.song_to_move();
     let has_music = moving_song.is_some();
+    // Without a connection the list is empty, and this device is in every other one.
+    let connected = !devices.is_empty() && !state.offline_only;
     let move_open = moves.open();
     let own_entry = devices.iter().find(|device| device.device_id == local_device_id);
     let here = ConnectDevice {
@@ -214,9 +339,8 @@ pub fn DevicesSheet(
         last_seen_unix: 0,
         snapshot: own_entry.and_then(|device| device.snapshot.clone()),
     };
-    let in_card = elsewhere.as_ref().map_or(&local_device_id, |there| &there.id);
-    places.write().update(&known, &devices, &here, in_card);
-    let names = DeviceNames::new(&known, &places.peek().order, &local_device_id);
+    places.write().update(&known, &devices, &here, elsewhere.as_ref());
+    let names = DeviceNames::new(&known, &devices, &local_device_id);
     let place = Shown {
         this,
         own_name: &own_name,
@@ -228,49 +352,120 @@ pub fn DevicesSheet(
     }
     .place(t, &devices);
 
-    let rows = places.peek().rows(&names, &devices, &local_device_id, moving_song.as_deref());
+    let question = moves.question();
+    // The music of another device was asked for, and this one is not in the list.
+    let asked_here = elsewhere.is_none()
+        && question.as_ref().is_some_and(|open| open.device.device_id == local_device_id);
+    let rows = places.peek().rows(&names, &devices, connected, &local_device_id, moving_song, asked_here);
+    let has_others = rows.iter().any(|row| !row.own);
     let others = devices.iter().any(|device| device.device_id != local_device_id);
-    let no_devices = (!others).then_some(match status {
+    let no_devices = (!others || !connected).then_some(match status {
         _ if state.offline_only => NoDevices::Offline,
-        _ if !devices.is_empty() => NoDevices::None,
+        _ if connected => NoDevices::None,
+        // The list comes right after the connection.
+        ConnectHubStatus::Connected if has_others => NoDevices::Looking,
         ConnectHubStatus::Connected => NoDevices::None,
         ConnectHubStatus::Connecting => NoDevices::Looking,
         ConnectHubStatus::Unavailable => NoDevices::Unreachable,
     });
-    let question = moves.question();
     let words = QuestionWords {
         this,
         song: song.as_ref().map(|track| track.title.clone()),
         cover: song.as_ref().and_then(|track| track.cover_art_url.clone()),
         elsewhere: elsewhere.clone(),
     };
+    let comes = (devices.iter())
+        .find(|device| asked_here && device.is_active && device.device_id != local_device_id)
+        .and_then(|device| Some((device, device.snapshot.as_ref()?)));
+    if let Some((device, music)) = comes {
+        words_here.set(Some(QuestionWords {
+            this,
+            song: title_there(music),
+            cover: this.covers().url_for(music.cover_art_id.as_deref(), 96),
+            elsewhere: Some(Elsewhere {
+                id: device.device_id.clone(),
+                name: names.of(&device.device_id, &device.name),
+                platform: device.platform,
+                playing: music.is_playing,
+                away: false,
+            }),
+        }));
+    } else if let Some(from) = words_here.write().as_mut().and_then(|words| words.elsewhere.as_mut()) {
+        from.away = devices.iter().all(|device| device.device_id != from.id);
+    }
+    let words_of = |row: &Row| {
+        let here = words_here.peek().clone().filter(|_| asked_here && row.own);
+        here.unwrap_or_else(|| words.clone())
+    };
     // The room of the list is decided once, so that title and card stay where they are.
-    let at_first = use_hook(|| (rows.clone(), no_devices, words.clone()));
+    let at_first = use_hook(|| {
+        let asks = rows.iter().filter_map(|row| {
+            let open = question.as_ref().filter(|open| open.device.device_id == row.id);
+            let held = open.map(|open| &open.held).or_else(|| row.own_music())?;
+            Some((row.clone(), held.clone(), words_of(row)))
+        });
+        (rows.len(), no_devices, asks.collect::<Vec<_>>())
+    });
+    let now = Aim {
+        rows: rows.iter().map(|row| row.id.clone()).collect(),
+        nobody: no_devices.is_some(),
+        asked: question.as_ref().map(|open| open.device.device_id.clone()),
+    };
+    if aim.peek().as_ref() != Some(&now) {
+        if now.is_other_than(aim.peek().as_ref()) {
+            press.changed();
+        }
+        aim.set(Some(now));
+    }
     let waits = move_open.clone().filter(|open| !open.is_moving());
     let unanswered = waits.is_some();
+    let can_try = waits.as_ref().and_then(|waits| waits.to.as_ref()).is_none_or(|to| {
+        devices.iter().any(|device| device.device_id == to.device_id)
+    });
+    // Rows that were there before stay, so the reason stands over them.
+    let above = no_devices.filter(|_| !connected && has_others && !(unanswered && can_try));
+    let below = no_devices.filter(|_| above.is_none());
     let goes_to = (move_open.as_ref())
         .filter(|open| open.is_moving())
         .map(|open| open.to.as_ref().map_or(&local_device_id, |end| &end.device_id).clone());
     let label = if has_music { t.player_devices_move_to() } else { t.player_devices_control_another() };
     let music_stays = elsewhere.is_none() && state.status.is_active();
+    let mut called: Vec<String> = names.all_short().collect();
+    if let Some(name) = elsewhere.as_ref().map(|there| short_name(&there.name)).filter(|name| !called.contains(name)) {
+        called.push(name);
+    }
+    let time = if player.duration_secs() >= 3600.0 { "0:00:00" } else { "00:00" };
 
     let rename = use_callback(move |name: Option<String>| {
-        renaming.set(false);
+        renaming.done();
         if let (Some(name), Some(on_rename)) = (name, on_rename) {
             on_rename.call(name);
         }
     });
     let act = use_callback(move |act: DeviceAct| {
+        renaming.stop();
         // The button that was pressed goes away with its row or its question.
-        if matches!(act, DeviceAct::Again | DeviceAct::Stay) {
-            if let Some(card) = card.peek().clone() {
-                spawn(async move {
-                    let _ = card.set_focus(true).await;
-                });
-            }
+        if asked_here || matches!(act, DeviceAct::Again | DeviceAct::Stay) {
+            focus(card.peek().clone());
         }
         on_act.call(act);
     });
+    let take_back = use_callback(move |()| {
+        renaming.stop();
+        if asked_here {
+            focus(card.peek().clone());
+        }
+        moves.ask_which(None);
+    });
+    let status = use_callback(move |()| {
+        opens_page.set(true);
+        document::eval(&format!(r#"document.getElementById("{DIALOG}")?.close();"#));
+        on_close.call(());
+        if let Some(on_open_status) = on_open_status {
+            on_open_status.call(());
+        }
+    });
+    let on_open_status = on_open_status.map(|_| EventHandler::new(move |()| status.call(())));
 
     rsx! {
         dialog {
@@ -282,8 +477,8 @@ pub fn DevicesSheet(
             // Escape
             oncancel: move |event| {
                 event.prevent_default();
-                if renaming() {
-                    renaming.set(false);
+                if *renaming.open.peek() {
+                    renaming.done();
                 } else {
                     on_close.call(());
                 }
@@ -295,7 +490,10 @@ pub fn DevicesSheet(
                 div {
                     "data-devices": "",
                     class: "absolute inset-x-0 bottom-0 flex max-h-[85dvh] flex-col overflow-hidden rounded-t-[16px] border-t border-beet-border-default bg-beet-surface-high px-[14px] pb-[calc(20px+env(safe-area-inset-bottom,0px))] shadow-2xl sm:left-auto sm:right-[calc(var(--player-end,0px)+20px)] sm:bottom-[calc(var(--player-height,84px)+8px)] sm:max-h-[min(85dvh,calc(100dvh-var(--player-height,84px)-16px))] sm:w-[380px] sm:rounded-[12px] sm:border sm:px-[15px] sm:pt-[7px] sm:pb-[15px]",
-                    onclick: move |event| event.stop_propagation(),
+                    onclick: move |event| {
+                        event.stop_propagation();
+                        press.changed();
+                    },
                     div { class: "sm:hidden shrink-0 mx-auto mt-[8px] h-[4px] w-[40px] rounded-full bg-beet-border-strong", aria_hidden: "true" }
                     div { class: "flex h-[44px] shrink-0 items-center justify-between gap-[8px]",
                         h2 { id: "{DIALOG}-title", class: "min-w-0 truncate font-display text-[20px] leading-[28px] font-bold", "{t.player_devices_title()}" }
@@ -336,49 +534,49 @@ pub fn DevicesSheet(
                             }
                             PlaceRow {
                                 place: place.clone(),
-                                can_say: every_place(t, this, &own_name, on_rename.is_some(), &at_first.0),
+                                can_say: every_place(t, this, &own_name, on_rename.is_some(), &called, time),
                                 own_name: own_name.clone(),
-                                renaming: renaming() && elsewhere.is_none(),
                                 // Its own name stands there only while the music is here.
                                 can_rename: on_rename.is_some() && place.alone.is_none(),
-                                on_rename_open: move |()| renaming.set(true),
+                                renames: (renaming.open)() && elsewhere.is_none(),
+                                renaming,
                                 on_rename: rename,
                             }
                         }
                         div { class: "relative h-[52px] shrink-0",
                             h3 {
                                 id: "{DIALOG}-list",
-                                class: if unanswered { "sr-only" } else { "absolute inset-x-[15px] sm:inset-x-[17px] bottom-[8px] truncate text-[14px] leading-[20px] font-semibold text-beet-text-secondary" },
+                                class: if unanswered || above.is_some() { "sr-only" } else { "absolute inset-x-[15px] sm:inset-x-[17px] bottom-[8px] truncate text-[14px] leading-[20px] font-semibold text-beet-text-secondary" },
                                 "{label}"
                             }
                             if let Some(waits) = waits {
-                                WaitsForListener {
-                                    can_try: waits.to.as_ref().is_none_or(|to| {
-                                        devices.iter().any(|device| device.device_id == to.device_id)
-                                    }),
-                                    waits,
-                                    on_act: act,
-                                }
+                                WaitsForListener { can_try, from: waits.from.as_ref().map(|from| names.short(from)), on_act: act }
+                            }
+                            if let Some(none) = above {
+                                NotConnected { none, beside: unanswered, on_open_status, on_go_online }
                             }
                         }
                         div { class: "relative min-h-[128px] overflow-hidden",
                             // Only gives the list its height.
                             div { class: "invisible min-h-[128px]", aria_hidden: "true",
-                                for index in 0..at_first.0.len() {
+                                for index in 0..at_first.0 {
                                     div { key: "{index}", class: "h-[64px]" }
                                 }
                                 if let Some(none) = at_first.1 {
                                     NoDevicesRow { none, music_stays, on_open_status, on_go_online }
                                 }
                                 div { class: "grid",
-                                    for (row, held) in at_first.0.iter().filter_map(|row| Some((row, row.own_music()?))) {
+                                    for (row, held, words) in at_first.2.iter() {
                                         div { key: "{row.id}", class: "col-start-1 row-start-1",
                                             WhichMusic {
                                                 id: row.id.clone(),
                                                 name: row.name.clone(),
                                                 own: row.own,
                                                 held: held.clone(),
-                                                words: at_first.2.clone(),
+                                                words: words.clone(),
+                                                can_move: true,
+                                                can_stay: true,
+                                                press,
                                                 on_act: |_| {},
                                             }
                                         }
@@ -396,19 +594,22 @@ pub fn DevicesSheet(
                                             this,
                                             own_name: own_name.clone(),
                                             has_music,
-                                            moves,
-                                            question: question.clone().filter(|open| open.device_id == row.id),
-                                            words: words.clone(),
+                                            can_move: if asked_here && row.own { comes.is_some() } else { has_music && row.is_there() },
+                                            question: question.clone().filter(|open| open.device.device_id == row.id),
+                                            words: words_of(row),
+                                            press,
                                             arrives: goes_to.as_deref() == Some(row.id.as_str()),
                                             disabled: goes_to.is_some(),
-                                            renaming: renaming() && row.own,
-                                            on_rename_open: on_rename.map(|_| EventHandler::new(move |()| renaming.set(true))),
+                                            can_rename: on_rename.is_some(),
+                                            renames: (renaming.open)() && row.own && elsewhere.is_some(),
+                                            renaming,
                                             on_rename: rename,
                                             on_act: act,
+                                            on_take_back: take_back,
                                         }
                                     }
                                 }
-                                if let Some(none) = no_devices {
+                                if let Some(none) = below {
                                     NoDevicesRow { none, music_stays, on_open_status, on_go_online }
                                 }
                             }
@@ -428,34 +629,36 @@ struct Said {
     narrow: bool,
 }
 
-/// Everything the card can say about the devices that were there when it opened.
+/// Everything the card can say about this device and all others that this app knows, so that it has
+/// its height from the start.
 fn every_place(
     t: Translator,
     this: ThisDevice,
     own_name: &str,
     can_rename: bool,
-    rows: &[Row],
+    names: &[String],
+    time: &str,
 ) -> Vec<Said> {
-    let here = [true, false].map(|playing| Said {
-        line: this.plays(t, playing).to_string(),
-        detail: own_name.to_string(),
+    let here = [this.plays(t, true), this.plays(t, false), t.player_devices_nothing_here()].map(|line| Said {
+        line: line.to_string(),
+        detail: own_name.trim().to_string(),
         narrow: can_rename,
     });
-    let names: Vec<String> = rows.iter().filter(|row| !row.own).map(|row| short_name(&row.name)).collect();
     let longest = names.iter().max_by_key(|name| name.chars().count()).cloned().unwrap_or_default();
     let there = names.iter().flat_map(|name| {
         let controls = t.player_devices_control_from_here().to_string();
         let no_answer = t.player_devices_no_answer(name);
         [
             (plays_on(t, name, true), controls.clone()),
-            (plays_on(t, name, false), controls),
+            (plays_on(t, name, false), controls.clone()),
+            (t.player_devices_nothing_on(name), controls),
             (looks_for(t, name), t.player_devices_tries_again().to_string()),
             (moves_to(t, name), t.player_devices_paused_moment().to_string()),
             (moves_to(t, name), t.player_devices_stays_paused().to_string()),
             (moves_to(t, name), t.player_devices_paused_moment_on(&longest)),
             (t.player_devices_moving_here().to_string(), t.player_devices_paused_moment_on(name)),
-            (no_answer.clone(), this.paused_at(t, "00:00")),
-            (no_answer.clone(), t.player_devices_paused_on_at(&longest, "00:00")),
+            (no_answer.clone(), this.paused_at(t, time)),
+            (no_answer.clone(), t.player_devices_paused_on_at(&longest, time)),
             (no_answer.clone(), plays_on(t, name, true)),
             (no_answer, plays_on(t, name, false)),
         ]
@@ -469,9 +672,9 @@ fn PlaceRow(
     place: MusicPlace,
     can_say: Vec<Said>,
     own_name: String,
-    renaming: bool,
     can_rename: bool,
-    on_rename_open: EventHandler<()>,
+    renames: bool,
+    renaming: Renaming,
     on_rename: Callback<Option<String>>,
 ) -> Element {
     let t = use_i18n();
@@ -493,7 +696,7 @@ fn PlaceRow(
                     PlaceMark::Warning => rsx! { IconAlertTriangle { size: 20 } },
                 }
             }
-            if renaming {
+            if renames {
                 RenameField { name: own_name, on_done: on_rename }
             } else {
                 div { class: "grid min-w-0 flex-1 items-center",
@@ -503,8 +706,8 @@ fn PlaceRow(
                     }
                 }
             }
-            if can_rename && !renaming {
-                RenameButton { on_open: on_rename_open, label: t.player_connect_rename_aria() }
+            if can_rename && !renames {
+                RenameButton { renaming, label: t.player_connect_rename_aria() }
             }
         }
     }
@@ -543,14 +746,15 @@ fn PlaceWords(
 }
 
 #[component]
-fn RenameButton(label: String, on_open: EventHandler<()>) -> Element {
+fn RenameButton(label: String, renaming: Renaming) -> Element {
     rsx! {
         button {
             r#type: "button",
             aria_label: "{label}",
             title: "{label}",
             class: "absolute right-0 sm:right-[2px] top-1/2 -mt-[22px] size-[44px] inline-flex items-center justify-center rounded-full text-beet-text-secondary hover:text-beet-text-primary focus-visible:ring-inset transition-colors cursor-pointer",
-            onclick: move |_| on_open.call(()),
+            onmounted: move |event| renaming.is_back(&event),
+            onclick: move |_| renaming.start(),
             IconPencil { size: 18 }
         }
     }
@@ -610,10 +814,10 @@ fn RenameField(name: String, on_done: Callback<Option<String>>) -> Element {
 
 /// Nobody answered. The buttons lie where the label of the list was, so nothing below them moves.
 #[component]
-fn WaitsForListener(waits: DeviceMove, can_try: bool, on_act: Callback<DeviceAct>) -> Element {
+fn WaitsForListener(from: Option<String>, can_try: bool, on_act: Callback<DeviceAct>) -> Element {
     let t = use_i18n();
-    let stay = match &waits.from {
-        Some(from) => t.player_devices_play_on(short_name(&from.name)),
+    let stay = match &from {
+        Some(from) => t.player_devices_play_on(from),
         None => t.player_play_here().to_string(),
     };
     rsx! {
@@ -622,11 +826,14 @@ fn WaitsForListener(waits: DeviceMove, can_try: bool, on_act: Callback<DeviceAct
                 size: ButtonSize::Lg,
                 shape: ButtonShape::Pill,
                 class: "min-w-0 !px-[8px]",
+                title: stay.clone(),
                 onclick: move |_| on_act.call(DeviceAct::Stay),
                 // The triangle is the first to go when the words need the room: it wraps out of sight.
-                span { class: "flex h-[20px] min-w-0 flex-wrap content-end justify-center gap-x-[8px] overflow-hidden",
-                    span { class: "inline-flex h-[20px] items-center", IconPlay { size: 16 } }
-                    span { class: "max-w-full truncate leading-[20px]", "{stay}" }
+                span { class: "flex min-w-0 flex-wrap items-end justify-center gap-x-[8px] overflow-hidden",
+                    span { class: "relative h-0 w-[16px]",
+                        span { class: "absolute left-0 bottom-[1px]", IconPlay { size: 16 } }
+                    }
+                    span { class: "max-w-full line-clamp-2 [overflow-wrap:anywhere] leading-[18px]", "{stay}" }
                 }
             }
             if can_try {
@@ -643,6 +850,45 @@ fn WaitsForListener(waits: DeviceMove, can_try: bool, on_act: Callback<DeviceAct
     }
 }
 
+/// This app itself has no connection. The reason takes the line of the label, or the half beside
+/// Play here.
+#[component]
+fn NotConnected(
+    none: NoDevices,
+    beside: bool,
+    on_open_status: Option<EventHandler<()>>,
+    on_go_online: Option<EventHandler<()>>,
+) -> Element {
+    let t = use_i18n();
+    let action = none.action(t, on_open_status, on_go_online).filter(|_| !beside);
+    rsx! {
+        div {
+            "data-no-connection": "",
+            class: "absolute flex",
+            class: if beside {
+                "right-0 top-[8px] h-[44px] w-[calc(50%-4px)] items-center px-[8px] text-[13px] leading-[18px]"
+            } else {
+                "inset-x-[15px] sm:inset-x-[17px] inset-y-0 items-end gap-[8px] text-[14px] leading-[20px]"
+            },
+            p {
+                role: "status",
+                class: "min-w-0 flex-1 line-clamp-2 font-semibold",
+                class: if !beside { "mb-[8px]" },
+                class: if none == NoDevices::Unreachable { "text-beet-gold" } else { "text-beet-text-secondary" },
+                "{none.title(t)}"
+            }
+            if let Some((words, act)) = action {
+                button {
+                    r#type: "button",
+                    class: "-mr-[8px] flex h-[44px] shrink-0 items-end px-[8px] pb-[8px] rounded-[8px] text-[13px] font-semibold text-beet-leaf-text hover:underline focus-visible:ring-inset cursor-pointer",
+                    onclick: move |_| act.call(()),
+                    "{words}"
+                }
+            }
+        }
+    }
+}
+
 #[component]
 fn DeviceRow(
     row: Row,
@@ -651,28 +897,32 @@ fn DeviceRow(
     own_name: String,
     /// There is something to move.
     has_music: bool,
-    moves: DeviceMoves,
+    can_move: bool,
     question: Option<MoveQuestion>,
     words: QuestionWords,
+    press: PressPlace,
     /// The music is on its way to it.
     arrives: bool,
     disabled: bool,
-    renaming: bool,
-    on_rename_open: Option<EventHandler<()>>,
+    can_rename: bool,
+    renames: bool,
+    renaming: Renaming,
     on_rename: Callback<Option<String>>,
     on_act: Callback<DeviceAct>,
+    on_take_back: Callback<()>,
 ) -> Element {
     let t = use_i18n();
-    let mut press = use_press_place();
     let mut button = use_signal(|| None::<Rc<MountedData>>);
-    let gone = row.held.is_none();
+    let gone = !row.is_there();
     let asks = has_music && row.own_music().is_some();
-    let open = question.is_some() && !gone && has_music;
+    // Only the listener closes it, also when its device leaves.
+    let open = question.is_some();
+    let off = !open && (disabled || gone);
     // Without a connection the list does not know the music of this device.
-    let known = row.held.as_ref().and_then(|held| held.snapshot.clone());
-    let asked = known.or_else(|| question.as_ref().map(|open| open.held.clone()));
+    let asked = row.snapshot.clone().or_else(|| question.as_ref().map(|open| open.held.clone()));
     let name = if row.own { this.name(t).to_string() } else { row.name.clone() };
-    let state = match open {
+    let (words_of_name, number) = name_and_number(&name);
+    let state = match open && row.presence != Presence::Gone {
         true if row.own => t.player_devices_what_here().to_string(),
         true => t.player_devices_what_there().to_string(),
         false => row.state(t, this, &own_name),
@@ -681,11 +931,11 @@ fn DeviceRow(
     let tap = {
         let target = target.clone();
         move |_| {
-            if !press.press() || disabled || gone {
+            if !press.press() || off {
                 return;
             }
             if open {
-                moves.ask_which(None);
+                on_take_back.call(());
             } else {
                 // Opens the question if the device has music of its own by now.
                 on_act.call(DeviceAct::move_to(target.clone()));
@@ -693,11 +943,7 @@ fn DeviceRow(
         }
     };
     let choose = use_callback(move |act: DeviceAct| {
-        if let Some(button) = button.peek().clone() {
-            spawn(async move {
-                let _ = button.set_focus(true).await;
-            });
-        }
+        focus(button.peek().clone());
         on_act.call(act);
     });
     let stop = words.elsewhere.as_ref().map(|there| short_name(&there.name));
@@ -711,7 +957,7 @@ fn DeviceRow(
                 span { class: "[[data-open]+li>&]:hidden absolute top-[-1px] inset-x-[14px] sm:inset-x-[16px] h-px bg-beet-border-subtle", aria_hidden: "true" }
             }
             div { class: "relative -my-px",
-                if renaming {
+                if renames {
                     div { class: "flex h-[64px] items-center gap-[12px] {INSIDE}",
                         span { class: "{TILE} bg-beet-surface-highest text-beet-text-primary",
                             DevicePlatformIcon { platform: row.platform, size: 20 }
@@ -721,19 +967,30 @@ fn DeviceRow(
                 } else {
                     button {
                         r#type: "button",
-                        aria_disabled: (disabled || gone).then_some("true"),
-                        aria_expanded: asks.then_some(if open { "true" } else { "false" }),
+                        aria_disabled: off.then_some("true"),
+                        aria_expanded: (asks || open).then_some(if open { "true" } else { "false" }),
                         aria_busy: arrives.then_some("true"),
                         class: "w-full min-h-[64px] flex items-center gap-[12px] py-[4px] {INSIDE} !pr-[48px] rounded-[12px] text-left focus-visible:ring-inset transition-colors",
-                        class: if disabled || gone { "cursor-default" } else { "cursor-pointer hover:bg-beet-surface-highest/50" },
-                        class: if gone || (disabled && !arrives) { "opacity-45" },
-                        onmounted: move |event| button.set(Some(event.data())),
+                        class: if off { "cursor-default" } else { "cursor-pointer hover:bg-beet-surface-highest/50" },
+                        class: if off && !arrives { "opacity-45" },
+                        onmounted: move |event| {
+                            if row.own {
+                                renaming.is_back(&event);
+                            }
+                            button.set(Some(event.data()));
+                        },
                         onclick: tap,
                         span { class: "{TILE} bg-beet-surface-highest text-beet-text-primary",
                             DevicePlatformIcon { platform: row.platform, size: 20 }
                         }
                         span { class: "min-w-0 flex-1",
-                            span { class: "block truncate {NAME}", title: "{name}", "{name}" }
+                            // The name gives way, never the number behind it.
+                            span { class: "flex {NAME}", title: "{name}",
+                                span { class: "min-w-0 truncate", "{words_of_name}" }
+                                if !number.is_empty() {
+                                    span { class: "shrink-0 whitespace-pre", "{number}" }
+                                }
+                            }
                             span { class: "line-clamp-2 [overflow-wrap:anywhere] {SMALL}", "{state}" }
                         }
                     }
@@ -744,7 +1001,7 @@ fn DeviceRow(
                     } else if asks || open {
                         span {
                             class: "{TRAILING} right-[-3px] sm:right-[-1px] text-beet-text-secondary pointer-events-none",
-                            class: if disabled { "opacity-45" },
+                            class: if off { "opacity-45" },
                             if open { IconChevronUp { size: 18 } } else { IconChevronDown { size: 18 } }
                         }
                     } else if !gone && (has_music || row.own) {
@@ -762,11 +1019,11 @@ fn DeviceRow(
                                             on_pick: move |()| on_act.call(DeviceAct::Control(None)),
                                         }
                                     }
-                                    if let Some(on_rename_open) = on_rename_open {
+                                    if can_rename {
                                         StudioMenuItem {
                                             icon: rsx! { IconPencil { size: 18 } },
                                             label: this.rename(t),
-                                            on_pick: move |()| on_rename_open.call(()),
+                                            on_pick: move |()| renaming.start(),
                                         }
                                     }
                                 } else {
@@ -784,13 +1041,25 @@ fn DeviceRow(
             if open {
                 div {
                     id: "{DIALOG}-question",
-                    onmounted: move |_| {
-                        document::eval(&format!(
+                    onmounted: move |_| async move {
+                        let _ = document::eval(&format!(
                             r#"document.getElementById("{DIALOG}-question")?.closest("li").scrollIntoView({{ block: "nearest" }});"#
-                        ));
+                        ))
+                        .await;
+                        press.changed();
                     },
                     if let Some(held) = asked {
-                        WhichMusic { id: row.id.clone(), name: row.name.clone(), own: row.own, held, words, on_act: choose }
+                        WhichMusic {
+                            id: row.id.clone(),
+                            name: row.name.clone(),
+                            own: row.own,
+                            held,
+                            words,
+                            can_move,
+                            can_stay: !gone,
+                            press,
+                            on_act: choose,
+                        }
                     }
                 }
             }
@@ -815,6 +1084,9 @@ fn WhichMusic(
     own: bool,
     held: PlaybackSnapshot,
     words: QuestionWords,
+    can_move: bool,
+    can_stay: bool,
+    press: PressPlace,
     on_act: Callback<DeviceAct>,
 ) -> Element {
     let t = use_i18n();
@@ -842,6 +1114,11 @@ fn WhichMusic(
             (this.music_leaves(t).to_string(), there.to_vec())
         }
     };
+    let lost = words.elsewhere.as_ref().filter(|there| own && !can_move && there.away);
+    let moves = match lost {
+        Some(there) => format!("{} · {}", short_name(&there.name), t.player_devices_gone()),
+        None => format!("{moves} {replaces}"),
+    };
     let agreed = gives_way(&held);
     let to = id.clone();
     rsx! {
@@ -849,13 +1126,17 @@ fn WhichMusic(
             Choice {
                 cover: words.cover.clone(),
                 title: words.song.clone().unwrap_or_else(|| t.player_devices_own_queue().to_string()),
-                text: format!("{moves} {replaces}"),
+                text: moves,
+                off: !can_move,
+                press,
                 on_pick: move |()| on_act.call(DeviceAct::MoveTo { device_id: to.clone(), replaces: Some(agreed.clone()) }),
             }
             Choice {
                 cover: this.covers().url_for(held.cover_art_id.as_deref(), 96),
                 title: title.unwrap_or_else(|| t.player_devices_own_queue().to_string()),
                 text: stays.join(" "),
+                off: !can_stay,
+                press,
                 on_pick: move |()| on_act.call(DeviceAct::Control((!own).then(|| id.clone()))),
             }
         }
@@ -863,12 +1144,25 @@ fn WhichMusic(
 }
 
 #[component]
-fn Choice(cover: Option<String>, title: String, text: String, on_pick: EventHandler<()>) -> Element {
+fn Choice(
+    cover: Option<String>,
+    title: String,
+    text: String,
+    off: bool,
+    press: PressPlace,
+    on_pick: EventHandler<()>,
+) -> Element {
     rsx! {
         button {
             r#type: "button",
-            class: "w-full flex items-center gap-[12px] px-[12px] py-[10px] rounded-[12px] bg-beet-surface-highest/70 hover:bg-beet-surface-highest text-left focus-visible:ring-inset transition-colors cursor-pointer",
-            onclick: move |_| on_pick.call(()),
+            aria_disabled: off.then_some("true"),
+            class: "w-full flex items-center gap-[12px] px-[12px] py-[10px] rounded-[12px] bg-beet-surface-highest/70 text-left focus-visible:ring-inset transition-colors",
+            class: if off { "opacity-45 cursor-default" } else { "hover:bg-beet-surface-highest cursor-pointer" },
+            onclick: move |_| {
+                if press.press() && !off {
+                    on_pick.call(());
+                }
+            },
             CoverImage {
                 src: cover,
                 alt: "",
@@ -891,19 +1185,14 @@ fn NoDevicesRow(
     on_go_online: Option<EventHandler<()>>,
 ) -> Element {
     let t = use_i18n();
-    let action = match none {
-        NoDevices::Offline => on_go_online.map(|act| (t.player_go_online(), act)),
-        NoDevices::Unreachable => on_open_status.map(|act| (t.settings_readiness_title(), act)),
-        NoDevices::Looking | NoDevices::None => None,
-    };
-    let (title, text) = match none {
-        NoDevices::Looking => (t.player_devices_looking(), None),
-        NoDevices::Offline => (t.player_devices_offline(), Some(t.player_devices_offline_hint())),
-        NoDevices::Unreachable if music_stays => {
-            (t.player_devices_unreachable(), Some(t.player_devices_music_stays()))
-        }
-        NoDevices::Unreachable => (t.player_devices_unreachable(), Some(t.player_devices_tries_again())),
-        NoDevices::None => (t.player_devices_none(), Some(t.player_devices_none_hint())),
+    let action = none.action(t, on_open_status, on_go_online);
+    let title = none.title(t);
+    let text = match none {
+        NoDevices::Looking => None,
+        NoDevices::Offline => Some(t.player_devices_offline_hint()),
+        NoDevices::Unreachable if music_stays => Some(t.player_devices_music_stays()),
+        NoDevices::Unreachable => Some(t.player_devices_tries_again()),
+        NoDevices::None => Some(t.player_devices_none_hint()),
     };
     let tile = if none == NoDevices::Unreachable {
         "bg-beet-gold-surface text-beet-gold"

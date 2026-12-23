@@ -15,10 +15,14 @@ import androidx.glance.appwidget.action.ActionCallback
 import androidx.glance.appwidget.state.updateAppWidgetState
 import androidx.glance.state.PreferencesGlanceStateDefinition
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -33,6 +37,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
 import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.app.widget.SoulbeetGlanceWidgetReceiver
@@ -49,11 +54,14 @@ import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.core.FfiDiscoveryTrack
+import org.soulbeet.core.FfiMoveReceipt
 import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.core.FfiPlaybackSnapshot
+import org.soulbeet.core.newMove
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.SoulbeetMediaRepository
+import java.util.concurrent.TimeUnit
 
 /** Android ended the app, and the widget still shows the song of another device. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -92,6 +100,8 @@ class WidgetWithoutScreenTest {
 
     private val pick = arrayOf<ActionParameters.Pair<out Any>>(WidgetSong.TRACK_ID to "a", WidgetSong.PENDING to true)
     private val own = arrayOf<ActionParameters.Pair<out Any>>(WidgetSong.TRACK_ID to "a", WidgetSong.STARRED to false)
+    private val pause = arrayOf<ActionParameters.Pair<out Any>>(WidgetSong.PLAYING to true)
+    private val play = arrayOf<ActionParameters.Pair<out Any>>(WidgetSong.PLAYING to false)
     private val buttons: Map<ActionCallback, Array<ActionParameters.Pair<out Any>>> = mapOf(
         WidgetPlayPauseAction() to emptyArray(),
         WidgetRetryAction() to emptyArray(),
@@ -131,14 +141,17 @@ class WidgetWithoutScreenTest {
     private val repository = SoulbeetMediaRepository()
     private var tv: FfiPlaybackSnapshot? = playing("a", "b", "a")
     private var answers = true
+    private var line = CompletableDeferred(Unit)
     private var updates = 1_000L
 
     private fun playing(vararg queue: String, isPlaying: Boolean = true) =
         remoteSnapshot(queue.toList(), playing = isPlaying)
 
+    private var tvName = "Living room"
+
     private fun room(connected: Boolean = true) = FfiConnectState(
         connected = connected,
-        devices = tv?.let { listOf(FfiConnectDevice("tv", "Living room", FfiDevicePlatform.ANDROID, true, 1_000L, it)) }.orEmpty(),
+        devices = tv?.let { listOf(FfiConnectDevice("tv", tvName, FfiDevicePlatform.ANDROID, true, 1_000L, it)) }.orEmpty(),
         activeDeviceId = "tv",
         snapshots = emptyMap(),
     )
@@ -153,7 +166,10 @@ class WidgetWithoutScreenTest {
 
     private val core = object : CoreClient by stub {
         override suspend fun connectState() = room()
-        override suspend fun connectWs(heartbeatIntervalSecs: ULong) = hears(room())
+        override suspend fun connectWs(heartbeatIntervalSecs: ULong) {
+            line.await()
+            hears(room())
+        }
         override suspend fun listDiscoveryTriage(pendingOnly: Boolean) = listOf(pickRow)
         override suspend fun connectSendCommand(targetDeviceId: String, command: FfiConnectCommand) {
             stub.connectSendCommand(targetDeviceId, command)
@@ -169,8 +185,10 @@ class WidgetWithoutScreenTest {
         }
     }
 
+    private fun TestScope.newProcess(): ControlledDevice = newController().controlled
+
     /** A new process: only what was written down is still there. */
-    private fun TestScope.newProcess(): ControlledDevice {
+    private fun TestScope.newController(): SoulbeetConnectController {
         ControlledPlayer.show(null)
         val controller = SoulbeetConnectController(
             appContext = app,
@@ -184,9 +202,9 @@ class WidgetWithoutScreenTest {
             configProvider = { PersistedAppConfig(serverUrl = "http://home", authKind = StoredAuthKind.BEARER, authToken = "t") },
         )
         controller.attachCore(core)
-        controller.controlled.goOnWithoutScreen()
+        controller.goOnWithoutScreen()
         runCurrent()
-        return controller.controlled
+        return controller
     }
 
     /** The app controlled the TV and showed this song, then Android ended it. */
@@ -200,6 +218,16 @@ class WidgetWithoutScreenTest {
         stub.enqueuedMutations.clear()
         shadowOf(app).clearNextStartedActivities()
         return newProcess()
+    }
+
+    /** The [press] starts the process, which has not heard of the device yet. */
+    private suspend fun TestScope.endedWhileControlling(press: suspend () -> Unit) {
+        line = CompletableDeferred()
+        endedWhileControlling()
+        val pressed = launch { press() }
+        runCurrent()
+        line.complete(Unit)
+        pressed.join()
     }
 
     private val shown get() = checkNotNull(ControlledPlayer.current.value).playback
@@ -216,7 +244,7 @@ class WidgetWithoutScreenTest {
     fun theButtonsReachTheDeviceWithoutAScreen() = runTest(dispatcher) {
         endedWhileControlling()
         val id = widgetOf("Living room")
-        WidgetPlayPauseAction().press(id)
+        WidgetPlayPauseAction().press(id, *pause)
         assertEquals(listOf("tv" to FfiConnectCommand.Pause), stub.sentCommands)
         assertEquals(false, shown.isPlaying)
 
@@ -234,13 +262,11 @@ class WidgetWithoutScreenTest {
     fun whatHasHappenedThereMeanwhileIsNotUndone() = runTest(dispatcher) {
         val id = widgetOf("Living room")
         tv = playing("a", isPlaying = false)
-        endedWhileControlling()
-        WidgetPlayPauseAction().press(id)
+        endedWhileControlling { WidgetPlayPauseAction().press(id, *pause) }
         assertEquals("it is paused already", emptyList<Any>(), stub.sentCommands)
 
         tv = playing("c", "d")
-        endedWhileControlling()
-        WidgetNextAction().press(id)
+        endedWhileControlling { WidgetNextAction().press(id) }
         assertEquals("the song that was seen is over", emptyList<Any>(), stub.sentCommands)
         assertEquals("c", shown.currentTrackId)
         assertNull(shadowOf(app).nextStartedActivity)
@@ -258,11 +284,14 @@ class WidgetWithoutScreenTest {
         runCurrent()
         assertEquals("the device has not heard of it yet", false, shown.isPendingDiscovery)
 
+        val waits = tv
+        tv = waits?.copy(isPendingDiscovery = false)
         endedWhileControlling(isPending = false)
         WidgetContextAction().press(id, *own)
         assertEquals(listOf<Any>(FfiOutboxMutation.Star("a", null)), stub.enqueuedMutations)
         assertEquals(true, shown.isStarred)
 
+        tv = waits
         endedWhileControlling()
         repeat(2) { WidgetDropAction().press(id, *pick) }
         assertEquals(
@@ -281,7 +310,7 @@ class WidgetWithoutScreenTest {
         for (button in listOf(WidgetPlayPauseAction(), WidgetNextAction(), WidgetDropAction())) {
             val controlled = endedWhileControlling()
             button.press(id, *pick)
-            assertEquals("Couldn’t reach Living room. Nothing was changed.", controlled.words.value)
+            assertEquals("Couldn’t reach Living room. Nothing was changed.", controlled.words.value?.message)
             assertNotNull(shadowOf(app).nextStartedActivity)
             assertEquals(emptyList<Any>(), stub.sentCommands)
             assertEquals("nothing is dropped", emptyList<Any>(), stub.enqueuedMutations)
@@ -357,6 +386,142 @@ class WidgetWithoutScreenTest {
         WidgetDropAction().press(id, *pick)
         assertEquals(emptyList<Any>(), stub.enqueuedMutations)
         assertNotNull(controlled.words.value)
+    }
+
+    @Test
+    fun anOpenMoveOutlivesTheApp() = runTest(dispatcher) {
+        val sent = playing("a", "b")
+        val asked = newMove("m1", null, MoveEnd("tv", "Living room"), sent, 0uL)
+        newController().moves.ask(asked)
+        runCurrent()
+        val next = newController()
+        assertEquals(asked, next.moves.open.value)
+        assertNull(ControlledPlayer.current.value)
+
+        tv = sent.copy(receipt = FfiMoveReceipt("m1", settled = true), updatedAtMs = ++updates)
+        hears(room())
+        advanceTimeBy(MOVE_SHOWN_MS + 1)
+        assertEquals("tv" to "a", ControlledPlayer.current.value?.deviceId to shown.currentTrackId)
+        assertNull(next.moves.open.value)
+        runCurrent()
+        assertNull("it is over for good", newController().moves.open.value)
+        assertEquals("Living room", shown.sourceLabel)
+    }
+
+    private fun passes(ms: Long) {
+        ShadowSystemClock.advanceBy(ms, TimeUnit.MILLISECONDS)
+        dispatcher.scheduler.advanceTimeBy(ms)
+        dispatcher.scheduler.runCurrent()
+    }
+
+    private val notification
+        get() = ControlledPlayer.current.value?.inNotification(app.resources) {}
+
+    private fun TestScope.listens(state: FfiConnectState) {
+        hears(state)
+        runCurrent()
+    }
+
+    @Test
+    fun aDeviceThatIsGoneIsNotSaidToPlay() = runTest(dispatcher) {
+        tv = playing("a", "b").copy(positionMs = 60_000uL)
+        val controlled = endedWhileControlling()
+        passes(2_000)
+        assertEquals("Playing on Living room · Artist", notification?.line)
+        assertEquals(62_000L, notification?.positionMs?.invoke())
+
+        val there = tv
+        tv = null
+        for (gone in listOf(room(), room(connected = false))) {
+            listens(gone)
+            passes(3_000)
+            assertEquals(true, ControlledPlayer.current.value?.away)
+            assertEquals("Reconnecting to Living room… · Artist", notification?.line)
+            assertEquals("it does not hold the service in the foreground", false, notification?.song?.isPlaying)
+            assertEquals("the place in the song stands still", 62_000L, notification?.positionMs?.invoke())
+        }
+
+        tv = there
+        tvName = "Kitchen"
+        listens(room())
+        assertEquals("Playing on Kitchen · Artist", notification?.line)
+        assertEquals(60_000L, notification?.positionMs?.invoke())
+        assertNull(controlled.words.value)
+    }
+
+    @Test
+    fun aDeviceThatComesBackWithAnEmptyPlayerIsThere() = runTest(dispatcher) {
+        tv = playing("a", "b")
+        endedWhileControlling()
+        tv = null
+        listens(room())
+        assertEquals("Reconnecting to Living room… · Artist", notification?.line)
+
+        val silent = FfiConnectDevice("tv", tvName, FfiDevicePlatform.ANDROID, true, 1_000L, null)
+        listens(room().copy(devices = listOf(silent)))
+        assertEquals("it has not said what it plays", true, ControlledPlayer.current.value?.away)
+        passes(SILENT_DEVICE_COUNTS_AFTER_MS)
+        assertEquals(false, ControlledPlayer.current.value?.away)
+        assertEquals("Nothing playing on Living room", notification?.song?.title)
+        assertNull(shown.currentTrackId)
+        passes(2 * DEVICE_RETURNS_WITHIN_MS)
+        assertNotNull("it is still controlled", ControlledPlayer.current.value)
+    }
+
+    @Test
+    fun controlEndsWhenTheDeviceStaysAwayWithoutAScreenToo() = runTest(dispatcher) {
+        val controlled = endedWhileControlling()
+        listens(room(connected = false))
+        passes(10 * DEVICE_RETURNS_WITHIN_MS)
+        assertNotNull("the phone itself was away", ControlledPlayer.current.value)
+
+        val there = tv
+        tv = null
+        listens(room())
+        passes(DEVICE_RETURNS_WITHIN_MS - 1)
+        tv = there
+        listens(room())
+        tv = null
+        listens(room())
+        passes(DEVICE_RETURNS_WITHIN_MS - 1)
+        assertNotNull("it came back in between", ControlledPlayer.current.value)
+        passes(1)
+        assertNull(ControlledPlayer.current.value)
+        assertEquals(false, repository.playbackState.value.isRemoteControlling)
+        assertEquals("Living room disconnected. You’re back on this device.", controlled.words.value?.message)
+        assertNull(shadowOf(app).nextStartedActivity)
+        newProcess()
+        assertNull("and it does not come back", ControlledPlayer.current.value)
+    }
+
+    @Test
+    fun aNewProcessLooksForTheDeviceBeforeItSaysThatItPlays() = runTest(dispatcher) {
+        endedWhileControlling()
+        ControlledPlayer.show(null)
+        val seen = mutableListOf<Boolean?>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            ControlledPlayer.current.collect { seen += it?.away }
+        }
+        newController()
+        assertEquals(listOf(null, true, false), seen)
+        assertEquals("a", shown.currentTrackId)
+    }
+
+    @Test
+    fun aPressForADeviceThatWasAwayDoesWhatItsButtonSaid() = runTest(dispatcher) {
+        val id = widgetOf("Living room")
+        val there = tv
+        endedWhileControlling()
+        tv = null
+        listens(room())
+        tv = there
+        WidgetPlayPauseAction().press(id, *play)
+        assertEquals("the button said Play, and it plays", emptyList<Any>(), stub.sentCommands)
+
+        // The app has heard that it is back before the widget is drawn again.
+        listens(room())
+        WidgetPlayPauseAction().press(id, *play)
+        assertEquals("Play never pauses", emptyList<Any>(), stub.sentCommands)
     }
 
     @Test

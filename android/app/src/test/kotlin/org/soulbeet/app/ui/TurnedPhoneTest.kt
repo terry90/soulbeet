@@ -46,6 +46,7 @@ import org.soulbeet.app.FakeSourcePick
 import org.soulbeet.app.Inbox
 import org.soulbeet.app.LibraryCategory
 import org.soulbeet.app.MainActivity
+import org.soulbeet.app.MoveEnd
 import org.soulbeet.app.MoveQuestion
 import org.soulbeet.app.MainViewModel
 import org.soulbeet.app.MatchPickerUiState
@@ -427,7 +428,7 @@ internal class TurnedPhoneTest(private val opened: Opened, private val text: Flo
                         connectState = FfiConnectState(true, listOf(kitchen), kitchen.deviceId, emptyMap()),
                     )
                 }
-                model.connectController.moves.askWhich(MoveQuestion(kitchen.deviceId, held))
+                model.connectController.moves.askWhich(MoveQuestion(MoveEnd(kitchen.deviceId, kitchen.name), held))
                 compose.waitForIdle()
                 stays("What should play there?")
             },

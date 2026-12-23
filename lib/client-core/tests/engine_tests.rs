@@ -2987,6 +2987,7 @@ async fn connect_ws_sends_query_params_decodes_binary_frames_prunes_snapshots_an
         suffix: None,
         content_type: None,
         receipt: None,
+        moved_away: false,
     };
 
     // Populate snapshot for android-1 via UpdateState -> PlaybackUpdated

@@ -552,6 +552,14 @@ class RemoteDecisionTest {
     }
 
     @Test
+    @Config(qualifiers = "de")
+    fun trackRadioIsRefusedInTheLanguageOfTheListener() = controlling {
+        controlTv(snapshot(listOf("a")))
+        vm.startTrackRadio()
+        assertEquals("Wechsle zu diesem Handy, um das Titel-Radio zu starten", notice?.message)
+    }
+
+    @Test
     fun theListenerCanLeaveATvThatIsAway() = controlling {
         for (leave in listOf<() -> Unit>({ vm.switchToLocalControl() }, { vm.selectRemoteDeviceToControl("pc") })) {
             controlTv(snapshot(listOf("a")))
@@ -683,7 +691,7 @@ class RemoteDecisionTest {
         pressWidget(WidgetNextAction())
         pressWidget(WidgetPlayPauseAction())
         runCurrent()
-        assertEquals(listOf(FfiConnectCommand.Next, FfiConnectCommand.TogglePlay), sent.map { it.second })
+        assertEquals(listOf(FfiConnectCommand.Next, FfiConnectCommand.Pause), sent.map { it.second })
 
         vm.switchToLocalControl()
         runCurrent()
@@ -761,10 +769,36 @@ class RemoteDecisionTest {
         assertEquals("a", ControlledPlayer.current.value?.playback?.currentTrackId)
         assertTrue(SoulbeetMediaRepository.shared.playbackState.value.isRemoteControlling)
 
+        for (isThere in listOf(true, false)) {
+            vm = models.own(MainViewModel(app))
+            runCurrent()
+            assertEquals("until the devices are known", "tv", ControlledPlayer.current.value?.deviceId)
+            val pc = device("pc", "Studio", null)
+            vm.onConnectStateUpdated(if (isThere) online(device("tv", "Living room", snapshot(listOf("a", "b"))), pc) else online(pc))
+            runCurrent()
+            assertEquals(isThere, vm.uiState.value.controlledDeviceId == "tv")
+            assertEquals(isThere, ControlledPlayer.current.value != null)
+            assertEquals(isThere, SoulbeetMediaRepository.shared.playbackState.value.isRemoteControlling)
+            ViewModelStore().apply { put("screen", vm) }.clear()
+            runCurrent()
+        }
+    }
+
+    @Test
+    fun aDeviceThatWasLeftWhileTheAppWasClosedDoesNotTakeThePhoneBack() = controlling {
+        val there = snapshot(listOf("a", "b"))
+        controlTv(there)
+        runCurrent()
+        ViewModelStore().apply { put("screen", vm) }.clear()
+        runCurrent()
+        app.connectController.controlled.playsHere()
+        assertNull(ControlledPlayer.current.value)
+
         vm = models.own(MainViewModel(app))
         runCurrent()
-        assertNull("the new screen says what it controls", ControlledPlayer.current.value)
-        assertFalse(SoulbeetMediaRepository.shared.playbackState.value.isRemoteControlling)
+        vm.onConnectStateUpdated(online(device("tv", "Living room", there)))
+        runCurrent()
+        assertNull(vm.uiState.value.controlledDeviceId)
     }
 
     @Test

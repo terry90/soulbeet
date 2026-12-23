@@ -2,6 +2,7 @@
 @source "../src/**/*.{rs,html,css}";
 @source "../../ui/src/**/*.{rs,html,css}";
 @source "../../desktop/src/**/*.{rs,html,css}";
+@source not "../../e2e";
 
 /* Too low for a dialog with a scrolling list of its own. A phone standing upright is not. */
 @custom-variant low-window {

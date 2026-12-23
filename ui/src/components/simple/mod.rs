@@ -23,6 +23,8 @@ pub(crate) use disclosure::ToggleDriver;
 pub use disclosure::{use_open_handler, Disclosure, DisclosureLook};
 pub(crate) use list_message::{focus_script, ListRoom};
 pub use list_message::{ListHint, ListMessage};
+#[cfg(test)]
+pub(crate) use press_place::later;
 pub use press_place::{use_press_place, PressPlace};
 pub use row_action::{RowAction, RowActionVariant};
 #[cfg(test)]

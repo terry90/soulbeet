@@ -1406,6 +1406,7 @@ fn build_palette_commands(
         &studio.connect_devices.read(),
         &studio.local_device_id.read(),
         controlled.as_deref().map(|id| (id, controlled_name.as_str())),
+        player.snapshot().song_to_move().is_some(),
     ));
 
     if let Some(cur) = player.current_track() {

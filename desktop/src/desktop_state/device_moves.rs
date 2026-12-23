@@ -41,7 +41,7 @@ impl DesktopStudio {
             names: &names,
             elsewhere: elsewhere.as_ref(),
             open: self.device_moves.peek().as_ref(),
-            has_music: state.current_track.is_some(),
+            has_music: state.song_to_move().is_some(),
             playing: state.status.is_playing(),
         }
         .place(ui::Translator(locale), &devices)
@@ -106,6 +106,7 @@ impl MoveHost for App {
         studio.load_gen.peek().fetch_add(1, Ordering::SeqCst);
         // Whatever was still being loaded here must not start over the move.
         studio.connect_cmd_gen.peek().fetch_add(1, Ordering::SeqCst);
+        studio.resume_on_endless_append.set(false);
         studio.send_mpv(MpvCommand::Pause);
         let mut state = player.state_signal();
         if state.peek().status.is_active() {
@@ -215,3 +216,6 @@ impl MoveHost for App {
         self.studio.notices.show(t.player_connect_not_reached(device));
     }
 }
+
+#[cfg(test)]
+mod tests;

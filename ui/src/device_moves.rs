@@ -6,8 +6,8 @@ use std::future::Future;
 use dioxus::prelude::*;
 use shared::client::{ConnectClientMessage, ConnectDevice, PlaybackSnapshot};
 use shared::device_move::{
-    new_move_id, on_device_tap, song_of, DeviceMove, DeviceTap, MoveArrivals, MoveEnd, MoveInList,
-    MovePhase, MoveReceipt, MusicThere,
+    meet, new_move_id, on_device_tap, own_as_listed, song_of, DeviceMove, DeviceTap, KnownDevice,
+    MoveAnswer, MoveArrivals, MoveEnd, MovePhase, MoveReceipt, MusicThere,
 };
 
 use crate::player_context::{music_choices, peek_music_choices};
@@ -24,8 +24,16 @@ struct Asked {
 /// music should play there.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MoveQuestion {
-    pub device_id: String,
+    /// Its name stays readable when the device leaves meanwhile.
+    pub device: MoveEnd,
     pub held: PlaybackSnapshot,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct OpenQuestion {
+    question: MoveQuestion,
+    /// `music_choices` when it was opened. It is about the music of that moment.
+    choice: u64,
 }
 
 /// The song that gives way when the listener agrees to a move. Empty for a queue without one.
@@ -58,10 +66,10 @@ impl DeviceAct {
 #[derive(Clone, Copy, PartialEq)]
 pub struct DeviceMoves {
     asked: Signal<Option<Asked>>,
-    question: Signal<Option<MoveQuestion>>,
+    question: Signal<Option<OpenQuestion>>,
     arrivals: Signal<MoveArrivals>,
     /// The devices this app met, in that order.
-    known: Signal<Vec<String>>,
+    known: Signal<Vec<KnownDevice>>,
 }
 
 /// For a component that lives as long as the player.
@@ -80,20 +88,16 @@ impl DeviceMoves {
     }
 
     /// The devices in the order in which this app met them.
-    pub fn known(&self) -> Vec<String> {
+    pub fn known(&self) -> Vec<KnownDevice> {
         self.known.try_peek().map(|known| known.clone()).unwrap_or_default()
     }
 
-    fn meets(&self, devices: &[ConnectDevice]) {
-        let mut met = self.known();
-        let before = met.len();
-        for device in devices {
-            if !met.contains(&device.device_id) {
-                met.push(device.device_id.clone());
-            }
-        }
+    fn meets(&self, devices: &[ConnectDevice], here: &str) {
+        let before = self.known();
+        let mut met = before.clone();
+        meet(&mut met, devices, here);
         let mut known = self.known;
-        if met.len() > before {
+        if met != before {
             if let Ok(mut known) = known.try_write() {
                 *known = met;
             }
@@ -102,11 +106,22 @@ impl DeviceMoves {
 
     /// The question that is open, for the screen.
     pub fn question(&self) -> Option<MoveQuestion> {
-        self.question.read().clone()
+        let choice = music_choices();
+        let open = self.question.read();
+        open.as_ref().filter(|open| open.choice == choice).map(|open| open.question.clone())
+    }
+
+    /// The name of the device that the listener is asked about.
+    fn asked_about(&self, device_id: &str) -> Option<MoveEnd> {
+        let open = self.question.try_peek().ok()?;
+        let device = &open.as_ref()?.question.device;
+        (device.device_id == device_id).then(|| device.clone())
     }
 
     /// `None` closes it without an answer.
     pub fn ask_which(&self, question: Option<MoveQuestion>) {
+        let choice = peek_music_choices();
+        let question = question.map(|question| OpenQuestion { question, choice });
         let mut slot = self.question;
         if slot.try_peek().is_ok_and(|open| *open != question) {
             slot.set(question);
@@ -202,21 +217,44 @@ impl DeviceMoves {
 
     /// A device tells what it plays. The move that is confirmed by this.
     pub fn heard(&self, device_id: &str, said: &PlaybackSnapshot) -> Option<DeviceMove> {
-        self.peek().filter(|music| music.confirmed_by(device_id, said))
+        self.learns(|music| music.heard(device_id, said))
     }
 
     /// The server tells who is there. The move that is confirmed by a receipt in it. A device that
     /// is gone will not answer any more.
-    pub fn listed(&self, devices: &[ConnectDevice]) -> Option<DeviceMove> {
-        self.meets(devices);
-        let music = self.peek()?;
-        match music.in_list(devices) {
-            MoveInList::Confirmed => Some(music),
-            MoveInList::Gone => {
+    pub fn listed(&self, devices: &[ConnectDevice], here: &str) -> Option<DeviceMove> {
+        self.meets(devices, here);
+        let confirmed = self.learns(|music| music.listed(devices));
+        if confirmed.is_none() {
+            // The timer stands still while a computer sleeps.
+            if let Some(music) = self.peek() {
+                self.waits_for(&music.id);
+            }
+        }
+        confirmed
+    }
+
+    fn learns(&self, answer: impl FnOnce(&mut DeviceMove) -> MoveAnswer) -> Option<DeviceMove> {
+        let before = self.peek()?;
+        let mut music = before.clone();
+        let answer = answer(&mut music);
+        if music != before {
+            let mut slot = self.asked;
+            if let Some(asked) = slot.try_write().ok()?.as_mut() {
+                asked.music = music.clone();
+            };
+        }
+        match answer {
+            MoveAnswer::Confirmed => Some(music),
+            MoveAnswer::Gone => {
                 self.unanswered(&music.id);
                 None
             }
-            MoveInList::Open => None,
+            MoveAnswer::Overtaken => {
+                self.forget();
+                None
+            }
+            MoveAnswer::Open => None,
         }
     }
 
@@ -309,7 +347,10 @@ pub trait MoveMusic: MoveHost {
         match act {
             DeviceAct::MoveTo { device_id, replaces } => self.move_to(&device_id, replaces.as_deref()),
             DeviceAct::Control(Some(id)) if id != self.here() => self.control(&id),
-            DeviceAct::Control(_) => self.let_go(),
+            DeviceAct::Control(_) => {
+                self.moves().ask_which(None);
+                self.let_go();
+            }
             DeviceAct::Again => self.move_again(),
             DeviceAct::Stay => self.stay(),
         }
@@ -332,18 +373,28 @@ pub trait MoveMusic: MoveHost {
             DeviceTap::Control => return self.control(target_id),
             DeviceTap::Ask if self.is_connected() => {
                 let there = devices.iter().find(|device| device.device_id == target_id);
-                if let Some(held) = there.and_then(|device| device.snapshot.as_ref()) {
-                    if self.asks_first(target_id, held, replaces) {
+                let held = there.and_then(|device| device.snapshot.as_ref());
+                if let Some((held, device)) = held.zip(to.clone()) {
+                    if self.asks_first(device, held, replaces) {
                         return;
                     }
                 }
             }
             DeviceTap::Move if self.is_connected() => {}
-            _ => return self.says_not_reached(to.as_ref().map_or("", |end| end.name.as_str())),
+            _ => {
+                let known = to.or_else(|| self.moves().asked_about(target_id));
+                self.moves().ask_which(None);
+                return self.says_not_reached(known.as_ref().map_or("", |end| end.name.as_str()));
+            }
         }
         let from = controlled.map(|id| self.controlled_end(id));
-        // Music that waits for a device that did not answer still plays for the listener.
-        let is_playing = self.moves().peek().map_or(shown.is_playing, |open| open.playing);
+        // Music that waits for a device that did not answer still plays for the listener, and so
+        // does a song that is still loading here.
+        let is_playing = match self.moves().peek() {
+            Some(open) => open.playing,
+            None if self.controlled().is_some() => shown.is_playing,
+            None => self.player().state_signal().peek().status.is_active(),
+        };
         self.pause_unless_controlling();
         // Paused by now, but it goes there as it was.
         let sent = PlaybackSnapshot { is_playing, ..self.music_now() };
@@ -357,9 +408,9 @@ pub trait MoveMusic: MoveHost {
             return;
         };
         let Some(to) = open.to.clone() else {
-            // The listener has agreed already.
+            // The listener has agreed already, and the other device may have paused by now.
             let own = gives_way(&self.own_music());
-            return self.bring_here(Some(&own));
+            return self.bring(Some(&own), Some(open.playing));
         };
         if !self.is_connected() || end_of(&self.devices(), &to.device_id).is_none() {
             return self.says_not_reached(&to.name);
@@ -385,11 +436,10 @@ pub trait MoveMusic: MoveHost {
     }
 
     /// Opens the question if the listener has not agreed to lose what is there now.
-    fn asks_first(&self, device_id: &str, held: &PlaybackSnapshot, replaces: Option<&str>) -> bool {
+    fn asks_first(&self, device: MoveEnd, held: &PlaybackSnapshot, replaces: Option<&str>) -> bool {
         let agreed = replaces == Some(gives_way(held).as_str());
         if !agreed {
-            let question = MoveQuestion { device_id: device_id.to_string(), held: held.clone() };
-            self.moves().ask_which(Some(question));
+            self.moves().ask_which(Some(MoveQuestion { device, held: held.clone() }));
         }
         !agreed
     }
@@ -397,6 +447,11 @@ pub trait MoveMusic: MoveHost {
     /// Brings the music of the controlled device here, or of the one that plays. This client shows
     /// that device until its music arrives.
     fn bring_here(&self, replaces: Option<&str>) {
+        self.bring(replaces, None);
+    }
+
+    /// `played` is what the listener heard when this was asked for the first time.
+    fn bring(&self, replaces: Option<&str>, played: Option<bool>) {
         if self.moves().is_moving() {
             return;
         }
@@ -414,11 +469,13 @@ pub trait MoveMusic: MoveHost {
         if song_of(&music).is_none() {
             return self.let_go();
         }
-        let own = self.own_music();
-        if matches!(MusicThere::in_state(&own, song_of(&music)), MusicThere::Own { .. })
-            && self.asks_first(&here, &own, replaces)
-        {
-            return;
+        let music = PlaybackSnapshot { is_playing: played.unwrap_or(music.is_playing), ..music };
+        let own = own_as_listed(self.own_music(), &here, &devices);
+        if matches!(MusicThere::in_state(&own, song_of(&music)), MusicThere::Own { .. }) {
+            let name = end_of(&devices, &here).map(|end| end.name).unwrap_or_default();
+            if self.asks_first(MoveEnd { device_id: here.clone(), name }, &own, replaces) {
+                return;
+            }
         }
         if active.as_deref() != Some(from.device_id.as_str()) {
             // `ClaimActive` would bring the music of the active device, not the one that is shown.
@@ -441,7 +498,7 @@ pub trait MoveMusic: MoveHost {
     /// The server tells who is there. An empty list only means that the connection is new.
     fn listed(&self, devices: &[ConnectDevice]) -> bool {
         if !devices.is_empty() {
-            self.confirm(self.moves().listed(devices));
+            self.confirm(self.moves().listed(devices, &self.here()));
         }
         self.moves().peek().is_some()
     }
@@ -501,6 +558,9 @@ fn end_of(devices: &[ConnectDevice], id: &str) -> Option<MoveEnd> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
     use shared::client::DevicePlatform;
     use shared::device_move::{MOVE_ANSWER_MS, MOVE_SHOWN_MS};
 
@@ -517,6 +577,17 @@ mod tests {
     fn settled(id: &str) -> PlaybackSnapshot {
         let receipt = Some(MoveReceipt { move_id: id.into(), settled: true });
         PlaybackSnapshot { receipt, ..plays("s1") }
+    }
+
+    fn device(id: &str, snapshot: Option<PlaybackSnapshot>) -> ConnectDevice {
+        ConnectDevice {
+            device_id: id.into(),
+            name: id.into(),
+            platform: DevicePlatform::Web,
+            is_active: true,
+            last_seen_unix: 0,
+            snapshot,
+        }
     }
 
     fn to_kitchen(id: &str) -> DeviceMove {
@@ -626,23 +697,159 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_device_that_leaves_ends_the_waiting_at_once() {
         let (mut dom, moves, _) = app();
-        let device = |id: &str, snapshot| ConnectDevice {
-            device_id: id.into(),
-            name: id.into(),
-            platform: DevicePlatform::Web,
-            is_active: true,
-            last_seen_unix: 0,
-            snapshot,
-        };
         dom.in_scope(ScopeId::ROOT, || {
             moves.ask(to_kitchen("m1"));
-            assert!(moves.listed(&[device("kitchen", Some(plays("s1")))]).is_none());
+            assert!(moves.listed(&[device("kitchen", Some(plays("s1")))], "browser").is_none());
             assert!(moves.is_moving(), "a list proves nothing");
-            assert!(moves.listed(&[device("browser", None)]).is_none());
+            assert!(moves.listed(&[device("browser", None)], "browser").is_none());
             assert_eq!(moves.peek().unwrap().phase, MovePhase::Unanswered);
-            assert!(moves.listed(&[device("kitchen", Some(settled("m1")))]).is_some(), "back again");
+            assert!(moves.listed(&[device("kitchen", Some(settled("m1")))], "browser").is_some(), "back again");
         });
         pass(&mut dom, 1).await;
+    }
+
+    #[test]
+    fn a_move_of_somebody_else_to_the_same_device_confirms_this_one_or_ends_it_quietly() {
+        for (song, same) in [("s1", true), ("s7", false)] {
+            let (dom, moves, _) = app();
+            dom.in_scope(ScopeId::ROOT, || {
+                let says = |id: &str, settled: bool, song: &str| {
+                    let receipt = Some(MoveReceipt { move_id: id.into(), settled });
+                    moves.heard("kitchen", &PlaybackSnapshot { receipt, ..plays(song) }).is_some()
+                };
+                moves.ask(to_kitchen("m1"));
+                assert!(!says("m1", false, "s1"), "the server has passed it on");
+                assert!(!says("m2", false, song), "and then the one of the other client");
+                assert!(moves.is_moving());
+                assert_eq!(says("m2", true, song), same);
+                assert_eq!(moves.peek().is_some(), same, "and nobody reads that it did not answer");
+            });
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_list_that_comes_after_the_ten_seconds_ends_the_waiting() {
+        let (dom, moves, _) = app();
+        dom.in_scope(ScopeId::ROOT, || moves.ask(to_kitchen("m1")));
+        tokio::time::advance(std::time::Duration::from_millis(MOVE_ANSWER_MS)).await;
+        dom.in_scope(ScopeId::ROOT, || {
+            assert!(moves.is_moving(), "its timer has slept");
+            moves.listed(&[device("kitchen", None)], "browser");
+            assert!(!moves.is_moving());
+        });
+    }
+
+    /// A client that only writes down what it is asked for.
+    #[derive(Clone)]
+    struct Client {
+        moves: DeviceMoves,
+        player: PlayerContext,
+        devices: Rc<RefCell<Vec<ConnectDevice>>>,
+        controlled: Rc<RefCell<Option<String>>>,
+        did: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl MoveHost for Client {
+        fn moves(&self) -> DeviceMoves {
+            self.moves
+        }
+        fn player(&self) -> PlayerContext {
+            self.player
+        }
+        fn here(&self) -> String {
+            "here".into()
+        }
+        fn devices(&self) -> Vec<ConnectDevice> {
+            self.devices.borrow().clone()
+        }
+        fn controlled(&self) -> Option<String> {
+            self.controlled.borrow().clone()
+        }
+        fn is_connected(&self) -> bool {
+            true
+        }
+        fn music_now(&self) -> PlaybackSnapshot {
+            let shown = self.controlled().unwrap_or_else(|| self.here());
+            let devices = self.devices.borrow();
+            let shown = devices.iter().find(|device| device.device_id == shown);
+            shown.and_then(|device| device.snapshot.clone()).unwrap_or_default()
+        }
+        fn own_music(&self) -> PlaybackSnapshot {
+            PlaybackSnapshot::default()
+        }
+        fn pause_here(&self) {
+            self.did.borrow_mut().push("pause".into());
+        }
+        fn send(&self, _: String, message: ConnectClientMessage) {
+            self.did.borrow_mut().push(match message {
+                ConnectClientMessage::ClaimActive => "claim".into(),
+                other => format!("{other:?}"),
+            });
+        }
+        fn control(&self, device_id: &str) {
+            self.did.borrow_mut().push(format!("control {device_id}"));
+        }
+        fn let_go(&self) {
+            self.did.borrow_mut().push("let go".into());
+        }
+        fn play_there(&self, device: &MoveEnd) {
+            self.did.borrow_mut().push(format!("play on {}", device.name));
+        }
+        fn keep_out(&self) {}
+        fn take_music(&self, from: String, music: PlaybackSnapshot) {
+            let plays = if music.is_playing { "plays" } else { "holds" };
+            self.did.borrow_mut().push(format!("{plays} the music of {from}"));
+        }
+        fn says_not_reached(&self, device: &str) {
+            self.did.borrow_mut().push(format!("{device} not reached"));
+        }
+    }
+
+    #[test]
+    fn a_device_that_left_during_its_question_is_still_named() {
+        let (dom, moves, player) = app();
+        let mut kitchen = device("k", Some(plays("s8")));
+        kitchen.name = "Kitchen speaker".into();
+        let here = device("here", Some(plays("s1")));
+        let client = Client {
+            moves,
+            player,
+            devices: Rc::new(RefCell::new(vec![here.clone(), kitchen])),
+            controlled: Rc::default(),
+            did: Rc::default(),
+        };
+        dom.in_scope(ScopeId::ROOT, || {
+            client.move_to("k", None);
+            assert_eq!(moves.question().map(|asked| asked.device.name).as_deref(), Some("Kitchen speaker"));
+            *client.devices.borrow_mut() = vec![here];
+            client.move_to("k", Some("s8"));
+            assert!(moves.question().is_none());
+        });
+        assert_eq!(*client.did.borrow(), ["Kitchen speaker not reached"]);
+    }
+
+    #[test]
+    fn music_that_played_still_plays_when_the_listener_asks_for_it_once_more() {
+        let (dom, moves, player) = app();
+        let kitchen = |plays_there: bool, is_active: bool| {
+            let held = PlaybackSnapshot { is_playing: plays_there, ..plays("s1") };
+            ConnectDevice { is_active, ..device("kitchen", Some(held)) }
+        };
+        let client = Client {
+            moves,
+            player,
+            devices: Rc::new(RefCell::new(vec![kitchen(true, true)])),
+            controlled: Rc::new(RefCell::new(Some("kitchen".into()))),
+            did: Rc::default(),
+        };
+        dom.in_scope(ScopeId::ROOT, || {
+            client.bring_here(None);
+            // The server has paused it, and then the connection was cut.
+            *client.devices.borrow_mut() = vec![kitchen(false, false)];
+            moves.unanswered(&moves.peek().unwrap().id);
+            client.move_again();
+        });
+        assert_eq!(*client.did.borrow(), ["claim", "plays the music of kitchen"]);
     }
 
     #[test]

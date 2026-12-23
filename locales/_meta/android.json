@@ -278,12 +278,6 @@
     "context": "Android bottom navigation tab label for Library",
     "android": "app"
   },
-  "android_topbar_connect_cd": {
-    "slot": "android_a11y",
-    "max_chars": 32,
-    "context": "Accessibility description for Connect devices button",
-    "android": "app"
-  },
   "android_topbar_notifications_cd": {
     "slot": "android_a11y",
     "max_chars": 32,
@@ -4050,6 +4044,12 @@
     "context": "Track menu action: Start Radio",
     "android": "app"
   },
+  "android_radio_only_here": {
+    "slot": "android_status",
+    "max_chars": 80,
+    "context": "Track Radio was pressed while the phone controls another device",
+    "android": "app"
+  },
   "android_comp_go_to_album": {
     "slot": "android_menu_item",
     "max_chars": 24,
@@ -4746,6 +4746,12 @@
     "slot": "android_button",
     "max_chars": 28,
     "context": "Move the active queue and playback position to this TV",
+    "android": "app"
+  },
+  "android_tv_playing_on": {
+    "slot": "android_banner",
+    "max_chars": 36,
+    "context": "Name of the device currently playing music before a transfer to the TV",
     "android": "app"
   },
   "android_tv_control_hint": {

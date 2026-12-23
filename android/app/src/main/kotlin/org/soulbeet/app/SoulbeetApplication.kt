@@ -111,7 +111,7 @@ class SoulbeetApplication : Application(), ImageLoaderFactory {
             shareNotificationStateStore = shareNotificationStateStore,
         )
 
-        connectController.controlled.goOnWithoutScreen()
+        connectController.goOnWithoutScreen()
 
         SoulbeetCoreProvider.registerInitializer {
             initializeCoreFromPreferences()
