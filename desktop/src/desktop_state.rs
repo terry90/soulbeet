@@ -6967,7 +6967,7 @@ impl DesktopStudio {
             self.guard_loading.set(false);
             self.guard_preview.set(Some(fail_closed_guard_preview(
                 song_id,
-                "Multi-listener guard audit requires an online Soulbeet connection.".into(),
+                self.settings_translator().guard_song_check_failed().into(),
             )));
             return;
         }
@@ -6975,7 +6975,7 @@ impl DesktopStudio {
             self.guard_loading.set(false);
             self.guard_preview.set(Some(fail_closed_guard_preview(
                 song_id,
-                "Connect a Soulbeet server to inspect household listener protection.".into(),
+                self.settings_translator().guard_song_check_failed().into(),
             )));
             return;
         };
@@ -6984,7 +6984,7 @@ impl DesktopStudio {
         self.guard_loading.set(true);
         self.guard_preview.set(Some(fail_closed_guard_preview(
             song_id.clone(),
-            "Inspecting household listener protection…".into(),
+            self.settings_translator().guard_inspecting_protection().into(),
         )));
         let mut studio = *self;
         spawn_studio_task(self.guard_loading, async move {
