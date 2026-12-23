@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -1101,7 +1102,11 @@ private fun NoDevicesRow(none: NoDevices, musicStays: Boolean, onReconnect: () -
             }
         } else {
             DeviceTile(
-                if (bad) Icons.Outlined.WarningAmber else devicePlatformIcon(FfiDevicePlatform.ANDROID),
+                when (none) {
+                    NoDevices.UNREACHABLE -> Icons.Outlined.WarningAmber
+                    NoDevices.OFFLINE -> Icons.Outlined.WifiOff
+                    else -> devicePlatformIcon(FfiDevicePlatform.ANDROID)
+                },
                 if (bad) colors.gold else colors.textSecondary,
                 if (bad) colors.goldSurface else colors.surfaceHighest,
             )
