@@ -11,6 +11,7 @@ pub mod ffi;
 mod history;
 pub mod locale;
 mod mixes;
+mod refusals;
 pub mod resume;
 pub mod models;
 pub mod notifications;
@@ -67,7 +68,7 @@ use crate::models::{
     ConnectCommandDto, DrainReport, LibraryStats, LocalAlbum, LocalArtist, LocalDiscoveryTrack,
     LocalPlaylist, LocalTrack, NavidromeCredentials, OfflineTrackEntry, OutboxMutation, OutboxRow,
     OutboxSummary, PersistedPlaybackSession, PinRecord, PinTarget, PlaybackSnapshotDto,
-    PlaybackSource, RemoteAlbumDetail, RemoteArtistDetail, RemoteCatalogAlbum,
+    PlaybackSource, RefusedDecision, RemoteAlbumDetail, RemoteArtistDetail, RemoteCatalogAlbum,
     RemoteCatalogResults, SearchResults, SoulbeetAuth, SyncReport, TrackListQuery, TrackPage,
     VoiceMatchResult,
 };
@@ -897,6 +898,10 @@ impl SoulbeetCore {
 
     pub async fn retry_dead_letters(&self) -> CoreResult<usize> {
         self.outbox.retry_dead_letters().await
+    }
+
+    pub async fn take_refused_decisions(&self) -> CoreResult<Vec<RefusedDecision>> {
+        self.outbox.take_refused_decisions().await
     }
 
     pub async fn drain_outbox(&self) -> CoreResult<DrainReport> {

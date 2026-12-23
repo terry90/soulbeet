@@ -15,8 +15,10 @@ use crate::db::{delete_tracks_local_tx, now_unix, now_unix_millis};
 use crate::discovery_play::classify_song;
 use crate::error::{CoreError, CoreResult};
 use crate::models::{
-    DrainReport, NavidromeCredentials, OutboxMutation, OutboxRow, OutboxSummary, SoulbeetAuth,
+    DrainReport, NavidromeCredentials, OutboxMutation, OutboxRow, OutboxSummary, RefusedDecision,
+    SoulbeetAuth,
 };
+use crate::refusals;
 use crate::subsonic::SubsonicClient;
 use crate::sync::SyncEngine;
 
@@ -131,7 +133,8 @@ impl MutationOutbox {
         } else {
             None
         };
-        let mut tx = if auth.is_some() {
+        let remembered = refusals::can_be_given_back(&mutation);
+        let mut tx = if auth.is_some() || remembered {
             self.pool.begin_with("BEGIN IMMEDIATE").await?
         } else {
             self.pool.begin().await?
@@ -163,6 +166,11 @@ impl MutationOutbox {
             }
         }
 
+        let before = if remembered {
+            Some(refusals::before(&mut tx, &mutation).await?)
+        } else {
+            None
+        };
         let res = sqlx::query(
             r#"
             INSERT OR IGNORE INTO mutation_outbox (
@@ -388,6 +396,9 @@ impl MutationOutbox {
                 drop_cleanup = Some((pin_removed, offline_paths));
             }
         }
+        if let Some(before) = before {
+            refusals::remember(&mut tx, seq, &mutation, before).await?;
+        }
 
         tx.commit().await?;
 
@@ -420,8 +431,9 @@ impl MutationOutbox {
 
     pub async fn dead_lettered(&self) -> CoreResult<Vec<OutboxRow>> {
         let rows = sqlx::query_as::<_, OutboxRow>(
-            "SELECT * FROM mutation_outbox WHERE dead_letter = 1 ORDER BY seq ASC",
+            "SELECT * FROM mutation_outbox WHERE dead_letter = 1 AND kind != ? ORDER BY seq ASC",
         )
+        .bind(refusals::REFUSED)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows)
@@ -445,14 +457,17 @@ impl MutationOutbox {
                     COALESCE(SUM(CASE WHEN dead_letter = 1 THEN 1 ELSE 0 END), 0),
                     MIN(CASE WHEN dead_letter = 0 THEN created_at ELSE NULL END)
                 FROM mutation_outbox
+                WHERE kind != ?
                 "#,
             )
+            .bind(refusals::REFUSED)
             .fetch_one(&self.pool)
             .await?;
 
         let last_error: Option<String> = sqlx::query_scalar(
-            "SELECT last_error FROM mutation_outbox WHERE last_error IS NOT NULL ORDER BY seq DESC LIMIT 1",
+            "SELECT last_error FROM mutation_outbox WHERE last_error IS NOT NULL AND kind != ? ORDER BY seq DESC LIMIT 1",
         )
+        .bind(refusals::REFUSED)
         .fetch_optional(&self.pool)
         .await?;
 
@@ -466,11 +481,18 @@ impl MutationOutbox {
 
     pub async fn retry_dead_letters(&self) -> CoreResult<usize> {
         let res = sqlx::query(
-            "UPDATE mutation_outbox SET dead_letter = 0, attempts = 0, last_error = NULL, next_retry_at = 0 WHERE dead_letter = 1",
+            "UPDATE mutation_outbox SET dead_letter = 0, attempts = 0, last_error = NULL, next_retry_at = 0 WHERE dead_letter = 1 AND kind != ?",
         )
+        .bind(refusals::REFUSED)
         .execute(&self.pool)
         .await?;
         Ok(res.rows_affected() as usize)
+    }
+
+    /// The decisions that the server refused since the last call. Their songs are already what they
+    /// were before, here and in every list that is read again.
+    pub async fn take_refused_decisions(&self) -> CoreResult<Vec<RefusedDecision>> {
+        refusals::take(&self.pool).await
     }
 
     /// Replays due outbox mutations strictly in chronological order (`seq ASC`).
@@ -545,18 +567,9 @@ impl MutationOutbox {
                         song_id = %row.song_id,
                         "dead-lettering corrupt outbox payload: {err}"
                     );
-                    sqlx::query(
-                        r#"
-                        UPDATE mutation_outbox
-                        SET dead_letter = 1, attempts = ?, last_error = ?, next_retry_at = 0
-                        WHERE seq = ?
-                        "#,
-                    )
-                    .bind(row.attempts.saturating_add(1).max(1))
-                    .bind(format!("corrupt payload JSON: {err}"))
-                    .bind(row.seq)
-                    .execute(&self.pool)
-                    .await?;
+                    let attempts = row.attempts.saturating_add(1).max(1);
+                    let error = format!("corrupt payload JSON: {err}");
+                    refusals::refuse(&self.pool, &row, attempts, &error).await?;
                     report.failed += 1;
                     continue;
                 }
@@ -652,18 +665,7 @@ impl MutationOutbox {
                             attempts,
                             "dead-lettering outbox mutation after max retry attempts: {err}"
                         );
-                        sqlx::query(
-                            r#"
-                            UPDATE mutation_outbox
-                            SET dead_letter = 1, attempts = ?, last_error = ?, next_retry_at = 0
-                            WHERE seq = ?
-                            "#,
-                        )
-                        .bind(attempts)
-                        .bind(err.to_string())
-                        .bind(row.seq)
-                        .execute(&self.pool)
-                        .await?;
+                        refusals::refuse(&self.pool, &row, attempts, &err.to_string()).await?;
                         report.failed += 1;
                         continue;
                     }
@@ -699,18 +701,8 @@ impl MutationOutbox {
                         kind = %row.kind,
                         "dead-lettering permanent outbox mutation failure: {err}"
                     );
-                    sqlx::query(
-                        r#"
-                        UPDATE mutation_outbox
-                        SET dead_letter = 1, attempts = ?, last_error = ?, next_retry_at = 0
-                        WHERE seq = ?
-                        "#,
-                    )
-                    .bind(row.attempts.saturating_add(1).max(1))
-                    .bind(err.to_string())
-                    .bind(row.seq)
-                    .execute(&self.pool)
-                    .await?;
+                    let attempts = row.attempts.saturating_add(1).max(1);
+                    refusals::refuse(&self.pool, &row, attempts, &err.to_string()).await?;
                     report.failed += 1;
                 }
             }
