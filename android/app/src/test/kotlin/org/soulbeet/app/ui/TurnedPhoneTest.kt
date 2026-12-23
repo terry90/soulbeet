@@ -45,16 +45,19 @@ import org.soulbeet.app.ContainerDetailUi
 import org.soulbeet.app.ContainerKind
 import org.soulbeet.app.DiscoveryMixState
 import org.soulbeet.app.FakeSourcePick
+import org.soulbeet.app.Inbox
 import org.soulbeet.app.LibraryCategory
 import org.soulbeet.app.MainActivity
+import org.soulbeet.app.MoveEnd
+import org.soulbeet.app.MoveQuestion
 import org.soulbeet.app.MainViewModel
 import org.soulbeet.app.MixDetailUi
-import org.soulbeet.app.NotificationsInboxUiState
 import org.soulbeet.app.PlaylistAddition
 import org.soulbeet.app.RemoteAlbumDetailUi
 import org.soulbeet.app.RemoteArtistDetailUi
 import org.soulbeet.app.SaveQueueUi
 import org.soulbeet.app.ShareHistoryUiState
+import org.soulbeet.app.ShareInboxUi
 import org.soulbeet.app.ShareSheetUiState
 import org.soulbeet.app.ShareTarget
 import org.soulbeet.app.SharedBatchUiState
@@ -85,6 +88,7 @@ import org.soulbeet.app.data.ListenerProtectionUi
 import org.soulbeet.app.data.MatchDraft
 import org.soulbeet.app.data.MatchPickerUiState
 import org.soulbeet.app.data.NotSaved
+import org.soulbeet.app.data.OfflineQuestion
 import org.soulbeet.app.data.PairingCode
 import org.soulbeet.app.data.ParsedPairingUri
 import org.soulbeet.app.data.PlaylistReviewUi
@@ -108,6 +112,7 @@ import org.soulbeet.app.openSongs
 import org.soulbeet.app.pickView
 import org.soulbeet.app.queueState
 import org.soulbeet.app.queueTrack
+import org.soulbeet.app.remoteSnapshot
 import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiDevicePlatform
@@ -452,8 +457,21 @@ internal class TurnedPhoneTest(private val opened: Opened, private val text: Flo
                         connectState = FfiConnectState(true, listOf(phone, web), web.deviceId, emptyMap()),
                     )
                 }
-                tap("Rename")
+                tap("Rename this device")
                 type()
+            },
+            Opened("the question which music plays there") {
+                val held = remoteSnapshot(listOf("their"))
+                val kitchen = FfiConnectDevice("web", "Kitchen", FfiDevicePlatform.WEB, true, 1L, held)
+                signedIn {
+                    playing().copy(
+                        config = config.copy(deviceId = "phone", deviceName = "Pixel"), showConnectSheet = true,
+                        connectState = FfiConnectState(true, listOf(kitchen), kitchen.deviceId, emptyMap()),
+                    )
+                }
+                model.connectController.moves.askWhich(MoveQuestion(MoveEnd(kitchen.deviceId, kitchen.name), held))
+                compose.waitForIdle()
+                stays("What should play there?")
             },
             Opened("the details of a download") {
                 signedIn { transferring() }
@@ -497,6 +515,20 @@ internal class TurnedPhoneTest(private val opened: Opened, private val text: Flo
                     )
                 }
                 stays("Delete 20 files")
+            },
+            Opened("the question before Offline only") {
+                signedIn {
+                    copy(
+                        offlineQuestion = OfflineQuestion(
+                            device = "Kitchen",
+                            requested = true,
+                            unanswered = false,
+                            copying = true,
+                            inPlace = false,
+                        ),
+                    )
+                }
+                stays("Turn on Offline only?")
             },
             Opened("the search of the settings") {
                 signedIn { copy(showSettingsSheet = true) }
@@ -655,10 +687,14 @@ internal class TurnedPhoneTest(private val opened: Opened, private val text: Flo
                 stays("Shared 19")
             },
             Opened("the notifications") {
-                val news = List(20) {
-                    FfiUserNotification("$it", "share", "News $it", "Shared by Jo", null, "2026-03-05T13:30:00Z", null)
+                val news = (19 downTo 0).fold(Inbox()) { inbox, nth ->
+                    val message = FfiUserNotification(
+                        "$nth", "share", "News $nth", "Shared by Jo", null, "2026-03-05T13:30:00Z", null,
+                    )
+                    inbox.arrived(message).first
                 }
-                signedIn { copy(notificationsInbox = NotificationsInboxUiState(isOpen = true, items = news)) }
+                signedIn()
+                part("shareInbox", ShareInboxUi(news, isOpen = true), "current")
                 stays("News 19")
             },
             Opened("the songs that were shared") {

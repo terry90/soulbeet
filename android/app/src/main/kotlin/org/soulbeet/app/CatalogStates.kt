@@ -23,7 +23,12 @@ sealed interface CatalogSlot {
     data class Failed(val reason: String? = null) : CatalogSlot
 
     /** Downloaded, and Transfers says what is left to do. Another download would bring it twice. */
-    data class InTransfers(val needsAttention: Boolean) : CatalogSlot
+    data class InTransfers(
+        val needsAttention: Boolean,
+        val needsMatch: Boolean = false,
+        /** Said in place of the words of Transfers. */
+        val reason: String? = null,
+    ) : CatalogSlot
 
     /** It is in the library now. */
     data object Ready : CatalogSlot
@@ -72,6 +77,7 @@ internal class CatalogStates(private val state: AppUiState) {
             named = named(song)?.takeIf(shows),
             inLibrary = songId(song) != null,
             reason = (request as? TrackAcquireState.Failed)?.message,
+            doubt = (request as? TrackAcquireState.NeedsAttention)?.doubt?.takeIf { isLeft },
         ).asOfTheList()
     }
 
@@ -144,13 +150,14 @@ internal fun catalogSlot(
     named: FfiStanding?,
     inLibrary: Boolean,
     reason: String? = null,
+    doubt: String? = null,
 ): CatalogSlot = when {
     own is FfiStanding.Getting -> CatalogSlot.Getting(own.percent?.toInt())
     named is FfiStanding.Getting -> CatalogSlot.Getting(named.percent?.toInt())
     asked == Asked.RUNNING && own == null && (inLibrary || named?.isLeft != true) -> CatalogSlot.Getting()
     inLibrary || own == FfiStanding.Ready -> CatalogSlot.Ready
-    own?.isLeft == true -> CatalogSlot.InTransfers(own != FfiStanding.Imported)
-    named?.isLeft == true -> CatalogSlot.InTransfers(named != FfiStanding.Imported)
+    own?.isLeft == true -> CatalogSlot.InTransfers(own != FfiStanding.Imported, own == FfiStanding.NeedsMatch, doubt)
+    named?.isLeft == true -> CatalogSlot.InTransfers(named != FfiStanding.Imported, named == FfiStanding.NeedsMatch)
     asked == Asked.CHOOSE -> CatalogSlot.Choose
     asked == Asked.FAILED || own is FfiStanding.Failed -> CatalogSlot.Failed(reason)
     else -> CatalogSlot.Get

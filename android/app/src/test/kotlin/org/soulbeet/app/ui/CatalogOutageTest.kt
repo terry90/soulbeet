@@ -118,10 +118,10 @@ class CatalogOutageTest {
                         onTyping = { isTyping = it },
                     ) {
                         SearchMore(
-                            offlineOnly = state.value.config.offlineOnly, unreadNotifications = 0, activeTransfers = 0,
+                            offline = state.value.offlineShown, unreadNotifications = 0, activeTransfers = 0,
                             needsAttentionTransfers = 0, showConnectAction = false, isRemoteControlling = false,
                             onDirectSearch = {}, onOpenConnect = {}, onOpenNotifications = {}, onOpenTransfers = {},
-                            onToggleOffline = {}, onOpenSettings = {},
+                            onGoOnline = {}, onOpenSettings = {},
                         )
                     }
                     SearchScreen(

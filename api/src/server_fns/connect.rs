@@ -353,6 +353,7 @@ pub async fn connect_ws(
                         Ok(ConnectClientMessage::TransferTo {
                             target_device_id,
                             snapshot,
+                            move_id,
                         }) => {
                             if let Some(ref reg) = registered {
                                 let status = CONNECT_HUB
@@ -364,6 +365,7 @@ pub async fn connect_ws(
                                         reg.platform,
                                         &target_device_id,
                                         snapshot,
+                                        move_id,
                                     )
                                     .await;
                                 if status == ConnStatus::Superseded {

@@ -151,7 +151,7 @@ class CatalogSearchViewModelTest {
 
         for (leave in listOf<suspend () -> Unit>(
             { model.onSearchQueryChanged("") },
-            { model.toggleOfflineOnly().join() },
+            { model.setOfflineOnly(true).join() },
         )) {
             search(model, "harbor").misses(catalogMissed(FfiCatalogWhy.TIMED_OUT))
             advanceUntilIdle()
@@ -170,7 +170,7 @@ class CatalogSearchViewModelTest {
         model.submitSearch("harbor")
         advanceUntilIdle()
         assertEquals("Offline Only asks nobody", before, questions.size)
-        model.toggleOfflineOnly().join()
+        model.setOfflineOnly(false).join()
         advanceUntilIdle()
         assertEquals("harbor", questions.drop(before).single().query)
     }
@@ -327,13 +327,13 @@ class CatalogSearchViewModelTest {
         model.setDirectSearchWords("driftwood")
         model.searchDirect()
         advanceUntilIdle()
-        model.toggleOfflineOnly().join()
+        model.setOfflineOnly(true).join()
         advanceUntilIdle()
         assertFalse(model.direct.ui.value.isOpen)
         assertNull(model.direct.picks.shown.value)
         model.openDirectSearch()
         assertFalse(model.direct.ui.value.isOpen)
-        model.toggleOfflineOnly().join()
+        model.setOfflineOnly(false).join()
         advanceUntilIdle()
     }
 

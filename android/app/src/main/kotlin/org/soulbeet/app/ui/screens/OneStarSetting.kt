@@ -235,9 +235,9 @@ internal fun SettingStatus(
     val texts = listOf(reason, reason.substringBefore(". ") + ".", "").map { why ->
         buildAnnotatedString {
             withStyle(SpanStyle(color = colors.crimsonText)) { append(problem) }
-            if (reason.isNotEmpty() && why.isNotEmpty()) append(" $why")
+            if (reason.isNotEmpty() && why.isNotEmpty()) append(if (problem.isEmpty()) why else " $why")
         }
-    }.distinct()
+    }.distinct().filter { it.isNotEmpty() }
     val icon = @Composable { Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(StatusIcon), tint = colors.crimsonText) }
     if (onRetry == null) {
         StatusLine(texts.first(), icon = icon)
@@ -251,24 +251,32 @@ internal fun SettingStatus(
         val way = remember(texts, again, constraints, density, style) {
             density.statusWay(measurer, texts, again, style, bold, constraints)
         }
-        val retry = @Composable {
-            // 32 high for the eye. The finger still gets 48.
-            CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
-                OutlinedButton(
-                    onClick = onRetry,
-                    shape = SoulbeetShapes.full,
-                    border = BorderStroke(1.dp, colors.borderDefault),
-                    contentPadding = PaddingValues(horizontal = RetrySides),
-                    modifier = retryModifier.heightIn(min = RetryHeight),
-                ) {
-                    Text(text = again, style = bold, color = colors.textPrimary)
-                }
-            }
-        }
+        val retry = @Composable { RetryButton(onRetry, retryModifier) }
         // What is higher than its room lies over the middle of it.
         Column(Modifier.wrapContentHeight(unbounded = true), verticalArrangement = Arrangement.spacedBy(AboveRetry)) {
             StatusLine(way.words, icon = icon, retry = retry.takeIf { way.beside })
             if (!way.beside) Box(Modifier.padding(start = StatusIcon + StatusGap)) { retry() }
+        }
+    }
+}
+
+/** 32 high for the eye. The finger still gets 48. */
+@Composable
+internal fun RetryButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val colors = LocalSoulbeetColors.current
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+        OutlinedButton(
+            onClick = onClick,
+            shape = SoulbeetShapes.full,
+            border = BorderStroke(1.dp, colors.borderDefault),
+            contentPadding = PaddingValues(horizontal = RetrySides),
+            modifier = modifier.heightIn(min = RetryHeight),
+        ) {
+            Text(
+                text = stringResource(R.string.android_common_retry),
+                style = LocalSoulbeetTypography.current.bodySm.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.textPrimary,
+            )
         }
     }
 }
@@ -330,17 +338,22 @@ private fun StatusLine(words: AnnotatedString, retry: (@Composable () -> Unit)? 
 
 /** [status] lies where [sentence] was, which keeps its room: nothing moves when it comes or goes. */
 @Composable
-internal fun InPlaceOf(sentence: String, status: (@Composable () -> Unit)?) {
+internal fun InPlaceOf(
+    sentence: String,
+    status: (@Composable () -> Unit)?,
+    /** How far the words may reach under the sentence, where the caller leaves them that room. */
+    below: Dp = 0.dp,
+) {
     Layout(
         content = {
             Box(Modifier.shownIf(status == null)) { SettingsDetail(sentence) }
             Box { status?.invoke() }
         },
         modifier = Modifier.fillMaxWidth(),
-    ) { (below, above), constraints ->
+    ) { (still, above), constraints ->
         val free = constraints.copy(minWidth = 0, minHeight = 0)
-        val room = below.measure(free)
-        val shown = above.measure(free.copy(maxHeight = room.height))
+        val room = still.measure(free)
+        val shown = above.measure(free.copy(maxHeight = room.height + below.roundToPx()))
         layout(constraints.maxWidth, room.height) {
             room.placeRelative(0, 0)
             shown.placeRelative(0, 0)

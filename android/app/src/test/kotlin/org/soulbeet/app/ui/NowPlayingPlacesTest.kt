@@ -43,6 +43,11 @@ import org.soulbeet.app.LocalSongDecisions
 import org.soulbeet.app.R
 import org.soulbeet.app.SongDecisions
 import org.soulbeet.app.UiNotice
+import org.soulbeet.app.buildPlaybackSnapshotFromState
+import org.soulbeet.core.FfiConnectDevice
+import org.soulbeet.core.FfiConnectRepeatMode
+import org.soulbeet.core.FfiConnectState
+import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.app.data.LyricLine
 import org.soulbeet.app.data.TrackLyricsData
 import org.soulbeet.app.data.UndoMessage
@@ -94,7 +99,7 @@ class NowPlayingPlacesTest {
                         onSeekTo = {}, onToggleShuffle = {}, onCycleRepeat = {}, onRate = {}, onAddToPlaylist = {},
                         onShareTrack = {}, onClickPlayingFrom = {}, onClickTitleOrAlbum = {}, onClickArtist = {},
                         onToggleLyrics = {}, onFetchLyrics = {}, onOpenQueue = {}, onDismissQueue = {},
-                        queueActions = QueueActions(), onOpenConnect = {}, onClaimActiveDevice = {},
+                        queueActions = QueueActions(), onOpenConnect = {},
                         onSetRemoteVolume = {}, onToggleRemoteMute = {},
                     )
                 }
@@ -319,6 +324,53 @@ class NowPlayingPlacesTest {
         val words = compose.onNodeWithText("Moth Lantern", substring = true, useUnmergedTree = true).box()
         return DpRect(words.left - 16.dp, minOf(undo.top, words.top), undo.right, maxOf(undo.bottom, words.bottom))
     }
+
+    /** The same song on another device, with the line that says so. */
+    private fun control() = change {
+        val music = buildPlaybackSnapshotFromState(it.playback, 10_000L, emptyList(), 0.7f, false, false, FfiConnectRepeatMode.OFF)
+        val device = FfiConnectDevice("desk", "Studio PC", FfiDevicePlatform.DESKTOP, true, 100L, music)
+        it.copy(connectState = FfiConnectState(true, listOf(device), "desk", mapOf("desk" to music)), controlledDeviceId = "desk")
+    }
+
+    private fun undoStandsBelowTheLineAboutTheDevice(name: String, words: Boolean = true) {
+        show()
+        fun places() = listOf("Decision0", "Decision1", "Decision2").map { tagged(it).box() } + pause()
+        val here = pause()
+        control()
+        val pressed = places()
+        save("now-elsewhere-$name")
+        drop()
+        compose.focusSheet()
+        save("now-elsewhere-undo-$name")
+        val line = tagged("MusicStrip").assertIsDisplayed().box()
+        val undo = notice()
+        assertTrue("$undo below $line", undo.top >= line.bottom)
+        if (words) {
+            compose.onNodeWithText("Playing on Studio PC").assertIsDisplayed()
+        } else {
+            compose.onNodeWithContentDescription("Playing on Studio PC").assertIsDisplayed()
+            assertEquals("a sign", 48.dp to 48.dp, line.right - line.left to line.bottom - line.top)
+            assertEquals("Play stands where it stands for music here", here, pressed.last())
+        }
+        for (choice in pressed.dropLast(1)) assertTrue("$choice is in sight", choice.bottom <= pressed.last().top)
+        for (button in pressed) {
+            val apart = undo.bottom <= button.top || button.bottom <= undo.top || undo.right <= button.left || button.right <= undo.left
+            assertTrue("$undo covers $button", apart)
+        }
+        assertEquals("nothing moves", pressed, places())
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w320dp-h568dp-xhdpi")
+    fun undoStandsBelowTheLineAboutTheDeviceOnASmallPhone() = undoStandsBelowTheLineAboutTheDevice("small")
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w640dp-h320dp-land-xhdpi")
+    fun undoStandsBelowTheLineAboutTheDeviceOnItsSide() = undoStandsBelowTheLineAboutTheDevice("side")
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w360dp-h440dp-xhdpi")
+    fun undoStandsBelowTheSignOfTheDeviceInHalfAScreen() = undoStandsBelowTheLineAboutTheDevice("half", words = false)
 
     /** Drop, and within the five seconds the next song cannot be kept. */
     private fun aRefusalStandsBelowUndo(name: String) {

@@ -211,6 +211,16 @@ class TvHomeComposeTest {
     }
 
     @Test
+    @Config(qualifiers = "de-w960dp-h540dp-land-mdpi")
+    fun theCardOnlySaysWhereItPlays() {
+        remote.value = phone.copy(deviceName = "Samsung Internet on Android")
+        playback.value = track.copy(currentTrackId = "own", title = "Quiet Antenna", isPlaying = false)
+        showHome()
+        compose.onNodeWithText("Läuft auf Samsung Internet on Android").assertIsDisplayed()
+        compose.onNodeWithText("Quiet Antenna", substring = true).assertDoesNotExist()
+    }
+
+    @Test
     @Config(qualifiers = "en-w640dp-h360dp-land-mdpi")
     fun largeTextAndLongNamesKeepTransferAndBothShelvesVisible() {
         RuntimeEnvironment.setFontScale(1.5f)

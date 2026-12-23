@@ -12,7 +12,6 @@ import org.soulbeet.core.FfiException
 enum class FailureAction(@StringRes val label: Int) {
     RETRY(R.string.errors_retry),
     GO_ONLINE(R.string.player_go_online),
-    OPEN_SETTINGS(R.string.search_open_settings),
 }
 
 /** Why the current song does not play: the causes of `ui/src/playback_recovery.rs`. */
@@ -29,11 +28,8 @@ enum class PlaybackFailure(
         R.string.player_failed_offline_only_detail,
         FailureAction.GO_ONLINE,
     ),
-    NO_SERVER(
-        R.string.player_failed_no_server,
-        R.string.player_failed_no_server_detail,
-        FailureAction.OPEN_SETTINGS,
-    ),
+    /** Nothing in this app connects a music server, so the words say where, and Retry asks again. */
+    NO_SERVER(R.string.player_failed_no_server, R.string.player_failed_no_server_tv, FailureAction.RETRY),
     MISSING(R.string.player_failed_missing, R.string.player_failed_missing_detail, null),
     ;
 
@@ -76,6 +72,9 @@ sealed interface PlaybackNotice {
     }
 }
 
+/** A song the player left for a saved one, with the [message] that says why. */
+data class SkippedSong(val title: String, @StringRes val message: Int = R.string.player_skipped_to_saved)
+
 /** Automatic attempts at the current song. They end after two, also when each plays for a moment. */
 internal class AutomaticAttempts {
     private var used = 0
@@ -93,9 +92,10 @@ internal class AutomaticAttempts {
         failedAtMs = 0L
     }
 
-    private companion object {
-        val DELAYS_MS = longArrayOf(1_000L, 2_000L)
-        const val SETTLED_MS = 30_000L
+    companion object {
+        const val FIRST_DELAY_MS = 1_000L
+        private val DELAYS_MS = longArrayOf(FIRST_DELAY_MS, 2_000L)
+        private const val SETTLED_MS = 30_000L
     }
 }
 

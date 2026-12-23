@@ -219,6 +219,44 @@ fn focus_setting(id: &str) {
     ));
 }
 
+/// The rows of the desktop app follow the width of its page.
+const INSET: &str = "px-4 @3xl:px-5";
+
+/// How far the choices of the queue are the same everywhere, in the place of `sentence`. A window
+/// that goes offline moves nothing: the room is that of the longer sentence.
+#[component]
+fn QueueSentence(sentence: &'static str) -> Element {
+    let t = ui::use_i18n();
+    let mut studio = use_desktop_studio();
+    let player = use_player();
+    let offline = t.settings_endless_offline();
+    let said = |words: &'static str| rsx! { p { role: "status", class: DETAIL, "{words}" } };
+    let retry = move |()| studio.retry_endless_settings(player);
+    let status = match (studio.endless_sync)() {
+        EndlessSync::Current => rsx! { p { class: DETAIL, "{sentence}" } },
+        EndlessSync::Offline => said(offline),
+        EndlessSync::Loading => said(t.settings_loading()),
+        EndlessSync::Conflict => rsx! { SettingStatus { reason: t.settings_endless_conflict() } },
+        EndlessSync::Failed => rsx! { SettingStatus { reason: t.settings_endless_failed(), on_retry: retry } },
+        EndlessSync::Unavailable => rsx! { SettingStatus { reason: t.settings_endless_unavailable(), on_retry: retry } },
+    };
+    let longer = if offline.chars().count() > sentence.chars().count() { offline } else { sentence };
+    rsx! { InPlaceOf { sentence: longer, status } }
+}
+
+/// What to keep when two devices chose differently.
+#[component]
+fn QueueConflict(press: EventHandler<bool>) -> Element {
+    let t = ui::use_i18n();
+    rsx! {
+        div { class: "flex items-center justify-end gap-[8px] h-full",
+            for (mine, words) in [(true, t.settings_endless_keep_local()), (false, t.settings_endless_use_server())] {
+                button { key: "{mine}", r#type: "button", class: "{SECONDARY} min-w-0 leading-tight", onclick: move |_| press.call(mine), "{words}" }
+            }
+        }
+    }
+}
+
 #[component]
 fn QueueStatus() -> Element {
     let t = ui::use_i18n();
@@ -251,7 +289,7 @@ fn queue_known(status: EndlessSync) -> bool {
 }
 
 #[component]
-fn GeneralSettings(open: EventHandler<SettingsTarget>) -> Element {
+pub(crate) fn GeneralSettings(open: EventHandler<SettingsTarget>) -> Element {
     let t = ui::use_i18n();
     let mut studio = use_desktop_studio();
     let player = use_player();
@@ -261,10 +299,72 @@ fn GeneralSettings(open: EventHandler<SettingsTarget>) -> Element {
     let queue = cfg.endless_settings();
     drop(cfg);
     let status = (studio.endless_sync)();
-    let choice = match queue.feel {
-        EndlessFeel::Tight => t.settings_endless_feel_desc_tight(),
-        EndlessFeel::Balanced => t.settings_endless_feel_desc_balanced(),
-        EndlessFeel::Adventurous => t.settings_endless_feel_desc_adventurous(),
+    // Without a Soulbeet server the choices of the queue stay on this computer.
+    let connected = studio.has_soulbeet_server();
+    let known = queue_known(status);
+    let conflict = status == EndlessSync::Conflict;
+    let continues = known && queue.enabled;
+    let other_mode = if mode == ReplayGainMode::Off {
+        studio.config.peek().enabled_replaygain()
+    } else {
+        ReplayGainMode::Off
+    };
+    // The choices and the answer to a conflict take turns in one place.
+    let mut place = ui::use_press_place();
+    let continuation = rsx! {
+        ui::SettingSwitchRow {
+            title: t.settings_endless_continuation_label(),
+            inset: INSET,
+            detail: rsx! { QueueSentence { sentence: t.settings_endless_continuation_description() } },
+            link: rsx! {
+                ui::SettingLink {
+                    id: "settings-link-queue",
+                    aria_label: t.settings_advanced_queue(),
+                    showing: t.settings_advanced_queue(),
+                    onclick: move |()| open.call(SettingsTarget::Queue),
+                }
+            },
+            ui::Toggle {
+                aria_label: t.settings_endless_continuation_label(),
+                on: continues,
+                unknown: !known,
+                held: !known || conflict,
+                on_class: "bg-beet-leaf-solid",
+                onclick: move |_| {
+                    let mut next = studio.config.peek().endless_settings();
+                    next.enabled = !next.enabled;
+                    studio.update_endless_settings(player, next);
+                },
+            }
+        }
+    };
+    let variety = rsx! {
+        ui::SettingChoiceRow {
+            title: t.settings_endless_feel_label(),
+            inset: INSET,
+            held: !continues && !conflict,
+            div { class: "grid",
+                div { class: "col-start-1 row-start-1 flex justify-end", class: if conflict { "invisible" },
+                    ui::SegmentedControl {
+                        aria_label: t.settings_endless_feel_label(),
+                        value: if known { queue.feel.as_str().to_string() } else { String::new() },
+                        options: EndlessFeel::ALL.into_iter().map(|feel| ui::SegmentOption::new(feel.as_str(), desktop_endless_feel_label(feel, t))).collect(),
+                        held: !continues || conflict,
+                        on_change: move |choice: String| {
+                            place.press();
+                            let mut next = studio.config.peek().endless_settings();
+                            next.feel = EndlessFeel::from_str_lossy(&choice);
+                            studio.update_endless_settings(player, next);
+                        },
+                    }
+                }
+                if conflict {
+                    div { class: "col-start-1 row-start-1 min-w-0",
+                        QueueConflict { press: move |mine| if place.press() { studio.resolve_endless_settings(player, mine) } }
+                    }
+                }
+            }
+        }
     };
     rsx! {
         ui::SettingList {
@@ -307,77 +407,36 @@ fn GeneralSettings(open: EventHandler<SettingsTarget>) -> Element {
                 p { role: "alert", class: ALERT, "{error}" }
             }
             ui::SettingList {
-                div { class: ROW,
-                    p { class: "min-w-0 flex-1 {LABEL}", "{t.settings_volume_consistent()}" }
-                    button {
-                        id: "settings-link-volume",
-                        class: "inline-flex gap-1.5 items-center min-h-11 px-2 rounded-lg text-[13px] text-beet-text-secondary hover:bg-beet-surface-high hover:text-beet-text-primary cursor-pointer",
-                        aria_label: "{t.settings_advanced_volume()} · {desktop_replaygain_label(mode, t)}",
-                        onclick: move |_| open.call(SettingsTarget::Volume),
-                        "{desktop_replaygain_label(mode, t)}" ui::IconChevronRight { size: 16 }
-                    }
-                    ui::Toggle {
-                        aria_label: t.settings_volume_consistent(),
-                        on: mode != ReplayGainMode::Off,
-                        on_class: "bg-beet-leaf-solid",
-                        onclick: move |_| {
-                            let next = if mode == ReplayGainMode::Off {
-                                studio.config.peek().enabled_replaygain()
-                            } else { ReplayGainMode::Off };
-                            studio.set_replaygain(next);
+                ui::SettingScope { label: t.settings_scope_device(), inset: INSET,
+                    ui::SettingSwitchRow {
+                        title: t.settings_volume_consistent(),
+                        inset: INSET,
+                        link: rsx! {
+                            ui::SettingLink {
+                                id: "settings-link-volume",
+                                aria_label: "{t.settings_advanced_volume()} · {desktop_replaygain_label(mode, t)}",
+                                showing: desktop_replaygain_label(mode, t),
+                                or: desktop_replaygain_label(other_mode, t),
+                                onclick: move |()| open.call(SettingsTarget::Volume),
+                            }
                         },
-                    }
-                }
-                div { class: ROW,
-                    div { class: "min-w-0 flex-1 basis-44",
-                        p { class: LABEL, "{t.settings_endless_continuation_label()}" }
-                        p { class: DETAIL, "{t.settings_endless_continuation_description()}" }
-                    }
-                    if queue_known(status) {
                         ui::Toggle {
-                            aria_label: t.settings_endless_continuation_label(),
-                            on: queue.enabled,
+                            aria_label: t.settings_volume_consistent(),
+                            on: mode != ReplayGainMode::Off,
                             on_class: "bg-beet-leaf-solid",
-                            disabled: status == EndlessSync::Conflict,
                             onclick: move |_| {
-                                let mut next = studio.config.peek().endless_settings();
-                                next.enabled = !next.enabled;
-                                studio.update_endless_settings(player, next);
+                                let next = if mode == ReplayGainMode::Off {
+                                    studio.config.peek().enabled_replaygain()
+                                } else { ReplayGainMode::Off };
+                                studio.set_replaygain(next);
                             },
                         }
                     }
+                    if !connected { {continuation.clone()} }
+                    if !connected { {variety.clone()} }
                 }
-                QueueStatus {}
-                if queue_known(status) && queue.enabled {
-                    div { class: ROW,
-                        div { class: "min-w-0 flex-1 basis-44",
-                            p { class: LABEL, "{t.settings_endless_feel_label()}" }
-                            p { class: DETAIL, "{choice}" }
-                        }
-                        ui::SegmentedControl {
-                            aria_label: t.settings_endless_feel_label(),
-                            value: queue.feel.as_str().to_string(),
-                            options: EndlessFeel::ALL.into_iter().map(|feel| ui::SegmentOption::new(feel.as_str(), desktop_endless_feel_label(feel, t))).collect(),
-                            disabled: status == EndlessSync::Conflict,
-                            on_change: move |choice: String| {
-                                let mut next = studio.config.peek().endless_settings();
-                                next.feel = EndlessFeel::from_str_lossy(&choice);
-                                studio.update_endless_settings(player, next);
-                            },
-                        }
-                    }
-                }
-                button {
-                    id: "settings-link-queue",
-                    class: DISCLOSURE,
-                    onclick: move |_| open.call(SettingsTarget::Queue),
-                    span { class: "min-w-0 flex-1 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1",
-                        span { class: LABEL, "{t.settings_advanced_queue()}" }
-                        if queue_known(status) {
-                            span { class: "min-w-0 @3xl:ml-auto @3xl:text-right {DETAIL}", "{queue_summary(t, &queue)}" }
-                        }
-                    }
-                    ui::IconChevronRight { size: 16, class: "text-beet-text-secondary".to_string() }
+                if connected {
+                    ui::SettingScope { label: t.settings_scope_account(), inset: INSET, {continuation} {variety} }
                 }
             }
         }
@@ -437,6 +496,7 @@ fn VolumeMethod() -> Element {
         ReplayGainMode::Off => t.settings_audio_rg_desc_off(),
     };
     rsx! {
+        div { class: "px-4 @3xl:px-5 pt-[14px]", ui::ScopeLabel { label: t.settings_scope_device() } }
         div { class: ROW,
             div { class: "min-w-0 flex-1 basis-44",
                 p { class: LABEL, "{t.settings_audio_replaygain_label()}" }
@@ -525,8 +585,12 @@ fn QueueDetails() -> Element {
     let defaults = default_queue_timing(queue.clone());
     let timing = (queue.batch_size, queue.trigger_remaining);
     rsx! {
-        QueueStatus {}
-        if queue_known(status) && status != EndlessSync::Conflict {
+        div { class: "px-4 @3xl:px-5 pt-[14px]",
+            ui::ScopeLabel { label: if connected { t.settings_scope_account() } else { t.settings_scope_device() } }
+        }
+        if !queue_known(status) || status == EndlessSync::Conflict {
+            QueueStatus {}
+        } else {
             for (batch, label, value, max) in [
                 (true, t.settings_endless_batch_size(), queue.batch_size, 20),
                 (false, t.settings_endless_refill_trigger(), queue.trigger_remaining, 10),
@@ -534,7 +598,9 @@ fn QueueDetails() -> Element {
                 div { key: "{batch}", class: ROW,
                     div { class: "min-w-0 flex-1 basis-44",
                         p { class: LABEL, "{label}" }
-                        if !batch {
+                        if batch {
+                            QueueSentence { sentence: t.settings_endless_batch_size_hint() }
+                        } else {
                             p { class: DETAIL, "{t.settings_endless_refill_trigger_hint()}" }
                         }
                     }
@@ -670,7 +736,7 @@ fn AdvancedHeader(
                 match group {
                     SettingsTarget::History => rsx! { ui::IconClock { size: 18 } },
                     SettingsTarget::Volume => rsx! { ui::IconVolume2 { size: 18 } },
-                    SettingsTarget::Queue => rsx! { ui::IconRadio { size: 18 } },
+                    SettingsTarget::Queue => rsx! { ui::IconListMusic { size: 18 } },
                     _ => rsx! { ui::IconLaptop { size: 18 } },
                 }
             }

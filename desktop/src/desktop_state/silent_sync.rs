@@ -4,6 +4,7 @@ use client_core::error::{CoreError, CoreResult};
 use client_core::SoulbeetCore;
 use dioxus::prelude::*;
 use shared::client::ClientBootstrap;
+use shared::events::{DomainRevisions, StateDomain};
 use shared::failure::is_from_a_proxy;
 use tokio::sync::Mutex;
 use ui::PlayerContext;
@@ -227,6 +228,37 @@ pub(super) fn missed_the_start(status: &SyncUiStatus) -> Option<bool> {
     (!status.syncing).then_some(status.problem.is_some())
 }
 
+/// What this app has to load again after a gap in the live connection.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Missed {
+    pub messages: bool,
+    pub library: bool,
+}
+
+/// Takes what the server says it has once the live connection is up.
+pub(super) fn missed(
+    epoch: &mut Option<String>,
+    applied: &mut DomainRevisions,
+    server_epoch: String,
+    revisions: DomainRevisions,
+) -> Missed {
+    if epoch.as_ref() != Some(&server_epoch) {
+        // The list of messages is asked for at the start, maybe before the server could be reached.
+        let library = epoch.replace(server_epoch).is_some();
+        *applied = revisions;
+        return Missed {
+            messages: true,
+            library,
+        };
+    }
+    let newer = applied.advanced_domains(&revisions);
+    applied.merge_max(revisions);
+    Missed {
+        messages: newer.contains(&StateDomain::Notifications),
+        library: newer.iter().any(|domain| *domain != StateDomain::Notifications),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -283,6 +315,24 @@ mod tests {
             }
         });
         (base, answers)
+    }
+
+    #[test]
+    fn the_messages_are_asked_for_once_more_when_the_server_is_reached_after_the_start() {
+        let (mut epoch, mut applied) = (None, DomainRevisions::default());
+        let mut heard = |server: &str, newer: &[StateDomain]| {
+            let mut revisions = applied;
+            for domain in newer {
+                revisions.set(*domain, revisions.get(*domain) + 1);
+            }
+            let missed = missed(&mut epoch, &mut applied, server.into(), revisions);
+            (missed.messages, missed.library)
+        };
+        assert_eq!(heard("a", &[StateDomain::Playlists]), (true, false));
+        assert_eq!(heard("a", &[]), (false, false));
+        assert_eq!(heard("a", &[StateDomain::Notifications]), (true, false));
+        assert_eq!(heard("a", &[StateDomain::Playlists]), (false, true));
+        assert_eq!(heard("b", &[]), (true, true), "the server was started again");
     }
 
     async fn core_in(dir: &tempfile::TempDir) -> SoulbeetCore {

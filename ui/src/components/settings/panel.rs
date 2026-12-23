@@ -163,6 +163,9 @@ pub fn SegmentedControl(
     options: Vec<SegmentOption>,
     on_change: EventHandler<String>,
     #[props(default)] disabled: bool,
+    /// A press does nothing now. The row says why, or shows it at half strength.
+    #[props(default)]
+    held: bool,
     #[props(default)] full_width_mobile: bool,
 ) -> Element {
     // Fit the choices even when the parent is a stretching column.
@@ -176,6 +179,7 @@ pub fn SegmentedControl(
             role: "radiogroup",
             aria_label: "{aria_label}",
             aria_describedby: aria_describedby,
+            aria_disabled: held.then_some("true"),
             class: "inline-flex flex-wrap items-stretch min-w-0 max-w-full p-[3px] rounded-[10px] bg-beet-sunken/70 border border-beet-border-subtle gap-0.5 {width}",
             for opt in options {
                 {
@@ -193,9 +197,10 @@ pub fn SegmentedControl(
                             role: "radio",
                             aria_checked: if active { "true" } else { "false" },
                             disabled,
-                            class: "inline-flex flex-[1_1_min-content] sm:flex-auto items-center justify-center min-h-[44px] min-w-[44px] max-w-full py-1.5 px-2 sm:px-3 rounded-[7px] border text-[12.5px] leading-tight whitespace-normal [overflow-wrap:break-word] transition-colors duration-150 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed {btn_cls}",
+                            aria_disabled: held.then_some("true"),
+                            class: "inline-flex flex-[1_1_min-content] sm:flex-auto items-center justify-center min-h-[44px] min-w-[44px] max-w-full py-1.5 px-2 sm:px-3 rounded-[7px] border text-[12.5px] leading-tight whitespace-normal [overflow-wrap:break-word] transition-colors duration-150 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed aria-disabled:cursor-default {btn_cls}",
                             onclick: move |_| {
-                                if !active {
+                                if !active && !held {
                                     on_change.call(val.clone());
                                 }
                             },

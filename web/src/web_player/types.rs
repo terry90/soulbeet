@@ -131,15 +131,6 @@ impl AcquireTrackState {
         self.badge.is_in_flight() || self.is_unconfirmed
     }
 
-    /// A song whose end nobody could confirm may still come. Another download would bring it twice,
-    /// so Search leads to Transfers.
-    pub fn badge_in_search(&self) -> &AcquireStageBadge {
-        match self.is_unconfirmed {
-            true => &AcquireStageBadge::NeedsAttention,
-            false => &self.badge,
-        }
-    }
-
     pub(super) fn retry(&self) -> Option<Self> {
         // Transfers offers Retry for both failed downloads and manual source choices.
         (!self.badge.is_in_flight()).then(|| {
@@ -195,26 +186,6 @@ pub enum PlaylistModalState {
     },
 }
 
-/// Active top-right clickable live notification toast (coalesces rapid bursts).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LiveNotificationToastState {
-    pub count: usize,
-    pub sender: String,
-    pub title: String,
-    pub body: String,
-    pub batch_id: Option<String>,
-    pub notification_id: Option<String>,
-    pub gen: u64,
-}
-
-/// Request to open the non-hijacking `SharedBatchModal`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SharedBatchModalRequest {
-    pub batch_id: String,
-    pub notification_id: Option<String>,
-    pub recipient_user_id: Option<String>,
-}
-
 /// Normalized lookup key for mapping `Acquire & Play` events back to search/catalog rows.
 /// Prefers the MusicBrainz recording MBID when present, then a catalog track ID (for providers
 /// like Deezer where `mbid` is `None`), and finally normalized `artist::title` so distinct
@@ -238,20 +209,12 @@ pub fn acquire_key(
     )
 }
 
-/// UI action routed from `StudioPlayerBar` or `CommandPalette` into `WebStudioProvider`'s
-/// Connect remote-control controller (which has direct access to `WebAudioEngine`).
-#[derive(Debug, Clone, PartialEq)]
-pub enum ConnectUiAction {
-    ControlDevice(Option<String>),
-    ClaimActive,
-    TransferTo(String),
-}
-
 #[derive(Debug, Clone)]
 pub(super) struct LocalPlaybackBackup {
     pub state: PlayerState,
     pub position_secs: f64,
     pub duration_secs: f64,
+    pub gone_before: ui::GoneBefore,
 }
 
 /// Reactive per-session star/rating/discovery overrides synced across visible track rows.

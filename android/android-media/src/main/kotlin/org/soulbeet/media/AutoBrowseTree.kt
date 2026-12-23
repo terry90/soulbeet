@@ -787,6 +787,13 @@ object AutoBrowseTree {
         return removed
     }
 
+    /** [trackId] is the current song of [player], and nothing is heard. */
+    fun waitsWith(player: Player, trackId: String): Boolean {
+        val current = player.currentMediaItemIndex
+        return !player.playWhenReady && !player.isPlaying && current in 0 until player.mediaItemCount &&
+            resolveTrackId(player.getMediaItemAt(current)) == trackId
+    }
+
     internal fun isArtLocallyCached(core: CoreClient?, coverArtId: String?): Boolean {
         val cid = coverArtId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
         val rawPath = runCatching { core?.coverArtLocalPathSync(cid) }.getOrNull()

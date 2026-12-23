@@ -196,7 +196,7 @@ Build the usual APK with the ABI of the test device. For the Android TV x86_64 e
 
 ### Verifying Android seeks
 
-The Android CI job runs `SameOriginHttpDataSourceTest` against a loopback HTTP server. The tests count requests and check the returned audio bytes, offsets, session changes and Offline Only behavior. Run them from `android/` with `./gradlew :android-media:testDebugUnitTest --tests '*SameOriginHttpDataSourceTest'`.
+The Android CI job runs `SameOriginHttpDataSourceTest` against a loopback HTTP server. The tests count requests and check the returned audio bytes, offsets, session changes and Offline only behavior. Run them from `android/` with `./gradlew :android-media:testDebugUnitTest --tests '*SameOriginHttpDataSourceTest'`.
 
 For a device check, use a test account with queue prefetch downloads disabled and a server that logs the track ID, offset, status, range and bytes sent. Keep tokens and full URLs out of logs. Use a short song that fits in the player buffer followed by a longer one. Record initial requests separately and check both songs after each drag.
 

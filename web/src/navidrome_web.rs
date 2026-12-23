@@ -14,7 +14,9 @@ use shared::client::NavidromeSessionInfo;
 use shared::playlist_mix::is_of_another;
 use shared::recommendation::ContextualMixSummary;
 #[cfg(feature = "web")]
-use ui::{web_cover_art_url, PlaybackFailure};
+use ui::web_cover_art_url;
+#[cfg(any(feature = "web", test))]
+use ui::PlaybackFailure;
 use ui::PlayerTrack;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -407,6 +409,7 @@ mod wire {
                 reason_label: None,
                 replay_gain,
                 origin: shared::endless::QueueItemOrigin::Manual,
+                untold: Default::default(),
             }
         }
     }
@@ -488,24 +491,32 @@ use wire::*;
 #[cfg(feature = "web")]
 const SUBSONIC_FETCH_TIMEOUT_MS: u32 = 15_000;
 
-/// Returns `true` when an error string from [`fetch_subsonic`] indicates Subsonic error 40
-/// (wrong username or password / expired Navidrome session credentials).
-#[cfg(any(feature = "web", test))]
-pub fn is_subsonic_auth_error(err: &str) -> bool {
-    err.contains("Navidrome error 40:")
-}
-
 /// What the listener reads about a failed request, and what it means for the song it was about.
-#[cfg(feature = "web")]
+#[cfg(any(feature = "web", test))]
 struct SubsonicError {
     cause: PlaybackFailure,
     message: &'static str,
 }
 
-#[cfg(feature = "web")]
+#[cfg(any(feature = "web", test))]
 impl SubsonicError {
     const fn new(cause: PlaybackFailure, message: &'static str) -> Self {
         Self { cause, message }
+    }
+
+    /// The error a Subsonic answer carries with HTTP 200.
+    fn from_code(code: i32) -> Self {
+        let message = if code == 40 {
+            "Music server sign-in expired. Please reconnect in Settings."
+        } else {
+            "Your music server could not complete that request."
+        };
+        Self::new(PlaybackFailure::from_subsonic_code(i64::from(code)), message)
+    }
+
+    /// The session's sign-in ran out, so the same request fails again until there is a new one.
+    fn signed_out(&self) -> bool {
+        self.cause == PlaybackFailure::NoServer
     }
 }
 
@@ -597,12 +608,7 @@ async fn fetch_subsonic<T: serde::de::DeserializeOwned>(
                 "Navidrome Subsonic error {} on {endpoint}: {msg}",
                 err.code
             );
-            let message = if err.code == 40 {
-                "Music server sign-in expired. Please reconnect in Settings."
-            } else {
-                "Your music server could not complete that request."
-            };
-            return Err(SubsonicError::new(PlaybackFailure::from_subsonic_code(i64::from(err.code)), message));
+            return Err(SubsonicError::from_code(err.code));
         }
         dioxus::logger::tracing::warn!(
             "Navidrome returned status '{}' on {endpoint}",
@@ -1163,7 +1169,7 @@ pub async fn send_scrobble(info: &NavidromeSessionInfo, song_id: &str, submissio
                 "Navidrome scrobble failed for {song_id} (submission={sub}): {}",
                 err.message
             );
-            !is_subsonic_auth_error(err.message)
+            !err.signed_out()
         }
     }
 }
@@ -1212,10 +1218,11 @@ mod tests {
     }
 
     #[test]
-    fn recognizes_subsonic_error_40_auth_failures() {
-        assert!(is_subsonic_auth_error("Navidrome error 40: Wrong username or password"));
-        assert!(!is_subsonic_auth_error("Navidrome error 70: Song not found"));
-        assert!(!is_subsonic_auth_error("Request timed out"));
+    fn an_expired_sign_in_is_told_apart_from_other_errors() {
+        assert!(SubsonicError::from_code(40).signed_out());
+        assert!(SubsonicError::from_code(40).message.contains("sign-in expired"));
+        assert!(!SubsonicError::from_code(70).signed_out());
+        assert!(!SubsonicError::new(PlaybackFailure::Server, "Your music server took too long to respond.").signed_out());
     }
 
     #[test]

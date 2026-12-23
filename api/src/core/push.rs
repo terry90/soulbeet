@@ -548,15 +548,10 @@ pub(crate) fn format_share_notification(
     let n = payload.track_count as u64;
 
     if payload.is_album {
-        let title = t.notifications_share_album_title(sender);
-        let body = if payload.already_owned_count > 0 {
-            t.notifications_share_album_body_new_tracks(n, lead_album, lead_artist)
-        } else if n > 1 {
-            t.notifications_share_album_body_tracks(n, lead_album, lead_artist)
-        } else {
-            t.notifications_share_album_body_plain(lead_album, lead_artist)
-        };
-        (title, body)
+        (
+            t.notifications_share_album_title(sender),
+            t.notifications_share_album_body_plain(lead_album, lead_artist),
+        )
     } else if n <= 1 {
         (
             t.notifications_share_track_title(sender),
@@ -565,7 +560,10 @@ pub(crate) fn format_share_notification(
     } else {
         (
             t.notifications_share_tracks_title(n, sender),
-            t.notifications_share_multi_body(n - 1, lead_title),
+            t.notifications_share_track_body(
+                t.notifications_share_multi_body(n - 1, lead_title),
+                lead_artist,
+            ),
         )
     }
 }
@@ -1276,22 +1274,22 @@ mod tests {
             (
                 Locale::Fr,
                 "alice a partagé un album",
-                "Mezzanine · Massive Attack (5 nouveaux titres)",
+                "Mezzanine · Massive Attack",
             ),
             (
                 Locale::De,
                 "alice hat ein Album geteilt",
-                "Mezzanine · Massive Attack (5 neue Titel)",
+                "Mezzanine · Massive Attack",
             ),
             (
                 Locale::Es,
                 "alice compartió un álbum",
-                "Mezzanine · Massive Attack (5 canciones nuevas)",
+                "Mezzanine · Massive Attack",
             ),
             (
                 Locale::Ru,
                 "alice поделился альбомом",
-                "Mezzanine · Massive Attack (5 новых треков)",
+                "Mezzanine · Massive Attack",
             ),
         ];
         for (locale, expected_title, expected_body) in cases {
@@ -1318,7 +1316,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ru_2["title"], "alice поделился: 2 трека");
-        assert_eq!(ru_2["body"], "Teardrop и ещё 1");
+        assert_eq!(ru_2["body"], "Teardrop и ещё 1 · Massive Attack");
 
         let single_track = UserNotificationDto {
             payload: serde_json::to_value(ShareNotificationPayload {

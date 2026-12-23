@@ -12,7 +12,8 @@
   "notifications.mark_all_read": {
     "slot": "button",
     "max_chars": 32,
-    "context": "Action to mark all notifications as read"
+    "context": "Action to mark all notifications as read",
+    "android": "app"
   },
   "notifications.unread_count": {
     "slot": "metadata_count",
@@ -24,24 +25,154 @@
     "max_chars": 72,
     "context": "Notification body when a downloaded release finishes importing"
   },
-  "notifications.unread_badge": {
-    "slot": "compact_pill",
-    "max_chars": 28,
-    "context": "Compact unread count badge in the notifications drawer header"
-  },
   "notifications.view": {
     "slot": "button",
     "max_chars": 16,
-    "context": "Action button on live notification toast to open shared music"
+    "context": "Action button on live notification toast to open shared music",
+    "android": "app"
   },
   "notifications.dismiss": {
     "slot": "button",
     "max_chars": 18,
-    "context": "Tooltip/label for dismissing a notification"
+    "context": "Tooltip/label for dismissing a notification",
+    "android": "app"
   },
   "notifications.empty_title": {
     "slot": "empty_state_title",
     "max_chars": 32,
-    "context": "Heading when the notifications inbox has no items"
+    "context": "Heading when the notifications inbox has no items",
+    "android": "app"
+  },
+  "notifications.marking": {
+    "slot": "button",
+    "max_chars": 32,
+    "context": "Stands in place of Mark all read while the server marks them",
+    "android": "app"
+  },
+  "notifications.marked": {
+    "slot": "status",
+    "max_chars": 72,
+    "context": "Spoken once the server has marked every notification as read",
+    "android": "app"
+  },
+  "notifications.mark_all_failed": {
+    "slot": "status",
+    "max_chars": 48,
+    "context": "In the inbox header, beside Retry, after Mark all read was refused",
+    "android": "app"
+  },
+  "notifications.mark_failed": {
+    "slot": "status",
+    "max_chars": 48,
+    "context": "In the inbox header, beside Retry, after opening a message could not mark it as read",
+    "android": "app"
+  },
+  "notifications.dismiss_failed": {
+    "slot": "status",
+    "max_chars": 48,
+    "context": "In the inbox header, beside Retry, after a message could not be dismissed",
+    "android": "app"
+  },
+  "notifications.refresh_failed": {
+    "slot": "status",
+    "max_chars": 48,
+    "context": "In the inbox header, beside Retry, while the list shows what was known before",
+    "android": "app"
+  },
+  "notifications.load_failed": {
+    "slot": "empty_state_title",
+    "max_chars": 56,
+    "context": "In place of the list when the first load of the inbox failed",
+    "android": "app"
+  },
+  "notifications.load_failed_hint": {
+    "slot": "empty_state",
+    "max_chars": 72,
+    "context": "Below the heading for an inbox that could not be loaded",
+    "android": "app"
+  },
+  "notifications.loading": {
+    "slot": "status",
+    "max_chars": 56,
+    "context": "In place of the list while the inbox loads for the first time",
+    "android": "app"
+  },
+  "notifications.empty_subtitle": {
+    "slot": "empty_state",
+    "max_chars": 110,
+    "context": "Below the heading of an empty notifications inbox",
+    "android": "app"
+  },
+  "notifications.unread_dot_aria": {
+    "slot": "aria_label",
+    "max_chars": 20,
+    "context": "Read out for the dot on a message that was not opened yet",
+    "android": "app"
+  },
+  "notifications.someone": {
+    "slot": "metadata",
+    "max_chars": 24,
+    "context": "Stands for a sender whose name is not known",
+    "android": "app"
+  },
+  "notifications.untitled_track": {
+    "slot": "metadata",
+    "max_chars": 28,
+    "context": "Stands for a shared song without a title",
+    "android": "app"
+  },
+  "notifications.unknown_artist": {
+    "slot": "metadata",
+    "max_chars": 28,
+    "context": "Stands for a shared song or album without an artist",
+    "android": "app"
+  },
+  "notifications.album_fallback": {
+    "slot": "metadata",
+    "max_chars": 20,
+    "context": "Stands for a shared album without a title",
+    "android": "app"
+  },
+  "notifications.share.album_title": {
+    "slot": "notification_title",
+    "max_chars": 48,
+    "context": "First line of a message about a shared album, with the name of the sender",
+    "android": "app"
+  },
+  "notifications.share.track_title": {
+    "slot": "notification_title",
+    "max_chars": 48,
+    "context": "First line of a message about one shared song, with the name of the sender",
+    "android": "app"
+  },
+  "notifications.share.tracks_title": {
+    "slot": "notification_title",
+    "max_chars": 48,
+    "context": "First line of a message about several shared songs, with the name of the sender",
+    "android": "app"
+  },
+  "notifications.share.multi_body": {
+    "slot": "notification_body",
+    "max_chars": 64,
+    "context": "Title of a shared song and how many more came with it",
+    "android": "app"
+  },
+  "notifications.toast.shared_items": {
+    "slot": "notification_title",
+    "max_chars": 48,
+    "context": "Card for several messages from one sender",
+    "android": "app"
+  },
+  "notifications.toast.new_count": {
+    "slot": "notification_title",
+    "max_chars": 48,
+    "context": "Card for several messages from different senders",
+    "android": "app"
+  },
+  "notifications.toast.ready_to_preview": {
+    "slot": "notification_body",
+    "max_chars": 72,
+    "context": "Second line of the card for several messages",
+    "android": "app"
   }
 }

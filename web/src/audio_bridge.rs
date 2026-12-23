@@ -167,6 +167,8 @@ pub struct BridgeMediaSessionSyncSpec {
     pub track: Option<BridgeMediaTrackMeta>,
     pub actions: BridgeMediaActions,
     pub force_position: bool,
+    /// The song is on its way. The engine cannot know it while nothing is loaded.
+    pub active: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -404,6 +406,31 @@ pub fn build_media_track_meta(
             .unwrap_or_default()
             .to_string(),
         artwork: build_bridge_artwork_entries(track, nav, origin),
+    }
+}
+
+/// What the lock screen and the media keys panel show. The reason of a failure stands in the
+/// artist's place, as in the player bar.
+pub fn build_media_session(
+    state: &PlayerState,
+    t: ui::Translator,
+    nav: Option<&NavidromeSessionInfo>,
+    origin: Option<&str>,
+    remote_controlled: bool,
+) -> BridgeMediaSessionSyncSpec {
+    let track = state.current_track.as_ref().filter(|_| !remote_controlled).map(|track| {
+        let mut meta = build_media_track_meta(track, nav, origin);
+        if let Some(notice) = state.playback_notice().filter(|notice| notice.failure().is_some()) {
+            meta.artist = ui::playback_notice_label(t, notice).to_string();
+        }
+        meta
+    });
+    BridgeMediaSessionSyncSpec {
+        remote_controlled,
+        track,
+        actions: build_media_actions(state, remote_controlled),
+        force_position: false,
+        active: state.status.is_active(),
     }
 }
 
@@ -728,6 +755,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_system_panel_says_why_a_song_does_not_play() {
+        let t = ui::Translator::new(ui::Locale::En);
+        for (status, artist, active) in [
+            (PlaybackStatus::Playing, "Artist", true),
+            (PlaybackStatus::Recovering(ui::Recovery::Automatic), "Artist", true),
+            (
+                PlaybackStatus::Error(ui::PlaybackFailure::Server),
+                "Server not answering",
+                false,
+            ),
+            (
+                PlaybackStatus::Error(ui::PlaybackFailure::Missing),
+                "Removed from library",
+                false,
+            ),
+        ] {
+            let mut state = PlayerState::default();
+            state.current_track = Some(sample_track("a", "Night Drive"));
+            state.status = status;
+            let shown = build_media_session(&state, t, None, None, false);
+            let track = shown.track.expect("a song");
+            assert_eq!((track.title.as_str(), track.artist.as_str()), ("Night Drive", artist));
+            assert_eq!(shown.active, active);
+            assert!(build_media_session(&state, t, None, None, true).track.is_none());
+        }
+    }
+
     fn sample_nav(with_subsonic_auth: bool) -> NavidromeSessionInfo {
         NavidromeSessionInfo {
             base_url: "/api/navidrome-proxy".to_string(),
@@ -1001,6 +1056,7 @@ mod tests {
                 stop: true,
             },
             force_position: true,
+            active: true,
         };
         let sync_json = serde_json::to_value(&sync).unwrap();
         assert_eq!(sync_json["forcePosition"], true);

@@ -94,13 +94,15 @@ On the web, search Settings or open one of five sections. You can bookmark a sec
 | Account | Password, single sign-on, Navidrome login, device pairing and connected apps. Check **Service status** here too. | Your account |
 | Advanced | [Listening history](clients.md#discovery-previews-in-listening-history), volume, queue and radio, and [ratings from other apps](discovery.md#ratings-from-other-apps) | Volume stays in this browser. Other choices follow your account. |
 
-Administrators also have **Users & Libraries** for accounts and folders, **Connections** for download sources and the Navidrome service account, and **System** for service status, audio analysis, storage, security and remote access.
+In General and in Advanced, **This browser** and **Your account** stand above the playback choices they belong to. The desktop app and Android say **This device** instead. Without a Soulbeet server, the desktop app and Android keep the queue choices on the device too.
+
+Administrators also have **Users & Libraries** for accounts and folders, **Connections** for download sources and the Navidrome service account, and **System** for service status, audio analysis, storage, security and remote access. Under **Household users**, **Add user** makes an account, and **Manage** next to a person changes the role, sets a new password, unlinks single sign-on or deletes the account. A new password and unlinking sign the person out everywhere. Deleting an account asks first and keeps the music in its folders. You cannot delete the account you are signed in with, and one admin always remains.
 
 **New accounts** accept shared music and start with [Discovery](discovery.md#soulbeet-configuration) and [automatic quality upgrades](discovery.md#automatic-quality-upgrades) on. Both can download files in the background. Ratings from other apps, one-star deletion and preview history start off. Upgrading keeps existing choices.
 
 ### Browser Notifications (Web Push)
 
-Shared music alerts start on for new browsers. Choose **Allow alerts** under **Settings > General > Notifications** to grant permission. If the browser blocks alerts, change the site's notification permission and try again. Web Push requires HTTPS or `localhost`. On iOS, add Soulbeet to the Home Screen first.
+Turn on **Shared music alerts** under **Settings > General > Notifications**. The browser asks for permission then, and the switch shows on once this browser really gets alerts for your account. If the browser blocks them, allow notifications for the site in the browser's settings and choose **Check again**. Web Push requires HTTPS or `localhost`. On iOS, add Soulbeet to the Home Screen first.
 
 Soulbeet automatically generates and persists a server VAPID keypair in `soulbeet.db` (private key encrypted under `SECRET_KEY`), encrypts every notification payload end-to-end (`aes128gcm`), and clears subscriptions when you turn Browser Notifications off, sign out, or reset your password. You can optionally set `VAPID_SUBJECT` (`https://...` or `mailto:...`) to override the VAPID `sub` claim sent to browser push services.
 

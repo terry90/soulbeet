@@ -7,8 +7,8 @@ use soulbeet_i18n::use_i18n;
 
 use crate::components::simple::{use_own_text, OwnText};
 use crate::{
-    IconActivity, IconBell, IconCommand, IconLoader, IconSearch, IconSettings,
-    IconSlidersHorizontal, IconWifiOff, IconX, StudioMenuButton, StudioMenuDivider, StudioMenuItem,
+    IconActivity, IconBell, IconCloudOff, IconCommand, IconLoader, IconSearch, IconSettings,
+    IconSlidersHorizontal, IconX, OfflineShown, StudioMenuButton, StudioMenuDivider, StudioMenuItem,
 };
 
 /// What the page of Search does for the menu in the header, which belongs to the shell.
@@ -156,7 +156,7 @@ pub fn SearchHead(
             button {
                 r#type: "button",
                 disabled: offline_only,
-                title: offline_only.then_some(t.search_held_offline()),
+                title: offline_only.then_some(t.modal_offline_refused()),
                 class: "hidden sm:inline-flex shrink-0 items-center gap-[8px] h-[44px] text-[14px] font-semibold text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
                 onclick: move |_| on_direct.call(()),
                 IconSlidersHorizontal { size: 18 }
@@ -169,7 +169,8 @@ pub fn SearchHead(
 /// The dots at the end of the header on a phone.
 #[component]
 pub(crate) fn SearchMore(
-    offline_only: bool,
+    #[props(default)] offline: OfflineShown,
+    #[props(default)] on_go_online: Option<EventHandler<()>>,
     active_transfers_count: usize,
     needs_attention_count: usize,
     unread_notifications: u64,
@@ -180,13 +181,11 @@ pub(crate) fn SearchMore(
     #[props(default)] on_toggle_notifications: Option<EventHandler<()>>,
     on_open_palette: EventHandler<()>,
     #[props(default)] on_open_settings: Option<EventHandler<()>>,
-    /// Where the app has no other place for it on a narrow window.
-    #[props(default)]
-    on_toggle_offline: Option<EventHandler<bool>>,
 ) -> Element {
     let t = use_i18n();
     let commands = use_hook(try_consume_context::<SearchCommands>).and_then(|c| (c.0)());
     let mut dots = use_signal(|| None::<Rc<MountedData>>);
+    let offline_only = offline != OfflineShown::Online;
     let waiting = needs_attention_count as u64 + unread_notifications;
     let attention = t.nav_transfers_attention_title(needs_attention_count as u64);
     let unread = t.nav_notifications_unread_aria(unread_notifications);
@@ -248,11 +247,12 @@ pub(crate) fn SearchMore(
                         },
                     }
                 }
-                if let Some(toggle) = on_toggle_offline {
+                if let (true, Some(go_online)) = (offline_only, on_go_online) {
                     StudioMenuItem {
-                        icon: rsx! { IconWifiOff { size: 18 } },
-                        label: if offline_only { t.player_go_online() } else { t.modal_offline_only() },
-                        on_pick: move |()| toggle.call(!offline_only),
+                        icon: rsx! { IconCloudOff { size: 18 } },
+                        label: t.player_go_online(),
+                        disabled: offline == OfflineShown::GoingOnline,
+                        on_pick: move |()| go_online.call(()),
                     }
                 }
                 StudioMenuItem {
@@ -289,10 +289,11 @@ mod tests {
         type_text,
     };
     use dioxus::core::{AttributeValue, Mutation};
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
     thread_local! {
         static DONE: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+        static OFFLINE: Cell<OfflineShown> = const { Cell::new(OfflineShown::Online) };
     }
 
     fn done(what: &'static str) {
@@ -411,39 +412,42 @@ mod tests {
         }
     }
 
+    #[component]
+    fn Page() -> Element {
+        let direct = use_callback(|()| done("direct"));
+        let musicbrainz = use_callback(|()| done("musicbrainz"));
+        use_search_commands(Some(SearchCommandSet {
+            direct,
+            musicbrainz: Some(musicbrainz),
+        }));
+        rsx! {}
+    }
+
+    fn dots() -> Element {
+        use_search_commands_provider();
+        rsx! {
+            SearchMore {
+                offline: OFFLINE.get(),
+                on_go_online: |()| done("online"),
+                active_transfers_count: 1,
+                needs_attention_count: 2,
+                unread_notifications: 3,
+                on_transfers_from: |_| {},
+                on_open_downloads: |()| done("transfers"),
+                on_notifications_from: |_| {},
+                on_toggle_notifications: |()| done("notifications"),
+                on_open_palette: |()| done("palette"),
+                on_open_settings: |()| done("settings"),
+            }
+            Page {}
+        }
+    }
+
     #[test]
     fn the_dots_lead_to_what_the_page_lends_and_to_what_the_header_had() {
-        #[component]
-        fn Page() -> Element {
-            let direct = use_callback(|()| done("direct"));
-            let musicbrainz = use_callback(|()| done("musicbrainz"));
-            use_search_commands(Some(SearchCommandSet {
-                direct,
-                musicbrainz: Some(musicbrainz),
-            }));
-            rsx! {}
-        }
-        fn app() -> Element {
-            use_search_commands_provider();
-            rsx! {
-                SearchMore {
-                    offline_only: false,
-                    active_transfers_count: 1,
-                    needs_attention_count: 2,
-                    unread_notifications: 3,
-                    on_transfers_from: |_| {},
-                    on_open_downloads: |()| done("transfers"),
-                    on_notifications_from: |_| {},
-                    on_toggle_notifications: |()| done("notifications"),
-                    on_open_palette: |()| done("palette"),
-                    on_open_settings: |()| done("settings"),
-                }
-                Page {}
-            }
-        }
         let wanted = ["direct", "musicbrainz", "transfers", "notifications", "palette", "settings"];
         for (at, what) in wanted.into_iter().enumerate() {
-            let mut dom = VirtualDom::new(app);
+            let mut dom = VirtualDom::new(dots);
             let dots = listeners(&mut dom, "click")[0];
             crate::components::simple::settle(&mut dom);
             let html = dioxus_ssr::render(&dom);
@@ -454,6 +458,34 @@ mod tests {
             let clicks = click_and_find(&mut dom, dots, "click");
             click(&mut dom, clicks[clicks.len() - wanted.len() + at]);
             assert_eq!(DONE.take(), [what]);
+        }
+    }
+
+    #[test]
+    fn in_offline_only_the_dots_lead_back_online_and_to_no_search_on_the_internet() {
+        for (shown, online) in [(OfflineShown::On, true), (OfflineShown::GoingOnline, false)] {
+            OFFLINE.set(shown);
+            let mut entries = 1;
+            let mut at = 0;
+            while at < entries {
+                let mut dom = VirtualDom::new(dots);
+                let button = listeners(&mut dom, "click")[0];
+                crate::components::simple::settle(&mut dom);
+                let clicks = click_and_find(&mut dom, button, "click");
+                let html = dioxus_ssr::render(&dom);
+                let buttons = html.split("role=\"menuitem\"").skip(1);
+                let off: Vec<bool> =
+                    buttons.map(|tag| tag.split('>').next().unwrap().contains(" disabled=true")).collect();
+                entries = off.len();
+                // A browser hands no press to a button that is disabled.
+                if !off[at] {
+                    click(&mut dom, clicks[clicks.len() - entries + at]);
+                }
+                at += 1;
+            }
+            let done = DONE.take();
+            assert_eq!(done.contains(&"online"), online, "{done:?}");
+            assert!(!done.contains(&"direct") && !done.contains(&"musicbrainz"), "{done:?}");
         }
     }
 }

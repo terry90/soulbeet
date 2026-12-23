@@ -8,7 +8,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.unit.dp
 
-/** The icons of the buttons for a song, drawn with the paths of the website. */
+/** Icons drawn with the paths of the website. */
 internal object DecisionIcons {
     private const val HEART = "M19 14c1.49 -1.46 3 -3.21 3 -5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0 -3 0.5 -4.5 2c-1.5 -1.5 -2.74 -2 -4.5 -2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"
 
@@ -23,6 +23,14 @@ internal object DecisionIcons {
         "M8 6V4c0 -1 1 -2 2 -2h4c1 0 2 1 2 2v2",
         "M10 11v6",
         "M14 11v6",
+    )
+    val ListMusic = icon(
+        "ListMusic",
+        "M21 15V6",
+        "M18.5 18a2.5 2.5 0 1 0 0 -5a2.5 2.5 0 0 0 0 5Z",
+        "M12 12H3",
+        "M16 6H3",
+        "M12 18H3",
     )
     val Radio = icon(
         "Radio",

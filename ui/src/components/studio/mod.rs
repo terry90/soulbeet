@@ -5,10 +5,14 @@
 pub mod collection_actions;
 pub mod command_palette;
 pub mod cover_image;
+mod device_commands;
+mod device_words;
+mod devices;
 pub mod discovery_decision;
 pub mod i18n;
 pub mod lyrics;
 pub mod menu;
+mod music_strip;
 pub mod now_playing;
 mod palette_key;
 pub mod playback_failure;
@@ -32,6 +36,8 @@ pub use command_palette::{
     PaletteCategory, PaletteCommand,
 };
 pub use cover_image::{ArtFallbackKind, CoverImage, PlaylistArtwork};
+pub use device_commands::{device_command, device_commands};
+pub use device_words::{DeviceNames, Elsewhere, MusicPlace, PlaceMark, Shown, ThisDevice};
 pub use discovery_decision::{DecisionSize, DiscoveryDecision};
 pub use i18n::{
     discovery_days_remaining, format_candidate_reason, format_daily_mix_tags, format_decade_label,
@@ -63,8 +69,7 @@ pub use shell::{
 };
 pub use shortcuts_modal::ShortcutsModal;
 pub use undo_queue::{
-    use_pending_drops, withdraw_removals, OtherDevice, PendingDropItem, PendingDropQueue, Removal,
-    SongRemovals,
+    use_decision_off, use_pending_drops, withdraw_removals, DecisionOff, OtherDevice, PendingDropItem,
+    PendingDropQueue, Removal, SongRemovals,
 };
-use undo_queue::is_off;
 pub use waiting_removals::{not_removed_notice, still_in_library, WaitingRemovals};

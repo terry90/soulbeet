@@ -75,6 +75,7 @@ struct StubState {
     fail_rate_once: AtomicBool,
     fail_drop_409_permanent: AtomicBool,
     drop_asks_first: AtomicBool,
+    drop_not_pending: AtomicBool,
     curation_log: Mutex<Vec<String>>,
     new_album_enabled: AtomicBool,
     bootstrap_hits: AtomicUsize,
@@ -731,6 +732,22 @@ async fn handle_curation_drop(
             })),
         );
     }
+    if st.drop_not_pending.load(Ordering::SeqCst) {
+        let message = "Track is no longer pending (already promoted, removed, or being promoted)";
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "message": message,
+                "code": 409,
+                "data": { "ServerError": { "message": message, "code": 409, "details": {
+                    "code": "expired_handle",
+                    "stage": "input",
+                    "message": message,
+                    "retry": "not_retryable"
+                } } }
+            })),
+        );
+    }
     if st.fail_drop_409_permanent.load(Ordering::SeqCst) {
         return refusal(json!({
             "code": "delete_blocked_by_other_user",
@@ -1360,12 +1377,13 @@ async fn handle_ws_socket(
                     .send(Message::Binary(serde_json::to_vec(&event).unwrap().into()))
                     .await;
             }
-            ConnectClientMessageDto::TransferTo { snapshot, .. } => {
+            ConnectClientMessageDto::TransferTo { snapshot, move_id, .. } => {
                 let event = ConnectServerEventDto::Command {
                     from_device_id: "desktop-1".to_string(),
                     command: ConnectCommandDto::TransferPlayback {
                         from_device_id: "desktop-1".to_string(),
                         snapshot,
+                        move_id,
                     },
                 };
                 let _ = socket
@@ -2243,9 +2261,17 @@ async fn a_removal_sent_past_the_outbox_leaves_nothing_there() {
 
 #[tokio::test]
 async fn a_drop_of_a_song_that_was_kept_meanwhile_leaves_it_in_the_library() {
+    // The server refuses a pick that is no longer pending, and asks about any other song.
+    for discovery_track_id in [Some("d3".to_string()), None] {
+        a_late_drop_leaves_the_song(discovery_track_id).await;
+    }
+}
+
+async fn a_late_drop_leaves_the_song(discovery_track_id: Option<String>) {
     let state = Arc::new(StubState::default());
     state.new_album_enabled.store(true, Ordering::SeqCst);
-    state.drop_asks_first.store(true, Ordering::SeqCst);
+    state.drop_not_pending.store(discovery_track_id.is_some(), Ordering::SeqCst);
+    state.drop_asks_first.store(discovery_track_id.is_none(), Ordering::SeqCst);
     let base_url = start_stub_server(state.clone()).await;
     let dir = TempDir::new().unwrap();
     let core = SoulbeetCore::init(test_config(&dir, Some(base_url), 10_000_000))
@@ -2255,14 +2281,16 @@ async fn a_drop_of_a_song_that_was_kept_meanwhile_leaves_it_in_the_library() {
 
     core.enqueue_mutation(OutboxMutation::Drop {
         song_id: "s3".to_string(),
-        discovery_track_id: Some("d3".to_string()),
+        discovery_track_id,
         confirm_delete: false,
     })
     .await
     .unwrap();
     assert!(get_track(core.pool(), "s3").await.unwrap().is_none());
 
-    core.drain_outbox().await.unwrap();
+    let report = core.drain_outbox().await.unwrap();
+    assert_eq!((report.failed, report.remaining), (0, 0));
+    assert_eq!(core.outbox().dead_lettered().await.unwrap().len(), 0, "nothing is left to retry");
     let hidden: i64 = sqlx::query_scalar(
         "SELECT (SELECT COUNT(*) FROM dropped_song_tombstones WHERE song_id = 's3')
               + (SELECT COUNT(*) FROM discovery_tracks WHERE song_id = 's3' AND status = 'removed')",
@@ -3108,6 +3136,8 @@ async fn connect_ws_sends_query_params_decodes_binary_frames_prunes_snapshots_an
         endless: false,
         suffix: None,
         content_type: None,
+        receipt: None,
+        moved_away: false,
     };
 
     // Populate snapshot for android-1 via UpdateState -> PlaybackUpdated
@@ -3128,7 +3158,7 @@ async fn connect_ws_sends_query_params_decodes_binary_frames_prunes_snapshots_an
 
     // Handoff command over Binary frame
     core.connect_client()
-        .transfer_playback_to("android-1".to_string(), snapshot)
+        .transfer_playback_to("android-1".to_string(), snapshot, Some("m1".to_string()))
         .await
         .unwrap();
     let handoff = tokio::time::timeout(Duration::from_secs(3), rx.recv())
@@ -3137,10 +3167,11 @@ async fn connect_ws_sends_query_params_decodes_binary_frames_prunes_snapshots_an
         .unwrap();
     match handoff {
         ConnectServerEventDto::Command {
-            command: ConnectCommandDto::TransferPlayback { from_device_id, .. },
+            command: ConnectCommandDto::TransferPlayback { from_device_id, move_id, .. },
             ..
         } => {
             assert_eq!(from_device_id, "desktop-1");
+            assert_eq!(move_id.as_deref(), Some("m1"));
         }
         other => panic!("expected TransferPlayback command, got {other:?}"),
     }

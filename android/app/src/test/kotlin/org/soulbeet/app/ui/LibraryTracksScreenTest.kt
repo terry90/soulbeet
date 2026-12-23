@@ -28,6 +28,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -143,7 +144,7 @@ class LibraryTracksScreenTest {
                         state = state.value,
                         artAuthority = "org.soulbeet.app.art",
                         bottomContentPadding = PaddingValues(0.dp),
-                        onToggleOfflineOnly = {},
+                        onSetOffline = {},
                         onSelectCategory = {},
                         onOpenPlaylist = {},
                         onOpenAlbum = {},
@@ -299,7 +300,8 @@ class LibraryTracksScreenTest {
     @Test
     fun retryEndsWhereTheLineEnds() {
         open(states.getValue("refresh-failed"))
-        val word = compose.onNodeWithText("Retry", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        // The card above keeps the room of its own one.
+        val word = compose.onAllNodesWithText("Retry", useUnmergedTree = true).onLast().getUnclippedBoundsInRoot()
         assertEquals(390f - 16f, word.right.value, 0.5f)
         val button = compose.onNodeWithText("Retry").getUnclippedBoundsInRoot()
         assertEquals(48f, (button.bottom - button.top).value, 0.5f)

@@ -19,7 +19,11 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.browser.customtabs.CustomTabColorSchemeParams
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import org.soulbeet.app.data.AppPreferencesStore
 import org.soulbeet.app.data.IncomingIntentRouter
 import org.soulbeet.app.data.IncomingRoute
@@ -59,8 +63,12 @@ class MainActivity : AppCompatActivity() {
             if (television) {
                 SoulbeetTv(viewModel)
             } else {
+                val off by remember { viewModel.uiState.map { it.decisionsOff }.distinctUntilChanged() }
+                    .collectAsState(DecisionsOff())
                 CompositionLocalProvider(
-                    LocalSongDecisions provides viewModel.decisions, LocalAppStart provides viewModel.startId,
+                    LocalSongDecisions provides viewModel.decisions,
+                    LocalDecisionsOff provides off,
+                    LocalAppStart provides viewModel.startId,
                     LocalUndoWindows provides remember { UndoWindows() },
                 ) {
                     SoulbeetApp(

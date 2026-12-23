@@ -17,8 +17,8 @@ use shared::search_norm::album_dedup_key;
 use shared::standing::OnItsWay;
 use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
-    bare_album, catalog_page, use_catalog_search, use_player, CatalogActions, CatalogAlbumPage,
-    CatalogArtistPage, CatalogResults, CatalogSlot, CatalogSongPage, DirectSearchPage,
+    bare_album, catalog_page, use_catalog_search, use_player, AskedSong, CatalogActions,
+    CatalogAlbumPage, CatalogArtistPage, CatalogResults, CatalogSlot, CatalogSongPage, DirectSearchPage,
     DownloadOptions, FolderCheck, IconSearch, NoticeCard, PageMiss, Pending, ReleaseKind,
     SearchBack, SearchCommandSet, SearchField, SearchFilter, SearchHead, SearchMixes, SearchTabs,
     StudioNavSection,
@@ -252,7 +252,7 @@ pub fn use_catalog(on_open_settings: Callback<()>) {
     let mut show = move |shows: PageOf, row: Option<String>, known: bool| {
         let row = pressed.take().or(row);
         if player.offline_only() && !shows.is_local() {
-            studio.notices.show(t.search_held_offline().into());
+            studio.notices.show(t.modal_offline_refused().into());
             return;
         }
         if *studio.active_section.peek() != StudioNavSection::Search {
@@ -292,7 +292,11 @@ pub fn use_catalog(on_open_settings: Callback<()>) {
     let song_state = move |track: &CatalogTrack| {
         let key = song_key(track);
         let asked = studio.asked_in_search(&key);
-        let asked = asked.as_ref().map(|(badge, job)| (badge, job.as_deref()));
+        let asked = (asked.as_ref()).map(|(badge, job, is_unconfirmed)| AskedSong {
+            badge,
+            job: job.as_deref(),
+            is_unconfirmed: *is_unconfirmed,
+        });
         let has_come = studio.acquired_tracks.read().contains_key(&key);
         ui::song_state(&on_its_way.read(), asked, has_come, track)
     };
@@ -311,16 +315,12 @@ pub fn use_catalog(on_open_settings: Callback<()>) {
         }
     });
     let get_album = use_callback(move |album: CatalogAlbum| {
-        if player.offline_only() {
-            studio.notices.show(t.search_held_offline().into());
-            return;
-        }
         match album_state(&album).slot {
             // It may be on its way without having been asked for here.
             CatalogSlot::Getting { .. } => {}
             CatalogSlot::InTransfers { .. } => picks.view_transfers(),
-            _ if folder.peek() == FolderCheck::Ready => albums.get(album),
-            _ => {}
+            _ if studio.holds_request(player) || folder.peek() != FolderCheck::Ready => {}
+            _ => albums.get(album),
         }
     });
     // Download options is a page of Search as well.
@@ -331,7 +331,7 @@ pub fn use_catalog(on_open_settings: Callback<()>) {
     };
     let sources = use_callback(move |query: DownloadQuery| {
         if player.offline_only() {
-            studio.notices.show(t.search_held_offline().into());
+            studio.notices.show(t.modal_offline_refused().into());
             return;
         }
         picks.pick.open(query, Vec::new());
@@ -391,7 +391,7 @@ pub fn use_catalog(on_open_settings: Callback<()>) {
         }),
         editions: Some(use_callback(move |album: CatalogAlbum| {
             if player.offline_only() {
-                studio.notices.show(t.search_held_offline().into());
+                studio.notices.show(t.modal_offline_refused().into());
                 return;
             }
             editions.set(Some(album));

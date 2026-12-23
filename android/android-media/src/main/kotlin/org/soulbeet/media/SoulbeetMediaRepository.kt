@@ -103,6 +103,8 @@ data class MediaPlaybackUiState(
     val endlessFeel: String = ENDLESS_FEEL_BALANCED,
     val endlessLoading: Boolean = false,
     val endlessSync: FfiEndlessSync = FfiEndlessSync.LOADING,
+    /** The last change could not be kept, and the values are those from before it. */
+    val endlessNotSaved: Boolean = false,
     val endlessBatchSize: Int = DEFAULT_ENDLESS_BATCH_SIZE,
     val endlessTriggerRemaining: Int = DEFAULT_ENDLESS_TRIGGER_REMAINING,
     val endlessIncludeDiscovery: Boolean = false,
@@ -159,6 +161,9 @@ class SoulbeetMediaRepository {
     /** Keys of what was taken out of the queue and can still return to it. */
     val queueCuts: StateFlow<Set<String>> = _queueCuts.asStateFlow()
 
+    /** Another device that this phone controls. The notification shows it in place of the player here. */
+    val elsewhere = MutableStateFlow<ElsewherePlayback?>(null)
+
     /** Told when somebody chooses what plays in the car, on a headset, the notification or the widget. */
     @Volatile
     var onMusicChosen: (() -> Unit)? = null
@@ -167,9 +172,9 @@ class SoulbeetMediaRepository {
     val mixesSyncVersion: StateFlow<Long> = _mixesSyncVersion.asStateFlow()
 
     // Only an open app can show it, so a late reader gets nothing.
-    private val _skippedToSaved = MutableSharedFlow<String>(extraBufferCapacity = 1)
-    /** The title of a song that was left for a saved one. */
-    val skippedToSaved: SharedFlow<String> = _skippedToSaved.asSharedFlow()
+    private val _skippedToSaved = MutableSharedFlow<SkippedSong>(extraBufferCapacity = 1)
+    /** A song that was left for a saved one. */
+    val skippedToSaved: SharedFlow<SkippedSong> = _skippedToSaved.asSharedFlow()
 
     private val _localeVersion = MutableStateFlow(0L)
     val localeVersion: StateFlow<Long> = _localeVersion.asStateFlow()
@@ -179,6 +184,9 @@ class SoulbeetMediaRepository {
     // After an idle seek to zero Media3 keeps the old segment length until it prepares again.
     @Volatile internal var awaitingFullStream = false
     @Volatile var sequentialTrackId: String? = null
+        internal set
+    /** Nothing of the current song is loaded any more. A new place waits for the next start. */
+    @Volatile var sourceLost = false
         internal set
 
     fun setStreamBaseOffsetMs(offsetMs: Long) {
@@ -233,11 +241,14 @@ class SoulbeetMediaRepository {
         _pendingDropTrackIds.update { it - clean }
     }
 
-    /** The song was dropped and Undo is over, or it was deleted or hidden. */
+    /** The song was dropped and Undo is over, or it was deleted. One that is only hidden stays. */
     fun songIsGone(trackId: String) {
         val clean = trackId.trim()
         if (clean.isNotEmpty()) _goneSongIds.update { it + clean }
     }
+
+    /** The server did not take it. */
+    fun songIsBack(trackId: String) = _goneSongIds.update { it - trackId.trim() }
 
     internal fun forgetGoneSongs() {
         _goneSongIds.value = emptySet()
@@ -431,6 +442,8 @@ class SoulbeetMediaRepository {
         if (after == before) return null
         val generation = endlessGeneration.incrementAndGet()
         if (after != null) applyEndless(after, playbackState.value.endlessSync)
+        // Only what the listener does takes the words about an unsaved change back.
+        if (after != null || replay || useLocal != null) _playbackState.update { it.copy(endlessNotSaved = false) }
         return endlessMutex.withLock {
             if (!isCurrent()) return@withLock null
             val result = try {
@@ -439,7 +452,12 @@ class SoulbeetMediaRepository {
                 throw cancelled
             } catch (_: Exception) {
                 if (generation == endlessGeneration.get() && isCurrent()) {
-                    _playbackState.update { it.copy(endlessSync = FfiEndlessSync.UNAVAILABLE) }
+                    if (after != null) {
+                        applyEndless(before, playbackState.value.endlessSync)
+                        _playbackState.update { it.copy(endlessNotSaved = true) }
+                    } else {
+                        _playbackState.update { it.copy(endlessSync = FfiEndlessSync.UNAVAILABLE) }
+                    }
                 }
                 return@withLock null
             }
@@ -456,6 +474,7 @@ class SoulbeetMediaRepository {
     fun clearEndlessSettings() {
         endlessGeneration.incrementAndGet()
         applyEndless(MediaPlaybackUiState().endlessSettings(), FfiEndlessSync.LOADING)
+        _playbackState.update { it.copy(endlessNotSaved = false) }
     }
 
     fun updateEndlessSettings(
@@ -541,10 +560,16 @@ class SoulbeetMediaRepository {
 
     fun setOfflineOnly(offlineOnly: Boolean) {
         _playbackState.update { it.copy(offlineOnly = offlineOnly) }
+        if (!offlineOnly) forgetFailure(PlaybackFailure.OFFLINE_ONLY)
     }
 
-    fun reportSkippedToSaved(title: String) {
-        _skippedToSaved.tryEmit(title)
+    /** [cause] stopped being true, so the song waits for Play like any other. */
+    fun forgetFailure(cause: PlaybackFailure) {
+        _playbackState.update { if (it.notice == PlaybackNotice.Failed(cause)) it.copy(notice = null) else it }
+    }
+
+    fun reportSkippedToSaved(song: SkippedSong) {
+        _skippedToSaved.tryEmit(song)
     }
 
     /** While another device plays, a failure from here is not shown. */
@@ -594,6 +619,7 @@ class SoulbeetMediaRepository {
     fun reset() {
         endlessGeneration.incrementAndGet()
         sequentialTrackId = null
+        sourceLost = false
         awaitingFullStream = false
         _streamBaseOffsetMs.value = 0L
         _playbackState.value = MediaPlaybackUiState()

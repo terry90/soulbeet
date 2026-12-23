@@ -12,6 +12,8 @@ use crate::{
     IconLoader, IconRadio, IconThumbsDown, IconTrash2, SongDecision, WordForm, NEXT_SONG_LOCK_MS,
 };
 
+use super::{use_decision_off, DecisionOff};
+
 /// How long "Kept" stands in the place of Keep.
 const KEPT_MS: u32 = 2_000;
 /// A second press of a double tap, on a place that has just begun to do something else.
@@ -234,6 +236,46 @@ struct Shown {
     turn: u32,
 }
 
+/// The song a press on a group of buttons began on. Another one can come into their places before
+/// the press ends.
+#[derive(Clone, Copy)]
+pub(super) struct PressedOn {
+    song: CopyValue<Option<DecisionSong>>,
+    decisions: Option<Decisions>,
+}
+
+pub(super) fn use_pressed_on() -> PressedOn {
+    use_hook(|| PressedOn { song: CopyValue::new(None), decisions: try_consume_context() })
+}
+
+impl PressedOn {
+    pub(super) fn begins(mut self, song: &DecisionSong) {
+        self.song.set(Some(song.clone()));
+    }
+
+    /// A key that is held down is one press.
+    pub(super) fn begins_by_key(self, evt: &KeyboardEvent, song: &DecisionSong) {
+        if evt.key() != Key::Enter && evt.key() != Key::Character(" ".into()) {
+            return;
+        }
+        if evt.is_auto_repeating() {
+            evt.prevent_default();
+        } else {
+            self.begins(song);
+        }
+    }
+
+    /// The press ends on the song that stands there now.
+    fn ends_on(mut self, song: &DecisionSong) -> bool {
+        self.song.take().is_none_or(|began| began.is(&song.ids))
+    }
+
+    /// Nor has another one just come.
+    pub(super) fn counts_for(self, song: &DecisionSong) -> bool {
+        self.ends_on(song) && !self.decisions.is_some_and(Decisions::is_locked)
+    }
+}
+
 #[component]
 pub fn DiscoveryDecision(
     /// The song this place shows. A press that began on another one does nothing.
@@ -247,14 +289,18 @@ pub fn DiscoveryDecision(
     /// The song that plays: the tooltips name its keys.
     #[props(default)]
     shortcuts: bool,
-    /// Nothing can be decided now. The buttons stay in their places.
+    /// Only for a window without a player of its own.
     #[props(default)]
-    off: bool,
+    off: Option<DecisionOff>,
+    /// Answers a press while the device is away, where the notice of the player is not seen.
+    #[props(default)]
+    on_off: Option<EventHandler<()>>,
     #[props(default)] class: String,
     /// With the row of the buttons.
     #[props(default)]
     onmounted: EventHandler<MountedEvent>,
 ) -> Element {
+    let off = use_decision_off(song.ids.clone()).or(off);
     let decisions = use_hook(try_consume_context::<Decisions>);
     let mut shown = use_hook(|| CopyValue::new(Shown::default()));
     let mut told = use_signal(|| 0u32);
@@ -320,6 +366,7 @@ pub fn DiscoveryDecision(
             keeps_room,
             shortcuts,
             off,
+            on_off,
             class,
             onmounted,
         }
@@ -336,13 +383,14 @@ fn DecisionButtons(
     #[props(default)] locked_until: u64,
     #[props(default)] keeps_room: bool,
     #[props(default)] shortcuts: bool,
-    #[props(default)] off: bool,
+    #[props(default)] off: Option<DecisionOff>,
+    #[props(default)] on_off: Option<EventHandler<()>>,
     #[props(default)] class: String,
     #[props(default)] onmounted: EventHandler<MountedEvent>,
 ) -> Element {
     let t = use_i18n();
     let decisions = use_hook(try_consume_context::<Decisions>);
-    let mut pressed_on = use_hook(|| CopyValue::new(None::<DecisionSong>));
+    let pressed_on = use_pressed_on();
     let mut last_press = use_hook(|| CopyValue::new([0u64; 3]));
     let mut mounted = use_hook(|| CopyValue::new([None::<Rc<MountedData>>, None, None]));
     // The place with the focus, and when the focus went.
@@ -372,17 +420,21 @@ fn DecisionButtons(
     }));
 
     let press = use_callback({
-        let ids = song.ids.clone();
-        move |(at, face, off): (usize, Face, bool)| {
-            let began_on = pressed_on.take();
+        let song = song.clone();
+        move |(at, face, quiet): (usize, Face, bool)| {
+            let ends_here = pressed_on.ends_on(&song);
             let now = monotonic_ms();
             let before = std::mem::replace(&mut last_press.write()[at], now);
-            let Some(decision) = face.decision().filter(|_| !off) else {
+            if let (Some(DecisionOff::Away), Some(on_off)) = (off, on_off) {
+                on_off.call(());
+                return;
+            }
+            let Some(decision) = face.decision().filter(|_| !quiet) else {
                 return;
             };
-            if began_on.is_some_and(|began| !began.is(&ids))
+            if !ends_here
                 || now < locked_until
-                || decisions.is_some_and(|decisions| !decisions.takes(&ids, decision))
+                || decisions.is_some_and(|decisions| !decisions.takes(&song.ids, decision))
                 || (decision == SongDecision::Radio && now.saturating_sub(before) < SAME_PLACE_MS)
             {
                 return;
@@ -411,27 +463,18 @@ fn DecisionButtons(
             onmounted: move |evt| onmounted.call(evt),
             onpointerdown: {
                 let song = song.clone();
-                move |_| pressed_on.set(Some(song.clone()))
+                move |_| pressed_on.begins(&song)
             },
-            onkeydown: move |evt: KeyboardEvent| {
-                let presses = evt.key() == Key::Enter || evt.key() == Key::Character(" ".into());
-                if presses {
-                    // A key that is held down is one press.
-                    if evt.is_auto_repeating() {
-                        evt.prevent_default();
-                    } else {
-                        pressed_on.set(Some(song.clone()));
-                    }
-                }
-            },
+            onkeydown: move |evt: KeyboardEvent| pressed_on.begins_by_key(&evt, &song),
             for (at, (face, says)) in faces.into_iter().zip(place_words).enumerate() {
                 if let Some(face) = face {
                     {
                         let busy = matches!(stage, DecisionStage::Saving(_))
                             && is_running(stage, face, faces);
-                        let off = off
-                            || matches!(stage, DecisionStage::Saving(_))
-                            || face == Face::Kept;
+                        let quiet = matches!(stage, DecisionStage::Saving(_))
+                            || face == Face::Kept
+                            || !DecisionOff::takes_a_press(off);
+                        let off = quiet || off.is_some();
                         let word = face.word(t);
                         let tooltip = match face.shortcut().filter(|_| shortcuts) {
                             Some(key) => format!("{word} ({key})"),
@@ -460,7 +503,7 @@ fn DecisionButtons(
                                 onblur: move |_| focus.set(Some((at, Some(monotonic_ms())))),
                                 onclick: move |evt: MouseEvent| {
                                     evt.stop_propagation();
-                                    press.call((at, face, off));
+                                    press.call((at, face, quiet));
                                 },
                                 Inside { face, size, form, busy, words: says, alone: stands_alone(size, stage) }
                             }
@@ -1068,13 +1111,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn switched_off_the_buttons_stay_and_take_no_press() {
+    async fn switched_off_the_buttons_stay_and_only_a_device_that_is_away_answers_a_press() {
         let asked = Asked::default();
         let mut html = Vec::new();
-        for off in [false, true] {
+        for (off, asks) in [(None, 1), (Some(DecisionOff::Leaving), 0), (Some(DecisionOff::Away), 1)] {
             for size in SIZES {
                 let mut dom = VirtualDom::new_with_props(
-                    |(size, off, asked): (DecisionSize, bool, Asked)| {
+                    |(size, off, asked): (DecisionSize, Option<DecisionOff>, Asked)| {
                         use_decisions_provider();
                         rsx! {
                             LocaleProvider {
@@ -1093,14 +1136,15 @@ mod tests {
                 );
                 let buttons = testing::listeners(&mut dom, "click");
                 let drawn = dioxus_ssr::render(&dom);
-                assert_eq!(drawn.matches("aria-disabled=\"true\"").count(), if off { buttons.len() } else { 0 });
+                assert_eq!(drawn.matches("aria-disabled=\"true\"").count(), if off.is_some() { buttons.len() } else { 0 });
                 testing::click(&mut dom, buttons[0]);
-                assert_eq!(asked.take().len(), usize::from(!off), "{size:?}");
+                assert_eq!(asked.take().len(), asks, "{size:?} {off:?}");
                 html.push(tooltips(&drawn));
             }
         }
-        let (on, off) = html.split_at(SIZES.len());
-        assert_eq!(on, off, "the same buttons in the same places");
+        for off in html.chunks(SIZES.len()) {
+            assert_eq!(off, &html[..SIZES.len()], "the same buttons in the same places");
+        }
     }
 
     #[tokio::test(start_paused = true)]

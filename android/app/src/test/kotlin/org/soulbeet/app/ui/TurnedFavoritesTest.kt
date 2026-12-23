@@ -79,7 +79,7 @@ class TurnedFavoritesTest {
                 state = state,
                 artAuthority = "org.soulbeet.app.art",
                 bottomContentPadding = PaddingValues(0.dp),
-                onToggleOfflineOnly = {}, onSelectCategory = vm::setLibraryCategory, onOpenPlaylist = {}, onOpenAlbum = {},
+                onSetOffline = {}, onSelectCategory = vm::setLibraryCategory, onOpenPlaylist = {}, onOpenAlbum = {},
                 onOpenArtist = {}, onTogglePin = { _, _ -> }, onPlayQueue = { _, _, _ -> }, onPlayTriageCard = {},
                 onTakeOffFavorites = vm::takeOffFavorites, onRemoveTrack = {}, onAddToPlaylist = {},
                 onShareTrack = {}, onCreatePlaylist = { _, _ -> },

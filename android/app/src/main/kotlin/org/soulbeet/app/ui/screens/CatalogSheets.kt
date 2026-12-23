@@ -503,7 +503,7 @@ private fun CatalogDetailHead(
                         color = colors.textSecondary,
                     )
                 }
-                (slot as? CatalogSlot.Failed)?.reason?.let {
+                slotReason(slot, isAlbum)?.let {
                     Text(text = it, style = type.bodySm, color = colors.textSecondary)
                 }
             }

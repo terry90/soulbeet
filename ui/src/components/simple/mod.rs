@@ -23,11 +23,13 @@ pub use chevron::Chevron;
 #[cfg(test)]
 pub(crate) use disclosure::ToggleDriver;
 pub use disclosure::{use_open_handler, Disclosure, DisclosureLook};
-pub(crate) use list_message::ListRoom;
+pub(crate) use list_message::{focus_script, ListRoom};
 pub use list_message::{ListHint, ListMessage};
 pub(crate) use moved::{use_moved, HELD};
 pub use own_text::{use_own_text, OwnText};
 pub(crate) use own_width::own_width;
+#[cfg(test)]
+pub(crate) use press_place::later;
 pub use press_place::{use_held_ms, use_press_place, PressPlace};
 pub use row_action::{RowAction, RowActionVariant};
 pub use show_whole::show_whole;

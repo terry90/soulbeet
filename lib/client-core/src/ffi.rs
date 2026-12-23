@@ -25,7 +25,7 @@ use crate::models::{
     CacheStats, ClientBootstrapDto, ClientConfig, ConnectCommandDto, ConnectDeviceDto,
     ConnectQueueItemDto, ConnectRepeatMode, ConnectServerEventDto, DevicePlatform, DrainReport,
     LibraryStats, LocalAlbum, LocalArtist, LocalDiscoveryTrack, LocalPlaylist, LocalTrack,
-    NavidromeCredentials, NavidromeLink, OfflineTrackEntry, OutboxMutation, OutboxRow, OutboxSummary,
+    MoveReceipt, NavidromeCredentials, NavidromeLink, OfflineTrackEntry, OutboxMutation, OutboxRow, OutboxSummary,
     PersistedPlaybackSession, PinRecord, PinTarget, PlaybackSnapshotDto, PlaybackSource,
     RefusedDecision, RemoteAlbumDetail, RemoteArtistDetail, RemoteCatalogAlbum, RemoteCatalogArtist,
     RemoteCatalogResults, RemoteCatalogTrack, SearchResults, SoulbeetAuth, SyncReport,
@@ -1728,6 +1728,25 @@ impl From<ConnectQueueItemDto> for FfiConnectQueueItem {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiMoveReceipt {
+    pub move_id: String,
+    /// The song that was sent plays there, or is held there if it was sent paused.
+    pub settled: bool,
+}
+
+impl From<FfiMoveReceipt> for MoveReceipt {
+    fn from(v: FfiMoveReceipt) -> Self {
+        Self { move_id: v.move_id, settled: v.settled }
+    }
+}
+
+impl From<MoveReceipt> for FfiMoveReceipt {
+    fn from(v: MoveReceipt) -> Self {
+        Self { move_id: v.move_id, settled: v.settled }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct FfiPlaybackSnapshot {
     pub song_id: Option<String>,
@@ -1759,6 +1778,13 @@ pub struct FfiPlaybackSnapshot {
     pub starred: Option<bool>,
     #[uniffi(default = None)]
     pub rating: Option<u8>,
+    /// The answer of the device to the music that was last sent to it.
+    #[uniffi(default = None)]
+    pub receipt: Option<FfiMoveReceipt>,
+    /// The music that is left on the device plays or waits on another one now. Only the server
+    /// writes it.
+    #[uniffi(default = false)]
+    pub moved_away: bool,
 }
 
 fn validate_volume(volume: f32) -> Result<f32, FfiError> {
@@ -1803,6 +1829,8 @@ impl TryFrom<FfiPlaybackSnapshot> for PlaybackSnapshotDto {
             active_play: v.active_play.map(Into::into),
             suffix: None,
             content_type: None,
+            receipt: v.receipt.map(Into::into),
+            moved_away: v.moved_away,
         })
     }
 }
@@ -1835,6 +1863,8 @@ impl From<PlaybackSnapshotDto> for FfiPlaybackSnapshot {
             queue_tracks_offset: u32::try_from(v.queue_tracks_offset).unwrap_or(u32::MAX),
             endless: v.endless,
             active_play: v.active_play.map(Into::into),
+            receipt: v.receipt.map(Into::into),
+            moved_away: v.moved_away,
         }
     }
 }
@@ -1908,6 +1938,8 @@ pub enum FfiConnectCommand {
     TransferPlayback {
         from_device_id: String,
         snapshot: FfiPlaybackSnapshot,
+        /// This device answers with it in its next snapshot.
+        move_id: Option<String>,
     },
     SetMute {
         muted: bool,
@@ -1969,9 +2001,11 @@ impl TryFrom<FfiConnectCommand> for ConnectCommandDto {
             FfiConnectCommand::TransferPlayback {
                 from_device_id,
                 snapshot,
+                move_id,
             } => Ok(Self::TransferPlayback {
                 from_device_id,
                 snapshot: snapshot.try_into()?,
+                move_id,
             }),
             FfiConnectCommand::SetMute { muted } => Ok(Self::SetMute { muted }),
             FfiConnectCommand::SetShuffle { enabled } => Ok(Self::SetShuffle { enabled }),
@@ -2018,9 +2052,11 @@ impl From<ConnectCommandDto> for FfiConnectCommand {
             ConnectCommandDto::TransferPlayback {
                 from_device_id,
                 snapshot,
+                move_id,
             } => Self::TransferPlayback {
                 from_device_id,
                 snapshot: snapshot.into(),
+                move_id,
             },
             ConnectCommandDto::SetMute { muted } => Self::SetMute { muted },
             ConnectCommandDto::SetShuffle { enabled } => Self::SetShuffle { enabled },
@@ -3444,6 +3480,8 @@ pub struct FfiNotificationListPage {
     pub items: Vec<FfiUserNotification>,
     pub unread_count: u64,
     pub next_cursor: Option<String>,
+    /// The last notification that arrived. `None` from an older server.
+    pub newest_id: Option<String>,
 }
 
 impl From<shared::notifications::NotificationListPage> for FfiNotificationListPage {
@@ -3452,6 +3490,7 @@ impl From<shared::notifications::NotificationListPage> for FfiNotificationListPa
             items: p.items.into_iter().map(Into::into).collect(),
             unread_count: p.unread_count,
             next_cursor: p.next_cursor,
+            newest_id: p.newest_id,
         }
     }
 }
@@ -5875,11 +5914,12 @@ impl SoulbeetCoreHandle {
         &self,
         target_device_id: String,
         snapshot: FfiPlaybackSnapshot,
+        move_id: Option<String>,
     ) -> Result<(), FfiError> {
         let core = self.core.clone();
         let native_snap: PlaybackSnapshotDto = snapshot.try_into()?;
         self.run_async(async move {
-            core.connect_transfer_playback_to(target_device_id, native_snap)
+            core.connect_transfer_playback_to(target_device_id, native_snap, move_id)
                 .await
                 .map_err(FfiError::from)
         })
@@ -6036,6 +6076,20 @@ impl SoulbeetCoreHandle {
         let core = self.core.clone();
         self.run_async_uninterruptible(async move {
             core.mark_notifications_read(&ids, all)
+                .await
+                .map_err(FfiError::from)
+        })
+        .await
+    }
+
+    /// Marks every notification read that had arrived when `up_to` did.
+    pub async fn mark_all_notifications_read(
+        &self,
+        up_to: Option<String>,
+    ) -> Result<u64, FfiError> {
+        let core = self.core.clone();
+        self.run_async_uninterruptible(async move {
+            core.mark_all_notifications_read(up_to.as_deref())
                 .await
                 .map_err(FfiError::from)
         })

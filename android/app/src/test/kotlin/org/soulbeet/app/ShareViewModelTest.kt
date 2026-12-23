@@ -986,7 +986,7 @@ class ShareViewModelTest {
         override suspend fun connectRenameDevice(name: String) = Unit
         override suspend fun connectSendCommand(targetDeviceId: String, command: FfiConnectCommand) = Unit
         override suspend fun connectState(): FfiConnectState = throw UnsupportedOperationException()
-        override suspend fun connectTransferPlaybackTo(targetDeviceId: String, snapshot: FfiPlaybackSnapshot) = Unit
+        override suspend fun connectTransferPlaybackTo(targetDeviceId: String, snapshot: FfiPlaybackSnapshot, moveId: String?) = Unit
         override suspend fun connectTransfersWs() = Unit
         override suspend fun connectUpdateState(snapshot: FfiPlaybackSnapshot) = Unit
         override suspend fun connectWs(heartbeatIntervalSecs: ULong) = Unit
@@ -1144,9 +1144,10 @@ class ShareViewModelTest {
         ): FfiEndlessState = FfiEndlessState(edit ?: previous, FfiEndlessSync.CURRENT)
         override suspend fun isSonicAvailable(): Boolean = false
         override suspend fun listNotifications(limit: UInt?, offset: UInt?, unreadOnly: Boolean?): FfiNotificationListPage =
-            FfiNotificationListPage(items = emptyList(), unreadCount = 0uL, nextCursor = null)
+            FfiNotificationListPage(items = emptyList(), unreadCount = 0uL, nextCursor = null, newestId = null)
         override suspend fun getUnreadNotificationCount(): ULong = 0uL
         override suspend fun markNotificationsRead(ids: List<String>, all: Boolean): ULong = 0uL
+        override suspend fun markAllNotificationsRead(upTo: String?): ULong = 0uL
         override suspend fun dismissNotifications(ids: List<String>, all: Boolean): ULong = 0uL
         override suspend fun getShareBatch(batchId: String, recipientUserId: String?): FfiShareBatchDetail =
             throw UnsupportedOperationException()

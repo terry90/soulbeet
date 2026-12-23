@@ -355,16 +355,17 @@ test('closing a sheet closes the one on top and gives the focus back', async ({ 
   const song = page.getByRole('button', { name: 'Expand Now Playing' });
   await expect(song).toBeFocused();
 
-  const devices = page.getByRole('dialog', { name: words('en')['player.connect_devices_aria']! });
+  const devices = page.getByRole('dialog', { name: words('en')['player.devices_title']! });
   for (const close of [() => page.keyboard.press('Escape'), goBack]) {
     await song.focus();
     await page.keyboard.press('Enter');
     await expect(player).toBeFocused();
-    const button = player.getByRole('button', { name: words('en')['player.connect_devices_aria']! });
+    const button = player.getByRole('button', { name: words('en')['player.devices_title']! });
     await button.focus();
     await page.keyboard.press('Enter');
-    await expect(devices).toBeFocused();
-    await close();
+    await expect(devices.locator('[data-devices-close]')).toBeFocused();
+    // The browser itself closes this one, for Back as for Escape.
+    await page.keyboard.press('Escape');
     await expect(devices).toHaveCount(0);
     await expect(player).toBeVisible();
     await expect(button).toBeFocused();
@@ -433,7 +434,7 @@ for (const [width, locale] of [
       const play = bar.locator('button.bg-beet-leaf-solid');
       // On the narrowest phones the button for devices is only in the full player.
       const fixed = async () => ({
-        devices: await button('connect_devices_aria').count() ? await button('connect_devices_aria').boundingBox() : null,
+        devices: await button('devices_title').count() ? await button('devices_title').boundingBox() : null,
         play: await play.boundingBox(),
       });
       const empty = await fixed();

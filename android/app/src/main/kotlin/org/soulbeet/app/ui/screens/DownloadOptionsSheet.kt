@@ -175,7 +175,7 @@ internal fun DownloadOptionsSheet(
 /** Why nothing can be searched for or sent now. */
 @StringRes
 internal fun whyHeld(isHeld: Boolean, offlineOnly: Boolean): Int? = when {
-    offlineOnly -> R.string.search_held_offline
+    offlineOnly -> R.string.modal_offline_refused
     isHeld -> R.string.search_held_no_connection
     else -> null
 }

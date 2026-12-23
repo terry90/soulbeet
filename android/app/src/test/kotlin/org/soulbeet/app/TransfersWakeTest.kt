@@ -116,7 +116,7 @@ class TransfersWakeTest {
             val vm = MainViewModel(app)
             vm.updateUiStateForTest { it.copy(config = signedIn.copy(offlineOnly = true)) }
             vm.reconnectConnect(force = true)
-            assertEquals(app.getString(R.string.android_connect_offline_msg), vm.uiState.value.notice?.message)
+            assertEquals(app.getString(R.string.modal_offline_refused), vm.uiState.value.notice?.message)
             vm.uiState.value.notice?.message
         }
         assertEquals(5, said.toSet().size)

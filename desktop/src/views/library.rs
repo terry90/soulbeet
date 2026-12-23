@@ -10,7 +10,7 @@ use soulbeet_i18n::{format as i18n_format, use_i18n};
 use ui::{
     format_duration, normalize_mix_slug, use_player, ArtFallbackKind, CollectionActions,
     ConfirmModal, CoverImage, DecisionSong, IconChevronLeft, IconCopy, IconListPlus, IconPencil,
-    IconPlay, IconRefreshCw, IconShuffle, IconTrash2, LibrarySection, MenuTone, Modal,
+    IconPlay, IconRefreshCw, IconShuffle, IconTrash2, LibrarySection, MenuTone, Modal, OfflineShown,
     PlaylistArtwork, PlaylistCategory, PlaylistImportModal, PlaylistLibraryButtons, SectionPicker,
     SectionCount, SongDecision, StripTab, StudioMenuDivider, StudioMenuItem, StudioNavSection,
     TrackRow, TrackRowState, SONG_ROWS,
@@ -34,7 +34,7 @@ fn desktop_playlist_cover_url(pl: &LocalPlaylist) -> Option<String> {
 
 use crate::desktop_state::{
     desktop_cover_art_url, load_artist_detail, load_library_albums, load_library_artists,
-    load_tracks_for_playlist, use_desktop_studio, use_import_service, DesktopPlaylist,
+    load_tracks_for_playlist, use_desktop_studio, use_import_service, DesktopPlaylist, OfflineStep,
 };
 use crate::local_album::{
     no_server_reason, play_local_album, LocalAlbumCard, LocalAlbumDetail, HEADER_CARD, HEADER_COVER,
@@ -47,7 +47,10 @@ use crate::views::library_favorites::FavoritesPanel;
 use crate::views::library_more::{DiscoveryPanel, StatsPanel};
 use crate::views::library_lists::{listed, NothingListed};
 use crate::views::library_songs::{use_library_songs, LibrarySongsPanel};
+use crate::views::offline_row::{NothingSaved, OfflineRow};
 use crate::views::settings::SettingsTarget;
+
+const LIBRARY_TITLE: &str = "library-title";
 
 type LibraryTab = LibrarySection;
 
@@ -71,6 +74,7 @@ pub fn LibraryView(
 ) -> Element {
     let t = use_i18n();
     let mut studio = use_desktop_studio();
+    use_drop(move || studio.offline.forget_failure());
     let player = use_player();
     let offline_only = player.offline_only();
 
@@ -194,6 +198,9 @@ pub fn LibraryView(
         .and_then(|id| playlists.iter().find(|p| p.playlist.id == id))
         .cloned();
 
+    let offline_shown = studio.offline.shown(offline_only);
+    let nothing_saved = offline_shown != OfflineShown::Online
+        && stats.as_ref().is_some_and(|stats| stats.cached_track_count == 0);
     let (used_bytes, max_bytes, pct, cached_count, pinned_count) = if let Some(s) = stats {
         let max = s.max_audio_bytes.max(1);
         let p = ((s.total_audio_bytes as f64 / max as f64) * 100.0).clamp(0.0, 100.0);
@@ -218,10 +225,13 @@ pub fn LibraryView(
     rsx! {
         div { class: "p-6 space-y-6 max-w-6xl mx-auto",
             // Offline Cache Budget & Sync Header Card
-            div { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-4 sm:p-5 space-y-4",
+            div { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-[20px] space-y-[16px]",
                 div { class: "flex flex-wrap items-center justify-between gap-3",
                     div {
-                        h2 { class: "text-[18px] font-bold text-beet-text-primary",
+                        h2 {
+                            id: LIBRARY_TITLE,
+                            tabindex: "-1",
+                            class: "text-[18px] font-bold text-beet-text-primary outline-none",
                             "{t.library_desktop_title()}"
                         }
                         p { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary mt-0.5",
@@ -246,6 +256,14 @@ pub fn LibraryView(
                     div {
                         class: "h-full rounded-full bg-beet-leaf-solid transition-[width] duration-300",
                         style: "width: {pct:.1}%;",
+                    }
+                }
+
+                div { class: "border-t border-beet-border-subtle pt-[16px]",
+                    OfflineRow {
+                        on: offline_only,
+                        not_saved: studio.offline.step() == OfflineStep::NotSaved,
+                        on_set: move |on| player.set_offline_only(on),
                     }
                 }
             }
@@ -286,6 +304,13 @@ pub fn LibraryView(
             tabindex: "0",
             class: "focus:outline-none",
             match active_tab() {
+                _ if nothing_saved => rsx! {
+                    NothingSaved {
+                        going_online: offline_shown == OfflineShown::GoingOnline,
+                        on_go_online: move |_| player.set_offline_only(false),
+                        then_focus: LIBRARY_TITLE,
+                    }
+                },
                 LibraryTab::Playlists => {
                     let overlaid_mixes = studio.overlaid_contextual_mixes();
                     rsx! {

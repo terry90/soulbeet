@@ -329,10 +329,9 @@ impl DesktopStudio {
     }
 
     fn show_heart(&mut self, player: PlayerContext, song: &str, starred: bool) {
-        player
-            .state_signal()
-            .write()
-            .apply_curation_update(song, Some(starred), None, false);
+        self.change_players(player, |state| {
+            state.apply_curation_update(song, Some(starred), None, false);
+        });
         if let Some(track) = self.inspected_track.write().as_mut() {
             if track.id == song {
                 track.starred = starred;

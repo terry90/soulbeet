@@ -279,3 +279,13 @@ test('what came of sharing is read once', async ({ context, page }) => {
   const spoken = dialog.locator('[role="status"], [role="alert"], [aria-live]');
   await expect(spoken.filter({ hasText: /\S/ })).toHaveText(['Shared 1 track.']);
 });
+
+test('marking messages read takes the words of older and newer apps', async ({ context, page }) => {
+  await freshSession(context, page, 'messages');
+  const read = async (data: object) => (await page.request.post('/api/notifications/read', { data })).status();
+  expect(await read({ ids: ['not-there'], all: false })).toBe(200);
+  expect(await read({ ids: [], all: true })).toBe(200);
+  expect(await read({ ids: [], all: true, from_a_later_app: 1 })).toBe(200);
+  // Refused only by a server that reads `up_to`.
+  expect(await read({ ids: [], all: true, up_to: 'not-there' })).toBe(400);
+});

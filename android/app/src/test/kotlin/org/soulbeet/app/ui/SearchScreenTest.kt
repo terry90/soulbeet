@@ -80,7 +80,6 @@ import org.soulbeet.core.FfiAlbum
 import org.soulbeet.core.FfiArtist
 import org.soulbeet.core.FfiStanding
 import org.soulbeet.core.FfiTransferProblem
-import org.soulbeet.media.R as MediaR
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -124,11 +123,11 @@ class SearchScreenTest {
                         onSubmit = { opened += "submit $it" },
                     ) {
                         SearchMore(
-                            offlineOnly = state.config.offlineOnly, unreadNotifications = 2, activeTransfers = 0,
+                            offline = state.offlineShown, unreadNotifications = 2, activeTransfers = 0,
                             needsAttentionTransfers = 1, showConnectAction = true, isRemoteControlling = false,
                             onDirectSearch = { opened += "direct" },
                             onOpenConnect = { opened += "devices" }, onOpenNotifications = { opened += "notifications" },
-                            onOpenTransfers = { opened += "transfers" }, onToggleOffline = { opened += "offline" },
+                            onOpenTransfers = { opened += "transfers" }, onGoOnline = { opened += "offline" },
                             onOpenSettings = { opened += "app settings" },
                         )
                     }
@@ -209,12 +208,18 @@ class SearchScreenTest {
     @Test
     fun theDotsHoldWhatTheOtherTabsShowAtTheTop() {
         show()
-        for (entry in listOf("Direct search", "Transfers", "Notifications", "Devices", "Offline Only", "Settings")) {
+        for (entry in listOf("Direct search", "Transfers", "Notifications", "Devices", "Settings")) {
             more().performClick()
             if (entry == "Transfers") compose.saveScreen("search-more")
             compose.onNodeWithText(entry).performClick()
         }
-        assertEquals(listOf("direct", "transfers", "notifications", "devices", "offline", "app settings"), opened)
+        assertEquals(listOf("direct", "transfers", "notifications", "devices", "app settings"), opened)
+        more().performClick()
+        compose.onNodeWithText("Go online").assertDoesNotExist()
+        state = state.copy(config = PersistedAppConfig(offlineOnly = true))
+        compose.onNodeWithText("Direct search").assertIsNotEnabled()
+        compose.onNodeWithText("Go online").performClick()
+        assertEquals("offline", opened.last())
     }
 
     @Test
@@ -292,6 +297,29 @@ class SearchScreenTest {
         ShadowSystemClock.advanceBy(Duration.ofMillis(500))
         play.performClick()
         assertEquals(listOf("press Tidal Memory"), opened)
+    }
+
+    @Test
+    fun aSongTheLibraryDoesNotShowLeadsToTransfersAndItsMenuSaysWhy() {
+        query = "tidal"
+        val doubt = "Couldn’t confirm. Look in Transfers"
+        val missed = TrackAcquireState.NeedsAttention(askedFor())
+        val whys = listOf(
+            missed to "This song was imported, but it hasn’t appeared in your library.",
+            TrackAcquireState.NeedsAttention(askedFor().copy(isUnconfirmed = true), doubt) to doubt,
+        )
+        state = state.copy(searchResults = found(), trackAcquireStates = mapOf(acquireTrackKey(tidal) to missed))
+        show()
+        for ((asked, why) in whys) {
+            state = state.copy(trackAcquireStates = mapOf(acquireTrackKey(tidal) to asked))
+            compose.waitForIdle()
+            compose.onNodeWithContentDescription("Download and play Tidal Memory").assertDoesNotExist()
+            compose.onNodeWithContentDescription("View transfer: Tidal Memory").assertExists()
+            compose.onNodeWithContentDescription("More options for Tidal Memory").performClick()
+            compose.onNodeWithText(why).assertIsDisplayed()
+            compose.onNodeWithText("View transfer").performClick()
+            compose.waitForIdle()
+        }
     }
 
     @Test
@@ -405,7 +433,7 @@ class SearchScreenTest {
         state = state.copy(config = PersistedAppConfig(offlineOnly = true))
         compose.waitForIdle()
         assertEquals(before, listOf(field.box(), heading.box()))
-        compose.onNodeWithText("Offline Only").assertExists()
+        compose.onNodeWithText("Offline only").assertExists()
         compose.onNodeWithText("Catalog").assertDoesNotExist()
         compose.onNodeWithText("Rust and Salt").assertDoesNotExist()
         compose.saveScreen("search-offline")
@@ -460,7 +488,7 @@ class SearchScreenTest {
         compose.onNodeWithText(app.getString(R.string.search_pick_a_source)).performClick()
         assertEquals(listOf("sources Tidal Memory"), opened)
         state = state.copy(folder = FolderCheck.MISSING, trackAcquireStates = emptyMap())
-        val settings = app.getString(MediaR.string.search_open_settings)
+        val settings = app.getString(R.string.search_open_settings)
         list.performScrollToNode(hasText(settings))
         compose.saveScreen("search-320-$tag-folder")
         // The words, because the button may reach further than they do.

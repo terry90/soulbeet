@@ -209,6 +209,7 @@ pub enum MpvCommand {
 #[derive(Debug, Clone, PartialEq)]
 pub enum MpvEvent {
     Progress {
+        load_gen: u64,
         position_secs: f64,
         duration_secs: f64,
     },
@@ -457,6 +458,8 @@ struct WorkerTrackState {
     pending_seek: Option<(f64, Instant)>,
     current: Option<MpvPlaybackSource>,
     next: Option<PrefetchedTrack>,
+    /// `current` is over and mpv starts `next`, but has not reported the change yet.
+    handing_over: bool,
     last_state: MpvPlaybackState,
     last_progress_emit: Instant,
     telemetry: AudioTelemetry,
@@ -478,6 +481,7 @@ impl WorkerTrackState {
             pending_seek: None,
             current: None,
             next: None,
+            handing_over: false,
             last_state: MpvPlaybackState::Idle,
             last_progress_emit: Instant::now() - Duration::from_secs(1),
             telemetry: AudioTelemetry {
@@ -516,6 +520,7 @@ impl WorkerTrackState {
         if force || now.duration_since(self.last_progress_emit) >= Duration::from_millis(120) {
             self.last_progress_emit = now;
             let _ = tx.send(MpvEvent::Progress {
+                load_gen: self.load_gen,
                 position_secs: self.position_secs.max(0.0),
                 duration_secs: self.duration_secs.max(0.0),
             });
@@ -589,6 +594,7 @@ fn finish_track(st: &mut WorkerTrackState, tx: &mpsc::UnboundedSender<MpvEvent>)
     st.has_active_track = false;
     st.current = None;
     st.next = None;
+    st.handing_over = false;
     st.emit_state_if_changed(tx);
     let _ = tx.send(MpvEvent::TrackEnded {
         load_gen: st.load_gen,
@@ -627,6 +633,11 @@ fn failed_load(mpv: &Mpv, st: &mut WorkerTrackState, tx: &mpsc::UnboundedSender<
         return;
     }
     let _ = mpv.command("stop", &[]);
+    if st.handing_over {
+        // The next song failed. It gets a load of its own, and fails there under its own name.
+        finish_track(st, tx);
+        return;
+    }
     let failure = match &st.current {
         Some(MpvPlaybackSource::Remote(stream)) => stream.failure(),
         _ => None,
@@ -724,6 +735,7 @@ fn handle_command(
         } => {
             st.load_gen = load_gen;
             st.next = None;
+            st.handing_over = false;
             st.current = Some(source.clone());
             st.has_active_track = true;
             st.loading = true;
@@ -833,6 +845,7 @@ fn handle_command(
             st.loading = false;
             st.buffering = false;
             st.next = None;
+            st.handing_over = false;
             st.current = None;
             st.awaiting_start = false;
             st.pending_start_seek_secs = None;
@@ -937,6 +950,8 @@ fn handle_mpv_event(
                     || mpv.get_property::<i64>("playlist-pos").unwrap_or(-1) < 0
                 {
                     finish_track(st, event_tx);
+                } else {
+                    st.handing_over = true;
                 }
             } else if reason == mpv_end_file_reason::Error {
                 failed_load(mpv, st, event_tx);
@@ -982,6 +997,7 @@ fn handle_mpv_event(
                         return true;
                     };
                     st.current = Some(next.source);
+                    st.handing_over = false;
                     st.pending_seek = None;
                     st.position_secs = 0.0;
                     let _ = mpv.command("playlist-remove", &["0"]);
@@ -1253,9 +1269,11 @@ mod tests {
             {
                 match ev {
                     MpvEvent::Progress {
+                        load_gen,
                         position_secs,
                         duration_secs,
                     } => {
+                        assert_eq!(load_gen, 1);
                         if duration_secs >= 2.5 {
                             saw_duration = true;
                         }
@@ -1407,6 +1425,53 @@ mod tests {
         );
         assert_eq!(count(), 2);
         assert_eq!(st.next.as_ref().unwrap().track_id, "c");
+    }
+
+    #[test]
+    fn a_next_song_that_fails_at_once_does_not_count_as_the_song_before() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = |name: &str| MpvPlaybackSource::LocalFile {
+            path: tmp.path().join(name).display().to_string(),
+        };
+        write_silent_wav(&tmp.path().join("a.wav"), 1);
+        let mpv = init_mpv_handle(&MpvInitOptions {
+            audio_output: Some("null".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let mut st = WorkerTrackState::new(ReplayGainMode::Off);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let load = MpvCommand::LoadTrack {
+            load_gen: 4,
+            source: source("a.wav"),
+            start_paused: true,
+            start_position_secs: None,
+        };
+        handle_command(&mpv, load, &mut st, &tx);
+        handle_mpv_event(&mpv, Event::StartFile, &mut st, &tx);
+        let next = MpvCommand::PrefetchNext {
+            load_gen: 4,
+            track_id: "b".into(),
+            source: source("missing.wav"),
+        };
+        handle_command(&mpv, next, &mut st, &tx);
+        while rx.try_recv().is_ok() {}
+
+        handle_mpv_event(&mpv, Event::EndFile(mpv_end_file_reason::Eof), &mut st, &tx);
+        assert!(rx.try_recv().is_err(), "mpv goes on with the next song");
+        failed_load(&mpv, &mut st, &tx);
+        let reports: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert!(
+            reports.iter().any(|report| matches!(
+                report,
+                MpvEvent::TrackEnded { load_gen: 4, advanced_to: None, .. }
+            )),
+            "{reports:?}"
+        );
+        assert!(
+            !reports.iter().any(|report| matches!(report, MpvEvent::Failed { .. })),
+            "{reports:?}"
+        );
     }
 
     #[tokio::test]

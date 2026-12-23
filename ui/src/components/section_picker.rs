@@ -39,8 +39,8 @@ pub fn SectionPicker<T: StripTab>(
     rsx! {
         div {
             class: "relative flex flex-wrap items-center justify-between gap-x-[12px] gap-y-[16px]",
-            // Not known yet whether tabs or the list fit.
-            class: if room().is_none() { "invisible" },
+            // Not known yet whether tabs or the list fit. A phone gets the list, 2 px higher than tabs.
+            class: if room().is_none() { "invisible max-md:min-h-[48px]" },
             onresize: move |e: Event<ResizeData>| {
                 if let Ok(width) = width(&e) {
                     room.set(Some(width));

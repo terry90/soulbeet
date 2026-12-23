@@ -111,7 +111,7 @@ class TypedNamesTest {
             state = AppUiState(
                 isBooting = false, hasLoadedLibrarySnapshot = true, libraryCategory = LibraryCategory.PLAYLISTS,
             ).of(account),
-            artAuthority = "test.art", bottomContentPadding = PaddingValues(), onToggleOfflineOnly = {}, onSelectCategory = {},
+            artAuthority = "test.art", bottomContentPadding = PaddingValues(), onSetOffline = {}, onSelectCategory = {},
             onOpenPlaylist = {}, onOpenAlbum = {}, onOpenArtist = {}, onTogglePin = { _, _ -> }, onPlayQueue = { _, _, _ -> },
             onPlayTriageCard = {}, onRemoveTrack = {}, onAddToPlaylist = {}, onShareTrack = {},
             onCreatePlaylist = { _, _ -> }, onLibraryTrackQueryChange = {},

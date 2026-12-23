@@ -689,7 +689,7 @@ class AcquireAndSyncLifecycleTest {
         for (standing in listOf(FfiStanding.NotShown, FfiStanding.NeedsMatch)) {
             arrives(standing)
             assertEquals("job-1", (vm.uiState.value.trackAcquireStates[acquireTrackKey(track)] as TrackAcquireState.NeedsAttention).request.jobId)
-            val waits = CatalogSlot.InTransfers(needsAttention = true)
+            val waits = CatalogSlot.InTransfers(needsAttention = true, needsMatch = standing == FfiStanding.NeedsMatch)
             for (press in listOf({ vm.getRemoteTrack(track, play = true) }, { vm.downloadRemoteAlbum(album) })) {
                 vm.signIn()
                 vm.updateUiStateForTest { it.copy(showTransfersSheet = false) }
@@ -709,6 +709,39 @@ class AcquireAndSyncLifecycleTest {
         arrives(null)
         assertEquals(listOf(CatalogSlot.Get, CatalogSlot.Get), slots())
         vm.signIn()
+        vm.downloadRemoteAlbum(album)
+        advanceUntilIdle()
+        assertEquals(listOf(album.title), asked)
+    }
+
+    @Test
+    fun nothingIsAskedForWhileTheListOfTransfersIsOldAndItSaysWhy() = runTest(testDispatcher) {
+        val vm = models.own(MainViewModel(ApplicationProvider.getApplicationContext<Application>()))
+        val asked = mutableListOf<String>()
+        val core = object : CoreClient by ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap()) {
+            override suspend fun downloadRemoteAlbum(album: FfiOnlineAlbumMatch): String {
+                asked += album.title
+                return "batch-2"
+            }
+        }
+        vm.coreClientProvider = { core }
+        vm.ioDispatcher = testDispatcher
+        models.started(vm)
+        vm.signIn()
+        val old = transferList().copy(freshness = FfiFreshness.STALE, holdsRequests = true)
+        val why = ApplicationProvider.getApplicationContext<Application>().getString(R.string.search_held_no_connection)
+        val album = sampleOnlineAlbum()
+        for (press in listOf({ vm.getRemoteTrack(sampleOnlineTrack(), play = true) }, { vm.downloadRemoteAlbum(album) })) {
+            vm.updateUiStateForTest { it.copy(transferSnapshot = old, notice = null) }
+            press()
+            assertEquals(why, vm.uiState.value.notice?.message)
+            advanceUntilIdle()
+        }
+        assertEquals(emptyMap<String, TrackAcquireState>(), vm.uiState.value.trackAcquireStates)
+        assertEquals(emptyMap<String, AlbumDownloadState>(), vm.uiState.value.albumDownloadStates)
+        assertEquals(emptyList<String>(), asked)
+
+        vm.updateUiStateForTest { it.copy(transferSnapshot = transferList()) }
         vm.downloadRemoteAlbum(album)
         advanceUntilIdle()
         assertEquals(listOf(album.title), asked)
@@ -951,14 +984,14 @@ class AcquireAndSyncLifecycleTest {
         vm.openDownloadOptions(sampleOnlineAlbum())
         assertNotNull(vm.sourcePicks.shown.value)
 
-        vm.toggleOfflineOnly().join()
+        vm.setOfflineOnly(true).join()
         try {
             advanceUntilIdle()
             assertNull(vm.sourcePicks.shown.value)
             assertTrue(core.picks.opened.single().isClosed)
             vm.openDownloadOptions(sampleOnlineAlbum())
             assertNull(vm.sourcePicks.shown.value)
-            assertEquals("Offline Only is on. Turn it off to download.", vm.uiState.value.notice?.message)
+            assertEquals("Offline only is on. Go online first.", vm.uiState.value.notice?.message)
         } finally {
             SoulbeetMediaRepository.shared.setOfflineOnly(false)
         }
@@ -1127,7 +1160,7 @@ class AcquireAndSyncLifecycleTest {
 
         tell("req-1", FfiAcquireAndPlayStage.Ready(null, null, isLossy = false, alreadyOwned = true, backendId = null))
         assertNull(shown())
-        assertEquals("Added \"${song.title}\" to your library", vm.uiState.value.notice?.message)
+        assertEquals("Added ${song.title} to your library", vm.uiState.value.notice?.message)
 
         assertEquals("req-2", ask().first())
         breakOff("job-2")
@@ -1178,6 +1211,18 @@ class AcquireAndSyncLifecycleTest {
                 .body(started.toResponseBody("application/json".toMediaType())).build()
         }
         return SoulbeetApiClient(OkHttpClient.Builder().addInterceptor(server).build())
+    }
+
+    /** Every request has its own number and time. */
+    private fun TrackAcquireState.withoutItsRequest(): TrackAcquireState {
+        fun TrackAcquireState.InFlight.bare() = copy(requestId = null, jobId = null, startedAtMs = 0L)
+        return when (this) {
+            is TrackAcquireState.InFlight -> bare()
+            is TrackAcquireState.NeedsManualChoice -> copy(request = request.bare())
+            is TrackAcquireState.NeedsAttention -> copy(request = request.bare())
+            is TrackAcquireState.Failed -> copy(request = request.bare())
+            is TrackAcquireState.InLibrary -> this
+        }
     }
 
     @Test
@@ -1245,7 +1290,7 @@ class AcquireAndSyncLifecycleTest {
             tell(end)
             val state = vm.uiState.value
             return listOf(
-                running != null, isItsOwn, state.trackAcquireStates[key], state.notice?.message,
+                running != null, isItsOwn, state.trackAcquireStates[key]?.withoutItsRequest(), state.notice?.message,
                 state.playbackOrigin, vm.sourcePicks.shown.value != null,
             )
         }
@@ -1275,13 +1320,12 @@ class AcquireAndSyncLifecycleTest {
             val withoutRow = press(end) { vm.updateUiStateForTest { it.copy(trackAcquireStates = emptyMap()) } }
             assertEquals("$end without a row", first, withoutRow)
         }
-        val added = "Added \"${song.title}\" to your library"
         val inLibrary = TrackAcquireState.InLibrary("song-1")
-        assertEquals(listOf(inLibrary, added, PlaybackOrigin.NonMix, false), press(ready, attempts[0]).drop(2))
+        assertEquals(listOf(inLibrary, "Playing ${song.title}", PlaybackOrigin.NonMix, false), press(ready, attempts[0]).drop(2))
         assertEquals("its sources open", true, press(choice, attempts[0]).last())
 
         // An end that came before the answer of the server is the end.
-        val timeOut = "Timed out waiting for a source. Try again."
+        val timeOut = "The source took too long"
         val early = press(FfiAcquireAndPlayStage.Unconfirmed) { tell(timedOut) }
         assertEquals(listOf(false, false), early.take(2))
         assertEquals(timeOut, (early[2] as TrackAcquireState.Failed).message)

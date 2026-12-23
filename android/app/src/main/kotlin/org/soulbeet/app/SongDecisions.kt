@@ -1,6 +1,7 @@
 package org.soulbeet.app
 
 import android.os.SystemClock
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -74,6 +75,27 @@ data class DecisionSong(
         )
     }
 }
+
+/** Why nothing can be decided about a song now. Its buttons stay in their places and keep the focus. */
+enum class DecisionOff {
+    /** It was dropped, and its device shows it until it has heard of it. */
+    LEAVING,
+
+    /** Its device cannot be reached. A press is handed on all the same: the answer says so. */
+    AWAY,
+}
+
+/** The songs nothing can be decided about, by their IDs. */
+data class DecisionsOff(val leaving: Set<String> = emptySet(), val away: Set<String> = emptySet()) {
+    fun of(song: DecisionSong): DecisionOff? = when {
+        song.ids.any { it in leaving } -> DecisionOff.LEAVING
+        song.ids.any { it in away } -> DecisionOff.AWAY
+        else -> null
+    }
+}
+
+/** For the lists. The player knows its own state. */
+val LocalDecisionsOff = compositionLocalOf { DecisionsOff() }
 
 /** The song of the player, here or on the device under control. */
 val AppUiState.playingSong: DecisionSong?
@@ -155,6 +177,9 @@ class SongDecisions(
             after.ids.any { it in ids } && ago < COMES_BACK_MS
         if (decided) closeLock()
     }
+
+    /** Control of another device began or ended: another song stands in every place of the player. */
+    fun playerChanged() = lock.close()
 
     /** The only question whether a press counts now, for every place in the app. */
     val isLocked: Boolean get() = lock.isClosed

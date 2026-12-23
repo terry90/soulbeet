@@ -15,24 +15,21 @@ use ui::{
     use_is_overlay_viewport, use_player, use_search_commands_provider, AcquireStage,
     AcquireStageBadge, AcquireTransferRow, AddToPlaylistModal,
     AlbumDeleteGuardModal, CommandPalette, CreateEditPlaylistModal, Downloads, DrawerTab,
-    IconDownload, IconLoader, LyricsPanel, Modal, MultiListenerGuardModal, OneSongRefusal,
-    PaletteCategory, PaletteCommand, PlayerState, SearchPrefill, SearchReset, ShareModal,
-    ShortcutsModal, SidebarPlaylistItem, SongDecision, StatusAction, StatusBanner,
-    StudioMobileNav, StudioNavSection, StudioPlayerBar, StudioRightDrawer, StudioSidebar,
-    StudioTopBar, TrackRetagModal, WhatsNew,
+    IconDownload, IconLoader, LiveShareCard, LyricsPanel, Modal, MultiListenerGuardModal,
+    NotificationsDrawer, OneSongRefusal, PaletteCategory, PaletteCommand, PlayerState,
+    SearchPrefill, SearchReset, ShareModal, SharedSongs, ShortcutsModal, SidebarPlaylistItem,
+    SongDecision, StatusAction, StatusBanner, StudioMobileNav, StudioNavSection, StudioPlayerBar,
+    StudioRightDrawer, StudioSidebar, StudioTopBar, TrackRetagModal, WhatsNew,
 };
 
 use crate::auth::use_auth;
 use crate::shortcuts::use_studio_shortcuts;
 use crate::source_picks::{request_refusal, use_source_picks};
 use crate::views::settings::{focus_settings_group, SettingsFocus};
-use crate::views::{
-    LiveNotificationToast, NotificationsDrawer, SearchRouteQuery, SettingsTab, SharedBatchModal,
-    SsoLinkNotice, StatsPlace,
-};
+use crate::views::{SearchRouteQuery, SettingsTab, SsoLinkNotice, StatsPlace};
 use crate::web_player::{
-    is_remote_connect_device_active, play_inspected, use_studio, AcquireTrackState,
-    ManualChoiceModalState, PlaylistModalState, WebStudioContext, WebStudioProvider,
+    play_inspected, use_shared_songs_requests, use_studio, AcquireTrackState, ManualChoiceModalState,
+    PlaylistModalState, WebStudioContext, WebStudioProvider,
 };
 use crate::Route;
 
@@ -500,7 +497,8 @@ fn StudioShellContent() -> Element {
     let current_album_deletion = studio.album_deletions.read().open().cloned();
     let current_playlist_modal = studio.playlist_modal.read().clone();
     let current_share_modal = studio.share_modal.read().clone();
-    let current_shared_batch_modal = studio.shared_batch_modal.read().clone();
+    let shared_songs = studio.inbox.songs.read().clone();
+    let shared_songs_requests = use_shared_songs_requests();
     let current_manual_modal = studio.manual_choice_modal.read().clone();
     let current_retag_song_id = (studio.retag_modal_song_id)();
     let plays_from = plays_from(&player.state_signal().read(), studio, t);
@@ -521,9 +519,6 @@ fn StudioShellContent() -> Element {
                 StudioSidebar {
                     active: active_section,
                     on_navigate: move |section| navigate_to_section(nav, section),
-                    offline_only,
-                    on_toggle_offline: move |next| player.set_offline_only(next),
-                    show_offline_toggle: false,
                     active_transfers_count: active_transfers,
                     needs_attention_count: needs_attention,
                     pinned_seasonal,
@@ -564,21 +559,18 @@ fn StudioShellContent() -> Element {
                 div { class: "flex-1 min-w-0 flex flex-col overflow-hidden bg-beet-canvas",
                     StudioTopBar {
                         active: active_section,
-                        offline_only,
-                        on_toggle_offline: move |next| player.set_offline_only(next),
-                        show_offline_toggle: false,
                         on_open_palette: move |_| studio.cmdk_open.set(true),
                         on_open_downloads: move |_| studio.toggle_downloads_drawer(),
                         on_downloads_toggle_mounted: move |data| {
                             studio.downloads_toggle_ref.set(Some(data));
                         },
-                        unread_notifications: (studio.unread_notifications)(),
-                        notifications_open: (studio.notifications_drawer_open)(),
+                        unread_notifications: studio.inbox.unread(),
+                        notifications_open: (studio.inbox.is_open)(),
                         on_toggle_notifications: Some(EventHandler::new(move |_| {
                             studio.toggle_notifications_drawer();
                         })),
                         on_notifications_toggle_mounted: Some(EventHandler::new(move |data| {
-                            studio.notifications_toggle_ref.set(Some(data));
+                            studio.inbox.bell.set(Some(data));
                         })),
                         on_open_settings: Some(EventHandler::new(move |_| {
                             navigate_to_section(nav, StudioNavSection::Settings);
@@ -653,9 +645,7 @@ fn StudioShellContent() -> Element {
                     },
                     on_decide: move |(track, decision)| studio.decide(auth, player, track, decision),
                     on_rate: move |(track, rating)| studio.rate_track(auth, player, track, rating),
-                    on_start_radio: move |track| {
-                        studio.decide(auth, player, track, SongDecision::Radio);
-                    },
+                    on_start_radio: move |track| studio.decide(auth, player, track, SongDecision::Radio),
                     on_artist_click: move |artist| studio.navigate_to_artist(nav, artist),
                     on_album_click: move |album| studio.navigate_to_album(nav, album),
                     on_save_queue_as_playlist: move |_| {
@@ -750,7 +740,7 @@ fn StudioShellContent() -> Element {
                         studio.drawer_tab.set(None);
                     } else {
                         studio.inspected_track.set(None);
-                        studio.notifications_drawer_open.set(false);
+                        studio.inbox.close();
                         studio.downloads_drawer_open.set(false);
                         studio.drawer_tab.set(Some(DrawerTab::Inspector));
                         if let Some(cur) = player.current_track() {
@@ -786,14 +776,19 @@ fn StudioShellContent() -> Element {
                 },
                 lyrics: rsx! { SheetLyrics {} },
                 lyrics_open: studio.sheet_lyrics,
-                on_claim_active_device: move |_| {
-                    studio.claim_active_device();
-                },
-                on_control_device: move |target_id| {
-                    studio.control_device(target_id);
-                },
-                on_transfer_to_device: move |target_id| {
-                    studio.transfer_to_device(target_id);
+                own_device_name: (studio.local_device_name)(),
+                moves: studio.device_moves,
+                on_device: move |act| studio.act_on_device(act),
+                on_open_status: {
+                    let status = Route::settings("account", Some("status"));
+                    let there = route == status;
+                    move |()| {
+                        if there {
+                            focus_settings_group(SettingsFocus::Status);
+                        } else {
+                            nav.push(status.clone());
+                        }
+                    }
                 },
                 on_rename_device: move |name| {
                     studio.rename_local_device(name);
@@ -909,22 +904,15 @@ fn StudioShellContent() -> Element {
                 }
             }
 
-            // Non-Hijacking Shared Batch Preview Modal
-            if let Some(shared_req) = current_shared_batch_modal {
-                {
-                    let batch_key = format!(
-                        "{}-{}-{}",
-                        shared_req.batch_id,
-                        shared_req.notification_id.as_deref().unwrap_or(""),
-                        shared_req.recipient_user_id.as_deref().unwrap_or("")
-                    );
-                    rsx! {
-                        SharedBatchModal {
-                            key: "{batch_key}",
-                            request: shared_req,
-                            on_close: move |_| studio.shared_batch_modal.set(None),
-                        }
-                    }
+            if let Some(request) = shared_songs {
+                SharedSongs {
+                    key: "{request:?}",
+                    inbox: studio.inbox,
+                    request,
+                    requests: shared_songs_requests,
+                    on_open_album: move |id| {
+                        nav.push(Route::AlbumDetailPage { id });
+                    },
                 }
             }
 
@@ -975,11 +963,8 @@ fn StudioShellContent() -> Element {
                 }
             }
 
-            // Top-Right Actionable Live Notification Toast (never collides with the notice with Undo below)
-            LiveNotificationToast {}
-
-            // Notifications Inbox Slide-Over Drawer (mounted at shell root, mutually exclusive with Transfers)
-            NotificationsDrawer {}
+            LiveShareCard { inbox: studio.inbox }
+            NotificationsDrawer { inbox: studio.inbox }
 
             // Unified Active Transfers & Instant Play Drawer
             Downloads {
@@ -1438,92 +1423,17 @@ fn build_palette_commands(
 
     cmds.extend(settings_palette_commands(t, is_admin, account_edits));
 
-    // Dynamic Soulbeet Connect multi-device commands
-    {
-        let devices = studio.connect_devices.read();
-        let local_id = studio.local_device_id.read();
-        let controlled_id = studio.controlled_device_id.read();
-        let remote_active =
-            is_remote_connect_device_active(&devices, &local_id) || controlled_id.is_some();
-
-        if remote_active {
-            cmds.push(PaletteCommand {
-                id: "connect.claim".into(),
-                label: t.palette_connect_play_here().into(),
-                subtitle: Some(t.palette_connect_play_here_web_sub().into()),
-                category: PaletteCategory::Playback,
-                shortcut: None,
-                keywords: vec![
-                    "connect".into(),
-                    "claim".into(),
-                    "here".into(),
-                    "local".into(),
-                    "device".into(),
-                ],
-            });
-        }
-        if controlled_id.is_some() {
-            cmds.push(PaletteCommand {
-                id: "connect.local".into(),
-                label: t.palette_connect_return_local().into(),
-                subtitle: Some(t.palette_connect_return_local_web_sub().into()),
-                category: PaletteCategory::Playback,
-                shortcut: None,
-                keywords: vec![
-                    "connect".into(),
-                    "local".into(),
-                    "disconnect".into(),
-                    "remote".into(),
-                ],
-            });
-        }
-        for dev in devices.iter().filter(|d| d.device_id != *local_id) {
-            let track_sub = dev
-                .snapshot
-                .as_ref()
-                .and_then(|s| s.title.as_deref().map(str::trim).filter(|t| !t.is_empty()))
-                .map(|title| {
-                    let artist = dev
-                        .snapshot
-                        .as_ref()
-                        .and_then(|s| s.artist.as_deref().map(str::trim).filter(|a| !a.is_empty()));
-                    match artist {
-                        Some(a) => format!("{title} · {a}"),
-                        None => title.to_string(),
-                    }
-                });
-            let name_kw = dev.name.to_ascii_lowercase();
-            cmds.push(PaletteCommand {
-                id: format!("connect.control.{}", dev.device_id),
-                label: t.palette_connect_control_device(&dev.name),
-                subtitle: track_sub.or_else(|| Some(t.palette_connect_control_sub().into())),
-                category: PaletteCategory::Playback,
-                shortcut: None,
-                keywords: vec![
-                    "connect".into(),
-                    "control".into(),
-                    "remote".into(),
-                    "device".into(),
-                    name_kw.clone(),
-                ],
-            });
-            cmds.push(PaletteCommand {
-                id: format!("connect.transfer.{}", dev.device_id),
-                label: t.palette_connect_transfer_device(&dev.name),
-                subtitle: Some(t.palette_connect_transfer_sub().into()),
-                category: PaletteCategory::Playback,
-                shortcut: None,
-                keywords: vec![
-                    "connect".into(),
-                    "transfer".into(),
-                    "send".into(),
-                    "handoff".into(),
-                    "device".into(),
-                    name_kw,
-                ],
-            });
-        }
-    }
+    let controlled = studio.controlled_device_id.read();
+    let controlled_name = player.remote_device_name().unwrap_or_default();
+    cmds.extend(ui::device_commands(
+        t,
+        ui::ThisDevice::Browser,
+        &studio.device_moves.known(),
+        &studio.connect_devices.read(),
+        &studio.local_device_id.read(),
+        controlled.as_deref().map(|id| (id, controlled_name.as_str())),
+        player.snapshot().song_to_move().is_some(),
+    ));
 
     if let Some(cur) = player.current_track() {
         cmds.extend(PaletteCommand::decisions(t, &cur));
@@ -1617,8 +1527,6 @@ fn execute_palette_command(
         "drawer.lyrics" => studio.toggle_drawer(DrawerTab::Lyrics),
         "drawer.queue" => studio.toggle_drawer(DrawerTab::Queue),
         "drawer.inspector" => studio.toggle_drawer(DrawerTab::Inspector),
-        "connect.claim" => studio.claim_active_device(),
-        "connect.local" => studio.control_device(None),
         other => {
             if other.starts_with("curate.") {
                 if let Some(track) = player.current_track() {
@@ -1634,10 +1542,8 @@ fn execute_palette_command(
                         focus_settings_group(key);
                     }
                 }
-            } else if let Some(dev_id) = other.strip_prefix("connect.control.") {
-                studio.control_device(Some(dev_id.to_string()));
-            } else if let Some(dev_id) = other.strip_prefix("connect.transfer.") {
-                studio.transfer_to_device(dev_id.to_string());
+            } else if let Some(act) = ui::device_command(other) {
+                studio.act_on_device(act);
             } else if let Some(slug) = other.strip_prefix("mix.") {
                 nav.push(Route::MixDetailPage {
                     slug: slug.to_string(),

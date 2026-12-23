@@ -1243,6 +1243,7 @@ fn SessionHome(user_id: String) -> Element {
             break;
         }
     }
+    cards.retain(|card| !card.removed(player));
     let recently_added = library == HomeLibrary::RecentlyAdded && cards.is_empty();
     // Navidrome's recent albums are a listening history without precise bookmarks.
     if recently_added || library == HomeLibrary::Shelves {

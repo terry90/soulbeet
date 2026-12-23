@@ -11,8 +11,8 @@ use shared::freshness::Freshness;
 use shared::transfers::TransferCard;
 use ui::{
     use_freshness, use_hosted_list, use_i18n, use_player, AcquireHandlers, DiscardAnswer,
-    DiscardRequests, HostedList, HostedTransfers, ImportRequest, NoTransfers, RefusedRequest,
-    TransferRequests, TransfersDrawer, Translator,
+    DiscardRequests, HostedList, HostedTransfers, ImportRequest, NoTransfers, OfflineMessage,
+    RefusedRequest, TransferRequests, TransfersDrawer, Translator, SECTION_TITLE, TRANSFERS_TITLE,
 };
 
 use crate::desktop_state::use_desktop_studio;
@@ -23,13 +23,12 @@ struct DesktopTransfers {
     empty: Element,
 }
 
-/// Why there is no list, once none is asked for: the server of the app is missing, its listener
-/// wants no server, or the server refused the session.
-fn hint_without_list(t: Translator, has_server: bool, offline_only: bool) -> &'static str {
-    match (has_server, offline_only) {
-        (false, _) => t.settings_desktop_activity_connect_transfers_hint(),
-        (true, true) => t.settings_desktop_activity_offline_transfers_hint(),
-        (true, false) => t.errors_session_expired(),
+/// Why there is no list, once none is asked for: the server of the app is missing, or it refused
+/// the session.
+fn hint_without_list(t: Translator, has_server: bool) -> &'static str {
+    match has_server {
+        false => t.settings_desktop_activity_connect_transfers_hint(),
+        true => t.errors_session_expired(),
     }
 }
 
@@ -41,7 +40,8 @@ fn cards_of(freshness: Freshness, list: &TransferSnapshot) -> Vec<TransferCard> 
     }
 }
 
-fn use_desktop_transfers(is_covered: bool) -> DesktopTransfers {
+/// `heading` is the id of the one over the list.
+fn use_desktop_transfers(heading: &'static str, is_covered: bool) -> DesktopTransfers {
     let t = use_i18n();
     let studio = use_desktop_studio();
     let player = use_player();
@@ -89,7 +89,8 @@ fn use_desktop_transfers(is_covered: bool) -> DesktopTransfers {
         )),
     };
     // They answer what was asked for here, also while there is no list.
-    let asked = match studio.has_soulbeet_server() && !player.offline_only() {
+    let is_offline_only = studio.has_soulbeet_server() && player.offline_only();
+    let asked = match studio.has_soulbeet_server() && !is_offline_only {
         true => studio.acquire_rows(),
         false => vec![],
     };
@@ -112,9 +113,16 @@ fn use_desktop_transfers(is_covered: bool) -> DesktopTransfers {
     };
     let list = use_hosted_list(cards, asked, handlers, requests);
     let empty = match use_freshness() {
+        _ if is_offline_only => rsx! {
+            OfflineMessage {
+                line: t.settings_desktop_activity_offline_transfers_hint(),
+                on_go_online: move |()| player.set_offline_only(false),
+                then_focus: heading,
+            }
+        },
         Freshness::Off => rsx! {
             div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-[20px] text-[13px] text-beet-text-secondary",
-                {hint_without_list(t, studio.has_soulbeet_server(), player.offline_only())}
+                {hint_without_list(t, studio.has_soulbeet_server())}
             }
         },
         _ => rsx! { NoTransfers { hint: t.downloads_empty_inline_hint(), is_covered } },
@@ -129,7 +137,7 @@ pub(super) fn ServerTransfers(
     is_covered: bool,
 ) -> Element {
     let t = use_i18n();
-    let DesktopTransfers { list, empty } = use_desktop_transfers(is_covered);
+    let DesktopTransfers { list, empty } = use_desktop_transfers(SECTION_TITLE, is_covered);
     rsx! {
         section { aria_label: t.activity_tab_transfers(), hidden: !shown,
             HostedTransfers { hosted: list, empty, shown }
@@ -144,7 +152,7 @@ pub fn DesktopTransfersDrawer(
     return_focus_to: ReadSignal<Option<Rc<MountedData>>>,
     on_open_activity: EventHandler,
 ) -> Element {
-    let DesktopTransfers { list, empty } = use_desktop_transfers(false);
+    let DesktopTransfers { list, empty } = use_desktop_transfers(TRANSFERS_TITLE, false);
     rsx! {
         TransfersDrawer { is_open, return_focus_to, on_open_activity, hosted: list, empty }
     }
@@ -373,14 +381,9 @@ mod tests {
     fn a_list_that_nobody_asks_for_says_why_and_shows_nothing() {
         for locale in ui::Locale::ALL.iter().copied() {
             let t = Translator(locale);
-            let hints = [(false, false), (true, true), (true, false)]
-                .map(|(has_server, offline_only)| hint_without_list(t, has_server, offline_only));
-            let [no_server, offline, refused] = hints;
-            assert_eq!(hint_without_list(t, false, true), no_server);
-            let is_offline = t.settings_desktop_activity_offline_transfers_hint();
-            assert_eq!(offline, is_offline);
-            assert_eq!(refused, t.errors_session_expired());
-            assert_ne!(no_server, offline);
+            let no_server = t.settings_desktop_activity_connect_transfers_hint();
+            assert_eq!(hint_without_list(t, false), no_server);
+            assert_eq!(hint_without_list(t, true), t.errors_session_expired());
         }
 
         let row = song("Old.flac", State::InProgress);

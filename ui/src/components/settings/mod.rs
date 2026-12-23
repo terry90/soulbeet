@@ -8,6 +8,7 @@ mod deletion_press;
 mod direct_connect;
 mod folder_admin;
 mod folder_manager;
+mod household_users;
 mod library_import_modal;
 mod link_device;
 mod one_star;
@@ -15,6 +16,7 @@ mod panel;
 mod remote_access;
 mod save_setting;
 mod security_status;
+mod setting_scope;
 mod setting_status;
 mod sign_in_methods;
 mod toggle;
@@ -29,6 +31,7 @@ pub use folder_manager::{
     ratings_summary, use_mix_drafts, DiscoverySettingsPanel, LibrarySettingsPanel,
     RatingsEditor,
 };
+pub use household_users::UserManager;
 pub use library_import_modal::{ImportWindow, ImportWindowRequests, LibraryImportModal};
 pub use link_device::{
     LinkDeviceModal, LinkDevicePanel, PairingAnswer, PairingFailure, PairingRequests, PairingServer,
@@ -40,5 +43,6 @@ pub use panel::{
 };
 pub use remote_access::RemoteAccessPanel;
 pub use security_status::SecurityStatusPanel;
+pub use setting_scope::{ScopeLabel, SettingChoiceRow, SettingLink, SettingScope, SettingSwitchRow};
 pub use setting_status::{InPlaceOf, SettingStatus};
-pub use user_manager::{AccountPanel, UserManager};
+pub use user_manager::AccountPanel;

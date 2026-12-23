@@ -113,7 +113,7 @@ class LibraryTracksPlaybackTest {
     @Test
     fun whateverIsStartedAfterPlayAllStopsIt() = runTest(dispatcher) {
         val vm = viewModel()
-        val starts = linkedMapOf<String, () -> Unit>(
+        val starts = linkedMapOf<String, suspend () -> Unit>(
             "a song" to { vm.playTrack(songs[0]) },
             "an album" to { vm.playQueue(songs) },
             "a playlist" to { vm.playContainer("playlist:mornings", "Mornings") },
@@ -121,7 +121,10 @@ class LibraryTracksPlaybackTest {
             "the next song" to { vm.skipNext() },
             "the song before" to { vm.skipPrevious() },
             "play or pause" to { vm.togglePlayPause() },
-            "Offline Only" to { vm.toggleOfflineOnly() },
+            "Offline only" to {
+                vm.setOfflineOnly(true).join()
+                vm.offlineMode.agree()?.join()
+            },
             "the end of the queue" to { vm.clearUpNext() },
         )
         for (whose in listOf("here", "in the kitchen")) {
@@ -143,7 +146,7 @@ class LibraryTracksPlaybackTest {
         }
         // The preferences are the same for every test after this one, and a write left halfway blocks them.
         assertTrue(vm.uiState.value.config.offlineOnly)
-        vm.toggleOfflineOnly().join()
+        vm.setOfflineOnly(false).join()
     }
 
     @Test

@@ -52,10 +52,12 @@ import androidx.compose.ui.unit.dp
 import org.soulbeet.app.R
 import org.soulbeet.app.data.ContextualMixDefinitionUi
 import org.soulbeet.app.data.LivingMixFilterTab
+import org.soulbeet.app.data.OfflineShown
 import org.soulbeet.app.data.VibeStudioUiState
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.OfflineStrip
 import org.soulbeet.app.ui.localizedLabel
 import org.soulbeet.app.ui.components.MixSleeveBackdrop
 import org.soulbeet.app.ui.components.MixSleeveLayout
@@ -66,7 +68,8 @@ import org.soulbeet.app.ui.components.rememberThroughTurn
 @Composable
 fun LivingMixesView(
     vibeState: VibeStudioUiState,
-    isOfflineOnly: Boolean,
+    offline: OfflineShown,
+    onGoOnline: () -> Unit,
     isAdmin: Boolean = false,
     onSelectFilterTab: (LivingMixFilterTab) -> Unit,
     onNewMix: () -> Unit,
@@ -79,6 +82,7 @@ fun LivingMixesView(
     onRetryLoad: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val isOfflineOnly = offline != OfflineShown.ONLINE
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     var pendingDelete by rememberThroughTurn<String?>("living mixes", null)
@@ -177,21 +181,7 @@ fun LivingMixesView(
             )
         }
 
-        if (isOfflineOnly) {
-            Surface(
-                color = colors.surface,
-                shape = SoulbeetShapes.sm,
-                border = BorderStroke(1.dp, colors.borderSubtle),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = stringResource(R.string.android_living_offline),
-                    style = type.bodySm,
-                    color = colors.textSecondary,
-                    modifier = Modifier.padding(12.dp),
-                )
-            }
-        }
+        if (isOfflineOnly) OfflineStrip(stringResource(R.string.android_living_offline), offline, onGoOnline)
 
         if (vibeState.mixDefinitionsLoading && vibeState.mixDefinitions.isEmpty()) {
             Surface(

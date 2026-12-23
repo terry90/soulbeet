@@ -487,7 +487,7 @@ async fn a_song_no_longer_shared_is_sent_from_another_source() {
 
     let takes = |dom: &mut VirtualDom, action, ms| {
         AHEAD_MS.set(ms);
-        with_pick(dom, |pick| pick.takes_press(action))
+        with_pick(dom, |pick| pick.takes_press(action, 0))
     };
     assert!(takes(&mut dom, BarAction::OtherSource, 10_000));
     assert!(
@@ -1411,7 +1411,7 @@ async fn what_holds_a_download_back_is_said_in_words() {
     let whys = [
         (
             PickHeld::OfflineOnly,
-            "Offline Only is on. Turn it off to download.",
+            "Offline only is on. Go online first.",
         ),
         (
             PickHeld::NoConnection,

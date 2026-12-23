@@ -59,15 +59,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.AppTab
 import org.soulbeet.app.R
+import org.soulbeet.app.data.OfflineShown
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.DotsMenu
 import org.soulbeet.app.ui.components.MenuEntry
-import org.soulbeet.app.ui.components.MenuSwitch
 import org.soulbeet.app.ui.components.SoulbeetPixelLogo
 import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.app.ui.components.tabIcon
+import org.soulbeet.media.R as MediaR
 
 /** The top of Search is one line: logo, field and [more]. */
 @Composable
@@ -212,7 +213,7 @@ private fun SearchField(
 /** What stands as buttons at the top of the other tabs, behind the dots of Search. */
 @Composable
 internal fun SearchMore(
-    offlineOnly: Boolean,
+    offline: OfflineShown,
     unreadNotifications: Int,
     activeTransfers: Int,
     needsAttentionTransfers: Int,
@@ -222,7 +223,7 @@ internal fun SearchMore(
     onOpenConnect: () -> Unit,
     onOpenNotifications: () -> Unit,
     onOpenTransfers: () -> Unit,
-    onToggleOffline: () -> Unit,
+    onGoOnline: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
@@ -250,7 +251,7 @@ internal fun SearchMore(
                 icon = Icons.Filled.Tune,
                 label = stringResource(R.string.search_direct_search),
                 onClick = onDirectSearch,
-                enabled = !offlineOnly,
+                enabled = offline == OfflineShown.ONLINE,
             )
             MenuEntry(
                 icon = Icons.Filled.CloudDownload,
@@ -271,12 +272,14 @@ internal fun SearchMore(
                     onClick = onOpenConnect,
                 )
             }
-            MenuSwitch(
-                icon = Icons.Filled.CloudOff,
-                label = stringResource(R.string.modal_offline_only),
-                isOn = offlineOnly,
-                onToggle = onToggleOffline,
-            )
+            if (offline != OfflineShown.ONLINE) {
+                MenuEntry(
+                    icon = Icons.Filled.CloudOff,
+                    label = stringResource(MediaR.string.player_go_online),
+                    onClick = onGoOnline,
+                    enabled = offline == OfflineShown.ON,
+                )
+            }
             MenuEntry(Icons.Filled.Settings, stringResource(R.string.android_topbar_settings_cd), onOpenSettings)
         }
         if (waiting > 0) {

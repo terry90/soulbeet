@@ -109,6 +109,14 @@ impl Auth {
         }
     }
 
+    /// Follows a change of the account's role, so that nothing of the administration stays open
+    /// for somebody who may no longer use it.
+    pub fn set_role(&mut self, role: api::auth::Role) {
+        if let Some(state) = self.state.write().as_mut() {
+            state.role = role;
+        }
+    }
+
     /// Signs out on the server, then here. When the server could not end
     /// the session, its token still works, so the user stays signed in here
     /// too and the error is returned for display.

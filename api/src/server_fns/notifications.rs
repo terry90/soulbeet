@@ -49,6 +49,26 @@ async fn list_notifications_in(
         .map_err(server_error)
 }
 
+#[cfg(feature = "server")]
+async fn mark_read_for(
+    db: &sqlx::SqlitePool,
+    user_id: &str,
+    ids: &[String],
+    all: bool,
+    up_to: Option<&str>,
+    now: i64,
+) -> Result<u64, ServerFnError> {
+    match up_to {
+        Some(newest) if all => notification::mark_read_up_to_in(db, user_id, newest, now)
+            .await
+            .map_err(server_error)?
+            .ok_or_else(|| bad_request_error("This account has no such notification.")),
+        _ => notification::mark_read_in(db, user_id, ids, all, now)
+            .await
+            .map_err(server_error),
+    }
+}
+
 /// Lists active (non-dismissed) notifications for the authenticated user, newest first.
 #[get("/api/notifications?limit&offset&unread_only", auth: AuthSession)]
 pub async fn list_notifications(
@@ -62,18 +82,20 @@ pub async fn list_notifications(
 /// Returns the current active unread notification count for the authenticated user.
 #[get("/api/notifications/unread-count", auth: AuthSession)]
 pub async fn get_unread_notification_count() -> Result<UnreadCountResponse, ServerFnError> {
-    let unread_count = notification::unread_count_in(&crate::db::DB, &auth.0.user_id)
+    let unread_count = notification::unread_count_in(&*crate::db::DB, &auth.0.user_id)
         .await
         .map_err(server_error)?;
     Ok(UnreadCountResponse { unread_count })
 }
 
 /// Marks specified notifications (or all active notifications when `all == true`) as read.
-/// Flat wire payload: `{"ids": [...], "all": false}`.
+/// With `up_to`, the newest notification the client knew, `all` leaves what arrived later unread.
+/// Flat wire payload: `{"ids": [...], "all": false, "up_to": ...}`.
 #[post("/api/notifications/read", auth: AuthSession, headers: HeaderMap)]
 pub async fn mark_notifications_read(
     ids: Vec<String>,
     all: bool,
+    up_to: Option<String>,
 ) -> Result<UnreadCountResponse, ServerFnError> {
     if is_cross_site_fetch(&headers) {
         return Err(forbidden_error("Cross-site requests are not allowed."));
@@ -84,13 +106,19 @@ pub async fn mark_notifications_read(
         )));
     }
     let now = chrono::Utc::now().timestamp();
-    let affected = notification::mark_read_in(&crate::db::DB, &auth.0.user_id, &ids, all, now)
-        .await
-        .map_err(server_error)?;
+    let affected = mark_read_for(
+        &crate::db::DB,
+        &auth.0.user_id,
+        &ids,
+        all,
+        up_to.as_deref(),
+        now,
+    )
+    .await?;
     if affected > 0 {
         crate::events::notify_user(&auth.0.id(), &[StateDomain::Notifications], None, None);
     }
-    let unread_count = notification::unread_count_in(&crate::db::DB, &auth.0.user_id)
+    let unread_count = notification::unread_count_in(&*crate::db::DB, &auth.0.user_id)
         .await
         .map_err(server_error)?;
     Ok(UnreadCountResponse { unread_count })
@@ -118,7 +146,7 @@ pub async fn dismiss_notifications(
     if affected > 0 {
         crate::events::notify_user(&auth.0.id(), &[StateDomain::Notifications], None, None);
     }
-    let unread_count = notification::unread_count_in(&crate::db::DB, &auth.0.user_id)
+    let unread_count = notification::unread_count_in(&*crate::db::DB, &auth.0.user_id)
         .await
         .map_err(server_error)?;
     Ok(UnreadCountResponse { unread_count })
@@ -350,6 +378,52 @@ mod tests {
                 ids: vec!["n-1".into(), "n-2".into()],
                 all: false,
             }
+        );
+    }
+
+    #[tokio::test]
+    async fn an_older_app_still_marks_everything_and_a_newer_one_stops_at_its_newest_share() {
+        let db = crate::db::test_db::migrated().await;
+        for user in ["u-old", "u-new"] {
+            sqlx::query("INSERT INTO users (id, username, password_hash) VALUES (?, ?, 'x')")
+                .bind(user)
+                .bind(user)
+                .execute(&db)
+                .await
+                .unwrap();
+            for n in 1..=3 {
+                sqlx::query(
+                    "INSERT INTO user_notifications (id, user_id, kind, title, body, payload_json)
+                     VALUES (?, ?, 'share_received', '', '', '{}')",
+                )
+                .bind(format!("{user}-{n}"))
+                .bind(user)
+                .execute(&db)
+                .await
+                .unwrap();
+            }
+        }
+
+        assert_eq!(
+            mark_read_for(&db, "u-old", &[], true, None, 9)
+                .await
+                .unwrap(),
+            3
+        );
+        assert_eq!(
+            mark_read_for(&db, "u-new", &[], true, Some("u-new-2"), 9)
+                .await
+                .unwrap(),
+            2
+        );
+        let foreign = mark_read_for(&db, "u-new", &[], true, Some("u-old-3"), 9).await;
+        assert!(
+            matches!(foreign, Err(ServerFnError::ServerError { code: 400, .. })),
+            "{foreign:?}"
+        );
+        assert_eq!(
+            notification::unread_count_in(&db, "u-new").await.unwrap(),
+            1
         );
     }
 

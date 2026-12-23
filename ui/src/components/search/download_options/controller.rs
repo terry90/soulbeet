@@ -654,9 +654,9 @@ impl PickHandle {
     // Sending
 
     /// Whether a press on the bar counts. Told of every one, also where the button is locked.
-    pub(super) fn takes_press(&self, action: BarAction) -> bool {
+    pub(super) fn takes_press(&self, action: BarAction, held_ms: u64) -> bool {
         let mut presses = self.presses;
-        let takes = presses.write().takes(action, clock());
+        let takes = presses.write().takes(action, clock(), held_ms);
         takes
     }
 

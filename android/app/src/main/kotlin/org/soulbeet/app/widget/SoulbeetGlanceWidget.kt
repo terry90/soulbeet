@@ -23,13 +23,14 @@ import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.Image
 import androidx.glance.ImageProvider
+import androidx.glance.LocalSize
 import androidx.glance.action.Action
 import androidx.glance.action.actionParametersOf
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.CircularProgressIndicator
 import androidx.glance.appwidget.GlanceAppWidget
-import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
+import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.appwidget.cornerRadius
@@ -57,7 +58,12 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import org.soulbeet.app.MainActivity
+import org.soulbeet.app.LONGEST_NAME
 import org.soulbeet.app.R
+import org.soulbeet.app.SHORTEST_NAME
+import org.soulbeet.app.playsThere
+import org.soulbeet.app.shortName
+import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.app.theme.BeetCrimson
 import org.soulbeet.app.theme.BeetLeafSurface
 import org.soulbeet.media.FailureAction
@@ -66,12 +72,16 @@ import org.soulbeet.media.PlaybackNotice
 import org.soulbeet.media.R as MediaR
 import kotlin.math.ceil
 
-/** The margins, and Next with the gap before it. */
+/** The margins, the cover with its gap, and Next with the gap before it. */
 private const val WIDGET_EDGES_DP = 20
+private const val WIDGET_COVER_DP = 58
 private const val WIDGET_NEXT_DP = 46
 
 /** The buttons with the gap above and the edge below them. */
 private const val WIDGET_ROW_DP = 54
+
+/** The icon of the device and the bars, each with its gap. */
+private const val WIDGET_MARKS_DP = 38
 
 private val WidgetBgSurface = Color(0xFF1C0D2E)
 private val WidgetArtBg = Color(0xFF26133D)
@@ -94,15 +104,19 @@ class SoulbeetGlanceWidget : GlanceAppWidget() {
     override val stateDefinition: GlanceStateDefinition<Preferences> =
         PreferencesGlanceStateDefinition
 
+    // The word on the Retry button depends on the width, also after the widget was resized.
+    override val sizeMode: SizeMode = SizeMode.Exact
+
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val localizedContext = LocalizedContext.wrap(context, LocalizedContext.readSavedLocaleTag(context))
-        val widthDp = AppWidgetManager.getInstance(context)
-            .getAppWidgetOptions(GlanceAppWidgetManager(context).getAppWidgetId(id))
-            .getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH)
         provideContent {
             val prefs = currentState<Preferences>()
             val snapshot = SoulbeetWidgetPrefs.readSnapshot(prefs)
-            SoulbeetWidgetContent(context = localizedContext, snapshot = snapshot, widthDp = widthDp)
+            SoulbeetWidgetContent(
+                context = localizedContext,
+                snapshot = snapshot,
+                widthDp = LocalSize.current.width.value.toInt(),
+            )
         }
     }
 }
@@ -134,6 +148,13 @@ class SoulbeetGlanceWidgetReceiver : GlanceAppWidgetReceiver() {
     }
 }
 
+/** Opens the player, or the app when nothing plays. */
+internal fun openPlayerIntent(context: Context, hasSong: Boolean) = Intent(context, MainActivity::class.java).apply {
+    action = Intent.ACTION_VIEW
+    data = Uri.parse(if (hasSong) "soulbeet://now-playing" else "soulbeet://")
+    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+}
+
 @Composable
 internal fun SoulbeetWidgetContent(
     context: Context,
@@ -141,14 +162,7 @@ internal fun SoulbeetWidgetContent(
     widthDp: Int,
 ) {
     SideEffect { SoulbeetWidgetUpdater.drawn(snapshot) }
-    val openAppIntent = Intent(context, MainActivity::class.java).apply {
-        action = Intent.ACTION_VIEW
-        data = Uri.parse(
-            if (snapshot.trackId.isNotBlank()) "soulbeet://now-playing" else "soulbeet://",
-        )
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-    }
-    val openAction = actionStartActivity(openAppIntent)
+    val openAction = actionStartActivity(openPlayerIntent(context, hasSong = snapshot.trackId.isNotBlank()))
     val signedOut = !snapshot.isSignedIn && snapshot.trackId.isBlank()
 
     Box(
@@ -210,7 +224,11 @@ internal fun SoulbeetWidgetContent(
                 context.getString(R.string.android_widget_ready_to_play)
             }
             val notice = snapshot.notice
-            val displaySubtitle = if (notice != null) {
+            // Another device without music has nothing to play. This phone goes on with its last queue.
+            val canPlay = hasTrack || notice != null || snapshot.deviceName.isBlank()
+            val displaySubtitle = if (snapshot.notReached) {
+                context.getString(R.string.android_widget_not_reached)
+            } else if (notice != null) {
                 context.getString(notice.label)
             } else if (hasTrack) {
                 snapshot.artist.ifBlank { context.getString(R.string.android_widget_your_library) }
@@ -293,17 +311,28 @@ internal fun SoulbeetWidgetContent(
                             }
                         }
                         Spacer(GlanceModifier.height(2.dp))
-                        Text(
+                        if (snapshot.deviceName.isNotBlank() && notice == null && !snapshot.notReached) {
+                            WidgetPlace(context, snapshot, hasTrack, widthDp - WIDGET_EDGES_DP - WIDGET_COVER_DP)
+                        } else Text(
                             text = displaySubtitle,
                             style = TextStyle(
                                 color = ColorProvider(
-                                    if (notice is PlaybackNotice.Failed) WidgetCrimsonText else WidgetTextSecondary,
+                                    if (snapshot.notReached || notice is PlaybackNotice.Failed) {
+                                        WidgetCrimsonText
+                                    } else {
+                                        WidgetTextSecondary
+                                    },
                                 ),
                                 fontSize = 12.sp,
                             ),
                             maxLines = 1,
                             modifier = GlanceModifier.semantics {
-                                contentDescription = notice?.let { context.getString(it.detail) } ?: displaySubtitle
+                                contentDescription = when {
+                                    snapshot.notReached && snapshot.deviceName.isNotBlank() ->
+                                        context.getString(R.string.player_connect_not_reached, snapshot.deviceName)
+                                    snapshot.notReached || notice == null -> displaySubtitle
+                                    else -> context.getString(notice.detail)
+                                }
                             },
                         )
                     }
@@ -323,14 +352,16 @@ internal fun SoulbeetWidgetContent(
 
                     Spacer(GlanceModifier.defaultWeight())
 
-                    Box(GlanceModifier.padding(top = 6.dp)) {
-                        WidgetPlayButton(context, snapshot, middleDp, openAction)
+                    if (canPlay) {
+                        Box(GlanceModifier.padding(top = 6.dp)) {
+                            WidgetPlayButton(context, snapshot, middleDp, openAction)
+                        }
                     }
 
                     Spacer(GlanceModifier.width(8.dp))
 
-                    // Next track
-                    Box(GlanceModifier.padding(top = 6.dp)) {
+                    // Next track. Without a song only its place is left.
+                    if (!hasTrack) Spacer(GlanceModifier.width(38.dp)) else Box(GlanceModifier.padding(top = 6.dp)) {
                         Box(
                             modifier = GlanceModifier
                                 .size(38.dp)
@@ -349,6 +380,36 @@ internal fun SoulbeetWidgetContent(
                 }
             }
         }
+    }
+}
+
+/** Where the song plays, in the line of the artist. A failure takes the same line while it lasts. */
+@Composable
+private fun WidgetPlace(context: Context, snapshot: WidgetPlaybackSnapshot, hasMusic: Boolean, roomDp: Int) {
+    fun says(name: String) = context.resources.playsThere(name, snapshot.isPlaying, snapshot.deviceAway, hasMusic)
+    val icon = when (snapshot.devicePlatform) {
+        FfiDevicePlatform.DESKTOP -> R.drawable.ic_device_computer
+        FfiDevicePlatform.WEB -> R.drawable.ic_device_browser
+        FfiDevicePlatform.ANDROID -> R.drawable.ic_device_phone
+        FfiDevicePlatform.ANDROID_AUTO -> R.drawable.ic_device_car
+    }
+    // The name gives way, never its number or a word of the sentence.
+    val names = (LONGEST_NAME downTo SHORTEST_NAME).asSequence().map { shortName(snapshot.deviceName, it) }
+    val line = names.map(::says).firstOrNull { textWidthDp(context, it, 12f) <= roomDp - WIDGET_MARKS_DP }
+        ?: says(shortName(snapshot.deviceName))
+    Row(
+        modifier = GlanceModifier.fillMaxWidth().semantics { contentDescription = says(snapshot.deviceName) },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Image(provider = ImageProvider(icon), contentDescription = null, modifier = GlanceModifier.size(14.dp))
+        Spacer(GlanceModifier.width(6.dp))
+        Image(ImageProvider(R.drawable.ic_widget_bars), contentDescription = null, modifier = GlanceModifier.size(12.dp))
+        Spacer(GlanceModifier.width(6.dp))
+        Text(
+            text = line,
+            style = TextStyle(color = ColorProvider(WidgetLeafText), fontSize = 12.sp, fontWeight = FontWeight.Medium),
+            maxLines = 1,
+        )
     }
 }
 
@@ -472,7 +533,7 @@ private fun WidgetPlayButton(
         val word = context.getString(MediaR.string.errors_retry)
         val pill = 48 + textWidthDp(context, word, 13f) <= middleDp
         val name = when {
-            waiting -> context.getString(MediaR.string.player_retrying)
+            waiting -> context.getString(R.string.android_player_pause_cd)
             snapshot.title.isNotBlank() -> context.getString(MediaR.string.player_retry_song, snapshot.title)
             else -> word
         }
@@ -513,7 +574,6 @@ private fun WidgetPlayButton(
     val pause = snapshot.isPlaying || notice == PlaybackNotice.Trying
     val (icon, name) = when (failure?.action) {
         FailureAction.GO_ONLINE -> R.drawable.ic_widget_cloud_off to MediaR.string.player_go_online
-        FailureAction.OPEN_SETTINGS -> R.drawable.ic_widget_settings to MediaR.string.search_open_settings
         else -> if (pause) {
             R.drawable.ic_widget_pause to R.string.android_player_pause_cd
         } else {
@@ -523,9 +583,10 @@ private fun WidgetPlayButton(
     Box(
         modifier = button.width(38.dp).run {
             when {
-                failure == null -> clickable(actionRunCallback<WidgetPlayPauseAction>())
+                failure == null ->
+                    clickable(actionRunCallback<WidgetPlayPauseAction>(actionParametersOf(WidgetSong.PLAYING to pause)))
                 stuck -> this
-                // Going online and opening Settings happen in the app.
+                // Going online happens in the app.
                 else -> clickable(openAction)
             }
         },

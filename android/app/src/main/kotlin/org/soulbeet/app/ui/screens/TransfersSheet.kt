@@ -43,6 +43,7 @@ import org.soulbeet.app.AppUiState
 import org.soulbeet.app.R
 import org.soulbeet.app.data.LibraryImportActions
 import org.soulbeet.app.data.MatchDraft
+import org.soulbeet.app.data.OfflineShown
 import org.soulbeet.app.data.allowsChanges
 import org.soulbeet.app.data.hasList
 import org.soulbeet.app.data.listFreshness
@@ -50,6 +51,7 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.FloatingNotice
+import org.soulbeet.app.ui.components.OfflineMessage
 import org.soulbeet.app.ui.components.SheetContent
 import org.soulbeet.app.UiNotice
 import org.soulbeet.core.FfiDiagnosis
@@ -81,6 +83,7 @@ fun TransfersSheet(
     onDiagnose: suspend (jobId: String) -> Result<FfiDiagnosis>,
     /** Asks for the list again, until the answer is there or it failed. */
     onReconnect: suspend () -> Unit = {},
+    onGoOnline: () -> Unit = {},
     notice: UiNotice? = state.notice,
     onDismissNotice: () -> Unit = {},
 ) {
@@ -188,9 +191,12 @@ fun TransfersSheet(
                         actions = importActions,
                         modifier = Modifier.padding(bottom = 14.dp).onFocusChanged { importsHaveFocus = it.hasFocus },
                     )
+                    val isOffline = state.offlineShown != OfflineShown.ONLINE
+                    val offlineMessage = @Composable {
+                        OfflineMessage(stringResource(R.string.android_transfers_offline_sub), state.offlineShown, onGoOnline)
+                    }
                     val missing = when {
-                        hasRows -> null
-                        state.config.offlineOnly -> NoRows.OFFLINE_ONLY
+                        hasRows || isOffline -> null
                         freshness == FfiFreshness.OFF -> NoRows.SIGNED_OUT
                         freshness.hasList -> NoRows.NONE
                         else -> null
@@ -198,8 +204,9 @@ fun TransfersSheet(
                     if (!hasRows) {
                         // Imports in sight say enough where only downloads are missing.
                         if (missing != NoRows.NONE || !imports.isThere) {
-                            InPlaceOfRows(cards = NoRows.entries.map { { EmptyTransfersCard(it) } }) {
+                            InPlaceOfRows(cards = NoRows.entries.map { @Composable { EmptyTransfersCard(it) } } + offlineMessage) {
                                 when {
+                                    isOffline -> offlineMessage()
                                     missing == null -> FirstList(isLate = freshness == FfiFreshness.UNANSWERED, retry)
                                     missing == NoRows.NONE && imports.isLoading -> LoadingImports()
                                     else -> EmptyTransfersCard(missing)
@@ -268,8 +275,6 @@ private fun List<FfiTransferGroup>.detailsOf(id: String): Detailed? =
 
 /** Why there is no row, once no first list is on its way. */
 private enum class NoRows(@StringRes val title: Int, @StringRes val subtitle: Int?) {
-    OFFLINE_ONLY(R.string.android_common_offline_only_mode, R.string.android_transfers_offline_sub),
-
     /** The server refused the session, and asking again would not change that. */
     SIGNED_OUT(R.string.errors_session_expired, null),
     NONE(R.string.downloads_none_active, R.string.android_transfers_empty_sub),

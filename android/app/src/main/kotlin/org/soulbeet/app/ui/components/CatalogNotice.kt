@@ -167,7 +167,7 @@ private fun MainButton(button: NoticeButton, isLocked: Boolean, isHeld: Boolean)
             Box(Modifier.width(8.dp))
         }
         Text(
-            text = stringResource(if (button is NoticeButton.TryAgain) R.string.downloads_try_again else MediaR.string.search_open_settings),
+            text = stringResource(if (button is NoticeButton.TryAgain) R.string.downloads_try_again else R.string.search_open_settings),
             style = pickText(15, 20f, FontWeight.SemiBold),
         )
     }

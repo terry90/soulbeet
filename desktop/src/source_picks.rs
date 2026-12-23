@@ -50,7 +50,10 @@ pub fn use_source_picks(transfers_open: Signal<bool>) -> SourcePicks {
                 return Err(t.errors_server_unreachable().to_string());
             };
             let album = RemoteCatalogAlbum::from(album);
+            let mut asked = studio.albums_asked;
+            asked += 1;
             let batch = core.download_remote_album(&album).await;
+            asked -= 1;
             batch.map_err(|error| match error {
                 CoreError::DownloadRefused(failure) => album_failure(&failure, t).to_string(),
                 error => discard_error(t, &error),

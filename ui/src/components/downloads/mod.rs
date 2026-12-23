@@ -555,6 +555,9 @@ pub fn Downloads(props: DownloadsProps) -> Element {
     }
 }
 
+/// The id of the heading of [`TransfersDrawer`].
+pub const TRANSFERS_TITLE: &str = "transfers-title";
+
 /// The Transfers list over the page, from the right.
 #[component]
 pub fn TransfersDrawer(
@@ -634,6 +637,7 @@ pub fn TransfersDrawer(
           // Header
           div { class: "px-[16px] py-[12px] border-b border-beet-border-subtle flex items-center shrink-0",
             h2 {
+              id: TRANSFERS_TITLE,
               class: "min-w-0 text-[17px] font-semibold tracking-tight text-beet-text-primary leading-snug outline-none",
               tabindex: "-1",
               onmounted: move |e| title.set(Some(e.data())),
@@ -1435,8 +1439,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn no_click_takes_a_song_off_the_list_that_still_needs_someone() {
+    #[tokio::test]
+    async fn no_click_takes_a_song_off_the_list_that_still_needs_someone() {
         // A failure goes by itself, history as a whole. The album waits, so all of it stays.
         assert_eq!(
             taken_by_two_clicks(every_ending()),

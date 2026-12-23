@@ -103,6 +103,7 @@ class NowPlayingDecisionTest {
     private val state = mutableStateOf(waiting)
     private val asked = mutableListOf<String>()
     private val opened = mutableListOf<String>()
+    private val pressed = mutableListOf<String>()
     private val decisions = SongDecisions { song, decision -> asked += "$decision ${song.trackId}" }
 
     private fun show(first: AppUiState = waiting) {
@@ -116,14 +117,14 @@ class NowPlayingDecisionTest {
                         playbackPositionMs = MutableStateFlow(81_000L),
                         artAuthority = "test.art",
                         onDismiss = {},
-                        onTogglePlayPause = {},
+                        onTogglePlayPause = { pressed += "pause" },
                         onRecover = {},
-                        onSkipNext = {},
-                        onSkipPrevious = {},
+                        onSkipNext = { pressed += "next" },
+                        onSkipPrevious = { pressed += "previous" },
                         onSeekTo = {},
                         onToggleShuffle = {},
                         onCycleRepeat = {},
-                        onRate = {},
+                        onRate = { pressed += "$it stars" },
                         onAddToPlaylist = { opened += "playlist" },
                         onShareTrack = { opened += "share" },
                         onClickPlayingFrom = {},
@@ -135,7 +136,6 @@ class NowPlayingDecisionTest {
                         onDismissQueue = {},
                         queueActions = QueueActions(),
                         onOpenConnect = {},
-                        onClaimActiveDevice = {},
                         onSetRemoteVolume = {},
                         onToggleRemoteMute = {},
                     )
@@ -245,18 +245,24 @@ class NowPlayingDecisionTest {
         show { it.copy(connectState = FfiConnectState(false, emptyList(), null, emptyMap()), awayDevice = tv) }
         save("now-remote-away")
         assertEquals(before, places())
-        compose.onNodeWithContentDescription("Reconnecting to Living room…").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Rate 3 stars").assertIsNotEnabled()
-        compose.onNodeWithContentDescription("Next track").assertIsNotEnabled()
+        compose.onNodeWithText("Reconnecting to Living room…").assertIsDisplayed()
+        for (at in 0..2) place(at).assertIsNotEnabled()
+        for (name in listOf("Rate 3 stars", "Previous track", "Pause", "Next track")) {
+            compose.onNodeWithContentDescription(name).assertIsNotEnabled().performClick()
+        }
         (0..2).forEach { place(it).performClick() }
-        compose.runOnIdle { assertEquals("a button that is off does nothing", 3, asked.size) }
+        compose.runOnIdle {
+            assertEquals("each press is answered", listOf("3 stars", "previous", "pause", "next"), pressed)
+            assertEquals(6, asked.size)
+        }
 
         show { there.copy(droppedThere = "song-a") }
         save("now-remote-dropped")
         assertEquals(before, places())
         compose.onNodeWithContentDescription("Next track").assertIsEnabled()
         (0..2).forEach { place(it).performClick() }
-        compose.runOnIdle { assertEquals(3, asked.size) }
+        compose.onNodeWithContentDescription("Rate 3 stars").performClick()
+        compose.runOnIdle { assertEquals("a song that leaves takes no press", 10, asked.size + pressed.size) }
     }
 
     @Test

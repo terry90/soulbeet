@@ -445,7 +445,7 @@ mod tests {
         for (words, button) in [
             ("Could not load recipients", true),
             ("Because", false),
-            ("Disable Offline Only mode", true),
+            ("Go online to share", true),
         ] {
             let hint = longest.iter().find(|hint| hint.contains(words)).unwrap();
             assert_eq!(hint.contains("<span"), button, "{hint}");
@@ -455,7 +455,7 @@ mod tests {
             (failed(false), "Timed out"),
             (failed(true), "Timed out"),
             (nobody, "Nobody yet"),
-            (SharePeopleState::OfflineOnly, "Offline Only"),
+            (SharePeopleState::OfflineOnly, "Offline only"),
             (SharePeopleState::Known(vec![person(0)]), "Listener 0"),
             (
                 SharePeopleState::Known((0..12).map(person).collect()),

@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use shared::catalog_search::{CatalogRows, CatalogSection};
 pub use shared::client::ActiveDiscoveryPlay;
+pub use shared::device_move::MoveReceipt;
 
 use crate::parse_catalog_provider;
 
@@ -993,6 +994,17 @@ pub struct PlaybackSnapshotDto {
     pub suffix: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_type: Option<String>,
+    /// The answer of this device to the music that was last sent to it. Older versions leave it out.
+    #[serde(
+        default,
+        deserialize_with = "MoveReceipt::deserialize_optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub receipt: Option<MoveReceipt>,
+    /// The music that is left on this device plays or waits on another one now. Only the server
+    /// writes it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub moved_away: bool,
 }
 
 impl PlaybackSnapshotDto {
@@ -1065,6 +1077,9 @@ pub enum ConnectCommandDto {
     TransferPlayback {
         from_device_id: String,
         snapshot: PlaybackSnapshotDto,
+        /// The device answers with it in its next `PlaybackSnapshotDto::receipt`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        move_id: Option<String>,
     },
     SetMute {
         muted: bool,
@@ -1126,6 +1141,8 @@ pub enum ConnectClientMessageDto {
     TransferTo {
         target_device_id: String,
         snapshot: PlaybackSnapshotDto,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        move_id: Option<String>,
     },
 }
 
@@ -1299,6 +1316,8 @@ mod tests {
             endless: true,
             suffix: Some("flac".into()),
             content_type: Some("audio/flac".into()),
+            receipt: Some(MoveReceipt { move_id: "m0".into(), settled: true }),
+            moved_away: true,
         };
         assert_eq!(dto_snap.true_queue_index(), 100);
         assert_eq!(dto_snap.active_queue_track_row(), Some(0));
@@ -1307,13 +1326,16 @@ mod tests {
         let msg = ConnectClientMessageDto::TransferTo {
             target_device_id: "phone-1".into(),
             snapshot: dto_snap.clone(),
+            move_id: Some("m1".into()),
         };
         let wire = serde_json::to_string(&msg).unwrap();
         let parsed: shared::client::ConnectClientMessage = serde_json::from_str(&wire).unwrap();
         assert!(matches!(
             parsed,
-            shared::client::ConnectClientMessage::TransferTo { target_device_id, snapshot }
+            shared::client::ConnectClientMessage::TransferTo { target_device_id, snapshot, move_id }
                 if target_device_id == "phone-1"
+                    && move_id.as_deref() == Some("m1")
+                    && snapshot.receipt == dto_snap.receipt
                     && snapshot.active_play == dto_snap.active_play
                     && snapshot.queue_endless == [false, true]
                     && snapshot.shuffle

@@ -66,7 +66,7 @@ internal class FakeSourcePick(
         ask(listOfNotNull("opened again", found?.searchId).joinToString(" for "))
     override fun cameIntoSight() = ask("in sight")
     override fun putAway() = ask("put away")
-    override fun takesPress(action: FfiPickAction): Boolean {
+    override fun takesPress(action: FfiPickAction, heldMs: ULong): Boolean {
         presses += action
         return takesPresses
     }

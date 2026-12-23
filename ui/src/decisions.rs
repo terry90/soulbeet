@@ -306,6 +306,11 @@ impl Decisions {
             || self.decision_of(ids, &self.running.peek()).is_some_and(keeps)
     }
 
+    /// Control of another device began or ended: another song stands in every place of the player.
+    pub fn player_changed(self) {
+        self.lock();
+    }
+
     fn lock(mut self) {
         self.locked_until.set(monotonic_ms() + NEXT_SONG_LOCK_MS);
         self.undone.set(Vec::new());
@@ -494,6 +499,16 @@ mod tests {
             decisions.locked_until.clone().set(0);
             decisions.place_changed(&song("a"), &song("b"));
             assert!(decisions.is_locked(), "the kept song gave its place away late");
+        });
+    }
+
+    #[test]
+    fn when_control_begins_or_ends_no_press_and_no_key_counts_for_a_moment() {
+        with_decisions(|decisions| {
+            decisions.player_changed();
+            assert!(!decisions.begin(&ids("a"), SongDecision::Drop));
+            decisions.locked_until.clone().set(0);
+            assert!(decisions.begin(&ids("a"), SongDecision::Drop));
         });
     }
 

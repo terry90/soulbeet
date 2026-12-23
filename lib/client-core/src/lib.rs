@@ -12,6 +12,7 @@ mod discovery_play;
 pub mod endless;
 pub mod error;
 pub mod ffi;
+mod ffi_moves;
 mod hearts;
 mod history;
 mod insights;
@@ -1217,9 +1218,10 @@ impl SoulbeetCore {
         &self,
         target_device_id: String,
         snapshot: PlaybackSnapshotDto,
+        move_id: Option<String>,
     ) -> CoreResult<()> {
         self.connect
-            .transfer_playback_to(target_device_id, snapshot)
+            .transfer_playback_to(target_device_id, snapshot, move_id)
             .await
     }
 
@@ -1329,6 +1331,15 @@ impl SoulbeetCore {
             ));
         }
         self.notifications.mark_notifications_read(ids, all).await
+    }
+
+    pub async fn mark_all_notifications_read(&self, up_to: Option<&str>) -> CoreResult<u64> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(
+                "notifications disabled in offline_only mode".into(),
+            ));
+        }
+        self.notifications.mark_all_notifications_read(up_to).await
     }
 
     pub async fn dismiss_notifications(&self, ids: &[String], all: bool) -> CoreResult<u64> {

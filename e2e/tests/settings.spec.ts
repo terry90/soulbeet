@@ -84,9 +84,10 @@ test('creates another user account', async ({ context, page }) => {
   await page.getByRole('tab', { name: 'Users & Libraries', exact: true }).click();
 
   const name = `made-in-ui-${Date.now()}`;
-  await page.getByPlaceholder('Username', { exact: true }).fill(name);
-  await page.getByPlaceholder('Password', { exact: true }).fill('a-decent-password');
-  await page.getByRole('button', { name: 'Create User' }).click();
+  await page.getByRole('button', { name: 'Add user', exact: true }).click();
+  await page.getByLabel('New Username', { exact: true }).fill(name);
+  await page.getByLabel('New Password', { exact: true }).fill('a-decent-password');
+  await page.getByRole('button', { name: 'Create user' }).click();
 
   await expect(page.getByText(`User '${name}' created successfully`)).toBeVisible();
   await expect(page.getByText(name, { exact: true })).toBeVisible();
@@ -97,7 +98,7 @@ test('a non-admin sees only their own account', async ({ page }) => {
 
   await expect(page.getByRole('heading', { name: 'Sign-in', exact: true })).toBeVisible();
   await expect(page.getByRole('tab', { name: 'Users & Libraries', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Create User' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Add user' })).toHaveCount(0);
 });
 
 test('a new password takes the current one', async ({ context, page }) => {
@@ -168,13 +169,13 @@ test('switching settings sections keeps the navigation in place and starts at th
   }
 });
 
-test('opening personal settings requires no saves or repeated scope labels', async ({ page }) => {
+test('opening personal settings requires no saves and says once what counts for what', async ({ page }) => {
   const panel = page.getByRole('tabpanel');
   await expect(panel.getByRole('switch', { name: 'Keep volume consistent' })).toBeVisible();
   for (const name of ['General', 'My Library', 'Discovery', 'Account', 'Advanced']) {
     await page.getByRole('tab', { name, exact: true }).click();
     await expect(panel).toHaveAccessibleName(name);
-    await expect(panel.getByText(/^(Your account|This browser|This device)$/)).toHaveCount(0);
+    await expect(panel.getByText(/^(Your account|This browser|This device)$/)).toHaveText(name === 'General' ? ['This browser', 'Your account'] : []);
   }
   await expect(panel.locator('#settings-focus-history')).toBeVisible();
   await expect(panel.locator('#settings-focus-mixes')).toHaveCount(0);
@@ -424,6 +425,46 @@ test('volume belongs to this browser while variety changes on the account', asyn
   expect(writes).toHaveLength(1);
 });
 
+test('turning continuing off and a save that fails move nothing in Playback', async ({ page }) => {
+  const playback = page.locator('#settings-focus-playback');
+  const keep = playback.getByRole('switch', { name: 'Keep playing when the queue ends' });
+  const variety = playback.getByRole('radiogroup', { name: 'Music variety' });
+  await expect(variety.getByRole('radio', { name: 'Balanced' })).toBeChecked();
+  const places = async () => {
+    const { x, y, width, height } = (await playback.boundingBox())!;
+    const inside = [keep, variety, playback.getByRole('button', { name: 'Queue and radio' })];
+    const boxes = await Promise.all(inside.map(async (part) => (await part.boundingBox())!));
+    return [{ width, height }, ...boxes.map((box) => ({ ...box, x: box.x - x, y: Math.round(box.y - y) }))];
+  };
+  for (const width of [320, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    const before = await places();
+    await save(keep);
+    await expect(keep).not.toBeChecked();
+    expect(await places()).toEqual(before);
+    // The choice is kept and a press on another one does nothing.
+    const sent = writes.length;
+    await variety.getByRole('radio', { name: 'Adventurous' }).click({ force: true });
+    await expect(variety.getByRole('radio', { name: 'Balanced' })).toBeChecked();
+    expect(writes).toHaveLength(sent);
+    await save(keep);
+    await expect(keep).toBeChecked();
+
+    await page.route('**/api/settings', (route) => route.request().method() === 'POST' ? route.fulfill({ status: 503 }) : route.fallback());
+    await variety.getByRole('radio', { name: 'Adventurous' }).click();
+    await expect(playback.getByRole('alert')).toContainText('Couldn’t save.');
+    expect(await places()).toEqual(before);
+    await keep.click();
+    await expect(playback.getByRole('alert')).toHaveCount(2);
+    expect(await places()).toEqual(before);
+    await page.unroute('**/api/settings');
+    await save(playback.getByRole('button', { name: 'Retry' }).first());
+    await expect(playback.getByRole('alert')).toHaveCount(1);
+    await save(keep);
+    await expect(playback.getByRole('alert')).toHaveCount(0);
+  }
+});
+
 test('queue reset changes only timing after confirmation and preserves both preview choices', async ({ page, context }) => {
   const initial = await settings(page);
   await updateSettings(context, {
@@ -535,29 +576,56 @@ test('a failed settings read leaves the existing deletion policy untouched until
   expect(writes).toHaveLength(0);
 });
 
-test('shared music alerts wait for a gesture and respect a browser denial', async ({ page }) => {
+test('shared music alerts ask only when the listener turns them on, and say how to undo a denial', async ({ page }) => {
   await page.addInitScript(() => {
-    let permission = 'default';
+    let permission = sessionStorage.getItem('permission') ?? 'default';
     Object.defineProperty(Notification, 'permission', { get: () => permission });
     Object.defineProperty(Notification, 'requestPermission', {
       value: () => {
-        document.documentElement.dataset.permissionGesture = String(navigator.userActivation.isActive);
-        permission = 'denied';
-        return Promise.resolve(permission);
+        const root = document.documentElement;
+        root.dataset.asked = `${root.dataset.asked ?? ''}${navigator.userActivation.isActive ? 'pressed ' : 'by itself '}`;
+        return new Promise((answer) => {
+          (window as never as { answer: (value: string) => void }).answer = (value) => {
+            permission = value;
+            sessionStorage.setItem('permission', value);
+            answer(value);
+          };
+        });
       },
     });
   });
   await page.reload();
   const alerts = page.getByRole('switch', { name: 'Browser notifications for shared music' });
-  const allow = page.getByRole('button', { name: 'Allow alerts' });
-  await expect(allow).toBeVisible();
-  await expect(alerts).toBeChecked();
-  await expect(page.locator('html')).not.toHaveAttribute('data-permission-gesture');
-  await allow.click();
-  await expect(page.locator('html')).toHaveAttribute('data-permission-gesture', 'true');
-  await expect(alerts).toBeDisabled();
+  const status = page.locator('#shared-alert-status');
+  const again = page.getByRole('button', { name: 'Check again' });
+  await expect(alerts).toBeEnabled();
   await expect(alerts).not.toBeChecked();
-  await expect(page.locator('#shared-alert-status')).toContainText('Blocked in browser settings');
+  await expect(again).toHaveCount(0);
+  const card = await alerts.locator('xpath=ancestor::section[1]').boundingBox();
+  await expect(page.locator('html')).not.toHaveAttribute('data-asked');
+
+  await alerts.focus();
+  await page.keyboard.press('Space');
+  await expect(status).toHaveText('Waiting for your answer in the browser…');
+  await page.keyboard.press('Space');
+  await expect(page.locator('html')).toHaveAttribute('data-asked', 'pressed ');
+
+  await page.evaluate(() => (window as never as { answer: (value: string) => void }).answer('denied'));
+  await expect(status).toHaveText('Allow notifications for this site in your browser settings.');
+  await expect(alerts).toHaveCount(0);
+  await expect(again).toBeFocused();
+  expect(await again.locator('xpath=ancestor::section[1]').boundingBox()).toEqual(card);
+
+  await again.click();
+  await expect(status).toHaveText('Allow notifications for this site in your browser settings.');
+  await expect(page.locator('html')).toHaveAttribute('data-asked', 'pressed ');
+
+  await page.evaluate(() => (window as never as { answer: (value: string) => void }).answer('granted'));
+  await again.click();
+  await expect(alerts).toBeFocused();
+  await expect(alerts).not.toBeChecked();
+  await expect(status).toHaveText('Notify me in this browser when someone shares music.');
+  await expect(page.locator('html')).toHaveAttribute('data-asked', 'pressed ');
   expect(writes).toHaveLength(0);
 });
 

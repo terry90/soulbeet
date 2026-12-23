@@ -785,7 +785,7 @@ class DownloadOptionsSheetTest {
     @Test
     fun theButtonsSayWhyTheyWait() {
         val gone = "No connection to the server. You can download when it is back."
-        val offline = "Offline Only is on. Turn it off to download."
+        val offline = "Offline only is on. Go online first."
         show(chosen)
         compose.runOnIdle { isHeld.value = true }
         compose.onNodeWithText(gone).assertIsDisplayed()

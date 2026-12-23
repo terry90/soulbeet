@@ -60,7 +60,6 @@ import org.soulbeet.app.ui.components.SoulbeetPixelLogo
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.media.CoverArtContentProvider
 import org.soulbeet.media.PlaybackNotice
-import org.soulbeet.media.R as MediaR
 import org.soulbeet.media.SoulbeetMediaRepository
 
 private val LocalTvTint = staticCompositionLocalOf<((Color) -> Unit)?> { null }
@@ -208,8 +207,8 @@ private fun TvSession(viewModel: MainViewModel, state: AppUiState, remote: TvHan
         }
     }
     LaunchedEffect(context) {
-        SoulbeetMediaRepository.shared.skippedToSaved.collect { title ->
-            feedback = context.getString(MediaR.string.player_skipped_to_saved, title)
+        SoulbeetMediaRepository.shared.skippedToSaved.collect { song ->
+            feedback = context.getString(song.message, song.title)
         }
     }
     val loading = state.showNowPlayingSheet && (player.loading || pb.currentTrackId == null)

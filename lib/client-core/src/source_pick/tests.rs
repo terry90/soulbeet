@@ -299,7 +299,7 @@ async fn a_song_no_longer_shared_is_sent_from_another_source() {
 
     let presses = |action, ms| {
         opened.ahead(ms);
-        opened.page.takes_press(action)
+        opened.page.takes_press(action, 0)
     };
     assert!(presses(BarAction::OtherSource, 10_000));
     opened.page.choose_other_source();

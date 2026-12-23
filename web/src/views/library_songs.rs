@@ -132,6 +132,7 @@ fn library_song_to_player_track(item: &LibrarySongItem, t: Translator) -> Player
         reason_label: None,
         replay_gain: None,
         origin: shared::endless::QueueItemOrigin::Manual,
+        untold: Default::default(),
     }
 }
 
@@ -340,7 +341,7 @@ mod tests {
         let t = Translator::new(Locale::En);
         for has_navidrome in [true, false] {
             let (title, line) = nothing_here(t, has_navidrome, true);
-            assert!(title.contains("Offline Only") && line.is_some());
+            assert!(title.contains("Offline only") && line.is_some());
         }
         assert!(nothing_here(t, false, false).0.contains("Connect Navidrome"));
         assert!(nothing_here(t, true, false).0.contains("No tracks found"));

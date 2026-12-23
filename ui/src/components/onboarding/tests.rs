@@ -450,7 +450,7 @@ fn the_button_beside_the_link_has_room_for_all_it_can_say() {
 fn a_failed_read_says_why_and_can_be_tried_again() {
     for (unread, reason, action) in [
         (Unread::Failed, "Your songs could not be loaded. Check the connection and try again.", "Retry"),
-        (Unread::OfflineOnly, "Offline Only is on. Go online to see your songs.", "Go online"),
+        (Unread::OfflineOnly, "Offline only is on. Go online to see your songs.", "Go online"),
     ] {
         let (mut dom, tried) = waiting(Some(unread), false);
         let button = element_with(&mut dom, "class", "bg-beet-leaf-solid");
@@ -481,7 +481,7 @@ fn a_known_reason_stands_in_place_of_the_general_one_but_not_of_offline_only() {
     let failed = says(Unread::Failed);
     assert!(failed.contains("Your sign-in ended.") && !failed.contains("could not be loaded"), "{failed}");
     let offline = says(Unread::OfflineOnly);
-    assert!(offline.contains("Offline Only is on.") && !offline.contains("sign-in"), "{offline}");
+    assert!(offline.contains("Offline only is on.") && !offline.contains("sign-in"), "{offline}");
 }
 
 #[test]

@@ -301,7 +301,7 @@ pub(super) fn LibraryArtistPage(
                     button {
                         r#type: "button",
                         disabled: offline(),
-                        title: offline().then_some(t.search_held_offline()),
+                        title: offline().then_some(t.modal_offline_refused()),
                         class: "inline-flex items-center gap-[8px] h-[44px] px-[16px] rounded-full border border-beet-border-default hover:border-beet-border-strong text-beet-text-primary text-[14px] font-semibold cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed",
                         onclick: move |_| catalog.open_artist.call((String::new(), explored.clone())),
                         IconDisc3 { size: 16 }

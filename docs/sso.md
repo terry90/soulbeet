@@ -111,7 +111,7 @@ With `OIDC_AUTO_REGISTER` off, a refused first sign-in reads the same whether th
     -   An identity is linked to one account only, and an account to one identity.
 -   **Changing their own password** asks for the current one the same way, so such a session cannot set a new one first. A user who changes their own password keeps their link.
 -   You can **unlink** single sign-on in **Settings > Account** if the account retains a Soulbeet password or a stored Navidrome password.
--   **Admins** see in **Settings > Users & Libraries** which accounts use single sign-on, with the name of the identity at the provider, and which have no password, and can unlink any of them. An admin who sets the password of another account also removes its link, so whoever held that identity is out (see the [warning](#warning-the-same-name-joins-the-same-account) for a link made by name).
+-   **Admins** see in **Settings > Users & Libraries** which accounts use single sign-on, with the name of the identity at the provider, and which have no password, and can unlink any of them with **Manage** next to the person. An admin who sets the password of another account also removes its link, so whoever held that identity is out (see the [warning](#warning-the-same-name-joins-the-same-account) for a link made by name).
 -   **An account with no password at all** gets one from an admin, which also removes its single sign-on link, so the user's next single sign-on joins it again by name (a plain user account only), or they link it in Settings.
 -   Linking, unlinking or a new password signs the account out everywhere else.
 

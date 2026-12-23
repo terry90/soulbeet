@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -38,8 +37,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -418,48 +415,6 @@ fun MenuEntry(
                 modifier = Modifier.alignByBaseline().padding(start = 12.dp),
             )
         }
-    }
-}
-
-/** Something that is on or off. It closes the menu before it acts. */
-@Composable
-internal fun MenuSwitch(icon: ImageVector, label: String, isOn: Boolean, onToggle: () -> Unit) {
-    val colors = LocalSoulbeetColors.current
-    val type = LocalSoulbeetTypography.current
-    val close = LocalCloseMenu.current
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(SoulbeetShapes.sm)
-            .toggleable(value = isOn, role = Role.Switch) {
-                close()
-                onToggle()
-            }
-            .heightIn(min = 48.dp)
-            .padding(horizontal = 10.dp),
-    ) {
-        Icon(icon, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.width(12.dp))
-        Text(
-            text = label,
-            style = type.body.copy(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
-            color = colors.textPrimary,
-            modifier = Modifier.weight(1f),
-        )
-        Spacer(Modifier.width(12.dp))
-        Switch(
-            checked = isOn,
-            onCheckedChange = null,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = colors.leafInk,
-                checkedTrackColor = colors.leafSolid,
-                checkedBorderColor = colors.leafSolid,
-                uncheckedThumbColor = colors.textSecondary,
-                uncheckedTrackColor = colors.surfaceHighest,
-                uncheckedBorderColor = colors.borderDefault,
-            ),
-        )
     }
 }
 

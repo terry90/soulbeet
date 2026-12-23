@@ -25,7 +25,8 @@ pub fn PageNotices(children: Element) -> Element {
                     }
                 },
                 div { class: "relative z-30", {children} }
-                UndoNotices { place: UndoPlace::Page, class: "relative z-[60] not-empty:mt-[8px]" }
+                // Its layer is never empty, so the gap comes with what it shows.
+                UndoNotices { place: UndoPlace::Page, class: "relative z-[60] has-[[data-undo],[data-undo-rest]]:mt-[8px]" }
             }
         }
     }

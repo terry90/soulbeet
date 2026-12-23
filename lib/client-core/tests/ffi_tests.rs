@@ -23,7 +23,7 @@ use client_core::ffi::{
     FfiCachePolicy, FfiCacheStats, FfiCheckOffer, FfiClientConfig, FfiConnectCommand,
     FfiConnectEvent, FfiConnectRepeatMode, FfiConnectState, FfiCurationPatch, FfiDevicePlatform,
     FfiDomainRevisions, FfiDrainReport, FfiError, FfiLibraryCheck, FfiLibraryImports, FfiLookEnd,
-    FfiManualReason, FfiNavidromeCredentials, FfiNotListed, FfiOutboxMutation,
+    FfiManualReason, FfiMoveReceipt, FfiNavidromeCredentials, FfiNotListed, FfiOutboxMutation,
     FfiPersistedPlaybackSession, FfiPinTarget, FfiPlaybackSnapshot, FfiPlaybackSource,
     FfiShareDirection, FfiShareTracksRequest, FfiSongResult, FfiSoulbeetAuth, FfiSyncReport,
     FfiTrackSort, FfiTransferAction, FfiTransferGroup, FfiTransferNote, FfiTransferProblem,
@@ -865,6 +865,8 @@ async fn event_listener_callbacks_fire_and_reentrancy_never_deadlocks() {
             queue_tracks: Vec::new(),
             queue_tracks_offset: 0,
             endless: false,
+            receipt: None,
+            moved_away: false,
         })
         .await
         .unwrap();
@@ -1044,6 +1046,8 @@ async fn validation_rejects_invalid_rating_and_non_finite_volume_and_resets_dead
                 queue_tracks: Vec::new(),
                 queue_tracks_offset: 0,
                 endless: false,
+                receipt: None,
+                moved_away: false,
             })
             .await
             .unwrap_err();
@@ -1791,6 +1795,8 @@ fn ffi_connect_endless_snapshot_and_command_roundtrip() {
         queue_tracks: Vec::new(),
         queue_tracks_offset: 0,
         endless: true,
+        receipt: Some(FfiMoveReceipt { move_id: "m1".into(), settled: true }),
+        moved_away: true,
     };
 
     let dto_snap: PlaybackSnapshotDto = ffi_snap.clone().try_into().unwrap();
@@ -1798,6 +1804,17 @@ fn ffi_connect_endless_snapshot_and_command_roundtrip() {
     assert_eq!(dto_snap.queue_endless, [false, true]);
     let back_snap: FfiPlaybackSnapshot = dto_snap.into();
     assert_eq!(back_snap, ffi_snap);
+
+    for move_id in [None, Some("m1".to_string())] {
+        let ffi_cmd = FfiConnectCommand::TransferPlayback {
+            from_device_id: "browser".into(),
+            snapshot: ffi_snap.clone(),
+            move_id: move_id.clone(),
+        };
+        let dto_cmd: ConnectCommandDto = ffi_cmd.clone().try_into().unwrap();
+        assert!(matches!(&dto_cmd, ConnectCommandDto::TransferPlayback { move_id: id, .. } if *id == move_id));
+        assert_eq!(FfiConnectCommand::from(dto_cmd), ffi_cmd);
+    }
 
     for song_id in [None, Some("song-e1".to_string())] {
         let ffi_cmd = FfiConnectCommand::RemoveFromQueue { index: 3, song_id: song_id.clone() };

@@ -221,8 +221,8 @@ fn Studio() -> Element {
     let shared = use_context::<Rc<Shared>>();
     let media_controls = use_signal(|| Arc::new(Mutex::new(MediaControlsBridge::default())));
     let mini_actions = use_signal(|| mpsc::unbounded_channel().0);
-    let studio = use_studio(shared.config.clone(), media_controls, mini_actions);
     let mut state = use_signal(PlayerState::default);
+    let studio = use_studio(shared.config.clone(), media_controls, mini_actions, state);
     let (position, duration) = (use_signal(|| 0.0), use_signal(|| 0.0));
     let offline_only = ui::use_offline_only_memo(state);
     let command = use_callback(move |command| {
@@ -1405,6 +1405,32 @@ async fn a_playlist_of_the_listener_named_like_a_mix_keeps_its_name_and_its_menu
 }
 
 #[tokio::test]
+async fn no_song_is_asked_for_while_the_list_of_transfers_is_old() {
+    let mut app = App::new(Library::default()).await;
+    let player = app.player;
+    let press = |app: &mut App, freshness| {
+        app.on_page(|mut studio| {
+            studio.transfers_snapshot.write().freshness = freshness;
+            let song = RemoteCatalogTrack {
+                id: "deezer:track:1".into(), mbid: String::new(), release_mbid: None, title: "Song".into(),
+                artist: "Band".into(), artist_id: None, album: "LP".into(), album_id: None, duration_secs: 60,
+                year: None, cover_url: None, variant_label: None, provider: "deezer".into(),
+            };
+            studio.acquire_remote(player, song, true);
+        });
+    };
+    let path = "/api/acquire-and-play";
+    press(&mut app, Freshness::Stale);
+    app.rest().await;
+    assert_eq!(app.server.was_asked(path), 0);
+    let why = app.t().search_held_no_connection();
+    assert!(app.html().contains(why), "{}", app.html());
+    assert!(app.on_page(|studio| studio.acquiring_tracks.peek().is_empty()), "it can be asked for later");
+    press(&mut app, Freshness::Live);
+    app.until("the song is asked for", |app| app.server.was_asked(path) == 1).await;
+}
+
+#[tokio::test]
 async fn songs_go_only_into_playlists_the_listener_owns() {
     let mut library = two_playlists();
     library.playlists.push(playlist("theirs", &["b"]));
@@ -1418,4 +1444,102 @@ async fn songs_go_only_into_playlists_the_listener_owns() {
     app.until("the choices", |app| app.html().contains("Other")).await;
     assert!(app.html().contains("Mine"));
     assert!(!app.html().contains("Bob's Party"), "{}", app.html());
+}
+
+/// The playback choices of Settings, in the order they have on every player.
+#[tokio::test]
+async fn settings_say_what_counts_for_this_device_and_what_for_the_account() {
+    let mut app = App::with_page(two_playlists(), || {
+        rsx! { crate::views::settings::GeneralSettings { open: |_| {} } }
+    })
+    .await;
+    // Set and drawn at once, before the page hears from the server again.
+    let known = |app: &mut App, sync| {
+        app.on_page(move |mut studio| studio.endless_sync.set(sync));
+        app.dom.render_immediate(&mut NoOpMutations);
+    };
+    known(&mut app, EndlessSync::Current);
+    let html = app.html();
+    let places: Vec<_> = [
+        ">This device<",
+        ">Keep volume consistent<",
+        ">Your account<",
+        ">Keep playing when the queue ends<",
+        "aria-label=\"Queue and radio\"",
+        ">Music variety<",
+    ]
+    .map(|words| html.find(words).unwrap_or_else(|| panic!("{words}: {html}")))
+    .into();
+    assert!(places.is_sorted(), "{places:?}");
+    assert_eq!(html.matches("aria-label=\"Queue and radio\"").count(), 1);
+
+    // Turned off, the variety stays with its choice and takes no press.
+    app.on_page(|mut studio| studio.config.write().endless_enabled = false);
+    known(&mut app, EndlessSync::Current);
+    let html = app.html();
+    let variety = &html[html.find(">Music variety<").unwrap()..];
+    assert!(variety.contains("aria-disabled=\"true\"") && variety.contains("aria-checked=\"true\""), "{variety}");
+
+    // A choice that differs elsewhere is asked for where the variety was, which keeps its room.
+    known(&mut app, EndlessSync::Conflict);
+    let html = app.html();
+    assert!(html.contains("Keep mine") && html.contains(">Music variety<"), "{html}");
+    known(&mut app, EndlessSync::Failed);
+    let html = app.html();
+    assert!(html.contains("Couldn’t sync queue settings.") && html.contains("Retry"), "{html}");
+
+    // Without a Soulbeet server there is no account these choices could follow.
+    app.on_page(|mut studio| studio.server.write().base_url = None);
+    known(&mut app, EndlessSync::Current);
+    let html = app.html();
+    assert!(html.contains(">Keep playing when the queue ends<") && !html.contains("Your account"), "{html}");
+}
+
+#[tokio::test]
+async fn next_and_delete_while_the_other_device_is_away_change_nothing_and_say_so() {
+    let mut app = App::new(Library::default()).await;
+    let mut state = app.dom.in_scope(ScopeId::APP, || app.player.state_signal());
+    let player = app.player;
+    app.on_page(|mut studio| {
+        let song = |id: &str| PlayerTrack { id: id.into(), title: id.into(), ..Default::default() };
+        state.write().hydrate_restored_session(vec![song("a"), song("b")], 0, PlaybackStatus::Paused);
+        let kitchen: ConnectDevice = serde_json::from_value(json!({
+            "device_id": "kitchen", "name": "Kitchen", "platform": "android", "is_active": true, "last_seen_unix": 0,
+            "snapshot": {
+                "song_id": "y", "title": "Y", "artist": "Band", "is_playing": true, "position_ms": 1000,
+                "duration_ms": 200000, "queue_song_ids": ["y", "z"], "queue_index": 0, "volume": 1.0,
+                "updated_at_unix": 0,
+            },
+        }))
+        .unwrap();
+        studio.enter_remote_control_mode(player, "kitchen".into(), &[kitchen]);
+        state.write().remote_away = true;
+    });
+    let songs = |app: &App| {
+        app.dom.in_scope(ScopeId::APP, || {
+            let saved = app.studio.saved_local_player.peek();
+            (state.peek().clone(), saved.as_ref().map(|saved| saved.state.clone()))
+        })
+    };
+    let before = songs(&app);
+    let not_reached = app.t().player_connect_not_reached("Kitchen");
+    type Press = fn(DesktopStudio, PlayerContext);
+    let presses: [(&str, Press); 2] = [
+        ("Next", |mut studio, player| studio.handle_player_command(player, PlayerCommand::Next)),
+        ("Delete", |mut studio, player| {
+            let song = player.state_signal().peek().current_track.clone().unwrap();
+            studio.decide(player, song, SongDecision::Remove);
+        }),
+    ];
+    for (name, press) in presses {
+        app.on_page(|studio| {
+            studio.notices.clear();
+            press(studio, player);
+        });
+        app.rest().await;
+        assert!(app.html().contains(&not_reached), "{name}: {}", app.html());
+        assert!(songs(&app) == before, "{name}: the song here and the one there stay");
+        let asks = app.dom.in_scope(ScopeId::APP, || app.studio.guard_modal_track.peek().is_some());
+        assert!(!asks, "{name}: nothing offers to delete the song");
+    }
 }

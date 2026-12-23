@@ -81,6 +81,7 @@ pub(super) fn PlaybackAudioPanel() -> Element {
     let preamp_label = format_preamp_db(preamp_db);
 
     rsx! {
+        ScopeLabel { label: t.settings_this_browser() }
         div { class: "-mx-4 sm:-mx-5 divide-y divide-beet-border-subtle border-t border-beet-border-subtle",
             SettingRow { stack: true,
                 div { class: "flex flex-col xl:flex-row xl:items-center justify-between gap-3 xl:gap-5",
