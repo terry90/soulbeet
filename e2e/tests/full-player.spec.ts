@@ -519,7 +519,8 @@ test.describe('in German', () => {
   test('a refusal speaks the language of the listener and is shown to its end', async ({ context, page }) => {
     const text = words('de');
     const said = (key: string) => page.getByText(
-      text[key]!.replace('{title}', 'Paper Lanterns').replace('{error}', text['errors.try_again']!));
+      text[key]!.replace('{title}', 'Paper Lanterns').replace('{error}', text['errors.try_again']!)
+        .replace('{reason}', text['player.heart_reason_refused']!));
     const server = await openDiscover(context, page);
     const sheet = await openPlayer(page, 'de');
     server.refuses = true;
@@ -530,6 +531,6 @@ test.describe('in German', () => {
     await pressUntil(places(sheet).nth(2), sheet.getByRole('button', { name: text['player.radio']! }));
     server.refuses = true;
     await places(sheet).nth(1).click();
-    await expect(said('player.favorite_failed')).toBeVisible();
+    await expect(said('player.heart_add_failed')).toBeVisible();
   });
 });

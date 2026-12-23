@@ -117,11 +117,13 @@ class FavoritesTest {
         Dispatchers.setMain(dispatcher)
         SoulbeetCoreProvider.clear()
         SoulbeetCoreProvider.install(core)
+        SoulbeetApplication.setForegroundForTesting(true)
     }
 
     @After
     fun tearDown() {
         store.clear()
+        SoulbeetApplication.setForegroundForTesting(false)
         SoulbeetCoreProvider.clear()
         SoulbeetMediaRepository.shared.reset()
         Dispatchers.resetMain()
