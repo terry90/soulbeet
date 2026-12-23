@@ -406,9 +406,7 @@ fn SecondLine(snap: MiniPlayerSnapshot, on_action: EventHandler<MiniPlayerAction
                             onmousedown: move |evt| evt.stop_propagation(),
                             onclick: move |_| on_action.call(MiniPlayerAction::ShowDevices),
                             DevicePlatformIcon { platform: device.platform, size: 12 }
-                            if plays {
-                                ConnectEqBars { height: "h-2" }
-                            }
+                            ConnectEqBars { height: "h-2", still: !plays }
                             span { class: "truncate", "{line}" }
                         }
                     }
@@ -672,9 +670,13 @@ mod tests {
         assert_eq!(*shown.sent.borrow(), [MiniPlayerAction::ShowDevices]);
         assert_eq!(*shown.drags.borrow(), 0);
 
-        let paused = MiniPlayerSnapshot { status: PlaybackStatus::Paused, ..shown.snap };
-        let paused = html(&paused);
-        assert!(paused.contains(">Controlling Kitchen</span>") && !paused.contains("beet-eq-bar"));
+        let still = "beet-eq-bar [animation-play-state:paused]";
+        assert!(!page.contains(still));
+        for status in [PlaybackStatus::Paused, PlaybackStatus::Loading] {
+            let paused = html(&MiniPlayerSnapshot { status, ..shown.snap.clone() });
+            assert!(paused.contains(">Controlling Kitchen</span>"), "{paused}");
+            assert_eq!(paused.matches(still).count(), 3, "the words stay where they are: {paused}");
+        }
     }
 
     /// The line of the word is what `truncate` cuts, and a cedilla hangs out of one of 11 px.

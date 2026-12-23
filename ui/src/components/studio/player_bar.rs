@@ -555,21 +555,23 @@ pub fn DevicePlatformIcon(
     }
 }
 
-/// Subtle 3-bar equalizer pulse shown when a Connect device is actively playing.
+/// Three bars for a Connect device. `still` keeps them in their place while it does not play.
 #[component]
-pub fn ConnectEqBars(#[props(default = "h-3")] height: &'static str) -> Element {
+pub fn ConnectEqBars(
+    #[props(default = "h-3")] height: &'static str,
+    #[props(default)] still: bool,
+) -> Element {
+    let still = if still { "[animation-play-state:paused]" } else { "" };
     rsx! {
         span {
             class: "inline-flex items-end gap-[2px] {height} shrink-0",
             aria_hidden: "true",
-            span { class: "w-[2px] h-full rounded-full bg-beet-leaf-glow beet-eq-bar" }
-            span {
-                class: "w-[2px] h-full rounded-full bg-beet-leaf-glow beet-eq-bar",
-                style: "animation-delay: 180ms;",
-            }
-            span {
-                class: "w-[2px] h-full rounded-full bg-beet-leaf-glow beet-eq-bar",
-                style: "animation-delay: 360ms;",
+            // Below zero, so that bars which never moved have three heights as well.
+            for delay in [0, -180, -360] {
+                span {
+                    class: "w-[2px] h-full rounded-full bg-beet-leaf-glow beet-eq-bar {still}",
+                    style: "animation-delay:{delay}ms;",
+                }
             }
         }
     }
