@@ -1058,11 +1058,11 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
                                 }
                             },
                             match destination {
-                                SettingsTarget::General => rsx! { ui::IconSettings { size: 18 } },
+                                SettingsTarget::General => rsx! { ui::IconSlidersHorizontal { size: 18 } },
                                 SettingsTarget::Library => rsx! { ui::IconLibrary { size: 18 } },
                                 SettingsTarget::Discovery => rsx! { ui::IconDiscover { size: 18 } },
                                 SettingsTarget::Account => rsx! { ui::IconUser { size: 18 } },
-                                _ => rsx! { ui::IconSlidersHorizontal { size: 18 } },
+                                _ => rsx! { ui::IconSettings { size: 18 } },
                             }
                             span { class: "min-w-0 flex-1", "{destination.label(t)}" }
                             ui::IconChevronRight { size: 14, class: "@3xl:hidden".to_string() }
