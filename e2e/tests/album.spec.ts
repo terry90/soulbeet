@@ -393,7 +393,7 @@ for (const width of [1440, 700, 390, 320]) {
     await kept.getByRole('button', { name: 'Keep', exact: true }).click();
     await expect(kept.getByRole('button', { name: 'Kept', exact: true })).toBeVisible();
     expect(await boxesOfRows(page)).toEqual(before);
-    await expect(kept.getByRole('button', { name: 'Add Letters from the Valley to favorites' })).toBeVisible();
+    await expect(kept.getByRole('button', { name: 'Favorite', exact: true })).toBeVisible();
     await expect(kept.getByText('2d left').filter({ visible: true })).toHaveCount(0);
     // Three buttons have room for its mark, two do not.
     if (width < 768) await expect(kept.getByRole('button', { name: 'Kept', exact: true })).toHaveCount(0);
