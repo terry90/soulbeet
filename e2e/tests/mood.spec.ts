@@ -389,7 +389,9 @@ for (const language of ['en', 'de', 'fr', 'es', 'ru']) {
       await expect(panel(page)).toContainText(words['vibe.mood.empty_library']!);
       const line = (await panel(page).locator('p').last().boundingBox())!;
       expect(line.height).toBeGreaterThan(0);
-      expect((await main(page).boundingBox())!.y - (line.y + line.height)).toBeGreaterThanOrEqual(8);
+      const button = (await main(page).boundingBox())!;
+      expect(button.y - (line.y + line.height)).toBeGreaterThanOrEqual(8);
+      expect(button.width).toBeLessThanOrEqual(line.width + 0.5);
     });
   });
 }

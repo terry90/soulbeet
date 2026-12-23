@@ -251,6 +251,16 @@ fn cloud(size: u32) -> Element {
     }
 }
 
+/// Says that the filters stay, where the narrowest panel has room for it beside the icon.
+fn panel_retry(t: Translator) -> &'static str {
+    let long = t.vibe_mood_retry_filters();
+    if 24.0 + text_width(long, 15.0) * 1.02 <= PANEL_INSIDE {
+        long
+    } else {
+        t.vibe_mood_retry()
+    }
+}
+
 #[component]
 fn MainButton(
     action: MainAction,
@@ -290,7 +300,7 @@ fn MainButton(
             match action {
                 MainAction::Reset => t.vibe_mood_reset_filters(),
                 MainAction::GoOnline => t.player_go_online(),
-                MainAction::Retry { keeps_filters: true } if wide => t.vibe_mood_retry_filters(),
+                MainAction::Retry { keeps_filters: true } if wide => panel_retry(t),
                 _ => t.vibe_mood_retry(),
             },
         ),
@@ -573,7 +583,7 @@ pub(super) fn MoodPanel(props: MoodResultProps) -> Element {
                 }
                 p { class: "text-[13px] leading-[18px] line-clamp-2 text-beet-text-secondary", "{words.line}" }
             }
-            div { class: "mt-[16px] grid gap-[8px]",
+            div { class: "mt-[16px] grid grid-cols-1 gap-[8px]",
                 MainButton {
                     action,
                     held,
@@ -861,6 +871,8 @@ mod tests {
         };
         for locale in LANGUAGES {
             let t = Translator(locale);
+            let retry = panel_retry(t);
+            assert_eq!(retry == t.vibe_mood_retry_filters(), locale != Locale::De, "{retry}");
             for tier in [FULL, AudioAnalysisTier::BasicAudio, AudioAnalysisTier::LibraryOnly] {
                 let mut stages = vec![MoodStage::Checking, MoodStage::NoMatch, MoodStage::EmptyLibrary];
                 for why in [
