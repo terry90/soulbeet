@@ -1,10 +1,9 @@
 package org.soulbeet.media
 
 import android.content.Context
-import android.os.Bundle
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder
@@ -24,100 +23,77 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 class QueueBehindPicksTest {
     private val player = ExoPlayer.Builder(ApplicationProvider.getApplicationContext<Context>()).build()
-    private val behind = QueueBehindPicks()
+    private val waits = mutableListOf<Boolean>()
+    private val behind = QueueBehindPicks { waits += it }
 
     @After
     fun release() = player.release()
 
-    private fun song(id: String, label: String?): MediaItem = MediaItem.Builder()
-        .setMediaId(id)
-        .setUri("file:///example/$id.mp3")
-        .setMediaMetadata(
-            MediaMetadata.Builder()
-                .setExtras(Bundle().apply { putString(AutoBrowseTree.EXTRA_SOURCE_LABEL, label) })
-                .build(),
-        )
-        .build()
-
-    private fun play(ids: String, at: Int, positionMs: Long = 0L, label: String? = "Album") {
-        player.setMediaItems(ids.split(' ').map { song(it, label) }, at, positionMs)
-        behind.queueChanged(player, cut = false)
+    private fun play(ids: String, at: Int, positionMs: Long = 0L, order: IntArray? = null) {
+        val items = ids.split(' ').map { MediaItem.Builder().setMediaId(it).setUri("file:///example/$it.mp3").build() }
+        player.setMediaItems(items, at, positionMs)
+        player.shuffleModeEnabled = order != null
+        if (order != null) player.setShuffleOrder(DefaultShuffleOrder(order, 7))
     }
 
-    private fun preview(ids: String, at: Int = 0) {
+    /** `a *b c 61`, and in shuffle the turns behind it. */
+    private fun comesBack(vararg gone: String): String? = behind.take(gone.toSet())?.run {
+        val songs = items.mapIndexed { index, item -> if (index == this.index) "*${item.mediaId}" else item.mediaId }
+        val turns = order.joinToString(" ", prefix = " in turn ") { items[it].mediaId }
+        songs.joinToString(" ") + " ${positionMs / 1000}" + if (order.isEmpty()) "" else turns
+    }
+
+    private fun putAside(gone: Array<String> = emptyArray(), start: () -> Unit): String? {
+        start()
         behind.hold(player, player.currentPosition)
-        play(ids, at, label = AutoBrowseTree.NEW_PICKS_LABEL)
+        return comesBack(*gone)
     }
 
-    private fun QueueBehindPicks.Kept.ids() = items.joinToString(" ") { it.mediaId }
-
     @Test
-    fun theQueueWaitsAtItsPlaceAlsoAfterASecondPick() {
+    fun aSecondPickHasTheSameQueueBehindItAndSoHasOneThatHadNone() {
         play("a b c", at = 1, positionMs = 61_000L)
-        preview("x y")
-        preview("x y", at = 1)
+        assertTrue(behind.hold(player, 61_000L))
+        play("x y", at = 0)
+        behind.isOver = true
+        assertFalse(behind.hold(player, 0L))
+        assertTrue(behind.isWaiting && !behind.isOver)
+        assertEquals("a *b c 61", comesBack())
+        assertEquals(listOf(true, false), waits)
 
-        assertTrue(behind.isWaiting(player) && behind.playsOnlyPicks(player))
-        assertFalse("y still plays", behind.hasEnded(player))
-        val kept = behind.take()!!
-        assertEquals("a b c", kept.ids())
-        assertEquals(1 to 61_000L, kept.index to kept.positionMs)
-        assertNull(behind.take())
-    }
-
-    @Test
-    fun droppingTheLastPickEndsThePreviewButClearingTheQueueForgetsIt() {
-        play("a b", at = 0)
-        preview("x")
         player.clearMediaItems()
-        behind.queueChanged(player, cut = true)
-        assertTrue(behind.hasEnded(player))
-
-        behind.queueChanged(player, cut = false)
-        assertFalse(behind.isWaiting(player))
-        assertNull(behind.take())
+        assertTrue(behind.hold(player, 0L))
+        play("x", at = 0)
+        assertFalse("nothing was there", behind.hold(player, 0L) || behind.isWaiting)
+        assertNull(comesBack())
     }
 
     @Test
-    fun somethingNewerKeepsItsPlace() {
-        play("a b", at = 0)
-        preview("x")
-        play("n", at = 0)
-        assertFalse(behind.isWaiting(player))
-        assertNull(behind.take())
+    fun aSongThatIsGoneMakesPlaceForTheNextOneInTheOrderOfPlay() {
+        fun linear() = play("a b c d", at = 1, positionMs = 61_000L)
+        assertEquals("*b d 61", putAside(gone = arrayOf("a", "c", "elsewhere"), ::linear))
+        assertEquals("a *c d 0", putAside(gone = arrayOf("b"), ::linear))
+        assertEquals("nothing follows", "*a 0", putAside(gone = arrayOf("b", "c", "d"), ::linear))
+        assertNull(putAside(gone = arrayOf("a", "b", "c", "d"), ::linear))
 
-        preview("x")
-        player.addMediaItem(song("added", "Search"))
-        behind.queueChanged(player, cut = false)
-        assertFalse("a tap would throw the new song away", behind.playsOnlyPicks(player))
-        assertEquals("n", behind.take()!!.ids())
+        fun shuffled() = play("a b c d", at = 1, positionMs = 61_000L, order = intArrayOf(3, 1, 0, 2))
+        assertEquals("a *b c d 61 in turn d b a c", putAside(start = ::shuffled))
+        assertEquals("*a c d 0 in turn d a c", putAside(gone = arrayOf("b"), ::shuffled))
+        assertEquals("*d 0 in turn d", putAside(gone = arrayOf("a", "b", "c"), ::shuffled))
     }
 
     @Test
-    fun withoutAQueueBeforeNothingWaits() {
-        preview("x")
-        preview("x y", at = 1)
-        assertFalse(behind.isWaiting(player))
-        assertNull(behind.take())
-    }
+    fun whetherAnythingIsLeftToPlayFollowsTheOrderOfPlay() {
+        play("x y z", at = 2)
+        assertTrue(QueueBehindPicks.isLast(player))
+        player.repeatMode = Player.REPEAT_MODE_ONE
+        assertTrue("Next leaves a song that repeats", QueueBehindPicks.isLast(player))
+        player.repeatMode = Player.REPEAT_MODE_ALL
+        assertFalse(QueueBehindPicks.isLast(player, leaving = listOf(2)))
+        assertTrue(QueueBehindPicks.isLast(player, leaving = listOf(0, 1, 2)))
+        player.repeatMode = Player.REPEAT_MODE_OFF
 
-    @Test
-    fun aDroppedSongDoesNotComeBackWithTheQueue() {
-        play("a b c d", at = 1, positionMs = 5_000L)
-        player.shuffleModeEnabled = true
-        player.setShuffleOrder(DefaultShuffleOrder(intArrayOf(3, 1, 0, 2), 7))
-        preview("x")
-        behind.forget("a")
-        behind.forget("elsewhere")
-        behind.take()!!.let {
-            assertEquals("b c d", it.ids())
-            assertEquals(0 to 5_000L, it.index to it.positionMs)
-            assertEquals(listOf(2, 0, 1), it.order)
-        }
-
-        play("a b", at = 1, positionMs = 5_000L)
-        preview("b")
-        behind.forget("b")
-        behind.take()!!.let { assertEquals("a" to 0L, it.ids() to it.positionMs) }
+        play("x y z", at = 0, order = intArrayOf(1, 0, 2))
+        assertFalse(QueueBehindPicks.isLast(player))
+        assertTrue("z leaves as well", QueueBehindPicks.isLast(player, leaving = listOf(0, 2)))
     }
 }

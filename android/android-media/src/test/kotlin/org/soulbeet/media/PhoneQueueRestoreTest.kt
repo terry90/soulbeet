@@ -5,7 +5,6 @@ import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
@@ -107,38 +106,6 @@ class PhoneQueueRestoreTest {
         }
         assertFalse(prefetch.isCompleted)
         assertEquals(saved, core.persistedSession)
-    }
-
-    @Test
-    fun theQueueComesBackPausedAfterNewPicks() = runTest {
-        val core = FakeCoreClient()
-        core.persistedSession = saved
-        saved.queueTrackIds.forEach { core.tracksById[it] = FakeCoreClient.sampleTrack(it) }
-        withService(core) { service, player ->
-            service.restorePhoneQueue()
-            repeat(2) {
-                service.handlePicks(leave = false)
-                val label = Bundle().apply {
-                    putString(AutoBrowseTree.EXTRA_SOURCE_LABEL, AutoBrowseTree.NEW_PICKS_LABEL)
-                }
-                val metadata = MediaMetadata.Builder().setExtras(label).build()
-                player.setMediaItem(MediaItem.Builder().setMediaId("pick").setUri("file:///example/pick.flac").setMediaMetadata(metadata).build())
-                player.play()
-            }
-            assertEquals(1, player.mediaItemCount)
-
-            service.handlePicks(leave = true)
-            assertFalse(player.playWhenReady)
-            assertEquals(3, player.mediaItemCount)
-            assertEquals(2 to 42_000L, player.currentMediaItemIndex to player.currentPosition)
-            assertTrue(player.shuffleModeEnabled)
-            assertEquals(listOf(1, 2, 0), SoulbeetMediaRepository.shared.playbackState.value.shuffleOrder)
-
-            player.play()
-            service.handlePicks(leave = true)
-            assertFalse("nothing waits any more, so it only pauses", player.playWhenReady)
-            assertEquals(3, player.mediaItemCount)
-        }
     }
 
     @Test

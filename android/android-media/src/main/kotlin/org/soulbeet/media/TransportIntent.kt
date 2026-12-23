@@ -118,6 +118,9 @@ internal class SessionTransportPlayer(
     private val onIdlePause: () -> Unit,
     private val onQueueCleared: () -> Unit = {},
     private val onIdleSeek: (Long) -> Boolean = { false },
+    /** Whether a queue follows the last song, and what shows it. The latter is false when nothing came. */
+    private val queueFollows: () -> Boolean = { false },
+    private val onNextAfterLast: () -> Boolean = { false },
 ) : ForwardingPlayer(player) {
     private val rejected = mutableSetOf<MediaSession.ControllerInfo>()
     private var handlingFailedResumption = false
@@ -147,6 +150,21 @@ internal class SessionTransportPlayer(
             listener.onPlaybackStateChanged(playbackState)
             listener.onMediaMetadataChanged(mediaMetadata)
         }
+    }
+
+    /** ExoPlayer offers Next only in front of another song. */
+    override fun getAvailableCommands(): Player.Commands {
+        val commands = super.getAvailableCommands()
+        if (!queueFollows()) return commands
+        return commands.buildUpon()
+            .addAll(Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+            .build()
+    }
+
+    override fun isCommandAvailable(command: Int): Boolean = availableCommands.contains(command)
+
+    fun publishCommands() {
+        for (listener in listeners.toList()) listener.onAvailableCommandsChanged(availableCommands)
     }
 
     override fun addListener(listener: Player.Listener) {
@@ -236,9 +254,13 @@ internal class SessionTransportPlayer(
         leavingLostSource { super.seekToDefaultPosition(mediaItemIndex) }
     }
 
-    override fun seekToNext() = leavingLostSource { super.seekToNext() }
+    override fun seekToNext() {
+        if (!onNextAfterLast()) leavingLostSource { super.seekToNext() }
+    }
 
-    override fun seekToNextMediaItem() = leavingLostSource { super.seekToNextMediaItem() }
+    override fun seekToNextMediaItem() {
+        if (!onNextAfterLast()) leavingLostSource { super.seekToNextMediaItem() }
+    }
 
     override fun seekToPrevious() = leavingLostSource { super.seekToPrevious() }
 

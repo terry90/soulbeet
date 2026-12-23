@@ -606,6 +606,7 @@ class MediaControllerBridge(
         isAlbumContext: Boolean = false,
         queueEndless: List<Boolean> = emptyList(),
         continuation: PlaybackContinuation? = null,
+        isNewPicks: Boolean = false,
     ) {
         if (tracks.isEmpty()) return
         queueResetGeneration.incrementAndGet()
@@ -620,14 +621,12 @@ class MediaControllerBridge(
                 sourceLabel = sourceLabel,
                 isAlbumContext = isAlbumContext,
                 isEndless = queueEndless.getOrNull(slot) == true,
+                isNewPick = isNewPicks,
             )
             if (slot == safeIdx && continuation != null) continuation.attachTo(item) else item
         }
         chooseMusic { active ->
             clearPendingSeek(updateRepo = false)
-            if (sourceLabel == AutoBrowseTree.NEW_PICKS_LABEL) {
-                active.sendCustomCommand(AutoCustomActions.COMMAND_HOLD_QUEUE_BEHIND_PICKS, Bundle.EMPTY)
-            }
             if (shuffle == true) {
                 val args = Bundle().apply {
                     putInt(AutoCustomActions.EXTRA_START_INDEX, safeIdx)
@@ -837,37 +836,19 @@ class MediaControllerBridge(
     fun skipNext() {
         chooseMusic { active ->
             clearPendingSeek(updateRepo = true)
-            val nextIdx = active.nextMediaItemIndex
-            if (nextIdx != C.INDEX_UNSET) {
-                active.seekTo(nextIdx, C.TIME_UNSET)
+            // Also offered on the last New pick, which the queue from before follows.
+            if (active.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)) {
+                active.seekToNextMediaItem()
             } else {
                 active.pause()
             }
         }
     }
 
-    /**
-     * Removes every occurrence of [trackId] from the active Media3 queue.
-     * When [trackId] is currently playing, advances to the next queued item first (respecting
-     * shuffle and repeat) before removing the dropped track, or pauses cleanly if it was the
-     * final item in the queue.
-     */
+    /** Takes every copy of a song out of the queue that will not come back. */
     fun removeTrackFromQueue(trackId: String) {
         if (trackId.isEmpty()) return
-        withControllerOrQueue { active ->
-            val wasCurrent = active.currentMediaItem?.let {
-                AutoBrowseTree.resolveTrackId(it) == trackId
-            } ?: false
-            if (wasCurrent) {
-                clearPendingSeek(updateRepo = true)
-            }
-            AutoBrowseTree.removeTrackFromQueue(active, trackId)
-            if (wasCurrent) {
-                _playbackPositionMs.value = 0L
-            }
-            syncQueueFlows(active)
-            _snapshotTriggerFlow.tryEmit(Unit)
-        }
+        cutQueue(key = null, trackId, takesCurrent = { currentTrackIdOf(it) == trackId })
     }
 
     /**
@@ -986,41 +967,12 @@ class MediaControllerBridge(
         }
     }
 
-    /**
-     * Removes a single item from the active Media3 queue by its queue index.
-     * When removing the currently playing item, advances cleanly to the next item if one exists.
-     */
-    fun removeQueueItemAt(index: Int) {
-        withControllerOrQueue { active ->
-            if (index !in 0 until active.mediaItemCount) return@withControllerOrQueue
-            val curIdx = active.currentMediaItemIndex
-            if (index == curIdx) {
-                clearPendingSeek(updateRepo = true)
-                val nextIdx = active.nextMediaItemIndex
-                val wasPlaying = active.playWhenReady || active.isPlaying
-                if (active.mediaItemCount > 1 && nextIdx != C.INDEX_UNSET && nextIdx != curIdx) {
-                    active.seekTo(nextIdx, C.TIME_UNSET)
-                    active.removeMediaItem(curIdx)
-                    if (wasPlaying) {
-                        if (active.playbackState == Player.STATE_IDLE) {
-                            active.prepare()
-                        }
-                        active.play()
-                    }
-                } else if (active.mediaItemCount > 1) {
-                    active.pause()
-                    active.removeMediaItem(curIdx)
-                } else {
-                    active.pause()
-                    active.removeMediaItem(curIdx)
-                    SoulbeetMediaRepository.shared.clearActiveTrack()
-                }
-                _playbackPositionMs.value = 0L
-            } else {
-                active.removeMediaItem(index)
-            }
-            syncQueueFlows(active)
-            _snapshotTriggerFlow.tryEmit(Unit)
+    /** Another device takes one entry out of the queue. */
+    fun removeQueueItemAt(index: Int) = withControllerOrQueue { active ->
+        if (index !in 0 until active.mediaItemCount) return@withControllerOrQueue
+        val trackId = AutoBrowseTree.resolveTrackId(active.getMediaItemAt(index))
+        cutQueue(key = null, trackId, takesCurrent = { it.currentMediaItemIndex == index }) {
+            putInt(AutoCustomActions.EXTRA_INDEX, index)
         }
     }
 
@@ -1059,8 +1011,9 @@ class MediaControllerBridge(
 
     override fun forget(key: String) = sendCutCommand(AutoCustomActions.COMMAND_FORGET_QUEUE_CUT, key)
 
+    /** Without a [key] there is no Undo. */
     private fun cutQueue(
-        key: String,
+        key: String?,
         trackId: String,
         takesCurrent: (MediaController) -> Boolean,
         extras: Bundle.() -> Unit = {},

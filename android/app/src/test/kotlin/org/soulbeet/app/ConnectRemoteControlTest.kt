@@ -12,9 +12,11 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -1356,6 +1358,45 @@ class ConnectRemoteControlTest {
         } finally {
             controller.detachAndDisconnect(core)
             controllerScope.cancel()
+        }
+    }
+
+    @Test
+    fun aQueueFromAnotherDeviceIsAnnouncedBeforeItsSongsAreFound() = runTest {
+        val commands = listOf(
+            FfiConnectCommand.LoadQueue(listOf("a"), 0u, 0uL, true),
+            FfiConnectCommand.TransferPlayback("desk-1", sampleSnapshot(songId = "a")),
+            FfiConnectCommand.ReplaceUpcoming(listOf("a")),
+        )
+        for (command in commands) {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val scope = CoroutineScope(SupervisorJob() + dispatcher)
+            val found = CompletableDeferred<Unit>()
+            val core = StubCoreClient(
+                tracks = mapOf("a" to sampleTrack("a", "A", "Artist")),
+                onGetTracksByIds = { found.await() },
+            )
+            val phone = SoulbeetMediaRepository()
+            val controller = SoulbeetConnectController(
+                appContext = null,
+                appScope = scope,
+                playbackBridge = FakeConnectPlaybackBridge(),
+                mediaRepository = phone,
+                ioDispatcher = dispatcher,
+                mainDispatcher = dispatcher,
+                coreAwaitProvider = { core },
+                coreGetProvider = { core },
+            )
+            try {
+                controller.enqueueConnectCommand(command)
+                runCurrent()
+                assertTrue("$command", phone.isQueueComing.first())
+                found.complete(Unit)
+                advanceUntilIdle()
+                assertFalse("$command", phone.isQueueComing.first())
+            } finally {
+                scope.cancel()
+            }
         }
     }
 

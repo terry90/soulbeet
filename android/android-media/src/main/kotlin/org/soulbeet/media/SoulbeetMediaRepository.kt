@@ -1,12 +1,15 @@
 package org.soulbeet.media
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -104,6 +107,8 @@ data class MediaPlaybackUiState(
     val endlessTriggerRemaining: Int = DEFAULT_ENDLESS_TRIGGER_REMAINING,
     val endlessIncludeDiscovery: Boolean = false,
     val isRemoteControlling: Boolean = false,
+    /** A queue comes back when no New pick is left to play. */
+    val queueWaits: Boolean = false,
     val notice: PlaybackNotice? = null,
     val activePlay: FfiActiveDiscoveryPlay? = null,
 ) {
@@ -133,6 +138,15 @@ class SoulbeetMediaRepository {
 
     private val _pendingDropTrackIds = MutableStateFlow<Set<String>>(emptySet())
     val pendingDropTrackIds: StateFlow<Set<String>> = _pendingDropTrackIds.asStateFlow()
+
+    /** Songs that left for good since New picks started. The queue behind them returns without them. */
+    private val _goneSongIds = MutableStateFlow<Set<String>>(emptySet())
+    val goneSongIds: StateFlow<Set<String>> = _goneSongIds.asStateFlow()
+
+    private val comingQueues = MutableStateFlow(0)
+
+    /** Another queue was chosen and its songs are still being looked up. */
+    val isQueueComing: Flow<Boolean> = comingQueues.map { it > 0 }.distinctUntilChanged()
 
     private val _queueCuts = MutableStateFlow<Set<String>>(emptySet())
 
@@ -207,6 +221,30 @@ class SoulbeetMediaRepository {
         val clean = trackId.trim()
         if (clean.isEmpty()) return
         _pendingDropTrackIds.update { it - clean }
+    }
+
+    /** The song was dropped and Undo is over, or it was deleted or hidden. */
+    fun songIsGone(trackId: String) {
+        val clean = trackId.trim()
+        if (clean.isNotEmpty()) _goneSongIds.update { it + clean }
+    }
+
+    internal fun forgetGoneSongs() {
+        _goneSongIds.value = emptySet()
+    }
+
+    internal fun updateQueueWaits(waits: Boolean) {
+        _playbackState.update { it.copy(queueWaits = waits) }
+    }
+
+    /** What is looked up here is newer than a queue that waits, so that one does not come back meanwhile. */
+    suspend fun <T> whileQueueComes(lookUp: suspend () -> T): T {
+        comingQueues.update { it + 1 }
+        try {
+            return lookUp()
+        } finally {
+            comingQueues.update { it - 1 }
+        }
     }
 
     internal var transferClock: ((String, Boolean) -> FfiActiveDiscoveryPlay?)? = null
@@ -548,6 +586,7 @@ class SoulbeetMediaRepository {
         _streamBaseOffsetMs.value = 0L
         _playbackState.value = MediaPlaybackUiState()
         _pendingDropTrackIds.value = emptySet()
+        _goneSongIds.value = emptySet()
         _queueCuts.value = emptySet()
     }
 
