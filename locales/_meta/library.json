@@ -140,7 +140,12 @@
     "context": "The song is back in Discovery"
   },
   "undo.delete_failed": {
-    "context": "The file is still there"
+    "context": "The file is still there",
+    "android": "app"
+  },
+  "undo.deletes_failed": {
+    "context": "Several songs are still there. The error is a sentence",
+    "android": "app"
   },
   "undo.hide_failed": {
     "context": "The song keeps its favorite and stars"

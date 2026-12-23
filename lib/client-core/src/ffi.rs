@@ -11,6 +11,7 @@ use tokio::task::JoinHandle;
 
 use crate::connect::ConnectState;
 use crate::endless::{EndlessSettings, FfiEndlessSync};
+use crate::deletions::RefusedDeletion;
 use crate::hearts::RefusedHeart;
 use crate::insights::FfiLibraryInsights;
 use crate::error::CoreError;
@@ -4507,6 +4508,13 @@ impl SoulbeetCoreHandle {
     pub async fn take_refused_hearts(&self) -> Result<Vec<RefusedHeart>, FfiError> {
         let core = self.core.clone();
         self.run_async(async move { core.take_refused_hearts().await.map_err(FfiError::from) })
+            .await
+    }
+
+    /// The songs the server did not delete, each told once. They are in the library again.
+    pub async fn take_refused_deletions(&self) -> Result<Vec<RefusedDeletion>, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move { core.take_refused_deletions().await.map_err(FfiError::from) })
             .await
     }
 

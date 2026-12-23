@@ -35,6 +35,10 @@
   "undo.restored": "« {title} » rétabli",
   "undo.drop_failed": "Impossible d’ignorer « {title} » : {error}",
   "undo.delete_failed": "Impossible de supprimer « {title} » : {error}",
+  "undo.deletes_failed": {
+    "one": "Impossible de supprimer {count} titre : {error}",
+    "other": "Impossible de supprimer {count} titres : {error}"
+  },
   "undo.hide_failed": "Impossible de masquer « {title} » : {error}",
   "undo.drop_waiting": "« {title} » sera ignoré dès que votre serveur répondra.",
   "modal.ok": "OK",

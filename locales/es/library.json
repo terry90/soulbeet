@@ -35,6 +35,10 @@
   "undo.restored": "Se restauró «{title}»",
   "undo.drop_failed": "No se pudo descartar «{title}»: {error}",
   "undo.delete_failed": "No se pudo eliminar «{title}»: {error}",
+  "undo.deletes_failed": {
+    "one": "No se pudo eliminar {count} canción: {error}",
+    "other": "No se pudieron eliminar {count} canciones: {error}"
+  },
   "undo.hide_failed": "No se pudo ocultar «{title}»: {error}",
   "undo.drop_waiting": "«{title}» se descartará cuando tu servidor vuelva a responder.",
   "modal.ok": "OK",

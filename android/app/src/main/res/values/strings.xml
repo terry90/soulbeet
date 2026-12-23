@@ -1025,6 +1025,7 @@
     <string name="errors_code_backend_not_configured">The download backend is not configured.</string>
     <string name="errors_code_backend_response_unreadable">The download backend returned an unexpected response.</string>
     <string name="errors_code_backend_unreachable">Could not reach the download backend.</string>
+    <string name="errors_code_delete_failed">Could not remove the file from disk.</string>
     <string name="errors_code_enqueue_failed">Could not queue the download with the backend.</string>
     <string name="errors_code_expired_handle">This reference has expired. Start the action again.</string>
     <string name="errors_code_folder_required">Set up a music library folder first.</string>
@@ -1495,6 +1496,11 @@
     <string name="share_recipients_failed">Could not load recipients</string>
     <string name="share_target_label">Import to Soulbeet</string>
     <string name="share_title_album">Share Album</string>
+    <string name="undo_delete_failed">Couldn’t delete “%1$s”: %2$s</string>
+    <plurals name="undo_deletes_failed">
+        <item quantity="one">Couldn’t delete %1$d song: %2$s</item>
+        <item quantity="other">Couldn’t delete %1$d songs: %2$s</item>
+    </plurals>
     <string name="undo_deleting">Deleting “%1$s” from Library</string>
     <string name="undo_dropped">Dropped “%1$s”</string>
     <string name="undo_hiding">Hiding “%1$s” from your mixes</string>

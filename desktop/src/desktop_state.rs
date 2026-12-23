@@ -7099,19 +7099,7 @@ impl DesktopStudio {
         let Some(core) = self.core.peek().clone() else {
             return;
         };
-        let pending = core.outbox().pending_count().await.unwrap_or(0);
-        let dead = core
-            .outbox()
-            .dead_lettered()
-            .await
-            .map(|v| v.len())
-            .unwrap_or(0);
-        if !self.is_current_core(&core) {
-            return;
-        }
-        let mut st = self.sync_status.write();
-        st.pending_outbox_count = pending;
-        st.dead_letter_count = dead;
+        hearts::count_changes(&core, self.sync_status, || self.is_current_core(&core)).await;
     }
 
     pub async fn refresh_cache_and_playlists(&mut self) {
@@ -10358,7 +10346,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     use_effect(move || {
         // Written after every attempt to send the queued changes.
         if studio.sync_status.read().dead_letter_count > 0 {
-            studio.show_refused_hearts(player_ctx);
+            studio.show_refused_changes(player_ctx);
         }
     });
 

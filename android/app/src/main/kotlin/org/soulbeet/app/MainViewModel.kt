@@ -6713,19 +6713,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         showNotice(context.getString(text, title, context.getString(reason)), isError = true)
     }
 
-    /** Turns back the hearts that the server refused since the last time, and says why. */
-    private suspend fun showRefusedHearts(core: CoreClient): Boolean {
-        val refused = withContext(ioDispatcher) {
-            runCatching { core.takeRefusedHearts() }.getOrDefault(emptyList())
+    /** Turns back what the server refused since the last time, and says why. */
+    private suspend fun showRefusedChanges(core: CoreClient): Boolean {
+        val (hearts, deletions) = withContext(ioDispatcher) {
+            runCatching { core.takeRefusedHearts() }.getOrDefault(emptyList()) to
+                runCatching { core.takeRefusedDeletions() }.getOrDefault(emptyList())
         }
-        for (heart in refused) {
+        for (heart in hearts) {
             if (!heartPresses.waitsFor(heart.songId)) {
                 _uiState.update { showHeart(it, heart.songId, !heart.starred) }
                 showHeartInPlayer(heart.songId, !heart.starred)
             }
         }
-        heartsBackText(LocalizedContext.wrapSaved(appContext), refused)?.let { showNotice(it, isError = true) }
-        return refused.isNotEmpty()
+        val context = LocalizedContext.wrapSaved(appContext)
+        val told = listOfNotNull(undeletedText(context, deletions), heartsBackText(context, hearts))
+        if (told.isNotEmpty()) showNotice(told.joinToString(" "), isError = true)
+        return hearts.isNotEmpty() || deletions.isNotEmpty()
     }
 
     private fun setFavoritesOutdated(outdated: Boolean) =
@@ -7109,13 +7112,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         runCatching { activePinJob.join() }
                     }
                 }
-                // For DropDiscovery, OutboxMutation.Drop deletes local track/sonic/offline rows
-                // while keeping the discovery_tracks 'removed' tombstone so sync cannot resurrect it.
-                if (action.mode == PendingDropMode.DeleteFromLibrary) {
-                    withContext(ioDispatcher) {
-                        runCatching { core.deleteTracksLocal(listOf(action.trackId)) }
-                    }
-                }
+                // OutboxMutation.Drop has deleted the song here. Once more would also take away one
+                // that the server refused to delete in the meantime.
                 _uiState.update { state ->
                     state.copy(
                         libraryTracks = state.libraryTracks.filterNot { it.id == action.trackId },
@@ -10379,7 +10377,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val gen = librarySnapshotGen.incrementAndGet()
         val hidden = hiddenTriageIds.value
         heartPresses.beginRead()
-        showRefusedHearts(core)
+        showRefusedChanges(core)
 
         withContext(ioDispatcher) {
             val playlists = runCatching { core.listPlaylists() }.getOrDefault(emptyList())
@@ -10806,7 +10804,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val outbox = runCatching { core.outboxSummary() }.getOrNull()
             _uiState.update { it.copy(cacheStats = cacheStats, outboxSummary = outbox) }
         }
-        if (showRefusedHearts(core)) refreshLibrarySnapshot()
+        if (showRefusedChanges(core)) refreshLibrarySnapshot()
     }
 
     private suspend fun pushWeatherCoordinatesToCore(

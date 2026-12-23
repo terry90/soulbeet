@@ -284,6 +284,10 @@ mod tests {
             ("later_in_400_seconds", limit),
             ("final", gone.clone()),
             ("final_with_400_seconds", gone.with_retry_after(400)),
+            (
+                "not_deleted",
+                crate::core::delete_guard::delete_failed(&std::io::Error::from_raw_os_error(30)),
+            ),
         ] {
             let answer = (&&&ServerFnDecoder::<Result<(), ServerFnError>>::new())
                 .make_axum_error(Err(failure_error(failure)));

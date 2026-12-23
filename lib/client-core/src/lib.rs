@@ -5,6 +5,7 @@ pub mod cache;
 mod collections;
 pub mod connect;
 pub mod db;
+mod deletions;
 mod discovery_play;
 pub mod endless;
 pub mod error;
@@ -30,6 +31,7 @@ pub mod transfers;
 pub use crate::endless::{EndlessEngine, EndlessSettings, EndlessState, EndlessSync};
 pub use crate::ffi::FfiDiscoveryHistory as DiscoveryHistory;
 pub use crate::ffi::FfiDiscoveryPlay as DiscoveryPlay;
+pub use crate::deletions::{DeletionRefusal, RefusedDeletion};
 pub use crate::hearts::{HeartRefusal, RefusedHeart};
 pub use crate::mixes::{
     FfiDiscoveryMix as DiscoveryMix, FfiDiscoveryMixSettings as DiscoveryMixSettings,
@@ -930,6 +932,11 @@ impl SoulbeetCore {
     /// The hearts that went back since the last call, each told once.
     pub async fn take_refused_hearts(&self) -> CoreResult<Vec<RefusedHeart>> {
         hearts::take_refused(&self.pool).await
+    }
+
+    /// The songs the server did not delete, each told once. They are in the library again.
+    pub async fn take_refused_deletions(&self) -> CoreResult<Vec<RefusedDeletion>> {
+        deletions::take_refused(&self.pool).await
     }
 
     /// Takes a song out of the favorites here and tells the server once Undo is over, see

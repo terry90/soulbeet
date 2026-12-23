@@ -1,6 +1,6 @@
 use super::hearts::{answer, heart, no_pause, press, reopened, synced};
 use super::*;
-use client_core::HeartRefusal;
+use client_core::{DeletionRefusal, HeartRefusal, RefusedDeletion};
 
 /// An answer as Soulbeet sends it. A test of the server keeps the file true.
 fn real(name: &str) -> Option<(u16, String)> {
@@ -108,7 +108,6 @@ async fn a_confirmed_deletion_is_never_sent_at_a_later_start() {
         drop_song(&core, "s3", true).await;
         core.drain_outbox().await.unwrap();
         assert_eq!(kept(&core).await, ["s1", "s2", "s3"], "{said}");
-        assert!(get_track(core.pool(), "s3").await.unwrap().is_none());
 
         // A change of the connection opens the store again while the app runs.
         drop(core);
@@ -136,4 +135,122 @@ async fn a_confirmed_deletion_is_never_sent_at_a_later_start() {
         let back = get_track(core.pool(), "s3").await.unwrap();
         assert!(back.is_some(), "{said}: the song that stays is shown again");
     }
+}
+
+/// A server whose songs can be read one by one.
+async fn with_single_songs(state: &Arc<StubState>, dir: &TempDir) -> SoulbeetCore {
+    async fn song(Query(q): Query<HashMap<String, String>>) -> Json<Value> {
+        Json(json!({ "subsonic-response": { "status": "ok", "song": {
+            "id": q["id"], "title": "Still here", "artist": "Daft Punk", "duration": 200,
+        } } }))
+    }
+    start_stub_server_with_routes(
+        state.clone(),
+        Router::new().route("/rest/getSong", get(song)),
+    )
+    .await;
+    let core = reopened(state, dir).await;
+    core.sync_now(true).await.unwrap();
+    core
+}
+
+#[tokio::test]
+async fn a_song_the_server_cannot_delete_comes_back_at_once_and_is_not_tried_again() {
+    for (said, reason) in [
+        ("not_deleted", DeletionRefusal::NotRemoved),
+        ("final", DeletionRefusal::Gone),
+    ] {
+        let state = Arc::new(StubState::default());
+        let dir = TempDir::new().unwrap();
+        let core = with_single_songs(&state, &dir).await;
+        let title = get_track(core.pool(), "s2").await.unwrap().unwrap().title;
+        answer(&state, real(said)).await;
+        drop_song(&core, "s2", true).await;
+        assert!(get_track(core.pool(), "s2").await.unwrap().is_none());
+        let report = core.drain_outbox().await.unwrap();
+        assert_eq!((report.failed, report.remaining), (1, 0), "{said}");
+        assert!(
+            get_track(core.pool(), "s2").await.unwrap().is_some(),
+            "{said}"
+        );
+
+        answer(&state, None).await;
+        core.retry_dead_letters().await.unwrap();
+        no_pause(&core).await;
+        core.drain_outbox().await.unwrap();
+        core.sync_now(false).await.unwrap();
+        assert!(state.curation_log.lock().await.is_empty(), "{said}");
+        assert_eq!(
+            core.take_refused_deletions().await.unwrap(),
+            [RefusedDeletion {
+                song_id: "s2".into(),
+                title,
+                reason,
+            }]
+        );
+        assert!(core.take_refused_deletions().await.unwrap().is_empty());
+        assert!(
+            kept(&core).await.is_empty(),
+            "{said}: told is no failure any more"
+        );
+        assert!(
+            get_track(core.pool(), "s2").await.unwrap().is_some(),
+            "{said}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_drop_out_of_discovery_still_waits_when_the_file_cannot_be_removed() {
+    let state = Arc::new(StubState::default());
+    let dir = TempDir::new().unwrap();
+    let core = synced(&state, &dir).await;
+    answer(&state, real("not_deleted")).await;
+    drop_song(&core, "s2", false).await;
+    let report = core.drain_outbox().await.unwrap();
+    assert_eq!((report.failed, report.remaining), (1, 1));
+    assert!(core.take_refused_deletions().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_start_that_failed_does_not_let_an_old_deletion_go_out() {
+    let state = Arc::new(StubState::default());
+    let dir = TempDir::new().unwrap();
+    let core = synced(&state, &dir).await;
+    answer(&state, real("later")).await;
+    drop_song(&core, "s2", true).await;
+    // The next start of the app, on a disk that is full.
+    let next_start = TempDir::new().unwrap();
+    let store = next_start.path().join("client.db");
+    sqlx::query("VACUUM INTO ?")
+        .bind(store.to_str().unwrap())
+        .execute(core.pool())
+        .await
+        .unwrap();
+    drop(core);
+    let disk = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&store)
+            .collation("auto_name", str::cmp),
+    )
+    .await
+    .unwrap();
+    sqlx::query("CREATE TRIGGER full_disk BEFORE DELETE ON mutation_outbox BEGIN SELECT RAISE(ABORT, 'full'); END")
+        .execute(&disk)
+        .await
+        .unwrap();
+    answer(&state, None).await;
+    let base_url = state.base_url.lock().await.clone();
+    let start = || SoulbeetCore::init(test_config(&next_start, Some(base_url.clone()), 10_000_000));
+    assert!(start().await.is_err());
+    sqlx::query("DROP TRIGGER full_disk")
+        .execute(&disk)
+        .await
+        .unwrap();
+    disk.close().await;
+    let core = start().await.unwrap();
+    assert!(kept(&core).await.is_empty());
+    no_pause(&core).await;
+    core.drain_outbox().await.unwrap();
+    assert!(state.curation_log.lock().await.is_empty());
 }

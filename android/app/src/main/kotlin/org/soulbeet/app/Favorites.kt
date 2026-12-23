@@ -4,7 +4,9 @@ import android.content.Context
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.soulbeet.core.DeletionRefusal
 import org.soulbeet.core.HeartRefusal
+import org.soulbeet.core.RefusedDeletion
 import org.soulbeet.core.RefusedHeart
 
 /** What is known about the favorites beside the songs. */
@@ -101,6 +103,25 @@ internal fun heartsBackText(context: Context, hearts: List<RefusedHeart>): Strin
     }
     val text = if (first.starred) R.string.player_heart_add_failed else R.string.player_heart_remove_failed
     return context.getString(text, first.title, reason)
+}
+
+/** One notice for all [songs] that were not deleted at the same time. */
+internal fun undeletedText(context: Context, songs: List<RefusedDeletion>): String? {
+    val first = songs.firstOrNull() ?: return null
+    val reason = context.getString(
+        when {
+            songs.any { it.reason != first.reason } -> R.string.player_heart_reason_refused
+            first.reason == DeletionRefusal.NOT_REMOVED -> R.string.errors_code_delete_failed
+            first.reason == DeletionRefusal.REFUSED -> R.string.player_heart_reason_refused
+            first.reason == DeletionRefusal.UNSENT -> R.string.player_heart_reason_unsent
+            songs.size > 1 -> R.string.player_hearts_reason_gone
+            else -> R.string.player_heart_reason_gone
+        },
+    )
+    if (songs.size > 1) {
+        return context.resources.getQuantityString(R.plurals.undo_deletes_failed, songs.size, songs.size, reason)
+    }
+    return context.getString(R.string.undo_delete_failed, first.title, reason)
 }
 
 /** A heart keeps a song of Discovery. */

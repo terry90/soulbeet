@@ -358,6 +358,7 @@ open class FakeCoreClient : CoreClient {
     override suspend fun hasSynced(): Boolean = true
     override suspend fun hasMusicServer(): Boolean = true
     override suspend fun takeRefusedHearts(): List<org.soulbeet.core.RefusedHeart> = emptyList()
+    override suspend fun takeRefusedDeletions(): List<org.soulbeet.core.RefusedDeletion> = emptyList()
     override suspend fun takeHeartOffWithUndo(songId: String) = Unit
     override suspend fun sendHeart(songId: String) = Unit
     override suspend fun isHeartAhead(songId: String): Boolean = false

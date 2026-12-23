@@ -4,15 +4,16 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use client_core::{HeartRefusal, RefusedHeart, SoulbeetCore};
+use client_core::error::CoreResult;
+use client_core::{DeletionRefusal, HeartRefusal, RefusedDeletion, RefusedHeart, SoulbeetCore};
 use dioxus::prelude::*;
 use ui::{
     heart_undo_key, hearts_back_text, HeartBack, HeartReason, PendingDropItem, PlayerContext,
-    PlayerTrack, Translator,
+    PlayerTrack, Removal, Translator,
 };
 
 use super::silent_sync::sync_silently;
-use super::{spawn_studio_task, AccountTasks, DesktopStudio};
+use super::{spawn_studio_task, AccountTasks, DesktopStudio, SyncUiStatus};
 
 /// Hearts pressed since the sign-in. With those that a read of the favorites does not have yet, a
 /// list is right without reading all of them again.
@@ -123,6 +124,60 @@ pub(super) fn unsaved_text(track: &PlayerTrack, starred: bool, t: Translator) ->
         reason: HeartReason::Unsaved,
     };
     hearts_back_text(t, &[back]).unwrap_or_default()
+}
+
+/// One notice for all songs that were not deleted at the same time.
+fn undeleted_text(t: Translator, songs: &[RefusedDeletion]) -> Option<String> {
+    let first = songs.first()?;
+    let is_common = songs.iter().all(|song| song.reason == first.reason);
+    let reason = match first.reason {
+        _ if !is_common => t.player_heart_reason_refused(),
+        DeletionRefusal::NotRemoved => t.errors_code_delete_failed(),
+        DeletionRefusal::Gone if songs.len() > 1 => t.player_hearts_reason_gone(),
+        DeletionRefusal::Gone => t.player_heart_reason_gone(),
+        DeletionRefusal::Refused => t.player_heart_reason_refused(),
+        DeletionRefusal::Unsent => t.player_heart_reason_unsent(),
+    };
+    Some(match songs {
+        [song] => Removal::Delete.failure(t, &song.title, reason),
+        _ => t.undo_deletes_failed(songs.len() as u64, reason),
+    })
+}
+
+/// Shows how many changes wait and how many failed.
+pub(super) async fn count_changes(
+    core: &SoulbeetCore,
+    mut status: Signal<SyncUiStatus>,
+    current: impl Fn() -> bool,
+) {
+    let waiting = core.outbox().pending_count().await.unwrap_or(0);
+    let failed = core
+        .outbox()
+        .dead_lettered()
+        .await
+        .map_or(0, |rows| rows.len());
+    let shown = status.peek();
+    let is_new = (shown.pending_outbox_count, shown.dead_letter_count) != (waiting, failed);
+    drop(shown);
+    if is_new && current() {
+        let mut status = status.write();
+        status.pending_outbox_count = waiting;
+        status.dead_letter_count = failed;
+    }
+}
+
+/// What went back since the last look. The listener hears of it now, so it counts as failed no more.
+async fn take_refused(
+    core: &SoulbeetCore,
+    status: Signal<SyncUiStatus>,
+    current: impl Fn() -> bool,
+) -> CoreResult<(Vec<RefusedHeart>, Vec<RefusedDeletion>)> {
+    let refused = (
+        core.take_refused_hearts().await?,
+        core.take_refused_deletions().await?,
+    );
+    count_changes(core, status, current).await;
+    Ok(refused)
 }
 
 impl DesktopStudio {
@@ -237,33 +292,37 @@ impl DesktopStudio {
         self.push_mini_snapshot(player);
     }
 
-    /// The queue of changes has put the songs back already, this shows it.
-    pub(super) fn show_refused_hearts(&self, player: PlayerContext) {
+    /// The queue of changes has put the songs back already, this shows it and says why.
+    pub(super) fn show_refused_changes(&self, player: PlayerContext) {
         let Some(core) = self.core.peek().clone() else {
             return;
         };
         let mut studio = *self;
         spawn(async move {
-            let refused = match core.take_refused_hearts().await {
+            let current = || studio.is_current_core(&core);
+            let taken = take_refused(&core, studio.sync_status, current).await;
+            let (hearts, deletions) = match taken {
                 Ok(refused) => refused,
                 Err(err) => {
-                    tracing::warn!("Could not read which favorites were refused: {err}");
+                    tracing::warn!("Could not read which changes were refused: {err}");
                     return;
                 }
             };
             if !studio.is_current_core(&core) {
                 return;
             }
-            let back: Vec<HeartBack> = refused.iter().map(back).collect();
-            let Some(text) = hearts_back_text(studio.settings_translator(), &back) else {
-                return;
-            };
-            for heart in &refused {
+            for heart in &hearts {
                 studio.show_heart(player, &heart.song_id, !heart.starred);
                 studio.pressed_hearts.write().forget(&heart.song_id);
             }
-            studio.notices.show(text);
-            studio.bump_library();
+            let back: Vec<HeartBack> = hearts.iter().map(back).collect();
+            let t = studio.settings_translator();
+            let told = [undeleted_text(t, &deletions), hearts_back_text(t, &back)];
+            let told: Vec<String> = told.into_iter().flatten().collect();
+            if !told.is_empty() {
+                studio.notices.show(told.join(" "));
+                studio.bump_library();
+            }
         });
     }
 
@@ -297,6 +356,7 @@ pub(super) async fn is_older(core: &Arc<SoulbeetCore>, song: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use client_core::models::{CachePolicy, ClientConfig, DevicePlatform};
     use ui::Locale;
 
     fn song(id: &str) -> PlayerTrack {
@@ -346,6 +406,70 @@ mod tests {
         assert_eq!(ids(&hearts.over(&read, began)), "b");
         // Put on again elsewhere since: what a later read says holds.
         assert_eq!(ids(&hearts.over(&read, hearts.now())), "ab");
+    }
+
+    #[tokio::test]
+    async fn a_change_the_listener_was_told_of_is_counted_as_failed_no_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = SoulbeetCore::init(ClientConfig {
+            db_path: dir.path().join("client.db"),
+            cache_dir: dir.path().join("audio"),
+            cover_art_dir: dir.path().join("covers"),
+            soulbeet_base_url: None,
+            soulbeet_auth: None,
+            navidrome: None,
+            device_id: "desktop-1".into(),
+            device_name: "Desktop".into(),
+            platform: DevicePlatform::Desktop,
+            offline_only: false,
+            cache_policy: CachePolicy::default(),
+        })
+        .await
+        .unwrap();
+        sqlx::raw_sql(
+            r#"INSERT INTO tracks (id, title, artist_name, album_name, duration_secs, updated_at)
+               VALUES ('s1', 'One', 'A', 'B', 200, 1);
+               INSERT INTO mutation_outbox (idempotency_key, kind, song_id, payload_json, created_at, dead_letter)
+               VALUES ('a', 'star', 's1', '{"starred":true,"refused":"gone"}', 1, 1),
+                      ('b', 'drop', 's2', '{"confirm_delete":true,"title":"Two","refused":"not_removed"}', 1, 1),
+                      ('c', 'rate', 's3', '{"kind":"rate","song_id":"s3","rating":4}', 1, 1)"#,
+        )
+        .execute(core.pool())
+        .await
+        .unwrap();
+        let dom = VirtualDom::new(|| rsx! {});
+        let status = dom.in_scope(ScopeId::ROOT, || Signal::new(SyncUiStatus::default()));
+        let failed = || status.peek().dead_letter_count;
+        count_changes(&core, status, || true).await;
+        assert_eq!(failed(), 3);
+
+        let (hearts, deletions) = take_refused(&core, status, || true).await.unwrap();
+        assert_eq!((hearts.len(), deletions.len()), (1, 1));
+        assert_eq!(failed(), 1, "the rating failed and nobody was told");
+    }
+
+    #[test]
+    fn a_song_that_was_not_deleted_is_named_with_the_reason() {
+        let song = |title: &str, reason| RefusedDeletion {
+            song_id: title.into(),
+            title: title.into(),
+            reason,
+        };
+        let text = |songs: &[RefusedDeletion]| undeleted_text(Translator(Locale::En), songs);
+        let kept = song("Night Drive", DeletionRefusal::NotRemoved);
+        assert_eq!(
+            text(std::slice::from_ref(&kept)).unwrap(),
+            "Couldn’t delete “Night Drive”: Could not remove the file from disk."
+        );
+        assert_eq!(
+            text(&[kept.clone(), kept.clone()]).unwrap(),
+            "Couldn’t delete 2 songs: Could not remove the file from disk."
+        );
+        assert_eq!(
+            text(&[kept, song("Wisteria", DeletionRefusal::Unsent)]).unwrap(),
+            "Couldn’t delete 2 songs: Your server didn’t accept the change."
+        );
+        assert_eq!(text(&[]), None);
     }
 
     #[test]

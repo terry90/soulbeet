@@ -35,6 +35,10 @@
   "undo.restored": "„{title}“ wiederhergestellt",
   "undo.drop_failed": "„{title}“ konnte nicht verworfen werden: {error}",
   "undo.delete_failed": "„{title}“ konnte nicht gelöscht werden: {error}",
+  "undo.deletes_failed": {
+    "one": "{count} Titel konnte nicht gelöscht werden: {error}",
+    "other": "{count} Titel konnten nicht gelöscht werden: {error}"
+  },
   "undo.hide_failed": "„{title}“ konnte nicht ausgeblendet werden: {error}",
   "undo.drop_waiting": "„{title}“ wird verworfen, sobald dein Server wieder antwortet.",
   "modal.ok": "OK",

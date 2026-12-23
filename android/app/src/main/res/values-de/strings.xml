@@ -1025,6 +1025,7 @@
     <string name="errors_code_backend_not_configured">Das Download-Backend ist nicht konfiguriert.</string>
     <string name="errors_code_backend_response_unreadable">Das Download-Backend hat eine unerwartete Antwort geliefert.</string>
     <string name="errors_code_backend_unreachable">Das Download-Backend ist nicht erreichbar.</string>
+    <string name="errors_code_delete_failed">Die Datei konnte nicht von der Festplatte gelöscht werden.</string>
     <string name="errors_code_enqueue_failed">Der Download konnte nicht in die Warteschlange gestellt werden.</string>
     <string name="errors_code_expired_handle">Diese Referenz ist abgelaufen. Starte die Aktion erneut.</string>
     <string name="errors_code_folder_required">Richte zuerst einen Musikbibliotheksordner ein.</string>
@@ -1495,6 +1496,11 @@
     <string name="share_recipients_failed">Empfänger konnten nicht geladen werden</string>
     <string name="share_target_label">In Soulbeet importieren</string>
     <string name="share_title_album">Album teilen</string>
+    <string name="undo_delete_failed">„%1$s“ konnte nicht gelöscht werden: %2$s</string>
+    <plurals name="undo_deletes_failed">
+        <item quantity="one">%1$d Titel konnte nicht gelöscht werden: %2$s</item>
+        <item quantity="other">%1$d Titel konnten nicht gelöscht werden: %2$s</item>
+    </plurals>
     <string name="undo_deleting">„%1$s“ wird aus der Mediathek gelöscht</string>
     <string name="undo_dropped">„%1$s“ verworfen</string>
     <string name="undo_hiding">„%1$s“ wird aus deinen Mixen ausgeblendet</string>

@@ -35,6 +35,12 @@
   "undo.restored": "Трек «{title}» возвращён",
   "undo.drop_failed": "Не удалось убрать «{title}»: {error}",
   "undo.delete_failed": "Не удалось удалить «{title}»: {error}",
+  "undo.deletes_failed": {
+    "one": "Не удалось удалить {count} трек: {error}",
+    "few": "Не удалось удалить {count} трека: {error}",
+    "many": "Не удалось удалить {count} треков: {error}",
+    "other": "Не удалось удалить {count} трека: {error}"
+  },
   "undo.hide_failed": "Не удалось скрыть «{title}»: {error}",
   "undo.drop_waiting": "«{title}» будет убран, когда сервер снова ответит.",
   "modal.ok": "ОК",

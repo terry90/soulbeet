@@ -341,6 +341,7 @@ async fn a_heart_goes_back_only_when_soulbeet_refuses_it() {
         ),
         ("a proxy while Soulbeet restarts", proxy(404), None),
         ("a proxy without Soulbeet", proxy(502), None),
+        ("a tunnel without Soulbeet", proxy(530), None),
         ("signed out", proxy(401), None),
     ] {
         let state = Arc::new(StubState::default());
@@ -371,6 +372,24 @@ async fn changes_wait_as_long_as_the_server_is_away() {
     let dir = TempDir::new().unwrap();
     let core = synced(&state, &dir).await;
     let live = state.base_url.lock().await.clone();
+    // What a proxy or a tunnel says while Soulbeet is off is no answer.
+    press(&core, "s1", true).await;
+    for status in [500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 530] {
+        answer(
+            &state,
+            Some((status, format!("<html>error code: {status}</html>"))),
+        )
+        .await;
+        no_pause(&core).await;
+        let report = core.drain_outbox().await.unwrap();
+        assert_eq!((report.replayed, report.remaining), (0, 1), "{status}");
+        assert_eq!(
+            core.pending_outbox().await.unwrap()[0].attempts,
+            0,
+            "{status}"
+        );
+    }
+    answer(&state, None).await;
     drop(core);
     let nobody = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let away = format!("http://{}", nobody.local_addr().unwrap());
@@ -428,6 +447,68 @@ async fn changes_wait_as_long_as_the_server_is_away() {
     sent.sort();
     assert_eq!(sent, ["keep:s3", "rate:s2:4", "star:s1:true"]);
     assert!(core.pending_outbox().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn one_answer_after_a_lost_connection_costs_one_try() {
+    let state = Arc::new(StubState::default());
+    let dir = TempDir::new().unwrap();
+    let core = synced(&state, &dir).await;
+    let busy = json!({ "message": "database is locked", "code": 500 }).to_string();
+    answer(&state, Some((503, String::new()))).await;
+    press(&core, "s1", true).await;
+    core.drain_outbox().await.unwrap();
+    answer(&state, Some((500, busy))).await;
+    no_pause(&core).await;
+    let report = core.drain_outbox().await.unwrap();
+    assert_eq!((report.failed, report.remaining), (1, 1));
+    assert_eq!(core.pending_outbox().await.unwrap()[0].attempts, 1);
+    assert!(core.take_refused_hearts().await.unwrap().is_empty());
+    assert!(heart(&core, "s1").await.0);
+}
+
+#[tokio::test]
+async fn plays_that_wait_for_the_music_server_hold_back_no_heart() {
+    let dir = TempDir::new().unwrap();
+    let (state, core) = restored_outbox(&dir).await;
+    let live = state.base_url.lock().await.clone();
+    let signed_in = SoulbeetAuth::SessionCookie("test-token".into());
+    seed_confirmed_library(&core, &live, signed_in, &["s3"]).await;
+    let nobody = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let away = format!("http://{}", nobody.local_addr().unwrap());
+    drop(nobody);
+    let mut music = test_config(&dir, Some(away), 10_000_000).navidrome.unwrap();
+    core.set_navidrome_credentials(music.clone()).await;
+    for song in ["s1", "s2"] {
+        core.enqueue_mutation(queued_play(song)).await.unwrap();
+    }
+    press(&core, "s3", true).await;
+    let report = core.drain_outbox().await.unwrap();
+    assert_eq!((report.replayed, report.remaining), (1, 2));
+    assert_eq!(*state.curation_log.lock().await, ["star:s3:true"]);
+
+    // What Soulbeet answers says nothing about the music server.
+    let tries = || async {
+        let rows = core.pending_outbox().await.unwrap();
+        let plays = rows.iter().filter(|row| row.kind == "scrobble");
+        plays
+            .map(|row| {
+                serde_json::from_str::<Value>(&row.payload_json).unwrap()["unreached"].clone()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(tries().await, [json!(1), json!(1)]);
+    press(&core, "s3", false).await;
+    assert_eq!(core.drain_outbox().await.unwrap().replayed, 1);
+    assert_eq!(tries().await, [json!(1), json!(1)]);
+
+    // The music server is back.
+    music.base_url = live;
+    core.set_navidrome_credentials(music).await;
+    core.send_waiting().await.unwrap();
+    let mut sent = state.curation_log.lock().await.split_off(2);
+    sent.sort();
+    assert_eq!(sent, ["scrobble:s1", "scrobble:s2"]);
 }
 
 #[tokio::test]

@@ -74,5 +74,28 @@
       }
     },
     "message": "error running server function: At most 100 tracks a day can be deleted through connected apps, and 50 were deleted in the last 24 hours. 1 more can be deleted from 2025-10-09 09:00:00 UTC. (details: Some(\n    Object {\n        \"cause\": Null,\n        \"code\": String(\"delete_daily_limit\"),\n        \"message\": String(\"At most 100 tracks a day can be deleted through connected apps, and 50 were deleted in the last 24 hours. 1 more can be deleted from 2025-10-09 09:00:00 UTC.\"),\n        \"retry\": String(\"same_source_later\"),\n        \"retry_after_seconds\": Number(400),\n        \"stage\": String(\"delete\"),\n        \"user_action\": Null,\n    },\n))"
+  },
+  "not_deleted": {
+    "code": 409,
+    "data": {
+      "ServerError": {
+        "code": 409,
+        "details": {
+          "cause": {
+            "raw": "Read-only file system (os error 30)",
+            "service": "filesystem",
+            "status": null
+          },
+          "code": "delete_failed",
+          "message": "Could not delete the file",
+          "retry": "same_source_later",
+          "retry_after_seconds": null,
+          "stage": "delete",
+          "user_action": null
+        },
+        "message": "Could not delete the file"
+      }
+    },
+    "message": "error running server function: Could not delete the file (details: Some(\n    Object {\n        \"cause\": Object {\n            \"raw\": String(\"Read-only file system (os error 30)\"),\n            \"service\": String(\"filesystem\"),\n            \"status\": Null,\n        },\n        \"code\": String(\"delete_failed\"),\n        \"message\": String(\"Could not delete the file\"),\n        \"retry\": String(\"same_source_later\"),\n        \"retry_after_seconds\": Null,\n        \"stage\": String(\"delete\"),\n        \"user_action\": Null,\n    },\n))"
   }
 }

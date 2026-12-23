@@ -164,9 +164,9 @@ class DropCleanupViewModelTest {
             ),
             core.enqueuedMutations,
         )
-        // DropDiscovery delegates local deletion to OutboxMutation.Drop to preserve the 'removed'
-        // tombstone, whereas DeleteFromLibrary also calls deleteTracksLocal immediately.
-        assertEquals(listOf("lib-song-2"), core.deletedTrackIds)
+        // OutboxMutation.Drop deletes the song here, too. A second time could hit one that the
+        // server refused to delete and that is back.
+        assertEquals(emptyList<String>(), core.deletedTrackIds)
     }
 
     @Test

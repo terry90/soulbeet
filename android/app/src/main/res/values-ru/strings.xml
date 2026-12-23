@@ -1077,6 +1077,7 @@
     <string name="errors_code_backend_not_configured">Источник загрузок не настроен.</string>
     <string name="errors_code_backend_response_unreadable">Источник загрузок вернул неожиданный ответ.</string>
     <string name="errors_code_backend_unreachable">Не удалось подключиться к источнику загрузок.</string>
+    <string name="errors_code_delete_failed">Не удалось удалить файл с диска.</string>
     <string name="errors_code_enqueue_failed">Не удалось поставить загрузку в очередь.</string>
     <string name="errors_code_expired_handle">Срок действия ссылки истёк. Повторите действие.</string>
     <string name="errors_code_folder_required">Сначала настройте папку медиатеки.</string>
@@ -1637,6 +1638,13 @@
     <string name="share_recipients_failed">Не удалось загрузить получателей</string>
     <string name="share_target_label">Импорт в Soulbeet</string>
     <string name="share_title_album">Поделиться альбомом</string>
+    <string name="undo_delete_failed">Не удалось удалить «%1$s»: %2$s</string>
+    <plurals name="undo_deletes_failed">
+        <item quantity="one">Не удалось удалить %1$d трек: %2$s</item>
+        <item quantity="few">Не удалось удалить %1$d трека: %2$s</item>
+        <item quantity="many">Не удалось удалить %1$d треков: %2$s</item>
+        <item quantity="other">Не удалось удалить %1$d трека: %2$s</item>
+    </plurals>
     <string name="undo_deleting">Удаление «%1$s» из медиатеки</string>
     <string name="undo_dropped">Трек «%1$s» убран</string>
     <string name="undo_hiding">Скрытие «%1$s» из ваших миксов</string>

@@ -36,6 +36,7 @@ import org.soulbeet.app.data.PendingDropAction
 import org.soulbeet.app.data.PendingDropMode
 import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.UndoMessage
+import org.soulbeet.core.DeletionRefusal
 import org.soulbeet.core.FfiConnectCommand
 import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectState
@@ -46,6 +47,7 @@ import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.core.FfiPlaylist
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.core.HeartRefusal
+import org.soulbeet.core.RefusedDeletion
 import org.soulbeet.core.RefusedHeart
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
@@ -62,6 +64,7 @@ class FavoritesTest {
         var starred: suspend () -> List<FfiTrack> = { songs }
         var save: suspend () -> Unit = {}
         val refused = mutableListOf<RefusedHeart>()
+        val undeleted = mutableListOf<RefusedDeletion>()
         val sent: MutableList<String> = Collections.synchronizedList(mutableListOf())
         val commands = LinkedBlockingQueue<FfiConnectCommand.LoadQueue>()
         var reads = 0
@@ -88,6 +91,7 @@ class FavoritesTest {
             return stub.enqueueMutation(mutation)
         }
         override suspend fun takeRefusedHearts() = refused.toList().also { refused.clear() }
+        override suspend fun takeRefusedDeletions() = undeleted.toList().also { undeleted.clear() }
     }
 
     private val core = Core(ConnectRemoteControlTest.StubCoreClient(songs.associateBy { it.id }))
@@ -374,6 +378,24 @@ class FavoritesTest {
         assertEquals("long enough to read", said, vm.uiState.value.notice?.message)
         advanceTimeBy(200)
         assertNull(vm.uiState.value.notice)
+    }
+
+    @Test
+    fun aSongTheServerCouldNotDeleteIsBackWithTheReason() = runTest(dispatcher) {
+        core.starred = { songs.drop(1) }
+        val vm = viewModel()
+        assertEquals(listOf("b", "c"), vm.hearts)
+        fun kept(id: String, reason: DeletionRefusal) = RefusedDeletion(id, "Song $id", reason)
+        core.starred = { songs }
+        core.undeleted += kept("a", DeletionRefusal.NOT_REMOVED)
+        vm.refreshLibrarySnapshot()
+        assertEquals(listOf("a", "b", "c"), vm.hearts)
+        assertEquals("Couldn’t delete “Song a”: Could not remove the file from disk.", vm.uiState.value.notice?.message)
+        assertTrue(vm.uiState.value.notice?.isError == true)
+
+        core.undeleted += listOf(kept("a", DeletionRefusal.NOT_REMOVED), kept("b", DeletionRefusal.UNSENT))
+        vm.refreshLibrarySnapshot()
+        assertEquals("Couldn’t delete 2 songs: Your server didn’t accept the change.", vm.uiState.value.notice?.message)
     }
 
     @Test

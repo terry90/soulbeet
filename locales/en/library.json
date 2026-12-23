@@ -35,6 +35,10 @@
   "undo.restored": "Restored “{title}”",
   "undo.drop_failed": "Couldn’t drop “{title}”: {error}",
   "undo.delete_failed": "Couldn’t delete “{title}”: {error}",
+  "undo.deletes_failed": {
+    "one": "Couldn’t delete {count} song: {error}",
+    "other": "Couldn’t delete {count} songs: {error}"
+  },
   "undo.hide_failed": "Couldn’t hide “{title}”: {error}",
   "undo.drop_waiting": "“{title}” will be dropped when your server answers again.",
   "modal.ok": "OK",

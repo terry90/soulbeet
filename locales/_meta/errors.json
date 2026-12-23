@@ -105,6 +105,11 @@
     "context": "FailureCode::ExpiredHandle localized message",
     "android": "app"
   },
+  "errors.code.delete_failed": {
+    "slot": "error_detail",
+    "context": "FailureCode::DeleteFailed localized message",
+    "android": "app"
+  },
   "errors.code.permission_not_granted": {
     "slot": "error_detail",
     "context": "FailureCode::PermissionNotGranted localized message",

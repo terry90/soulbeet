@@ -3556,7 +3556,8 @@ async fn hardening_outbox_concurrency_dead_letter_retry_after_and_url_redaction(
                             )
                                 .into_response();
                         }
-                        (StatusCode::INTERNAL_SERVER_ERROR, "boom").into_response()
+                        let said = Json(json!({ "message": "boom", "code": 500 }));
+                        (StatusCode::INTERNAL_SERVER_ERROR, said).into_response()
                     }
                 }
             }),
