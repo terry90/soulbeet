@@ -882,6 +882,9 @@
   .-mb-16 {
     margin-bottom: calc(var(--spacing) * -16);
   }
+  .-mb-\[12px\] {
+    margin-bottom: calc(12px * -1);
+  }
   .-mb-\[14px\] {
     margin-bottom: calc(14px * -1);
   }
@@ -3833,6 +3836,9 @@
   .pt-\[16px\] {
     padding-top: 16px;
   }
+  .pt-\[20px\] {
+    padding-top: 20px;
+  }
   .pt-\[28px\] {
     padding-top: 28px;
   }
@@ -6280,6 +6286,17 @@
       overflow: visible;
     }
   }
+  @media (width < 389px) {
+    .max-\[389px\]\:hidden {
+      display: none;
+    }
+    .max-\[389px\]\:w-\[44px\] {
+      width: 44px;
+    }
+    .max-\[389px\]\:px-0 {
+      padding-inline: 0px;
+    }
+  }
   @media (width < 373px) {
     .max-\[373px\]\:hidden {
       display: none;
@@ -6297,8 +6314,14 @@
     .max-\[359px\]\:hidden {
       display: none;
     }
+    .max-\[359px\]\:w-\[44px\] {
+      width: 44px;
+    }
     .max-\[359px\]\:gap-\[6px\] {
       gap: 6px;
+    }
+    .max-\[359px\]\:px-0 {
+      padding-inline: 0px;
     }
     .max-\[359px\]\:text-\[13px\] {
       font-size: 13px;
@@ -6543,6 +6566,9 @@
     }
     .sm\:min-h-\[40px\] {
       min-height: 40px;
+    }
+    .sm\:min-h-\[76px\] {
+      min-height: 76px;
     }
     .sm\:w-0 {
       width: 0px;
@@ -6805,11 +6831,17 @@
     .sm\:px-\[12px\] {
       padding-inline: 12px;
     }
+    .sm\:py-\[16px\] {
+      padding-block: 16px;
+    }
     .sm\:py-\[32px\] {
       padding-block: 32px;
     }
     .sm\:pt-2 {
       padding-top: calc(var(--spacing) * 2);
+    }
+    .sm\:pt-\[16px\] {
+      padding-top: 16px;
     }
     .sm\:pr-0 {
       padding-right: 0px;
@@ -7461,9 +7493,50 @@
       display: inline-flex;
     }
   }
+  @container (width >= 440px) {
+    .\@min-\[440px\]\:flex-row {
+      flex-direction: row;
+    }
+    .\@min-\[440px\]\:items-center {
+      align-items: center;
+    }
+    .\@min-\[440px\]\:justify-between {
+      justify-content: space-between;
+    }
+    .\@min-\[440px\]\:gap-\[16px\] {
+      gap: 16px;
+    }
+    .\@min-\[440px\]\:self-center {
+      align-self: center;
+    }
+  }
   @container (width >= 480px) {
     .\@min-\[480px\]\:pointer-events-auto {
       pointer-events: auto;
+    }
+    .\@min-\[480px\]\:visible {
+      visibility: visible;
+    }
+    .\@min-\[480px\]\:absolute {
+      position: absolute;
+    }
+    .\@min-\[480px\]\:top-full {
+      top: 100%;
+    }
+    .\@min-\[480px\]\:left-0 {
+      left: 0px;
+    }
+    .\@min-\[480px\]\:col-start-2 {
+      grid-column-start: 2;
+    }
+    .\@min-\[480px\]\:col-start-3 {
+      grid-column-start: 3;
+    }
+    .\@min-\[480px\]\:row-start-1 {
+      grid-row-start: 1;
+    }
+    .\@min-\[480px\]\:-mt-\[12px\] {
+      margin-top: calc(12px * -1);
     }
     .\@min-\[480px\]\:mr-\[16px\] {
       margin-right: 16px;
@@ -7495,14 +7568,38 @@
     .\@min-\[480px\]\:w-\[32px\] {
       width: 32px;
     }
+    .\@min-\[480px\]\:w-max {
+      width: max-content;
+    }
     .\@min-\[480px\]\:min-w-\[32px\] {
       min-width: 32px;
     }
     .\@min-\[480px\]\:min-w-\[96px\] {
       min-width: 96px;
     }
+    .\@min-\[480px\]\:animate-none {
+      animation: none;
+    }
+    .\@min-\[480px\]\:grid-cols-\[minmax\(0\,1fr\)_auto_auto\] {
+      grid-template-columns: minmax(0,1fr) auto auto;
+    }
+    .\@min-\[480px\]\:flex-row {
+      flex-direction: row;
+    }
     .\@min-\[480px\]\:flex-nowrap {
       flex-wrap: nowrap;
+    }
+    .\@min-\[480px\]\:items-center {
+      align-items: center;
+    }
+    .\@min-\[480px\]\:justify-between {
+      justify-content: space-between;
+    }
+    .\@min-\[480px\]\:justify-items-end {
+      justify-items: end;
+    }
+    .\@min-\[480px\]\:gap-\[16px\] {
+      gap: 16px;
     }
     .\@min-\[480px\]\:truncate {
       overflow: hidden;
@@ -7795,6 +7892,16 @@
     .max-sm\:\[\&\>\*\]\:grow > * {
       flex-grow: 1;
     }
+  }
+  .\[\&\>\*\+\*\+\*\]\:border-t > * + * + * {
+    border-top-style: var(--tw-border-style);
+    border-top-width: 1px;
+  }
+  .\[\&\>\*\+\*\+\*\]\:border-beet-border-subtle > * + * + * {
+    border-color: var(--color-beet-border-subtle);
+  }
+  .\[\&\>\*\:nth-child\(2\)\]\:pt-\[12px\] > :nth-child(2) {
+    padding-top: 12px;
   }
   .\[\&\>\:last-child\:not\(\:only-child\)\]\:mb-4 > :last-child:not(:only-child) {
     margin-bottom: calc(var(--spacing) * 4);

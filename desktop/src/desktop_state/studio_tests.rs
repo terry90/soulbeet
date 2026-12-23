@@ -1402,3 +1402,47 @@ async fn songs_go_only_into_playlists_the_listener_owns() {
     assert!(app.html().contains("Mine"));
     assert!(!app.html().contains("Bob's Party"), "{}", app.html());
 }
+
+/// The playback choices of Settings, in the order they have on every player.
+#[tokio::test]
+async fn settings_say_what_counts_for_this_device_and_what_for_the_account() {
+    let mut app = App::with_page(two_playlists(), || {
+        rsx! { crate::views::settings::GeneralSettings { open: |_| {} } }
+    })
+    .await;
+    let known = |app: &mut App, sync| app.on_page(move |mut studio| studio.endless_sync.set(sync));
+    known(&mut app, EndlessSync::Current);
+    let html = app.html();
+    let places: Vec<_> = [
+        ">This device<",
+        ">Keep volume consistent<",
+        ">Your account<",
+        ">Keep playing when the queue ends<",
+        "aria-label=\"Queue and radio\"",
+        ">Music variety<",
+    ]
+    .map(|words| html.find(words).unwrap_or_else(|| panic!("{words}: {html}")))
+    .into();
+    assert!(places.is_sorted(), "{places:?}");
+    assert_eq!(html.matches("aria-label=\"Queue and radio\"").count(), 1);
+
+    // Turned off, the variety stays with its choice and takes no press.
+    app.click("Keep playing when the queue ends");
+    known(&mut app, EndlessSync::Current);
+    let html = app.html();
+    let variety = &html[html.find(">Music variety<").unwrap()..];
+    assert!(variety.contains("aria-disabled=\"true\"") && variety.contains("aria-checked=\"true\""), "{variety}");
+
+    // A choice that differs elsewhere is asked for where the variety was, which keeps its room.
+    known(&mut app, EndlessSync::Conflict);
+    let html = app.html();
+    assert!(html.contains("Keep mine") && html.contains(">Music variety<"), "{html}");
+    known(&mut app, EndlessSync::Failed);
+    let html = app.html();
+    assert!(html.contains("Couldn’t sync queue settings.") && html.contains("Retry"), "{html}");
+
+    // Without a Soulbeet server there is no account these choices could follow.
+    app.on_page(|mut studio| studio.server.write().base_url = None);
+    let html = app.html();
+    assert!(html.contains(">Keep playing when the queue ends<") && !html.contains("Your account"), "{html}");
+}

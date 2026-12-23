@@ -70,6 +70,11 @@ impl From<&User> for UserSummary {
     }
 }
 
+/// What the server says when it refuses a change of an account, for clients that say it in the
+/// listener's language.
+pub const LAST_ADMIN: &str = "Soulbeet needs at least one admin";
+pub const OWN_ACCOUNT: &str = "You cannot delete the account you are signed in with";
+
 #[cfg(feature = "server")]
 #[derive(Debug, Clone, PartialEq)]
 pub enum UserChangeError {
@@ -86,7 +91,7 @@ impl fmt::Display for UserChangeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotFound => f.write_str("User not found"),
-            Self::LastAdmin => f.write_str("Soulbeet needs at least one admin"),
+            Self::LastAdmin => f.write_str(LAST_ADMIN),
             Self::UsernameTaken => f.write_str("That username is taken"),
             Self::InvalidInput(msg) => f.write_str(msg),
             Self::Db(e) => f.write_str(e),

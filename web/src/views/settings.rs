@@ -6,9 +6,10 @@ use shared::replaygain::{sanitize_preamp_db, ReplayGainMode, MAX_PREAMP_DB, MIN_
 use shared::system::{HealthLevel, StorageHealth};
 use ui::settings::{
     AccountPanel, AppConfigManager, BadgeTone, ConnectedAppsPanel, ConnectionStatusPanel,
-    DeletionChecksPanel, DiscoverySettingsPanel, FolderAdminPanel, LibrarySettingsPanel,
-    LinkDevicePanel, NavidromeAdminServicePanel, NumberStepper, RemoteAccessPanel,
-    SecurityStatusPanel, SegmentOption, SegmentedControl, SettingBadge, SettingList, SettingRow,
+    DeletionChecksPanel, DiscoverySettingsPanel, FolderAdminPanel, InPlaceOf, LibrarySettingsPanel,
+    LinkDevicePanel, NavidromeAdminServicePanel, NumberStepper, RemoteAccessPanel, ScopeLabel,
+    SecurityStatusPanel, SegmentOption, SegmentedControl, SettingBadge, SettingChoiceRow,
+    SettingLink, SettingList, SettingRow, SettingScope, SettingStatus, SettingSwitchRow,
     SettingsSection, UserManager,
 };
 use ui::{

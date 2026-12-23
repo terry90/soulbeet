@@ -3876,7 +3876,7 @@ mod tests {
         assert_eq!(report.created_notifications.len(), 1);
 
         // Delete the sender account through the real user deletion pipeline.
-        crate::server_fns::user::delete_user_in(&lib.db, &acq.queue, "alice")
+        crate::server_fns::user::delete_user_in(&lib.db, &acq.queue, "bob", "alice")
             .await
             .unwrap();
         assert!(User::find_by_id_in(&lib.db, "alice").await.unwrap().is_none());
