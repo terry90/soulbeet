@@ -577,7 +577,7 @@ test('why a song could not be asked for is read on its row, with the words of th
     route.fulfill({ status: 409, json: refusal('backend_not_configured', 'No download backend is set up') }));
   await freshSession(context, page, 'refused-play');
   await performSearch(page, 'low water');
-  await page.getByRole('button', { name: 'Acquire and play', exact: true }).first().click();
+  await page.getByRole('button', { name: 'Download and play Low Water' }).first().click();
   await page.getByRole('link', { name: /^Activity/ }).first().click();
   const failed = section(page, 'failed');
   const reason = texts('en', 'errors')['errors.code.backend_not_configured']!;
@@ -1521,7 +1521,7 @@ test.describe('a library import that is refused', () => {
     else await page.getByRole('link', { name: 'Library', exact: true }).first().click();
     await page.getByRole('link', { name: /\bActivity\b/ }).first().click();
     await page.getByRole('tab', { name: 'Imports' }).click();
-    const open = () => page.getByRole('main').getByRole('button', { name: say('activity.import_existing') }).click();
+    const open = () => page.getByRole('main').getByRole('button', { name: say('activity.new_import'), exact: true }).click();
     await open();
     await page.getByRole('dialog').getByRole('button', { name: say('settings.import.start_import', 'settings') }).click();
     await expect.poll(() => held.length).toBe(1);

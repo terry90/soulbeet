@@ -391,7 +391,11 @@ test('a computer that slept asks for the list again', async ({ context, page }) 
 test('Home does not wait for a list that does not come', async ({ context, page }) => {
   const updates = await answerUpdates(page);
   await freshSession(context, page, 'connection');
-  await expect(page.getByRole('heading', { name: 'Welcome to Soulbeet Studio' })).toBeVisible({ timeout: 20_000 });
+  // It waits until the list is given up, and then leaves out only what the list would have said.
+  const guide = main(page).getByRole('region', { name: 'Your first songs' });
+  await expect(guide.getByRole('heading', { name: 'Your first songs', level: 1 })).toBeVisible({ timeout: 20_000 });
+  await expect(guide.getByRole('listitem').first()).toBeVisible();
+  await expect(main(page).locator('[aria-busy="true"]')).toHaveCount(0);
   expect(updates.open()).toBe(1);
 });
 
@@ -571,7 +575,7 @@ const song = glassAtlas.tracks[0]!.title;
 async function askForSong(page: Page, answer: { status: number; json: unknown }): Promise<void> {
   await page.route('**/api/acquire-and-play', (route) => route.fulfill(answer));
   await performSearch(page, song, 'TRACK');
-  await page.getByRole('button', { name: `Acquire and play ${song}` }).first().click();
+  await page.getByRole('button', { name: `Download and play ${song}` }).first().click();
 }
 
 const started = {
@@ -649,7 +653,7 @@ for (const [end, diagnostics, told] of [
     await expect(main(page).getByText(told, { exact: end !== 'is not known' }).first()).toBeVisible();
     await expect(row.getByText('Downloading')).toHaveCount(0);
     expect(asked).toBe(1);
-    await expect(page.getByText(`Playing “${song}”.`)).toHaveCount(0);
+    await expect(page.getByText(`Playing ${song}`, { exact: true })).toHaveCount(0);
     await expect(main(page).getByText('raw words')).toHaveCount(0);
 
     if (end === 'is in the library') {
@@ -677,7 +681,7 @@ test('a question whose line broke says nothing, and the next list asks it again'
     await (isBroken ? route.abort('internetdisconnected') : route.fulfill({ json: { job_id: 'job-1', state: 'done' } }));
   });
 
-  const broke = page.waitForEvent('requestfailed');
+  const broke = page.waitForEvent('requestfailed', (request) => request.url().endsWith('/api/downloads/diagnostics'));
   await lose(updates);
   await expect(retry(main(page))).toBeVisible();
   updates.list([]);
@@ -725,14 +729,14 @@ for (const hasOwnNews of [false, true]) {
         request_id: 'request-1', artist: glassAtlas.artist, title: song, recording_mbid: null,
         stage: { stage: 'ready', navidrome_song_id: 'song-1', codec: null, is_lossy: false, already_owned: false, backend_id: null },
       } });
-      await expect(page.getByText(`Playing “${song}”.`).first()).toBeVisible();
+      await expect(page.getByText(`Playing ${song}`, { exact: true }).first()).toBeVisible();
       await page.clock.runFor(3_000);
       await expect(row).toHaveCount(0);
-      await expect(page.getByText(`Added “${song}” to your library.`)).toHaveCount(0);
+      await expect(page.getByText(`Added ${song} to your library`, { exact: true })).toHaveCount(0);
     } else {
       await page.clock.runFor(3_000);
       await expect(row.getByText('In library')).toBeVisible();
-      await expect(page.getByText(`Playing “${song}”.`)).toHaveCount(0);
+      await expect(page.getByText(`Playing ${song}`, { exact: true })).toHaveCount(0);
     }
     expect(updates.made()).toBe(made);
   });
@@ -837,7 +841,7 @@ test('the sources of a playlist import wait too, until its list is loaded again'
   page.on('request', (request) => {
     loaded.batches += Number(new URL(request.url()).pathname === '/api/library-import/batches');
   });
-  const updates = await open(context, page, []);
+  const updates = await open(context, page, [], { greets: true });
   await main(page).getByRole('tab', { name: /^Imports/ }).click();
   await main(page).getByRole('button', { name: /^Pick source/ }).click();
   const source = main(page).getByRole('button', { name: /^peer-north/ });
@@ -889,7 +893,7 @@ for (const how of ['the computer slept', 'the page was out of sight'] as const) 
       loaded += 1;
       await route.fulfill({ json: [batch] });
     });
-    const updates = await open(context, page, []);
+    const updates = await open(context, page, [], { greets: true });
     await main(page).getByRole('tab', { name: /^Imports/ }).click();
     const pause = main(page).getByRole('button', { name: /^Pause/ });
     await expect(pause).toBeEnabled();
@@ -907,7 +911,9 @@ for (const how of ['the computer slept', 'the page was out of sight'] as const) 
     }, how === 'the page was out of sight');
     await expect.poll(updates.made, { timeout: 4_000 }).toBe(made + 1);
     await expect(pause).toHaveCount(0);
-    await expect(main(page).getByText('100 / 100')).toBeVisible();
+    const card = main(page).getByRole('article', { name: 'old music' });
+    await expect(card.getByText('Completed · 100 of 100 processed', { exact: true })).toBeVisible();
+    await expect(card.getByRole('progressbar')).toHaveCount(0);
     expect(loaded, 'once for each list').toBe(2);
   });
 }
@@ -920,7 +926,7 @@ test('an answer for a page that was left changes nothing on the next one', async
     await hold;
     await route.fulfill({ json: [] }).catch(() => {});
   });
-  const updates = await open(context, page, []);
+  const updates = await open(context, page, [], { greets: true });
   await main(page).getByRole('tab', { name: /^Imports/ }).click();
   await lose(updates);
   await expect(retry(main(page))).toBeVisible();
