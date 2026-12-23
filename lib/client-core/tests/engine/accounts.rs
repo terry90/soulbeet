@@ -422,3 +422,55 @@ async fn a_play_waits_until_the_library_is_known_at_another_address() {
     assert_eq!(*state.curation_log.lock().await, ["star:s1:true", "scrobble:s1"]);
     assert!(anna.pending_outbox().await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn a_play_after_a_heart_on_a_discovery_song_waits_as_long_as_the_heart() {
+    let state = Arc::new(StubState::default());
+    let kept = Arc::new(AtomicBool::new(false));
+    let on_server = kept.clone();
+    let pending = move || {
+        let song = json!({
+            "id": "disc-1", "song_id": "s2", "artist": "Artist", "title": "Title",
+            "status": "Pending", "pack_slug": "winter"
+        });
+        let waiting = if on_server.load(Ordering::SeqCst) { json!([]) } else { json!([song]) };
+        async move { Json(waiting) }
+    };
+    let settings = json!({
+        "user_id": "anna", "scrobble_discovery_previews": false, "scrobble_discovery_generation": 0
+    });
+    let routes = Router::new()
+        .route("/api/discovery/pending", get(pending))
+        .route("/api/settings", get(|| async { Json(settings) }));
+    start_stub_server_with_routes(state.clone(), routes).await;
+    let dir = TempDir::new().unwrap();
+    let (anna, opened) = open(&state, &dir, AT_HOME, Some(KEY_OF_ANNA), None).await;
+    anna.sync_now(true).await.unwrap();
+    // A real server names the session in every bootstrap, the stub does not.
+    let session = anna.refresh_discovery_history().await.unwrap().unwrap().session_id;
+    client_core::db::set_cursor(anna.pool(), "discovery_map", &session).await.unwrap();
+    assert_eq!(anna.enqueue_mutation(queued_play("s2")).await.unwrap(), 0, "a preview");
+    press(&anna, "s2").await;
+    assert!(anna.enqueue_mutation(queued_play("s2")).await.unwrap() > 0);
+    drop(anna);
+
+    let (anna, opened) = open(&state, &dir, AT_HOME, Some(KEY_OF_ANNA), Some(&opened)).await;
+    // A start has them from the server only.
+    anna.clear_navidrome_credentials().await;
+    *state.accepted_auth_token.lock().await = "the session has ended".into();
+    assert_eq!(anna.classify_discovery("s2").await.unwrap(), Some(false));
+    anna.drain_outbox().await.unwrap();
+    assert_eq!(anna.classify_discovery("s2").await.unwrap(), None);
+    let waiting = anna.pending_outbox().await.unwrap();
+    let kinds: Vec<_> = waiting.iter().map(|row| row.kind.as_str()).collect();
+    assert_eq!(kinds, ["star", "scrobble"]);
+    assert!(state.curation_log.lock().await.is_empty());
+    drop(anna);
+
+    let (anna, _) = open(&state, &dir, AT_HOME, Some(KEY_OF_ANNA), Some(&opened)).await;
+    kept.store(true, Ordering::SeqCst);
+    anna.sync_now(true).await.unwrap();
+    anna.drain_outbox().await.unwrap();
+    assert_eq!(*state.curation_log.lock().await, ["star:s2:true", "scrobble:s2"]);
+    assert!(anna.pending_outbox().await.unwrap().is_empty());
+}

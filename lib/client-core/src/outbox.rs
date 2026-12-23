@@ -1048,7 +1048,7 @@ impl MutationOutbox {
         // A play from before a Keep was one of a preview, which never counts.
         Ok(sqlx::query_scalar(
             "SELECT NOT EXISTS (SELECT 1 FROM mutation_outbox
-                     WHERE song_id = ?1 AND dead_letter = 0 AND kind <> 'scrobble'
+                     WHERE song_id = ?1 AND seq > ?4 AND dead_letter = 0 AND kind <> 'scrobble'
                        AND CASE WHEN json_valid(payload_json) THEN kind = 'keep'
                              OR json_extract(payload_json, '$.discovery_track_id') IS NOT NULL
                              OR COALESCE(json_extract(payload_json, '$.before.discovery'), 0) END)
@@ -1058,6 +1058,7 @@ impl MutationOutbox {
         .bind(&row.song_id)
         .bind(owner)
         .bind(now_unix().saturating_sub(row.created_at) < 30 * 86_400)
+        .bind(row.seq)
         .fetch_one(&mut *conn)
         .await?)
     }
