@@ -31,6 +31,7 @@ pub fn UndoNotices(
                 UndoSnackbar {
                     key: "{notice.key}-{notice.deadline_ms}",
                     notice,
+                    on_page: place == UndoPlace::Page,
                     on_undo: move |key: String| {
                         if host.undo(&key) {
                             on_undo.call(());
@@ -43,12 +44,25 @@ pub fn UndoNotices(
 }
 
 #[component]
-fn UndoSnackbar(notice: UndoNotice, on_undo: EventHandler<String>) -> Element {
+fn UndoSnackbar(notice: UndoNotice, on_page: bool, on_undo: EventHandler<String>) -> Element {
     let t = use_i18n();
+    let host = use_undo();
     let elapsed = use_hook(|| notice.elapsed_ms(monotonic_ms()));
+    let mut high = use_signal(|| false);
 
     rsx! {
-        div { class: "beet-undo-in pointer-events-auto relative overflow-hidden flex items-center gap-[8px] min-h-[48px] pl-[14px] rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-lg",
+        div {
+            "data-high": high().then_some("true"),
+            onmounted: move |evt| {
+                if on_page {
+                    spawn(async move {
+                        if host.covers(evt.data()).await {
+                            high.set(true);
+                        }
+                    });
+                }
+            },
+            class: "beet-undo-in pointer-events-auto relative overflow-hidden flex items-center gap-[8px] min-h-[48px] pl-[14px] rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-lg",
             p {
                 class: "min-w-0 flex-1 py-[10px] line-clamp-2 break-words text-[14px] leading-[20px] font-medium text-beet-text-primary",
                 title: "{notice.message}",

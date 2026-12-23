@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
+use std::rc::Rc;
 
 use dioxus::prelude::*;
 use futures::future::{join_all, FutureExt, Shared};
@@ -206,6 +207,7 @@ pub struct UndoHost {
     settle: Callback<Vec<String>>,
     watch: Callback<UndoNotice>,
     places: Signal<Vec<UndoPlace>>,
+    kept_free: CopyValue<Option<Rc<MountedData>>>,
 }
 
 /// Creates the host and hands it to everything below.
@@ -247,6 +249,7 @@ pub fn use_undo_host() -> UndoHost {
     });
 
     let places = use_signal(Vec::new);
+    let kept_free = use_hook(|| CopyValue::new(None));
     let host = use_context_provider(|| UndoHost {
         stack,
         offers,
@@ -254,6 +257,7 @@ pub fn use_undo_host() -> UndoHost {
         settle,
         watch,
         places,
+        kept_free,
     });
     use_drop(move || host.leave());
     host
@@ -359,6 +363,25 @@ impl UndoHost {
     /// The place in front, where the notice is shown.
     pub fn place(self) -> Option<UndoPlace> {
         self.places.read().iter().max().copied()
+    }
+
+    /// Names what the notice of the page may not cover: it stands under the title bar when it would.
+    /// `None` when that is gone.
+    pub(crate) fn keep_free(mut self, place: Option<Rc<MountedData>>) {
+        if let Ok(mut kept_free) = self.kept_free.try_write() {
+            *kept_free = place;
+        }
+    }
+
+    /// Whether a notice of the page that stands at `notice` covers what has to stay free.
+    pub(crate) async fn covers(self, notice: Rc<MountedData>) -> bool {
+        let Some(free) = self.kept_free.peek().clone() else {
+            return false;
+        };
+        match (notice.get_client_rect().await, free.get_client_rect().await) {
+            (Ok(notice), Ok(free)) => notice.intersects(&free),
+            _ => false,
+        }
     }
 
     pub(crate) fn enter(mut self, place: UndoPlace) {

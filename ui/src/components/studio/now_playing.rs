@@ -140,7 +140,10 @@ pub(super) fn NowPlayingSheet(
             }
 
             div { class: "relative z-10 shrink-0",
-                UndoNotices { place: UndoPlace::NowPlaying, class: "absolute inset-x-[20px] top-[4px]" }
+                UndoNotices {
+                    place: UndoPlace::NowPlaying,
+                    class: "absolute inset-x-[20px] top-[4px] max-w-[448px] mx-auto landscape:right-auto landscape:mx-0 landscape:w-[calc((100%-40px)*0.38-20px)]",
+                }
             }
 
             // On its side the phone shows the cover beside the rest.

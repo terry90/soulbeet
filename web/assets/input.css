@@ -765,6 +765,13 @@ body {
     max-width: 448px;
     margin-inline: auto;
 }
+/* Where it would cover the buttons of the page it stands 4 under the title bar. */
+.beet-undo-page > [data-high] {
+    position: fixed;
+    top: calc(var(--beet-window-top, 0px) + env(safe-area-inset-top, 0px) + 64px);
+    bottom: auto;
+    @variant lg { top: calc(var(--beet-window-top, 0px) + env(safe-area-inset-top, 0px) + 60px); }
+}
 
 /* A row of the queue shows its tools in the places of its number and length: under a mouse, with
    keyboard focus, and in every row while editing. A finger never makes them appear by itself. */

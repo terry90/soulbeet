@@ -7,7 +7,7 @@ use super::studio::discovery_decision::DecisionPlaceholder;
 use super::studio::{ArtFallbackKind, CoverImage, DecisionSize, DiscoveryDecision};
 use crate::{
     use_player, DecisionSong, Decisions, IconDiscover, IconPause, IconPlay, IconSkipForward,
-    PlayerTrack, SongDecision,
+    PlayerTrack, SongDecision, UndoHost,
 };
 
 /// A Discovery song that waits for its decision.
@@ -157,7 +157,13 @@ fn PickCard(
 ) -> Element {
     let t = use_i18n();
     let decisions = use_hook(try_consume_context::<Decisions>);
-    let reason = track.reason_label.as_deref().map(str::trim).filter(|reason| !reason.is_empty());
+    let undo = use_hook(try_consume_context::<UndoHost>);
+    use_drop(move || {
+        if let Some(undo) = undo {
+            undo.keep_free(None);
+        }
+    });
+    let reason = reason(&track);
     let album = track
         .album
         .as_deref()
@@ -172,6 +178,11 @@ fn PickCard(
     rsx! {
         div {
             class: CARD,
+            onmounted: move |evt| {
+                if let Some(undo) = undo {
+                    undo.keep_free(Some(evt.data()));
+                }
+            },
             onresize: move |evt| {
                 if let (Some(decisions), Ok(size)) = (decisions, evt.get_content_box_size()) {
                     decisions.measure(|m| m.card = Some(size.width));
