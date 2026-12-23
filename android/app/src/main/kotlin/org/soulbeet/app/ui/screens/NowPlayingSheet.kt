@@ -630,13 +630,16 @@ fun NowPlayingSheet(
                     .fillMaxSize()
                     .padding(horizontal = 20.dp, vertical = 6.dp),
             ) {
+                val undoNotice: @Composable () -> Unit = {
+                    UndoNoticeBar(
+                        notice = state.undoNotice.takeUnless { state.showQueueSheet },
+                        onUndo = queueActions.onUndo,
+                        modifier = Modifier.overContent(top = 4.dp),
+                    )
+                }
                 if (!landscape) header()
                 if (!scrollRemoteControls) remoteDeviceRow()
-                UndoNoticeBar(
-                    notice = state.undoNotice.takeUnless { state.showQueueSheet },
-                    onUndo = queueActions.onUndo,
-                    modifier = Modifier.overContent(top = 4.dp),
-                )
+                if (!landscape) undoNotice()
 
                 // Keep explanations out of the small square cover and out of the scrolling
                 // content, so they stay readable even after scrolling to the audio badge.
@@ -1138,6 +1141,7 @@ fun NowPlayingSheet(
                         ) {
                             header()
                             remoteDeviceRow()
+                            undoNotice()
                             infoBanner(Modifier.heightIn(max = viewportHeight * 0.3f))
                             artSlot(Modifier.weight(1f).fillMaxWidth(), NOW_PLAYING_TWO_PANE_MAX_ARTWORK_DP)
                             if (detailsUnderCover) trackInfo()

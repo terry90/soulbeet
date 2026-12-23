@@ -853,6 +853,7 @@ private fun MainStudioShell(
             onSignOut = viewModel::disconnectSession,
             notice = state.notice,
             onDismissNotice = viewModel::dismissNotice,
+            onUndo = viewModel::undo,
         )
     }
 
@@ -1114,6 +1115,7 @@ private fun MainStudioShell(
     state.songRemoval?.let { removal ->
         MultiListenerGuardSheet(
             removal = removal,
+            oneStarMayDelete = state.oneStar.enabled != false,
             onDismiss = viewModel::dismissGuardSheet,
             onConfirm = { removal.preview?.let(viewModel::confirmGuardedRemoval) },
         )
@@ -1133,6 +1135,7 @@ private fun MainStudioShell(
     state.albumDeletion?.let { deletion ->
         AlbumDeleteGuardSheet(
             deletion = deletion,
+            oneStarMayDelete = state.oneStar.enabled != false,
             busy = state.albumDeleteInFlight,
             onDismiss = viewModel::dismissAlbumGuardSheet,
             onConfirm = { deletion.preview?.let(viewModel::confirmAlbumDeletion) },

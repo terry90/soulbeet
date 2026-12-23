@@ -25,10 +25,22 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
 import org.soulbeet.app.data.OneStarUi
+import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.app.data.UndoMessage
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiCurationPatch
+import org.soulbeet.core.FfiDomainRevisions
 import org.soulbeet.core.FfiOutboxMutation
+import org.soulbeet.corebindings.CoreClient
+import org.soulbeet.media.SoulbeetMediaRepository
+
+/** Puts a song into the player, as the media service does. */
+internal fun playInPlayer(song: String, title: String, rating: Int, pick: Boolean = false, artist: String = "", album: String = "") =
+    SoulbeetMediaRepository.shared.updateActiveTrack(
+        trackId = song, title = title, artist = artist, album = album, coverArtId = null, durationMs = 200_000L,
+        queueTrackIds = listOf(song), currentIndex = 0, isPendingDiscovery = pick, isStarred = false,
+        userRating = rating, isOfflineCached = false, sourceLabel = null,
+    )
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -47,21 +59,18 @@ class OneStarViewModelTest {
     }
 
     @After
-    fun tearDown() = Dispatchers.resetMain()
+    fun tearDown() {
+        SoulbeetMediaRepository.shared.reset()
+        Dispatchers.resetMain()
+    }
 
-    private fun TestScope.playing(song: String, rating: Int = 3, pick: Boolean = false, connected: Boolean = true) {
+    private fun TestScope.playing(song: String, rating: Int = 3, pick: Boolean = false) {
         runCurrent()
         vm.updateUiStateForTest {
-            it.copy(
-                connectState = FfiConnectState(connected, emptyList(), null, emptyMap()),
-                playback = it.playback.copy(
-                    currentTrackId = song,
-                    title = "The $song",
-                    userRating = rating,
-                    isPendingDiscovery = pick,
-                ),
-            )
+            it.copy(connectState = FfiConnectState(true, emptyList(), null, emptyMap()))
         }
+        playInPlayer(song, "The $song", rating, pick)
+        runCurrent()
     }
 
     private fun TestScope.elapse(ms: Long) {
@@ -104,7 +113,9 @@ class OneStarViewModelTest {
         elapse(5_001)
         elapse(20_000)
         assertEquals(listOf("lantern" to 1), sent)
+        assertEquals("what is stored is shown", 1, stars)
         assertNull(notice)
+        assertNull(vm.uiState.value.notice)
     }
 
     @Test
@@ -114,13 +125,6 @@ class OneStarViewModelTest {
         vm.rateTrack("lantern", 1)
         elapse(100)
         assertEquals(UndoMessage.OneStar("The lantern", certain = false), notice?.message)
-
-        // Off, but a change on another device would not be heard of.
-        core.oneStarKnown = false
-        playing("frame", connected = false)
-        vm.rateTrack("frame", 1)
-        elapse(100)
-        assertEquals(UndoMessage.OneStar("The frame", certain = false), notice?.message)
         assertTrue(core.enqueuedMutations.isEmpty())
     }
 
@@ -153,6 +157,60 @@ class OneStarViewModelTest {
         assertEquals(listOf("lantern" to 4), sent)
         assertNull(notice)
     }
+
+    @Test
+    fun theSameStarAgainIsUndoAndADoubleTapIsOne() = runTest(dispatcher) {
+        core.oneStarKnown = true
+        playing("lantern", rating = 4)
+        vm.rateTrack("lantern", 1)
+        elapse(200)
+        vm.rateTrack("lantern", 0)
+        elapse(100)
+        assertEquals("the second tap of a double tap", 1, stars)
+        assertEquals("rate:lantern", notice?.key)
+
+        elapse(500)
+        vm.rateTrack("lantern", 0)
+        elapse(20_000)
+        assertNull(notice)
+        assertEquals(4, stars)
+        assertTrue(core.enqueuedMutations.isEmpty())
+    }
+
+    @Test
+    fun aRatingFromSomewhereElseEndsTheStarThatWaits() = runTest(dispatcher) {
+        core.oneStarKnown = true
+        playing("lantern")
+        vm.rateTrack("lantern", 1)
+        elapse(1_000)
+        vm.applyRemoteCurationPatch(rated("lantern", 5))
+        elapse(100)
+        assertNull(notice)
+        assertEquals(5, stars)
+        elapse(20_000)
+        assertTrue(core.enqueuedMutations.isEmpty())
+    }
+
+    @Test
+    fun whatTheServerRepeatsIsNoNews() = runTest(dispatcher) {
+        core.oneStarKnown = true
+        playing("lantern")
+        vm.rateTrack("lantern", 4)
+        elapse(10)
+        vm.rateTrack("lantern", 1)
+        elapse(1_000)
+        // The rating sent before, and the one the song had all along.
+        vm.applyRemoteCurationPatch(rated("lantern", 4))
+        vm.applyRemoteCurationPatch(rated("lantern", 4))
+        elapse(100)
+        assertEquals(1, stars)
+        assertEquals("rate:lantern", notice?.key)
+        elapse(5_000)
+        assertEquals(listOf("lantern" to 4, "lantern" to 1), sent)
+    }
+
+    private fun rated(song: String, rating: Int) =
+        FfiCurationPatch(song, starred = null, rating = rating.toUByte(), dropped = null, kept = null)
 
     @Test
     fun twoSongsEachHaveTheirOwnFiveSeconds() = runTest(dispatcher) {
@@ -189,6 +247,23 @@ class OneStarViewModelTest {
     }
 
     @Test
+    fun aRatingThatCouldNotBeStoredIsNamedWhenAnotherSongPlays() = runTest(dispatcher) {
+        val full = object : CoreClient by core {
+            override suspend fun enqueueMutation(mutation: FfiOutboxMutation): Long = error("No room left")
+        }
+        core.oneStarKnown = true
+        vm.coreClientProvider = { full }
+        playing("lantern")
+        vm.rateTrack("lantern", 1)
+        elapse(1_000)
+        playing("frame")
+        elapse(4_500)
+        val message = vm.uiState.value.notice?.message.orEmpty()
+        assertTrue(message, "The lantern" in message)
+        assertTrue(vm.uiState.value.waitingOneStars.isEmpty())
+    }
+
+    @Test
     fun theSwitchShowsWhatTheServerSaidAndNothingElse() = runTest(dispatcher) {
         runCurrent()
         core.oneStarServer = { true }
@@ -205,10 +280,17 @@ class OneStarViewModelTest {
         vm.setOneStarDeletion(false)
         elapse(10)
         assertEquals(OneStarUi(enabled = true, saving = true), vm.uiState.value.oneStar)
-        answer.completeExceptionally(IllegalStateException("No answer"))
+        answer.complete(true)
         elapse(10)
-        assertEquals(OneStarUi(enabled = true, refused = false), vm.uiState.value.oneStar)
+        assertEquals("the server still has it on", OneStarUi(enabled = true, refused = false), vm.uiState.value.oneStar)
         assertEquals(listOf(false), core.oneStarWrites)
+
+        vm.setShowSettingsSheet(false)
+        assertNull("the refusal is over when the setting is left", vm.uiState.value.oneStar.refused)
+        core.oneStarSave = { error("No answer") }
+        vm.setOneStarDeletion(false)
+        elapse(10)
+        assertEquals("nobody can say", OneStarUi(), vm.uiState.value.oneStar)
 
         core.oneStarSave = { it }
         vm.setOneStarDeletion(false)
@@ -226,5 +308,49 @@ class OneStarViewModelTest {
         assertEquals(OneStarUi(enabled = null), vm.uiState.value.oneStar)
         vm.setShowSettingsSheet(false)
         assertFalse(vm.uiState.value.settingsAtOneStar)
+    }
+
+    @Test
+    fun offIsNotShownWhileItIsReadAgainAndOnIs() = runTest(dispatcher) {
+        runCurrent()
+        for (on in listOf(false, true)) {
+            core.oneStarServer = { on }
+            vm.loadOneStarDeletion()
+            elapse(10)
+            assertEquals(OneStarUi(enabled = on), vm.uiState.value.oneStar)
+            vm.loadOneStarDeletion()
+            assertEquals(OneStarUi(enabled = true.takeIf { on }, loading = true), vm.uiState.value.oneStar)
+            elapse(10)
+        }
+    }
+
+    @Test
+    fun theSettingIsReadAgainAfterAReconnectAndAChangeSomewhereElse() = runTest(dispatcher) {
+        // What is stored on the phone is read first.
+        elapse(10)
+        vm.updateUiStateForTest {
+            it.copy(
+                config = it.config.copy(
+                    serverUrl = "https://soulbeet.example",
+                    authKind = StoredAuthKind.BEARER,
+                    authToken = "token",
+                    offlineOnly = false,
+                ),
+            )
+        }
+        core.oneStarServer = { true }
+        val revisions = FfiDomainRevisions(1uL, 1uL, 1uL, 1uL, 1uL, 1uL, 1uL)
+        vm.onRevisionsSync("one", revisions)
+        elapse(10)
+        assertEquals(true, vm.uiState.value.oneStar.enabled)
+        core.oneStarServer = { false }
+        vm.onRevisionsSync("one", revisions)
+        elapse(10)
+        assertEquals(false, vm.uiState.value.oneStar.enabled)
+        core.oneStarServer = { true }
+        // The same change can be told twice, and the first time it may not have been read.
+        vm.onDomainChanged("settings", 1uL, curationPatch = null)
+        elapse(10)
+        assertEquals(true, vm.uiState.value.oneStar.enabled)
     }
 }

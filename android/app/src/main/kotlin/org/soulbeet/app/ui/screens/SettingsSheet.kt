@@ -129,7 +129,7 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.FloatingNotice
-import org.soulbeet.app.ui.components.SheetContent
+import org.soulbeet.app.ui.components.SheetUnderOneStarNotice
 import org.soulbeet.app.ui.components.rememberPagePresses
 import org.soulbeet.app.ui.localizedDescription
 import org.soulbeet.app.ui.localizedLabel
@@ -196,6 +196,7 @@ fun SettingsSheet(
     onSignOut: () -> Unit,
     notice: UiNotice? = state.notice,
     onDismissNotice: () -> Unit = {},
+    onUndo: (key: String) -> Unit = {},
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -321,11 +322,16 @@ fun SettingsSheet(
     ) {
         FloatingNotice(notice, onDismissNotice)
         BackHandler(onBack = back)
-        SheetContent {
+        val presses = rememberPagePresses()
+        SheetUnderOneStarNotice(
+            notice = state.undoNotice,
+            onUndo = onUndo,
+            linked = !state.settingsAtOneStar,
+            modifier = presses.listener,
+        ) {
             val title = stringResource(page.title)
-            val presses = rememberPagePresses()
             Column(
-                modifier = Modifier.fillMaxWidth().then(presses.listener).semantics { paneTitle = title },
+                modifier = Modifier.fillMaxWidth().semantics { paneTitle = title },
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
@@ -724,10 +730,12 @@ internal fun SettingsToggle(
     enabled: Boolean = true,
     /** Red when on, for what can lose files. */
     danger: Boolean = false,
+    /** Then the line is only as high as the switch, and a finger still gets its 48. */
+    wordsBelow: Boolean = false,
 ) {
     val colors = LocalSoulbeetColors.current
     Column(
-        modifier = modifier.fillMaxWidth().heightIn(min = 48.dp).then(
+        modifier = modifier.fillMaxWidth().heightIn(min = if (wordsBelow) 32.dp else 48.dp).then(
             if (checked == null) Modifier
             else Modifier.toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange),
         ),
@@ -739,8 +747,7 @@ internal fun SettingsToggle(
         ) {
             Text(
                 text = title,
-                // A long title fills the row, and more words follow right below.
-                modifier = Modifier.weight(1f).padding(vertical = if (danger) 4.dp else 0.dp),
+                modifier = Modifier.weight(1f),
                 style = LocalSoulbeetTypography.current.body,
                 color = colors.textPrimary,
             )
@@ -1196,13 +1203,9 @@ private fun NotificationSettings(
 @Composable
 internal fun CarControls(action: LibrarySecondaryAction, onSelect: (LibrarySecondaryAction) -> Unit) {
     SettingsHeading(R.string.android_settings_auto_controls)
-    Column(verticalArrangement = Arrangement.spacedBy(if (action == LibrarySecondaryAction.DISLIKE_SKIP) 8.dp else 12.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SettingsAutoSecondaryActionChips(selectedAction = action, onSelectAction = onSelect)
-        if (action == LibrarySecondaryAction.DISLIKE_SKIP) {
-            CarOneStarWarning()
-        } else {
-            SettingsDetail(stringResource(R.string.android_settings_auto_controls_sub))
-        }
+        CarButtonWords(oneStar = action == LibrarySecondaryAction.DISLIKE_SKIP)
     }
 }
 
@@ -1262,13 +1265,14 @@ private fun AccountSharing(
     val offline = state.config.offlineOnly
     val accepts = state.acceptShares
     val error = state.acceptSharesError
-    Column {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         SettingsToggle(
             title = stringResource(R.string.android_settings_accept_shares),
             subtitle = null,
             checked = accepts,
             onCheckedChange = onToggle,
             enabled = !offline && !state.acceptSharesLoading,
+            wordsBelow = true,
         )
         InPlaceOf(
             sentence = stringResource(R.string.android_settings_accept_shares_sub),

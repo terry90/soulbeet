@@ -35,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import org.soulbeet.app.R
@@ -121,7 +122,7 @@ fun UndoNoticeBar(notice: UndoNotice?, onUndo: (key: String) -> Unit, modifier: 
 
 /** Takes no room of its own and lies over what follows, [top] below what comes before. */
 internal fun Modifier.overContent(top: Dp): Modifier = zIndex(1f).layout { measurable, constraints ->
-    val placeable = measurable.measure(constraints.copy(minHeight = 0))
+    val placeable = measurable.measure(constraints.copy(minHeight = 0).offset(vertical = -top.roundToPx()))
     layout(placeable.width, 0) { placeable.place(0, top.roundToPx()) }
 }
 

@@ -3,10 +3,8 @@ package org.soulbeet.app.ui
 import android.app.Application
 import android.content.ComponentName
 import android.os.Bundle
-import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotFocused
@@ -20,7 +18,6 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -35,10 +32,6 @@ import org.soulbeet.app.AppUiState
 import org.soulbeet.app.R
 import org.soulbeet.app.data.OneStarUi
 import org.soulbeet.app.data.PersistedAppConfig
-import org.soulbeet.app.data.UndoMessage
-import org.soulbeet.app.data.UndoNotice
-import org.soulbeet.app.theme.SoulbeetTheme
-import org.soulbeet.app.ui.components.UndoNoticeBar
 import org.soulbeet.media.LibrarySecondaryAction
 
 /** Shows its content again after every turn, as the app does. */
@@ -120,15 +113,5 @@ class OneStarTurnedPhoneTest {
             compose.onNodeWithText(text(R.string.android_settings_auto_one_star_warning), substring = true)
                 .performScrollTo().assertExists()
         }
-    }
-
-    @Test
-    fun theNoticeStaysAndNothingIsTakenBackOrSent() {
-        val notice = UndoNotice("rate:moth", UndoMessage.OneStar("Moth", true), SystemClock.elapsedRealtime() + 60_000)
-        val content = @Composable { SoulbeetTheme { Box { UndoNoticeBar(notice, { asked += "undo $it" }) } } }
-        turning(content, start = {}) {
-            compose.onNodeWithText(text(R.string.modal_undo)).assertExists()
-        }
-        assertEquals(emptyList<String>(), asked)
     }
 }

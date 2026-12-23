@@ -1519,6 +1519,8 @@ fun SlimSeasonalHeroStrip(
 @Composable
 fun MultiListenerGuardSheet(
     removal: SongRemovalUi,
+    /** Whether the one star that hiding gives can delete the song later. True while not known. */
+    oneStarMayDelete: Boolean,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
@@ -1726,7 +1728,7 @@ fun MultiListenerGuardSheet(
 
             if (dropMode == PendingDropMode.UnstarAndHide) {
                 Text(
-                    text = stringResource(R.string.guard_protected_body),
+                    text = withOneStarWarning(stringResource(R.string.guard_protected_body), oneStarMayDelete),
                     style = type.bodySm,
                     color = colors.textSecondary,
                 )
@@ -1734,6 +1736,10 @@ fun MultiListenerGuardSheet(
         }
     }
 }
+
+@Composable
+private fun withOneStarWarning(body: String, mayDelete: Boolean): String =
+    if (mayDelete) "$body ${stringResource(R.string.guard_one_star_may_delete)}" else body
 
 /** What is found scrolls, the buttons below it keep their place at the lower edge. */
 @Composable
@@ -1861,6 +1867,7 @@ private fun formatAlbumBytes(bytes: Long): String {
 @Composable
 fun AlbumDeleteGuardSheet(
     deletion: AlbumDeletionUi,
+    oneStarMayDelete: Boolean,
     busy: Boolean,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
@@ -2008,7 +2015,10 @@ fun AlbumDeleteGuardSheet(
                 else -> stringResource(R.string.android_guard_album_blocked_body)
             }
             Text(
-                text = bodyCopy,
+                text = withOneStarWarning(
+                    bodyCopy,
+                    oneStarMayDelete && (preview.isProtectAll || preview.protectedTracks > 0),
+                ),
                 style = type.bodySm,
                 color = colors.textSecondary,
             )

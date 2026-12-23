@@ -34,6 +34,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -43,6 +44,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -75,12 +77,16 @@ internal fun OneStarSetting(
     highlight: Boolean = false,
 ) {
     val colors = LocalSoulbeetColors.current
-    val known = ui.enabled.takeUnless { offline }
+    val known = ui.enabled
     val focus = remember { FocusRequester() }
     // Turning the phone does not bring the focus back here.
     var focused by rememberSaveable { mutableStateOf(false) }
+    // The frame has done its work with the first press, or once the focus has moved on.
+    var marked by rememberSaveable(highlight) { mutableStateOf(highlight) }
+    var hadFocus by remember { mutableStateOf(false) }
+    LaunchedEffect(presses.heard) { if (presses.heard) marked = false }
     // A sheet that is still opening has no focus to give.
-    val ready = highlight && known != null && LocalWindowInfo.current.isWindowFocused
+    val ready = marked && known != null && LocalWindowInfo.current.isWindowFocused
     LaunchedEffect(ready) {
         if (ready && !focused) focused = focus.requestFocusIfPresent()
     }
@@ -89,7 +95,7 @@ internal fun OneStarSetting(
         modifier = modifier
             .beyondText(TintBeyondText)
             .drawBehind {
-                if (!highlight) return@drawBehind
+                if (!marked) return@drawBehind
                 val gap = 4.dp.toPx()
                 drawRoundRect(
                     color = colors.textPrimary,
@@ -102,45 +108,62 @@ internal fun OneStarSetting(
             .background(colors.crimsonSurface, SoulbeetShapes.md)
             .border(1.dp, colors.crimsonSolid, SoulbeetShapes.md)
             .padding(TintBeyondText),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         SettingsToggle(
             title = stringResource(R.string.settings_sharing_auto_delete_title),
             subtitle = null,
             checked = known,
             onCheckedChange = { if (press.counts(turnsOn = it)) onChange(it) },
-            modifier = press.modifier.focusRequester(focus),
+            modifier = press.modifier.focusRequester(focus).onFocusChanged {
+                if (hadFocus && !it.isFocused) marked = false
+                hadFocus = it.isFocused
+            },
             enabled = !offline,
             danger = true,
+            wordsBelow = true,
         )
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            SettingsDetail(stringResource(R.string.settings_sharing_auto_delete_desc))
-            InPlaceOf(
-                sentence = stringResource(R.string.settings_sharing_auto_delete_protected),
-                status = when {
-                    offline -> ({ SettingsDetail(stringResource(R.string.settings_desktop_shares_offline_hint)) })
-                    ui.saving -> ({ SettingStatus(saving = true) })
-                    ui.refused != null -> ({
-                        val again = rememberDeletionPress(presses, turnsOn = ui.refused)
-                        SettingStatus(stringResource(R.string.settings_common_not_saved), retryModifier = again.modifier) {
-                            if (again.counts(turnsOn = ui.refused)) onChange(ui.refused)
-                        }
-                    })
-                    known == null && ui.loading -> ({
-                        SettingsDetail(stringResource(R.string.dashboard_one_star_checking))
-                    })
-                    known == null -> ({
-                        SettingStatus(stringResource(R.string.dashboard_one_star_unknown), onRetry = onRetry)
-                    })
-                    else -> null
-                },
-            )
+        SettingsDetail(stringResource(R.string.settings_sharing_auto_delete_desc))
+        InPlaceOf(
+            sentence = stringResource(R.string.settings_sharing_auto_delete_protected),
+            status = when {
+                offline -> ({ SettingsDetail(stringResource(R.string.settings_desktop_shares_offline_hint)) })
+                ui.saving -> ({ SettingStatus(saving = true) })
+                ui.refused != null -> ({
+                    val again = rememberDeletionPress(presses, turnsOn = ui.refused)
+                    SettingStatus(stringResource(R.string.settings_common_not_saved), retryModifier = again.modifier) {
+                        if (again.counts(turnsOn = ui.refused)) onChange(ui.refused)
+                    }
+                })
+                known == null && ui.loading -> ({
+                    SettingsDetail(stringResource(R.string.dashboard_one_star_checking))
+                })
+                known == null -> ({
+                    SettingStatus(stringResource(R.string.dashboard_one_star_unknown), onRetry = onRetry)
+                })
+                else -> null
+            },
+        )
+    }
+}
+
+/** What is said about the car button. As high as the longer text, so that no choice moves the page. */
+@Composable
+internal fun CarButtonWords(oneStar: Boolean) {
+    Box(Modifier.fillMaxWidth()) {
+        Box(Modifier.shownIf(oneStar)) { CarOneStarWarning() }
+        Box(Modifier.shownIf(!oneStar).padding(top = 4.dp)) {
+            SettingsDetail(stringResource(R.string.android_settings_auto_controls_sub))
         }
     }
 }
 
-/** Shown while the button for one star is chosen. It is the last thing on its page. */
+/** Keeps its room when it is not shown, and nobody hears of it. */
+private fun Modifier.shownIf(shown: Boolean): Modifier =
+    if (shown) this else alpha(0f).clearAndSetSemantics {}
+
 @Composable
-internal fun CarOneStarWarning() {
+private fun CarOneStarWarning() {
     val colors = LocalSoulbeetColors.current
     Row(
         modifier = Modifier
@@ -216,7 +239,7 @@ internal fun SettingStatus(
 internal fun InPlaceOf(sentence: String, status: (@Composable () -> Unit)?) {
     Layout(
         content = {
-            Box(Modifier.alpha(if (status == null) 1f else 0f)) { SettingsDetail(sentence) }
+            Box(Modifier.shownIf(status == null)) { SettingsDetail(sentence) }
             Box { status?.invoke() }
         },
         modifier = Modifier.fillMaxWidth(),

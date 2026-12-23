@@ -9,7 +9,7 @@ import org.soulbeet.corebindings.CoreClient
 
 /** What the app knows about the setting that lets a rating sync delete songs rated one star. */
 data class OneStarUi(
-    /** Null while nobody could ask. It does not mean off. */
+    /** Null while nobody can say. It does not mean off. */
     val enabled: Boolean? = null,
     val loading: Boolean = false,
     val saving: Boolean = false,
@@ -26,32 +26,34 @@ internal class OneStarController(
     private val dispatcher: () -> CoroutineDispatcher,
 ) {
     private var account = 0
+    private var question = 0
 
+    /** Asks the server again. On stays on until it answers, off does not. */
     fun load() {
         val core = coreProvider()
         if (core == null || core.isOfflineOnly()) {
-            update { it.copy(enabled = null, loading = false) }
+            update { it.copy(enabled = core?.oneStarDeletion(), loading = false) }
             return
         }
         if (read().saving) return
         val asked = account
-        update { it.copy(loading = true) }
+        question += 1
+        val number = question
+        update { it.copy(enabled = true.takeIf { _ -> it.enabled == true }, loading = true) }
         scope.launch {
-            val answered = attempt { core.refreshOneStarDeletion() }
-            if (asked != account || coreProvider() !== core) return@launch
-            update { ui ->
-                if (ui.saving) {
-                    ui.copy(loading = false)
-                } else {
-                    val known = core.oneStarDeletion()
-                    ui.copy(
-                        enabled = known,
-                        loading = false,
-                        refused = ui.refused.takeUnless { answered.isSuccess && it == known },
-                    )
-                }
-            }
+            attempt { core.refreshOneStarDeletion() }
+            if (asked != account || coreProvider() !== core || number != question) return@launch
+            update { it.copy(loading = false) }
+            adopt()
         }
+    }
+
+    /** Shows what the core knows now. The core is the only one that decides about off. */
+    fun adopt() {
+        val core = coreProvider() ?: return
+        if (read().saving) return
+        val known = core.oneStarDeletion()
+        update { ui -> ui.copy(enabled = known, refused = ui.refused.takeUnless { it == known }) }
     }
 
     fun set(on: Boolean) {
@@ -60,16 +62,13 @@ internal class OneStarController(
         val asked = account
         update { it.copy(saving = true, refused = null) }
         scope.launch {
-            val saved = attempt { core.setOneStarDeletion(on) }
-            if (saved.isFailure) attempt { core.refreshOneStarDeletion() }
+            val has = attempt { core.setOneStarDeletion(on) }.getOrNull()
             if (asked != account || coreProvider() !== core) return@launch
-            update {
-                it.copy(
-                    enabled = core.oneStarDeletion(),
-                    saving = false,
-                    refused = on.takeIf { saved.isFailure },
-                )
-            }
+            // Where nobody can say what the server has, the switch says so.
+            update { it.copy(saving = false, refused = on.takeIf { _ -> has == !on }) }
+            adopt()
+            // The server told of a change meanwhile, perhaps of this one.
+            if (has != null && core.oneStarDeletion() == null) load()
         }
     }
 

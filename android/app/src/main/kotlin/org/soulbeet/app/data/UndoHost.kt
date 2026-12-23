@@ -79,6 +79,8 @@ class UndoHost(
         }
     }
 
+    fun isOpen(key: String): Boolean = open.any { it.offer.key == key }
+
     /** False when it is too late or the action is gone. Nothing happens then. */
     fun undo(key: String): Boolean {
         val entry = open.lastOrNull { it.offer.key == key } ?: return false

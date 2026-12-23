@@ -1572,7 +1572,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             connectController.transferSnapshot.collect { snap ->
+                val line = _uiState.value.transferSnapshot?.connected
                 _uiState.update { it.withTransfers(snap) }
+                if (snap?.connected != line) oneStarController.adopt()
                 if (snap != null) {
                     reconcileAcquisitionsFromTransferSnapshot(snap)
                 }
@@ -2510,6 +2512,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             setOfflineOnlyPrefAction(next)
             val core = coreClientProvider()
             core?.setOfflineOnly(next)
+            oneStarController.load()
             SoulbeetMediaRepository.shared.setOfflineOnly(next)
 
             if (next) {
@@ -3001,6 +3004,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             state.copy(
                 showSettingsSheet = show,
                 settingsAtOneStar = false,
+                oneStar = state.oneStar.copy(refused = null),
                 downloadSettingsError = null,
                 showChangePasswordDialog = if (show) state.showChangePasswordDialog else false,
                 passwordChangeError = if (show) state.passwordChangeError else null,
@@ -4349,6 +4353,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch { warnIfDownloadFolderUnavailable() }
         }
         if (!cfg.isConfigured || cfg.offlineOnly) return
+        oneStarController.load()
         val nowMs = System.currentTimeMillis()
         val elapsedSinceLastForegroundMs = nowMs - lastForegroundedAtMs
         lastForegroundedAtMs = nowMs
@@ -6632,25 +6637,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun rateTrack(trackId: String, rating: Int, discoveryTrackId: String? = null) {
         val clamped = rating.coerceIn(0, 5)
+        if (oneStarRatings.pressedAgain(trackId, clamped)) return
+        val playing = _uiState.value.effectivePlayback.takeIf { it.currentTrackId == trackId }
+        val title = playing?.title.orEmpty()
         val press = oneStarRatings.press(trackId)
         val core = coreClientProvider()
-        val state = _uiState.value
-        val playing = state.effectivePlayback.takeIf { it.currentTrackId == trackId }
-        // Off counts only while a change on another device would be heard of. A pick that waits
-        // for a decision is never deleted for its stars.
+        // Only the core says when off can be relied on. A pick that waits for a decision is never
+        // deleted for its stars.
         val deletion = core?.oneStarDeletion()
-        val off = deletion == false && state.connectState?.connected == true
-        if (clamped == 1 && core != null && !off && playing?.isPendingDiscovery != true) {
-            oneStarRatings.hold(trackId, playing?.title.orEmpty(), certain = deletion == true, press) {
+        if (clamped == 1 && core != null && deletion != false && playing?.isPendingDiscovery != true) {
+            oneStarRatings.hold(trackId, title, playing?.userRating, certain = deletion == true, press) {
                 if (coreClientProvider() === core) {
-                    saveRating(core, trackId, clamped, discoveryTrackId, press, showRating(trackId, clamped))
+                    val before = showRating(trackId, clamped)
+                    saveRating(core, trackId, title, clamped, discoveryTrackId, press, before)
                 }
             }
             return
         }
         val before = showRating(trackId, clamped)
         if (core == null) return
-        viewModelScope.launch { saveRating(core, trackId, clamped, discoveryTrackId, press, before) }
+        viewModelScope.launch { saveRating(core, trackId, title, clamped, discoveryTrackId, press, before) }
     }
 
     /** Shows a rating in every list and answers what was there before. */
@@ -6676,12 +6682,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun saveRating(
         core: CoreClient,
         trackId: String,
+        title: String,
         rating: Int,
         discoveryTrackId: String?,
         press: Long,
         prevState: AppUiState,
     ) {
-        val enqueueResult = oneStarRatings.send(trackId, press) {
+        val enqueueResult = oneStarRatings.send(trackId, rating, press) {
             withContext(ioDispatcher) {
                 runCatching {
                     core.enqueueMutation(
@@ -6691,13 +6698,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             discoveryTrackId = discoveryTrackId,
                         ),
                     )
-                    SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(appContext)
                 }
             }
         } ?: return
         if (enqueueResult.isFailure) {
-            takeRatingBack(trackId, prevState)
+            takeRatingBack(trackId, title, prevState)
             return
+        }
+        // The rating is stored and will be sent, whether or not that can be scheduled now.
+        withContext(ioDispatcher) {
+            runCatching { SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(appContext) }
         }
         if (_uiState.value.playback.currentTrackId == trackId) {
             _uiState.value.playback.toTrackActionContext()?.let { ctx ->
@@ -6709,7 +6719,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshLibrarySnapshot()
     }
 
-    private fun takeRatingBack(trackId: String, prevState: AppUiState) {
+    private fun takeRatingBack(trackId: String, title: String, prevState: AppUiState) {
         val prevRating = prevState.currentTrackDetails?.takeIf { it.id == trackId }?.userRating?.toInt()
             ?: prevState.remoteTrackDetails?.takeIf { it.id == trackId }?.userRating?.toInt()
             ?: prevState.selectedContainer?.tracks?.firstOrNull { it.id == trackId }?.userRating?.toInt()
@@ -6741,8 +6751,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         val words = LocalizedContext.wrapSaved(appContext)
-        val title = _uiState.value.effectivePlayback.takeIf { it.currentTrackId == trackId }?.title
-        if (title != null) {
+        if (title.isNotEmpty()) {
             showNotice(
                 words.getString(R.string.undo_rating_failed, title, words.getString(R.string.errors_try_again)),
                 isError = true,
@@ -9961,6 +9970,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     internal fun onRevisionsSync(serverEpoch: String, revisions: FfiDomainRevisions) {
         val cfg = _uiState.value.config
         if (!cfg.isConfigured || cfg.offlineOnly) return
+        oneStarController.load()
         val prevEpoch = lastServerEpoch
         val prevRevs = appliedRevisions
         if (prevEpoch == null || prevRevs == null) {
@@ -10061,6 +10071,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val cfg = _uiState.value.config
         if (!cfg.isConfigured || cfg.offlineOnly) return
+        if (domain == "settings") oneStarController.load()
         val currentRev = appliedRevisions?.let { cur ->
             when (domain) {
                 "library" -> cur.library
@@ -10107,7 +10118,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 coreClientProvider()?.let { refreshEndlessSettingsFromCore(it) }
                 if (_uiState.value.showSettingsSheet) refreshDiscoveryHistory()
-                oneStarController.load()
                 scheduleCoreDomainSync()
                 refreshRemoteDiscoveryData(cfg)
             }
@@ -10120,7 +10130,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val songId = patch.songId.trim()
         if (songId.isEmpty()) return
         val patchStarred = patch.starred
-        val patchRating = patch.rating?.toInt()?.coerceIn(0, 5)
+        val patchRating = patch.rating?.toInt()?.coerceIn(0, 5)?.takeIf { oneStarRatings.reported(songId, it) }
         val removedFromDiscovery = patch.kept == true || patch.dropped == true
         if (removedFromDiscovery) {
             hiddenTriageIds.update { it + songId }

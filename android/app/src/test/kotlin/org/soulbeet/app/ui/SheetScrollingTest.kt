@@ -102,6 +102,7 @@ class SheetScrollingTest {
         show {
             MultiListenerGuardSheet(
                 removal = SongRemovalUi("1", "Glass Atlas", "Static Harbor", preview),
+                oneStarMayDelete = true,
                 onDismiss = { actions += "cancel" },
                 onConfirm = { actions += "remove" },
             )
@@ -130,7 +131,7 @@ class SheetScrollingTest {
         show {
             AlbumDeleteGuardSheet(
                 deletion = AlbumDeletionUi(album.albumId, album.albumName, album.artist, album),
-                busy = busy.value, onDismiss = { actions += "cancel" },
+                oneStarMayDelete = true, busy = busy.value, onDismiss = { actions += "cancel" },
                 onConfirm = {
                     actions += "hide"
                     busy.value = true
@@ -155,7 +156,7 @@ class SheetScrollingTest {
         )
         show {
             MultiListenerGuardSheet(
-                SongRemovalUi("1", "Glass Atlas", "Static Harbor", preview),
+                SongRemovalUi("1", "Glass Atlas", "Static Harbor", preview), oneStarMayDelete = true,
                 onDismiss = { actions += "cancel" }, onConfirm = { actions += "hide" },
             )
         }

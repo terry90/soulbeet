@@ -7,12 +7,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
@@ -120,16 +122,43 @@ class RemovalSheetsTest {
 
     private fun albumStays(font: Float = 1f, name: String? = null) = cancelStays(albumAnswers, font, name) { found ->
         AlbumDeleteGuardSheet(
-            AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", found), busy = false,
+            AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", found), oneStarMayDelete = true, busy = false,
             onDismiss = { done += "cancel" }, onConfirm = { done += "remove" },
         )
     }
 
     private fun songStays(font: Float = 1f, name: String? = null) = cancelStays(songAnswers, font, name) { found ->
         MultiListenerGuardSheet(
-            SongRemovalUi("s1", "Cold Frame", "Hollow Pines", found),
+            SongRemovalUi("s1", "Cold Frame", "Hollow Pines", found), oneStarMayDelete = true,
             onDismiss = { done += "cancel" }, onConfirm = { done += "remove" },
         )
+    }
+
+    @Test
+    fun hidingSaysThatOneStarCanDeleteUnlessThatIsOff() {
+        val shown = mutableStateOf(false to true)
+        val hide = "Hide from my mixes"
+        val album = albumAnswers.first { it.first == hide }.second
+        val song = songAnswers.first { it.first == hide }.second
+        compose.setContent {
+            SoulbeetTheme {
+                val (ofAlbum, mayDelete) = shown.value
+                if (ofAlbum) {
+                    AlbumDeleteGuardSheet(
+                        AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", album), mayDelete, busy = false, {}, {},
+                    )
+                } else {
+                    MultiListenerGuardSheet(SongRemovalUi("s1", "Cold Frame", "Hollow Pines", song), mayDelete, {}, {})
+                }
+            }
+        }
+        for (ofAlbum in listOf(false, true)) for (mayDelete in listOf(true, false)) {
+            compose.runOnIdle { shown.value = ofAlbum to mayDelete }
+            compose.waitForIdle()
+            compose.onAllNodesWithText("While one-star deletion is on", substring = true)
+                .assertCountEquals(if (mayDelete) 1 else 0)
+            button(hide).assertExists()
+        }
     }
 
     @Test

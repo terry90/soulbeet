@@ -3,23 +3,34 @@ package org.soulbeet.app.ui.components
 import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -33,6 +44,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.R
 import org.soulbeet.app.data.UndoMessage
+import org.soulbeet.app.data.UndoNotice
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 
@@ -54,7 +66,14 @@ internal fun OneStarNotice(message: UndoMessage.OneStar, undo: @Composable () ->
     val open = LocalOpenOneStarDeletion.current
     val context = LocalContext.current
     Column {
-        BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp)) {
+        BoxWithConstraints(
+            // Where even the shortened sentence is too high, it scrolls and Undo stays in view.
+            Modifier
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState())
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, top = 12.dp),
+        ) {
             val measurer = rememberTextMeasurer()
             val style = type.body
             val width = constraints.maxWidth
@@ -82,17 +101,10 @@ internal fun OneStarNotice(message: UndoMessage.OneStar, undo: @Composable () ->
                 },
             )
         }
-        Row(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(end = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (open == null) {
-                Spacer(Modifier)
-            } else {
-                Row(
+        LinkBesideUndo(
+            link = {
+                if (open != null) Row(
                     modifier = Modifier
-                        .weight(1f, fill = false)
                         .heightIn(min = 48.dp)
                         .clickable(role = Role.Button, onClick = open)
                         .padding(start = 16.dp, end = 4.dp),
@@ -107,16 +119,76 @@ internal fun OneStarNotice(message: UndoMessage.OneStar, undo: @Composable () ->
                     )
                     Icon(Icons.Filled.ChevronRight, null, Modifier.size(16.dp), tint = colors.textSecondary)
                 }
-            }
-            undo()
+            },
+            undo = { Box(Modifier.padding(end = 4.dp)) { undo() } },
+        )
+    }
+}
+
+/**
+ * What a sheet shows while one star waits. The notice lies over its lower end, as it does on the
+ * page below, so that Undo stays in reach. Without [linked] the setting is what the sheet shows.
+ */
+@Composable
+internal fun SheetUnderOneStarNotice(
+    notice: UndoNotice?,
+    onUndo: (key: String) -> Unit,
+    linked: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Box(modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
+        SheetContent(content = content)
+        val open = LocalOpenOneStarDeletion.current
+        CompositionLocalProvider(LocalOpenOneStarDeletion provides open.takeIf { linked }) {
+            UndoNoticeBar(
+                notice = notice?.takeIf { it.message is UndoMessage.OneStar },
+                onUndo = onUndo,
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                    .padding(16.dp),
+            )
         }
     }
 }
 
-/** The longest beginning of [title] with which the sentence keeps to two lines. */
+/** Undo gets a line of its own where the longest word of the link does not fit beside it. */
+@Composable
+private fun LinkBesideUndo(link: @Composable () -> Unit, undo: @Composable () -> Unit) {
+    Layout(
+        content = {
+            Box { link() }
+            Box { undo() }
+        },
+        modifier = Modifier.fillMaxWidth(),
+    ) { (words, button), constraints ->
+        val width = constraints.maxWidth
+        val free = constraints.copy(minWidth = 0, minHeight = 0)
+        val right = button.measure(free)
+        val beside = (width - right.width).coerceAtLeast(0)
+        val stacked = words.minIntrinsicWidth(Constraints.Infinity) > beside
+        val left = words.measure(free.copy(maxWidth = if (stacked) width else beside))
+        val height = maxOf(left.height, right.height)
+        layout(width, if (stacked) left.height + right.height else height) {
+            left.placeRelative(0, if (stacked) 0 else (height - left.height) / 2)
+            right.placeRelative(width - right.width, if (stacked) left.height else (height - right.height) / 2)
+        }
+    }
+}
+
+/** Fewer letters than this do not tell which song it is. */
+private const val ENOUGH_LETTERS = 12
+
+/** The longest beginning of [title] with which the sentence keeps to two lines, or to three where little is left. */
 internal fun shorten(title: String, lines: (String) -> Int): String {
-    if (lines(title) <= 2) return title
     val room = maxOf(2, lines("…"))
+    val short = shorten(title, room, lines)
+    return if (short == title || short.length > ENOUGH_LETTERS) short else shorten(title, room + 1, lines)
+}
+
+private fun shorten(title: String, room: Int, lines: (String) -> Int): String {
+    if (lines(title) <= room) return title
     var fits = 0
     var tooLong = title.length
     while (tooLong - fits > 1) {

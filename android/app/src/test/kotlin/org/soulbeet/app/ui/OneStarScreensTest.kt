@@ -1,5 +1,6 @@
 package org.soulbeet.app.ui
 
+import android.content.res.Configuration
 import android.os.SystemClock
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Box
@@ -12,11 +13,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertTouchHeightIsEqualTo
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.hasText
@@ -25,10 +33,14 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.test.platform.app.InstrumentationRegistry
+import java.util.Locale
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -50,6 +62,7 @@ import org.soulbeet.app.ui.components.UndoNoticeBar
 import org.soulbeet.app.ui.components.shorten
 import org.soulbeet.app.ui.screens.SettingsSheet
 import org.soulbeet.media.LibrarySecondaryAction
+import org.soulbeet.media.R as MediaR
 
 /** The settings in one state. What they ask for is noted in [asked]. */
 @Composable
@@ -85,6 +98,7 @@ internal fun SettingsOf(state: AppUiState, asked: MutableList<String>, onShortcu
             onTriggerSync = {},
             onDrainOutbox = {},
             onSignOut = {},
+            onUndo = { asked += "undo $it" },
         )
     }
 }
@@ -128,7 +142,7 @@ class OneStarScreensTest {
         InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
         showSettings()
         compose.focusSheet()
-        switch.assertIsOff().assertHeightIsAtLeast(48.dp).assertIsFocused()
+        switch.assertIsOff().assertTouchHeightIsEqualTo(48.dp).assertIsFocused()
         compose.onNodeWithText(text(R.string.settings_sharing_auto_delete_desc)).assertExists()
         compose.onNodeWithText(text(R.string.settings_sharing_auto_delete_protected)).assertExists()
         assertTrue(asked.isEmpty())
@@ -193,12 +207,43 @@ class OneStarScreensTest {
         showSettings()
         compose.onNodeWithText(text(R.string.settings_tab_general)).performClick()
         val warning = text(R.string.android_settings_auto_one_star_warning)
+        val words = text(R.string.android_settings_auto_controls_sub)
+        val chip = { compose.onNodeWithText(text(R.string.android_settings_auto_track_radio)) }
         compose.onNodeWithText(warning, substring = true).performScrollTo().assertExists()
+        compose.onNodeWithText(words).assertDoesNotExist()
         compose.saveScreen("car-one-star")
-        compose.onNodeWithText(text(R.string.android_settings_auto_track_radio)).performClick()
+        val place = chip().getUnclippedBoundsInRoot()
+        chip().performClick()
         compose.onNodeWithText(warning, substring = true).assertDoesNotExist()
-        compose.onNodeWithText(text(R.string.android_settings_auto_controls_sub)).performScrollTo()
+        assertEquals("The button stays under the finger", place, chip().getUnclippedBoundsInRoot())
+        compose.onNodeWithText(words).performScrollTo()
+        assertEquals(place, chip().getUnclippedBoundsInRoot())
         compose.saveScreen("car-track-radio")
+    }
+
+    @Test
+    @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun theCarWarningOnTheSmallestPhone() {
+        state = AppUiState(config = PersistedAppConfig(librarySecondaryAction = LibrarySecondaryAction.DISLIKE_SKIP))
+        showSettings()
+        compose.onNodeWithText(text(R.string.settings_tab_general)).performClick()
+        val warning = compose.onNodeWithText(text(R.string.android_settings_auto_one_star_warning), substring = true)
+        warning.performScrollTo()
+        warning.assertWhole()
+        compose.saveScreen("car-one-star-de-320")
+    }
+
+    @Test
+    fun theCarNamesItsButtonAsTheButtonIsNamed() {
+        val app = RuntimeEnvironment.getApplication()
+        for (language in listOf("en", "de", "fr", "es", "ru")) {
+            val config = Configuration(app.resources.configuration).apply { setLocale(Locale.forLanguageTag(language)) }
+            val words = app.createConfigurationContext(config)
+            val button = words.getString(MediaR.string.auto_action_one_star_skip)
+            assertEquals(language, button, words.getString(R.string.android_settings_auto_one_star))
+            val warning = words.getString(R.string.android_settings_auto_one_star_warning)
+            assertTrue("$language: $warning", warning.contains(button))
+        }
     }
 
     @Test
@@ -230,7 +275,9 @@ class OneStarScreensTest {
         assertEquals("Moth Lantern", shorten("Moth Lantern", lines))
         val long = "a".repeat(200)
         assertEquals(50, shorten(long, lines).length)
-        assertEquals("Where not even three dots fit in two lines, three are taken", "…", shorten(long) { if (it == "…") 3 else 4 })
+        val narrow = { title: String -> (title.length + 42 + 24) / 25 }
+        assertEquals("Eight letters do not tell which song it is, so there is a third line", 33, shorten(long, narrow).length)
+        assertEquals("What fits is not shortened", "a".repeat(13), shorten("a".repeat(13)) { (it.length + 90) / 26 })
     }
 
     @Test
@@ -239,8 +286,65 @@ class OneStarScreensTest {
         state = state.copy(oneStar = OneStarUi(enabled = true, refused = false))
         showSettings()
         compose.focusSheet()
-        compose.onNodeWithText(text(R.string.android_common_retry)).assertExists()
+        switch.performScrollTo()
+        val reason = compose.onNodeWithText(text(R.string.settings_common_not_saved), useUnmergedTree = true)
+        val retry = compose.onNodeWithText(text(R.string.android_common_retry), useUnmergedTree = true)
+        val warning = compose.onNodeWithText(text(R.string.settings_sharing_auto_delete_desc), useUnmergedTree = true)
+        val title = compose.onNodeWithText(text(R.string.settings_sharing_auto_delete_title), useUnmergedTree = true)
+        for (words in listOf(title, warning, reason, retry)) words.assertWhole()
+        val button = retry.getUnclippedBoundsInRoot()
+        assertTrue("Beside each other", reason.getUnclippedBoundsInRoot().right <= button.left)
+        assertTrue("On the screen", button.right <= 320.dp - 20.dp)
+        assertTrue("Under the warning", reason.getUnclippedBoundsInRoot().top >= warning.getUnclippedBoundsInRoot().bottom)
         compose.saveScreen("settings-de-320")
+    }
+
+    @Test
+    fun theTextOfTheRedCardStandsInTheMiddleOfIt() {
+        state = state.copy(settingsAtOneStar = false, oneStar = OneStarUi(enabled = false))
+        openLibrary()
+        val title = compose.onNodeWithText(text(R.string.settings_sharing_auto_delete_title), useUnmergedTree = true)
+        val warning = compose.onNodeWithText(text(R.string.settings_sharing_auto_delete_desc), useUnmergedTree = true)
+        val shares = compose.onNodeWithText(text(R.string.android_settings_accept_shares), useUnmergedTree = true)
+        val sharesWords = compose.onNodeWithText(text(R.string.android_settings_accept_shares_sub), useUnmergedTree = true)
+        val gap = { above: SemanticsNodeInteraction, below: SemanticsNodeInteraction ->
+            below.getUnclippedBoundsInRoot().top - above.getUnclippedBoundsInRoot().bottom
+        }
+        // The switch is 32 high and the title 20, so there are 6 on each side of it.
+        assertEquals(10f, gap(title, warning).value, 0.6f)
+        assertEquals("The row above it has the same room", gap(shares, sharesWords).value, gap(title, warning).value, 0.6f)
+        val room = title.getUnclippedBoundsInRoot().top - sharesWords.getUnclippedBoundsInRoot().bottom
+        assertEquals("12 between the rows, 12 in the card, 6 beside the switch", 30f, room.value, 1f)
+        compose.saveScreen("settings-library")
+    }
+
+    @Test
+    fun theFrameGoesWithTheFirstPress() = theFrameGoes {
+        compose.onNodeWithText(text(R.string.settings_sharing_auto_delete_desc)).performClick()
+    }
+
+    @Test
+    fun theFrameGoesWithTheFocus() = theFrameGoes {
+        compose.onNodeWithText(text(R.string.android_settings_share_history))
+            .performSemanticsAction(SemanticsActions.RequestFocus)
+    }
+
+    private fun theFrameGoes(with: () -> Unit) {
+        state = state.copy(oneStar = OneStarUi(enabled = false))
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        showSettings()
+        compose.focusSheet()
+        switch.assertIsFocused()
+        val framed = compose.drawScreen()
+        val box = compose.onNodeWithText(text(R.string.settings_sharing_auto_delete_desc)).fetchSemanticsNode().boundsInWindow
+        val inset = (16 * RuntimeEnvironment.getApplication().resources.displayMetrics.density).toInt()
+        val x = box.left.toInt() - inset + 1
+        val y = box.center.y.toInt()
+        val frame = framed.getPixel(x, y)
+        assertEquals("It is there until then", frame, compose.drawScreen().getPixel(x, y))
+        with()
+        compose.waitForIdle()
+        assertNotEquals(frame, compose.drawScreen().getPixel(x, y))
     }
 
     @Test
@@ -253,6 +357,53 @@ class OneStarScreensTest {
         val undo = compose.onNodeWithText(text(R.string.modal_undo)).getUnclippedBoundsInRoot()
         val link = compose.onNodeWithText(text(R.string.undo_one_star_link)).getUnclippedBoundsInRoot()
         assertTrue("$link beside $undo", link.right <= undo.left)
+        assertTrue("The song can be told from others", shownSentence().contains("Moth Lantern"))
         compose.saveScreen("notice-ru-320")
+    }
+
+    @Test
+    @Config(qualifiers = "ru-w320dp-h640dp-xhdpi")
+    fun undoGetsALineOfItsOwnBeforeAWordIsBroken() {
+        RuntimeEnvironment.setFontScale(2f)
+        compose.mainClock.autoAdvance = false
+        shown = notice("Moth Lantern in the Greenhouse, Third Version")
+        showNotice()
+        compose.mainClock.advanceTimeBy(300)
+        val link = compose.onNodeWithText(text(R.string.undo_one_star_link), useUnmergedTree = true)
+        val undo = compose.onNodeWithText(text(R.string.modal_undo), useUnmergedTree = true)
+        val words = text(R.string.undo_one_star_link)
+        val lines = link.layout().run { (0 until lineCount - 1).map { words[getLineEnd(it) - 1] } }
+        assertTrue("Lines end where words do: $lines", lines.all { it == ' ' })
+        assertTrue("$link above $undo", link.getUnclippedBoundsInRoot().bottom <= undo.getUnclippedBoundsInRoot().top)
+        undo.assertIsDisplayed()
+        compose.saveScreen("notice-ru-320-large")
+    }
+
+    /** The sentence as it is drawn. A screen reader hears the whole title. */
+    private fun shownSentence(): String = compose.onNode(
+        SemanticsMatcher("the sentence") { node ->
+            node.config.getOrNull(SemanticsProperties.ContentDescription)?.any { "Moth" in it } == true
+        },
+    ).layout().layoutInput.text.text
+
+    private fun openLibrary() {
+        showSettings()
+        compose.onNodeWithText(text(R.string.settings_tab_library)).performClick()
+        compose.waitForIdle()
+    }
+
+    private fun SemanticsNodeInteraction.layout(): TextLayoutResult {
+        val results = mutableListOf<TextLayoutResult>()
+        performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+        return results.single()
+    }
+
+    /** Nothing is cut off, and the box is as large as what is written in it. */
+    private fun SemanticsNodeInteraction.assertWhole() {
+        val layout = layout()
+        val box = fetchSemanticsNode().size
+        val lines = layout.multiParagraph
+        val said = "${layout.layoutInput.text}: longest word ${lines.minIntrinsicWidth}, ${lines.height} high, in $box"
+        assertTrue(said, lines.minIntrinsicWidth <= box.width + 1f && lines.height <= box.height + 1f && !lines.didExceedMaxLines)
     }
 }
