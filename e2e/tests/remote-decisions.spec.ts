@@ -403,9 +403,11 @@ test('the music comes to this window and goes back with one message each, and ne
 
     // The music was moved away from the other window, so nothing is asked, whatever plays by now.
     await expect(row(page, 'Another browser')).toContainText('Nothing playing');
+    await page.keyboard.press('Escape');
     await inPlayer(page, 'Next track').click();
     await expect(player(page)).toContainText('Song 2');
-    await page.waitForTimeout(600);
+    await openDevices(page);
+    await expect(row(page, 'Another browser')).toContainText('Nothing playing');
     await row(page, 'Another browser').dblclick();
     await expect(strip(page)).toHaveText(/^Playing on /);
     await expect(inPlayer(there, 'Pause')).toBeVisible();
@@ -428,7 +430,7 @@ test('a window with music of its own is asked about first', async ({ baseURL, br
     await page.goto('/library?tab=tracks');
     await expect(strip(page)).toHaveText(/^Playing on /);
     await openDevices(page);
-    await devices(page).getByRole('button', { name: 'More for Another browser' }).click();
+    await devices(page).getByRole('button', { name: 'More for This browser' }).click();
     await page.getByRole('menuitem', { name: /^Stop controlling / }).click();
     await expect(strip(page)).toHaveCount(0);
     await page.keyboard.press('Escape');
