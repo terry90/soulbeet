@@ -2479,6 +2479,18 @@ mod tests {
         assert!(!page.contains("The files are gone."), "{page}");
     }
 
+    #[test]
+    fn a_reason_waits_while_its_download_is_not_on_the_list() {
+        let waits = || vec![kept(song("Unsure.flac", State::ImportSkipped))];
+        let (mut dom, clicks) = waiting(waits());
+        import_as_is(&mut dom, &clicks);
+        answer(&mut dom);
+        change(&mut dom, vec![]);
+        assert!(!html(&dom).contains("The files are gone."), "{}", html(&dom));
+        change(&mut dom, waits());
+        assert!(html(&dom).contains("The files are gone."), "{}", html(&dom));
+    }
+
     #[tokio::test]
     async fn a_reason_that_comes_after_its_list_was_left_is_a_notice() {
         for left in [None, Some(0), Some(1)] {
