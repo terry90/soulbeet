@@ -57,7 +57,9 @@
     "slot": "compact_pill",
     "max_chars": 18,
     "context": "Audio quality badge for lossless playback",
-    "protected_terms": ["Lossless"],
+    "protected_terms": [
+      "Lossless"
+    ],
     "android": "app"
   },
   "player.play": {
@@ -121,13 +123,18 @@
     "slot": "inspector_note",
     "max_chars": 80,
     "context": "Rich-text audio pipeline notice showing quality and backend",
-    "tags": ["strong", "code"]
+    "tags": [
+      "strong",
+      "code"
+    ]
   },
   "player.connect_brand": {
     "slot": "panel_title",
     "max_chars": 24,
     "context": "Brand heading for multi-device Connect popover",
-    "protected_terms": ["Soulbeet"]
+    "protected_terms": [
+      "Soulbeet"
+    ]
   },
   "player.connect_offline_badge": {
     "slot": "compact_pill",

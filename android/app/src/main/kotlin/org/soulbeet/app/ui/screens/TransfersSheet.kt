@@ -35,11 +35,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.R
+import org.soulbeet.app.data.LibraryImportActions
 import org.soulbeet.app.data.MatchDraft
 import org.soulbeet.app.data.allowsChanges
 import org.soulbeet.app.data.hasList
@@ -75,6 +77,7 @@ fun TransfersSheet(
     onEditMatchDraft: (item: String, change: (MatchDraft) -> MatchDraft) -> Unit,
     onResolveImportChoice: (item: String, choice: FfiImportChoice) -> Unit,
     onCheckLibrary: (items: List<String>) -> Unit,
+    importActions: LibraryImportActions,
     onDiagnose: suspend (jobId: String) -> Result<FfiDiagnosis>,
     /** Asks for the list again, until the answer is there or it failed. */
     onReconnect: suspend () -> Unit = {},
@@ -114,6 +117,10 @@ fun TransfersSheet(
         }
     }
 
+    // The last import can go with the button that was pressed.
+    val title = remember { TitleFocus() }
+    var importsHaveFocus by remember { mutableStateOf(false) }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -142,6 +149,7 @@ fun TransfersSheet(
                         // To 8 dp before the target of the cross.
                         reach = 9.dp,
                         modifier = Modifier.weight(1f),
+                        focus = title,
                     )
                     // The cross, not its target, ends where the cards do.
                     IconButton(
@@ -171,17 +179,34 @@ fun TransfersSheet(
                     .settles(hasRows)
                     .padding(start = 20.dp, top = 14.dp, end = 20.dp, bottom = 32.dp),
             ) {
-                if (!hasRows) {
-                    InPlaceOfRows(cards = NoRows.entries.map { { EmptyTransfersCard(it) } }) {
-                        when {
-                            state.config.offlineOnly -> EmptyTransfersCard(NoRows.OFFLINE_ONLY)
-                            freshness == FfiFreshness.OFF -> EmptyTransfersCard(NoRows.SIGNED_OUT)
-                            freshness.hasList -> EmptyTransfersCard(NoRows.NONE)
-                            else -> FirstList(isLate = freshness == FfiFreshness.UNANSWERED, retry)
-                        }
+                CompositionLocalProvider(LocalPressGround provides ground) {
+                    val imports = state.libraryImports
+                    val importsHadFocus = remember(imports.isThere) { importsHaveFocus }
+                    LaunchedEffect(imports.isThere) { if (importsHadFocus && !imports.isThere) title.take() }
+                    LibraryImports(
+                        state = imports,
+                        actions = importActions,
+                        modifier = Modifier.padding(bottom = 14.dp).onFocusChanged { importsHaveFocus = it.hasFocus },
+                    )
+                    val missing = when {
+                        hasRows -> null
+                        state.config.offlineOnly -> NoRows.OFFLINE_ONLY
+                        freshness == FfiFreshness.OFF -> NoRows.SIGNED_OUT
+                        freshness.hasList -> NoRows.NONE
+                        else -> null
                     }
-                } else {
-                    CompositionLocalProvider(LocalPressGround provides ground) {
+                    if (!hasRows) {
+                        // Imports in sight say enough where only downloads are missing.
+                        if (missing != NoRows.NONE || !imports.isThere) {
+                            InPlaceOfRows(cards = NoRows.entries.map { { EmptyTransfersCard(it) } }) {
+                                when {
+                                    missing == null -> FirstList(isLate = freshness == FfiFreshness.UNANSWERED, retry)
+                                    missing == NoRows.NONE && imports.isLoading -> LoadingImports()
+                                    else -> EmptyTransfersCard(missing)
+                                }
+                            }
+                        }
+                    } else {
                         TransferList(
                             groups = groups,
                             state = TransferListState(

@@ -1,6 +1,7 @@
 //! Activity in the desktop app: the downloads of the server, the changes that wait for it, and the
 //! music that was shared.
 
+mod imports;
 mod transfers;
 
 use std::collections::HashMap;
@@ -11,18 +12,23 @@ use client_core::models::{DroppedSong, OutboxMutation, OutboxRow};
 use client_core::{ShareDirection, ShareHistoryEntry, SoulbeetCore};
 use dioxus::prelude::*;
 use ui::{
-    use_i18n, use_list_title, use_player, IconClock, IconDownload, IconRefreshCw,
-    SharedMusicMessage, StripTab, TabBadge, TabBadgeTone, TabStrip, TransfersStatus, Translator,
+    imports_tab_badge, use_i18n, use_list_title, use_player, use_playlist_imports, IconClock,
+    IconDownload, IconLibrary, IconRefreshCw, SharedMusicMessage, StripTab, TabBadge, TabBadgeTone,
+    TabStrip, TransfersStatus, Translator,
 };
 
+use self::imports::ServerImports;
 pub use self::transfers::DesktopTransfersDrawer;
 use self::transfers::ServerTransfers;
 use crate::desktop_state::{use_desktop_studio, SyncUiStatus};
+use crate::library_imports::DesktopImports;
+use crate::playlist_imports::use_playlist_requests;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ActivityTab {
     #[default]
     Transfers,
+    Imports,
     Offline,
     History,
 }
@@ -31,6 +37,7 @@ impl StripTab for ActivityTab {
     fn id(self) -> &'static str {
         match self {
             Self::Transfers => "transfers",
+            Self::Imports => "imports",
             Self::Offline => "offline",
             Self::History => "history",
         }
@@ -39,6 +46,7 @@ impl StripTab for ActivityTab {
     fn label(self, t: Translator) -> &'static str {
         match self {
             Self::Transfers => t.activity_tab_transfers(),
+            Self::Imports => t.activity_tab_imports(),
             Self::Offline => t.settings_desktop_activity_tab_offline(),
             Self::History => t.activity_tab_history(),
         }
@@ -47,6 +55,7 @@ impl StripTab for ActivityTab {
     fn icon(self) -> Element {
         match self {
             Self::Transfers => rsx! { IconDownload { size: 16 } },
+            Self::Imports => rsx! { IconLibrary { size: 16 } },
             Self::Offline => rsx! { IconRefreshCw { size: 16 } },
             Self::History => rsx! { IconClock { size: 16 } },
         }
@@ -57,6 +66,7 @@ impl StripTab for ActivityTab {
 fn tabs(
     needs_attention: usize,
     active: usize,
+    imports: Option<TabBadge>,
     sync: &SyncUiStatus,
 ) -> Vec<(ActivityTab, Option<TabBadge>)> {
     vec![
@@ -67,6 +77,7 @@ fn tabs(
                 (active, TabBadgeTone::Active),
             ]),
         ),
+        (ActivityTab::Imports, imports),
         (
             ActivityTab::Offline,
             TabBadge::first([
@@ -138,10 +149,15 @@ pub fn ActivityView(drawer_is_open: bool) -> Element {
     let t = use_i18n();
     let mut title = use_list_title();
     let mut studio = use_desktop_studio();
+    let imports = use_context::<DesktopImports>();
+    let server = studio.server.read().clone();
+    let is_asked = server.base_url.is_some() && !server.offline_only;
+    let playlists = use_playlist_imports(is_asked.then_some(server), use_playlist_requests());
     let tab = (studio.activity_tab)();
     let (tabs, has_rows) = {
         let (active, needs_attention) = studio.transfer_counts();
-        let tabs = tabs(needs_attention, active, &studio.sync_status.read());
+        let imports = imports_tab_badge(imports.open_songs(), imports.unfinished(), playlists);
+        let tabs = tabs(needs_attention, active, imports, &studio.sync_status.read());
         let has_downloads = !studio.transfers_snapshot.read().cards.is_empty();
         (tabs, has_downloads || !studio.acquire_rows().is_empty())
     };
@@ -180,6 +196,7 @@ pub fn ActivityView(drawer_is_open: bool) -> Element {
                 ServerTransfers { shown: tab == ActivityTab::Transfers, is_covered: drawer_is_open }
                 match tab {
                     ActivityTab::Transfers => rsx! {},
+                    ActivityTab::Imports => rsx! { ServerImports { playlists } },
                     ActivityTab::Offline => rsx! { OfflineChanges {} },
                     ActivityTab::History => rsx! { SharedMusic {} },
                 }
@@ -605,15 +622,27 @@ mod tests {
     fn each_tab_has_the_number_of_what_waits_behind_it() {
         use TabBadgeTone::*;
         let badge = |count, tone| Some(TabBadge { count, tone });
-        for (attention, active, sync, transfers, offline) in [
-            (0, 0, waiting(0, 0), None, None),
-            (2, 3, waiting(4, 0), badge(2, Attention), badge(4, Active)),
-            (0, 3, waiting(4, 1), badge(3, Active), badge(1, Error)),
+        for (transfers, imports, sync, [first, second, offline]) in [
+            ((0, 0), None, waiting(0, 0), [None, None, None]),
+            (
+                (2, 3),
+                badge(1, Active),
+                waiting(4, 0),
+                [badge(2, Attention), badge(1, Active), badge(4, Active)],
+            ),
+            (
+                (0, 3),
+                badge(5, Attention),
+                waiting(4, 1),
+                [badge(3, Active), badge(5, Attention), badge(1, Error)],
+            ),
         ] {
+            let (attention, active) = transfers;
             assert_eq!(
-                tabs(attention, active, &sync),
+                tabs(attention, active, imports, &sync),
                 [
-                    (ActivityTab::Transfers, transfers),
+                    (ActivityTab::Transfers, first),
+                    (ActivityTab::Imports, second),
                     (ActivityTab::Offline, offline),
                     (ActivityTab::History, None),
                 ]

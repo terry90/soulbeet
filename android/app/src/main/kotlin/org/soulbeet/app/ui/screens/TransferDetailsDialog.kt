@@ -53,8 +53,6 @@ internal fun TransferDetailsDialog(
     onDiagnose: suspend (jobId: String) -> Result<FfiDiagnosis>,
     onClose: () -> Unit,
 ) {
-    val colors = LocalSoulbeetColors.current
-    val type = LocalSoulbeetTypography.current
     val bytes = { bytes: Long -> listOf(formatBytes(bytes)).takeIf { bytes > 0 }.orEmpty() }
     val lines = listOf(
         R.string.downloads_label_result to details.results.flatMap { resultLines(it, alone = details.results.size == 1) },
@@ -65,7 +63,35 @@ internal fun TransferDetailsDialog(
         R.string.downloads_label_speed to bytes(details.speedBps.toLong()).map { "$it/s" },
         R.string.downloads_label_file to listOfNotNull(details.file),
         R.string.downloads_label_kept_in to listOfNotNull(details.keptIn),
-    ).filter { (_, values) -> values.isNotEmpty() }
+    )
+    DetailsDialog(
+        title = title,
+        facts = lines,
+        output = details.output,
+        onClose = onClose,
+        lossyService = lossyService?.takeIf { it == details.service },
+    ) {
+        details.jobId?.let { jobId ->
+            val diagnosis by produceState<Result<FfiDiagnosis>?>(null, jobId) { value = onDiagnose(jobId) }
+            val said = details.results.mapNotNull { (it.result as? FfiSongResult.Problem)?.said }
+            TransferDiagnosis(diagnosis, said)
+        }
+    }
+}
+
+/** [facts] under their labels, then what the importer printed. A label without one is left out. */
+@Composable
+internal fun DetailsDialog(
+    title: String,
+    facts: List<Pair<Int, List<String>>>,
+    output: String?,
+    onClose: () -> Unit,
+    lossyService: String? = null,
+    below: @Composable () -> Unit = {},
+) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    val lines = facts.filter { (_, values) -> values.isNotEmpty() }
 
     AlertDialog(
         onDismissRequest = onClose,
@@ -102,12 +128,12 @@ internal fun TransferDetailsDialog(
                                     )
                                 }
                                 if (label == R.string.downloads_label_service) {
-                                    lossyService?.takeIf { it == details.service }?.let { LossyMark(it) }
+                                    lossyService?.let { LossyMark(it) }
                                 }
                             }
                         }
                     }
-                    details.output?.let { output ->
+                    if (output != null) {
                         Column(
                             modifier = Modifier.padding(top = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -135,11 +161,7 @@ internal fun TransferDetailsDialog(
                             }
                         }
                     }
-                    details.jobId?.let { jobId ->
-                        val diagnosis by produceState<Result<FfiDiagnosis>?>(null, jobId) { value = onDiagnose(jobId) }
-                        val said = details.results.mapNotNull { (it.result as? FfiSongResult.Problem)?.said }
-                        TransferDiagnosis(diagnosis, said)
-                    }
+                    below()
                 }
             }
         },

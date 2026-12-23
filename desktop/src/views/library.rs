@@ -41,7 +41,9 @@ use crate::local_album::{
     HEADER_ROW,
 };
 use crate::offline_button::{OfflineButton, OfflineLook, OfflineRemovalItem};
+use crate::views::first_songs::WaysToStart;
 use crate::views::library_care::LibraryCareView;
+use crate::views::library_lists::{listed, NothingListed};
 use crate::views::library_songs::{use_library_songs, LibrarySongsPanel};
 
 const TRACKS_PAGE_SIZE: usize = 100;
@@ -112,7 +114,7 @@ pub fn LibraryView() -> Element {
 
     let mut playlist_form = use_signal(|| None::<PlaylistFormMode>);
     let mut importing = use_signal(|| false);
-    let import_service = use_import_service();
+    let import_service = use_import_service(|| {});
     let mut delete_confirm = use_signal(|| None::<(String, String)>);
 
     let selected_playlist = studio.selected_playlist_id.read().clone();
@@ -133,28 +135,18 @@ pub fn LibraryView() -> Element {
         .or_else(|| playlist_mutating.then(|| t.library_playlist_change_running().to_string()));
 
     // All reactive reads happen INSIDE each `use_resource` closure so Dioxus tracks them!
-    let albums_res = use_resource(move || {
+    let mut albums_res = use_resource(move || {
         let core = studio.core.read().clone();
         let _rev = (studio.library_revision)();
         let offline = player.offline_only();
-        async move {
-            match core {
-                Some(c) => load_library_albums(&c, offline).await,
-                None => Vec::new(),
-            }
-        }
+        async move { Some((offline, load_library_albums(&*core?, offline).await)) }
     });
 
-    let artists_res = use_resource(move || {
+    let mut artists_res = use_resource(move || {
         let core = studio.core.read().clone();
         let _rev = (studio.library_revision)();
         let offline = player.offline_only();
-        async move {
-            match core {
-                Some(c) => load_library_artists(&c, offline).await,
-                None => Vec::new(),
-            }
-        }
+        async move { Some((offline, load_library_artists(&*core?, offline).await)) }
     });
 
     let starred_limit = use_signal(|| TRACKS_PAGE_SIZE);
@@ -365,8 +357,10 @@ pub fn LibraryView() -> Element {
 
                                 if playlists.is_empty() && synth_preparing_mixes.is_empty() {
                                     rsx! {
-                                        p { class: "text-[13px] text-beet-text-tertiary py-4",
-                                            "{t.library_desktop_no_playlists()}"
+                                        div { class: "space-y-[16px] rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-tertiary",
+                                            p { "{t.library_desktop_no_playlists()}" }
+                                            // Import Playlist stands above.
+                                            WaysToStart {}
                                         }
                                     }
                                 } else {
@@ -1034,8 +1028,24 @@ pub fn LibraryView() -> Element {
                         }
                     } else {
                         {
-                            let albums = albums_res.read().clone().unwrap_or_default();
+                            let (read, albums) = listed(albums_res.read().as_ref(), offline_only, (studio.local_files_failed)());
                             rsx! {
+                                if albums.is_empty() {
+                                    NothingListed {
+                                        read,
+                                        failure: t.library_load_albums_failed(),
+                                        trying: *albums_res.state().read() == UseResourceState::Pending,
+                                        on_retry: move |()| albums_res.restart(),
+                                        p {
+                                            if offline_only {
+                                                "{t.library_desktop_no_offline_tracks()}"
+                                            } else {
+                                                "{t.library_desktop_no_tracks_mirrored()}"
+                                            }
+                                        }
+                                        WaysToStart { on_import_playlist: move |()| importing.set(true) }
+                                    }
+                                }
                                 div { class: "grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-3",
                                     for (album, kept) in albums.iter() {
                                         {
@@ -1249,11 +1259,16 @@ pub fn LibraryView() -> Element {
                         }
                     } else {
                         {
-                            let artists = artists_res.read().clone().unwrap_or_default();
+                            let (read, artists) = listed(artists_res.read().as_ref(), offline_only, (studio.local_files_failed)());
                             if artists.is_empty() {
                                 rsx! {
-                                    div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-tertiary",
-                                        "{t.library_desktop_no_artists()}"
+                                    NothingListed {
+                                        read,
+                                        failure: t.library_load_artists_failed(),
+                                        trying: *artists_res.state().read() == UseResourceState::Pending,
+                                        on_retry: move |()| artists_res.restart(),
+                                        p { "{t.library_desktop_no_artists()}" }
+                                        WaysToStart { on_import_playlist: move |()| importing.set(true) }
                                     }
                                 }
                             } else {
@@ -1296,7 +1311,7 @@ pub fn LibraryView() -> Element {
                     }
                 },
                 LibraryTab::Tracks => rsx! {
-                    LibrarySongsPanel { list: tracks }
+                    LibrarySongsPanel { list: tracks, on_import_playlist: move |()| importing.set(true) }
                 },
                 LibraryTab::Care => rsx! {
                     LibraryCareView { offline: offline_only }

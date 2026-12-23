@@ -27,9 +27,9 @@ pub use row_action::{RowAction, RowActionVariant};
 pub use show_whole::show_whole;
 #[cfg(test)]
 pub(crate) use testing::{
-    change, click, click_and_find, click_later, element_with, focus_in, focus_into, give_focus,
-    listeners, listening_to, mount, opening_tag, press, press_escape, resize, seen, settle,
-    settle_and_find, settle_to_vec, submit_form, type_text,
+    change, click, click_and_find, click_later, element_with, focus_in, focus_into, focus_out,
+    give_focus, listeners, listening_to, mount, opening_tag, press, press_escape, resize, seen,
+    settle, settle_and_find, settle_to_vec, submit_form, type_text, type_words,
 };
 pub use text_input::{submitted_text, Autofill, FieldKind, FieldLook, TextInput, FIELD_CLASS};
 pub use text_tabs::{tab_after_key, TextTabs};

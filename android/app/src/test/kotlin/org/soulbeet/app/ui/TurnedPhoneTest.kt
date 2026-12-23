@@ -72,6 +72,7 @@ import org.soulbeet.app.data.DiscoverStudioMode
 import org.soulbeet.app.data.FailedSignIn
 import org.soulbeet.app.data.LinkDeviceState
 import org.soulbeet.app.data.LinkDeviceView
+import org.soulbeet.app.data.LibraryImportsUiState
 import org.soulbeet.app.data.LinkPhase
 import org.soulbeet.app.data.ListenerProtectionUi
 import org.soulbeet.app.data.MatchDraft
@@ -92,7 +93,10 @@ import org.soulbeet.app.data.TrackSoundSeedUi
 import org.soulbeet.app.data.UserCultureProfileUi
 import org.soulbeet.app.data.VibeStudioUiState
 import org.soulbeet.app.driftwoodCodes
+import org.soulbeet.app.importCard
+import org.soulbeet.app.importSong
 import org.soulbeet.app.matches
+import org.soulbeet.app.openSongs
 import org.soulbeet.app.pickView
 import org.soulbeet.app.queueState
 import org.soulbeet.app.queueTrack
@@ -107,6 +111,7 @@ import org.soulbeet.core.FfiMatchKind
 import org.soulbeet.core.FfiOnlineAlbumMatch
 import org.soulbeet.core.FfiOnlineArtistMatch
 import org.soulbeet.core.FfiOnlineTrackMatch
+import org.soulbeet.core.FfiOpenKind
 import org.soulbeet.core.FfiPlaylist
 import org.soulbeet.core.FfiRemoteArtistDetail
 import org.soulbeet.core.FfiShareBatchDetail
@@ -359,6 +364,14 @@ internal class TurnedPhoneTest(private val opened: Opened, private val text: Flo
             ),
         )
 
+        private fun AppUiState.importing() = copy(
+            showTransfersSheet = true,
+            libraryImports = LibraryImportsUiState(
+                cards = listOf(importCard(open = openSongs(FfiOpenKind.NEEDS_MATCH, importSong("Cold Frame"), needsMatch = 1))),
+                openSongs = 1,
+            ),
+        )
+
         private fun AppUiState.playing() = copy(
             queueTracks = queue.queueTracks, playback = queue.playback, currentTrackDetails = queue.queueTracks[1],
             showNowPlayingSheet = true,
@@ -426,6 +439,29 @@ internal class TurnedPhoneTest(private val opened: Opened, private val text: Flo
                 val open = MatchPickerUiState(MatchDraft.of(matches(kind = FfiMatchKind.TRACK)), isOpen = true)
                 signedIn { transferring().copy(matchPickers = mapOf(waiting.item to open)) }
                 type("MusicBrainz")
+            },
+            Opened("the matches of a song from a folder import") {
+                signedIn { importing() }
+                tap("Choose match")
+                type("MusicBrainz")
+            },
+            Opened("the details of a folder import") {
+                signedIn { importing() }
+                tap("More options for Incoming")
+                tap("Details")
+                stays("/music/Incoming")
+            },
+            Opened("the details of a song from a folder import") {
+                signedIn { importing() }
+                tap("More options for Cold Frame")
+                tap("Details")
+                stays("In the words of the server")
+            },
+            Opened("the question before cancelling a folder import") {
+                signedIn { importing() }
+                tap("More options for Incoming")
+                tap("Cancel remaining")
+                stays("Keep importing")
             },
             Opened("the files to discard") {
                 val files = List(20) { "$it Low Water.flac" }

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
-use shared::download::ImportChoice;
+use shared::download::{ImportChoice, MatchChoices};
 use shared::freshness::Freshness;
 use shared::matching::ImportWay;
 use shared::transfers::{
@@ -34,7 +34,7 @@ use crate::{
 };
 
 /// From this width on, the main button of a row fits beside its text.
-const WIDE_LIST_PX: f64 = 560.0;
+pub(crate) const WIDE_LIST_PX: f64 = 560.0;
 
 /// Why the server refused what a row asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,7 +58,7 @@ impl From<String> for RefusedRequest {
 pub type ImportHandler = Callback<(String, ImportChoice), Request>;
 
 /// Stops the downloads of these items. Resolves to why the server refused, if it did.
-pub type StopHandler = Callback<Vec<String>, Pin<Box<dyn Future<Output = Result<(), String>>>>>;
+pub type StopHandler = Callback<Vec<String>, Answer>;
 
 /// Looks in the library again for these items. Resolves to Ok once the server took it on, or to
 /// why it did not.
@@ -82,6 +82,7 @@ pub struct ListHandlers {
 
 fn action_label(t: Translator, action: TransferAction) -> &'static str {
     match action {
+        TransferAction::EditTags => t.downloads_picker_edit_tags(),
         TransferAction::ChooseMatch => t.downloads_choose_match(),
         TransferAction::PickSource => t.downloads_pick_source(),
         TransferAction::TryAgain => t.downloads_try_again(),
@@ -106,7 +107,9 @@ fn action_hint(t: Translator, action: TransferAction) -> Option<&'static str> {
 
 fn action_icon(action: TransferAction) -> Element {
     match action {
-        TransferAction::ChooseMatch => rsx! { IconListMusic { size: 16 } },
+        TransferAction::ChooseMatch | TransferAction::EditTags => {
+            rsx! { IconListMusic { size: 16 } }
+        }
         TransferAction::PickSource => rsx! { IconSlidersHorizontal { size: 16 } },
         TransferAction::TryAgain | TransferAction::MatchAgain | TransferAction::CheckLibrary => {
             rsx! { IconRefreshCw { size: 16 } }
@@ -151,8 +154,8 @@ static REFUSED: GlobalSignal<HashMap<(String, Asked), String>> = Signal::global(
 /// The list that asked last. The drawer can lie over Activity with the same row, and only one of
 /// them has it read out.
 static ASKED_BY: GlobalSignal<HashMap<(String, Asked), usize>> = Signal::global(HashMap::new);
-/// The rows of every list. Those of a list that is gone cannot be read any more.
-static LISTS: GlobalSignal<Vec<CopyValue<Vec<ListRow>>>> = Signal::global(Vec::new);
+/// The number and the rows of every list. Those of a list that is gone cannot be read any more.
+static LISTS: GlobalSignal<Vec<(usize, CopyValue<Vec<ListRow>>)>> = Signal::global(Vec::new);
 
 fn list_has(list: CopyValue<Vec<ListRow>>, has: impl Fn(&[ListRow]) -> bool) -> bool {
     list.try_peek().is_ok_and(|rows| has(&rows))
@@ -233,6 +236,62 @@ fn forget(place: &AskedFor) {
     if REFUSED.peek().contains_key(place) {
         REFUSED.write().remove(place);
     }
+}
+
+/// Forgets what was chosen for this kept song, and what it was refused.
+pub(crate) fn forget_song(item: &str) {
+    forget_drafts(|known, _| known == item);
+    let is_about = |(_, asked): &AskedFor| match asked {
+        Asked::Matches(about) | Asked::Import(about) => about == item,
+        Asked::Stop | Asked::Check => false,
+    };
+    if REFUSED.peek().keys().any(is_about) {
+        REFUSED.write().retain(|place, _| !is_about(place));
+    }
+    if ASKED_BY.peek().keys().any(is_about) {
+        ASKED_BY.write().retain(|place, _| !is_about(place));
+    }
+}
+
+/// Gives a picker that was opened before the matches that were found since.
+pub(crate) fn refill(t: Translator, key: String, target: &ImportTarget, choices: MatchChoices) {
+    let is_old = peek_draft(&target.item, |draft| {
+        draft.found.as_ref().is_some_and(|found| *found != choices)
+    });
+    if is_old == Some(true) {
+        fill(t, key, target, choices, None);
+    }
+}
+
+/// Fills the picker of a kept song, and says so where what was picked is not among its matches.
+/// `list` is the one that asked for them.
+fn fill(
+    t: Translator,
+    key: String,
+    target: &ImportTarget,
+    choices: MatchChoices,
+    list: Option<usize>,
+) {
+    let is_pick_gone = edit_draft(&target.item, |draft| {
+        draft.fill(choices, &target.item, target.batch_label.as_deref())
+    });
+    if is_pick_gone {
+        let place = (key, Asked::Import(target.item.clone()));
+        if let Some(list) = list {
+            ASKED_BY.write().insert(place.clone(), list);
+        }
+        (REFUSED.write()).insert(place, t.downloads_refused_match().to_string());
+    }
+}
+
+/// Whether it was asked in a list that is still there, with the row or without it.
+fn has_its_list(place: &AskedFor) -> bool {
+    let asked_by = ASKED_BY.peek().get(place).copied();
+    (LISTS.peek().iter()).any(|(list, rows)| {
+        list_has(*rows, |rows| {
+            asked_by == Some(*list) || has_key(rows, &place.0)
+        })
+    })
 }
 
 /// Whether the answer to it is read out in this list.
@@ -317,15 +376,22 @@ struct Shared {
 }
 
 /// Resolves to why the server refused, if it did.
-type Request = Pin<Box<dyn Future<Output = Result<(), RefusedRequest>>>>;
+pub type Request = Pin<Box<dyn Future<Output = Result<(), RefusedRequest>>>>;
+
+/// The same in words alone.
+pub type Answer = Pin<Box<dyn Future<Output = Result<(), String>>>>;
+
+pub(crate) fn as_request(answer: Answer) -> Request {
+    Box::pin(async move { answer.await.map_err(RefusedRequest::from) })
+}
 
 fn use_shared(is_shown: Option<Signal<bool>>) -> Shared {
     let list = use_hook(new_number);
     let rows = use_hook(|| {
         let rows = CopyValue::new(Vec::new());
         let mut lists = LISTS.write();
-        lists.retain(|list| list.try_peek().is_ok());
-        lists.push(rows);
+        lists.retain(|(_, rows)| rows.try_peek().is_ok());
+        lists.push((list, rows));
         rows
     });
     let mut panels = use_signal(HashSet::<String>::new);
@@ -348,7 +414,8 @@ fn use_shared(is_shown: Option<Signal<bool>>) -> Shared {
                 (Err(refused), _) => refused,
                 (Ok(()), Asked::Import(item)) => {
                     if peek_draft(item, |_| ()).is_some() {
-                        edit_draft(item, |draft| draft.is_sent = true);
+                        // Looking again without a choice takes none away.
+                        edit_draft(item, |draft| draft.is_sent = draft.asked.is_some());
                     }
                     return;
                 }
@@ -367,7 +434,7 @@ fn use_shared(is_shown: Option<Signal<bool>>) -> Shared {
             if let Some(notices) = notices.filter(|_| !(in_sight && offers(rows))) {
                 notices.show(reason.clone());
             }
-            if LISTS.peek().iter().any(|list| offers(*list)) {
+            if LISTS.peek().iter().any(|(_, rows)| offers(*rows)) {
                 REFUSED.write().insert(place, reason);
             }
         });
@@ -463,23 +530,21 @@ pub fn TransferList(
             drafted.read().get(&kept.item).cloned()
         },
     );
-    // A download that starts over starts without the reasons and the picks of the last one. A list
-    // knows only the rows it has had: Imports has others than the drawer.
+    // A download that starts over starts without the reasons and the picks of the last one.
     let mut listed = shared.rows;
     use_effect(use_reactive((&rows,), move |(rows,)| {
         let (drafted, loading) = (drafted.read(), loading.read());
-        let is_over = |(key, asked): &AskedFor| match has_key(&rows, key) {
-            true => {
-                !asked.is_offered_by(key, &rows)
-                    || !LISTS.peek().iter().any(|list| list_has(*list, |rows| has_key(rows, key)))
-            }
-            false => list_has(listed, |rows| has_key(rows, key)),
+        // It stays while its row is not on the list.
+        let is_over = |place: &AskedFor| {
+            has_key(&rows, &place.0)
+                && !(place.1.is_offered_by(&place.0, &rows) && has_its_list(place))
         };
         if REFUSED.peek().keys().any(is_over) {
             REFUSED.write().retain(|place, _| !is_over(place));
         }
-        if ASKED_BY.peek().keys().any(is_over) {
-            ASKED_BY.write().retain(|place, _| !is_over(place));
+        let over: Vec<_> = (ASKED_BY.peek().keys()).filter(|place| is_over(place)).cloned().collect();
+        if !over.is_empty() {
+            ASKED_BY.write().retain(|place, _| !over.contains(place));
         }
         let has_answered = |item: &str| rows.iter().any(|row| row.has_answered(item));
         // Another list can have dropped what was chosen.
@@ -548,6 +613,68 @@ pub fn TransferList(
                 }
             }
         }
+    }
+}
+
+/// How it goes with a row by itself.
+#[derive(Clone, Copy, PartialEq)]
+struct Alone {
+    /// Whether the server was asked to take it off its list.
+    removing: bool,
+    /// The seconds until its button works.
+    not_before: Option<u64>,
+    held: Option<&'static str>,
+}
+
+/// One row by itself, on a card of another kind.
+#[component]
+pub fn SingleRow(
+    row: ListRow,
+    wide: bool,
+    handlers: ListHandlers,
+    /// Takes it off its list. Resolves to why the server refused, if it did.
+    remove: Callback<(), Request>,
+    #[props(default)] removing: bool,
+    /// The seconds until its button works.
+    #[props(default)]
+    not_before: Option<u64>,
+    /// Why nothing about it can be changed now.
+    #[props(default)]
+    held: Option<&'static str>,
+) -> Element {
+    let shared = use_shared(None);
+    let mut listed = shared.rows;
+    if *listed.peek() != [row.clone()] {
+        listed.set(vec![row.clone()]);
+    }
+    let target = row.import.clone();
+    let on_action =
+        use_callback(
+            move |(key, action): (String, TransferAction)| match (action, &target) {
+                (TransferAction::RemoveFromList, Some(target)) => {
+                    let asked = Asked::Import(target.item.clone());
+                    // Why it stays is not about a way to import it.
+                    if peek_draft(&target.item, |draft| draft.asked.is_some()) == Some(true) {
+                        edit_draft(&target.item, |draft| draft.asked = None);
+                    }
+                    let place = (key, asked);
+                    forget(&place);
+                    shared.ask.call((place.0, place.1, remove.call(())));
+                }
+                _ => handlers.on_action.call((key, action)),
+            },
+        );
+    let handlers = ListHandlers {
+        on_action,
+        ..handlers
+    };
+    let alone = Alone {
+        removing,
+        not_before,
+        held,
+    };
+    rsx! {
+        Row { row, wide, handlers, shared, held: Held::default(), alone }
     }
 }
 
@@ -682,11 +809,25 @@ fn keep_focus(is_held: bool, press: Event<MouseData>) {
 }
 
 #[component]
-fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared, held: Held) -> Element {
+fn Row(
+    row: ListRow,
+    wide: bool,
+    handlers: ListHandlers,
+    shared: Shared,
+    held: Held,
+    /// None in a list.
+    #[props(default)]
+    alone: Option<Alone>,
+) -> Element {
     use TransferAction as Action;
     let t = use_i18n();
-    let freshness = use_freshness();
-    let why_held = use_held().filter(|_| !row.is_own);
+    let (of_list, list_held) = (use_freshness(), use_held());
+    // The card around a row by itself has a connection of its own.
+    let (freshness, why_held) = match alone {
+        Some(Alone { held: None, .. }) => (Freshness::Live, None),
+        Some(Alone { held, .. }) => (Freshness::Stale, held),
+        None => (of_list, list_held.filter(|_| !row.is_own)),
+    };
     let AskedHere(mut asked_here) = use_context_provider(|| AskedHere(CopyValue::new(false)));
     let is_busy = row.busy;
     // The matches of a kept song belong to the song, so they stay open while its row moves.
@@ -745,16 +886,7 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared, held: H
             if !is_awaited {
                 return Ok(());
             }
-            let is_pick_gone = edit_draft(&target.item, |draft| {
-                draft.fill(choices, &target.item, target.batch_label.as_deref())
-            });
-            if is_pick_gone {
-                let place = (place.0, Asked::Import(target.item.clone()));
-                ASKED_BY.write().insert(place.clone(), shared.list);
-                REFUSED
-                    .write()
-                    .insert(place, t.downloads_refused_match().to_string());
-            }
+            fill(t, place.0, &target, choices, Some(shared.list));
             let is_new = panels.write().insert(target.item);
             if let Ok(mut opened_here) = opened_here.try_write() {
                 *opened_here = is_new;
@@ -827,8 +959,7 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared, held: H
         if asked.offer == CheckOffer::Ready {
             asked_here.set(true);
             forget(&(key.clone(), Asked::Check));
-            let answer = check.call(asked.items);
-            let request = Box::pin(async move { answer.await.map_err(RefusedRequest::from) });
+            let request = as_request(check.call(asked.items));
             shared.ask.call((key.clone(), Asked::Check, request));
         }
     });
@@ -836,7 +967,7 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared, held: H
     let (stoppable, own_panel) = (row.stoppable.clone(), panel.clone());
     let act = use_callback(move |action: TransferAction| match (action, &target) {
         _ if why_held.is_some() && !freshness.allows(action) => {}
-        (Action::ChooseMatch, Some(target)) => load.call(target.clone()),
+        (Action::ChooseMatch | Action::EditTags, Some(target)) => load.call(target.clone()),
         (Action::TryAgain | Action::MatchAgain, Some(_)) => import.call(ImportChoice::Auto),
         (Action::CurrentTags, Some(_)) => import.call(ImportChoice::AsIs),
         (Action::StopDownloads, _) => stop.call(stoppable.clone()),
@@ -870,7 +1001,7 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared, held: H
     menu.retain(|action| Some(*action) != main);
     let button = main.zip(row.main).map(|(action, own)| {
         let has_panel = match action {
-            Action::ChooseMatch => true,
+            Action::ChooseMatch | Action::EditTags => true,
             Action::PickSource => handlers.sources.is_some(),
             _ => false,
         };
@@ -878,11 +1009,13 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared, held: H
         let (finding, importing) = (t.downloads_finding_matches(), t.downloads_importing());
         let checking = t.downloads_checking_library();
         let is_checking = (row.check.as_ref()).is_some_and(|check| check.offer.is_on_its_way());
+        let leaving = alone.map(|_| t.downloads_dismiss());
         let (waits, open_word) = match own {
             Action::CheckLibrary => (vec![checking], None),
-            _ if row.import.is_some() => {
-                (vec![finding, importing], Some(t.downloads_hide_matches()))
-            }
+            _ if row.import.is_some() => (
+                [finding, importing].into_iter().chain(leaving).collect(),
+                Some(t.downloads_hide_matches()),
+            ),
             Action::TryAgain | Action::PickSource => (vec![word], has_panel.then_some(word)),
             _ => (vec![], None),
         };
@@ -893,6 +1026,7 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared, held: H
                 // What is open can be hidden also while it is imported or loads again.
                 waiting: match row.import {
                     _ if own == Action::CheckLibrary => is_checking.then_some(checking),
+                    Some(_) if alone.is_some_and(|alone| alone.removing) => leaving,
                     Some(_) if is_open => None,
                     Some(_) if is_busy => Some(importing),
                     Some(_) if is_loading => Some(finding),
@@ -901,7 +1035,10 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared, held: H
                 },
                 open_word,
                 gold: !is_open
-                    && matches!(own, Action::ChooseMatch | Action::PickSource | Action::CheckLibrary),
+                    && matches!(
+                        own,
+                        Action::ChooseMatch | Action::EditTags | Action::PickSource | Action::CheckLibrary
+                    ),
                 wide,
                 held: why_held.filter(|_| !(is_open && has_panel)),
                 expanded: has_panel.then_some(is_open),
@@ -987,7 +1124,7 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared, held: H
     };
     let lead = rsx! {
         span { class: "w-[44px] h-[44px] shrink-0 rounded-[8px] bg-beet-surface-high inline-flex items-center justify-center text-beet-text-secondary",
-            if has_songs {
+            if has_songs || row.is_album {
                 IconDisc3 { size: 20 }
             } else {
                 IconMusic { size: 20 }
@@ -1092,7 +1229,11 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared, held: H
                         EndWords { label, mark, room }
                     }
                 }
-                {button}
+                if let Some(seconds) = alone.and_then(|alone| alone.not_before).filter(|_| !is_open) {
+                    NotYet { seconds, wide }
+                } else {
+                    {button}
+                }
                 match row.end {
                     RowEnd::None => rsx! {},
                     RowEnd::Stop(percent) => rsx! {
@@ -1204,6 +1345,7 @@ fn asked_already(stops_all: bool, is_importing: bool) -> Vec<TransferAction> {
             Action::TryAgain,
             Action::MatchAgain,
             Action::ChooseMatch,
+            Action::EditTags,
             Action::CurrentTags,
         ]);
     }
@@ -1226,10 +1368,15 @@ fn ReadOut(doing: Option<&'static str>) -> Element {
     }
 }
 
-/// What the main buttons of a list say, alone and beside an icon. In a wide list each is as wide
-/// as the longest of it, so that they all start on one line.
-fn main_words(t: Translator) -> (Vec<String>, [&'static str; 6]) {
+/// Everything a button says in turn lies in this cell of its grid.
+const CELL: &str = "col-start-1 row-start-1 place-items-center";
+
+/// All that the main buttons of a list say, alone and beside an icon, unseen. Buttons with it in
+/// their grid are as wide as the longest of it, so that they all start on one line.
+#[component]
+pub fn MainButtonRoom() -> Element {
     use TransferAction as Action;
+    let t = use_i18n();
     let alone = [
         Action::ChooseMatch,
         Action::CheckLibrary,
@@ -1244,7 +1391,32 @@ fn main_words(t: Translator) -> (Vec<String>, [&'static str; 6]) {
         t.downloads_hide_matches(),
     ];
     let alone = alone.map(|action| action_label(t, action).to_string());
-    (alone.to_vec(), beside_icon)
+    rsx! {
+        ChangingWords { words: alone.to_vec(), showing: "", align: CELL }
+        for word in beside_icon {
+            ChangingWords { words: vec![], working: word, showing: "", align: CELL }
+        }
+    }
+}
+
+/// Stands where the main button comes back.
+#[component]
+fn NotYet(seconds: u64, wide: bool) -> Element {
+    let t = use_i18n();
+    rsx! {
+        button {
+            r#type: "button",
+            class: "min-h-[44px] px-5 rounded-full border border-transparent bg-beet-surface-high text-[14px] font-semibold text-beet-text-tertiary tabular-nums cursor-default",
+            class: if wide { "shrink-0" } else { "order-last basis-full mt-[14px]" },
+            aria_disabled: "true",
+            span { class: "grid",
+                span { class: "{CELL}", "{t.downloads_try_again_in(seconds)}" }
+                if wide {
+                    MainButtonRoom {}
+                }
+            }
+        }
+    }
 }
 
 #[component]
@@ -1273,9 +1445,6 @@ fn MainButton(
     let held = held.filter(|_| !busy);
     let says_open = !busy && expanded == Some(true);
     let now = |word: &'static str, is_said: bool| if is_said { word } else { "" };
-    let t = use_i18n();
-    let of_list = wide.then(|| main_words(t));
-    const CELL: &str = "col-start-1 row-start-1 place-items-center";
     // Hide matches and Try again stand in one place. A press right after the words changed was
     // meant for the ones before.
     let mut place = use_press_place();
@@ -1310,11 +1479,8 @@ fn MainButton(
             },
             // Everything it can say lies in one cell, so its size never changes.
             span { class: "grid",
-                if let Some((alone, beside_icon)) = of_list {
-                    ChangingWords { words: alone, showing: "", align: CELL }
-                    for word in beside_icon {
-                        ChangingWords { words: vec![], working: word, showing: "", align: CELL }
-                    }
+                if wide {
+                    MainButtonRoom {}
                 }
                 ChangingWords { words: vec![word.to_string()], showing: now(word, !busy && !says_open), align: CELL }
                 for wait in waits {
@@ -1719,7 +1885,6 @@ fn RowMenu(
     on_gone: Option<EventHandler>,
 ) -> Element {
     let t = use_i18n();
-    let freshness = use_freshness();
     let mut open = use_signal(|| false);
     // It goes with its list.
     use_effect(move || {
@@ -1766,7 +1931,7 @@ fn RowMenu(
                         action,
                         is_held,
                         off: !is_offered || held.contains(&action),
-                        why_held: why_held.filter(|_| !freshness.allows(action)),
+                        why_held: why_held.filter(|_| !Freshness::Stale.allows(action)),
                         on_action,
                     }
                 }

@@ -20,7 +20,7 @@ use crate::models::{
     CacheStats, ClientBootstrapDto, ClientConfig, ConnectCommandDto, ConnectDeviceDto,
     ConnectQueueItemDto, ConnectRepeatMode, ConnectServerEventDto, DevicePlatform, DrainReport,
     LibraryStats, LocalAlbum, LocalArtist, LocalDiscoveryTrack, LocalPlaylist, LocalTrack,
-    NavidromeCredentials, OfflineTrackEntry, OutboxMutation, OutboxRow, OutboxSummary,
+    NavidromeCredentials, NavidromeLink, OfflineTrackEntry, OutboxMutation, OutboxRow, OutboxSummary,
     PersistedPlaybackSession, PinRecord, PinTarget, PlaybackSnapshotDto, PlaybackSource,
     RemoteAlbumDetail, RemoteArtistDetail, RemoteCatalogAlbum, RemoteCatalogArtist,
     RemoteCatalogResults, RemoteCatalogTrack, SearchResults, SoulbeetAuth, SyncReport,
@@ -50,6 +50,9 @@ use shared::transfers::{
     TransferSection,
 };
 use soulbeet_i18n::Translator;
+
+mod library_imports;
+pub use library_imports::*;
 
 // ============================================================================
 // Errors
@@ -865,6 +868,28 @@ pub struct FfiLibraryStats {
     pub playlist_count: u64,
     pub starred_track_count: u64,
     pub pending_discovery_count: u64,
+    /// Whether the whole library was read from the server once. Until then no songs means nothing.
+    pub read_whole: bool,
+    /// `None` until the server has said it.
+    pub navidrome: Option<FfiNavidromeLink>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiNavidromeLink {
+    Linked,
+    NotLinked,
+    /// The server has no Navidrome at all.
+    NotSetUp,
+}
+
+impl From<NavidromeLink> for FfiNavidromeLink {
+    fn from(v: NavidromeLink) -> Self {
+        match v {
+            NavidromeLink::Linked => Self::Linked,
+            NavidromeLink::NotLinked => Self::NotLinked,
+            NavidromeLink::NotSetUp => Self::NotSetUp,
+        }
+    }
 }
 
 impl From<LibraryStats> for FfiLibraryStats {
@@ -876,6 +901,8 @@ impl From<LibraryStats> for FfiLibraryStats {
             playlist_count: v.playlist_count,
             starred_track_count: v.starred_track_count,
             pending_discovery_count: v.pending_discovery_count,
+            read_whole: v.read_whole,
+            navidrome: v.navidrome.map(Into::into),
         }
     }
 }
@@ -2529,7 +2556,7 @@ impl From<TransferProblem> for FfiTransferProblem {
     }
 }
 
-/// One part of the line under a download's name.
+/// One part of the line under a download's name. `songs` is how many songs of an album it is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiTransferNote {
     Problem {
@@ -2674,6 +2701,8 @@ pub enum FfiTransferAction {
     TryAgain,
     MatchAgain,
     ChooseMatch,
+    /// Opens the same picker, where the tags to type are what is missing.
+    EditTags,
     CurrentTags,
     /// Looks for the songs that miss once more. It downloads, imports and deletes nothing.
     CheckLibrary,
@@ -2698,6 +2727,7 @@ impl From<TransferAction> for FfiTransferAction {
             TransferAction::RemoveFromList => Self::RemoveFromList,
             TransferAction::Discard => Self::Discard,
             TransferAction::CheckLibrary => Self::CheckLibrary,
+            TransferAction::EditTags => Self::EditTags,
         }
     }
 }
@@ -3843,6 +3873,7 @@ pub struct SoulbeetCoreHandle {
     event_tx: mpsc::Sender<CoreEvent>,
     cache_stats_tx: watch::Sender<Option<FfiCacheStats>>,
     background_tasks: StdMutex<Vec<JoinHandle<()>>>,
+    library_imports_task: StdMutex<Option<AbortOnDrop<()>>>,
 }
 
 impl Drop for SoulbeetCoreHandle {
@@ -4112,7 +4143,8 @@ impl SoulbeetCoreHandle {
                             })
                         }
                         Ok(TransferEvent::Snapshot(_))
-                        | Ok(TransferEvent::DiscoveryProgress(_)) => None,
+                        | Ok(TransferEvent::DiscoveryProgress(_))
+                        | Ok(TransferEvent::LibraryImport(_)) => None,
                         Err(broadcast::error::RecvError::Lagged(skipped)) => {
                             tracing::warn!(
                                 "transfers event channel lagged by {skipped} events; signaling resync"
@@ -4185,6 +4217,7 @@ impl SoulbeetCoreHandle {
                 connect_forwarder_task,
                 transfers_forwarder_task,
             ]),
+            library_imports_task: StdMutex::default(),
         })
     }
 
@@ -4599,6 +4632,7 @@ impl SoulbeetCoreHandle {
 
     pub fn set_active_locale(&self, bcp47: String) {
         self.core.set_active_locale(bcp47);
+        self.core.library_imports().tell_again();
     }
 
     pub fn get_active_locale(&self) -> String {

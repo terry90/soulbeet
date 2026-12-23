@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.outlined.Album
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MusicNote
@@ -53,6 +55,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -131,14 +134,14 @@ import org.soulbeet.core.FfiTransferSection
 import org.soulbeet.core.FfiTransferState
 
 /** From this width on, the main button of a row fits beside its text. */
-private val WideList = 560.dp
+internal val WideList = 560.dp
 
 /** What the end of a row, or of a song, leaves to its text before it gives up its words. */
 private val LeadWidth = 160.dp
 private val SongWidth = 128.dp
 
 /** What is seen ends as far from the right edge of a card as it starts from the left one, and so do its lines. */
-private fun cardMargin(isWide: Boolean): Dp = if (isWide) 16.dp else 14.dp
+internal fun cardMargin(isWide: Boolean): Dp = if (isWide) 16.dp else 14.dp
 
 /** What is open, and what the server was asked, beside the downloads themselves. */
 internal class TransferListState(
@@ -180,7 +183,8 @@ private fun TransferListActions.start(
     val kept = if (song == null) group.keptItem else song.item
     when (action) {
         FfiTransferAction.TRY_AGAIN, FfiTransferAction.MATCH_AGAIN -> kept?.let { import(it, FfiImportChoice.Auto) }
-        FfiTransferAction.CHOOSE_MATCH -> kept?.let(findMatches)
+        // The matches open together with the tags to type.
+        FfiTransferAction.CHOOSE_MATCH, FfiTransferAction.EDIT_TAGS -> kept?.let(findMatches)
         FfiTransferAction.CURRENT_TAGS -> kept?.let { import(it, FfiImportChoice.AsIs) }
         FfiTransferAction.CHECK_LIBRARY -> group.check?.let { checkLibrary(it.items) }
         FfiTransferAction.STOP_DOWNLOADS -> stop(song?.let(::listOf) ?: group.items.filter { it.canCancel })
@@ -437,6 +441,7 @@ private fun face(action: FfiTransferAction): ActionFace = when (action) {
         ActionFace(R.string.downloads_match_again, Icons.Outlined.Refresh, R.string.downloads_match_again_hint)
     FfiTransferAction.CHOOSE_MATCH ->
         ActionFace(R.string.downloads_choose_match, Icons.AutoMirrored.Outlined.QueueMusic)
+    FfiTransferAction.EDIT_TAGS -> ActionFace(R.string.downloads_picker_edit_tags, Icons.Outlined.Edit)
     FfiTransferAction.CURRENT_TAGS -> ActionFace(
         R.string.downloads_current_tags,
         Icons.AutoMirrored.Outlined.DriveFileMove,
@@ -455,6 +460,7 @@ private val Imports = setOf(
     FfiTransferAction.TRY_AGAIN,
     FfiTransferAction.MATCH_AGAIN,
     FfiTransferAction.CHOOSE_MATCH,
+    FfiTransferAction.EDIT_TAGS,
     FfiTransferAction.CURRENT_TAGS,
 )
 
@@ -486,14 +492,6 @@ private class RowTold(group: FfiTransferGroup, refusals: Map<String, TransferRef
         song.state == FfiTransferState.NEEDS_ATTENTION -> !looksHere && isLookTold
         else -> refusalOf(song) != null
     }
-}
-
-/** Whether [refusal] was there when the list was opened. One that was does not move it. */
-@Composable
-private fun wasThere(refusal: TransferRefusal?): Boolean {
-    var isOld by remember { mutableStateOf(refusal != null) }
-    LaunchedEffect(refusal) { if (refusal == null) isOld = false }
-    return isOld
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -562,8 +560,8 @@ private fun TransferRow(
     val looked = told.lookRefusal?.let { RowNotice(it.reason) } ?: told.lookEnd?.let { lookNotice(it) }
     // While the picker is open, an answer to what was asked in it stands in it.
     val isInside = openDraft?.asked != null
-    val wasNotStopped = wasThere(told.notStopped)
-    val wasNotImported = wasThere(told.notImported)
+    val wasNotStopped = isOldRefusal(told.notStopped)
+    val wasNotImported = isOldRefusal(told.notImported)
     var looksFromHere by remember { mutableStateOf(false) }
     val button: (@Composable (Modifier) -> Unit)? = group.main?.let { action ->
         { width ->
@@ -614,19 +612,7 @@ private fun TransferRow(
                             },
                         ),
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .background(colors.surfaceHigh, SoulbeetShapes.sm),
-                    ) {
-                        Icon(
-                            imageVector = if (group.isAlbum) Icons.Outlined.Album else Icons.Outlined.MusicNote,
-                            contentDescription = null,
-                            tint = colors.textSecondary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
+                    Tile(group.isAlbum)
                     Column(Modifier.weight(1f)) {
                         Text(
                             text = group.title,
@@ -744,6 +730,24 @@ private fun TransferRow(
     }
 }
 
+@Composable
+internal fun Tile(isAlbum: Boolean) {
+    val colors = LocalSoulbeetColors.current
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(44.dp)
+            .background(colors.surfaceHigh, SoulbeetShapes.sm),
+    ) {
+        Icon(
+            imageVector = if (isAlbum) Icons.Outlined.Album else Icons.Outlined.MusicNote,
+            contentDescription = null,
+            tint = colors.textSecondary,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
 /** The first and the last line are as high as those between them. */
 internal fun TextStyle.inLinesOf(height: TextUnit) = copy(
     lineHeight = height,
@@ -762,6 +766,14 @@ internal fun LossyMark(service: String, modifier: Modifier = Modifier) {
             .border(1.dp, colors.gold.copy(alpha = 0.35f), SoulbeetShapes.sm)
             .padding(horizontal = 6.dp, vertical = 2.dp),
     )
+}
+
+/** Whether [refusal] was there already when its row came. One like that does not move the list. */
+@Composable
+internal fun isOldRefusal(refusal: Any?): Boolean {
+    var isOld by remember { mutableStateOf(refusal != null) }
+    LaunchedEffect(refusal) { if (refusal == null) isOld = false }
+    return isOld
 }
 
 /**
@@ -870,48 +882,88 @@ internal fun Modifier.opensBelow(open: Boolean, onChange: (Boolean) -> Unit) = t
 /** What the main buttons of a list say besides what they say while they wait. */
 private val MainActions = listOf(
     FfiTransferAction.CHOOSE_MATCH,
+    FfiTransferAction.EDIT_TAGS,
     FfiTransferAction.PICK_SOURCE,
     FfiTransferAction.TRY_AGAIN,
     FfiTransferAction.CHECK_LIBRARY,
     FfiTransferAction.REMOVE_FROM_LIST,
 )
 
+/** All that the main buttons of a list say, unseen. Buttons with it in their box are as wide as the longest of it. */
 @Composable
-private fun MainButton(
+internal fun MainButtonRoom(style: TextStyle) {
+    ChangingWords(MainActions.map { stringResource(face(it).label) }, "", style = style)
+    for (wait in listOf(
+        R.string.downloads_finding_matches,
+        R.string.downloads_importing,
+        R.string.downloads_checking_library,
+        R.string.downloads_dismiss,
+    )) {
+        ChangingWords(emptyList(), "", working = stringResource(wait), style = style)
+    }
+    HideMatches(style, isShown = false)
+}
+
+@Composable
+private fun HideMatches(style: TextStyle, isShown: Boolean) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = if (isShown) Modifier else Modifier.alpha(0f).clearAndSetSemantics {},
+    ) {
+        Text(stringResource(R.string.downloads_hide_matches), style = style)
+        Icon(Icons.Filled.KeyboardArrowUp, contentDescription = null, modifier = Modifier.size(18.dp))
+    }
+}
+
+@Composable
+internal fun MainButton(
     action: FfiTransferAction,
     title: String,
     isKept: Boolean,
     isFinding: Boolean,
     isOpen: Boolean,
     isImporting: Boolean,
-    isChecking: Boolean,
-    isHeld: Boolean,
     /** As wide as the longest word of all of them, so that those of a wide list start on one line. */
     sharesWidth: Boolean,
     /** What it has where it does not. */
     width: Dp,
     onClick: () -> Unit,
     modifier: Modifier,
+    isChecking: Boolean = false,
+    isHeld: Boolean = false,
+    /** Null where the button never says that it takes the row off the list. */
+    isRemoving: Boolean? = null,
+    /** How long it cannot be asked for yet. */
+    seconds: Long? = null,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val looks = action == FfiTransferAction.CHECK_LIBRARY
-    // What is open can be hidden also while it is imported or loads again.
-    val isBusy = !isOpen && (isFinding || isImporting) || looks && isChecking
     val word = stringResource(face(action).label)
     val checking = stringResource(R.string.downloads_checking_library)
     val finding = stringResource(R.string.downloads_finding_matches)
     val importing = stringResource(R.string.downloads_importing)
     val hide = stringResource(R.string.downloads_hide_matches)
-    val label = when {
-        looks -> if (isChecking) checking else word
-        isOpen -> hide
+    val removing = stringResource(R.string.downloads_dismiss)
+    val later = seconds?.let { stringResource(R.string.downloads_try_again_in, it.toString()) }
+    val wait = when {
+        isRemoving == true -> removing
+        looks -> checking.takeIf { isChecking }
+        // What is open can be hidden also while it is imported or loads again.
+        isOpen -> null
         isImporting -> importing
         isFinding -> finding
-        else -> word
+        else -> null
     }
+    val isBusy = wait != null || looks && isImporting
+    val hides = wait == null && isOpen && !looks
+    val label = wait ?: if (hides) hide else later ?: word
     val style = type.body.copy(fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-    val asks = looks || action == FfiTransferAction.CHOOSE_MATCH || action == FfiTransferAction.PICK_SOURCE
+    val asks = looks ||
+        action == FfiTransferAction.CHOOSE_MATCH ||
+        action == FfiTransferAction.EDIT_TAGS ||
+        action == FfiTransferAction.PICK_SOURCE
     val isGold = asks && !isOpen
     // Hide matches and Try again stand in one place. A press right after the words changed was
     // meant for the ones before.
@@ -925,13 +977,17 @@ private fun MainButton(
     }
     Button(
         // It keeps its colours, and the focus, while it waits.
-        onClick = { if (place.press() && !isBusy && !isHeld) onClick() },
+        onClick = { if (place.press() && !isBusy && !isHeld && seconds == null) onClick() },
         shape = SoulbeetShapes.full,
         colors = ButtonDefaults.buttonColors(
             containerColor = if (isGold) colors.gold else colors.surfaceHigh,
-            contentColor = if (isGold) colors.sunken else colors.textPrimary,
+            contentColor = when {
+                isGold -> colors.sunken
+                label == later -> colors.textMuted
+                else -> colors.textPrimary
+            },
         ),
-        border = if (isGold) null else BorderStroke(1.dp, colors.borderDefault),
+        border = if (isGold || label == later) null else BorderStroke(1.dp, colors.borderDefault),
         contentPadding = PaddingValues(horizontal = ButtonPadding, vertical = 8.dp),
         // Every row has one, so it says which it is.
         modifier = modifier
@@ -939,35 +995,31 @@ private fun MainButton(
             .heightIn(min = 48.dp)
             .semantics {
                 contentDescription = "$label: $title"
-                if (isBusy) disabled()
+                if (isBusy || seconds != null) disabled()
             }
             .heldBack(isHeld),
     ) {
         // Everything it can say lies in one place, so its size never changes.
         Box(contentAlignment = Alignment.Center) {
-            fun now(said: String) = if (said == label) said else ""
+            if (sharesWidth) MainButtonRoom(style)
             val opens = isKept && !looks
-            val words = if (sharesWidth) MainActions.map { stringResource(face(it).label) } else listOf(word)
-            ChangingWords(words, now(word), style = style)
+            ChangingWords(listOfNotNull(word, later), if (wait == null && !hides) label else "", style = style)
             val waits = when {
-                sharesWidth -> listOf(finding, importing, checking)
                 looks -> listOf(checking)
                 opens -> listOf(finding, importing)
                 else -> emptyList()
-            }
+            } + listOfNotNull(removing.takeIf { isRemoving != null })
             // Large letters take the room of what turns beside them.
             val turns = sharesWidth || longestWord(waits, style) + 26.dp <= width - ButtonPadding * 2
-            for (wait in waits) ChangingWords(listOf(wait), now(wait), working = wait.takeIf { turns }, style = style)
-            if (sharesWidth || opens) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = if (label == hide) Modifier else Modifier.alpha(0f).clearAndSetSemantics {},
-                ) {
-                    Text(hide, style = style)
-                    Icon(Icons.Filled.KeyboardArrowUp, contentDescription = null, modifier = Modifier.size(18.dp))
-                }
+            for (each in waits) {
+                ChangingWords(
+                    words = listOf(each),
+                    showing = if (each == wait) each else "",
+                    working = each.takeIf { turns },
+                    style = style,
+                )
             }
+            if (opens) HideMatches(style, isShown = hides)
         }
     }
 }
@@ -1262,7 +1314,7 @@ private fun noteText(note: FfiTransferNote): String = when (note) {
     is FfiTransferNote.Problem -> stringResource(problemText(note.problem))
     is FfiTransferNote.NeedAttention -> songCount(R.plurals.downloads_need_attention, note.songs)
     is FfiTransferNote.AlreadyIn -> stringResource(R.string.downloads_already_in, note.songs.toInt())
-    is FfiTransferNote.ImportedSongs -> stringResource(R.string.activity_count_imported, note.songs.toInt())
+    is FfiTransferNote.ImportedSongs -> songCount(R.plurals.activity_count_imported, note.songs)
     is FfiTransferNote.StillDownloading -> stringResource(R.string.downloads_still_downloading, note.songs.toInt())
     is FfiTransferNote.AddingSongs -> songCount(R.plurals.downloads_adding_count, note.songs)
     is FfiTransferNote.Cancelled -> stringResource(R.string.downloads_batch_cancelled, note.songs.toInt())
@@ -1304,12 +1356,9 @@ internal fun problemText(problem: FfiTransferProblem): Int = when (problem) {
     FfiTransferProblem.NOT_FOUND -> R.string.downloads_problem_not_found
 }
 
-/**
- * The dots, not their target, end where the text of other rows does. The target stays inside the card.
- * Nothing without a menu, once that is closed.
- */
+/** Nothing without a menu, once that is closed. */
 @Composable
-private fun RowMenu(
+internal fun RowMenu(
     title: String,
     menu: List<FfiTransferAction>,
     /** What waits for a list that is up to date. */
@@ -1323,17 +1372,7 @@ private fun RowMenu(
 ) {
     val open = remember { mutableStateOf(false) }
     if (menu.isEmpty() && !open.value) return
-    val hold = rememberHold()
-    DotsMenu(
-        label = stringResource(R.string.android_common_more_options_item_cd, title),
-        title = title,
-        subtitle = artist.ifBlank { null },
-        dotsToEnd = margin,
-        open = open,
-        dots = Modifier.heldAfterMoves(hold).onFocusChanged { onFocused(it.isFocused) },
-        entries = Modifier.passedOver(hold),
-        modifier = Modifier.reachesOver(start = 12.dp, end = margin, vertical = TargetReach),
-    ) {
+    RowDots(title, margin, subtitle = artist.ifBlank { null }, open = open, onFocused = onFocused) {
         val opened = remember { menu }
         openMenu(opened, menu).forEach { (action, isOffered) ->
             val face = face(action)
@@ -1349,6 +1388,30 @@ private fun RowMenu(
             )
         }
     }
+}
+
+/** The dots, not their target, end where the text of other rows does. The target stays inside the card. */
+@Composable
+internal fun RowDots(
+    title: String,
+    margin: Dp,
+    subtitle: String? = null,
+    open: MutableState<Boolean> = remember { mutableStateOf(false) },
+    onFocused: (Boolean) -> Unit = {},
+    entries: @Composable ColumnScope.() -> Unit,
+) {
+    val hold = rememberHold()
+    DotsMenu(
+        label = stringResource(R.string.android_common_more_options_item_cd, title),
+        title = title,
+        subtitle = subtitle,
+        dotsToEnd = margin,
+        open = open,
+        dots = Modifier.heldAfterMoves(hold).onFocusChanged { onFocused(it.isFocused) },
+        entries = Modifier.passedOver(hold),
+        modifier = Modifier.reachesOver(start = 12.dp, end = margin, vertical = TargetReach),
+        content = entries,
+    )
 }
 
 /** What the dots take from their row, with the gap before them. */

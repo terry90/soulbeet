@@ -42,6 +42,8 @@ pub enum TransferAction {
     TryAgain,
     MatchAgain,
     ChooseMatch,
+    /// Opens the match picker where its listener types the tags.
+    EditTags,
     CurrentTags,
     /// Looks for the songs that miss once more. It downloads, imports and deletes nothing.
     CheckLibrary,
@@ -1199,7 +1201,7 @@ fn file_stem(row: &DownloadProgress) -> &str {
     )
 }
 
-fn strip_audio_extension(name: &str) -> &str {
+pub(crate) fn strip_audio_extension(name: &str) -> &str {
     const EXTENSIONS: [&str; 14] = [
         "flac", "mp3", "m4a", "opus", "ogg", "oga", "wav", "aiff", "aif", "alac", "aac", "wma",
         "wv", "ape",

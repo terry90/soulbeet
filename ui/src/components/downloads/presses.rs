@@ -30,7 +30,7 @@ pub(super) enum Spot {
 }
 
 /// The spots that cannot be pressed for now.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub(super) struct Held(Rc<HashSet<Spot>>);
 
 impl Held {

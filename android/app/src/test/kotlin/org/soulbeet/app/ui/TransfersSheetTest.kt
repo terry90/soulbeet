@@ -79,6 +79,7 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowSystemClock
 import org.soulbeet.app.AppUiState
+import org.soulbeet.app.AskedOfImports
 import org.soulbeet.app.ConnectRemoteControlTest
 import org.soulbeet.app.R
 import org.soulbeet.app.UiNotice
@@ -340,6 +341,7 @@ class TransfersSheetTest {
                     asked += "import $item $choice"
                     imports?.import(item, choice)
                 },
+                importActions = AskedOfImports(mutableListOf()),
                 onDiagnose = { jobId ->
                     asked += "diagnose $jobId"
                     diagnosis.await()
@@ -2456,6 +2458,18 @@ class TransfersSheetTest {
             compose.onNodeWithText("Completed").assertIsFocused()
             turn(side)
             compose.onNodeWithText("Completed").assert(!isFocused())
+        }
+    }
+
+    @Test
+    fun aTurnedPhoneKeepsTheLinkThatWasTyped() {
+        state.value = listing(nightGarden).copy(matchPickers = mapOf("Cold Frame.flac" to opened(matches())))
+        openInActivity()
+        val field = compose.onNode(hasSetTextAction())
+        field.performScrollTo().performTextInput("musicbrainz.org/release/r1")
+        for (side in sides) {
+            turnTo(side)
+            field.performScrollTo().assert(hasText("musicbrainz.org/release/r1"))
         }
     }
 

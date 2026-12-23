@@ -44,6 +44,8 @@ pub enum FieldKind {
     Password,
     /// Words to search for.
     Search,
+    /// A web address.
+    Link,
 }
 
 impl FieldKind {
@@ -52,6 +54,7 @@ impl FieldKind {
             FieldKind::Text => "text",
             FieldKind::Password => "password",
             FieldKind::Search => "search",
+            FieldKind::Link => "url",
         }
     }
 }

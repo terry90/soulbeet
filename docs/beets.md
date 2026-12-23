@@ -107,7 +107,7 @@ Like a failed download, a song that misses is kept by the pages and apps that we
 
 ## Existing library import
 
-Choose **Import from disk** on Home or **Import music** under **Settings > My Library**. Scan the folder, then check whether the preview describes files in your personal library or copies from an external folder. The server checks the folder path, including any subfolder you enter. If you are not an administrator, choose a subfolder inside an approved import location. It cannot overlap another listener’s library.
+Choose **New import** on Home, in Library, under **Activity > Imports** or under **Settings > My Library**. Scan the folder, then check whether the preview describes files in your personal library or copies from an external folder. The server checks the folder path, including any subfolder you enter. If you are not an administrator, choose a subfolder inside an approved import location. It cannot overlap another listener’s library.
 
 For a personal folder, the default is **Leave files untouched**. An external folder only supports **Tag & Organize** and the preview shows that the files will be copied.
 
@@ -119,8 +119,10 @@ For a personal folder, the default is **Leave files untouched**. An external fol
 ### Reviewing an import
 
 -   Running an import again skips files already indexed in the folder's beets database. **Enrich In-Place** revisits indexed tracks to fill in missing metadata.
--   **Uncertain matches go to the Match Picker**: any album or track that beets cannot match confidently in quiet mode is surfaced in the **Match Picker** on the **Activity** page, where you can review candidate MusicBrainz releases, pick a match (or paste a MusicBrainz link or ID), or import it as-is.
--   **Skipping and cancelling** leave skipped source files on disk. Check Activity for work already completed before cancellation.
+-   **Every client shows the same import.** The website and the desktop app list imports under **Activity > Imports**, Android at the top of **Transfers**. The server does the work, so you can close the app. A restart of the server pauses the import, and **Resume** goes on where it stopped. Android only shows imports that are running or need you.
+-   **Songs that need you** appear one at a time, under **Needs a match** or **Failed**. **Choose match** opens the picker with the MusicBrainz releases that come close, a field for a MusicBrainz link or ID, and the current tags. **Try again** repeats the lookup. The number on Activity and Transfers counts these songs together with the downloads that need you.
+-   **Remove from list** only takes a song off the list. Its file stays where it is.
+-   **Pause** stops after the album or song that is being imported. **Cancel remaining import** ends the import: everything already imported stays, and no file is deleted.
 
 ## Image tiers
 

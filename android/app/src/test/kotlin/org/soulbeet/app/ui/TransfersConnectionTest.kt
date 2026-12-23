@@ -51,6 +51,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AppUiState
+import org.soulbeet.app.AskedOfImports
 import org.soulbeet.app.R
 import org.soulbeet.app.data.DiscardReviewUiState
 import org.soulbeet.app.data.DiscardStep
@@ -187,6 +188,7 @@ class TransfersConnectionTest {
                 },
                 onResolveImportChoice = { _, choice -> asked += "import ${(choice as FfiImportChoice.Candidate).id}" },
                 onCheckLibrary = { asked += "look" },
+                importActions = AskedOfImports(mutableListOf()),
                 onDiagnose = { Result.failure(IllegalStateException()) },
                 onReconnect = {
                     attempts += 1

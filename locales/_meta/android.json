@@ -1047,39 +1047,6 @@
     "context": "Home loading state while initial sync runs",
     "android": "app"
   },
-  "android_home_loading_studio": {
-    "slot": "android_status",
-    "max_chars": 40,
-    "context": "Home loading state",
-    "android": "app"
-  },
-  "android_home_loading_sub": {
-    "slot": "android_subtitle",
-    "max_chars": 84,
-    "context": "Home loading subtitle",
-    "android": "app"
-  },
-  "android_home_empty_title": {
-    "slot": "android_empty_state",
-    "max_chars": 32,
-    "context": "Home empty state title",
-    "android": "app"
-  },
-  "android_home_empty_body": {
-    "slot": "android_subtitle",
-    "max_chars": 132,
-    "context": "Home empty state description",
-    "android": "app",
-    "protected_terms": [
-      "Navidrome"
-    ]
-  },
-  "android_home_sync_now_cta": {
-    "slot": "android_button",
-    "max_chars": 36,
-    "context": "Home empty state sync button",
-    "android": "app"
-  },
   "android_mix_badge_seasonal": {
     "slot": "android_badge",
     "max_chars": 16,

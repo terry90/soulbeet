@@ -27,7 +27,8 @@ use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::library_import::{
     LibraryImportBatch, LibraryImportBatchDetail, LibraryImportBatchStatus, LibraryImportEvent,
     LibraryImportItem, LibraryImportItemStatus, LibraryImportMode, LibraryImportOrigin,
-    LibraryScanPreview,
+    LibraryScanPreview, SKIP_AS_IS_MISSING_TAGS, SKIP_CHOICE_INVALID, SKIP_NO_MATCH,
+    SKIP_PARTLY_IMPORTED,
 };
 use soulbeet::matching::path::is_disc_folder;
 use soulbeet::navidrome::models::NativeSong;
@@ -548,7 +549,7 @@ pub(crate) fn classify_import_result(
                     });
             (
                 LibraryImportItemStatus::NeedsDecision,
-                Some("no_match".into()),
+                Some(SKIP_PARTLY_IMPORTED.into()),
                 Some(Failure::new(
                     FailureCode::ImportNoMatch,
                     Stage::Import,
@@ -579,7 +580,7 @@ pub(crate) fn classify_import_result(
                 });
             (
                 LibraryImportItemStatus::NeedsDecision,
-                Some("no_match".to_string()),
+                Some(SKIP_NO_MATCH.to_string()),
                 import_failure(result),
                 Some(choices),
             )
@@ -602,7 +603,7 @@ pub(crate) fn classify_import_result(
             choices.missing_tags = true;
             (
                 LibraryImportItemStatus::NeedsDecision,
-                Some("as_is_missing_tags".to_string()),
+                Some(SKIP_AS_IS_MISSING_TAGS.to_string()),
                 import_failure(result),
                 Some(choices),
             )
@@ -617,7 +618,7 @@ pub(crate) fn classify_import_result(
                 .or_else(|| previous_choices.cloned());
             (
                 LibraryImportItemStatus::NeedsDecision,
-                Some("choice_invalid".to_string()),
+                Some(SKIP_CHOICE_INVALID.to_string()),
                 import_failure(result),
                 choices,
             )
@@ -1865,6 +1866,18 @@ mod tests {
         Arc::new(NavidromeFor(Err(|| {
             crate::services::NavidromeLookupError::NotLinked
         })))
+    }
+
+    #[test]
+    fn what_is_left_of_an_album_is_told_from_an_album_without_a_match() {
+        use crate::import_queue::test_support::no_match;
+        let mark = |result: &ImportResult, left| {
+            let (status, mark, ..) = classify_import_result(result, true, None, left);
+            assert_eq!(status, LibraryImportItemStatus::NeedsDecision);
+            mark
+        };
+        assert_eq!(mark(&imported(), 2).as_deref(), Some("partly_imported"));
+        assert_eq!(mark(&no_match(1), 3).as_deref(), Some("no_match"));
     }
 
     #[tokio::test]

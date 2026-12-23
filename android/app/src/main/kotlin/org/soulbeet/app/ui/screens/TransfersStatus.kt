@@ -162,6 +162,17 @@ private enum class StatusForm {
     }
 }
 
+/** The title takes the focus of a button that goes, and nothing else. */
+internal class TitleFocus {
+    val requester = FocusRequester()
+    var isTaken by mutableStateOf(false)
+
+    fun take() {
+        isTaken = true
+        requester.requestFocusIfPresent()
+    }
+}
+
 /**
  * [title], and at the end of its row that the list below is not up to date. The status takes the
  * room that is left there and no height, so nothing moves when it comes or goes. It may reach
@@ -174,6 +185,7 @@ internal fun TitleWithStatus(
     retry: ListRetry,
     reach: Dp,
     modifier: Modifier = Modifier,
+    focus: TitleFocus = remember { TitleFocus() },
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -182,14 +194,11 @@ internal fun TitleWithStatus(
     val opacity by animateFloatAsState(if (isShown) 1f else 0f, tween(durationMillis = 150), label = "status")
     val measurer = rememberTextMeasurer()
     val (reconnecting, retryNow) = statusWords()
-    var titleTakesFocus by remember { mutableStateOf(false) }
-    val titleFocus = remember { FocusRequester() }
     // Focus on a button that goes would fall back to the top.
     val losesFocus = !isShown && freshness != FfiFreshness.UNANSWERED && retry.hasFocus
     SideEffect {
         if (losesFocus) {
-            titleTakesFocus = true
-            titleFocus.requestFocusIfPresent()
+            focus.take()
         }
     }
 
@@ -205,9 +214,9 @@ internal fun TitleWithStatus(
                 style = type.titleLg.copy(fontSize = size),
                 color = colors.textPrimary,
                 modifier = Modifier
-                    .focusRequester(titleFocus)
-                    .onFocusChanged { if (!it.isFocused) titleTakesFocus = false }
-                    .focusProperties { canFocus = titleTakesFocus }
+                    .focusRequester(focus.requester)
+                    .onFocusChanged { if (!it.isFocused) focus.isTaken = false }
+                    .focusProperties { canFocus = focus.isTaken }
                     .focusable(),
             )
         }.single().measure(Constraints(maxWidth = titleRoom))

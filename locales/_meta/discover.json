@@ -192,20 +192,6 @@
   "mix.detail.actions_menu_aria": {
     "android": "app"
   },
-  "home.onboarding_title": {
-    "slot": "heading",
-    "context": "First-run onboarding heading on Home",
-    "protected_terms": [
-      "Soulbeet"
-    ]
-  },
-  "home.onboarding_body": {
-    "slot": "body",
-    "context": "First-run onboarding description on Home",
-    "protected_terms": [
-      "Navidrome"
-    ]
-  },
   "home.checklist.import_hint": {
     "slot": "body",
     "context": "Hint about importing existing MP3/FLAC files",
@@ -225,14 +211,6 @@
     "context": "Admin checklist downloader setup hint",
     "protected_terms": [
       "slskd"
-    ]
-  },
-  "home.desktop.empty_body": {
-    "slot": "body",
-    "context": "Empty local library hint on Desktop Home",
-    "protected_terms": [
-      "Navidrome",
-      "Soulbeet"
     ]
   },
   "endless.reason.sonic_match": {
@@ -275,54 +253,6 @@
     "max_chars": 24,
     "context": "Offline Endless track provenance label for artist radio seed track"
   },
-  "home.onboarding.subtitle": {
-    "slot": "body",
-    "context": "Empty-library onboarding subtitle on Home",
-    "protected_terms": [
-      "Soulbeet"
-    ]
-  },
-  "home.onboarding.tab_playlist_desc": {
-    "slot": "body",
-    "context": "Description for Import a playlist onboarding tab",
-    "protected_terms": [
-      "Spotify",
-      "YouTube Music",
-      "Deezer",
-      "ListenBrainz"
-    ]
-  },
-  "home.onboarding.tab_disk_desc": {
-    "slot": "body",
-    "context": "Description for Import from disk onboarding tab",
-    "protected_terms": [
-      "FLAC",
-      "MP3"
-    ]
-  },
-  "home.onboarding.tab_mcp_badge": {
-    "slot": "badge",
-    "context": "Badge for Ask an AI assistant onboarding tab",
-    "protected_terms": [
-      "MCP"
-    ]
-  },
-  "home.onboarding.tab_mcp_desc": {
-    "slot": "body",
-    "context": "Description for Ask an AI assistant onboarding tab",
-    "protected_terms": [
-      "Claude",
-      "ChatGPT",
-      "Cursor"
-    ]
-  },
-  "home.onboarding.playlist_lead": {
-    "slot": "body",
-    "context": "Lead copy in playlist import onboarding panel",
-    "protected_terms": [
-      "Soulbeet"
-    ]
-  },
   "home.onboarding.playlist_empty_url_hint": {
     "slot": "status",
     "context": "Validation hint when playlist URL input is empty",
@@ -331,45 +261,75 @@
       "YouTube Music",
       "Deezer",
       "ListenBrainz"
-    ]
+    ],
+    "android": "app"
   },
-  "home.onboarding.playlist_step2_desc": {
-    "slot": "body",
-    "context": "Second step description in playlist import onboarding panel",
-    "protected_terms": [
-      "FLAC"
-    ]
+  "home.onboarding.tab_playlist_title": {
+    "slot": "heading",
+    "context": "First way to get songs, also its button in an empty library",
+    "android": "app"
   },
-  "home.onboarding.playlist_reassure": {
-    "slot": "body",
-    "context": "Reassurance line noting no external login is required",
+  "home.onboarding.playlist_preview_btn": {
+    "slot": "button",
+    "context": "Shows the songs of the pasted playlist before anything is added",
+    "android": "app"
+  },
+  "home.onboarding.playlist_url_placeholder": {
+    "slot": "placeholder",
+    "context": "Example of a playlist link",
+    "android": "app"
+  },
+  "home.onboarding.open_settings": {
+    "slot": "button",
+    "context": "Leads to the page of Settings that mends what stands in the way",
+    "android": "app"
+  },
+  "home.onboarding.warming_view_activity": {
+    "slot": "button",
+    "context": "Opens the downloads and imports",
+    "android": "app"
+  },
+  "home.open_library": {
+    "slot": "button",
+    "context": "Opens the library from Home",
+    "android": "app"
+  },
+  "home.onboarding.playlist_services": {
+    "slot": "hint",
+    "context": "Under the link field: where the link may come from",
     "protected_terms": [
       "Spotify",
       "YouTube Music",
       "Deezer",
       "ListenBrainz"
-    ]
+    ],
+    "android": "app"
+  },
+  "home.onboarding.playlist_limits": {
+    "slot": "hint",
+    "context": "Under the link field: the limits of an import",
+    "protected_terms": [
+      "500",
+      "100",
+      "Spotify"
+    ],
+    "android": "app"
   },
   "home.onboarding.playlist_navidrome_notice": {
     "slot": "banner",
     "context": "Notice prompting user to link Navidrome before saving imported playlists",
     "protected_terms": [
       "Navidrome"
-    ]
+    ],
+    "android": "app"
   },
   "home.onboarding.playlist_unconfigured_notice": {
     "slot": "banner",
     "context": "Listener guidance for a server without Navidrome",
     "protected_terms": [
       "Navidrome"
-    ]
-  },
-  "home.onboarding.disk_heading": {
-    "slot": "heading",
-    "context": "Heading for disk import onboarding panel",
-    "protected_terms": [
-      "Soulbeet"
-    ]
+    ],
+    "android": "app"
   },
   "home.onboarding.disk_mode_inplace_desc": {
     "slot": "body",
@@ -396,7 +356,7 @@
   },
   "home.onboarding.disk_empty_external_hint": {
     "slot": "status",
-    "context": "Inline validation hint when scanning with an empty external folder path"
+    "context": "Inline hint when scanning with an empty folder path, one line on the smallest phone"
   },
   "home.onboarding.mcp_lead": {
     "slot": "body",
@@ -451,7 +411,7 @@
   },
   "home.onboarding.mcp_copy_failed": {
     "slot": "status",
-    "context": "Inline fallback message when clipboard copy fails"
+    "context": "After the browser refused to copy, one short line in a narrow card"
   },
   "home.onboarding.mcp_prompt_midnight": {
     "slot": "body",
@@ -484,47 +444,37 @@
       "MusicBrainz"
     ]
   },
-  "home.onboarding.escape_text": {
-    "slot": "body",
-    "context": "Escape-hatch prompt linking to direct MusicBrainz search and acquire",
-    "protected_terms": [
-      "MusicBrainz"
-    ]
-  },
-  "home.onboarding.warming_tracks_in_progress": {
-    "slot": "status",
-    "context": "Pluralized count of tracks acquiring and tagging in background during onboarding"
-  },
   "home.onboarding.playlist_admin_notice": {
     "slot": "body",
     "context": "Administrator setup for a server without Navidrome",
     "protected_terms": [
       "Navidrome",
       "Soulbeet"
-    ]
-  },
-  "home.onboarding.playlist_unavailable_notice": {
-    "slot": "body",
-    "context": "Playlist preview could not check the library",
-    "protected_terms": [
-      "Navidrome"
-    ]
+    ],
+    "android": "app"
   },
   "home.onboarding.playlist_offline_notice": {
     "slot": "body",
     "context": "Navidrome temporarily unavailable",
     "protected_terms": [
       "Navidrome"
-    ]
+    ],
+    "android": "app"
   },
-  "home.onboarding.playlist_limit": {
-    "slot": "body",
-    "context": "Spotify has a shorter public preview than other providers",
-    "protected_terms": [
-      "Spotify",
-      "100",
-      "500"
-    ]
+  "home.onboarding.no_folder_notice": {
+    "slot": "hint",
+    "context": "A listener can preview a playlist, but has nowhere to put songs yet",
+    "android": "app"
+  },
+  "home.onboarding.no_folder_admin_notice": {
+    "slot": "hint",
+    "context": "The same for the person who runs the server",
+    "android": "app"
+  },
+  "home.onboarding.playlist_link": {
+    "slot": "label",
+    "context": "Label of the link field in the guide on Home",
+    "android": "app"
   },
   "home.onboarding.mcp_list_lead": {
     "slot": "body",
@@ -1165,6 +1115,54 @@
     "slot": "android_toast",
     "max_chars": 40,
     "context": "Notice on Discover",
+    "android": "app"
+  },
+  "home.onboarding.first_songs": {
+    "slot": "heading",
+    "context": "Title of the guide on Home while the library has no songs",
+    "android": "app"
+  },
+  "home.onboarding.songs_arriving": {
+    "slot": "status",
+    "context": "Stands in place of the title of the guide while the first songs are on their way",
+    "android": "app"
+  },
+  "home.onboarding.folder_arriving": {
+    "slot": "status",
+    "context": "Stands in place of the title of the guide while a folder import runs",
+    "android": "app"
+  },
+  "home.onboarding.playlist_sentence": {
+    "slot": "hint",
+    "context": "Sentence under Import a playlist in the guide on Home",
+    "android": "app"
+  },
+  "home.onboarding.more_ways": {
+    "slot": "heading",
+    "context": "Above the other ways to get first songs"
+  },
+  "home.onboarding.find_song": {
+    "slot": "button",
+    "context": "Opens Search",
+    "android": "app"
+  },
+  "home.onboarding.opens_website": {
+    "slot": "tooltip",
+    "context": "Tooltip and name of a row in the desktop app that opens the browser"
+  },
+  "home.onboarding.website_unopened": {
+    "slot": "toast",
+    "context": "The desktop app could not open the browser itself",
+    "android": "app"
+  },
+  "home.onboarding.unread": {
+    "slot": "status",
+    "context": "The library could not be read, so nobody knows whether it has songs",
+    "android": "app"
+  },
+  "home.onboarding.unread_offline": {
+    "slot": "status",
+    "context": "The app may not ask the server, so nobody knows whether the library has songs",
     "android": "app"
   }
 }

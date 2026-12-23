@@ -10,6 +10,7 @@ pub mod endless;
 pub mod error;
 pub mod ffi;
 mod history;
+mod library_imports;
 pub mod locale;
 mod mixes;
 pub mod resume;
@@ -17,6 +18,7 @@ pub mod models;
 pub mod notifications;
 pub mod outbox;
 pub mod playlist_import;
+mod playlist_imports;
 pub mod search;
 pub mod share;
 pub mod source_pick;
@@ -28,12 +30,14 @@ pub mod transfers;
 pub use crate::endless::{EndlessEngine, EndlessSettings, EndlessState, EndlessSync};
 pub use crate::ffi::FfiDiscoveryHistory as DiscoveryHistory;
 pub use crate::ffi::FfiDiscoveryPlay as DiscoveryPlay;
+pub use crate::library_imports::{LibraryImportsClient, Refused as ImportRequestRefused};
 pub use crate::mixes::{
     FfiDiscoveryMix as DiscoveryMix, FfiDiscoveryMixSettings as DiscoveryMixSettings,
 };
 pub use crate::models::ActiveDiscoveryPlay;
 pub use crate::notifications::NotificationsClient;
 pub use crate::playlist_import::PlaylistImportClient;
+pub use crate::playlist_imports::PlaylistImportsClient;
 pub use crate::share::{
     ShareClient, ShareDirection, ShareHistoryEntry, ShareHistoryPage, ShareRecipient,
     ShareTargetCheck, ShareTrackEntry, ShareTracksRequest, ShareTracksResponse,
@@ -105,6 +109,8 @@ pub struct SoulbeetCore {
     auto_browse: AutoBrowseEngine,
     connect: Arc<ConnectClient>,
     transfers: Arc<TransfersClient>,
+    library_imports: LibraryImportsClient,
+    playlist_imports: PlaylistImportsClient,
 }
 
 pub(crate) fn normalize_base_url(url: Option<String>) -> Option<String> {
@@ -229,10 +235,22 @@ impl SoulbeetCore {
         .with_audio_storage(cache.audio_storage.clone())
         .with_locale_state(locale.clone());
         let transfers = Arc::new(TransfersClient::new(
-            http,
+            http.clone(),
             config.soulbeet_base_url.clone(),
             soulbeet_auth.clone(),
         ));
+        let playlist_imports = PlaylistImportsClient::new(
+            http.clone(),
+            config.soulbeet_base_url.clone(),
+            soulbeet_auth.clone(),
+        );
+        let library_imports = LibraryImportsClient::new(
+            http,
+            config.soulbeet_base_url.clone(),
+            soulbeet_auth.clone(),
+            runtime.clone(),
+        );
+        library_imports.follow(&transfers);
         let auto_browse = AutoBrowseEngine::new(pool.clone())
             .with_audio_storage(cache.audio_storage.clone())
             .with_locale_state(locale.clone());
@@ -268,6 +286,8 @@ impl SoulbeetCore {
             auto_browse,
             connect,
             transfers,
+            library_imports,
+            playlist_imports,
         })
     }
 
@@ -324,6 +344,15 @@ impl SoulbeetCore {
         &self.transfers
     }
 
+    pub fn library_imports(&self) -> &LibraryImportsClient {
+        &self.library_imports
+    }
+
+    /// The songs of playlist imports.
+    pub fn playlist_imports(&self) -> &PlaylistImportsClient {
+        &self.playlist_imports
+    }
+
     pub fn is_offline_only(&self) -> bool {
         self.offline_only.load(Ordering::SeqCst)
     }
@@ -346,6 +375,7 @@ impl SoulbeetCore {
         if let Err(err) = self.replace_auth(auth).await {
             tracing::warn!("Could not clear Discovery history on session change: {err}");
         }
+        self.library_imports.sign_in().await;
     }
 
     pub async fn set_navidrome_credentials(&self, mut creds: NavidromeCredentials) {

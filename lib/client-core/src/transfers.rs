@@ -13,6 +13,7 @@ use shared::download::{
 };
 use shared::events::{CurationPatch, DomainRevisions, StateDomain};
 use shared::freshness::{Freshness, FreshnessWatch};
+use shared::library_import::LibraryImportEvent;
 use shared::navidrome::DiscoveryProgress;
 use shared::notifications::UserNotificationDto;
 use shared::transfers::{
@@ -149,6 +150,7 @@ pub enum TransferEvent {
         resource_id: Option<String>,
     },
     DiscoveryProgress(Box<DiscoveryProgress>),
+    LibraryImport(Box<LibraryImportEvent>),
     Notification {
         notification: Box<UserNotificationDto>,
         rev: u64,
@@ -833,9 +835,8 @@ async fn hear(event: DownloadEvent, feed: &Feed, gen: u64) {
         DownloadEvent::Notification { notification, rev } => {
             TransferEvent::Notification { notification, rev }
         }
-        DownloadEvent::LibraryImport(_)
-        | DownloadEvent::Build(_)
-        | DownloadEvent::LibraryCareProgress(_) => return,
+        DownloadEvent::LibraryImport(event) => TransferEvent::LibraryImport(event),
+        DownloadEvent::Build(_) | DownloadEvent::LibraryCareProgress(_) => return,
     };
     feed.pass_on(gen, passed_on);
 }
@@ -955,10 +956,15 @@ fn refusal_kept(body: &str) -> Option<KeptImport> {
 }
 
 /// The body can be a page of a proxy, so only a refusal of the server's own is read.
-fn transfer_refused(status: u16, body: &str) -> CoreError {
+pub(crate) fn transfer_refused(status: u16, body: &str) -> CoreError {
+    refused_as(status, body, TransferRefusal::of)
+}
+
+/// The same, where `of` reads the reason.
+pub(crate) fn refused_as(status: u16, body: &str, of: fn(&Value) -> TransferRefusal) -> CoreError {
     match error_details(body).filter(|details| !details.is_null()) {
         Some(details) => CoreError::TransferRefused {
-            reason: TransferRefusal::of(&details),
+            reason: of(&details),
             gone: refusal_kept(body) == Some(KeptImport::Gone),
         },
         None => CoreError::ServerHttp {

@@ -347,6 +347,7 @@ pub(crate) async fn build_client_bootstrap_for_user(
             discovery: settings.discovery_enabled,
             multi_listener_guard: true,
             sonic_analysis: crate::core::sonic::SONIC.is_available(),
+            navidrome_missing: crate::config::CONFIG.navidrome_url().is_none(),
         },
         promote_threshold: settings.discovery_promote_threshold,
         auto_delete_enabled: settings.auto_delete_enabled,
