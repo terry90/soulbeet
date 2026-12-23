@@ -1740,12 +1740,13 @@ class ConnectRemoteControlTest {
             onSendCommand(command)
             sentCommands.add(targetDeviceId to command)
         }
-        override suspend fun connectState(): FfiConnectState = FfiConnectState(
+        var live = FfiConnectState(
             connected = true,
             devices = emptyList(),
             activeDeviceId = null,
             snapshots = emptyMap(),
         )
+        override suspend fun connectState(): FfiConnectState = live
         override suspend fun connectTransferPlaybackTo(
             targetDeviceId: String,
             snapshot: FfiPlaybackSnapshot,

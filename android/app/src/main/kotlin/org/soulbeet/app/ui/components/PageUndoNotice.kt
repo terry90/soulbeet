@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -53,7 +54,8 @@ private fun Rect.hides(control: Rect, gap: Float): Float {
  * The Undo notice of a page. Where it would cover what the page keeps free it stands under the title
  * bar, as in the full player, unless it would cover more there. It is placed once for a page and a
  * window: nothing that scrolls or comes later moves it. [onBar] hears how high it is at the lower
- * end of the page, and nothing while it is not there.
+ * end of the page, and nothing while it is not there. [onHigh] hears where it stands under the title
+ * bar, in the window.
  */
 @Composable
 internal fun PageUndoNotice(
@@ -62,6 +64,7 @@ internal fun PageUndoNotice(
     page: PaddingValues,
     of: Any = Unit,
     onBar: (Dp) -> Unit = {},
+    onHigh: (Rect?) -> Unit = {},
 ) {
     val free = LocalKeptFree.current
     // The place of a notice that is gone rests for a moment.
@@ -74,7 +77,10 @@ internal fun PageUndoNotice(
             modifier = Modifier.fillMaxSize(),
         ) { bars, constraints ->
             val bar = bars.firstOrNull()
-                ?: return@Layout layout(constraints.maxWidth, constraints.maxHeight) { onBar(0.dp) }
+                ?: return@Layout layout(constraints.maxWidth, constraints.maxHeight) {
+                    onBar(0.dp)
+                    onHigh(null)
+                }
             val placed = bar.measure(constraints.copy(minWidth = 0, minHeight = 0))
             val low = constraints.maxHeight - placed.height
             val under = (page.calculateTopPadding() + 4.dp).roundToPx()
@@ -83,35 +89,41 @@ internal fun PageUndoNotice(
                 val here = coordinates
                 val window = here?.findRootCoordinates()?.size
                 val (seenIn, control) = free.place ?: (null to Rect.Zero)
+                val side = 16.dp.toPx()
+                val height = placed.height - (page.calculateBottomPadding() + 16.dp).toPx()
+                fun from(top: Int) = Rect(
+                    Offset(left + side, top.toFloat()),
+                    Size(placed.width - side * 2, height),
+                ).translate(here?.positionInWindow() ?: Offset.Zero)
                 // The control tells its place after it was laid out: in a window that turned, a moment later.
                 if (window != null && seenIn == window && decided[0]?.first != window) {
-                    val side = 16.dp.toPx()
-                    val height = placed.height - (page.calculateBottomPadding() + 16.dp).toPx()
-                    fun hiddenFrom(top: Int) = Rect(
-                        Offset(left + side, top.toFloat()),
-                        Size(placed.width - side * 2, height),
-                    ).translate(here.positionInWindow()).hides(control, 8.dp.toPx())
-                    decided[0] = window to (hiddenFrom(under) < hiddenFrom(low))
+                    val gap = 8.dp.toPx()
+                    decided[0] = window to (from(under).hides(control, gap) < from(low).hides(control, gap))
                 }
                 val high = decided[0]?.takeIf { it.first == window }?.second ?: false
-                onBar(if (high) 0.dp else placed.height.toDp() - page.calculateBottomPadding() - 16.dp)
+                onBar(if (high) 0.dp else height.toDp())
+                onHigh(if (high) from(under) else null)
                 placed.place(left, if (high) under else low)
             }
         }
     }
 }
 
-/** The lower end of a page: what can be undone, and [message] above it, so that neither covers or moves the other. */
+/**
+ * The lower end of a page: what can be undone, and [message] above it, so that neither covers or moves
+ * the other. [high] is where Undo stands instead of there, for what is said at the top.
+ */
 @Composable
 internal fun PageNotices(
     undoNotice: UndoNotice?,
     onUndo: (key: String) -> Unit,
     page: PaddingValues,
     of: Any,
+    high: MutableState<Rect?> = remember { mutableStateOf(null) },
     message: @Composable () -> Unit,
 ) {
     var undoBar by remember { mutableStateOf(0.dp) }
-    PageUndoNotice(undoNotice, onUndo, page, of, onBar = { undoBar = it })
+    PageUndoNotice(undoNotice, onUndo, page, of, onBar = { undoBar = it }, onHigh = { high.value = it })
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
         Box(Modifier.undoNoticePlace(page).padding(bottom = if (undoBar > 0.dp) undoBar + 8.dp else 0.dp)) { message() }
     }

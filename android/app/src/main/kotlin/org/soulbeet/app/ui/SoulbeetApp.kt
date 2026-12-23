@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -72,6 +73,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -93,6 +95,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
@@ -197,6 +200,7 @@ import org.soulbeet.media.FailureAction
 import org.soulbeet.media.PlaybackFailure
 import org.soulbeet.media.PlaybackNotice
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Composable
 fun SoulbeetApp(
@@ -407,6 +411,8 @@ private fun MainStudioShell(
     // The bar of Direct search, which nothing may cover.
     var directBar by remember { mutableStateOf(0.dp) }
     var isTyping by remember { mutableStateOf(false) }
+    // What is said at the top stands below Undo while that is there.
+    val undoStands = remember { mutableStateOf<Rect?>(null) }
     val viewTransfers = { viewModel.setShowTransfersSheet(true) }
     val links = LocalUriHandler.current
     val catalogActions = remember(viewModel, links, viewTransfers) {
@@ -782,6 +788,7 @@ private fun MainStudioShell(
                 onUndo = viewModel::undo,
                 page = page,
                 of = state.selectedTab to isDirect,
+                high = undoStands,
             ) {
                 pickNotice?.takeIf { !hasOpenOverlay }?.let { notice ->
                     PickNoticeCard(notice, viewTransfers, viewModel.sourcePicks::dismissNotice)
@@ -1337,13 +1344,19 @@ private fun MainStudioShell(
         )
     }
 
-    if (!hasOpenOverlay && shareInbox.card == null) {
-        FloatingNotice(state.notice, viewModel::dismissNotice)
+    // What was refused is said at once, also while a card is there.
+    val refused = state.notice?.isError == true && !hasOpenOverlay
+    if (!hasOpenOverlay && (shareInbox.card == null || refused)) {
+        FloatingNotice(state.notice, undoStands, viewModel::dismissNotice)
     }
 
-    shareInbox.card?.let { live ->
+    shareInbox.card?.takeIf { !refused }?.let { live ->
+        val lowest = remember { floatArrayOf(0f) }
+        undoStands.value?.let { lowest[0] = maxOf(lowest[0], it.bottom) }
+        val statusBar = WindowInsets.statusBars.getTop(LocalDensity.current)
         Popup(
             alignment = Alignment.TopCenter,
+            offset = IntOffset(0, (lowest[0].roundToInt() - statusBar).coerceAtLeast(0)),
             properties = PopupProperties(
                 focusable = false,
                 dismissOnBackPress = false,

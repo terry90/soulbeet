@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use client_core::db::{get_track, upsert_discovery_track};
 use client_core::models::{
@@ -15,7 +15,7 @@ use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, Semaphore};
-use ui::{FloatingNotice, PlayerState};
+use ui::{FloatingNotice, PlaybackStatus, PlayerState};
 
 use super::*;
 use crate::desktop_state::{load_pending_discovery_tracks, use_studio, DesktopConfig};
@@ -230,8 +230,15 @@ impl Desk {
         let mut desk = Self::open(self.core, self.server, config, self._dir);
         let config = Self::signed_in(&desk.config);
         desk.with(|studio, player| studio.start(config, None, player));
-        desk.settle().await;
-        desk.core = desk.with(|studio, _| studio.core.peek().clone()).unwrap();
+        // A busy computer opens the store later than the app is quiet.
+        let end = Instant::now() + Duration::from_secs(20);
+        desk.core = loop {
+            desk.settle().await;
+            match desk.with(|studio, _| studio.core.peek().clone()) {
+                Some(core) => break core,
+                None => assert!(Instant::now() < end, "the store never opened"),
+            }
+        };
         desk
     }
 
@@ -261,6 +268,16 @@ impl Desk {
                 self.notices.push(notice);
             }
         }
+    }
+
+    /// Until the server has heard something, and then a moment longer.
+    async fn until_asked(&mut self) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while self.server.asked.lock().unwrap().is_empty() {
+            assert!(Instant::now() < end, "nothing was sent");
+            self.settle().await;
+        }
+        self.settle().await;
     }
 
     fn lock_until(&mut self, at: u64) {
@@ -433,6 +450,65 @@ async fn a_one_star_that_waits_for_undo_stays_whatever_another_device_tells() {
     desk.with(|studio, _| studio.show_waiting_ratings(told.iter_mut()));
     assert_eq!(told[0].rating, 1);
     assert_eq!(desk.core.pending_outbox().await.unwrap(), []);
+}
+
+#[tokio::test]
+async fn one_star_is_sent_once_also_when_the_other_device_goes_away_during_undo() {
+    let mut desk = Desk::new().await;
+    let kitchen = crate::desktop_state::studio_tests::kitchen_with(OWN);
+    desk.with(|studio, player| {
+        let mut state = player.state_signal();
+        state.write().hydrate_restored_session(vec![own_song()], 0, PlaybackStatus::Paused);
+        studio.enter_remote_control_mode(player, "kitchen".into(), &[kitchen]);
+    });
+    let rate = |desk: &mut Desk| {
+        desk.with(|studio, player| {
+            let song = player.current_track().unwrap();
+            studio.rate_track(player, song, 1);
+            player.state_signal().write().remote_away = true;
+        });
+    };
+    let there_and_here = |desk: &mut Desk| {
+        desk.with(|studio, player| {
+            let saved = studio.saved_local_player.peek();
+            let here = saved.as_ref().map(|saved| saved.state.current_track.as_ref().unwrap().rating);
+            (player.current_track().unwrap().rating, here)
+        })
+    };
+    rate(&mut desk);
+    assert_eq!(there_and_here(&mut desk), (1, Some(1)), "the player that waits here has it too");
+    desk.with(|studio, _| studio.undo.undo(&format!("one-star:{OWN}")));
+    assert_eq!(there_and_here(&mut desk), (0, Some(0)), "Undo needs no connection");
+
+    desk.with(|_, player| player.state_signal().write().remote_away = false);
+    rate(&mut desk);
+    desk.with(|studio, player| studio.exit_remote_control_mode(player, true));
+    assert_eq!(there_and_here(&mut desk), (1, None), "this player goes on with it");
+    desk.settle().await;
+    assert_eq!(*desk.server.asked.lock().unwrap(), [""; 0], "Undo is still there");
+    desk.until_asked().await;
+    assert_eq!(*desk.server.asked.lock().unwrap(), ["/api/curation/rate"]);
+    assert_eq!(desk.core.pending_outbox().await.unwrap(), []);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_star_that_waited_when_the_window_closed_is_sent_once_at_the_next_start() {
+    let mut desk = Desk::new().await;
+    let own = own_song();
+    desk.shows(&own);
+    desk.with(|studio, player| studio.rate_track(player, own, 1));
+    let leaving = desk.with(|studio, _| studio.undo.leave());
+    leaving.await;
+    assert_eq!(*desk.server.asked.lock().unwrap(), [""; 0]);
+    assert_eq!(desk.core.pending_outbox().await.unwrap().len(), 1, "it is stored before the window is gone");
+
+    for start in ["the next start", "the one after"] {
+        desk = desk.restart(|_| {}).await;
+        desk.until_asked().await;
+        assert_eq!(*desk.server.asked.lock().unwrap(), ["/api/curation/rate"], "{start}");
+        assert_eq!(desk.core.pending_outbox().await.unwrap(), [], "{start}");
+        assert!(!desk.notices.iter().any(|said| said.contains("Own Song")), "{start}: {:?}", desk.notices);
+    }
 }
 
 /// It says nothing about the song.

@@ -1933,7 +1933,10 @@ impl WebStudioContext {
                 // Music that was chosen in the meantime goes on.
                 if music_choice.is_none_or(|choice| choice == player.music_choice()) {
                     player.play_track(track);
-                    self.show_toast(t.search_playing_named(&request.title));
+                    // While another device is controlled, the song plays there or that device is away.
+                    if self.controlled_device_id.peek().is_none() {
+                        self.show_toast(t.search_playing_named(&request.title));
+                    }
                 } else {
                     self.show_toast(in_library(&request.title, already_owned));
                 }

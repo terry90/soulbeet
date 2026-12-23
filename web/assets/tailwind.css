@@ -6291,7 +6291,7 @@
     --tw-shadow: var(--beet-focus-ring);
     box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
   }
-  .has-\[\[data-undo\]\,\[data-undo-rest\]\]\:mt-\[8px\]:has(:is([data-undo], [data-undo-rest])) {
+  .has-\[\[data-low\]\]\:mt-\[8px\]:has(:is([data-low])) {
     margin-top: 8px;
   }
   .aria-busy\:pointer-events-none[aria-busy="true"] {
@@ -8994,8 +8994,11 @@ body {
   max-width: 448px;
   margin-inline: auto;
 }
-.beet-undo-page > [data-high], .beet-undo-page > .beet-undo-high {
+.beet-undo-page [data-high], .beet-undo-page .beet-undo-high {
   position: fixed;
+  inset-inline: 14px;
+  max-width: 448px;
+  margin-inline: auto;
   top: calc(var(--beet-window-top, 0px) + env(safe-area-inset-top, 0px) + 64px);
   bottom: auto;
   @media (width >= 64rem) {

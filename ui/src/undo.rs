@@ -279,8 +279,8 @@ pub struct UndoHost {
     watch: Callback<UndoNotice>,
     places: Signal<Vec<UndoPlace>>,
     kept_free: CopyValue<Option<Rc<MountedData>>>,
-    /// Where the notice of the full player stands, in the window.
-    stands: Signal<Option<PixelsRect>>,
+    /// Where a notice stands that a message has to stay below, in the window.
+    stands: Signal<Option<(UndoPlace, PixelsRect)>>,
     /// The notice that went less than [`UNDO_REST_MS`] ago.
     gone: Signal<Option<UndoNotice>>,
     rest: Callback<UndoNotice>,
@@ -533,12 +533,10 @@ impl UndoHost {
         }
     }
 
-    /// Whether a notice of the page belongs under the title bar: low it hides more of what has to
-    /// stay free. It would begin at the first mark there and ends at the second one low.
-    pub(crate) async fn stands_high(self, notice: Rc<MountedData>, marks: [Rc<MountedData>; 2]) -> bool {
-        let Some(free) = self.kept_free.peek().clone() else {
-            return false;
-        };
+    /// The place under the title bar, when a notice of the page belongs there: low it hides more of
+    /// what has to stay free. It begins at the first mark there and ends at the second one low.
+    pub(crate) async fn stands_high(self, notice: Rc<MountedData>, marks: [Rc<MountedData>; 2]) -> Option<PixelsRect> {
+        let free = self.kept_free.peek().clone()?;
         let [high, low] = marks;
         // The notice still moves while it comes, so only its height counts.
         let (Ok(notice), Ok(high), Ok(low), Ok(free)) = (
@@ -547,21 +545,31 @@ impl UndoHost {
             low.get_client_rect().await,
             free.get_client_rect().await,
         ) else {
-            return false;
+            return None;
         };
-        let size = PixelsSize::new(low.width(), notice.height());
-        let at = |y: f64| PixelsRect::new(Point2D::new(low.min_x(), y), size);
-        hides(at(high.min_y()), free) < hides(at(low.min_y() - notice.height()), free)
+        let at = |mark: PixelsRect, y: f64| {
+            PixelsRect::new(Point2D::new(mark.min_x(), y), PixelsSize::new(mark.width(), notice.height()))
+        };
+        let (high, low) = (at(high, high.min_y()), at(low, low.min_y() - notice.height()));
+        (hides(high, free) < hides(low, free)).then_some(high)
     }
 
-    /// Where the notice of the full player stands. What is said beside it stands below that.
+    /// Where the notice stands in the full player or under the title bar. A message stands below it.
     pub(crate) fn stands(self) -> Option<PixelsRect> {
-        (self.stands)()
+        (self.stands)().map(|(_, stands)| stands)
     }
 
-    pub(crate) fn set_stands(mut self, stands: Option<PixelsRect>) {
-        if let Ok(mut now) = self.stands.try_write() {
-            *now = stands;
+    /// Only the place that told where it stands can take that back.
+    pub(crate) fn set_stands(mut self, place: UndoPlace, stands: Option<PixelsRect>) {
+        let Ok(before) = self.stands.try_peek().map(|now| *now) else {
+            return;
+        };
+        let now = match stands {
+            Some(stands) => Some((place, stands)),
+            None => before.filter(|(of, _)| *of != place),
+        };
+        if now != before {
+            self.stands.set(now);
         }
     }
 
@@ -613,6 +621,53 @@ pub(crate) mod tests {
         assert_eq!(hides(notice, at(80.0, 36.0)), 36.0);
         let beside = PixelsRect::new(Point2D::new(330.0, 64.0), PixelsSize::new(200.0, 36.0));
         assert_eq!(hides(notice, beside), 0.0);
+    }
+
+    /// An element that stands still.
+    struct Stands(PixelsRect);
+
+    impl dioxus::html::RenderedElementBacking for Stands {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn get_client_rect(&self) -> Pin<Box<dyn Future<Output = dioxus::html::MountedResult<PixelsRect>>>> {
+            let stands = self.0;
+            Box::pin(async move { Ok(stands) })
+        }
+    }
+
+    #[test]
+    fn a_message_learns_where_undo_stands_under_the_title_bar() {
+        let mut dom = VirtualDom::new(|| {
+            use_undo_host();
+            rsx! {}
+        });
+        dom.rebuild_in_place();
+        dom.in_scope(ScopeId::APP, || {
+            let host = consume_context::<UndoHost>();
+            let at = |x, y, width, height| PixelsRect::new(Point2D::new(x, y), PixelsSize::new(width, height));
+            let shown = |rect| Rc::new(MountedData::new(Stands(rect)));
+            // The marks have no height. The notice still moves while it comes.
+            let ask = |free: Option<PixelsRect>| {
+                host.keep_free(free.map(shown));
+                let marks = [shown(at(14.0, 64.0, 292.0, 0.0)), shown(at(14.0, 480.0, 292.0, 0.0))];
+                futures::executor::block_on(host.stands_high(shown(at(14.0, 700.0, 292.0, 48.0)), marks))
+            };
+            assert_eq!(ask(None), None, "nothing to keep free");
+            assert_eq!(ask(Some(at(16.0, 300.0, 288.0, 48.0))), None, "free where it stands low");
+            let high = at(14.0, 64.0, 292.0, 48.0);
+            assert_eq!(ask(Some(at(16.0, 440.0, 288.0, 48.0))), Some(high));
+
+            let player = at(20.0, 90.0, 280.0, 48.0);
+            host.set_stands(UndoPlace::Page, Some(high));
+            assert_eq!(host.stands(), Some(high));
+            host.set_stands(UndoPlace::NowPlaying, Some(player));
+            host.set_stands(UndoPlace::Page, None);
+            assert_eq!(host.stands(), Some(player), "the page behind the player has no say");
+            host.set_stands(UndoPlace::NowPlaying, None);
+            assert_eq!(host.stands(), None);
+        });
     }
 
     #[test]

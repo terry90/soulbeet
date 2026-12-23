@@ -212,18 +212,21 @@ impl MoveHost for Tab {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::rc::Rc;
     use std::time::Duration;
 
     use futures::channel::mpsc::{unbounded, UnboundedReceiver};
     use shared::client::DevicePlatform;
     use shared::device_move::{MovePhase, MoveReceipt, MOVE_SHOWN_MS};
-    use ui::{MoveMusic, PlayerCommand, PlayerTrack};
+    use shared::download::AcquireAndPlayRequest;
+    use ui::{DeviceAct, MoveMusic, PlayerCommand, PlayerTrack};
 
     use super::*;
     use crate::web_player::connect::{
         dispatch_remote_player_command, own_update, PendingConnectTransfer,
     };
     use crate::web_player::player_host::dispatch_local_player_command;
+    use crate::web_player::sync_ws::AcquireEffect;
     use crate::web_player::{use_studio, WebStudioProvider};
 
     const HERE: &str = "web-studio";
@@ -270,7 +273,7 @@ mod tests {
                     let host = Tab { auth, studio, playback, connect, player };
                     OUT.with_borrow_mut(|out| *out = Some(host));
                 });
-                rsx! {}
+                rsx! { ui::FloatingNotice { notices: studio.notices } }
             }
             fn root() -> Element {
                 use_context_provider(|| Auth::new(Signal::new(None)));
@@ -308,6 +311,41 @@ mod tests {
                     }
                 }
             }
+        }
+
+        /// The controls go to the kitchen, which plays `song`.
+        fn controls(&mut self, song: &str) {
+            self.lists_the_kitchen(Some(song));
+            self.run(|host| {
+                host.does(DeviceAct::Control(Some("kitchen".into())));
+            });
+            assert_eq!(self.controlled().as_deref(), Some("kitchen"));
+            self.moves_sent();
+        }
+
+        fn lists_the_kitchen(&mut self, song: Option<&str>) {
+            let kitchen = song.map(|song| device("kitchen", true, Some(snapshot(song, true))));
+            self.run(|host| {
+                let mut studio = host.studio;
+                studio.connect_devices.set([device(HERE, false, None)].into_iter().chain(kitchen).collect());
+            });
+        }
+
+        /// The kitchen leaves the list, or is there again.
+        fn is_away(&mut self, away: bool) {
+            self.lists_the_kitchen((!away).then_some("s1"));
+            self.run(|host| {
+                let mut state = host.playback.player_state;
+                state.write().remote_away = away;
+            });
+        }
+
+        /// The notice that is on the screen.
+        fn says(&mut self) -> Option<String> {
+            self.dom.render_immediate(&mut dioxus::core::NoOpMutations);
+            let html = dioxus::ssr::render(&self.dom);
+            let (_, said) = html.split_once("class=\"beet-notice-label\">")?;
+            Some(said.split("</span>").next().unwrap().to_string())
         }
 
         /// What was sent to move music, without the state this tab publishes.
@@ -1021,5 +1059,78 @@ mod tests {
         tab.plays(PlaybackStatus::Loading);
         tab.run(|host| host.loses_the_others());
         assert_eq!(tab.status(), PlaybackStatus::Loading);
+    }
+
+    #[tokio::test]
+    async fn one_star_is_refused_while_the_other_device_is_away_and_goes_with_the_player_here() {
+        let mut tab = Website::new(room());
+        tab.plays(PlaybackStatus::Playing);
+        tab.controls("s1");
+        let rate = |host: &Tab, stars| {
+            let mut studio = host.studio;
+            let track = PlayerTrack { id: "s1".into(), title: "Song s1".into(), ..Default::default() };
+            studio.rate_track(host.auth, host.player, track, stars);
+        };
+        let stars = |tab: &mut Website| tab.run(|host| host.player.current_track().map(|song| song.rating));
+        let undo = |tab: &mut Website| tab.run(|host| host.studio.undo.peek("one-star:s1").is_some());
+
+        tab.is_away(true);
+        for given in [4, 1] {
+            tab.run(|host| rate(host, given));
+            assert_eq!(tab.says().as_deref(), Some("Couldn’t reach kitchen. Nothing was changed."), "{given}");
+            assert_eq!((stars(&mut tab), undo(&mut tab)), (Some(0), false), "{given}");
+        }
+
+        tab.is_away(false);
+        tab.run(|host| rate(host, 1));
+        assert_eq!((stars(&mut tab), undo(&mut tab)), (Some(1), true));
+        tab.is_away(true);
+        assert!(undo(&mut tab), "Undo stays when the device goes away");
+        tab.run(|host| host.does(DeviceAct::Control(None)));
+        assert_eq!(tab.queue(), ("s1 s2 s1".into(), Some(2)));
+        assert_eq!((stars(&mut tab), undo(&mut tab)), (Some(1), true), "the player that waited here");
+        tab.run(|host| host.studio.undo.undo("one-star:s1"));
+        assert_eq!((stars(&mut tab), undo(&mut tab)), (Some(0), false));
+    }
+
+    #[tokio::test]
+    async fn a_song_that_came_is_called_playing_only_where_it_really_plays() {
+        let came = |tab: &mut Website| {
+            let request = AcquireAndPlayRequest {
+                artist: "Hollow Pines".into(),
+                title: "Cold Frame".into(),
+                album: None,
+                recording_mbid: None,
+                release_mbid: None,
+                duration_s: None,
+                prefer_fast: true,
+                play_now: Some(true),
+            };
+            tab.run(|host| {
+                let effect = AcquireEffect::Play {
+                    key: "cold-frame".into(),
+                    request: Rc::new(request),
+                    song_id: "s9".into(),
+                    codec: None,
+                    music_choice: None,
+                    already_owned: false,
+                };
+                let mut studio = host.studio;
+                studio.apply_acquire_effect(host.player, Some(effect));
+            });
+            (tab.says(), tab.moves_sent().len())
+        };
+        let mut tab = Website::new(room());
+        tab.plays(PlaybackStatus::Playing);
+        assert_eq!(came(&mut tab), (Some("Playing Cold Frame".into()), 0), "here");
+
+        let mut tab = Website::new(room());
+        tab.plays(PlaybackStatus::Playing);
+        tab.controls("s1");
+        assert_eq!(came(&mut tab), (None, 1), "the other device says it itself");
+
+        tab.is_away(true);
+        let not_reached = "Couldn’t reach kitchen. Nothing was changed.";
+        assert_eq!(came(&mut tab), (Some(not_reached.into()), 0), "it plays nowhere");
     }
 }

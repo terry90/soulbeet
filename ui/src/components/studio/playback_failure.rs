@@ -489,7 +489,7 @@ mod tests {
             let (_, _, html) = bar(state(PlaybackStatus::Error(failure)), true);
             assert_eq!(html.matches(line).count(), 3, "{failure:?}: {html}");
             assert!(!html.contains("role=\"alert\""));
-            // The places of the notice with Undo and of the name of another device are empty.
+            // The place of the notice with Undo and the line about another device are empty.
             let said = html
                 .split("role=\"status\"")
                 .skip(1)

@@ -400,6 +400,7 @@ class RemoteDecisionTest {
 
     @Test
     fun theTvStaysControlledThroughABreakAndNothingIsDecidedMeanwhile() = controlling {
+        core.oneStarKnown = true
         vm.updateUiStateForTest {
             it.copy(playback = MediaPlaybackUiState(currentTrackId = "mine", isPendingDiscovery = true))
         }
@@ -419,7 +420,12 @@ class RemoteDecisionTest {
                 assertEquals("$decision", "Couldn’t reach Living room. Nothing was changed.", notice?.message)
                 passes(NEXT_SONG_LOCK_MS)
             }
-            vm.rateTrack("a", 4)
+            for (stars in listOf(4, 1)) {
+                vm.dismissNotice()
+                vm.rateTrack("a", stars)
+                assertEquals("$stars stars", "Couldn’t reach Living room. Nothing was changed.", notice?.message)
+            }
+            assertEquals("no star waits for Undo", null, vm.uiState.value.undoNotice)
             vm.skipNext()
             vm.seekTo(90_000)
             vm.setRemoteVolume(0.1f)
@@ -443,6 +449,31 @@ class RemoteDecisionTest {
         press(SongDecision.DROP)
         runCurrent()
         assertEquals(listOf("tv" to FfiConnectCommand.RemoveFromQueue(0u, "a")), sent)
+    }
+
+    @Test
+    fun aTvThatGoesAwayDuringTheFiveSecondsChangesNothingAboutOneStar() = controlling {
+        core.oneStarKnown = true
+        for (undone in listOf(false, true)) {
+            val id = "taken-back-$undone"
+            playInPlayer(id, "Moth Lantern", rating = 3)
+            runCurrent()
+            assertEquals(3, vm.uiState.value.playback.userRating)
+            controlTv(snapshot(listOf(id), pending = false))
+            vm.rateTrack(id, 1)
+            runCurrent()
+            val undo = checkNotNull(vm.uiState.value.undoNotice)
+            passes(2_000)
+            vm.onConnectStateUpdated(offline)
+            assertEquals("Undo stays while the TV is away", undo, vm.uiState.value.undoNotice)
+            if (undone) vm.undo(undo.key)
+            passes(8_000)
+            waitFor { vm.uiState.value.run { undoNotice == null && waitingOneStars.isEmpty() } }
+            passes(8_000)
+            val stored = core.enqueuedMutations.map { it as FfiOutboxMutation.Rate }.map { it.songId to it.rating.toInt() }
+            assertEquals(listOf("taken-back-false" to 1), stored)
+            assertEquals("the player that waits here", if (undone) 3 else 1, vm.uiState.value.playback.userRating)
+        }
     }
 
     @Test

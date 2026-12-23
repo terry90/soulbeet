@@ -2,9 +2,13 @@ package org.soulbeet.app.ui
 
 import android.app.Application
 import android.content.ComponentName
+import android.view.WindowManager
+import android.view.inspector.WindowInspector
 import androidx.annotation.StringRes
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
@@ -33,11 +37,16 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowSystemClock
+import org.soulbeet.app.AppTab
 import org.soulbeet.app.ConnectRemoteControlTest
 import org.soulbeet.app.MainViewModel
 import org.soulbeet.app.R
+import org.soulbeet.app.TriageCardItem
+import org.soulbeet.app.UiNotice
 import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.app.playInPlayer
+import org.soulbeet.app.sharedSong
+import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.media.SoulbeetMediaLibraryService
 import org.soulbeet.media.SoulbeetMediaRepository
@@ -222,5 +231,53 @@ class OneStarAppTest {
         assertEquals(2, link.layout().lineCount)
         compose.assertSameRoomBelowAsBeside(link)
         assertEquals(1, nodes(undo).size)
+    }
+
+    private fun newSong(id: String) = TriageCardItem(
+        discovery = FfiDiscoveryTrack(
+            id = "pick-$id", songId = "song-$id", artist = "Static Harbor", title = "Song $id", album = null,
+            folderPath = null, profileSlug = "fresh_picks", mixSlug = null, status = "pending", createdAt = null,
+            expiresAt = null, reasonJson = null, excludeFromCoreTaste = false, updatedAt = 1_700_000_000L,
+        ),
+        track = null,
+        isOfflineCached = false,
+    )
+
+    /** Where the last window over the app stands, without the room around its words. */
+    private fun said(room: Int): Rect = WindowInspector.getGlobalWindowViews().last().let { popup ->
+        val at = popup.layoutParams as WindowManager.LayoutParams
+        val margin = room * popup.resources.displayMetrics.density
+        Rect(at.x.toFloat(), at.y + margin, at.x + popup.width.toFloat(), at.y + popup.height - margin)
+    }
+
+    private fun assertBelowUndo(words: String, room: Int, name: String) {
+        pass(300)
+        compose.saveScreen(name)
+        compose.onNode(hasText(words, substring = true)).assertIsDisplayed()
+        val stands = nodes(undo).single().boundsInWindow
+        assertEquals("8 below Undo", stands.bottom + 8 * density, said(room).top, 2f)
+    }
+
+    private val density get() = RuntimeEnvironment.getApplication().resources.displayMetrics.density
+
+    @Test
+    @Config(qualifiers = "en-w320dp-h640dp-xhdpi")
+    fun nothingThatIsSaidOnDiscoverCoversUndo() = inTheApp {
+        vm.updateUiStateForTest {
+            it.copy(selectedTab = AppTab.DISCOVER, hasLoadedLibrarySnapshot = true, triageDeck = listOf(newSong("a"), newSong("b")))
+        }
+        pass(300)
+        vm.rateTrack("lantern", 1)
+        pass(300)
+        val stands = nodes(undo).single().boundsInWindow
+        val refusal = "Song b was not kept"
+        vm.updateUiStateForTest { it.copy(notice = UiNotice(refusal, isError = true)) }
+        assertBelowUndo(refusal, 10, "undo-high-refused")
+        vm.shareInbox.arrived(sharedSong("7", "Cold Frame"), showCard = true)
+        pass(100)
+        assertTrue("What was refused is said first", nodes(hasText(text(R.string.notifications_view))).isEmpty())
+        vm.dismissNotice()
+        assertBelowUndo("Cold Frame", 8, "undo-high-shared")
+        assertEquals("Undo does not move", stands, nodes(undo).single().boundsInWindow)
     }
 }
