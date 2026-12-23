@@ -100,7 +100,7 @@ internal class ControlledDevice(
         )
         val platform = state?.devices?.firstOrNull { it.deviceId == to.deviceId }?.platform ?: FfiDevicePlatform.WEB
         show(to.deviceId, sent, platform, live = null, away = false)
-        heard(state)
+        if (state?.snapshotOf(to.deviceId) != null) heard(state)
         return true
     }
 
@@ -132,22 +132,26 @@ internal class ControlledDevice(
             return
         }
         val device = state?.devices?.firstOrNull { it.deviceId == there.deviceId } ?: return
-        val told = state.snapshotOf(there.deviceId) ?: return
+        // It is back without a word about its music: it has none.
+        val told = state.snapshotOf(there.deviceId)
         show(
             there.deviceId,
             before.copy(
                 sourceLabel = names(state).of(device.deviceId, device.name),
-                currentTrackId = told.songId,
-                title = told.title.orEmpty(),
-                artist = told.artist.orEmpty(),
-                coverArtId = told.coverArtId ?: told.songId,
-                isPlaying = told.isPlaying,
-                isPendingDiscovery = told.isPendingDiscovery,
-                isStarred = told.starred ?: (before.isStarred && before.currentTrackId == told.songId),
-                durationMs = told.durationMs.toLong(),
+                currentTrackId = told?.songId,
+                title = told?.title.orEmpty(),
+                artist = told?.artist.orEmpty(),
+                coverArtId = told?.coverArtId ?: told?.songId,
+                isPlaying = told?.isPlaying == true,
+                isPendingDiscovery = told?.isPendingDiscovery == true,
+                isStarred = told?.starred ?: (before.isStarred && before.currentTrackId == told?.songId),
+                durationMs = told?.durationMs?.toLong() ?: 0L,
             ).withKept(kept),
             device.platform,
-            live(there.deviceId, told.volume, told.positionMs.toLong(), told.isPlaying),
+            live(
+                there.deviceId, told?.volume ?: there.live?.volume ?: 1f,
+                told?.positionMs?.toLong() ?: 0L, told?.isPlaying == true,
+            ),
             away = false,
         )
     }

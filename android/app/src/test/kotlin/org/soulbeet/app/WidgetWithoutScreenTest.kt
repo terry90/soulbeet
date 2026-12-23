@@ -391,6 +391,23 @@ class WidgetWithoutScreenTest {
     }
 
     @Test
+    fun aDeviceThatComesBackWithAnEmptyPlayerIsThere() = runTest(dispatcher) {
+        tv = playing("a", "b")
+        endedWhileControlling()
+        tv = null
+        listens(room())
+        assertEquals("Reconnecting to Living room… · Artist", notification?.line)
+
+        val silent = FfiConnectDevice("tv", tvName, FfiDevicePlatform.ANDROID, true, 1_000L, null)
+        listens(room().copy(devices = listOf(silent)))
+        assertEquals(false, ControlledPlayer.current.value?.away)
+        assertEquals("Nothing playing on Living room", notification?.song?.title)
+        assertNull(shown.currentTrackId)
+        passes(2 * DEVICE_RETURNS_WITHIN_MS)
+        assertNotNull("it is still controlled", ControlledPlayer.current.value)
+    }
+
+    @Test
     fun controlEndsWhenTheDeviceStaysAwayWithoutAScreenToo() = runTest(dispatcher) {
         val controlled = endedWhileControlling()
         listens(room(connected = false))
