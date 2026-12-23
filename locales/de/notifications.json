@@ -46,5 +46,5 @@
     "one": "{count} neue Benachrichtigung",
     "other": "{count} neue Benachrichtigungen"
   },
-  "notifications.toast.ready_to_preview": "Mit dir geteilte Musik ist bereit zur Vorschau"
+  "notifications.toast.ready_to_preview": "Geteilte Musik zum Anhören"
 }

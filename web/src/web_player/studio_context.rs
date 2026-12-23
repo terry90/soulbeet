@@ -15,7 +15,6 @@ use shared::endless::{EndlessFeel, EndlessTrack, QueueItemOrigin};
 use shared::events::{CurationPatch, DomainRevisions, StateDomain};
 use shared::library_care::BackfillJobStatus;
 use shared::navidrome::{DiscoveryProgress, DiscoveryTrack};
-use shared::notifications::UserNotificationDto;
 use shared::recommendation::{
     ContextualMixDefinition, ContextualMixSummary, ContextualMixTrack, SeedRadioRequest,
     UserCultureProfile,
@@ -25,7 +24,7 @@ use shared::vibe::{SimilarLibraryTrack, TrackSoundProfile, VibeFilter};
 use ui::{
     format_candidate_reason, friendly_error, transfer_refusal, web_cover_art_url, AlbumDeletion,
     Auth, ConnectHubStatus, DrawerTab, OtherDevice, PendingDropQueue, PlayerContext, PlayerState,
-    PlayerTrack, ShareModalTarget,
+    PlayerTrack, ShareInbox, ShareModalTarget, SharedSongsRequest,
 };
 
 use crate::navidrome_web::{SubsonicAlbumSummary, SubsonicPlaylistSummary};
@@ -40,8 +39,7 @@ use super::triage::{triage_press, TriagePress};
 use super::types::{
     acquire_key, count_acquire_needs_attention, discovery_track_days_remaining,
     is_player_track_hidden_by_pending_drop, pick_ids, AcquireTrackState, ConnectUiAction,
-    GuardModalState, LiveNotificationToastState, ManualChoiceModalState, PlaylistModalState,
-    SharedBatchModalRequest, TrackCurationOverride,
+    GuardModalState, ManualChoiceModalState, PlaylistModalState, TrackCurationOverride,
 };
 
 /// Shared reactive Studio state & actions provided to every view inside the authenticated shell.
@@ -65,14 +63,7 @@ pub struct WebStudioContext {
     pub downloads: Signal<HashMap<String, DownloadProgress>>,
     pub downloads_drawer_open: Signal<bool>,
     pub downloads_toggle_ref: Signal<Option<Rc<MountedData>>>,
-    pub notifications: Signal<Vec<UserNotificationDto>>,
-    pub notifications_loaded: Signal<bool>,
-    pub unread_notifications: Signal<u64>,
-    pub notifications_drawer_open: Signal<bool>,
-    pub notifications_toggle_ref: Signal<Option<Rc<MountedData>>>,
-    pub live_notification_toast: Signal<Option<LiveNotificationToastState>>,
-    pub live_notification_toast_gen: Signal<u64>,
-    pub shared_batch_modal: Signal<Option<SharedBatchModalRequest>>,
+    pub inbox: ShareInbox,
     pub outdated: Signal<bool>,
     pub acquire_states: Signal<HashMap<String, AcquireTrackState>>,
     pub manual_choice_modal: Signal<Option<ManualChoiceModalState>>,
@@ -266,7 +257,7 @@ impl WebStudioContext {
         });
     }
 
-    /// Opens the non-hijacking `SharedBatchModal` and closes competing drawers/toasts.
+    /// Shows shared songs over the page, and nothing else over it. What plays goes on.
     pub fn open_shared_batch(
         &mut self,
         batch_id: impl Into<String>,
@@ -277,10 +268,8 @@ impl WebStudioContext {
         if batch_id.is_empty() {
             return;
         }
-        self.notifications_drawer_open.set(false);
         self.downloads_drawer_open.set(false);
-        self.dismiss_live_notification_toast();
-        self.shared_batch_modal.set(Some(SharedBatchModalRequest {
+        self.inbox.open_songs(SharedSongsRequest {
             batch_id,
             notification_id: notification_id
                 .map(|s| s.trim().to_string())
@@ -288,21 +277,19 @@ impl WebStudioContext {
             recipient_user_id: recipient_user_id
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
-        }));
+        });
     }
 
     /// Toggles the Notifications inbox drawer while keeping it mutually exclusive with Transfers
     /// (and with the contextual right drawer when in `< xl` overlay mode).
     pub fn toggle_notifications_drawer(&mut self) {
-        let next = !*self.notifications_drawer_open.peek();
-        if next {
+        if !*self.inbox.is_open.peek() {
             self.downloads_drawer_open.set(false);
             if is_overlay_viewport_now() {
                 self.drawer_tab.set(None);
             }
-            self.dismiss_live_notification_toast();
         }
-        self.notifications_drawer_open.set(next);
+        self.inbox.toggle();
     }
 
     /// Toggles the Transfers drawer while keeping it mutually exclusive with Notifications
@@ -310,7 +297,7 @@ impl WebStudioContext {
     pub fn toggle_downloads_drawer(&mut self) {
         let next = !*self.downloads_drawer_open.peek();
         if next {
-            self.notifications_drawer_open.set(false);
+            self.inbox.close();
             if is_overlay_viewport_now() {
                 self.drawer_tab.set(None);
             }
@@ -320,139 +307,11 @@ impl WebStudioContext {
 
     /// Opens the Transfers drawer while closing mutually exclusive transient drawers.
     pub fn open_downloads_drawer(&mut self) {
-        self.notifications_drawer_open.set(false);
+        self.inbox.close();
         if is_overlay_viewport_now() {
             self.drawer_tab.set(None);
         }
         self.downloads_drawer_open.set(true);
-    }
-
-    /// Merges a fetched notifications page into local state without losing live WS
-    /// notifications that arrived while the HTTP request was in flight.
-    pub fn apply_fetched_notifications_page(
-        &mut self,
-        known_before_fetch: &HashSet<String>,
-        page_items: Vec<UserNotificationDto>,
-        page_unread_count: u64,
-    ) {
-        let (merged_items, merged_unread) = merge_notification_page(
-            &self.notifications.peek(),
-            known_before_fetch,
-            page_items,
-            page_unread_count,
-        );
-        if *self.notifications.peek() != merged_items {
-            self.notifications.set(merged_items);
-        }
-        if *self.unread_notifications.peek() != merged_unread {
-            self.unread_notifications.set(merged_unread);
-        }
-    }
-
-    /// Dismisses the top-right clickable live notification toast immediately.
-    pub fn dismiss_live_notification_toast(&mut self) {
-        let next_gen = self.live_notification_toast_gen.peek().wrapping_add(1);
-        self.live_notification_toast_gen.set(next_gen);
-        self.live_notification_toast.set(None);
-    }
-
-    /// Shows or coalesces a live incoming notification in the top-right clickable toast.
-    #[cfg_attr(not(feature = "web"), allow(dead_code))]
-    pub fn push_live_notification_toast(&mut self, notification: &UserNotificationDto) {
-        let next_gen = self.live_notification_toast_gen.peek().wrapping_add(1);
-        self.live_notification_toast_gen.set(next_gen);
-
-        let payload = notification.share_payload();
-        let sender = payload
-            .as_ref()
-            .map(|p| p.sender_username.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "Someone".to_string());
-        let batch_id = payload.map(|p| p.batch_id);
-
-        let next_state = match self.live_notification_toast.peek().clone() {
-            Some(existing) => {
-                let count = existing.count.saturating_add(1);
-                let (title, body) = if existing.sender == sender {
-                    (
-                        format!("{sender} shared {count} new items"),
-                        "Click to open your notifications".to_string(),
-                    )
-                } else {
-                    (
-                        format!("{count} new notifications"),
-                        "Music shared with you is ready to preview".to_string(),
-                    )
-                };
-                LiveNotificationToastState {
-                    count,
-                    sender,
-                    title,
-                    body,
-                    batch_id: None,
-                    notification_id: None,
-                    gen: next_gen,
-                }
-            }
-            None => LiveNotificationToastState {
-                count: 1,
-                sender,
-                title: notification.title.clone(),
-                body: notification.body.clone(),
-                batch_id,
-                notification_id: Some(notification.id.clone()),
-                gen: next_gen,
-            },
-        };
-        self.live_notification_toast.set(Some(next_state));
-    }
-
-    /// Optimistically marks a notification read in local state and updates unread count.
-    pub fn mark_notification_read_local(&mut self, notification_id: &str) {
-        let mut decremented = false;
-        {
-            let mut list = self.notifications.write();
-            if let Some(item) = list.iter_mut().find(|n| n.id == notification_id) {
-                if item.read_at.is_none() {
-                    item.read_at = Some(chrono::Utc::now().to_rfc3339());
-                    decremented = true;
-                }
-            }
-        }
-        if decremented {
-            let next = self.unread_notifications.peek().saturating_sub(1);
-            self.unread_notifications.set(next);
-        }
-    }
-
-    /// Optimistically marks every loaded notification read in local state.
-    pub fn mark_all_notifications_read_local(&mut self) {
-        let now = chrono::Utc::now().to_rfc3339();
-        {
-            let mut list = self.notifications.write();
-            for item in list.iter_mut() {
-                if item.read_at.is_none() {
-                    item.read_at = Some(now.clone());
-                }
-            }
-        }
-        self.unread_notifications.set(0);
-    }
-
-    /// Optimistically removes a dismissed notification from local state.
-    pub fn dismiss_notification_local(&mut self, notification_id: &str) {
-        let mut was_unread = false;
-        {
-            let mut list = self.notifications.write();
-            if let Some(pos) = list.iter().position(|n| n.id == notification_id) {
-                was_unread = list[pos].is_unread();
-                list.remove(pos);
-            }
-        }
-        if was_unread {
-            let next = self.unread_notifications.peek().saturating_sub(1);
-            self.unread_notifications.set(next);
-        }
     }
 
     pub fn set_live_weather_location(&self, enabled: bool) {
@@ -524,14 +383,7 @@ impl WebStudioContext {
         self.culture_loaded.set(false);
         self.upgrades_loaded.set(false);
         self.downloads_loaded.set(false);
-        self.notifications.set(Vec::new());
-        self.notifications_loaded.set(false);
-        self.unread_notifications.set(0);
-        self.notifications_drawer_open.set(false);
-        self.live_notification_toast.set(None);
-        let next_notif_toast_gen = self.live_notification_toast_gen.peek().wrapping_add(1);
-        self.live_notification_toast_gen.set(next_notif_toast_gen);
-        self.shared_batch_modal.set(None);
+        self.inbox.reset();
         self.playlists.set(Vec::new());
         self.recent_albums.set(Vec::new());
         self.starred_tracks.set(Vec::new());
@@ -1195,7 +1047,7 @@ impl WebStudioContext {
         if current == Some(tab) {
             self.drawer_tab.set(None);
         } else {
-            self.notifications_drawer_open.set(false);
+            self.inbox.close();
             self.downloads_drawer_open.set(false);
             self.drawer_tab.set(Some(tab));
         }
@@ -1205,7 +1057,7 @@ impl WebStudioContext {
         self.apply_curation_overrides(&mut track);
         let song_id = track.id.clone();
         self.inspected_track.set(Some(track));
-        self.notifications_drawer_open.set(false);
+        self.inbox.close();
         self.downloads_drawer_open.set(false);
         self.drawer_tab.set(Some(DrawerTab::Inspector));
         if !song_id.is_empty() {
@@ -1979,50 +1831,6 @@ fn is_overlay_viewport_now() -> bool {
     }
 }
 
-/// Merges a freshly fetched notification page with any live WebSocket notifications
-/// that arrived while the HTTP request was in flight (present in `current` and absent
-/// from both `known_before_fetch` and `page_items`), preserving newest-first order.
-pub(crate) fn merge_notification_page(
-    current: &[UserNotificationDto],
-    known_before_fetch: &HashSet<String>,
-    mut page_items: Vec<UserNotificationDto>,
-    page_unread_count: u64,
-) -> (Vec<UserNotificationDto>, u64) {
-    let page_ids: HashSet<String> = page_items.iter().map(|n| n.id.clone()).collect();
-    let local_read_by_id: HashMap<&str, &str> = current
-        .iter()
-        .filter_map(|n| n.read_at.as_deref().map(|r| (n.id.as_str(), r)))
-        .collect();
-
-    let mut adjusted_unread = page_unread_count;
-    for item in &mut page_items {
-        if item.is_unread() {
-            if let Some(&local_read) = local_read_by_id.get(item.id.as_str()) {
-                item.read_at = Some(local_read.to_string());
-                adjusted_unread = adjusted_unread.saturating_sub(1);
-            }
-        }
-    }
-
-    let mut live_extras: Vec<UserNotificationDto> = Vec::new();
-    let mut extra_unread = 0u64;
-    for item in current {
-        if !known_before_fetch.contains(&item.id) && !page_ids.contains(&item.id) {
-            if item.is_unread() {
-                extra_unread = extra_unread.saturating_add(1);
-            }
-            live_extras.push(item.clone());
-        }
-    }
-
-    live_extras.extend(page_items);
-    if live_extras.len() > 100 {
-        live_extras.truncate(100);
-    }
-
-    (live_extras, adjusted_unread.saturating_add(extra_unread))
-}
-
 pub(super) fn classify_playlists_in_place(
     playlists: &mut [SubsonicPlaylistSummary],
     mixes: &[ContextualMixSummary],
@@ -2070,57 +1878,4 @@ pub(super) fn spawn_mix_playlist_live_count_sync(
             }
         }
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use shared::notifications::NotificationKind;
-
-    fn sample_notif(id: &str, read_at: Option<&str>) -> UserNotificationDto {
-        UserNotificationDto {
-            id: id.to_string(),
-            kind: NotificationKind::ShareReceived,
-            title: format!("Title {id}"),
-            body: String::new(),
-            payload: serde_json::json!({}),
-            created_at: "2026-12-12T00:00:00Z".to_string(),
-            read_at: read_at.map(str::to_string),
-        }
-    }
-
-    #[test]
-    fn merge_notification_page_preserves_live_ws_notifications_arrived_during_boot() {
-        let current = vec![sample_notif("live-1", None)];
-        let known_before = HashSet::new();
-        let page = vec![
-            sample_notif("boot-1", None),
-            sample_notif("boot-2", Some("2026-12-12T00:01:00Z")),
-        ];
-
-        let (merged, unread) = merge_notification_page(&current, &known_before, page, 1);
-        let ids: Vec<&str> = merged.iter().map(|n| n.id.as_str()).collect();
-        assert_eq!(ids, vec!["live-1", "boot-1", "boot-2"]);
-        assert_eq!(unread, 2);
-    }
-
-    #[test]
-    fn merge_notification_page_drops_remotely_dismissed_and_preserves_local_read() {
-        let current = vec![
-            sample_notif("live-new", None),
-            sample_notif("dismissed-remotely", None),
-            sample_notif("read-locally", Some("2026-12-12T00:05:00Z")),
-        ];
-        let known_before: HashSet<String> = ["dismissed-remotely", "read-locally"]
-            .into_iter()
-            .map(str::to_string)
-            .collect();
-        let page = vec![sample_notif("read-locally", None)];
-
-        let (merged, unread) = merge_notification_page(&current, &known_before, page, 1);
-        let ids: Vec<&str> = merged.iter().map(|n| n.id.as_str()).collect();
-        assert_eq!(ids, vec!["live-new", "read-locally"]);
-        assert!(merged[1].read_at.is_some());
-        assert_eq!(unread, 1);
-    }
 }

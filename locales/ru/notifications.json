@@ -56,5 +56,5 @@
     "many": "{count} новых уведомлений",
     "other": "{count} новых уведомления"
   },
-  "notifications.toast.ready_to_preview": "Музыка, которой с вами поделились, готова к прослушиванию"
+  "notifications.toast.ready_to_preview": "С вами поделились музыкой"
 }

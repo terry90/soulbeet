@@ -816,11 +816,11 @@ pub fn StudioTopBar(
                             t.nav_notifications_aria().to_string()
                         };
                         let bell_cls = if notifications_open {
-                            "relative min-w-[44px] min-h-[44px] w-[44px] h-[44px] lg:min-w-[36px] lg:min-h-[36px] lg:w-[36px] lg:h-[36px] rounded-full inline-flex items-center justify-center bg-beet-accent-surface border border-beet-accent/45 text-beet-accent-text transition-colors cursor-pointer shrink-0"
+                            "bg-beet-accent-surface border-beet-accent/45 text-beet-accent-text"
                         } else if unread_notifications > 0 {
-                            "relative min-w-[44px] min-h-[44px] w-[44px] h-[44px] lg:min-w-[36px] lg:min-h-[36px] lg:w-[36px] lg:h-[36px] rounded-full inline-flex items-center justify-center bg-beet-surface border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer shrink-0"
+                            "bg-beet-surface border-beet-border-default text-beet-text-primary hover:bg-beet-surface-high"
                         } else {
-                            "relative min-w-[44px] min-h-[44px] w-[44px] h-[44px] lg:min-w-[36px] lg:min-h-[36px] lg:w-[36px] lg:h-[36px] rounded-full inline-flex items-center justify-center bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer shrink-0"
+                            "bg-beet-surface border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high"
                         };
                         rsx! {
                             button {
@@ -833,9 +833,10 @@ pub fn StudioTopBar(
                                         cb.call(evt.data());
                                     }
                                 },
-                                class: "{bell_cls}",
+                                // On wide screens its 44 px reach over the circle.
+                                class: "relative size-[44px] lg:size-[36px] lg:before:absolute lg:before:inset-[-5px] lg:before:rounded-full rounded-full border inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 {bell_cls}",
                                 onclick: move |_| notif_cb.call(()),
-                                IconBell { size: 17 }
+                                IconBell { size: 18 }
                                 if unread_notifications > 0 {
                                     span {
                                         "data-testid": "notifications-unread-badge",

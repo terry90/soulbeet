@@ -8,6 +8,7 @@ mod mix_context;
 mod player_host;
 pub mod resume;
 mod session;
+mod share_inbox;
 #[cfg(any(feature = "web", test))]
 mod stream_end;
 mod studio_context;
@@ -30,7 +31,6 @@ use shared::download::{ArchivalUpgradeJob, DownloadProgress};
 use shared::endless::EndlessFeel;
 use shared::events::{DomainRevisions, StateDomain};
 use shared::navidrome::{DiscoveryProgress, DiscoveryTrack};
-use shared::notifications::UserNotificationDto;
 use shared::recommendation::{ContextualMixDefinition, ContextualMixSummary, UserCultureProfile};
 use shared::vibe::{TrackSoundProfile, VibeFilter};
 #[cfg(feature = "web")]
@@ -50,14 +50,15 @@ pub use mix_context::{
     fetch_browser_coarse_coords, fetch_contextual_mixes_at, fetch_contextual_mixes_with_context,
     BrowserGeoResult,
 };
+pub use share_inbox::use_shared_songs_requests;
 pub use session::{clear_persisted_web_session, is_remote_connect_device_active};
 pub use studio_context::{use_studio, WebStudioContext};
 #[cfg(test)]
 pub(crate) use types::{count_acquire_needs_attention, count_total_needs_attention};
 pub(crate) use types::is_player_track_hidden_by_pending_drop;
 pub use types::{
-    acquire_key, AcquireTrackState, ConnectUiAction, GuardModalState, LiveNotificationToastState,
-    ManualChoiceModalState, PlaylistModalState, SharedBatchModalRequest, TrackCurationOverride,
+    acquire_key, AcquireTrackState, ConnectUiAction, GuardModalState, ManualChoiceModalState,
+    PlaylistModalState, TrackCurationOverride,
 };
 
 use connect::{load_or_create_device_id, load_or_detect_device_name};
@@ -160,14 +161,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let downloads = use_signal::<HashMap<String, DownloadProgress>>(HashMap::new);
     let downloads_drawer_open = use_signal(|| false);
     let downloads_toggle_ref = use_signal(|| None::<Rc<MountedData>>);
-    let notifications = use_signal(Vec::<UserNotificationDto>::new);
-    let notifications_loaded = use_signal(|| false);
-    let unread_notifications = use_signal(|| 0u64);
-    let notifications_drawer_open = use_signal(|| false);
-    let notifications_toggle_ref = use_signal(|| None::<Rc<MountedData>>);
-    let live_notification_toast = use_signal(|| None::<LiveNotificationToastState>);
-    let live_notification_toast_gen = use_signal(|| 0u64);
-    let shared_batch_modal = use_signal(|| None::<SharedBatchModalRequest>);
+    let inbox = share_inbox::use_web_share_inbox(auth);
     let outdated = use_signal(|| false);
     let acquire_states = use_signal::<HashMap<String, AcquireTrackState>>(HashMap::new);
     let manual_choice_modal = use_signal(|| None::<ManualChoiceModalState>);
@@ -278,14 +272,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         downloads,
         downloads_drawer_open,
         downloads_toggle_ref,
-        notifications,
-        notifications_loaded,
-        unread_notifications,
-        notifications_drawer_open,
-        notifications_toggle_ref,
-        live_notification_toast,
-        live_notification_toast_gen,
-        shared_batch_modal,
+        inbox,
         outdated,
         acquire_states,
         manual_choice_modal,
@@ -560,26 +547,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
                 }
             });
 
-            let mut studio_notifs = studio;
-            let auth_notifs = auth;
-            spawn(async move {
-                let known_before: HashSet<String> = HashSet::new();
-                if let Ok(page) = auth_notifs
-                    .call(api::list_notifications(Some(30), Some(0), Some(false)))
-                    .await
-                {
-                    if *boot_gen.peek() == my_boot_gen {
-                        studio_notifs.apply_fetched_notifications_page(
-                            &known_before,
-                            page.items,
-                            page.unread_count,
-                        );
-                    }
-                }
-                if *boot_gen.peek() == my_boot_gen {
-                    studio_notifs.notifications_loaded.set(true);
-                }
-            });
+            studio.inbox.reload();
 
             // Fallback guard so a blocked/stalled downloads WebSocket never leaves
             // `downloads_loaded` stuck `false` indefinitely.

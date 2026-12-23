@@ -46,5 +46,5 @@
     "one": "{count} nouvelle notification",
     "other": "{count} nouvelles notifications"
   },
-  "notifications.toast.ready_to_preview": "La musique partagée avec vous est prête à être écoutée"
+  "notifications.toast.ready_to_preview": "Musique partagée à écouter"
 }
