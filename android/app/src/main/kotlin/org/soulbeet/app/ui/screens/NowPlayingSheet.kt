@@ -1692,6 +1692,68 @@ private fun ConnectAction(
     }
 }
 
+/** The device this phone controls and the two ways back to the phone. */
+@Composable
+private fun ControlledDeviceCard(
+    device: org.soulbeet.core.FfiConnectDevice,
+    away: Boolean,
+    onClaimActive: () -> Unit,
+    onUseLocal: () -> Unit,
+) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    Surface(
+        color = colors.leafSurface,
+        shape = SoulbeetShapes.md,
+        border = BorderStroke(1.dp, colors.leafText.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = devicePlatformIcon(device.platform),
+                    contentDescription = null,
+                    tint = colors.leafText,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = stringResource(
+                        if (away) R.string.player_connect_reconnecting else R.string.android_player_controlling,
+                        device.name,
+                    ),
+                    style = type.bodySm,
+                    color = colors.leafText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            EqualWidthActions {
+                ConnectAction(
+                    label = stringResource(R.string.android_connect_play_phone),
+                    onClick = onClaimActive,
+                    color = colors.leafSolid,
+                    contentColor = colors.leafInk,
+                )
+                ConnectAction(
+                    label = stringResource(R.string.android_connect_use_local),
+                    onClick = onUseLocal,
+                    color = colors.surface,
+                    contentColor = colors.textPrimary,
+                    border = BorderStroke(1.dp, colors.borderDefault),
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ConnectDevicesSheet(
@@ -1787,6 +1849,11 @@ fun ConnectDevicesSheet(
                 )
             }
 
+            // The way back, also while there is no list.
+            if (controlledDevice != null && (!isConnected || devices.isEmpty())) {
+                ControlledDeviceCard(controlledDevice, away, onClaimActive, onUseLocal)
+            }
+
             when {
                 isConnecting -> {
                     Row(
@@ -1859,56 +1926,7 @@ fun ConnectDevicesSheet(
                     ) {
                         if (controlledDevice != null) {
                             item {
-                                Surface(
-                                    color = colors.leafSurface,
-                                    shape = SoulbeetShapes.md,
-                                    border = BorderStroke(1.dp, colors.leafText.copy(alpha = 0.45f)),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = devicePlatformIcon(controlledDevice.platform),
-                                                contentDescription = null,
-                                                tint = colors.leafText,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                            Text(
-                                                text = stringResource(
-                                                    if (away) R.string.player_connect_reconnecting else R.string.android_player_controlling,
-                                                    controlledDevice.name,
-                                                ),
-                                                style = type.bodySm,
-                                                color = colors.leafText,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                        EqualWidthActions {
-                                            ConnectAction(
-                                                label = stringResource(R.string.android_connect_play_phone),
-                                                onClick = onClaimActive,
-                                                color = colors.leafSolid,
-                                                contentColor = colors.leafInk,
-                                            )
-                                            ConnectAction(
-                                                label = stringResource(R.string.android_connect_use_local),
-                                                onClick = onUseLocal,
-                                                color = colors.surface,
-                                                contentColor = colors.textPrimary,
-                                                border = BorderStroke(1.dp, colors.borderDefault),
-                                            )
-                                        }
-                                    }
-                                }
+                                ControlledDeviceCard(controlledDevice, away, onClaimActive, onUseLocal)
                             }
                         }
                         items(devices, key = { it.deviceId }) { dev ->

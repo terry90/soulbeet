@@ -1,5 +1,6 @@
 package org.soulbeet.app.ui
 
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -55,5 +56,51 @@ class ConnectDevicesSheetTest {
         compose.onNodeWithText("Play here").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
         compose.onNodeWithText("Studio PC").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
         assertEquals(listOf("local", "local", "claim", "web"), actions)
+    }
+
+    @Test
+    fun aWayBackIsThereInEveryStateWhileAnotherDeviceIsControlled() {
+        val phone = FfiConnectDevice("phone", "Pixel", FfiDevicePlatform.ANDROID, true, 1L, null)
+        val tv = FfiConnectDevice("tv", "Living room", FfiDevicePlatform.ANDROID, false, 1L, null)
+        val controlling = AppUiState(
+            config = PersistedAppConfig(deviceId = phone.deviceId),
+            connectState = FfiConnectState(true, listOf(phone, tv), phone.deviceId, emptyMap()),
+            controlledDeviceId = tv.deviceId,
+        )
+        val away = controlling.copy(awayDevice = tv)
+        val states = linkedMapOf(
+            "the TV is here" to controlling,
+            "the TV is gone" to away.copy(connectState = FfiConnectState(true, listOf(phone), phone.deviceId, emptyMap())),
+            "an empty list" to away.copy(connectState = FfiConnectState(true, emptyList(), null, emptyMap())),
+            "no connection" to away.copy(connectState = null),
+            "connecting" to away.copy(connectState = null, isConnectingConnectWs = true),
+        )
+        val shown = mutableStateOf(controlling)
+        val actions = mutableListOf<String>()
+        compose.setContent {
+            SoulbeetTheme {
+                ConnectDevicesSheet(
+                    state = shown.value,
+                    onDismiss = {},
+                    onReconnect = {},
+                    onControlRemote = {},
+                    onUseLocal = { actions.add("local") },
+                    onClaimActive = { actions.add("claim") },
+                    onTransferTo = {},
+                    onRenameDevice = {},
+                )
+            }
+        }
+        for ((what, state) in states) {
+            shown.value = state
+            compose.waitForIdle()
+            actions.clear()
+            compose.onNodeWithText("Use local").performSemanticsAction(SemanticsActions.OnClick)
+            compose.onNodeWithText("Play on this phone").performSemanticsAction(SemanticsActions.OnClick)
+            assertEquals(what, listOf("local", "claim"), actions)
+        }
+        shown.value = controlling.copy(controlledDeviceId = null, connectState = null)
+        compose.waitForIdle()
+        compose.onNodeWithText("Use local").assertDoesNotExist()
     }
 }

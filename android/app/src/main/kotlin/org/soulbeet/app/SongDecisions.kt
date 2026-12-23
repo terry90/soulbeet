@@ -136,6 +136,9 @@ class SongDecisions(
         if (decided) lock.close()
     }
 
+    /** Control of another device began or ended: another song stands in every place of the player. */
+    fun playerChanged() = lock.close()
+
     /** The only question whether a press counts now, for every place in the app. */
     val isLocked: Boolean get() = lock.isClosed
 

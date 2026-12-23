@@ -1310,7 +1310,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var remoteSnapshotReceivedWallMs: Long? = null
     private var lastRemoteSnapshotKey: String? = null
     private var optimisticRemoteSeek: Pair<Long, Long>? = null
-    private var userDismissedRemoteAutoForDeviceId: String? = null
+    private val leftDevices = LeftDevices()
     internal var phoneQueueChecked = false
     private var automaticRemote = false
     private val remoteSnapshotHydrator = RemoteSnapshotHydrator(
@@ -1705,7 +1705,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     is ConnectControllerEvent.Notice -> showNotice(event.message, isError = event.isError)
                     is ConnectControllerEvent.PlaybackHandedOffLocally -> {
-                        setControlledDeviceInternal(null, clearDismissed = true)
+                        setControlledDeviceInternal(null, clearDismissed = false)
                         val curQueueIds = _uiState.value.playback.queueTrackIds
                         if (event.queueIds.isEmpty() || curQueueIds == event.queueIds) {
                             pendingOriginDispatch = null
@@ -2253,7 +2253,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _controlledDeviceId.value = null
             automaticRemote = false
             SoulbeetMediaRepository.shared.setRemoteControlling(false)
-            userDismissedRemoteAutoForDeviceId = null
+            leftDevices.clear()
             connectController.cancelDialJobs(clearConnectState = true)
             transferSyncJob?.cancel()
             transferSyncJob = null
@@ -3930,7 +3930,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             "Shared Music"
         }
-        if (_uiState.value.isRemoteControlling) {
+        if (_uiState.value.isRemoteControlling && !playsHereInstead()) {
             val songIds = ready.mapNotNull { it.songId?.trim()?.takeIf(String::isNotEmpty) }
             sendRemoteLoadQueue(songIds = songIds, startIndex = 0, shuffle = false)
             return
@@ -4072,7 +4072,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun playSharedBatchTrack(track: FfiShareBatchTrack) {
         val songId = track.songId?.trim()?.takeIf { it.isNotEmpty() } ?: return
         if (track.status != FfiShareBatchTrackStatus.READY) return
-        if (_uiState.value.isRemoteControlling) {
+        if (_uiState.value.isRemoteControlling && !playsHereInstead()) {
             sendRemoteLoadQueue(songIds = listOf(songId), startIndex = 0, shuffle = null)
             return
         }
@@ -4706,8 +4706,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startTrackRadioForTrack(track: FfiTrack) {
-        if (_uiState.value.isRemoteControlling) {
-            showNotice("Switch to this phone to start Track Radio")
+        if (_uiState.value.isRemoteControlling && !playsHereInstead()) {
+            if (!saysDeviceIsAway()) showNotice("Switch to this phone to start Track Radio")
             return
         }
         playTrack(track, sourceLabel = "${track.title} Radio")
@@ -5570,7 +5570,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val currentState = _uiState.value
         val allDeck = currentState.triageDeck.mapNotNull { it.track }
-        if (currentState.isRemoteControlling) {
+        if (currentState.isRemoteControlling && !playsHereInstead()) {
             if (currentState.effectivePlayback.currentTrackId == selected.id) {
                 togglePlayPause()
                 return
@@ -5627,7 +5627,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         originOverride: PlaybackOrigin? = null,
     ) {
         val targetId = _controlledDeviceId.value
-        if (targetId != null && _uiState.value.isRemoteControlling) {
+        if (targetId != null && _uiState.value.isRemoteControlling && !playsHereInstead()) {
             if (saysDeviceIsAway()) return
             musicChosen()
             viewModelScope.launch {
@@ -5862,6 +5862,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun playQueueIndex(index: Int) {
         val safeIdx = index.coerceAtLeast(0)
         val remoteSnap = _uiState.value.controlledSnapshot
+        val queueThere = _uiState.value.remoteQueueTracks
+        if (queueThere.isNotEmpty() && playsHereInstead()) {
+            playQueue(queueThere, safeIdx)
+            return
+        }
         val targetIdx = if (_uiState.value.isRemoteControlling && remoteSnap != null) {
             remoteQueueIndexForRow(remoteSnap, safeIdx)
         } else {
@@ -5959,7 +5964,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startTrackRadio() {
         if (_uiState.value.isRemoteControlling) {
-            showNotice("Switch to this phone to start Track Radio")
+            val songThere = _uiState.value.remoteTrackDetails
+            if (songThere != null && playsHereInstead()) {
+                startTrackRadioForTrack(songThere)
+                return
+            }
+            if (!saysDeviceIsAway()) showNotice("Switch to this phone to start Track Radio")
             return
         }
         val trackId = _uiState.value.playback.currentTrackId ?: return
@@ -6371,7 +6381,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Every button, swipe and menu entry that decides about a song ends here. */
     private fun decide(song: DecisionSong, decision: SongDecision) {
         val state = _uiState.value
-        if (decision != SongDecision.RADIO && state.waitsForDeviceOf(song.ids) && saysDeviceIsAway()) return
+        if (decision != SongDecision.RADIO) {
+            if (decisions.isLocked || state.waitsForDeviceOf(song.ids) && saysDeviceIsAway()) return
+        }
         val known = song.copy(
             discoveryTrackId = song.discoveryTrackId
                 ?: state.effectiveDiscoveryInfo?.takeIf { it.songId == song.trackId }?.id
@@ -9500,11 +9512,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * Returns UI controls to local Android playback without interrupting any remote device.
      */
     fun switchToLocalControl() {
-        val activeRemoteId = _uiState.value.connectState?.activeDeviceId
-            ?.takeIf { it != _uiState.value.config.deviceId }
-        userDismissedRemoteAutoForDeviceId = activeRemoteId ?: _controlledDeviceId.value
-        setControlledDeviceInternal(null, clearDismissed = false)
+        leaveControl()
         _uiState.update { it.copy(showConnectSheet = false) }
+    }
+
+    /** The device that is left is remembered, so that it does not take this phone back by itself. */
+    private fun leaveControl() {
+        _uiState.value.run { leftDevices.leave(connectState, config.deviceId, _controlledDeviceId.value) }
+        setControlledDeviceInternal(null, clearDismissed = false)
+    }
+
+    /**
+     * Without a connection of its own this phone reaches nobody, so music that is started plays here
+     * and control ends. False while the controlled device or another one can be reached.
+     */
+    private fun playsHereInstead(): Boolean {
+        if (_uiState.value.reach != Reach.NOBODY) return false
+        switchToLocalControl()
+        return true
     }
 
     internal fun playOnTv(handoff: TvHandoff) {
@@ -9516,27 +9541,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Claims active playback on this phone (pausing any other active device and transferring its
-     * queue here) and switches controls back to local mode.
+     * queue here) and switches controls back to local mode. What a device that is away played last
+     * comes from here: the server would hand over the music of a third device and stop that one.
      */
     fun claimActiveConnectDevice() {
-        val activeRemoteId = _uiState.value.connectState?.activeDeviceId
-            ?.takeIf { it != _uiState.value.config.deviceId }
-        userDismissedRemoteAutoForDeviceId = activeRemoteId ?: _controlledDeviceId.value
-        setControlledDeviceInternal(null, clearDismissed = false)
-        _uiState.update { it.copy(showConnectSheet = false) }
-        viewModelScope.launch(Dispatchers.IO) {
-            val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
-            runCatching { core.connectClaimActive() }
-                .onSuccess {
-                    withContext(Dispatchers.Main) {
-                        showNotice("Playing on this phone")
-                    }
-                }
-                .onFailure { err ->
-                    withContext(Dispatchers.Main) {
-                        showNotice(err.localizedMessage ?: "Could not claim playback", isError = true)
-                    }
-                }
+        val before = _uiState.value
+        val away = before.awayDevice
+        val music = away?.lastSeenMusic(_effectivePlaybackPositionMs.value, System.currentTimeMillis())
+        val comes = before.connectState?.run { activeDeviceId?.takeIf { it != before.config.deviceId }?.let(::snapshotOf) }
+        val willPlay = before.playback.isPlaying || comes?.isPlaying == true && comes.hasTransferableContent()
+        val backHere = savedLanguageString(R.string.player_connect_back_here)
+        switchToLocalControl()
+        if (away != null) {
+            showNotice(backHere)
+            music?.let { connectController.takeOver(away.deviceId, it) }
+            return
+        }
+        viewModelScope.launch(ioDispatcher) {
+            val core = coreClientProvider() ?: return@launch
+            val claimed = runCatching { core.connectClaimActive() }.isSuccess
+            withContext(Dispatchers.Main) { showNotice(if (claimed && willPlay) "Playing on this phone" else backHere) }
         }
     }
 
@@ -9609,7 +9633,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }.onFailure { err ->
                 withContext(Dispatchers.Main) {
-                    showNotice(err.localizedMessage ?: "Transfer failed", isError = true)
+                    android.util.Log.w("SoulbeetConnect", "Failed to transfer playback", err)
+                    showNotReached(targetName)
                 }
             }
         }
@@ -9694,6 +9719,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (songIds.isEmpty()) return false
         val targetId = targetOverride ?: _controlledDeviceId.value ?: return false
         if (targetOverride == null && !_uiState.value.isRemoteControlling) return false
+        if (targetOverride == null && playsHereInstead()) return false
         if (targetOverride == null && saysDeviceIsAway()) return true
         playsStarted++
         // An album or a playlist was chosen when it was pressed, before its songs were looked up.
@@ -9723,9 +9749,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         val selfId = config.deviceId
-        if (state?.activeDeviceId == selfId) {
-            userDismissedRemoteAutoForDeviceId = null
-        }
+        leftDevices.hear(state)
 
         val prevControlled = _controlledDeviceId.value
         val prevEffectiveTrackId = _uiState.value.effectivePlayback.currentTrackId
@@ -9739,7 +9763,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 localPlayback = SoulbeetMediaRepository.shared.playbackState.value.takeIf {
                     phoneQueueChecked && !it.offlineOnly
                 },
-                dismissedDeviceId = userDismissedRemoteAutoForDeviceId,
+                dismissedDeviceId = state?.activeDeviceId?.takeIf { it in leftDevices },
                 automaticRemote = automaticRemote,
             )
         }
@@ -9772,6 +9796,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (nextControlled != prevControlled) {
             automaticRemote = nextControlled != null
             _controlledDeviceId.value = nextControlled
+            decisions.playerChanged()
             SoulbeetMediaRepository.shared.setRemoteControlling(nextControlled != null)
         }
         // While it is away another device becomes the active one. That ends no control.
@@ -9822,9 +9847,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 delay(DEVICE_RETURNS_WITHIN_MS)
                 missingDeviceJob = null
                 val lost = _uiState.value.awayDevice ?: return@launch
-                // Another device is the active one by now. Play has to start here all the same.
-                userDismissedRemoteAutoForDeviceId = _uiState.value.connectState?.activeDeviceId
-                setControlledDeviceInternal(null, clearDismissed = false)
+                leaveControl()
                 showNotice(savedLanguageString(R.string.player_connect_lost, lost.name))
             }
         }
@@ -9833,9 +9856,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun setControlledDeviceInternal(deviceId: String?, clearDismissed: Boolean) {
         automaticRemote = false
         waitForMissingDevice(missing = false)
-        if (clearDismissed) {
-            userDismissedRemoteAutoForDeviceId = null
-        }
+        if (clearDismissed) leftDevices.clear()
         val prevControlled = _controlledDeviceId.value
         val prevEffectiveTrackId = _uiState.value.effectivePlayback.currentTrackId
         _controlledDeviceId.value = deviceId
@@ -9846,6 +9867,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         val switchedDevice = deviceId != prevControlled
         if (switchedDevice) {
+            decisions.playerChanged()
             remoteSnapshotHydrator.clear(clearUiState = false)
         }
 

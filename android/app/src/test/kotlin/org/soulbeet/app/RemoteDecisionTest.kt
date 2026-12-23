@@ -96,6 +96,7 @@ class RemoteDecisionTest {
     private fun controlTv(shown: FfiPlaybackSnapshot) {
         tvShows(shown)
         vm.selectRemoteDeviceToControl("tv")
+        ShadowSystemClock.advanceBy(Duration.ofMillis(NEXT_SONG_LOCK_MS))
         assertTrue(vm.uiState.value.isRemoteControlling)
     }
 
@@ -233,7 +234,7 @@ class RemoteDecisionTest {
         )
 
         vm.switchToLocalControl()
-        runCurrent()
+        passes(NEXT_SONG_LOCK_MS)
         vm.updateUiStateForTest { it.copy(playback = MediaPlaybackUiState(currentTrackId = "a")) }
         press(SongDecision.FAVORITE)
         runCurrent()

@@ -297,6 +297,8 @@ class SoulbeetConnectController internal constructor(
         isConnected = { _connectState.value?.connected == true },
     )
 
+    private val takenMusic = TakenMusic()
+
     internal val tvConnect = appContext?.takeIf { it.isTelevision }?.let(::TvConnect)
 
     private val _connectState = MutableStateFlow<FfiConnectState?>(null)
@@ -689,6 +691,7 @@ class SoulbeetConnectController internal constructor(
                     if (!attached.get()) return
                     val wasConnected = _connectState.value?.connected == true
                     _connectState.value = state
+                    stopTakenMusic(state)
                     if (state.connected) {
                         _isConnectingConnectWs.value = false
                         if (!wasConnected) {
@@ -703,6 +706,7 @@ class SoulbeetConnectController internal constructor(
                 override fun onConnectEvent(event: FfiConnectEvent) {
                     if (!attached.get()) return
                     if (event is FfiConnectEvent.Command && !tvIdle()) {
+                        if (event.command == FfiConnectCommand.Pause && takenMusic.holdsPauseOf(event.fromDeviceId)) return
                         enqueueConnectCommand(event.command, event.fromDeviceId)
                     }
                 }
@@ -1182,6 +1186,23 @@ class SoulbeetConnectController internal constructor(
     // =========================================================================
     // Incoming Connect Command Handling (Background-Resilient)
     // =========================================================================
+
+    /** Plays here what a device that is away played last, as if it had handed it over. */
+    fun takeOver(deviceId: String, music: FfiPlaybackSnapshot) {
+        takenMusic.take(deviceId, music)
+        enqueueConnectCommand(FfiConnectCommand.TransferPlayback(deviceId, music))
+    }
+
+    /** The device whose music was brought here is back: only one of the two goes on. */
+    private fun stopTakenMusic(state: FfiConnectState) {
+        when (val after = takenMusic.hear(state, here = mediaRepository.playbackState.value.currentTrackId)) {
+            is TakenMusic.AfterReturn.PauseThere -> appScope.launch(ioDispatcher) {
+                runCatching { coreGetProvider()?.connectSendCommand(after.deviceId, FfiConnectCommand.Pause) }
+            }
+            TakenMusic.AfterReturn.PauseHere -> enqueueConnectCommand(FfiConnectCommand.Pause)
+            null -> Unit
+        }
+    }
 
     private suspend fun handleConnectCommand(queued: QueuedConnectCommand) {
         if (tvIdle()) return
