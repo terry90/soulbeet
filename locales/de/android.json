@@ -140,6 +140,13 @@
     "one": "{count} Titel",
     "other": "{count} Titel"
   },
+  "android_added_to_library": "Zu deiner Mediathek hinzugefügt",
+  "android_getting_ready": "„{title}“ wird zum Abspielen vorbereitet…",
+  "android_starting_radio": "Titelradio wird gestartet…",
+  "android_plural_added_to_library": {
+    "one": "{count} Titel zu deiner Mediathek hinzugefügt",
+    "other": "{count} Titel zu deiner Mediathek hinzugefügt"
+  },
   "android_plural_tracks_upper": {
     "one": "{count} TITEL",
     "other": "{count} TITEL"

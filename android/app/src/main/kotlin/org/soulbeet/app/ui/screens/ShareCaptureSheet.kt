@@ -268,7 +268,7 @@ fun ShareCaptureSheet(
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                state.actionStatusMessage ?: stringResource(R.string.android_share_starting_playback),
+                                stringResource(state.actionStatusMessage ?: R.string.android_share_starting_playback),
                                 style = type.body,
                             )
                         } else {

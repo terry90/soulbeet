@@ -1728,6 +1728,18 @@
     "context": "How many of the songs asked for a source has",
     "android": "app"
   },
+  "search.fans_count": {
+    "context": "Under an artist in Search",
+    "android": "app"
+  },
+  "search.fans_k": {
+    "context": "Under an artist in Search",
+    "android": "app"
+  },
+  "search.fans_m": {
+    "context": "Under an artist in Search",
+    "android": "app"
+  },
   "search.filter_all": {
     "context": "Shows the sources of every service",
     "android": "app"

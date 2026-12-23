@@ -140,6 +140,13 @@
     "one": "{count} track",
     "other": "{count} tracks"
   },
+  "android_added_to_library": "Added to your library",
+  "android_getting_ready": "Getting “{title}” ready to play…",
+  "android_starting_radio": "Starting track radio…",
+  "android_plural_added_to_library": {
+    "one": "Added {count} track to your library",
+    "other": "Added {count} tracks to your library"
+  },
   "android_plural_tracks_upper": {
     "one": "{count} TRACK",
     "other": "{count} TRACKS"

@@ -207,8 +207,8 @@ private fun WordsAndButton(content: @Composable () -> Unit) {
         val undo = button.measure(constraints.copy(minWidth = 0, minHeight = 0))
         val start = 16.dp.roundToPx()
         val beside = constraints.maxWidth - undo.width
-        // Seven times the size in sp would grow less, as large letters do.
-        val isBelow = beside - start < letter.roundToPx() * 7
+        // Twelve times the size in sp grows less than the size itself, as large letters do.
+        val isBelow = beside - start < letter.roundToPx() * 12
         val room = if (isBelow) constraints.maxWidth - start else beside
         val message = words.measure(Constraints.fixedWidth(room))
         val height = if (isBelow) message.height + undo.height else maxOf(message.height, undo.height)
@@ -237,13 +237,19 @@ private fun Message(message: UndoMessage, modifier: Modifier) {
     val style = LocalTextStyle.current.merge(LocalSoulbeetTypography.current.body).copy(fontWeight = FontWeight.Medium)
     BoxWithConstraints(modifier) {
         val measurer = rememberTextMeasurer()
+        val fontScale = LocalDensity.current.fontScale
         val (whole, shown) = when (message) {
             is UndoMessage.Count -> pluralStringResource(message.id, message.count, message.count).let { it to it }
             is UndoMessage.Text -> {
                 val words = stringResource(message.id)
                 val name = remember(message, words, style, constraints.maxWidth, LocalDensity.current) {
                     val room = Constraints(maxWidth = constraints.maxWidth)
-                    fittingName(message.title) { measurer.measure(words.format(it), style, constraints = room).lineCount }
+                    // With the largest letters a third line still says which song it is.
+                    fittingName(
+                        message.title,
+                        lines = { measurer.measure(words.format(it), style, constraints = room).lineCount },
+                        room = if (fontScale >= 1.8f) 3 else 2,
+                    )
                 }
                 words.format(message.title) to words.format(name)
             }
@@ -266,11 +272,11 @@ private fun Message(message: UndoMessage, modifier: Modifier) {
  * need more of them, and then it gets no more than they do with a very short name. [lines] counts
  * them for a name.
  */
-internal fun fittingName(title: String, lines: (name: String) -> Int): String {
+internal fun fittingName(title: String, lines: (name: String) -> Int, room: Int = 2): String {
     fun shortened(length: Int) =
         title.take(if (title[length - 1].isHighSurrogate()) length - 1 else length).trimEnd() + "…"
     if (title.length <= SHORT_NAME) return title
-    val wanted = maxOf(2, lines(shortened(SHORT_NAME)))
+    val wanted = maxOf(room, lines(shortened(SHORT_NAME)))
     if (lines(title) <= wanted) return title
     var fits = SHORT_NAME
     var tooLong = title.length

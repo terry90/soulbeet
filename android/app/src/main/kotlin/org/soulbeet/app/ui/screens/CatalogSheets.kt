@@ -69,7 +69,6 @@ import org.soulbeet.app.UiNotice
 import org.soulbeet.app.acquireTrackKey
 import org.soulbeet.app.data.FolderCheck
 import org.soulbeet.app.data.FormattingUtils
-import org.soulbeet.app.formatFanCount
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
@@ -252,7 +251,7 @@ internal fun RemoteArtistDetailSheet(
                     Text(
                         text = listOfNotNull(
                             artist.disambiguation?.trim()?.takeIf { it.isNotEmpty() },
-                            formatFanCount(artist.fanCount),
+                            fanWords(artist.fanCount)?.whole,
                         ).joinToString(" · "),
                         style = type.bodySm,
                         color = colors.textSecondary,

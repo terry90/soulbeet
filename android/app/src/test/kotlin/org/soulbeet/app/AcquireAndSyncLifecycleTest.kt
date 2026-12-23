@@ -1127,7 +1127,7 @@ class AcquireAndSyncLifecycleTest {
 
         tell("req-1", FfiAcquireAndPlayStage.Ready(null, null, isLossy = false, alreadyOwned = true, backendId = null))
         assertNull(shown())
-        assertEquals("Added \"${song.title}\" to your library", vm.uiState.value.notice?.message)
+        assertEquals("Added ${song.title} to your library", vm.uiState.value.notice?.message)
 
         assertEquals("req-2", ask().first())
         breakOff("job-2")
@@ -1275,7 +1275,7 @@ class AcquireAndSyncLifecycleTest {
             val withoutRow = press(end) { vm.updateUiStateForTest { it.copy(trackAcquireStates = emptyMap()) } }
             assertEquals("$end without a row", first, withoutRow)
         }
-        val added = "Added \"${song.title}\" to your library"
+        val added = "Added ${song.title} to your library"
         val inLibrary = TrackAcquireState.InLibrary("song-1")
         assertEquals(listOf(inLibrary, added, PlaybackOrigin.NonMix, false), press(ready, attempts[0]).drop(2))
         assertEquals("its sources open", true, press(choice, attempts[0]).last())

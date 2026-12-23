@@ -1,5 +1,13 @@
 package org.soulbeet.app.ui.screens
 
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.Icon
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -86,6 +94,7 @@ internal data class FavoritesWidths(
             shuffle = wordedShuffle,
             retry = reasonInOne + Gap + retry <= beside,
             inTwoLines = reasonInOne + Gap + Circle > beside,
+            reason = reason + Gap + Circle <= beside,
         )
     }
 }
@@ -96,6 +105,8 @@ internal data class FavoritesWords(
     val shuffle: Boolean,
     val retry: Boolean,
     val inTwoLines: Boolean,
+    /** Without it a sign stands for the reason, which is read out. */
+    val reason: Boolean = true,
 )
 
 /** This text in two lines of about the same width. */
@@ -170,9 +181,10 @@ internal fun FavoritesLine(
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val measurer = rememberTextMeasurer()
         val density = LocalDensity.current
+        val drawn = LocalTextStyle.current
         val widths = remember(density, playAll, shuffle, retry, failed, widest) {
             with(density) {
-                fun wide(word: String, style: TextStyle) = measurer.measure(word, style).size.width.toDp()
+                fun wide(word: String, style: TextStyle) = measurer.measure(word, drawn.merge(style)).size.width.toDp()
                 val bold = type.body.copy(fontWeight = FontWeight.SemiBold)
                 val (first, second) = failed.halves()
                 FavoritesWidths(
@@ -192,7 +204,16 @@ internal fun FavoritesLine(
                 horizontalArrangement = Arrangement.spacedBy(Gap),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ListStatus(
+                if (refreshFailed && !words.reason) {
+                    Box(Modifier.weight(1f, fill = false).heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
+                        Icon(
+                            Icons.Outlined.ErrorOutline,
+                            contentDescription = failed,
+                            tint = colors.gold,
+                            modifier = Modifier.size(20.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                        )
+                    }
+                } else ListStatus(
                     text = if (refreshFailed) ListStatusText(failed) else count?.let { ListStatusText(countText(it)) },
                     tone = if (refreshFailed) ListStatusTone.WARNING else ListStatusTone.QUIET,
                     // It ends where the words end, for Retry.

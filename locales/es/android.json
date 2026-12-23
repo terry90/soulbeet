@@ -140,6 +140,13 @@
     "one": "{count} canción",
     "other": "{count} canciones"
   },
+  "android_added_to_library": "Añadido a tu biblioteca",
+  "android_getting_ready": "Preparando «{title}» para reproducir…",
+  "android_starting_radio": "Iniciando la radio de la canción…",
+  "android_plural_added_to_library": {
+    "one": "{count} canción añadida a tu biblioteca",
+    "other": "{count} canciones añadidas a tu biblioteca"
+  },
   "android_plural_tracks_upper": {
     "one": "{count} CANCIÓN",
     "other": "{count} CANCIONES"

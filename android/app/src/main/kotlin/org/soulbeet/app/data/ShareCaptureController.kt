@@ -1,5 +1,7 @@
 package org.soulbeet.app.data
 
+import androidx.annotation.StringRes
+import org.soulbeet.app.R
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -15,7 +17,7 @@ data class ShareCaptureUiState(
     val errorMessage: String? = null,
     val isOfflineError: Boolean = false,
     val isSubmittingAction: Boolean = false,
-    val actionStatusMessage: String? = null,
+    @StringRes val actionStatusMessage: Int? = null,
     val pendingSharedTextWhileSignedOut: String? = null,
     /** Opened from Library: a link is pasted instead of shared. */
     val isImport: Boolean = false,
@@ -238,7 +240,7 @@ class ShareCaptureController(
         track: ResolvedShareUrlUi.Track,
         isListed: suspend () -> Boolean,
     ): Result<String>? {
-        _state.update { it.copy(isSubmittingAction = true, actionStatusMessage = "Adding to library...") }
+        _state.update { it.copy(isSubmittingAction = true, actionStatusMessage = R.string.downloads_adding_to_library) }
         if (isListed()) return null
         val outcome = apiClient.acquireAndPlay(
             config = config,

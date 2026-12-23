@@ -72,6 +72,7 @@
     <string name="activity_song_off_the_list">%1$s n\'est plus dans la liste.</string>
     <string name="activity_status_paused">En pause</string>
     <string name="activity_status_running">En cours</string>
+    <string name="android_added_to_library">Ajouté à votre bibliothèque</string>
     <plurals name="android_age_days">
         <item quantity="one">il y a %1$d jour</item>
         <item quantity="other">il y a %1$d jours</item>
@@ -213,6 +214,7 @@
     <string name="android_endless_feel_adventurous">Audacieux</string>
     <string name="android_endless_feel_balanced">Équilibré</string>
     <string name="android_endless_feel_tight">Familier</string>
+    <string name="android_getting_ready">Préparation de « %1$s » pour la lecture…</string>
     <string name="android_guard_active_upper">PROTECTION ACTIVE</string>
     <string name="android_guard_album_blocked_body">Cet album ne peut pas être supprimé pour le moment. Tous les fichiers restent intacts.</string>
     <string name="android_guard_album_delete_all_body">Confirmer supprimera définitivement %1$s sur %2$s titres%3$s du disque et de votre bibliothèque Beets. Cette action est irréversible.</string>
@@ -465,6 +467,10 @@
     <string name="android_player_source_library">Bibliothèque Soulbeet</string>
     <string name="android_player_source_offline_cache">Cache hors ligne local</string>
     <string name="android_player_unmute_remote_cd">Rétablir le son de l\'appareil distant</string>
+    <plurals name="android_plural_added_to_library">
+        <item quantity="one">%1$d titre ajouté à votre bibliothèque</item>
+        <item quantity="other">%1$d titres ajoutés à votre bibliothèque</item>
+    </plurals>
     <plurals name="android_plural_albums">
         <item quantity="one">%1$d album</item>
         <item quantity="other">%1$d albums</item>
@@ -800,6 +806,7 @@
     <string name="android_sound_stat_songs">Titres en biblio</string>
     <string name="android_sound_subtitle">Ce que vous réécoutez, ce qui monte et les époques clés de votre bibliothèque.</string>
     <string name="android_sound_tap_era_hint">Toucher pour mixer</string>
+    <string name="android_starting_radio">Lancement de la radio du titre…</string>
     <string name="android_topbar_notifications_cd">Notifications</string>
     <string name="android_topbar_notifications_unread_cd">Notifications : %1$d non lues</string>
     <string name="android_topbar_settings_cd">Paramètres</string>
@@ -1663,6 +1670,12 @@
     <string name="search_downloading_named">Téléchargement de %1$s</string>
     <string name="search_downloading_named_percent">Téléchargement de %1$s, %2$s %%</string>
     <string name="search_editions_btn">Éditions</string>
+    <plurals name="search_fans_count">
+        <item quantity="one">%1$d fan</item>
+        <item quantity="other">%1$d fans</item>
+    </plurals>
+    <string name="search_fans_k">%1$s k fans</string>
+    <string name="search_fans_m">%1$s M fans</string>
     <string name="search_filter_all">Tout</string>
     <string name="search_filters">Filtres</string>
     <string name="search_filters_active">Filtres actifs : %1$s</string>

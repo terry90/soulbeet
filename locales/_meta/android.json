@@ -728,6 +728,22 @@
     "context": "Track count label",
     "android": "app"
   },
+  "android_added_to_library": {
+    "context": "Short message when a download has arrived",
+    "android": "app"
+  },
+  "android_getting_ready": {
+    "context": "Message while a song is fetched to be played",
+    "android": "app"
+  },
+  "android_starting_radio": {
+    "context": "Message when the radio of a song starts",
+    "android": "app"
+  },
+  "android_plural_added_to_library": {
+    "context": "Short message when several downloads have arrived",
+    "android": "app"
+  },
   "android_plural_tracks_upper": {
     "slot": "android_badge",
     "max_chars": 24,

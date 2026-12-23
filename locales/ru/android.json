@@ -150,6 +150,15 @@
     "many": "{count} треков",
     "other": "{count} трека"
   },
+  "android_added_to_library": "Добавлено в медиатеку",
+  "android_getting_ready": "Готовим «{title}» к воспроизведению…",
+  "android_starting_radio": "Запускаем радио по треку…",
+  "android_plural_added_to_library": {
+    "one": "{count} трек добавлен в медиатеку",
+    "few": "{count} трека добавлено в медиатеку",
+    "many": "{count} треков добавлено в медиатеку",
+    "other": "{count} трека добавлено в медиатеку"
+  },
   "android_plural_tracks_upper": {
     "one": "{count} ТРЕК",
     "few": "{count} ТРЕКА",

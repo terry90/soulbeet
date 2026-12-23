@@ -140,6 +140,13 @@
     "one": "{count} titre",
     "other": "{count} titres"
   },
+  "android_added_to_library": "Ajouté à votre bibliothèque",
+  "android_getting_ready": "Préparation de « {title} » pour la lecture…",
+  "android_starting_radio": "Lancement de la radio du titre…",
+  "android_plural_added_to_library": {
+    "one": "{count} titre ajouté à votre bibliothèque",
+    "other": "{count} titres ajoutés à votre bibliothèque"
+  },
   "android_plural_tracks_upper": {
     "one": "{count} TITRE",
     "other": "{count} TITRES"
