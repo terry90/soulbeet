@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
+use super::preview::Preview;
 use super::{PlaybackStatus, PlayerState, PlayerTrack};
 use shared::client::queue_row_to_remove;
 use shared::endless::QueueItemOrigin;
@@ -23,6 +24,8 @@ pub struct QueueCut {
     epoch: u64,
     shuffle_nonce: u64,
     endless_epoch: u64,
+    /// Clear also ended the wait of the queue behind New picks.
+    pub(super) behind: Option<Box<Preview>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

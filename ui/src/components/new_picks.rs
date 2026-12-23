@@ -47,7 +47,7 @@ impl Shown {
 pub fn NewPicks(
     picks: Vec<NewPick>,
     #[props(default)] loading: bool,
-    /// Plays the pick, `true` when a press on the one that plays is to pause it.
+    /// Plays the pick, `true` when a press on the one that plays is to end or pause it.
     on_play: EventHandler<(PlayerTrack, bool)>,
     on_decide: EventHandler<(PlayerTrack, SongDecision)>,
     /// What stands here while there is no pick.
@@ -72,6 +72,7 @@ pub fn NewPicks(
     let playing = pick
         .as_ref()
         .is_some_and(|pick| !pick.track.id.is_empty() && player.is_track_playing(&pick.track.id));
+    let ends = playing && player.state_signal().read().plays_only_picks();
     let next = picks.get((at + 1) % count.max(1)).map(|pick| pick.track.clone());
 
     rsx! {
@@ -110,6 +111,7 @@ pub fn NewPicks(
             if let Some(NewPick { track, mix }) = pick {
                 PickCard {
                     playing,
+                    ends,
                     mix,
                     reasons,
                     on_play: {
@@ -152,6 +154,8 @@ fn PickCard(
     playing: bool,
     /// Keeps the line of the reason, also for a song without one.
     reasons: bool,
+    /// A press brings back the queue that waits.
+    ends: bool,
     on_play: EventHandler<()>,
     on_decide: EventHandler<SongDecision>,
 ) -> Element {
@@ -186,7 +190,13 @@ fn PickCard(
             div { class: SONG,
                 button {
                     r#type: "button",
-                    aria_label: if playing { t.mix_card_pause_aria(&track.title) } else { t.mix_card_play_aria(&track.title) },
+                    aria_label: if ends {
+                        t.discover_preview_stop().to_string()
+                    } else if playing {
+                        t.mix_card_pause_aria(&track.title)
+                    } else {
+                        t.mix_card_play_aria(&track.title)
+                    },
                     class: "{COVER} relative overflow-hidden bg-beet-surface-low cursor-pointer group",
                     onclick: move |_| on_play.call(()),
                     CoverImage {
@@ -344,6 +354,58 @@ mod tests {
 
     type Asked = Rc<RefCell<Vec<(String, SongDecision)>>>;
     type List = Signal<Vec<&'static str>>;
+
+    /// With a queue behind the picks a press on the one that plays ends the preview.
+    #[test]
+    fn the_button_of_the_pick_that_plays_says_what_a_press_does() {
+        for (behind, added, name) in [
+            (false, false, "Pause Song a"),
+            (true, false, "Stop preview"),
+            (true, true, "Pause Song a"),
+        ] {
+            let mut dom = VirtualDom::new_with_props(
+                |(behind, added): (bool, bool)| {
+                    rsx! {
+                        LocaleProvider { initial_locale: Locale::En, initial_preference: Some(Locale::En),
+                            LocalPlayerProvider { Playing { behind, added } }
+                        }
+                    }
+                },
+                (behind, added),
+            );
+            dom.rebuild_in_place();
+            testing::settle(&mut dom);
+            let html = dioxus_ssr::render(&dom);
+            assert!(html.contains(&format!("aria-label=\"{name}\"")), "{name}: {html}");
+        }
+    }
+
+    #[component]
+    fn Playing(behind: bool, added: bool) -> Element {
+        let player = use_player();
+        let song = |id: &str| PlayerTrack {
+            id: id.into(),
+            title: format!("Song {id}"),
+            ..Default::default()
+        };
+        use_hook(|| {
+            if behind {
+                player.play_queue(vec![song("b")], 0);
+            }
+            player.preview(|| player.play_queue(vec![song("a")], 0));
+            if added {
+                player.enqueue_last(song("n"));
+            }
+            player.state_signal().write().status = crate::PlaybackStatus::Playing;
+        });
+        rsx! {
+            NewPicks {
+                picks: vec![NewPick { track: song("a"), mix: None }],
+                on_play: |_| {},
+                on_decide: |_| {},
+            }
+        }
+    }
 
     #[test]
     fn the_card_decides_about_its_own_song_and_goes_on_to_the_next() {

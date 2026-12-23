@@ -882,6 +882,7 @@
     <string name="discover_offline_only_active">Le mode Hors ligne uniquement est actif.</string>
     <string name="discover_pick_of">%1$s sur %2$d</string>
     <string name="discover_preview_pending">Ce titre n\'est pas encore prêt.</string>
+    <string name="discover_preview_stop">Arrêter l\'aperçu</string>
     <string name="discover_saved_living_mix_toast">Mix évolutif « %1$s » enregistré</string>
     <string name="discover_triage_skip">Passer</string>
     <plurals name="downloads_adding_count">

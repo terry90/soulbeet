@@ -882,6 +882,7 @@
     <string name="discover_offline_only_active">Offline Only mode is active.</string>
     <string name="discover_pick_of">%1$s of %2$d</string>
     <string name="discover_preview_pending">This pick isn\'t ready yet.</string>
+    <string name="discover_preview_stop">Stop preview</string>
     <string name="discover_saved_living_mix_toast">Saved Living Mix \"%1$s\"</string>
     <string name="discover_triage_skip">Skip</string>
     <plurals name="downloads_adding_count">

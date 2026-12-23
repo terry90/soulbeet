@@ -10,6 +10,7 @@
   },
   "discover.preview_badge": "Aperçu",
   "discover.preview_tooltip": "À vous de choisir entre Garder et Ignorer",
+  "discover.preview_stop": "Arrêter l'aperçu",
   "discover.autoplay_resume_label": "Reprendre la lecture",
   "discover.autoplay_resume_tooltip": "Le navigateur a mis en pause la lecture automatique après le rechargement. Cliquez pour reprendre là où vous en étiez.",
   "mix.title.winter_holiday": "Mix de Noël",

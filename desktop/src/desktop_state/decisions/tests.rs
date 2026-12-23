@@ -344,6 +344,21 @@ async fn a_keep_that_is_refused_later_gives_only_the_decision_back() {
     assert_eq!(desk.notices, [NOT_KEPT]);
 }
 
+/// Something in front of the server can answer that, so it says nothing about the song.
+#[tokio::test]
+async fn a_server_that_is_not_found_takes_no_keep_back() {
+    let mut desk = Desk::new().await;
+    let pick = desk.picks().await.remove(0);
+    desk.shows(&pick);
+    desk.answers(&[404]);
+    desk.with(|studio, player| studio.decide(player, pick, SongDecision::Keep));
+    desk.settle().await;
+    assert_eq!(desk.core.dead_letter_outbox().await.unwrap().len(), 1);
+    assert!(desk.shown().iter().all(|shown| !shown.is_discovery));
+    assert!(desk.picks().await.is_empty());
+    assert_eq!(desk.notices, [""; 0]);
+}
+
 #[tokio::test]
 async fn a_refusal_from_before_a_restart_is_told_at_the_next_start() {
     let refused_before = || async {

@@ -2869,6 +2869,7 @@ async fn android_auto_browse_bounds_az_buckets_voice_search_and_ignition_resumpt
         queue_track_ids: vec!["tr-noel".to_string(), "tr-dp".to_string()],
         shuffle_order: vec![1, 0],
         endless_indices: vec![0],
+        pick_indices: Vec::new(),
         current_index: 1,
         position_ms: 42_500,
         is_playing: true,
@@ -11301,6 +11302,7 @@ async fn synthetic_mix_backfills_suffix_and_for_you_balances_daily_mixes_without
         updated_at: now - 7_200,
         shuffle_order: Vec::new(),
         endless_indices: Vec::new(),
+        pick_indices: Vec::new(),
     }).await.unwrap();
     let resumed = core.auto_children(AUTO_TAB_FOR_YOU).await.unwrap();
     assert_eq!(resumed.len(), AUTO_FOR_YOU_LIMIT);

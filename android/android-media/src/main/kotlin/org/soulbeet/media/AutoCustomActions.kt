@@ -140,7 +140,6 @@ object AutoCustomActions {
     const val ACTION_CUT_QUEUE: String = "org.soulbeet.media.action.CUT_QUEUE"
     const val ACTION_RESTORE_QUEUE_CUT: String = "org.soulbeet.media.action.RESTORE_QUEUE_CUT"
     const val ACTION_FORGET_QUEUE_CUT: String = "org.soulbeet.media.action.FORGET_QUEUE_CUT"
-    const val ACTION_HOLD_QUEUE_BEHIND_PICKS: String = "org.soulbeet.media.action.HOLD_QUEUE_BEHIND_PICKS"
     const val ACTION_LEAVE_PICKS: String = "org.soulbeet.media.action.LEAVE_PICKS"
     const val ACTION_PREPARE_PINNED_SHUFFLE: String = "org.soulbeet.media.action.PREPARE_PINNED_SHUFFLE"
     const val ACTION_SET_SLEEP_TIMER: String = "org.soulbeet.media.action.SET_SLEEP_TIMER"
@@ -180,7 +179,6 @@ object AutoCustomActions {
     val COMMAND_CUT_QUEUE: SessionCommand = SessionCommand(ACTION_CUT_QUEUE, Bundle.EMPTY)
     val COMMAND_RESTORE_QUEUE_CUT: SessionCommand = SessionCommand(ACTION_RESTORE_QUEUE_CUT, Bundle.EMPTY)
     val COMMAND_FORGET_QUEUE_CUT: SessionCommand = SessionCommand(ACTION_FORGET_QUEUE_CUT, Bundle.EMPTY)
-    val COMMAND_HOLD_QUEUE_BEHIND_PICKS: SessionCommand = SessionCommand(ACTION_HOLD_QUEUE_BEHIND_PICKS, Bundle.EMPTY)
     val COMMAND_LEAVE_PICKS: SessionCommand = SessionCommand(ACTION_LEAVE_PICKS, Bundle.EMPTY)
     val COMMAND_PREPARE_PINNED_SHUFFLE: SessionCommand = SessionCommand(ACTION_PREPARE_PINNED_SHUFFLE, Bundle.EMPTY)
     val COMMAND_SET_SLEEP_TIMER: SessionCommand = SessionCommand(ACTION_SET_SLEEP_TIMER, Bundle.EMPTY)
@@ -206,7 +204,6 @@ object AutoCustomActions {
         COMMAND_CUT_QUEUE,
         COMMAND_RESTORE_QUEUE_CUT,
         COMMAND_FORGET_QUEUE_CUT,
-        COMMAND_HOLD_QUEUE_BEHIND_PICKS,
         COMMAND_LEAVE_PICKS,
         COMMAND_PREPARE_PINNED_SHUFFLE,
         COMMAND_SET_SLEEP_TIMER,

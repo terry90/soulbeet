@@ -10,6 +10,7 @@
   },
   "discover.preview_badge": "Preview",
   "discover.preview_tooltip": "Waiting for Keep or Drop",
+  "discover.preview_stop": "Stop preview",
   "discover.autoplay_resume_label": "Resume playback",
   "discover.autoplay_resume_tooltip": "Browser paused autoplay after reload. Click to resume from your saved position.",
   "mix.title.winter_holiday": "Christmas Mix",

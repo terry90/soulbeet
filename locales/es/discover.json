@@ -10,6 +10,7 @@
   },
   "discover.preview_badge": "Vista previa",
   "discover.preview_tooltip": "Pendiente de guardar o descartar",
+  "discover.preview_stop": "Detener vista previa",
   "discover.autoplay_resume_label": "Reanudar reproducción",
   "discover.autoplay_resume_tooltip": "El navegador pausó la reproducción automática al recargar. Haz clic para reanudar desde tu posición guardada.",
   "mix.title.winter_holiday": "Mix de Navidad",

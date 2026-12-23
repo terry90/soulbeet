@@ -176,6 +176,7 @@ internal fun NewPicks(
                 mix = mixes.rollingMixFor(card.discovery.profileSlug, card.discovery.mixSlug),
                 artAuthority = artAuthority,
                 isPlaying = playing != null && playing == card.discovery.songId,
+                pressEndsPreview = state.effectivePlayback.pressEndsPreview,
                 keepsReason = reasons,
                 onPreview = { onPreview(card) },
             )
@@ -213,6 +214,7 @@ private fun PickCard(
     mix: ContextualMixUi?,
     artAuthority: String,
     isPlaying: Boolean,
+    pressEndsPreview: Boolean,
     keepsReason: Boolean,
     onPreview: () -> Unit,
 ) {
@@ -235,7 +237,7 @@ private fun PickCard(
     ) {
         Column(modifier = Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                PickCover(pick, artAuthority, isPlaying, onPreview)
+                PickCover(pick, artAuthority, isPlaying, pressEndsPreview, onPreview)
                 Column(modifier = Modifier.weight(1f)) {
                     Row(
                         modifier = Modifier.heightIn(min = 20.dp),
@@ -313,11 +315,21 @@ private fun PickCard(
 }
 
 @Composable
-private fun PickCover(pick: TriageCardItem, artAuthority: String, isPlaying: Boolean, onPreview: () -> Unit) {
+private fun PickCover(
+    pick: TriageCardItem,
+    artAuthority: String,
+    isPlaying: Boolean,
+    pressEndsPreview: Boolean,
+    onPreview: () -> Unit,
+) {
     val colors = LocalSoulbeetColors.current
     val haptics = LocalHapticFeedback.current
     val name = stringResource(
-        if (isPlaying) R.string.android_discover_pause_preview_cd else R.string.android_discover_play_preview_cd,
+        when {
+            isPlaying && pressEndsPreview -> R.string.discover_preview_stop
+            isPlaying -> R.string.android_discover_pause_preview_cd
+            else -> R.string.android_discover_play_preview_cd
+        },
     )
     Box(
         contentAlignment = Alignment.Center,

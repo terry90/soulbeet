@@ -8,10 +8,15 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.media3.session.MediaLibraryService
 import androidx.test.core.app.ApplicationProvider
+import java.io.File
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.time.Duration
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -23,11 +28,14 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.app.tv.tvHandoff
+import org.soulbeet.core.FfiAudioQualityProfile
 import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiDevicePlatform
+import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiPersistedPlaybackSession
+import org.soulbeet.core.FfiPlaybackSource
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.MediaPlaybackUiState
@@ -37,21 +45,43 @@ import org.soulbeet.media.SoulbeetMediaRepository
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class PhoneQueueConnectTest {
-    private suspend fun awaitMain(condition: () -> Boolean) = withTimeout(5_000) {
-        while (!condition()) {
-            shadowOf(Looper.getMainLooper()).idle()
-            delay(1)
+    private suspend fun awaitMain(condition: () -> Boolean) {
+        var rounds = 0
+        withTimeoutOrNull(30_000) {
+            while (!condition()) {
+                rounds++
+                shadowOf(Looper.getMainLooper()).idle()
+                delay(1)
+            }
         }
+        // One round can last longer than the limit on a busy machine.
+        assertTrue("$rounds rounds: ${SoulbeetMediaRepository.shared.playbackState.value}", condition())
     }
 
     private val phoneIds = listOf("first", "second")
+
+    /** Ten hours without a byte on the disk, because under Robolectric a song plays as fast as it is read. */
+    private val silence by lazy {
+        val size = 10 * 3_600 * 16_000
+        val head = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+        head.put("RIFF".toByteArray()).putInt(36 + size).put("WAVEfmt ".toByteArray()).putInt(16)
+        head.putShort(1).putShort(1).putInt(8_000).putInt(16_000).putShort(2).putShort(16)
+        head.put("data".toByteArray()).putInt(size)
+        File.createTempFile("silence", ".wav").apply {
+            deleteOnExit()
+            RandomAccessFile(this, "rw").use {
+                it.write(head.array())
+                it.setLength(44L + size)
+            }
+        }
+    }
 
     private fun withDelayedQueue(
         saved: FfiPersistedPlaybackSession?,
         check: suspend (MainViewModel, FfiConnectState) -> Unit,
     ) = runBlocking {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val tracks = phoneIds.associateWith { sampleTrack(it, it, "Artist") }
+        val tracks = (phoneIds + listOf("x", "y")).associateWith { sampleTrack(it, it, "Artist") }
         val readStarted = CompletableDeferred<Unit>()
         val proceed = CompletableDeferred<Unit>()
         val core = object : CoreClient by ConnectRemoteControlTest.StubCoreClient(tracks) {
@@ -60,6 +90,12 @@ class PhoneQueueConnectTest {
                 proceed.await()
                 return saved
             }
+
+            override suspend fun resolvePlaybackSourceWithOffline(
+                trackId: String,
+                profile: FfiAudioQualityProfile,
+                offlineOnly: Boolean,
+            ): FfiPlaybackSource = FfiPlaybackSource.LocalFile(silence.path, "wav", null)
         }
         val web = buildPlaybackSnapshotFromState(
             MediaPlaybackUiState(currentTrackId = "pc", queueTrackIds = listOf("pc"), isPlaying = true),
@@ -139,5 +175,43 @@ class PhoneQueueConnectTest {
         vm.onConnectStateUpdated(online)
         assertFalse(vm.uiState.value.isRemoteControlling)
         assertTrue(vm.uiState.value.effectivePlayback.queueTrackIds.isEmpty())
+    }
+
+    private fun pick(id: String) = TriageCardItem(
+        discovery = FfiDiscoveryTrack(
+            id = "d-$id", songId = id, artist = "Artist", title = id, album = "Album", folderPath = null,
+            profileSlug = null, mixSlug = null, status = "pending", createdAt = "2026-12-01T12:00:00Z",
+            expiresAt = null, reasonJson = null, excludeFromCoreTaste = false, updatedAt = 1_700_000_000L,
+        ),
+        track = sampleTrack(id, id, "Artist"),
+        isOfflineCached = false,
+    )
+
+    @Test
+    fun theQueueOfThePhoneComesBackFromBehindNewPicks() {
+        val saved = FfiPersistedPlaybackSession(phoneIds, 1u, 32_000uL, false, "Phone", 1L)
+        val picks = listOf(pick("x"), pick("y"))
+        val ends = listOf<Pair<String, MainViewModel.() -> Unit>>(
+            "the pick that plays pressed again" to { playTriageFrom(picks[1]) },
+            "Next" to { skipNext() },
+            "Drop" to { dropDiscoveryTrackWithUndo("y", "y", "d-y") },
+        )
+        for ((what, end) in ends) withDelayedQueue(saved) { vm, _ ->
+            awaitMain { vm.uiState.value.queueTracks.size == 2 && vm.playbackPositionMs.value == 32_000L }
+            vm.updateUiStateForTest { it.copy(triageDeck = picks) }
+            vm.playTriageFrom(picks[1])
+            // The player works on a clock that stands still unless the test moves it.
+            awaitMain {
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(5))
+                vm.uiState.value.playback.run { queueTrackIds == listOf("x", "y") && isPlaying }
+            }
+            assertTrue("$what: the queue waits", vm.uiState.value.playback.queueWaits)
+
+            vm.end()
+            awaitMain { vm.uiState.value.playback.queueTrackIds == phoneIds }
+            assertEquals(what, "second", vm.uiState.value.playback.currentTrackId)
+            assertFalse(what, vm.uiState.value.playback.isPlaying || vm.uiState.value.playback.queueWaits)
+            awaitMain { vm.playbackPositionMs.value == 32_000L }
+        }
     }
 }

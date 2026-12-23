@@ -408,9 +408,7 @@ fn SecondLine(snap: MiniPlayerSnapshot, on_action: EventHandler<MiniPlayerAction
                             onmousedown: move |evt| evt.stop_propagation(),
                             onclick: move |_| on_action.call(MiniPlayerAction::ShowDevices),
                             DevicePlatformIcon { platform: device.platform, size: 12 }
-                            if plays {
-                                ConnectEqBars { height: "h-2" }
-                            }
+                            ConnectEqBars { height: "h-2", still: !plays }
                             span { class: "truncate", "{line}" }
                         }
                     }
@@ -433,7 +431,7 @@ fn SecondLine(snap: MiniPlayerSnapshot, on_action: EventHandler<MiniPlayerAction
                             role: "img",
                             title: "{preview_hint}",
                             aria_label: "{preview_hint}",
-                            class: "inline-flex items-center gap-1 h-4 px-1.5 max-w-[96px] leading-none rounded-full bg-beet-accent-surface text-beet-accent-text tabular-nums-mono text-[11px] font-semibold shrink-0",
+                            class: "inline-flex items-center gap-1 h-4 px-1.5 max-w-[96px] leading-4 rounded-full bg-beet-accent-surface text-beet-accent-text tabular-nums-mono text-[11px] font-semibold shrink-0",
                             IconDiscover { size: 10 }
                             span { class: "truncate", "{t.player_preview_badge()}" }
                         }
@@ -441,7 +439,7 @@ fn SecondLine(snap: MiniPlayerSnapshot, on_action: EventHandler<MiniPlayerAction
                     if let Some((shown, full)) = quality {
                         span {
                             title: (shown != full).then_some(full),
-                            class: "inline-flex items-center h-4 px-[5px] leading-none whitespace-nowrap rounded-[6px] bg-beet-surface-high border border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[11px] font-semibold shrink-0",
+                            class: "inline-flex items-center h-4 px-[5px] leading-4 whitespace-nowrap rounded-[6px] bg-beet-surface-high border border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[11px] font-semibold shrink-0",
                             "{shown}"
                         }
                     }
@@ -666,7 +664,9 @@ mod tests {
     fn another_device_stands_in_for_the_artist_and_opens_devices() {
         let snap = on_kitchen(playing(false, "FLAC"));
         let page = html(&snap);
+        let still = "ms;animation-play-state:paused;";
         assert!(page.contains(">Playing on Kitchen</span>") && page.contains("beet-eq-bar"));
+        assert!(!page.contains(still));
         assert!(!page.contains("Vela Norte") && !page.contains(">FLAC<"), "{page}");
 
         let shown = Shown { snap, ..Default::default() };
@@ -680,14 +680,57 @@ mod tests {
             ..Default::default()
         };
         let page = html(&away.snap);
-        assert!(page.contains(">Reconnecting to Kitchen…</span>") && !page.contains("beet-eq-bar"), "{page}");
+        assert!(page.contains(">Reconnecting to Kitchen…</span>"), "{page}");
+        assert_eq!(page.matches(still).count(), 3, "{page}");
         press(&away, "click", "Reconnecting to Kitchen…");
         assert_eq!(*away.sent.borrow(), [MiniPlayerAction::ShowDevices]);
         let next = page.split("<button").find(|button| button.contains("Next track")).unwrap();
         assert!(next.contains("disabled=true"), "{next}");
 
-        let paused = MiniPlayerSnapshot { status: PlaybackStatus::Paused, ..shown.snap };
-        let paused = html(&paused);
-        assert!(paused.contains(">Controlling Kitchen</span>") && !paused.contains("beet-eq-bar"));
+        for status in [PlaybackStatus::Paused, PlaybackStatus::Loading] {
+            let paused = html(&MiniPlayerSnapshot { status, ..shown.snap.clone() });
+            assert!(paused.contains(">Controlling Kitchen</span>"), "{paused}");
+            assert_eq!(paused.matches(still).count(), 3, "the words stay where they are: {paused}");
+        }
+    }
+
+    /// The page can be on the screen some tenths of a second after it was built.
+    #[tokio::test(start_paused = true)]
+    async fn the_line_of_undo_counts_from_the_moment_it_is_in_the_page() {
+        dioxus::html::set_event_converter(Box::new(SerializedHtmlEventConverter));
+        // The clock begins at its first use, which can lie after the one that is held still here.
+        ui::monotonic_ms();
+        tokio::time::advance(std::time::Duration::from_secs(1)).await;
+        let snap = dropped(playing(true, "FLAC"), "Paper Lanterns");
+        let mut dom = window(&Shown { snap, ..Default::default() });
+        let mounted: Vec<ElementId> = dom
+            .rebuild_to_vec()
+            .edits
+            .into_iter()
+            .filter_map(|edit| match edit {
+                Mutation::NewEventListener { name, id } if name == "mounted" => Some(id),
+                _ => None,
+            })
+            .collect();
+        tokio::time::advance(std::time::Duration::from_millis(300)).await;
+        for target in mounted {
+            let data = PlatformEventData::new(Box::new(()));
+            let event = Event::new(Rc::new(data) as Rc<dyn Any>, false);
+            dom.runtime().handle_event("mounted", event, target);
+        }
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        let page = dioxus_ssr::render(&dom);
+        assert!(page.contains("animation-delay:-1300ms;"), "{page}");
+    }
+
+    /// The line of the word is what `truncate` cuts, and a cedilla hangs out of one of 11 px.
+    #[test]
+    fn the_words_in_the_badges_have_a_line_of_16_px() {
+        let page = html(&MiniPlayerSnapshot { locale: Locale::Fr, ..playing(true, "FLAC · 16/44.1") });
+        assert!(page.contains("truncate\">Aperçu</span>") && page.contains(">FLAC</span>"), "{page}");
+        assert_eq!(page.matches(" h-4 px-").count(), 2);
+        assert_eq!(page.matches(" leading-4 rounded-full ").count(), 1);
+        assert_eq!(page.matches(" leading-4 whitespace-nowrap ").count(), 1);
+        assert!(!page.contains("leading-none"), "{page}");
     }
 }

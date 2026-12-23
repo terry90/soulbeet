@@ -39,6 +39,7 @@ import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.screens.NewPicks
 import org.soulbeet.app.ui.screens.ShownPick
 import org.soulbeet.core.FfiDiscoveryTrack
+import org.soulbeet.media.MediaPlaybackUiState
 
 /** The one card for new songs on Discover. SOULBEET_SCREENSHOT_DIR saves it. */
 @RunWith(RobolectricTestRunner::class)
@@ -152,6 +153,22 @@ class NewPicksTest {
         }
         compose.waitForIdle()
         assertTrue("the same room for every song of a list with reasons", gap() > without + 30f)
+    }
+
+    @Test
+    fun theButtonOfThePickThatPlaysSaysWhatAPressDoes() {
+        val plays = MediaPlaybackUiState(currentTrackId = "song-a", isPlaying = true, queueWaits = true)
+        val state = mutableStateOf(
+            AppUiState(isBooting = false, hasLoadedLibrarySnapshot = true, triageDeck = listOf(pick("a"), pick("b")), playback = plays),
+        )
+        compose.setContent {
+            SoulbeetTheme { NewPicks(state.value, mixes = emptyList(), artAuthority = "test.art", onPreview = {}) }
+        }
+        compose.onNodeWithContentDescription("Pause preview").assertIsDisplayed()
+        compose.runOnIdle { state.value = state.value.copy(playback = plays.copy(hasOnlyPicks = true)) }
+        compose.onNodeWithContentDescription("Stop preview").assertIsDisplayed()
+        compose.onNodeWithText("Skip").performClick()
+        compose.onNodeWithContentDescription("Play preview").assertIsDisplayed()
     }
 
     private fun card(name: String, width: Int, below: Boolean) {

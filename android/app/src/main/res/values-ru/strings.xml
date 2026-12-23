@@ -922,6 +922,7 @@
     <string name="discover_offline_only_active">Включен режим «Только офлайн».</string>
     <string name="discover_pick_of">%1$s из %2$d</string>
     <string name="discover_preview_pending">Этот трек ещё не готов.</string>
+    <string name="discover_preview_stop">Остановить превью</string>
     <string name="discover_saved_living_mix_toast">Живой микс «%1$s» сохранен</string>
     <string name="discover_triage_skip">Дальше</string>
     <plurals name="downloads_adding_count">

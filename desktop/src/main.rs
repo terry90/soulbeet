@@ -411,9 +411,6 @@ fn DesktopShell() -> Element {
                 if ctrl || alt {
                     continue;
                 }
-                if matches!(key, "s" | "S" | "p" | "P" | "x" | "X") {
-                    st.decisions.by_key();
-                }
 
                 match key {
                     "?" => shortcuts_open.toggle(),

@@ -17,6 +17,10 @@ impl DesktopStudio {
     /// Every button, key and menu entry that decides about a song ends here, also from the mini
     /// player, whose window has no lock of its own.
     pub fn decide(&mut self, player: PlayerContext, track: PlayerTrack, decision: SongDecision) {
+        if !DecisionSong::from(&track).is_ready() {
+            self.notices.show(self.settings_translator().discover_preview_pending().to_string());
+            return;
+        }
         if self.says_device_is_away(player, &track) {
             return;
         }

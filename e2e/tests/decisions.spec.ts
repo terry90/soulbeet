@@ -44,6 +44,23 @@ test('a double press on Drop drops one song, and Undo brings it back before anyt
   expect(server.asked).toEqual(['drop s1']);
 });
 
+test('a key right after a decision does not decide about the next song', async ({ context, page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const server = await openDiscover(context, page);
+  const play = words('en')['mix.card.play_aria']!.replace('{title}', 'Paper Lanterns');
+  const before = await page.locator('[data-decision]').count();
+  await page.getByRole('main').getByRole('button', { name: play }).click();
+  // The player shows the song as well.
+  await expect.poll(() => page.locator('[data-decision]').count()).toBeGreaterThan(before);
+  await page.keyboard.press('x');
+  await page.keyboard.press('x');
+  await page.waitForTimeout(700);
+  await page.keyboard.press('x');
+  await expect(page.getByRole('main').getByText('Copper Rooms')).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Undo/ })).toHaveCount(0, { timeout: 8000 });
+  expect(server.asked).toEqual(['drop s0', 'drop s1']);
+});
+
 test('a refusal gives back the choices, the days left and the focus', async ({ context, page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const server = await openDiscover(context, page);

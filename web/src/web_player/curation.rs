@@ -13,8 +13,8 @@ use ui::{
     album_deletion_words, classify_album_guard_mode, classify_guard_mode, current_translator,
     deletion_error, deletion_failure_words, deletion_looks, deletion_progress, friendly_error_in,
     is_gone, leaves_open_what_happened, server_is_away, sleep_ms, song_ids, AlbumDeletion,
-    AlbumGuardModalMode, Auth, GuardModalMode, PendingDropItem, PlayerContext, PlayerTrack,
-    Removal, SongDecision, SongRemovals,
+    AlbumGuardModalMode, Auth, DecisionSong, GuardModalMode, PendingDropItem, PlayerContext,
+    PlayerTrack, Removal, SongDecision, SongRemovals,
 };
 
 use super::studio_context::{spawn_with_state, WebStudioContext};
@@ -63,6 +63,10 @@ impl WebStudioContext {
         track: PlayerTrack,
         decision: SongDecision,
     ) {
+        if !DecisionSong::from(&track).is_ready() {
+            self.show_toast(current_translator().discover_preview_pending());
+            return;
+        }
         if self.says_device_is_away(player, &track) {
             return;
         }
@@ -552,6 +556,12 @@ impl WebStudioContext {
         self.decisions.came_back();
     }
 
+    /// The server did not take it.
+    fn keep_song(&mut self, player: PlayerContext, item: &PendingDropItem, removal: Removal) {
+        item.ids().for_each(|id| player.song_is_back(id));
+        self.unhide_song(item, removal);
+    }
+
     async fn send_drop(
         mut self,
         auth: Auth,
@@ -571,7 +581,7 @@ impl WebStudioContext {
         waiting_drops::forget(&user_id, &item);
         match sent {
             Ok(result) if result.action == CurationAction::ConfirmationRequired => {
-                self.unhide_song(&item, removal);
+                self.keep_song(player, &item, removal);
                 let reason = t.errors_code_import_already_in_library();
                 self.show_toast(removal.failure(t, &item.title, reason));
             }
@@ -601,7 +611,7 @@ impl WebStudioContext {
                 }
             }
             Err(e) => {
-                self.unhide_song(&item, removal);
+                self.keep_song(player, &item, removal);
                 let reason = deletion_error(&e, t);
                 self.show_toast(removal.failure(t, &item.title, &reason));
             }
@@ -618,13 +628,14 @@ impl WebStudioContext {
         let (star, rate) = hide_requests(&item);
         let unstarred = auth.call(api::curation_star(star)).await;
         let rated = auth.call(api::curation_rate(rate)).await;
-        self.unhide_song(&item, Removal::Hide);
         match unstarred.and(rated) {
             Ok(_) => {
+                self.unhide_song(&item, Removal::Hide);
                 self.lower_song(player, &item.song_id);
                 self.notify_mix_drop_committed(&item.song_id, item.discovery_track_id.as_deref());
             }
             Err(e) => {
+                self.keep_song(player, &item, Removal::Hide);
                 let reason = deletion_error(&e, t);
                 self.show_toast(Removal::Hide.failure(t, &item.title, &reason));
             }
@@ -697,6 +708,7 @@ impl WebStudioContext {
     fn forget_deleted_song(&mut self, player: PlayerContext, song_id: &str) {
         self.mark_song_deleted(song_id);
         self.starred_tracks.write().retain(|t| t.id != song_id);
+        player.song_is_gone(song_id);
         player.remove_track_from_queue(song_id);
         self.notify_mix_drop_committed(song_id, None);
     }
@@ -796,6 +808,7 @@ impl WebStudioContext {
                         studio.forget_deleted_song(player, sid);
                     }
                     for sid in &res.protected_song_ids {
+                        player.song_is_gone(sid);
                         player.state_signal().write().apply_curation_update(
                             sid,
                             Some(false),

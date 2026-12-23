@@ -92,6 +92,8 @@ async fn playback_session_preserves_occurrence_across_upgrade_and_restart() {
     session.queue_track_ids = vec!["t".into(), "u".into(), "t".into()];
     session.shuffle_order = vec![2, 0, 1];
     session.endless_indices = vec![2];
+    session.pick_indices = vec![0, 1];
+    session.updated_at = 1_700_000_100;
     session.current_index = 2;
     session.active_play = Some(ActiveDiscoveryPlay {
         play_id: "play-2".into(),
@@ -122,6 +124,13 @@ async fn playback_session_preserves_occurrence_across_upgrade_and_restart() {
     session.current_index = 0;
     save_playback_session(&pool, &session).await.unwrap();
     assert_eq!(load_playback_session(&pool).await.unwrap().unwrap(), session);
+
+    // A version that knows nothing of the picks saves another queue, then this one comes back.
+    sqlx::query("UPDATE playback_session SET queue_json = '[\"v\"]', updated_at = 1700000200")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(load_playback_session(&pool).await.unwrap().unwrap().pick_indices.is_empty());
 }
 
 #[tokio::test]

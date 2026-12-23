@@ -1217,17 +1217,21 @@ class SoulbeetConnectController internal constructor(
                     editRemoteQueue(cmd.songIds, generation, playbackBridge::enqueueLast)
                 }
                 is FfiConnectCommand.ReplaceUpcoming -> {
-                    editRemoteQueue(cmd.songIds, generation, playbackBridge::replaceUpcoming)
+                    mediaRepository.whileQueueComes {
+                        editRemoteQueue(cmd.songIds, generation, playbackBridge::replaceUpcoming)
+                    }
                 }
                 is FfiConnectCommand.LoadQueue -> {
-                    applyIncomingConnectQueue(
-                        songIds = cmd.songIds,
-                        startIndex = cmd.startIndex.toInt(),
-                        startPositionMs = cmd.startPositionMs.toLong(),
-                        autoPlay = cmd.autoplay,
-                        sourceLabel = "Connect",
-                        queued = queued,
-                    )
+                    mediaRepository.whileQueueComes {
+                        applyIncomingConnectQueue(
+                            songIds = cmd.songIds,
+                            startIndex = cmd.startIndex.toInt(),
+                            startPositionMs = cmd.startPositionMs.toLong(),
+                            autoPlay = cmd.autoplay,
+                            sourceLabel = "Connect",
+                            queued = queued,
+                        )
+                    }
                 }
                 is FfiConnectCommand.TransferPlayback -> {
                     val snap = cmd.snapshot
@@ -1238,21 +1242,23 @@ class SoulbeetConnectController internal constructor(
                         else -> listOfNotNull(snap.songId) to 0
                     }
                     val startPositionMs = computeTransferStartPositionMs(snap)
-                    applyIncomingConnectQueue(
-                        songIds = ids,
-                        startIndex = startIndex,
-                        startPositionMs = startPositionMs,
-                        autoPlay = snap.isPlaying,
-                        sourceLabel = "Transferred",
-                        fallbackItems = snap.queueTracks,
-                        fallbackSnapshot = snap,
-                        activeSongId = snap.songId,
-                        activeIsPendingDiscovery = snap.isPendingDiscovery,
-                        shuffle = snap.shuffle,
-                        repeatMode = connectToMedia3RepeatMode(snap.repeatMode),
-                        endless = snap.endless,
-                        queued = queued,
-                    )
+                    mediaRepository.whileQueueComes {
+                        applyIncomingConnectQueue(
+                            songIds = ids,
+                            startIndex = startIndex,
+                            startPositionMs = startPositionMs,
+                            autoPlay = snap.isPlaying,
+                            sourceLabel = "Transferred",
+                            fallbackItems = snap.queueTracks,
+                            fallbackSnapshot = snap,
+                            activeSongId = snap.songId,
+                            activeIsPendingDiscovery = snap.isPendingDiscovery,
+                            shuffle = snap.shuffle,
+                            repeatMode = connectToMedia3RepeatMode(snap.repeatMode),
+                            endless = snap.endless,
+                            queued = queued,
+                        )
+                    }
                 }
             }
             // The server also sends Pause to an already paused TV when another device starts.

@@ -97,14 +97,26 @@ Seasonal Packs are calendar-windowed contextual collections (such as `winter_hol
 Pending discovery tracks can be triaged directly inside the Web Studio Player, Desktop app, and Android app without switching to Navidrome:
 
 - **Keep (Promote):** Moves the staged track out of `Discovery/` into your permanent library folder via beets.
-- **Drop:** Hides the track from your triage list immediately and opens a 5-second Undo bar. If you do not click Undo before the timer expires (or once another drop displaces it), Soulbeet commits the removal and records the track in `discovery_rejections` so it is not recommended again. Undo puts the song back at its place in the queue without touching what plays. If you started another queue meanwhile, the song is back in Discover only, and the message says so.
+- **Drop:** Hides the track from your triage list immediately and opens a 5-second Undo bar. If you do not click Undo before the timer expires (or once another drop displaces it), Soulbeet commits the removal and records the track in `discovery_rejections` so it is not recommended again. Undo puts the song back at its place in the queue without touching what plays. If another queue took over meanwhile, the song is back in Discover only, and the message says so. That is also the case after the last New pick, because the queue from before comes back at once.
 - **Favorite & keep** promotes the track and marks it as a favorite.
-- **Listening to New picks** puts your queue aside. When the last pick ends, or you press the pick that plays again, the old queue comes back paused at the same song and position. A queue you started meanwhile stays, and so do songs you added. A reload or restart forgets the queue that waits.
+- **Listening to New picks** puts your queue aside until you are done with them. [The queue that waits behind New picks](#the-queue-that-waits-behind-new-picks) says when it comes back.
 - **Repeated drops** count distinct songs by the same artist across your rolling profiles over the past 180 days. One drop affects only that song. Two halve the artist’s score for new suggestions, three reduce it to a quarter, and four or more stop new suggestions from that artist. Seasonal Pack drops do not count. An artist with a song you kept is exempt.
 
 The buttons always stand in this order: **Drop**, **Favorite & keep**, **Keep**. After a decision, **Remove**, **Favorite** and **Radio** take the same three places. Where there is little room, the player bar and track rows show only Drop and Keep. A new track that slides under your finger after a decision takes no press for 0.6 seconds. If the server refuses a decision, the three choices come back with the days left and one message. In the desktop app and on Android that also happens for a decision made offline or before the app was restarted. A server that cannot be reached refuses nothing, and neither does one whose Navidrome account has to be linked again: the track keeps your decision, which waits among the failed changes until you press Retry.
 
 These preferences also apply when Soulbeet reuses earlier suggestions to refill a playlist. They can change the order of tracks waiting for review. Music already downloaded for review stays available until you act on it or it expires.
+
+### The queue that waits behind New picks
+
+The same on the website, in the desktop app, on an Android phone and in the car:
+
+- **It waits whole.** Nothing is taken out of it while it waits. When it comes back, the songs that are gone by then are left out: dropped with the time for Undo over, removed, hidden, or deleted, also with their album. If the song it stood on is gone, it starts at the next one.
+- **It comes back paused, at its song and position, when no pick is left to play:** the last one ends, you press Next on the last one, from any place, or you drop the last one in the order of play, with shuffle too. A press on the pick that plays, **Stop preview**, brings it back as well. Songs you added to the picks play first, so with them the button says Pause and only pauses. With repeat all the picks start again.
+- **Anything newer wins,** and [Endless](endless.md) then goes on as usual: something else you play, Clear, after which nothing waits behind the next picks either, Track Radio or anything else that replaces what comes next, a queue sent from another device, also while its songs are still being looked up, and signing out. Undo of a Clear brings the wait back too.
+- **It belongs to the device it was put aside on.** While you control another device it is not sent there and does not come back here. It waits until you stop controlling.
+- **A second pick has the same queue behind it.** Starting New picks again, on the phone or in the car, never throws away a queue that already waits. Songs you added to the first picks join its end. If nothing was there before them, those songs wait with the picks they were added to.
+
+A reload or restart forgets the queue that waits. So does swiping the Android app away.
 
 ### Automatic quality upgrades
 

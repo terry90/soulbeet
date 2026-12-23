@@ -882,6 +882,7 @@
     <string name="discover_offline_only_active">Nur-Offline-Modus ist aktiv.</string>
     <string name="discover_pick_of">%1$s von %2$d</string>
     <string name="discover_preview_pending">Dieser Titel ist noch nicht bereit.</string>
+    <string name="discover_preview_stop">Vorschau beenden</string>
     <string name="discover_saved_living_mix_toast">Dynamischer Mix „%1$s“ gespeichert</string>
     <string name="discover_triage_skip">Weiter</string>
     <plurals name="downloads_adding_count">

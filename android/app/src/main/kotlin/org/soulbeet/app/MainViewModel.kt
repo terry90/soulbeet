@@ -5689,6 +5689,7 @@ class MainViewModel @JvmOverloads constructor(
         shuffle: Boolean? = null,
         isAlbumContext: Boolean = false,
         startPositionMs: Long = 0,
+        isNewPicks: Boolean = false,
     ) {
         if (tracks.isEmpty()) return
         if (_uiState.value.isRemoteControlling && sendRemoteLoadQueue(
@@ -5735,12 +5736,13 @@ class MainViewModel @JvmOverloads constructor(
             sourceLabel = sourceLabel,
             shuffle = shuffle,
             isAlbumContext = isAlbumContext,
+            isNewPicks = isNewPicks,
         )
     }
 
     /**
-     * Enqueues the full pending discovery triage deck starting at [card], or toggles play/pause
-     * if [card] is already active inside the Discovery Triage queue so playback resumes in place.
+     * Plays the New picks from [card] on, in front of the queue. If it plays already, that ends:
+     * the queue from before comes back, or playback pauses when nothing waits.
      */
     fun playTriageFrom(card: TriageCardItem) {
         val selected = card.track ?: run {
@@ -5784,20 +5786,16 @@ class MainViewModel @JvmOverloads constructor(
             if (currentState.config.offlineOnly) {
                 showNotice("No songs in this list are downloaded yet.")
             } else {
-                playTrack(selected, sourceLabel = AutoBrowseTree.NEW_PICKS_LABEL)
+                playPicks(listOf(selected))
             }
             return
         }
         val startIndex = playableDeck.indexOfFirst { it.id == selected.id }
-        if (startIndex < 0) {
-            playTrack(selected, sourceLabel = AutoBrowseTree.NEW_PICKS_LABEL)
-            return
-        }
-        playQueue(
-            tracks = playableDeck,
-            startIndex = startIndex,
-            sourceLabel = AutoBrowseTree.NEW_PICKS_LABEL,
-        )
+        if (startIndex < 0) playPicks(listOf(selected)) else playPicks(playableDeck, startIndex)
+    }
+
+    private fun playPicks(picks: List<FfiTrack>, startIndex: Int = 0) {
+        playQueue(picks, startIndex, sourceLabel = AutoBrowseTree.NEW_PICKS_LABEL, isNewPicks = true)
     }
 
     fun playContainer(
@@ -6573,6 +6571,10 @@ class MainViewModel @JvmOverloads constructor(
                 ?: state.effectiveDiscoveryInfo?.takeIf { it.songId == song.trackId }?.id
                 ?: state.discoveryTracks.firstOrNull { it.songId == song.trackId }?.id,
         )
+        if (song.isDiscovery && known.ids.isEmpty()) {
+            showNotice(savedLanguageString(R.string.discover_preview_pending))
+            return
+        }
         // Keeping a song that was just dropped takes the Drop back first, unless another device was told of it.
         val keeps = decision == SongDecision.KEEP || decision == SongDecision.FAVORITE_AND_KEEP
         if (keeps && !state.isShownThere(known.trackId)) {
@@ -7279,6 +7281,7 @@ class MainViewModel @JvmOverloads constructor(
         deletedSongIds: List<String>,
         protectedSongIds: Set<String>,
     ) {
+        for (songId in deletedSongIds + protectedSongIds) mediaRepository.songIsGone(songId)
         val currentState = _uiState.value
         if (currentState.isRemoteControlling) {
             currentState.removalsThere(deletedSongIds).forEach(remoteCommandSender)
@@ -7323,6 +7326,11 @@ class MainViewModel @JvmOverloads constructor(
                 hiddenTriageIds.update { it - keysToRelease }
                 decisions.cameBack()
             }
+            if (enqueued && action.trackId.isNotBlank()) {
+                mediaRepository.songIsGone(action.trackId)
+                // It stands in the queue again when the one behind New picks came back meanwhile.
+                withContext(Dispatchers.Main.immediate) { removeTrackFromQueueAction(action.trackId) }
+            }
             if (enqueued &&
                 (action.mode == PendingDropMode.DeleteFromLibrary ||
                     action.mode == PendingDropMode.DropDiscovery) &&
@@ -7330,7 +7338,6 @@ class MainViewModel @JvmOverloads constructor(
             ) {
                 val trackPinTarget = FfiPinTarget.Track(action.trackId)
                 val activePinJob = withContext(Dispatchers.Main.immediate) {
-                    removeTrackFromQueueAction(action.trackId)
                     pinOperationJobs.remove(trackPinTarget)
                 }
                 activePinJob?.cancel()
@@ -10511,6 +10518,7 @@ class MainViewModel @JvmOverloads constructor(
             // Audio-safe cross-device drop cleanup: remove all non-current/upcoming occurrences
             // from the local queue (keeping active playback uninterrupted) and purge local SQLite
             // track + sonic rows so offline Endless never recommends a remotely dropped track.
+            mediaRepository.songIsGone(songId)
             removeUpcomingTrackFromQueueAction(songId)
             viewModelScope.launch(ioDispatcher) {
                 coreClientProvider()?.let { core ->

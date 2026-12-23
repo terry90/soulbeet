@@ -1402,9 +1402,6 @@ impl PlayerState {
                 if trimmed.is_empty() {
                     return;
                 }
-                if let Some(preview) = self.preview.as_mut() {
-                    preview.forget(trimmed);
-                }
                 let matches_id = |t: &PlayerTrack| {
                     (!t.id.is_empty() && t.id == trimmed)
                         || t.discovery_track_id
@@ -1442,9 +1439,15 @@ impl PlayerState {
             }
             PlayerCommand::ClearUpNext => {
                 self.clear_up_next();
+                if let Some(preview) = self.preview.as_mut() {
+                    preview.clear();
+                }
             }
             PlayerCommand::RestoreToQueue(cut) => {
                 self.restore_cut(cut, position_secs, duration_secs);
+                if cut.behind.is_some() && self.can_restore(cut) {
+                    self.preview = cut.behind.as_deref().cloned();
+                }
             }
             PlayerCommand::ReleaseEndless => {
                 self.endless_held = false;
@@ -2578,8 +2581,13 @@ impl PlayerContext {
 
     /// Keeps the current song and drops everything after it.
     pub fn clear_up_next(&self) -> Option<QueueCut> {
-        let upcoming = self.state.peek().upcoming_indices();
-        self.take_out(upcoming, PlayerCommand::ClearUpNext)
+        let (upcoming, behind) = {
+            let state = self.state.peek();
+            (state.upcoming_indices(), state.preview.clone().map(Box::new))
+        };
+        let mut cut = self.take_out(upcoming, PlayerCommand::ClearUpNext)?;
+        cut.behind = behind;
+        Some(cut)
     }
 
     /// Returns where the first of the songs stands again.

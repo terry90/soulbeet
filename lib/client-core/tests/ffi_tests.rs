@@ -248,6 +248,7 @@ fn non_tokio_thread_sync_and_async_calls_never_panic() {
             queue_track_ids: vec!["trk-1".into(), "trk-2".into()],
             shuffle_order: vec![1, 0],
             endless_indices: vec![0],
+            pick_indices: vec![1],
             current_index: 1,
             position_ms: 42_500,
             is_playing: true,

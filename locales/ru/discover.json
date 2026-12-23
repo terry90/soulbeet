@@ -12,6 +12,7 @@
   },
   "discover.preview_badge": "Превью",
   "discover.preview_tooltip": "Оставить трек или убрать?",
+  "discover.preview_stop": "Остановить превью",
   "discover.autoplay_resume_label": "Продолжить",
   "discover.autoplay_resume_tooltip": "Браузер приостановил автовоспроизведение после перезагрузки. Нажмите, чтобы продолжить с сохраненного места.",
   "mix.title.winter_holiday": "Новогодний микс",

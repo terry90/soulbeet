@@ -208,7 +208,7 @@ impl SongRemovals {
         let cut = self.player.remove_track_from_queue(id);
         self.waiting.write().hide(item.clone(), removal);
 
-        let (back, left) = (item.clone(), cut.clone());
+        let (back, gone, left) = (item.clone(), item.clone(), cut.clone());
         let offer = UndoOffer::new(item.undo_key(), removal.notice(t, &item.title))
             .on_undo(move || {
                 self.waiting.write().show(&back);
@@ -221,13 +221,25 @@ impl SongRemovals {
                     cut.is_some_and(|cut| self.player.restore_to_queue(cut).is_some() || elsewhere);
                 undone(in_queue, there);
             })
-            .on_commit(move || commit(left))
+            .on_commit(move || commit(self.leave_for_good(&gone).or(left)))
             .on_leave(leave);
         self.undo.offer(match removal {
             Removal::Drop => offer.group(UNDO_DROPS).alone(),
             Removal::Delete | Removal::Hide => offer.group(UNDO_DELETIONS),
         });
         true
+    }
+
+    /// Undo is over. The song also leaves a queue that came back meanwhile from behind New picks.
+    fn leave_for_good(self, item: &PendingDropItem) -> Option<QueueCut> {
+        item.ids().for_each(|id| self.player.song_is_gone(id));
+        let state = self.player.state_signal();
+        let id = {
+            let state = state.peek();
+            let here = state.remote_device_id.is_none();
+            item.ids().find(|id| here && !state.copies_of(id).is_empty())
+        };
+        self.player.remove_track_from_queue(id?)
     }
 }
 
