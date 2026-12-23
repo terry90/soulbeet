@@ -760,7 +760,7 @@ mod tests {
         assert_eq!(*shown.sent.borrow(), [MiniPlayerAction::ShowDevices]);
         assert_eq!(*shown.drags.borrow(), 0);
 
-        let still = "beet-eq-bar [animation-play-state:paused]";
+        let still = "ms;animation-play-state:paused;";
         assert!(!page.contains(still));
         let away = Shown {
             snap: on_kitchen(MiniPlayerSnapshot { off: true, not_reached: Some(NOT_REACHED.into()), ..shown.snap.clone() }),
@@ -794,7 +794,7 @@ mod tests {
             let page = html(&shown.snap);
             assert!(page.contains(&format!(">{words}</span>")), "{page}");
             assert!(!page.contains("Playing on Kitchen"), "nobody has said so: {page}");
-            assert_eq!(page.matches("beet-eq-bar ").count(), 3, "the words stay where they are: {page}");
+            assert_eq!(page.matches("beet-eq-bar\"").count(), 3, "the words stay where they are: {page}");
             press(&shown, "click", words);
             assert_eq!(*shown.sent.borrow(), [MiniPlayerAction::ShowDevices]);
         }

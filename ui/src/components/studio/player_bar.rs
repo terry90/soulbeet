@@ -571,7 +571,8 @@ pub fn ConnectEqBars(
     #[props(default = "h-3")] height: &'static str,
     #[props(default)] still: bool,
 ) -> Element {
-    let still = if still { "[animation-play-state:paused]" } else { "" };
+    // Not a class: the one of the animation comes later in the stylesheet and starts it again.
+    let still = if still { "animation-play-state:paused;" } else { "" };
     rsx! {
         span {
             class: "inline-flex items-end gap-[2px] {height} shrink-0",
@@ -579,8 +580,8 @@ pub fn ConnectEqBars(
             // Below zero, so that bars which never moved have three heights as well.
             for delay in [0, -180, -360] {
                 span {
-                    class: "w-[2px] h-full rounded-full bg-beet-leaf-glow beet-eq-bar {still}",
-                    style: "animation-delay:{delay}ms;",
+                    class: "w-[2px] h-full rounded-full bg-beet-leaf-glow beet-eq-bar",
+                    style: "animation-delay:{delay}ms;{still}",
                 }
             }
         }
@@ -1506,6 +1507,22 @@ pub fn StudioPlayerBar(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// e2e/tests/still-bars.spec.ts shows the file in a browser and looks whether the bars move.
+    #[test]
+    fn the_browser_test_has_the_bars_as_they_are() {
+        let mut dom = VirtualDom::new(|| rsx! { ConnectEqBars { still: true } });
+        dom.rebuild_in_place();
+        let words = |html: &str| {
+            let between = |c: char| c.is_whitespace() || "<>\"".contains(c);
+            let mut words: Vec<String> =
+                html.split(between).filter(|w| !w.is_empty()).map(Into::into).collect();
+            words.sort();
+            words
+        };
+        let file = include_str!("../../../../e2e/fixtures/still-bars.html");
+        assert_eq!(words(&dioxus_ssr::render(&dom)), words(file));
+    }
 
     #[test]
     fn compute_hover_pct_clamps_and_handles_invalid_inputs() {
