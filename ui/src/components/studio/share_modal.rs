@@ -369,6 +369,10 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                 button {
                     r#type: "button",
                     class: "inline-flex items-center justify-center min-h-[40px] h-10 px-4 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold cursor-pointer hover:brightness-105 transition-[filter]",
+                    onmounted: move |event: MountedEvent| async move {
+                        // Share had the focus and is gone.
+                        let _ = event.set_focus(true).await;
+                    },
                     onclick: move |_| on_close.call(()),
                     "{t.modal_done()}"
                 }

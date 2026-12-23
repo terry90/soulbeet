@@ -771,35 +771,23 @@ pub fn StudioTopBar(
                             cb.call(evt.data());
                         }
                     },
+                    // The chips beside it stay where they are, so it has the room for each of its words.
+                    class: "inline-flex items-center justify-center gap-[4px] md:gap-1.5 h-[44px] w-[44px] md:w-auto md:max-w-[180px] xl:max-w-none md:px-3 lg:min-h-[36px] lg:h-[36px] rounded-full border text-[12px] cursor-pointer transition-[color,background-color,border-color,filter] shrink-0",
                     class: if needs_attention_count > 0 {
-                        "inline-flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] h-[44px] lg:min-w-0 lg:min-h-[36px] lg:h-[36px] max-w-[180px] xl:max-w-none px-3 rounded-full bg-beet-gold-surface border border-beet-gold/45 hover:border-beet-gold/65 hover:brightness-110 text-beet-gold tabular-nums-mono text-[12px] font-semibold cursor-pointer transition-[color,background-color,border-color,filter] shrink-0"
+                        "bg-beet-gold-surface border-beet-gold/45 hover:border-beet-gold/65 hover:brightness-110 text-beet-gold"
                     } else if active_transfers_count > 0 {
-                        "inline-flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] h-[44px] lg:min-w-0 lg:min-h-[36px] lg:h-[36px] max-w-[160px] xl:max-w-none px-3 rounded-full bg-beet-accent-surface border border-beet-accent/35 hover:border-beet-accent/50 hover:brightness-110 text-beet-accent-text tabular-nums-mono text-[12px] font-semibold cursor-pointer transition-[color,background-color,border-color,filter] shrink-0"
+                        "bg-beet-accent-surface border-beet-accent/35 hover:border-beet-accent/50 hover:brightness-110 text-beet-accent-text"
                     } else {
-                        "inline-flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] h-[44px] w-[44px] md:w-auto md:max-w-[150px] xl:max-w-none md:px-3 lg:min-w-0 lg:min-h-[36px] lg:h-[36px] rounded-full bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high text-[12px] font-medium cursor-pointer transition-colors shrink-0"
+                        "bg-beet-surface border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high"
                     },
                     onclick: move |_| on_open_downloads.call(()),
                     IconActivity { size: 15 }
-                    if needs_attention_count > 0 {
-                        span { class: "md:hidden leading-none", "{needs_attention_count}" }
-                        if active_transfers_count > 0 {
-                            span { class: "hidden md:inline xl:hidden min-w-0 truncate",
-                                "{t.nav_attention_pill(needs_attention_count)}"
-                            }
-                            span { class: "hidden xl:inline min-w-0 truncate",
-                                "{t.nav_attention_active_pill(needs_attention_count, active_transfers_count)}"
-                            }
-                        } else {
-                            span { class: "hidden md:inline min-w-0 truncate",
-                                "{t.nav_attention_pill(needs_attention_count)}"
-                            }
+                    if needs_attention_count + active_transfers_count > 0 {
+                        span { class: "md:hidden leading-none tabular-nums-mono font-semibold",
+                            if needs_attention_count > 0 { "{needs_attention_count}" } else { "{active_transfers_count}" }
                         }
-                    } else if active_transfers_count > 0 {
-                        span { class: "md:hidden leading-none", "{active_transfers_count}" }
-                        span { class: "hidden md:inline min-w-0 truncate", "{t.nav_active_pill(active_transfers_count)}" }
-                    } else {
-                        span { class: "hidden md:inline min-w-0 truncate", "{t.nav_transfers_pill()}" }
                     }
+                    TransfersWord { attention: needs_attention_count, active: active_transfers_count }
                 }
 
                 if let Some(notif_cb) = on_toggle_notifications {
@@ -957,6 +945,43 @@ pub fn StudioMobileNav(
                 }
             }
             }
+        }
+    }
+}
+
+/// The word of the button for Transfers, with room for the others it can have.
+#[component]
+fn TransfersWord(attention: usize, active: usize) -> Element {
+    const COUNT: &str = "tabular-nums-mono font-semibold";
+    let t = use_i18n();
+    let both = attention > 0 && active > 0;
+    let words = [
+        (
+            t.nav_transfers_pill().to_string(),
+            "font-medium",
+            attention + active == 0,
+        ),
+        (
+            t.nav_active_pill(active.max(1)),
+            COUNT,
+            attention == 0 && active > 0,
+        ),
+        (t.nav_attention_pill(attention.max(1)), COUNT, attention > 0),
+    ];
+    rsx! {
+        span { class: "hidden md:grid min-w-0 justify-items-center", class: if both { "xl:hidden" },
+            for (at, (word, look, is_shown)) in words.into_iter().enumerate() {
+                span {
+                    key: "{at}",
+                    class: "col-start-1 row-start-1 max-w-full truncate {look}",
+                    class: if !is_shown { "invisible" },
+                    aria_hidden: (!is_shown).then_some("true"),
+                    "{word}"
+                }
+            }
+        }
+        if both {
+            span { class: "hidden xl:inline min-w-0 truncate {COUNT}", "{t.nav_attention_active_pill(attention, active)}" }
         }
     }
 }

@@ -58,6 +58,9 @@ pub fn ListMessage(
     /// The id of what takes the keyboard focus when a list comes in place of the focused message.
     #[props(default)]
     then_focus: Option<&'static str>,
+    /// Shows a long reason to its end, where the place around it scrolls.
+    #[props(default)]
+    is_whole: bool,
     /// Something over it says the same. Screen readers do not hear it from here.
     #[props(default)]
     is_covered: bool,
@@ -93,7 +96,7 @@ pub fn ListMessage(
             }
         }
     });
-    let cut = failed && room_for.is_some();
+    let cut = failed && room_for.is_some() && !is_whole;
     let look = if action_icon.is_some() { MAIN } else { QUIET };
     rsx! {
         div { class: "{PLACE} {space}",

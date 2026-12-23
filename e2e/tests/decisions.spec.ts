@@ -169,6 +169,24 @@ for (const [width, height, locale, name] of [
   });
 }
 
+for (const height of [568, 640]) {
+  test(`Undo leaves the choices for the next song free on a phone of 320 by ${height}`, async ({ context, page }) => {
+    await page.setViewportSize({ width: 320, height });
+    await openDiscover(context, page);
+    const all = places(page.getByRole('main'));
+    await all.nth(2).click({ trial: true });
+    await all.first().click();
+    await expect(page.getByRole('button', { name: /^Undo/ })).toBeVisible();
+    // A finger reaches each of them, and what it reaches is the button.
+    const covered = await all.evaluateAll((buttons) => buttons.filter((button) => {
+      const { left, right, top, bottom } = button.getBoundingClientRect();
+      const reached = [top + 4, (top + bottom) / 2, bottom - 4].map((y) => document.elementFromPoint((left + right) / 2, y));
+      return !reached.every((hit) => hit && button.contains(hit));
+    }).map((button) => button.textContent));
+    expect(covered).toEqual([]);
+  });
+}
+
 for (const locale of ['de', 'fr', 'es', 'ru']) {
   test.describe(`a narrow phone in ${locale}`, () => {
     test.use({ locale, viewport: { width: 320, height: 640 } });

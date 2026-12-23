@@ -1927,9 +1927,6 @@
   .max-w-\[132px\] {
     max-width: 132px;
   }
-  .max-w-\[160px\] {
-    max-width: 160px;
-  }
   .max-w-\[180px\] {
     max-width: 180px;
   }
@@ -7167,8 +7164,8 @@
     .md\:max-w-\[45\%\] {
       max-width: 45%;
     }
-    .md\:max-w-\[150px\] {
-      max-width: 150px;
+    .md\:max-w-\[180px\] {
+      max-width: 180px;
     }
     .md\:max-w-\[208px\] {
       max-width: 208px;
@@ -7232,6 +7229,9 @@
     }
     .md\:gap-0 {
       gap: 0px;
+    }
+    .md\:gap-1\.5 {
+      gap: calc(var(--spacing) * 1.5);
     }
     .md\:gap-\[8px\] {
       gap: 8px;

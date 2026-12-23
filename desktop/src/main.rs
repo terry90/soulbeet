@@ -525,6 +525,7 @@ fn DesktopShell() -> Element {
                 StudioSidebar {
                     active: active_section,
                     on_navigate: navigate,
+                    navidrome_connected: studio.config.read().navidrome.is_some(),
                     offline: offline_shown,
                     on_go_online: move |()| player.set_offline_only(false),
                     active_transfers_count: total_active_badge,
@@ -1680,6 +1681,10 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
                 button {
                     r#type: "button",
                     class: "h-9 px-4 rounded-[10px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold cursor-pointer hover:brightness-105 transition-[filter]",
+                    onmounted: move |event: MountedEvent| async move {
+                        // Share had the focus and is gone.
+                        let _ = event.set_focus(true).await;
+                    },
                     onclick: move |_| on_close.call(()),
                     "{t.modal_done()}"
                 }

@@ -38,8 +38,10 @@ impl<R: SongRow> SongListHandle<R> {
 pub(super) fn use_kept_focus<R: SongRow>(list: SongListHandle<R>) {
     let move_on = use_callback(move |button: PassingButton| {
         let first_new = *list.before_more.peek();
-        if button == PassingButton::More && list.peek().songs().len() > first_new {
-            focus_row(first_new);
+        let songs = list.peek().songs().len();
+        if button == PassingButton::More && songs > 0 {
+            // The last page can bring no song at all. The line above the list is far away then.
+            focus_row(first_new.min(songs - 1));
         } else {
             focus_line();
         }

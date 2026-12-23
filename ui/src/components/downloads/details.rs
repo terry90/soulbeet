@@ -151,6 +151,7 @@ pub fn DetailsDialog(
     rsx! {
         Modal {
             on_close,
+            grows: true,
             header: rsx! {
                 h2 { class: "text-base font-semibold text-beet-text-primary font-display leading-snug [overflow-wrap:anywhere]",
                     "{t.downloads_details_for(&details.title)}"

@@ -10,9 +10,8 @@ use crate::{
     FOCUS_RING,
 };
 
-/// The height below the song from the moment the dialog opens to its result, so that the dialog
-/// never grows. Lower on a short screen, but always as high as the longest message: only people and
-/// the result scroll inside, for a message the whole dialog does.
+/// The height below the song from the moment the dialog opens to its result. Only people and the
+/// result scroll inside, for a longer message the whole dialog does.
 const SHARE_AREA: &str = "relative grid grid-cols-1 min-h-[min(85dvh-320px,256px)]";
 const SPACE: &str = "px-[8px] pt-[16px]";
 
@@ -176,6 +175,7 @@ pub fn SharePeople(
                     room_for_hints,
                     space: SPACE,
                     then_focus: HEADING,
+                    is_whole: true,
                 }
             }
         }
