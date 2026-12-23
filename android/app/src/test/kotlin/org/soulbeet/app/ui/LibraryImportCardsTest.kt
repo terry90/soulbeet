@@ -31,6 +31,7 @@ import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -111,7 +112,8 @@ class LibraryImportCardsTest {
         state.value = state.value.copy(
             showTransfersSheet = true,
             transferSnapshot = FfiTransferSnapshot(
-                connected = !imports.isOffline, freshness = FfiFreshness.LIVE,
+                connected = !imports.isOffline,
+                freshness = if (imports.isOffline) FfiFreshness.STALE else FfiFreshness.LIVE,
                 items = emptyList(), groups = emptyList(), history = emptyList(),
                 activeCount = 0u, needsAttentionCount = 0u,
             ),
@@ -573,6 +575,19 @@ class LibraryImportCardsTest {
         path.assertIsDisplayed()
         compose.onNodeWithText("Close").performClick()
         path.assertDoesNotExist()
+    }
+
+    @Test
+    fun aLostConnectionStandsOnceBesideTheTitleAndIsTheReasonOfEveryButton() {
+        val open = openSongs(FfiOpenKind.FAILED, failedSong("Low Water"), failed = 2)
+        val lost = "Reconnecting…"
+        show(libraryImports(importCard(open = open)))
+        compose.onAllNodesWithText(lost).assertCountEquals(0)
+        becomes(libraryImports(importCard(open = open), isHeld = true, isOffline = true))
+        compose.onAllNodesWithText(lost).assertCountEquals(1)
+        for (button in listOf("Pause import: Incoming", "Try again: Low Water")) {
+            assertEquals(button, lost, named(button).spoken().stateDescription)
+        }
     }
 
     @Test

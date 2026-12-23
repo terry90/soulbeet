@@ -62,6 +62,13 @@ impl StripTab for ActivityTab {
     }
 }
 
+impl ActivityTab {
+    /// Whether its list comes over the live connection. When that is lost, it stands beside the title.
+    fn is_live(self) -> bool {
+        matches!(self, Self::Transfers | Self::Imports)
+    }
+}
+
 /// The tabs, with how much waits behind each.
 fn tabs(
     needs_attention: usize,
@@ -176,8 +183,13 @@ pub fn ActivityView(drawer_is_open: bool) -> Element {
                             onmounted: move |e| title.set(Some(e.data())),
                             "{t.activity_title()}"
                         }
-                        if tab == ActivityTab::Transfers {
-                            TransfersStatus { title, has_rows, is_covered: drawer_is_open, class: "ml-[12px]" }
+                        if tab.is_live() {
+                            TransfersStatus {
+                                title,
+                                has_rows: has_rows && tab == ActivityTab::Transfers,
+                                is_covered: drawer_is_open,
+                                class: "ml-[12px]",
+                            }
                         }
                     }
                     p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
@@ -804,6 +816,13 @@ mod tests {
         assert!(html.contains(de.settings_desktop_activity_sync_changes()));
         assert!(html.contains(de.errors_server_unreachable()));
         assert!(!html.contains("502 Bad Gateway"), "{html}");
+    }
+
+    #[test]
+    fn a_lost_connection_stands_beside_the_title_of_downloads_and_of_imports() {
+        let live = [ActivityTab::Transfers, ActivityTab::Imports, ActivityTab::Offline, ActivityTab::History]
+            .map(ActivityTab::is_live);
+        assert_eq!(live, [true, true, false, false]);
     }
 
     #[test]

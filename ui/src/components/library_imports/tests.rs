@@ -256,6 +256,9 @@ fn what_is_old_can_be_looked_at_but_nothing_is_changed() {
     let html = shown(old());
     let said = texts(&html);
     assert!(said.contains(&"Last update · 1,500 of 3,000"), "{said:?}");
+    // Why stands beside the title of the page, and on what is held back.
+    assert!(!said.contains(&"Reconnecting…"), "{said:?}");
+    assert!(html.contains("title=\"Reconnecting…\""), "{html}");
 }
 
 #[test]
