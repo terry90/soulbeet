@@ -35,6 +35,14 @@ impl DesktopConfig {
         })
     }
 
+    /// What the notes of this account are filed under: what the server calls it, which is the same
+    /// at every address, and the address, where notes from before the server said so are.
+    pub(super) fn names(&self, told: Option<&ClientBootstrap>) -> Vec<String> {
+        let on_server = self.account_key.as_ref().or_else(|| told?.account_key.as_ref());
+        let on_server = on_server.map(|key| format!("account {key}"));
+        on_server.into_iter().chain([self.account()]).collect()
+    }
+
     /// A new session, with what the server calls its account. Both are saved together, so that a
     /// start after a sign-in that was cut short opens the same library.
     pub(super) fn signed_in(mut self, told: &ClientBootstrap) -> Self {
@@ -56,7 +64,9 @@ impl DesktopConfig {
 mod tests {
     use super::*;
     use crate::desktop_state::DesktopAuthKind;
+    use crate::waiting_removals::RemovalFile;
     use client_core::models::{NavidromeCredentials, OutboxMutation};
+    use ui::{PendingDropItem, Removal};
 
     fn session(user: &str, id: &str) -> String {
         let claims = format!(r#"{{"sub":"{user}","ver":1,"jti":"{id}","iat":1,"exp":2}}"#);
@@ -156,6 +166,54 @@ mod tests {
             let (core, _) = ben.open_library(ben.to_client_config()).await.unwrap();
             assert!(core.pending_outbox().await.unwrap().is_empty(), "{key:?}");
         }
+    }
+
+    #[test]
+    fn a_song_that_waits_to_leave_is_found_at_the_new_address_of_the_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = RemovalFile::beside(&dir.path().join("config.json"));
+        let song = |id: &str| PendingDropItem {
+            song_id: id.into(),
+            discovery_track_id: None,
+            title: id.into(),
+        };
+        let sign_in = |url: &str, user: &str, key: Option<&str>| {
+            let session = DesktopConfig {
+                soulbeet_base_url: Some(url.into()),
+                auth_token: Some(session(user, "1")),
+                ..Default::default()
+            };
+            session.signed_in(&told(key))
+        };
+        let notes = |config: &DesktopConfig| file.of(config.names(None));
+        let (home, moved) = ("http://192.0.2.1:9765", "https://music.example");
+        // Written down before the server said who the listener is, in the file as it was then.
+        let old = serde_json::json!([{
+            "user_id": sign_in(home, "anna", None).account(),
+            "item": song("old"), "due_ms": 1, "removal": "delete",
+        }]);
+        std::fs::write(dir.path().join("waiting-removals.json"), old.to_string()).unwrap();
+
+        let at_home = sign_in(home, "anna", Some("anna's"));
+        assert_eq!(notes(&at_home).all(), [(song("old"), Removal::Delete)]);
+        notes(&at_home).remember(&song("new"), Removal::Delete);
+
+        let anna = notes(&sign_in(moved, "anna", Some("anna's")));
+        assert_eq!(anna.all(), [(song("new"), Removal::Delete)]);
+        for (url, key) in [(home, "ben's"), (moved, "ben's")] {
+            let ben = notes(&sign_in(url, "ben", Some(key)));
+            assert!(ben.all().is_empty() && !ben.forget(&song("new")), "{url}");
+        }
+        // A session from before learns it with the next answer of the server.
+        let told = told(Some("anna's"));
+        let session = sign_in(home, "anna", None);
+        assert_eq!(file.of(session.names(Some(&told))).all().len(), 2);
+
+        assert!(anna.forget(&song("new")));
+        notes(&at_home).remember(&song("old"), Removal::Drop);
+        assert_eq!(notes(&at_home).all(), [(song("old"), Removal::Drop)], "each song is noted once");
+        assert!(notes(&at_home).forget(&song("old")));
+        assert!(!dir.path().join("waiting-removals.json").exists());
     }
 
     #[test]

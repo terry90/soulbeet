@@ -73,7 +73,7 @@ use crate::media_controls::{
 };
 use crate::mini_player::open_mini_player_window;
 use crate::views::ActivityTab;
-use crate::waiting_removals::RemovalFile;
+use crate::waiting_removals::{AccountNotes, RemovalFile};
 
 mod account;
 mod collections;
@@ -3432,13 +3432,12 @@ async fn enqueue_removal(
 /// server has answered: a Drop goes out at the next start, of the rest the listener is told.
 fn send_last_removal(
     core: Arc<SoulbeetCore>,
-    left: RemovalFile,
-    account: String,
+    left: AccountNotes,
     item: PendingDropItem,
     removal: Removal,
     may_send: bool,
 ) -> impl std::future::Future<Output = ()> {
-    left.remember(&account, &item, removal);
+    left.remember(&item, removal);
     async move {
         if !may_send {
             return;
@@ -3449,7 +3448,7 @@ fn send_last_removal(
                 return;
             }
         }
-        left.forget(&account, &item);
+        left.forget(&item);
     }
 }
 
@@ -3477,8 +3476,7 @@ async fn end_removals(
     core: &SoulbeetCore,
     leaving: impl std::future::Future<Output = ()>,
     server: &RemovalServer,
-    left: &RemovalFile,
-    account: &str,
+    left: &AccountNotes,
 ) -> GivenUp {
     let end = tokio::time::Instant::now() + LEAVE_LIMIT;
     tokio::join!(leaving, drain_until(core, end));
@@ -3488,12 +3486,12 @@ async fn end_removals(
         Vec::new()
     });
     // Before the server is asked: a deletion that arrived after all is no longer noted then.
-    let noted = left.of_account(account);
+    let noted = left.all();
     let others = waited
         .iter()
         .filter(|id| !noted.iter().any(|(item, _)| item.song_id == **id))
         .count();
-    let mut known = lost_removals(core, server, left, account, end).await;
+    let mut known = lost_removals(core, server, left, end).await;
     known.extend(noted.into_iter().filter(|(_, removal)| *removal == Removal::Drop));
     GivenUp { known, others }
 }
@@ -3528,14 +3526,14 @@ impl RemovalServer {
 }
 
 /// Drops the last run could not send go on their way.
-async fn take_up_drops(core: &SoulbeetCore, left: &RemovalFile, account: &str) {
-    for (item, removal) in left.of_account(account) {
+async fn take_up_drops(core: &SoulbeetCore, left: &AccountNotes) {
+    for (item, removal) in left.all() {
         if removal != Removal::Drop {
             continue;
         }
         match enqueue_removal(core, &item, removal).await {
             Ok(()) => {
-                left.forget(account, &item);
+                left.forget(&item);
             }
             Err(err) => tracing::warn!("Failed to take up a waiting Drop: {err}"),
         }
@@ -3552,29 +3550,27 @@ async fn is_on_its_way(core: &SoulbeetCore, song_id: &str) -> bool {
 /// the server has answered.
 async fn hand_over(
     core: &SoulbeetCore,
-    left: &RemovalFile,
-    account: &str,
+    left: &AccountNotes,
     item: &PendingDropItem,
     removal: Removal,
 ) -> Result<(), CoreError> {
     if removal == Removal::Delete {
-        left.remember(account, item, removal);
+        left.remember(item, removal);
     }
     let sent = enqueue_removal(core, item, removal).await;
     if removal != Removal::Delete || sent.is_err() {
-        left.forget(account, item);
+        left.forget(item);
     }
     sent
 }
 
 async fn forget_if_answered(
     core: &SoulbeetCore,
-    left: &RemovalFile,
-    account: &str,
+    left: &AccountNotes,
     item: &PendingDropItem,
 ) {
     if !is_on_its_way(core, &item.song_id).await {
-        left.forget(account, item);
+        left.forget(item);
     }
 }
 
@@ -3583,11 +3579,10 @@ async fn forget_if_answered(
 async fn lost_removals(
     core: &SoulbeetCore,
     server: &RemovalServer,
-    left: &RemovalFile,
-    account: &str,
+    left: &AccountNotes,
     until: tokio::time::Instant,
 ) -> Vec<(PendingDropItem, Removal)> {
-    let asked = left.of_account(account).into_iter().map(|(item, removal)| async move {
+    let asked = left.all().into_iter().map(|(item, removal)| async move {
         let there = match removal {
             Removal::Drop => None,
             Removal::Hide => Some(true),
@@ -3604,7 +3599,7 @@ async fn lost_removals(
         match there {
             Some(true) => lost.push((item, removal)),
             Some(false) => {
-                left.forget(account, &item);
+                left.forget(&item);
             }
             None => {}
         }
@@ -6835,15 +6830,15 @@ impl DesktopStudio {
             return;
         }
         let home = core.clone();
-        let account = self.account();
-        let (of_undone, of_last) = (account.clone(), account.clone());
+        let notes = self.notes();
+        let (of_undone, of_last) = (notes.clone(), notes.clone());
         let offered = removals.offer(
             &item,
             removal,
             self.settings_translator(),
             move |in_queue, there| {
                 studio.decisions.undone(&song_ids(track.discovery_track_id.as_deref(), &track.id));
-                studio.removal_file.peek().forget(&of_undone, &undone);
+                of_undone.forget(&undone);
                 studio.push_mini_snapshot(player);
                 match there {
                     Some(device) => studio.bring_back(home, track, device, removal),
@@ -6854,20 +6849,22 @@ impl DesktopStudio {
                 }
             },
             move |cut| studio.send_removal(player, core, sent, removal, cut),
-            move |may_send| {
-                let left = studio.removal_file.peek().clone();
-                send_last_removal(last_core, left, of_last, last, removal, may_send)
-            },
+            move |may_send| send_last_removal(last_core, of_last, last, removal, may_send),
         );
         if offered && removal == Removal::Drop {
-            self.removal_file.peek().remember(&account, &item, removal);
+            notes.remember(&item, removal);
         }
         self.push_mini_snapshot(player);
     }
 
-    /// Whose waiting removals the notes are.
     fn account(&self) -> String {
         self.config.peek().account()
+    }
+
+    /// The waiting removals of the account that is signed in.
+    fn notes(&self) -> AccountNotes {
+        let names = self.config.peek().names(self.bootstrap.peek().as_ref());
+        self.removal_file.peek().of(names)
     }
 
     fn removal_server(&self) -> RemovalServer {
@@ -6883,9 +6880,9 @@ impl DesktopStudio {
     /// the sync before comes first.
     async fn tell_lost_removals(self, core: &Arc<SoulbeetCore>) {
         self.tell_refused_changes(core).await;
-        let (left, account) = (self.removal_file.peek().clone(), self.account());
+        let (left, account) = (self.notes(), self.account());
         let until = tokio::time::Instant::now() + Duration::from_secs(15);
-        let mut known = lost_removals(core, &self.removal_server(), &left, &account, until).await;
+        let mut known = lost_removals(core, &self.removal_server(), &left, until).await;
         if self.account() != account {
             return;
         }
@@ -6900,13 +6897,12 @@ impl DesktopStudio {
             let is_refused = |row: &OutboxRow| row.kind == "drop" && row.song_id == item.song_id;
             !open.waits(item) && !refused.iter().any(is_refused)
         });
-        self.tell_not_removed(&account, GivenUp { known, others: 0 });
+        self.tell_not_removed(&left, GivenUp { known, others: 0 });
     }
 
-    fn tell_not_removed(self, account: &str, given_up: GivenUp) {
+    fn tell_not_removed(self, left: &AccountNotes, given_up: GivenUp) {
         let GivenUp { mut known, others } = given_up;
-        let left = self.removal_file.peek().clone();
-        known.retain(|(item, _)| left.forget(account, item));
+        known.retain(|(item, _)| left.forget(item));
         let t = self.settings_translator();
         let text = match others {
             0 => ui::not_removed_notice(t, &known),
@@ -6943,12 +6939,12 @@ impl DesktopStudio {
         removal: Removal,
         cut: Option<QueueCut>,
     ) {
-        let (account, left) = (self.account(), self.removal_file.peek().clone());
+        let left = self.notes();
         if let (Removal::Delete, Some(cut)) = (removal, &cut) {
             // Whoever hears first that it was refused puts the song back.
             self.taken_out.write().insert(item.song_id.clone(), cut.clone());
         }
-        let sent = hand_over(&core, &left, &account, &item, removal).await;
+        let sent = hand_over(&core, &left, &item, removal).await;
         if !self.is_current_core(&core) {
             return;
         }
@@ -6970,7 +6966,7 @@ impl DesktopStudio {
                 if removal == Removal::Delete {
                     self.taken_out.write().remove(&item.song_id);
                 }
-                forget_if_answered(&core, &left, &account, &item).await;
+                forget_if_answered(&core, &left, &item).await;
                 // The lists have read the library again by now, so no row comes back for a moment.
                 self.pending_drops.write().show(&item);
             }
@@ -8813,8 +8809,7 @@ impl DesktopStudio {
                     studio.pending_drops.set(PendingDropQueue::default());
                     studio.taken_out.write().clear();
                     studio.endless_sync.set(EndlessSync::Loading);
-                    let left = studio.removal_file.peek().clone();
-                    take_up_drops(&core, &left, &studio.account()).await;
+                    take_up_drops(&core, &studio.notes()).await;
                     studio.core.set(Some(core.clone()));
                     let has_server = next_config.soulbeet_base_url.is_some();
                     studio.adopt_history(&core);
@@ -8937,7 +8932,7 @@ impl DesktopStudio {
         self.inbox.reset();
         self.endless_sync.set(EndlessSync::Unavailable);
         self.endless_settings_gen.peek().fetch_add(1, Ordering::SeqCst);
-        let (account, left) = (self.account(), self.removal_file.peek().clone());
+        let left = self.notes();
         let server = self.removal_server();
         // One star that waits for Undo could delete a file, so it is not among what is sent now.
         self.one_star.forget();
@@ -8965,10 +8960,10 @@ impl DesktopStudio {
             .store(false, Ordering::SeqCst);
         let old_core = self.core.peek().clone();
         let studio = *self;
-        let ended_account = account.clone();
+        let ended = left.clone();
         let ending = async move {
             let core = old_core?;
-            let given_up = end_removals(&core, leaving, &server, &left, &account).await;
+            let given_up = end_removals(&core, leaving, &server, &left).await;
             if let Err(err) = core.clear_locale_state().await {
                 tracing::warn!("Failed to clear locale state on disconnect: {err}");
             }
@@ -8978,7 +8973,7 @@ impl DesktopStudio {
         };
         AccountTasks::finish(self.account_tasks, ending, move |given_up| {
             if let Some(given_up) = given_up {
-                studio.tell_not_removed(&ended_account, given_up);
+                studio.tell_not_removed(&ended, given_up);
             }
         });
         self.controlled_device_id.set(None);
@@ -14029,13 +14024,13 @@ pub(crate) mod tests {
         (base, seen)
     }
 
-    async fn signed_in(dir: &Path, base: &str) -> (Arc<SoulbeetCore>, RemovalFile) {
+    async fn signed_in(dir: &Path, base: &str) -> (Arc<SoulbeetCore>, AccountNotes) {
         let mut cfg = test_client_config(dir);
         cfg.offline_only = false;
         cfg.soulbeet_base_url = Some(base.into());
         cfg.soulbeet_auth = Some(SoulbeetAuth::Bearer("first".into()));
         let core = Arc::new(SoulbeetCore::init(cfg).await.unwrap());
-        (core, RemovalFile::beside(&dir.join("config.json")))
+        (core, RemovalFile::beside(&dir.join("config.json")).of(vec![base.into()]))
     }
 
     fn leaving_song(id: &str) -> PendingDropItem {
@@ -14058,7 +14053,7 @@ pub(crate) mod tests {
         let (base, asked) = curation_server(|_| Some((200, serde_json::json!({})))).await;
         let (core, left) = signed_in(tmp.path(), &base).await;
         let last = |id, removal, may_send| {
-            send_last_removal(core.clone(), left.clone(), base.clone(), leaving_song(id), removal, may_send)
+            send_last_removal(core.clone(), left.clone(), leaving_song(id), removal, may_send)
         };
         last("deleted", Removal::Delete, true).await;
         last("dropped", Removal::Drop, true).await;
@@ -14068,12 +14063,12 @@ pub(crate) mod tests {
         assert!(seen.iter().all(|(path, _)| path == "/api/curation/drop"));
         assert!(seen[0].1.contains("\"deleted\"") && seen[0].1.contains("\"confirm_delete\":true"));
         assert!(seen[1].1.contains("\"dropped\"") && seen[1].1.contains("\"confirm_delete\":false"));
-        assert!(left.of_account(&base).is_empty());
+        assert!(left.all().is_empty());
         assert!(core.pending_outbox().await.unwrap().is_empty());
 
         // Someone else is signed in by now: it is only written down for the listener who pressed.
         last("late", Removal::Delete, false).await;
-        assert_eq!(left.of_account(&base).len(), 1);
+        assert_eq!(left.all().len(), 1);
         assert_eq!(asked.lock().unwrap().len(), 2);
     }
 
@@ -14084,22 +14079,22 @@ pub(crate) mod tests {
         let (core, left) = signed_in(tmp.path(), &base).await;
         for (id, removal) in [("deleted", Removal::Delete), ("dropped", Removal::Drop)] {
             let item = leaving_song(id);
-            send_last_removal(core.clone(), left.clone(), base.clone(), item, removal, true).await;
+            send_last_removal(core.clone(), left.clone(), item, removal, true).await;
         }
         assert!(core.pending_outbox().await.unwrap().is_empty(), "the outbox would carry it out");
 
-        take_up_drops(&core, &left, &base).await;
+        take_up_drops(&core, &left).await;
         let queued = core.pending_outbox().await.unwrap();
         assert_eq!(queued.len(), 1);
         assert!(queued[0].payload_json.contains("dropped"));
 
         assert!(lost(&core, &left, &base).await.is_empty());
-        assert_eq!(left.of_account(&base).len(), 1, "it is told as soon as the server answers");
+        assert_eq!(left.all().len(), 1, "it is told as soon as the server answers");
     }
 
-    async fn lost(core: &SoulbeetCore, left: &RemovalFile, base: &str) -> Vec<(PendingDropItem, Removal)> {
+    async fn lost(core: &SoulbeetCore, left: &AccountNotes, base: &str) -> Vec<(PendingDropItem, Removal)> {
         let until = tokio::time::Instant::now() + LEAVE_LIMIT;
-        lost_removals(core, &asking(base), left, base, until).await
+        lost_removals(core, &asking(base), left, until).await
     }
 
     fn asking(base: &str) -> RemovalServer {
@@ -14138,9 +14133,9 @@ pub(crate) mod tests {
             let tmp = tempfile::tempdir().unwrap();
             let (base, _) = curation_server(move |_| reply.clone()).await;
             let (core, left) = signed_in(tmp.path(), &base).await;
-            left.remember(&base, &leaving_song("a"), Removal::Delete);
+            left.remember(&leaving_song("a"), Removal::Delete);
             let lost = lost(&core, &left, &base).await;
-            assert_eq!((lost.len(), left.of_account(&base).len()), (told, noted));
+            assert_eq!((lost.len(), left.all().len()), (told, noted));
         }
     }
 
@@ -14157,19 +14152,19 @@ pub(crate) mod tests {
         .await;
         let (core, left) = signed_in(tmp.path(), &base).await;
         let (deleted, dropped) = (leaving_song("deleted"), leaving_song("dropped"));
-        hand_over(&core, &left, &base, &deleted, Removal::Delete).await.unwrap();
-        hand_over(&core, &left, &base, &dropped, Removal::Drop).await.unwrap();
-        assert_eq!(left.of_account(&base), [(deleted.clone(), Removal::Delete)]);
+        hand_over(&core, &left, &deleted, Removal::Delete).await.unwrap();
+        hand_over(&core, &left, &dropped, Removal::Drop).await.unwrap();
+        assert_eq!(left.all(), [(deleted.clone(), Removal::Delete)]);
 
         core.drain_outbox().await.unwrap();
-        forget_if_answered(&core, &left, &base, &deleted).await;
-        assert_eq!(left.of_account(&base).len(), 1);
+        forget_if_answered(&core, &left, &deleted).await;
+        assert_eq!(left.all().len(), 1);
         assert!(lost(&core, &left, &base).await.is_empty(), "it is still on its way");
 
         is_down.store(false, Ordering::SeqCst);
         core.drain_outbox_last(&AtomicBool::new(false)).await.unwrap();
-        forget_if_answered(&core, &left, &base, &deleted).await;
-        assert!(left.of_account(&base).is_empty());
+        forget_if_answered(&core, &left, &deleted).await;
+        assert!(left.all().is_empty());
     }
 
     #[tokio::test]
@@ -14186,7 +14181,7 @@ pub(crate) mod tests {
         .await;
         let (core, left) = signed_in(tmp.path(), &base).await;
         core.set_navidrome_credentials(music_sign_in(&base)).await;
-        left.remember(&base, &leaving_song("a"), Removal::Delete);
+        left.remember(&leaving_song("a"), Removal::Delete);
         let dom = VirtualDom::new(|| rsx! {});
         let (bootstrap, account, status) = dom.in_scope(ScopeId::ROOT, || {
             let account = Signal::new(AccountTasks::default());
@@ -14266,8 +14261,8 @@ pub(crate) mod tests {
         let (base, seen) = curation_server(|_| Some((200, serde_json::json!({})))).await;
         let (core, left) = signed_in(tmp.path(), &base).await;
         let item = leaving_song("deleted");
-        let leaving = send_last_removal(core.clone(), left.clone(), base.clone(), item, Removal::Delete, true);
-        let given_up = end_removals(&core, leaving, &asking(&base), &left, &base).await;
+        let leaving = send_last_removal(core.clone(), left.clone(), item, Removal::Delete, true);
+        let given_up = end_removals(&core, leaving, &asking(&base), &left).await;
         assert!(given_up.known.is_empty() && given_up.others == 0);
         assert_eq!(seen.lock().unwrap().len(), 1);
     }
@@ -14283,13 +14278,13 @@ pub(crate) mod tests {
             .await;
             let (core, left) = signed_in(tmp.path(), &base).await;
             let deleted = leaving_song("deleted");
-            hand_over(&core, &left, &base, &deleted, Removal::Delete).await.unwrap();
+            hand_over(&core, &left, &deleted, Removal::Delete).await.unwrap();
             for id in ["one", "two"] {
-                hand_over(&core, &left, &base, &leaving_song(id), Removal::Drop).await.unwrap();
+                hand_over(&core, &left, &leaving_song(id), Removal::Drop).await.unwrap();
             }
-            hand_over(&core, &left, &base, &leaving_song("three"), Removal::Hide).await.unwrap();
+            hand_over(&core, &left, &leaving_song("three"), Removal::Hide).await.unwrap();
 
-            let given_up = end_removals(&core, async {}, &asking(&base), &left, &base).await;
+            let given_up = end_removals(&core, async {}, &asking(&base), &left).await;
             assert_eq!((given_up.known.len(), given_up.others), (known, 2));
             let kept = core.pending_outbox().await.unwrap();
             assert_eq!(kept.iter().map(|row| row.kind.as_str()).collect::<Vec<_>>(), ["star", "rate"]);
@@ -14303,16 +14298,16 @@ pub(crate) mod tests {
         let (core, left) = signed_in(tmp.path(), &base).await;
         let started = Instant::now();
         let work = |item, removal| {
-            let work = send_last_removal(core.clone(), left.clone(), base.clone(), item, removal, true);
+            let work = send_last_removal(core.clone(), left.clone(), item, removal, true);
             async move { drop(tokio::time::timeout(LEAVE_LIMIT, work).await) }
         };
         let (deleted, dropped) = (leaving_song("deleted"), leaving_song("dropped"));
         let open = [work(deleted.clone(), Removal::Delete), work(dropped.clone(), Removal::Drop)];
         let leaving = async { drop(futures::future::join_all(open).await) };
-        let given_up = end_removals(&core, leaving, &asking(&base), &left, &base).await;
+        let given_up = end_removals(&core, leaving, &asking(&base), &left).await;
         assert!(started.elapsed() < Duration::from_secs(3));
         assert_eq!((given_up.known.as_slice(), given_up.others), (&[(dropped, Removal::Drop)][..], 0));
-        assert!(left.of_account(&base).contains(&(deleted, Removal::Delete)));
+        assert!(left.all().contains(&(deleted, Removal::Delete)));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -14355,7 +14350,7 @@ pub(crate) mod tests {
         };
 
         let (core, account) = sign_in("anna").await;
-        let left = RemovalFile::beside(&tmp.path().join("config.json"));
+        let left = RemovalFile::beside(&tmp.path().join("config.json")).of(vec![account]);
         let on = |song_id: &str| OutboxMutation::Star {
             song_id: song_id.into(),
             starred: true,
@@ -14372,9 +14367,9 @@ pub(crate) mod tests {
         core.take_heart_off_with_undo("never sent").await.unwrap();
         let waiting = core.pending_outbox().await.unwrap();
         assert_eq!(waiting.iter().map(|row| row.song_id.as_str()).collect::<Vec<_>>(), ["pressed", "off"]);
-        hand_over(&core, &left, &account, &leaving_song("dropped"), Removal::Drop).await.unwrap();
+        hand_over(&core, &left, &leaving_song("dropped"), Removal::Drop).await.unwrap();
         let leaving = async { core.send_heart("off").await.unwrap() };
-        let given_up = end_removals(&core, leaving, &asking(&base), &left, &account).await;
+        let given_up = end_removals(&core, leaving, &asking(&base), &left).await;
         assert_eq!((given_up.known.len(), given_up.others), (0, 1), "only the Drop is given up");
         drop(core);
         is_away.store(false, Ordering::SeqCst);
