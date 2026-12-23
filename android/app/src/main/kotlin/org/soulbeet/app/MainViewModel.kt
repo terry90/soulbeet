@@ -1682,11 +1682,13 @@ class MainViewModel @JvmOverloads constructor(
                     // Kept or loved on the lock screen, in the car or in the widget.
                     val decided = !pb.isPendingDiscovery &&
                         (prev.isPendingDiscovery || pb.isStarred != prev.isStarred)
+                    // A heart that can still be undone comes back only once the store has it.
+                    val canUndoHeart = undoHost.isOpen(heartKey(pb.currentTrackId.orEmpty()))
                     _uiState.update { state ->
                         val patched = if (decided) {
                             patchTrackAcrossUiState(
                                 state = state, songId = pb.currentTrackId.orEmpty(),
-                                starred = pb.isStarred, rating = null, kept = true, dropped = false,
+                                starred = pb.isStarred.takeUnless { canUndoHeart }, rating = null, kept = true, dropped = false,
                             )
                         } else {
                             state
