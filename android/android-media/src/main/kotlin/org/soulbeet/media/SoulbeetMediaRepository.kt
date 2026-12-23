@@ -103,6 +103,8 @@ data class MediaPlaybackUiState(
     val endlessFeel: String = ENDLESS_FEEL_BALANCED,
     val endlessLoading: Boolean = false,
     val endlessSync: FfiEndlessSync = FfiEndlessSync.LOADING,
+    /** The last change could not be kept, and the values are those from before it. */
+    val endlessNotSaved: Boolean = false,
     val endlessBatchSize: Int = DEFAULT_ENDLESS_BATCH_SIZE,
     val endlessTriggerRemaining: Int = DEFAULT_ENDLESS_TRIGGER_REMAINING,
     val endlessIncludeDiscovery: Boolean = false,
@@ -431,6 +433,8 @@ class SoulbeetMediaRepository {
         if (after == before) return null
         val generation = endlessGeneration.incrementAndGet()
         if (after != null) applyEndless(after, playbackState.value.endlessSync)
+        // Only what the listener does takes the words about an unsaved change back.
+        if (after != null || replay || useLocal != null) _playbackState.update { it.copy(endlessNotSaved = false) }
         return endlessMutex.withLock {
             if (!isCurrent()) return@withLock null
             val result = try {
@@ -439,7 +443,12 @@ class SoulbeetMediaRepository {
                 throw cancelled
             } catch (_: Exception) {
                 if (generation == endlessGeneration.get() && isCurrent()) {
-                    _playbackState.update { it.copy(endlessSync = FfiEndlessSync.UNAVAILABLE) }
+                    if (after != null) {
+                        applyEndless(before, playbackState.value.endlessSync)
+                        _playbackState.update { it.copy(endlessNotSaved = true) }
+                    } else {
+                        _playbackState.update { it.copy(endlessSync = FfiEndlessSync.UNAVAILABLE) }
+                    }
                 }
                 return@withLock null
             }
@@ -456,6 +465,7 @@ class SoulbeetMediaRepository {
     fun clearEndlessSettings() {
         endlessGeneration.incrementAndGet()
         applyEndless(MediaPlaybackUiState().endlessSettings(), FfiEndlessSync.LOADING)
+        _playbackState.update { it.copy(endlessNotSaved = false) }
     }
 
     fun updateEndlessSettings(
