@@ -110,8 +110,9 @@ pub(super) fn FilterLine(pick: PickHandle, filters: Filters) -> Element {
     };
     rsx! {
         div { class: "mb-[16px] flex gap-[8px]",
-            // Its margins and paddings leave room for the focus and for the finger.
-            div { class: "relative min-w-0 flex-1 -mx-[4px] px-[4px] -my-[5px] py-[5px] flex gap-[8px] overflow-x-auto no-scrollbar",
+            // Its margins and paddings leave room for the focus and for the finger, and what gets
+            // the focus stands clear of the fade.
+            div { class: "relative min-w-0 flex-1 -mx-[4px] px-[4px] -my-[5px] py-[5px] flex gap-[8px] overflow-x-auto no-scrollbar fade-right scroll-pr-[40px]",
                 for (id, name) in [all].into_iter().chain(services) {
                     button {
                         key: "{name}",
