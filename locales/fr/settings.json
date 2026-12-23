@@ -757,6 +757,7 @@
   "settings.readiness.action.open_connections": "Ouvrir Connexions",
   "settings.notifications.status_pending": "En attente de votre réponse dans le navigateur…",
   "settings.notifications.status_failed": "Impossible de vérifier les alertes de ce navigateur.",
+  "settings.notifications.turn_on_failed": "Impossible d'activer les alertes dans ce navigateur.",
   "settings.notifications.save_failed": "Impossible d'enregistrer votre choix dans ce navigateur.",
   "settings.tab.advanced": "Avancé",
   "settings.history.title": "Historique d'écoute",

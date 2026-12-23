@@ -757,6 +757,7 @@
   "settings.readiness.action.open_connections": "Verbindungen öffnen",
   "settings.notifications.status_pending": "Warten auf deine Antwort im Browser…",
   "settings.notifications.status_failed": "Die Benachrichtigungen für diesen Browser ließen sich nicht prüfen.",
+  "settings.notifications.turn_on_failed": "Die Benachrichtigungen ließen sich in diesem Browser nicht einschalten.",
   "settings.notifications.save_failed": "Deine Auswahl ließ sich in diesem Browser nicht speichern.",
   "settings.tab.advanced": "Erweitert",
   "settings.history.title": "Hörverlauf",

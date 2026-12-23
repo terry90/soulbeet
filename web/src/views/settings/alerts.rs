@@ -1,7 +1,7 @@
 //! Alerts about shared music in this browser: what the browser and the server say, and the switch.
 
 use dioxus::prelude::*;
-use ui::{AlertState, AlertsWork, BrowserAlertsCard};
+use ui::{AlertState, AlertsWork, BrowserAlertsCard, Translator};
 
 const CONTROL: &str = "shared-alerts-control";
 
@@ -70,7 +70,7 @@ fn Alerts() -> Element {
             let failed = browser::change(auth, t, alerts, answer).await.err();
             // The switch follows what the browser and the server say now, not the press.
             let found = browser::look(auth).await;
-            let failed = failed.and_then(|why| why.still_true(on, found.state));
+            let failed = failed.and_then(|why| why.still_true(on, found.state, found.asks, t));
             browser::keep_focus(|| {
                 trouble.set(failed);
                 known.set(Some(found));
@@ -98,19 +98,25 @@ enum Failure {
     Request(String),
     /// The alerts are off, but this browser could not keep the choice.
     Choice(String),
+    /// The browser could not be signed up, with the code of `push_client.js`.
+    SignUp(String),
 }
 
 #[cfg_attr(not(feature = "web"), allow(dead_code))]
 impl Failure {
     /// Without an answer it may have worked, and a state with words of its own says it better.
-    fn still_true(self, on: bool, now: AlertState) -> Option<String> {
-        match self {
-            Self::Choice(why) => Some(why),
-            Self::Request(why) => {
-                let done = on == (now == AlertState::Active);
-                (now.editable() && !done).then_some(why)
+    fn still_true(self, on: bool, now: AlertState, asks: bool, t: Translator) -> Option<String> {
+        let why = match self {
+            Self::Choice(why) => return Some(why),
+            Self::Request(why) => why,
+            Self::SignUp(_) if asks => t.settings_notifications_permission_not_granted().into(),
+            Self::SignUp(code) if code == "unsupported" => {
+                t.settings_notifications_status_unsupported().into()
             }
-        }
+            Self::SignUp(_) => t.settings_notifications_turn_on_failed().into(),
+        };
+        let done = on == (now == AlertState::Active);
+        (now.editable() && !done).then_some(why)
     }
 }
 
@@ -228,10 +234,7 @@ mod browser {
                 Ok(())
             }
             PushSubscribeResult::Subscribed { .. } => Ok(()),
-            PushSubscribeResult::Failed(_) => {
-                let why = t.settings_notifications_permission_not_granted();
-                Err(Failure::Request(why.to_owned()))
-            }
+            PushSubscribeResult::Failed(code) => Err(Failure::SignUp(code)),
         }
     }
 
@@ -253,31 +256,53 @@ mod browser {
 mod tests {
     use super::*;
 
+    const EN: Translator = Translator(ui::Locale::En);
+
+    #[test]
+    fn a_sign_up_that_failed_tells_its_own_reason() {
+        let said = |code: &str, asks| {
+            Failure::SignUp(code.into()).still_true(true, AlertState::Off, asks, EN)
+        };
+        for (code, asks, words) in [
+            ("aborted", false, "Couldn’t turn on alerts in this browser."),
+            ("unsupported", false, "Not supported in this browser."),
+            ("aborted", true, "Notification permission was not granted."),
+        ] {
+            assert_eq!(said(code, asks).as_deref(), Some(words), "{code} {asks}");
+        }
+        let denied = Failure::SignUp("denied".into());
+        assert_eq!(
+            denied.still_true(true, AlertState::Blocked, false, EN),
+            None,
+            "the state has its own words"
+        );
+    }
+
     #[test]
     fn a_failure_is_told_only_while_it_is_true() {
         let lost = || Failure::Request("no answer".into());
         assert_eq!(
-            lost().still_true(true, AlertState::Off).as_deref(),
+            lost().still_true(true, AlertState::Off, false, EN).as_deref(),
             Some("no answer")
         );
         assert_eq!(
-            lost().still_true(false, AlertState::Active).as_deref(),
+            lost().still_true(false, AlertState::Active, false, EN).as_deref(),
             Some("no answer")
         );
         assert_eq!(
-            lost().still_true(true, AlertState::Active),
+            lost().still_true(true, AlertState::Active, false, EN),
             None,
             "it had worked"
         );
-        assert_eq!(lost().still_true(false, AlertState::Off), None);
+        assert_eq!(lost().still_true(false, AlertState::Off, false, EN), None);
         assert_eq!(
-            lost().still_true(true, AlertState::Blocked),
+            lost().still_true(true, AlertState::Blocked, false, EN),
             None,
             "that says it already"
         );
         let choice = Failure::Choice("not kept".into());
         assert_eq!(
-            choice.still_true(false, AlertState::Off).as_deref(),
+            choice.still_true(false, AlertState::Off, false, EN).as_deref(),
             Some("not kept")
         );
     }
