@@ -801,6 +801,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_list_that_comes_after_the_ten_seconds_ends_the_waiting() {
         let (dom, moves, _) = app();
+        // The clock starts when it is first asked, which can be a moment after this one stood still.
+        monotonic_ms();
+        tokio::time::advance(std::time::Duration::from_secs(1)).await;
         dom.in_scope(ScopeId::ROOT, || moves.ask(to_kitchen("m1")));
         tokio::time::advance(std::time::Duration::from_millis(MOVE_ANSWER_MS)).await;
         dom.in_scope(ScopeId::ROOT, || {

@@ -489,11 +489,12 @@ mod tests {
             let (_, _, html) = bar(state(PlaybackStatus::Error(failure)), true);
             assert_eq!(html.matches(line).count(), 3, "{failure:?}: {html}");
             assert!(!html.contains("role=\"alert\""));
-            // The place of the notice with Undo is empty.
+            // The place of the notice with Undo and the line about another device are empty.
             let said = html
                 .split("role=\"status\"")
                 .skip(1)
-                .filter(|rest| !rest.split_once('>').unwrap().1.starts_with(EMPTY));
+                .map(|rest| rest.split_once('>').unwrap().1)
+                .filter(|says| !says.starts_with(EMPTY) && !says.starts_with("</p>"));
             assert_eq!(said.count(), 1, "said once: {html}");
             match button {
                 Some(name) => {
