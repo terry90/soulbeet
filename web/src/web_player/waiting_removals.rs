@@ -12,20 +12,20 @@ pub(super) fn remember(user_id: &str, item: &PendingDropItem, removal: Removal) 
     update(|waiting| waiting.remember(user_id, item, removal, now_epoch_ms()));
 }
 
-pub(super) fn forget(user_id: &str, item: &PendingDropItem) {
-    update(|waiting| {
-        waiting.forget(user_id, item);
-    });
+/// False if nothing was written down any more.
+pub(super) fn forget(user_id: &str, item: &PendingDropItem) -> bool {
+    update(|waiting| waiting.forget(user_id, item))
 }
 
 pub(super) fn of_listener(user_id: &str) -> (Vec<(PendingDropItem, Removal)>, u32) {
     load().of_listener(user_id, now_epoch_ms())
 }
 
-fn update(change: impl FnOnce(&mut WaitingRemovals)) {
+fn update<T>(change: impl FnOnce(&mut WaitingRemovals) -> T) -> T {
     let mut waiting = load();
-    change(&mut waiting);
+    let changed = change(&mut waiting);
     store(&waiting);
+    changed
 }
 
 #[cfg(feature = "web")]

@@ -3,7 +3,7 @@
 
 use dioxus::logger::tracing::warn;
 use dioxus::prelude::*;
-use futures::future::{select, Either};
+use futures::future::{join_all, select, Either};
 use shared::client::{
     CurationAction, DropAlbumRequest, DropTrackRequest, KeepTrackRequest, RateTrackRequest,
     StarTrackRequest,
@@ -883,22 +883,30 @@ impl WebStudioContext {
             waiting_removals::remember(&user_id, item, *removal);
         }
         self.undo.flush().await;
-        let mut unsent = Vec::new();
-        for (item, removal) in waiting_removals::of_listener(&user_id).0 {
-            if removal == Removal::Delete {
-                // It may have arrived without an answer. Without a word from the server it stays
-                // written down for this listener.
-                let asked = Box::pin(server_still_has(auth, &item.song_id));
-                match select(asked, Box::pin(ui::sleep_ms(1_000))).await {
-                    Either::Left((Some(true), _)) => {}
-                    Either::Left((Some(false), _)) => {
-                        waiting_removals::forget(&user_id, &item);
-                        continue;
+        // A deletion may have arrived without an answer. All are asked about in the same second, and
+        // without a word from the server the note stays for this listener.
+        let asked = waiting_removals::of_listener(&user_id).0.into_iter().map(|(item, removal)| async move {
+            let there = match removal {
+                Removal::Delete => {
+                    let asked = Box::pin(server_still_has(auth, &item.song_id));
+                    match select(asked, Box::pin(ui::sleep_ms(1_000))).await {
+                        Either::Left((there, _)) => there,
+                        Either::Right(_) => None,
                     }
-                    _ => continue,
                 }
+                _ => Some(true),
+            };
+            (item, removal, there)
+        });
+        let mut unsent = Vec::new();
+        for (item, removal, there) in join_all(asked).await {
+            match there {
+                Some(true) => unsent.push((item, removal)),
+                Some(false) => {
+                    waiting_removals::forget(&user_id, &item);
+                }
+                None => {}
             }
-            unsent.push((item, removal));
         }
         // Offline sign-out never blocks, hence the short timeout.
         crate::push_bridge::best_effort_unregister_push_on_server(1500).await;
@@ -912,9 +920,7 @@ impl WebStudioContext {
             }
             return ended;
         }
-        for (item, _) in &unsent {
-            waiting_removals::forget(&user_id, item);
-        }
+        unsent.retain(|(item, _)| waiting_removals::forget(&user_id, item));
         self.pending_drops.set(Default::default());
         crate::push_bridge::unsubscribe_local_best_effort();
         super::clear_persisted_web_session();
@@ -964,10 +970,13 @@ impl WebStudioContext {
                 _ => Some(true),
             };
             let Some(there) = there else { continue };
-            waiting_removals::forget(&user_id, &item);
+            // Another tab may have asked as well. The one that takes the note away says it.
+            let is_mine = waiting_removals::forget(&user_id, &item);
             if there {
                 self.unhide_song(&item, removal);
-                lost.push((item, removal));
+                if is_mine {
+                    lost.push((item, removal));
+                }
             } else {
                 self.pending_drops.write().show(&item);
             }
