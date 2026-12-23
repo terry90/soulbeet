@@ -7032,12 +7032,12 @@
       --strip: 20px;
     }
     @supports (animation-timeline: scroll()) {
-      --fade-top: 0px;
+      --fade-top: min(var(--scrolled), 1.5rem);
       margin-top: var(--strip);
       padding-top: 0;
-      animation: fade-bottom linear both, fade-top linear both;
+      animation: fade-bottom linear both, scrolled linear both;
       animation-timeline: scroll(self), scroll(self);
-      animation-range: calc(100% - 2.5rem) 100%, 0px 1.5rem;
+      animation-range: calc(100% - 2.5rem) 100%, 0px 100000px;
     }
   }
   .fade-above::before {
@@ -7521,6 +7521,11 @@ body {
   inherits: false;
   initial-value: 0px;
 }
+@property --scrolled {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
 @keyframes fade-bottom {
   from {
     --fade-bottom: 2.5rem;
@@ -7529,12 +7534,12 @@ body {
     --fade-bottom: 0px;
   }
 }
-@keyframes fade-top {
+@keyframes scrolled {
   from {
-    --fade-top: 0px;
+    --scrolled: 0px;
   }
   to {
-    --fade-top: 1.5rem;
+    --scrolled: 100000px;
   }
 }
 @keyframes fade-above {
@@ -7954,6 +7959,7 @@ body {
       --tw-content: "";
       --fade-bottom: 0px;
       --fade-top: 0px;
+      --scrolled: 0px;
     }
   }
 }

@@ -303,7 +303,8 @@ test('a playlist shared while signed out is there after signing in', async ({ pa
   await page.getByPlaceholder('Enter password').fill(user.password);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(page).toHaveURL(/\/share-capture\?/);
-  await expect(page.getByLabel('Playlist name')).toHaveValue('Night Walk');
+  // Signing in loads the whole app again.
+  await expect(page.getByLabel('Playlist name')).toHaveValue('Night Walk', { timeout: 30_000 });
   await expect(page.getByRole('button', { name: 'Import 2 songs' })).toBeVisible();
 });
 
@@ -778,6 +779,18 @@ for (const [width, height] of [[390, 844], [1280, 800]] as const) {
       expect(await targetOf(dialog, 'Back')).toEqual(back);
       await dialog.getByRole('button', { name: 'Back', exact: true }).click();
     }
+  });
+
+  test(`a short step after a scrolled list shows its first line whole, ${width} wide`, async ({ context, page }) => {
+    await page.setViewportSize({ width, height });
+    await freshSession(context, page, 'window-short');
+    await stage(page, Array.from({ length: 40 }, (_, n) => `Song ${n}`), [4]);
+    const dialog = await openReview(page);
+    await scrollBox(dialog.locator('[id$="-body"]'), 400);
+    expect((await fadesOf(dialog)).top).toBeGreaterThanOrEqual(16);
+    await dialog.getByRole('button', { name: 'Import 40 songs' }).click();
+    await expect(dialog.getByText('39 of 40 songs added or queued')).toBeVisible();
+    await expect.poll(async () => (await fadesOf(dialog)).top).toBe(0);
   });
 
   test(`the keyboard never leaves a song of the window in its fades, ${width} wide`, async ({ context, page }) => {

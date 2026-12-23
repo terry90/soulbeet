@@ -253,12 +253,13 @@
         }
 
         @supports (animation-timeline: scroll()) {
-            --fade-top: 0px;
+            --fade-top: min(var(--scrolled), 1.5rem);
             margin-top: var(--strip);
             padding-top: 0;
-            animation: fade-bottom linear both, fade-top linear both;
+            /* A range that ends keeps its fade once the list no longer scrolls. */
+            animation: fade-bottom linear both, scrolled linear both;
             animation-timeline: scroll(self), scroll(self);
-            animation-range: calc(100% - 2.5rem) 100%, 0px 1.5rem;
+            animation-range: calc(100% - 2.5rem) 100%, 0px 100000px;
         }
     }
 
@@ -866,14 +867,20 @@ body {
     initial-value: 0px;
 }
 
+@property --scrolled {
+    syntax: "<length>";
+    inherits: false;
+    initial-value: 0px;
+}
+
 @keyframes fade-bottom {
     from { --fade-bottom: 2.5rem; }
     to { --fade-bottom: 0px; }
 }
 
-@keyframes fade-top {
-    from { --fade-top: 0px; }
-    to { --fade-top: 1.5rem; }
+@keyframes scrolled {
+    from { --scrolled: 0px; }
+    to { --scrolled: 100000px; }
 }
 
 @keyframes fade-above {
