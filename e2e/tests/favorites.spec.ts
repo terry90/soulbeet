@@ -481,21 +481,38 @@ test('Undo puts a favorite back where it was, and the server never hears of it',
   await expect(rows(page)).toHaveCount(3);
 });
 
-test('the notice of a long title shows two whole lines at 320 px', async ({ context, page }) => {
-  await page.setViewportSize({ width: 320, height: 568 });
-  await signIn(context, page, { title: 'The Long Way Home Through Every Town Between the Two Rivers' });
-  await visit(page, '/library?tab=starred');
-  await button(page, /^Remove .* 0 from favorites$/).click();
-  await expect(undo(page)).toBeVisible();
-  const words = page.locator('p[title^="Removed"]');
-  const lines = await words.evaluate((e) => {
-    const range = document.createRange();
-    range.selectNodeContents(e);
-    const box = e.getBoundingClientRect();
-    return new Set(Array.from(range.getClientRects()).filter((line) => line.top < box.bottom - 1).map((line) => Math.round(line.top))).size;
+for (const [language, title, heartOff] of [
+  ['English', 'The Long Way Home Through Every Town Between the Two Rivers', /^Remove .* 0 from favorites$/],
+  ['Deutsch', 'Sonnenuntergang', / 0 aus Favoriten entfernen$/],
+] as const) {
+  test(`the notice names the song in two whole lines at 320 px, ${language}`, async ({ context, page }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await signIn(context, page, { title });
+    if (language !== 'English') {
+      await visit(page, '/settings');
+      await page.getByRole('combobox', { name: 'Display language' }).click();
+      await page.getByRole('option', { name: new RegExp(language) }).click();
+      await expect(page.locator('html')).toHaveAttribute('lang', 'de');
+    }
+    await visit(page, '/library?tab=starred');
+    await button(page, heartOff).click();
+    const words = page.locator('p:has(+ [data-undo])');
+    await expect(words).toContainText(title);
+    const seen = await words.evaluate((e, first) => {
+      const text = e.firstChild as Text;
+      const bottom = e.getBoundingClientRect().bottom + 1;
+      const lines = (from: number, to: number) => {
+        const range = document.createRange();
+        range.setStart(text, from);
+        range.setEnd(text, to);
+        return Array.from(range.getClientRects()).filter((line) => line.bottom <= bottom).map((line) => Math.round(line.top));
+      };
+      const at = text.data.indexOf(first);
+      return { lines: new Set(lines(0, text.length)).size, title: lines(at, at + first.length).length };
+    }, title.split(' ')[0]!);
+    expect(seen).toEqual({ lines: 2, title: 1 });
   });
-  expect(lines).toBe(2);
-});
+}
 
 test('with the keyboard the focus goes to the next heart, past a song that has none', async ({ context, page }) => {
   await signIn(context, page, { count: 6 });
