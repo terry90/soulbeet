@@ -1613,7 +1613,7 @@ mod tests {
         let cards = transfer_cards([&row]);
         assert_eq!(cards[0].artist, "AC DC");
         assert_eq!(cards[0].title, "Night Prowler");
-        assert_eq!(history_items(&cards), [row.item.clone()]);
+        assert_eq!(history_items(&cards), std::slice::from_ref(&row.item));
 
         let not_listed = JobDiagnostics {
             failure: Some(failure()),

@@ -83,6 +83,7 @@ impl AcquireTrackState {
     }
 
     /// Whether the server may still tell more about it.
+    #[cfg(any(feature = "web", test))]
     pub(super) fn is_awaited(&self) -> bool {
         self.badge.is_in_flight() || self.is_unconfirmed
     }
