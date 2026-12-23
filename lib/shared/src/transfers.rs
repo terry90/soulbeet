@@ -575,8 +575,10 @@ impl TransferCard {
                 };
                 self.counts().into_iter().chain(why_not).collect()
             }
+            // The reason is about the one song that failed already.
             TransferSection::Failed => (self.problem().map(TransferNote::Problem).into_iter())
                 .chain(self.counts())
+                .filter(|note| *note != TransferNote::FailedSongs(1))
                 .collect(),
             TransferSection::InProgress => vec![self.progress_note()],
             TransferSection::Completed if self.ending().is_none() => self.counts(),
@@ -1188,7 +1190,25 @@ mod tests {
             [
                 TransferNote::Problem(TransferProblem::SourceOffline),
                 TransferNote::AlreadyIn(1),
-                TransferNote::FailedSongs(1)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_album_counts_its_failed_songs_once_there_are_more_than_the_reason_is_about() {
+        let failed = |name: &str| track(name, State::Failed("timed out".into()));
+        let coming = track("9.flac", State::InProgress);
+        let reason = TransferNote::Problem(TransferProblem::DownloadFailed);
+        assert_eq!(
+            card(&[failed("1.flac"), coming.clone()]).notes(),
+            [reason, TransferNote::StillDownloading(1)]
+        );
+        assert_eq!(
+            card(&[failed("1.flac"), failed("2.flac"), coming]).notes(),
+            [
+                reason,
+                TransferNote::StillDownloading(1),
+                TransferNote::FailedSongs(2)
             ]
         );
     }

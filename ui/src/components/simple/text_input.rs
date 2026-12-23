@@ -26,7 +26,7 @@ impl FieldLook {
             FieldLook::Form => FIELD_CLASS,
             FieldLook::Compact => "w-full min-h-[36px] h-[36px] px-3 rounded-[8px] bg-beet-surface border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-sm text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors",
             FieldLook::Login => "w-full min-h-[44px] h-[44px] px-[13px] rounded-[8px] bg-beet-surface border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-[14px] text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors",
-            FieldLook::Card => "w-full min-h-[44px] h-[44px] px-[12px] rounded-[8px] bg-beet-canvas border border-beet-border-default focus:border-beet-leaf-solid focus:outline-none text-[14px] text-beet-text-primary read-only:cursor-wait transition-colors",
+            FieldLook::Card => "w-full min-h-[44px] h-[44px] px-[12px] rounded-[8px] bg-beet-canvas border border-beet-border-default focus:border-beet-leaf-solid focus:outline-hidden focus-visible:shadow-none text-[14px] text-beet-text-primary read-only:cursor-wait transition-colors",
             FieldLook::Bar => "flex-1 min-w-0 h-[44px] p-0 bg-transparent border-0 rounded-none outline-none appearance-none text-sm text-beet-text-primary placeholder:text-beet-text-tertiary [&::-webkit-search-cancel-button]:hidden",
         }
     }

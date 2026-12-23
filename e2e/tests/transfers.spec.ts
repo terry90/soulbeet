@@ -371,6 +371,15 @@ for (const width of [390, 1280]) {
     const send = (await card.getByRole('button', { name: 'Import with this link' }).boundingBox())!;
     expect(label.y - under(row!)).toBeCloseTo(4, 0);
     expect(next!.y - under(send)).toBeCloseTo(16, 0);
+
+    // The border of the field alone says where the keyboard is.
+    await field.focus();
+    const frame = await field.evaluate((field) => {
+      const { boxShadow, outlineStyle, borderTopWidth } = getComputedStyle(field);
+      const drawn = boxShadow.replace(/\w+\([^)]*\)/g, '').match(/[1-9]\d*px/g);
+      return { drawn, outlineStyle, borderTopWidth };
+    });
+    expect(frame).toEqual({ drawn: null, outlineStyle: 'none', borderTopWidth: '1px' });
   });
 
   test(`a song that goes on to its next state moves nothing at ${width} px`, async ({ context, page }) => {

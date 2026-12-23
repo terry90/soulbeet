@@ -439,11 +439,7 @@ mod tests {
             (undecided, vec!["2 still downloading"]),
             (
                 failed,
-                vec![
-                    "The download did not finish",
-                    "2 still downloading",
-                    "1 failed",
-                ],
+                vec!["The download did not finish", "2 still downloading"],
             ),
         ] {
             let rows = [

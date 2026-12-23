@@ -2209,7 +2209,7 @@ mod tests {
         ]);
         let page = html(&dom);
         assert!(
-            page.contains(">The download did not finish ·</span> <span class=\"inline-block\">2 still downloading ·</span> <span class=\"inline-block\">1 failed<"),
+            page.contains(">The download did not finish ·</span> <span class=\"inline-block\">2 still downloading<"),
             "{page}"
         );
         crate::click(&mut dom, clicks[1]);
