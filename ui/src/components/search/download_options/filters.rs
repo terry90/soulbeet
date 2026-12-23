@@ -5,6 +5,7 @@ use shared::source_pick::{Filters, SourceSort};
 use soulbeet_i18n::use_i18n;
 
 use super::controller::PickHandle;
+use super::focus;
 use super::words::sort_name;
 use crate::{
     use_close_menu, IconCheck, IconChevronDown, IconSlidersHorizontal, MenuTriggerRef, StudioMenu,
@@ -110,9 +111,11 @@ pub(super) fn FilterLine(pick: PickHandle, filters: Filters) -> Element {
     };
     rsx! {
         div { class: "mb-[16px] flex gap-[8px]",
-            // Its margins and paddings leave room for the focus and for the finger, and what gets
-            // the focus stands clear of the fade.
-            div { class: "relative min-w-0 flex-1 -mx-[4px] px-[4px] -my-[5px] py-[5px] flex gap-[8px] overflow-x-auto no-scrollbar fade-right scroll-pr-[40px]",
+            // Its margins and paddings leave room for the focus and for the finger.
+            div {
+                class: "relative min-w-0 flex-1 -mx-[4px] px-[4px] -my-[5px] py-[5px] flex gap-[8px] overflow-x-auto no-scrollbar fade-right",
+                "data-services": "",
+                onmounted: |_| focus::watch_services(),
                 for (id, name) in [all].into_iter().chain(services) {
                     button {
                         key: "{name}",

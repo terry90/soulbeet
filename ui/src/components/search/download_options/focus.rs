@@ -22,6 +22,9 @@ fn focus_on(find: String, else_on: &str) {
     ));
 }
 
+/// The room for the focus before the first service, and the fade over the last one in sight.
+const SERVICES_ROOM_PX: u32 = 4;
+const SERVICES_FADE_PX: u32 = 40;
 const NAME: &str = "((at) => at.getAttribute('aria-label') || at.textContent.trim())";
 const OPENER: &str = "window.soulbeetPickOpener";
 const PRESSED: &str = "window.soulbeetPressed";
@@ -50,6 +53,43 @@ pub(super) fn watch_presses() {
             document.addEventListener('click', (press) => {{ \
                 {PRESSED} = press.target.closest?.('button') ?? null; \
             }}, true); \
+        }}"
+    ));
+}
+
+/// The service with the focus and the chosen one are whole and clear of the fade, and a wheel
+/// brings the rest of the row into sight. The chosen one is known once the row is drawn.
+pub(super) fn watch_services() {
+    document::eval(&format!(
+        "for (const row of document.querySelectorAll('[data-services]')) {{ \
+            if (row.isWatched) continue; \
+            row.isWatched = true; \
+            const show = (service) => {{ \
+                const [at, all] = [service.getBoundingClientRect(), row.getBoundingClientRect()]; \
+                const before = at.left - all.left - {SERVICES_ROOM_PX}; \
+                const beyond = at.right - all.right + {SERVICES_FADE_PX}; \
+                if (before < 0) row.scrollLeft += before; \
+                else if (beyond > 0) row.scrollLeft += Math.min(before, beyond); \
+            }}; \
+            const chosen = row.querySelector('[aria-pressed=true]'); \
+            if (chosen) show(chosen); \
+            row.addEventListener('click', (press) => {{ \
+                const service = press.target.closest('button'); \
+                if (service) show(service); \
+            }}); \
+            row.addEventListener('focusin', (focus) => {{ \
+                if (focus.target.matches(':focus-visible')) show(focus.target); \
+            }}); \
+            row.addEventListener('wheel', (wheel) => {{ \
+                const {{ deltaX, deltaY, deltaMode }} = wheel; \
+                if (wheel.ctrlKey || Math.abs(deltaX) >= Math.abs(deltaY)) return; \
+                const by = deltaY * [1, 16, row.clientWidth][deltaMode]; \
+                const last = row.scrollWidth - row.clientWidth; \
+                const to = Math.min(Math.max(row.scrollLeft + by, 0), last); \
+                if (Math.abs(to - row.scrollLeft) < 1) return; \
+                wheel.preventDefault(); \
+                row.scrollLeft = to; \
+            }}, {{ passive: false }}); \
         }}"
     ));
 }

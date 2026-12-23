@@ -494,6 +494,77 @@ for (const locale of ['de', 'ru']) {
   });
 }
 
+test.describe('five services in de', () => {
+  test.use({ locale: 'de' });
+
+  /** How much of `service` the row cuts off or fades, in pixels. */
+  const hidden = (service: Locator): Promise<number> =>
+    service.evaluate((at) => {
+      const row = at.parentElement!;
+      const [box, all] = [at.getBoundingClientRect(), row.getBoundingClientRect()];
+      const more = row.scrollWidth - row.clientWidth - row.scrollLeft;
+      const fade = Math.min(Math.max(more, 0), 40);
+      return Math.round(Math.max(all.left - box.left, box.right - all.right + fade, 0));
+    });
+
+  for (const width of [768, 1280]) {
+    test(`are all in reach of the keyboard and the wheel at ${width}`, async ({
+      context,
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 700 });
+      await freshSession(context, page, `options-five-${width}`);
+      const ids = ['airdcpp', 'archive', 'ytdlp', 'slskd', 'gdstudio'];
+      await answerSearch(page, new Map(ids.map((id, nth) => [id, { score: 0.5 + nth / 10 }])));
+      await page.goto(`/search?q=${encodeURIComponent(glassAtlas.title)}&tab=albums`);
+      const album = page.locator('li').filter({ hasText: glassAtlas.title }).first();
+      const way = album.getByRole('button', {
+        name: words('de')['search.download_options']!,
+      });
+      await way.click({ timeout: 45_000 });
+      await expect(page.getByTestId('source')).toHaveCount(5);
+      const services = page.getByTestId('download-options').locator('button[aria-pressed]');
+      await expect(services).toHaveCount(6);
+
+      await services.first().focus();
+      for (const key of ['Tab', 'Shift+Tab']) {
+        for (let nth = 0; nth < 5; nth += 1) {
+          await page.keyboard.press(key);
+          const at = page.locator('button[aria-pressed]:focus');
+          await expect.poll(() => hidden(at), `${key} ${nth + 1}`).toBe(0);
+        }
+      }
+
+      const row = services.first().locator('..');
+      const left = () => row.evaluate((at) => at.scrollLeft);
+      const end = await row.evaluate((at) => at.scrollWidth - at.clientWidth);
+      const song = page.getByTestId('source').last();
+      const top = async () => (await song.boundingBox())!.y;
+      await services.nth(1).hover();
+      const before = await top();
+      expect(end).toBeGreaterThan(0);
+      while ((await left()) < end - 1) {
+        expect(await top()).toBe(before);
+        const at = await left();
+        await page.mouse.wheel(0, 60);
+        await expect.poll(left).toBeGreaterThan(at);
+      }
+      expect(await hidden(services.last())).toBe(0);
+      await page.mouse.wheel(0, 60);
+      await expect.poll(top).toBeLessThan(before);
+
+      await services.last().click();
+      await expect(page.getByTestId('source')).toHaveCount(1);
+      await letDoubleTapPass(page);
+      await page.getByRole('button', { name: words('de')['modal.back']!, exact: true }).click();
+      await expect(page.getByTestId('download-options')).toHaveCount(0);
+      await way.click();
+      await expect(services.last()).toHaveAttribute('aria-pressed', 'true');
+      await expect.poll(() => hidden(services.last())).toBe(0);
+    });
+  }
+});
+
 /** Sends the missing song from another source. Its answer waits. */
 async function sendElsewhere(page: Page, answer: Answer): Promise<() => void> {
   const { until, open } = gate();
