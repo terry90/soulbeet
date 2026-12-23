@@ -1127,7 +1127,7 @@ class AcquireAndSyncLifecycleTest {
 
         tell("req-1", FfiAcquireAndPlayStage.Ready(null, null, isLossy = false, alreadyOwned = true, backendId = null))
         assertNull(shown())
-        assertEquals("Added \"${song.title}\" to your library", vm.uiState.value.notice?.message)
+        assertEquals("Added ${song.title} to your library", vm.uiState.value.notice?.message)
 
         assertEquals("req-2", ask().first())
         breakOff("job-2")
@@ -1178,6 +1178,18 @@ class AcquireAndSyncLifecycleTest {
                 .body(started.toResponseBody("application/json".toMediaType())).build()
         }
         return SoulbeetApiClient(OkHttpClient.Builder().addInterceptor(server).build())
+    }
+
+    /** Every request has its own number and time. */
+    private fun TrackAcquireState.withoutItsRequest(): TrackAcquireState {
+        fun TrackAcquireState.InFlight.bare() = copy(requestId = null, jobId = null, startedAtMs = 0L)
+        return when (this) {
+            is TrackAcquireState.InFlight -> bare()
+            is TrackAcquireState.NeedsManualChoice -> copy(request = request.bare())
+            is TrackAcquireState.NeedsAttention -> copy(request = request.bare())
+            is TrackAcquireState.Failed -> copy(request = request.bare())
+            is TrackAcquireState.InLibrary -> this
+        }
     }
 
     @Test
@@ -1245,7 +1257,7 @@ class AcquireAndSyncLifecycleTest {
             tell(end)
             val state = vm.uiState.value
             return listOf(
-                running != null, isItsOwn, state.trackAcquireStates[key], state.notice?.message,
+                running != null, isItsOwn, state.trackAcquireStates[key]?.withoutItsRequest(), state.notice?.message,
                 state.playbackOrigin, vm.sourcePicks.shown.value != null,
             )
         }
@@ -1275,13 +1287,12 @@ class AcquireAndSyncLifecycleTest {
             val withoutRow = press(end) { vm.updateUiStateForTest { it.copy(trackAcquireStates = emptyMap()) } }
             assertEquals("$end without a row", first, withoutRow)
         }
-        val added = "Added \"${song.title}\" to your library"
         val inLibrary = TrackAcquireState.InLibrary("song-1")
-        assertEquals(listOf(inLibrary, added, PlaybackOrigin.NonMix, false), press(ready, attempts[0]).drop(2))
+        assertEquals(listOf(inLibrary, "Playing ${song.title}", PlaybackOrigin.NonMix, false), press(ready, attempts[0]).drop(2))
         assertEquals("its sources open", true, press(choice, attempts[0]).last())
 
         // An end that came before the answer of the server is the end.
-        val timeOut = "Timed out waiting for a source. Try again."
+        val timeOut = "The source took too long"
         val early = press(FfiAcquireAndPlayStage.Unconfirmed) { tell(timedOut) }
         assertEquals(listOf(false, false), early.take(2))
         assertEquals(timeOut, (early[2] as TrackAcquireState.Failed).message)

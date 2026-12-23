@@ -8655,7 +8655,8 @@ class MainViewModel @JvmOverloads constructor(
                             batchId = outcome.batchId,
                             jobId = outcome.jobId,
                         )
-                        if (reqId.isEmpty() || reqId !in heardEnds) {
+                        // Its end can come before this answer.
+                        if (reqId !in heardEnds) {
                             if (reqId.isNotEmpty()) {
                                 acquireRequests[reqId] = key to started
                                 outcome.jobId?.let { job ->
@@ -8734,9 +8735,13 @@ class MainViewModel @JvmOverloads constructor(
         val reqId = event.requestId.trim()
         val known = acquireRequests[reqId]
         val key = known?.first ?: resolveAcquireEventKey(currentStates, event).key
-        // The end of an earlier request says nothing about the one its row waits for now.
-        val asked = (currentStates[key] as? TrackAcquireState.InFlight)
-            ?.takeIf { it.requestId.isNullOrBlank() || it.requestId == reqId } ?: known?.second
+        val waiting = currentStates[key] as? TrackAcquireState.InFlight
+        val asked = when {
+            waiting == null -> known?.second
+            waiting.requestId == reqId || known == null && waiting.requestId.isNullOrBlank() -> waiting
+            // The end of an earlier request says nothing about the one its row waits for now.
+            else -> null
+        }
 
         // Events initiated on another device must never hijack Android playback, pop up the
         // manual source picker, or show unrelated failure notices. On Ready, silently sync
@@ -10673,9 +10678,8 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     private fun clearOrphanedInFlightStatesAfterRestart() {
-        acquireRequests.clear()
-        givesUp.values.forEach { it.cancel() }
-        givesUp.clear()
+        // The core still asks what became of a job.
+        acquireRequests.values.removeIf { (_, asked) -> asked.jobId == null }
         pendingAutoDownloadEvents.clear()
         _uiState.update { state ->
             val snap = state.transferSnapshot
