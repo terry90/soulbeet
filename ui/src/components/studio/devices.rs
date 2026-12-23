@@ -131,7 +131,6 @@ impl Places {
     }
 
     /// `asked_here`: this device is in the card and needs a row for its question.
-
     fn rows(
         &self,
         names: &DeviceNames,
