@@ -13,6 +13,7 @@
 //!    allowing clients to animate the `seam-light` sweep and start streaming immediately.
 //! 5. Records indexed downloads and applies the listener's automatic upgrade preference.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -31,7 +32,7 @@ use tracing::{info, warn};
 
 use crate::auth::UserCtx;
 use crate::core::acquire::{
-    backend_of, enqueue_and_watch, numbered, prepare_target, Acquisition, NewBatch,
+    backend_of, enqueue_and_watch_with_policy, numbered, prepare_target, Acquisition, NewBatch,
     AUTO_SELECT_SCORE_THRESHOLD,
 };
 use crate::core::archival::record_and_maybe_auto_upgrade_in;
@@ -372,6 +373,7 @@ async fn try_enqueue_picked(
     alternates: Vec<DownloadableGroup>,
     all_backends: &[Searched],
     lossy_only_ids: &[String],
+    lossy_fallback: LossyFallback,
 ) -> EnqueueAttempt {
     let user = ctx.id();
     let picked_quality = picked.quality.clone();
@@ -445,7 +447,16 @@ async fn try_enqueue_picked(
         max_sources: MAX_SOURCES_PER_TRACK,
     };
 
-    let enqueued = enqueue_and_watch(ledger, ctx, Arc::clone(backend), fresh, acquisition).await;
+    let enqueued = enqueue_and_watch_with_policy(
+        ledger,
+        ctx,
+        Arc::clone(backend),
+        fresh,
+        acquisition,
+        HashMap::new(),
+        lossy_fallback,
+    )
+    .await;
     match &enqueued {
         Ok(results) if results.iter().any(|d| d.status == EnqueueStatus::Enqueued) => {
             info!(
@@ -616,6 +627,7 @@ async fn run_acquire_and_play_pipeline(
         all_groups,
         &all_backends,
         &lossy_only_ids,
+        lossy_fallback,
     )
     .await
     {
@@ -809,6 +821,7 @@ async fn run_acquire_and_play_pipeline(
                 fb_groups,
                 &all_backends,
                 &lossy_only_ids,
+                lossy_fallback,
             )
             .await
             {
@@ -2710,5 +2723,84 @@ mod tests {
             fast_stub.requests().is_empty(),
             "LossyOnly backend must not be auto-enqueued when Ask + prefer_fast=false"
         );
+    }
+
+    #[tokio::test]
+    async fn a_song_moves_on_to_a_lossy_source_only_where_the_listener_allows_it() {
+        let db = test_db::migrated().await;
+        let ledger = Ledger::start(db.clone());
+        for (lossy_fallback, user, sources) in [
+            (Some(LossyFallback::Auto), "allows-it", 2),
+            (Some(LossyFallback::Never), "forbids-it", 1),
+            (None, "chose-nothing", 1),
+        ] {
+            let (ctx, _folder, _dir) = seed_user(&db, user).await;
+            if lossy_fallback.is_some() {
+                let settings = crate::models::user_settings::UpdateUserSettings {
+                    lossy_fallback,
+                    ..Default::default()
+                };
+                UserSettings::upsert_in(&db, &ctx.user_id, settings)
+                    .await
+                    .unwrap();
+            }
+            let tx = get_or_create_user_channel(&ctx.id()).await;
+            let mut rx = tx.subscribe();
+
+            // Every source refuses the song, so each one that is asked counts.
+            let stub = StubBackend::new(vec![]);
+            let wake_up =
+                |peer: &str, file: &str| item_on(DEFAULT_DOWNLOAD_BACKEND, peer, "Wake Up", file);
+            let flac = wake_up("peer_flac", "wake.flac");
+            let mut mp3 = wake_up("peer_mp3", "wake.mp3");
+            mp3.quality = "320kbps MP3".into();
+            mp3.facts.extension = Some("mp3".into());
+            mp3.facts.bitrate_kbps = Some(320);
+            let found = vec![
+                group("peer_flac", vec![flac], 0.95),
+                group("peer_mp3", vec![mp3], 0.9),
+            ];
+            stub.script_polls(vec![Ok(search_result(
+                "search",
+                SearchState::Completed,
+                found,
+            ))]);
+            let backends = StubBackends::default().with(DEFAULT_DOWNLOAD_BACKEND, stub.clone());
+
+            let resp = acquire_and_play_in(
+                &db,
+                &ledger,
+                Arc::new(StubNavidrome(None)),
+                &backends,
+                &[&shared::backends::SLSKD],
+                None,
+                &ctx,
+                AcquireAndPlayRequest {
+                    artist: "Kowloon".into(),
+                    title: "Wake Up".into(),
+                    album: None,
+                    recording_mbid: None,
+                    release_mbid: None,
+                    duration_s: None,
+                    prefer_fast: false,
+                },
+            )
+            .await
+            .unwrap();
+            let ends = async {
+                loop {
+                    if let Ok(DownloadEvent::AcquireAndPlay(event)) = rx.recv().await {
+                        let is_over = matches!(event.stage, AcquireAndPlayStage::Failed { .. });
+                        if event.request_id == resp.request_id && is_over {
+                            return;
+                        }
+                    }
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(10), ends)
+                .await
+                .expect("every source refused");
+            assert_eq!(stub.requests().len(), sources, "{lossy_fallback:?}");
+        }
     }
 }
