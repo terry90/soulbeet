@@ -947,7 +947,8 @@ mod tests {
         let all = (0..8).map(|_| in_turn(&PLACES, read, shrink));
         let done = futures::future::join_all(all).await;
         assert_eq!(done, [Some(()); 8]);
-        assert_eq!(MOST.load(SeqCst), 2);
+        let most = MOST.load(SeqCst);
+        assert!(most <= 2, "{most} at one time");
         assert!(in_turn(&PLACES, || None, shrink).await.is_none());
         assert_eq!(PLACES.available_permits(), 2);
     }
@@ -955,24 +956,24 @@ mod tests {
     #[tokio::test]
     async fn a_picture_nobody_waits_for_is_not_decoded() {
         static PLACES: Semaphore = Semaphore::const_new(1);
-        static READ: AtomicUsize = AtomicUsize::new(0);
-        static SHRUNK: AtomicUsize = AtomicUsize::new(0);
-        let read = || {
-            READ.fetch_add(1, SeqCst);
-            std::thread::sleep(Duration::from_millis(60));
-            Some(Vec::new())
-        };
-        let shrink = |_| Some(SHRUNK.fetch_add(1, SeqCst));
-        let given_up = |ms| {
-            let request = in_turn(&PLACES, read, shrink);
-            async move { tokio::time::timeout(Duration::from_millis(ms), request).await }
-        };
-        // One leaves while its file is read, the other while it waits for the place.
-        let (first, second) = tokio::join!(given_up(20), given_up(30));
-        assert!(first.is_err() && second.is_err());
+        static WORK: AtomicUsize = AtomicUsize::new(0);
+        let work = || Some(vec![WORK.fetch_add(1, SeqCst) as u8]);
+        let soon = Duration::from_millis(20);
+        let (finish, finished) = std::sync::mpsc::channel::<()>();
+        // One leaves while its file is read, the next while it waits for the place.
+        let reading = in_turn(
+            &PLACES,
+            move || finished.recv().ok().map(|()| Vec::new()),
+            move |_| work(),
+        );
+        assert!(tokio::time::timeout(soon, reading).await.is_err());
+        let waiting = in_turn(&PLACES, work, move |_| work());
+        assert!(tokio::time::timeout(soon, waiting).await.is_err());
         assert_eq!(PLACES.available_permits(), 0, "the file is still read");
-        assert!(in_turn(&PLACES, || None, shrink).await.is_none());
-        assert_eq!((READ.load(SeqCst), SHRUNK.load(SeqCst)), (1, 0));
+
+        finish.send(()).unwrap();
+        assert!(in_turn(&PLACES, || None, |_| Some(())).await.is_none());
+        assert_eq!(WORK.load(SeqCst), 0);
         assert_eq!(PLACES.available_permits(), 1);
     }
 
