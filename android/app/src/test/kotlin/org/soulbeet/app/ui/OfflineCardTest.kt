@@ -103,6 +103,7 @@ class OfflineCardTest {
                 }
             }
         }
+        val broken = mutableListOf<String>()
         for (tag in listOf("en", "de", "es", "fr", "ru")) {
             for (scale in listOf(1f, 1.5f, 2f)) {
                 for (wide in listOf(288, 358)) {
@@ -119,12 +120,14 @@ class OfflineCardTest {
                         on = saved
                         change = step
                         compose.waitForIdle()
+                        broken += compose.brokenWords().map { "$tag $scale $wide $it" }
                         compose.onNodeWithTag("card").getUnclippedBoundsInRoot().let { it.bottom - it.top }
                     }
                     assertEquals("$tag $scale $wide", 1, heights.distinct().size)
                 }
             }
         }
+        assertEquals(emptyList<String>(), broken.distinct())
     }
 
     @Test
