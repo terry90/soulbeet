@@ -67,6 +67,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
@@ -184,6 +185,7 @@ private fun Page(
     BackHandler(enabled = isOther, onBack = leaveOther)
     val sources = rememberSourceList()
     val otherSources = key(isOther) { rememberSourceList() }
+    val list = if (isOther) otherSources else sources
 
     val title = remember { FocusRequester() }
     val result = remember { FocusRequester() }
@@ -218,15 +220,15 @@ private fun Page(
     PageLayout(
         Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
         above = if (isLow) 16.dp else 56.dp,
-        list = if (isOther) otherSources else sources,
-        head = { Head(view, pick, title, onBack) },
+        list = list,
+        head = { Head(view, pick, title, onBack, onFocus = list::showHead) },
         words = { if (hasBar) BarWords(view, held, result) },
         buttons = {
             if (hasBar) {
                 BarButtons(view, pick, isHeld = held != null, onCancel = leaveOther, onViewTransfers = onViewTransfers)
             }
         },
-    ) { list ->
+    ) {
         LazyColumn(
             state = list.state,
             contentPadding = PaddingValues(start = PageSide, end = PageSide, bottom = 16.dp),
@@ -312,11 +314,15 @@ private class SourceList(val state: LazyListState, val headRoom: MutableIntState
         if (first > 0) state.requestScrollToItem(first, state.firstVisibleItemScrollOffset - change)
     }
 
-    /** Where the head stands, unless it is out of sight. */
-    fun headTop(): Int? = when {
+    /** Where the head stands. Out of sight it is right above the page, where the keyboard still finds it. */
+    fun headTop(): Int = when {
         headRoom.intValue == 0 -> 0
         state.firstVisibleItemIndex == 0 -> -state.firstVisibleItemScrollOffset
-        else -> null
+        else -> -headRoom.intValue
+    }
+
+    fun showHead() {
+        if (headTop() != 0) state.requestScrollToItem(0)
     }
 }
 
@@ -341,13 +347,13 @@ private fun PageLayout(
     head: @Composable () -> Unit,
     words: @Composable ColumnScope.() -> Unit,
     buttons: @Composable () -> Unit,
-    sources: @Composable (SourceList) -> Unit,
+    sources: @Composable () -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
     val scroll = rememberScrollState()
     val parts = listOf<@Composable () -> Unit>(
         { Box { head() } },
-        { Box { sources(list) } },
+        { Box { sources() } },
         {
             Surface(color = colors.surfaceHigh) {
                 Box(contentAlignment = Alignment.TopCenter) { HorizontalDivider(color = colors.borderDefault) }
@@ -384,7 +390,7 @@ private fun PageLayout(
         val ground = grounds.first().measure(Constraints.fixed(width, (height - barTop).coerceAtLeast(0)))
         layout(width, height) {
             // It comes first for the keyboard, and lies over the room in the list.
-            list.headTop()?.let { top.place(0, it, zIndex = 1f) }
+            top.place(0, list.headTop(), zIndex = 1f)
             listed.place(0, listTop)
             if (hasButton) ground.place(0, barTop)
             text.place(0, barTop + gap)
@@ -421,8 +427,11 @@ private fun Head(
     pick: SourcePickHandleInterface,
     focus: FocusRequester,
     onBack: () -> Unit,
+    /** Something in it was reached, which may be out of sight. */
+    onFocus: () -> Unit,
 ) {
     val isOther = view.otherSource != null
+    val seen = Modifier.onFocusChanged { if (it.isFocused) onFocus() }
     val title = stringResource(if (isOther) R.string.search_choose_other_source else R.string.search_download_options)
     val colors = LocalSoulbeetColors.current
     // A name with a hyphen breaks there, and not inside a word.
@@ -430,7 +439,7 @@ private fun Head(
     // They are for the sources of the page, not for those of a missing song.
     val hasFilters = !isOther && (view.cards.isNotEmpty() || view.activeFilters > 0u)
     Box(Modifier.fillMaxWidth()) {
-        IconButton(onClick = onBack, modifier = Modifier.offset(x = 3.33.dp).size(48.dp)) {
+        IconButton(onClick = onBack, modifier = seen.offset(x = 3.33.dp).size(48.dp)) {
             Icon(
                 imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
                 contentDescription = stringResource(R.string.modal_back),
@@ -452,12 +461,13 @@ private fun Head(
                     modifier = Modifier
                         .weight(1f)
                         .focusRequester(focus)
+                        .then(seen)
                         .focusable()
                         .semantics { heading() },
                 )
                 if (hasFilters) {
                     val titleWidth = measured(title, style)
-                    Filters(view, pick, room = room - titleWidth - 8.dp)
+                    Filters(view, pick, room = room - titleWidth - 8.dp, seen)
                 }
             }
         }
@@ -475,7 +485,7 @@ internal fun measured(text: String, style: TextStyle): Dp {
 
 /** Only its icon stays when the words do not fit into [room]. */
 @Composable
-private fun Filters(view: FfiPickView, pick: SourcePickHandleInterface, room: Dp) {
+private fun Filters(view: FfiPickView, pick: SourcePickHandleInterface, room: Dp, modifier: Modifier) {
     val colors = LocalSoulbeetColors.current
     var open by remember { mutableStateOf(false) }
     val active = view.activeFilters.toInt()
@@ -503,7 +513,7 @@ private fun Filters(view: FfiPickView, pick: SourcePickHandleInterface, room: Dp
             shape = SoulbeetShapes.full,
             color = if (active > 0) colors.accentSurface else colors.surfaceHigh,
             border = BorderStroke(1.dp, if (active > 0) colors.accentText.copy(alpha = 0.45f) else colors.borderDefault),
-            modifier = Modifier.semantics {
+            modifier = modifier.semantics {
                 contentDescription = name
                 role = Role.DropdownList
             },

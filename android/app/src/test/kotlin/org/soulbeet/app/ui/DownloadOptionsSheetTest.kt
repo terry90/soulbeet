@@ -15,6 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHeightIsAtLeast
@@ -34,6 +35,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -48,6 +50,8 @@ import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.requestFocus
+import androidx.compose.ui.test.withKeyDown
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
@@ -665,6 +669,34 @@ class DownloadOptionsSheetTest {
         back.assertIsDisplayed().performClick()
         assertEquals(listOf("close"), pick.asked)
     }
+
+    /** Backwards from the last song, in a window that is too low for a head that stands still. */
+    @OptIn(ExperimentalTestApi::class)
+    private fun assertTheKeyboardReachesTheHead(text: Float) {
+        RuntimeEnvironment.setFontScale(text)
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        show(oneNotShared)
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Lighthouse Arithmetic"))
+        compose.onNodeWithText("Lighthouse Arithmetic").requestFocus()
+        compose.onNodeWithContentDescription("Back").assertIsNotDisplayed()
+        val path = mutableListOf<String>()
+        repeat(12) {
+            if ("Back" in path) return@repeat
+            compose.onNode(isFocused()).performKeyInput { withKeyDown(Key.ShiftLeft) { pressKey(Key.Tab) } }
+            val config = compose.onNode(isFocused()).assertIsDisplayed().fetchSemanticsNode().config
+            path += config.getOrNull(SemanticsProperties.ContentDescription)?.firstOrNull()
+                ?: config[SemanticsProperties.Text].first().text
+        }
+        assertEquals("$path", listOf("Filters", "Download options", "Back"), path.takeLast(3))
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w640dp-h360dp-land-xhdpi")
+    fun theKeyboardReachesTheHeadOutOfSight() = assertTheKeyboardReachesTheHead(text = 1f)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w640dp-h360dp-land-xhdpi")
+    fun theKeyboardReachesTheHeadOutOfSightWithLargeText() = assertTheKeyboardReachesTheHead(text = 2f)
 
     @Test
     @Config(sdk = [34], qualifiers = "ru-w320dp-h640dp-xhdpi")
