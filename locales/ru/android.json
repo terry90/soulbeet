@@ -140,7 +140,6 @@
   "android_common_clear": "Очистить",
   "android_common_apply": "Применить",
   "android_common_use": "Выбрать",
-  "android_common_view": "Открыть",
   "android_common_loading": "Загрузка...",
   "android_common_syncing": "Синхронизация...",
   "android_common_starting": "Запуск…",
@@ -622,9 +621,7 @@
   "android_settings_accept_shares_sub": "Разрешить близким отправлять музыку в вашу медиатеку.",
   "android_settings_share_notifs": "Уведомления об обмене музыкой",
   "android_settings_share_notifs_sub": "Показывать уведомления, когда близкие делятся музыкой",
-  "android_settings_notif_perm_ask": "Разрешите уведомления, чтобы узнавать, когда с вами делятся музыкой.",
   "android_settings_notif_perm_blocked": "Android блокирует уведомления Soulbeet.",
-  "android_settings_allow_notifs": "Разрешить уведомления",
   "android_settings_open_android_settings": "Открыть настройки Android",
   "android_settings_notif_sound": "Звук и вибрация",
   "android_settings_notif_sound_sub": "Настройте звук, вибрацию и стиль в параметрах Android",
@@ -769,11 +766,6 @@
   "android_share_sent_to": "Получатель: {user}",
   "android_share_from_user": "От {user}",
   "android_share_dismiss_banner_cd": "Скрыть баннер",
-  "android_share_mark_all_read": "Отметить прочитанными",
-  "android_share_refresh_notifs_cd": "Обновить уведомления",
-  "android_share_checking_shared": "Проверяем общую музыку...",
-  "android_share_inbox_empty_body": "Когда близкие поделятся с вами музыкой, она появится здесь.",
-  "android_share_dismiss_notif_cd": "Скрыть уведомление",
   "android_share_loading_shared": "Загрузка общей музыки...",
   "android_share_shared_by": "Отправитель: {user}",
   "android_share_someone": "Кто-то",
@@ -955,5 +947,26 @@
   "android_tv_transfer_failed": "Не удалось перенести музыку. Проверьте другое устройство и попробуйте снова.",
   "android_tv_name": "ТВ в гостиной",
   "android_tv_play_failed": "Не удалось начать воспроизведение. Попробуйте ещё раз.",
-  "android_tv_connect_unavailable": "Soulbeet Connect недоступен. Подключаемся заново…"
+  "android_tv_connect_unavailable": "Soulbeet Connect недоступен. Подключаемся заново…",
+  "android_age_now": "только что",
+  "android_age_minutes": {
+    "one": "{count} мин назад",
+    "few": "{count} мин назад",
+    "many": "{count} мин назад",
+    "other": "{count} мин назад"
+  },
+  "android_age_hours": {
+    "one": "{count} час назад",
+    "few": "{count} часа назад",
+    "many": "{count} часов назад",
+    "other": "{count} часов назад"
+  },
+  "android_age_yesterday": "вчера",
+  "android_age_days": {
+    "one": "{count} день назад",
+    "few": "{count} дня назад",
+    "many": "{count} дней назад",
+    "other": "{count} дней назад"
+  },
+  "android_settings_notif_channel_blocked": "«Общая музыка» выключена в настройках Android."
 }

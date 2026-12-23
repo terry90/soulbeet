@@ -2,21 +2,24 @@
   "notifications.title": "Notifications",
   "notifications.empty": "Aucune notification pour le moment.",
   "notifications.mark_all_read": "Tout marquer comme lu",
+  "notifications.marking": "Marquage…",
+  "notifications.marked": "Toutes les notifications sont marquées comme lues.",
+  "notifications.mark_all_failed": "Impossible de tout marquer comme lu.",
+  "notifications.mark_failed": "Impossible de la marquer comme lue.",
+  "notifications.dismiss_failed": "Impossible de la masquer.",
+  "notifications.refresh_failed": "Impossible d’actualiser la liste.",
+  "notifications.load_failed": "Impossible de charger vos notifications",
+  "notifications.load_failed_hint": "Vérifiez votre connexion et réessayez.",
   "notifications.unread_count": {
     "one": "{count} notification non lue",
     "other": "{count} notifications non lues"
   },
   "notifications.download_complete": "{title} est disponible dans votre bibliothèque.",
-  "notifications.unread_badge": {
-    "one": "{count} non lue",
-    "other": "{count} non lues"
-  },
   "notifications.close_aria": "Fermer les notifications",
-  "notifications.loading": "Chargement des notifications...",
+  "notifications.loading": "Chargement des notifications…",
   "notifications.empty_title": "Vous êtes à jour",
   "notifications.empty_subtitle": "Les titres et albums partagés avec vous apparaîtront ici.",
   "notifications.unread_dot_aria": "Non lu",
-  "notifications.dismiss_aria": "Masquer la notification",
   "notifications.dismiss": "Masquer",
   "notifications.view": "Voir",
   "notifications.someone": "Quelqu'un",
@@ -30,14 +33,6 @@
     "other": "{sender} a partagé {count} titres"
   },
   "notifications.share.album_body_plain": "{album} · {artist}",
-  "notifications.share.album_body_tracks": {
-    "one": "{album} · {artist} ({count} titre)",
-    "other": "{album} · {artist} ({count} titres)"
-  },
-  "notifications.share.album_body_new_tracks": {
-    "one": "{album} · {artist} ({count} nouveau titre)",
-    "other": "{album} · {artist} ({count} nouveaux titres)"
-  },
   "notifications.share.track_body": "{title} · {artist}",
   "notifications.share.multi_body": {
     "one": "{title} et {count} autre",
@@ -47,7 +42,6 @@
     "one": "{sender} a partagé {count} nouvel élément",
     "other": "{sender} a partagé {count} nouveaux éléments"
   },
-  "notifications.toast.click_to_open": "Cliquez pour ouvrir vos notifications",
   "notifications.toast.new_count": {
     "one": "{count} nouvelle notification",
     "other": "{count} nouvelles notifications"
