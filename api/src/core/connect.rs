@@ -1071,6 +1071,8 @@ impl ConnectHub {
             return (status, applied);
         }
         if !room.devices.contains_key(target_device_id) {
+            // The sender still believes that the device is there.
+            room.send_to(from_device_id, room.device_list_event());
             return (status, false);
         }
         room.send_to(
@@ -1435,6 +1437,41 @@ mod tests {
                 command: ConnectCommand::TransferPlayback { snapshot, .. }, ..
             } if snapshot.is_pending_discovery
         )));
+    }
+
+    #[tokio::test]
+    async fn a_command_for_a_device_that_left_tells_only_the_sender_who_is_there() {
+        let hub = ConnectHub::new();
+        let alice = UserId::new("alice");
+        let (phone, _, _, mut phone_rx) =
+            hub.register(&alice, "phone".into(), "Phone".into(), DevicePlatform::Android).await;
+        let (_, _, _, mut desk_rx) =
+            hub.register(&alice, "desk".into(), "Desk".into(), DevicePlatform::Desktop).await;
+        let remove = ConnectCommand::RemoveFromQueue { index: 2, song_id: Some("s1".into()) };
+        for rx in [&mut phone_rx, &mut desk_rx] {
+            while rx.try_recv().is_ok() {}
+        }
+        let send = |target: &'static str| {
+            let platform = DevicePlatform::Android;
+            hub.send_command_conn(&alice, "phone", phone, "Phone", platform, target, remove.clone())
+        };
+
+        assert_eq!(send("tv").await, (ConnStatus::Active, false));
+        let told = recv_for(&mut phone_rx, "phone");
+        assert!(
+            matches!(&told[..], [ConnectServerEvent::DeviceList { devices, .. }]
+                if devices.iter().all(|device| device.device_id != "tv") && devices.len() == 2),
+            "{told:?}"
+        );
+        assert!(recv_for(&mut desk_rx, "desk").is_empty());
+
+        assert_eq!(send("desk").await, (ConnStatus::Active, true));
+        assert!(recv_for(&mut phone_rx, "phone").is_empty());
+        let told = recv_for(&mut desk_rx, "desk");
+        assert!(
+            matches!(&told[..], [ConnectServerEvent::Command { command, .. }] if *command == remove),
+            "{told:?}"
+        );
     }
 
     #[tokio::test]
