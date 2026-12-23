@@ -3605,7 +3605,7 @@ mod tests {
         assert!(texts(&live).contains(&"Downloading 21%"), "{live}");
         assert!(texts(&old).contains(&"Last update · 21%"), "{old}");
         // The text of a row that does not move stays as strong as it was.
-        for still in ["Adding to library", "Last update · 21%"] {
+        for still in ["Organizing", "Last update · 21%"] {
             let at = old.find(still).unwrap();
             let line = old[..at].rfind("block text-[13px]").unwrap();
             assert!(old[line..at].contains("text-beet-text-secondary"), "{old}");

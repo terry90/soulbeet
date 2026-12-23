@@ -260,7 +260,7 @@ async function lines(
       right.push(box.right - to);
     }
     for (const song of Array.from(card.querySelectorAll('ul li'))) {
-      left.push(text(song.querySelector('span')!).left - box.left);
+      left.push(text(song.querySelector('span > span')!).left - box.left);
       const end = song.querySelector('[title]');
       if (end && !song.querySelector('button')) {
         right.push(box.right - text(end).right);
@@ -402,6 +402,7 @@ test('why an import was refused comes into view under its button', async ({ cont
   await card.getByRole('button', { name: texts('en')['downloads.picker_other_ways']! }).click();
   const button = card.getByRole('button', { name: texts('en')['downloads.picker_import_singletons']! });
   await expect(button).toBeVisible();
+  await read(page);
   // As far down as it goes: what comes under it is behind the player.
   await button.evaluate((button) => button.scrollIntoView({ block: 'end' }));
   // A press right after the button moved does not count.
@@ -752,8 +753,11 @@ test('an import that comes back closes its matches and leaves the focus on the b
   await card.getByRole('button', { name: 'Choose match' }).click();
   await card.locator('[role=radiogroup] label').first().click();
   await read(page);
+  const taken = page.waitForResponse('**/api/downloads/retry-import');
   await card.getByRole('button', { name: 'Import selected edition' }).press('Enter');
-  await expect.poll(() => server.sent.length).toBe(1);
+  await (await taken).finished();
+  expect(server.sent.length).toBe(1);
+  await page.waitForTimeout(100);
   // The connection was lost over what became of it.
   send(waiting);
   await expect(card.getByRole('radiogroup')).toHaveCount(0);
@@ -1742,6 +1746,7 @@ test('a song that the library does not show is looked for once and changes nothi
   await expect(needs.getByRole('button', { name: 'Check library again' }).first()).toBeFocused();
 
   // Another look finds it. The focus stays with the song that still misses, then goes with the last one.
+  await read(page);
   await page.keyboard.press('Enter');
   await expect.poll(() => looks.length).toBe(2);
   await looks[1]!.answer([song(listed)]);

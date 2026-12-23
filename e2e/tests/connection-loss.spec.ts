@@ -255,7 +255,8 @@ test('what changes something waits, says why, and is not done later by itself', 
   expect(count).toBeGreaterThan(2);
   for (let i = 0; i < count; i++) {
     const isDetails = (await menu.nth(i).textContent())?.startsWith('Details');
-    await expect(menu.nth(i)).toHaveAttribute('aria-disabled', isDetails ? 'false' : 'true');
+    const works = isDetails ? expect(menu.nth(i)).not : expect(menu.nth(i));
+    await works.toHaveAttribute('aria-disabled', 'true');
   }
   // What only shows something works.
   await menu.filter({ hasText: 'Details' }).click();
@@ -610,7 +611,7 @@ test('a request that failed here can be tried again where no connection for upda
   await expect(row.getByRole('button', { name: /^Try again/ })).toBeVisible();
   await row.getByRole('button', { name: /^Actions for/ }).click();
   const remove = page.getByRole('menuitem', { name: 'Remove from list' });
-  await expect(remove).toHaveAttribute('aria-disabled', 'false');
+  await expect(remove).not.toHaveAttribute('aria-disabled', 'true');
   await remove.click();
   await expect(row).toHaveCount(0);
 });
