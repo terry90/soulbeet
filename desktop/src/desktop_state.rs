@@ -5817,6 +5817,8 @@ impl DesktopStudio {
                 .store(false, Ordering::SeqCst);
             self.left_devices.write().clear();
             self.taken_music.set(None);
+            // Its answer cannot come here any more. The music stays paused where it was.
+            self.device_moves.forget();
             if self.controlled_device_id.peek().is_some() {
                 self.exit_remote_control_mode(player, true);
             }

@@ -459,6 +459,25 @@ async fn without_an_answer_the_listener_decides_and_the_song_stands_where_it_was
 }
 
 #[tokio::test]
+async fn offline_only_lets_go_of_a_move_and_the_music_stays_paused_where_it_was() {
+    let mut app = Desktop::new(two_devices()).await;
+    app.plays(PlaybackStatus::Playing);
+    app.run(|host| host.move_to("kitchen", None));
+    let (_, id, _) = app.move_sent().await;
+    app.run(|host| {
+        let mut studio = host.studio;
+        studio.apply_offline_only(true, host.player);
+    });
+    assert!(app.run(|host| host.studio.device_moves.peek()).is_none());
+    // Its time to answer is over.
+    app.run(|host| host.studio.device_moves.unanswered(&id));
+    app.pass(50).await;
+    assert!(app.run(|host| host.studio.device_moves.peek()).is_none());
+    assert_eq!(app.status(), PlaybackStatus::Paused);
+    assert_eq!(app.run(|host| *host.player.position_signal().peek()), 104.0);
+}
+
+#[tokio::test]
 async fn coming_home_asks_only_about_music_that_was_never_moved_away() {
     for (moved_away, asks) in [(true, false), (false, true)] {
         let mut app = Desktop::new(two_devices()).await;
