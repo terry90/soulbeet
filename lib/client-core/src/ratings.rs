@@ -204,10 +204,13 @@ pub(crate) async fn rated_again(conn: &mut SqliteConnection, song_id: &str) -> C
     Ok(())
 }
 
+/// Its row, the song, the payload, and the title and the rating that the song has here.
+type Untold = (i64, String, String, Option<String>, Option<u8>);
+
 /// The ratings that were not sent since the last call.
 pub(crate) async fn take_refused(pool: &SqlitePool) -> CoreResult<Vec<RefusedRating>> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let rows: Vec<(i64, String, String, Option<String>, Option<u8>)> = sqlx::query_as(
+    let rows: Vec<Untold> = sqlx::query_as(
         "SELECT o.seq, o.song_id, o.payload_json, t.title, t.user_rating
          FROM mutation_outbox o LEFT JOIN tracks t ON t.id = o.song_id
          WHERE o.kind = ? AND json_extract(o.payload_json, '$.' || ?) IS NOT NULL ORDER BY o.seq",
