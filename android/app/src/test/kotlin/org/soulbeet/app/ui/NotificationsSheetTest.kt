@@ -22,6 +22,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.onNodeWithTag
 import org.soulbeet.app.ui.screens.InboxStatus
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.platform.LocalInputModeManager
@@ -380,6 +381,27 @@ class NotificationsSheetTest {
     @Composable
     private fun Page(content: @Composable () -> Unit) = SoulbeetTheme {
         Box(Modifier.fillMaxSize().background(LocalSoulbeetColors.current.canvas)) { content() }
+    }
+
+    /** The dots, the number and the card share one colour. */
+    @Test
+    fun theBellCountsInTheAccentColour() {
+        var solid = 0
+        var leaf = 0
+        compose.setContent {
+            Page {
+                solid = LocalSoulbeetColors.current.accentSolid.toArgb()
+                leaf = LocalSoulbeetColors.current.leafSolid.toArgb()
+                SoulbeetTopAppBar("Home", false, 2, 0, 0, false, false, {}, {}, {}, {}, {})
+            }
+        }
+        compose.saveScreen("bell")
+        compose.waitForIdle()
+        val drawn = compose.drawScreen()
+        val pixels = IntArray(drawn.width * drawn.height)
+        drawn.getPixels(pixels, 0, drawn.width, 0, 0, drawn.width, drawn.height)
+        assertTrue("The number stands on the accent", pixels.count { it == solid } > 100)
+        assertTrue("Nothing in the bar is green", pixels.none { it == leaf })
     }
 
     @Test

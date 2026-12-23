@@ -1270,6 +1270,7 @@ internal fun SoulbeetTopAppBar(
                                 Icons.Rounded.NotificationsNone
                             },
                             contentDescription = notifDescription,
+                            tint = if (hasUnread) colors.textPrimary else colors.textSecondary,
                             modifier = Modifier.align(Alignment.Center),
                         )
                         if (hasUnread) {
@@ -1281,6 +1282,7 @@ internal fun SoulbeetTopAppBar(
                                     .heightIn(min = 16.dp)
                                     .widthIn(min = 16.dp)
                                     .clip(SoulbeetShapes.full)
+                                    .background(colors.accentSolid)
                                     .border(1.dp, colors.canvas, SoulbeetShapes.full)
                                     .padding(horizontal = 4.dp, vertical = 1.dp)
                                     .clearAndSetSemantics {},
@@ -1288,6 +1290,7 @@ internal fun SoulbeetTopAppBar(
                                 Text(
                                     text = notifBadgeText,
                                     style = type.monoXs.copy(fontSize = 9.sp, lineHeight = 11.sp),
+                                    color = colors.textPrimary,
                                     maxLines = 1,
                                     softWrap = false,
                                 )
