@@ -8,7 +8,7 @@ use shared::device_move::{in_order_of_arrival, title_there, KnownDevice, MusicTh
 use soulbeet_i18n::{use_i18n, Translator};
 
 use super::device_words::{
-    looks_for, moves_to, plays_on, short_name, DeviceNames, Elsewhere, MusicPlace, PlaceMark, Shown, ThisDevice,
+    looks_for, moves_to, name_and_number, plays_on, short_name, DeviceNames, Elsewhere, MusicPlace, PlaceMark, Shown, ThisDevice,
 };
 use super::menu::{StudioMenuButton, StudioMenuItem};
 use super::player_bar::{ConnectEqBars, ConnectHubStatus, DevicePlatformIcon};
@@ -900,6 +900,7 @@ fn DeviceRow(
     // Without a connection the list does not know the music of this device.
     let asked = row.snapshot.clone().or_else(|| question.as_ref().map(|open| open.held.clone()));
     let name = if row.own { this.name(t).to_string() } else { row.name.clone() };
+    let (words_of_name, number) = name_and_number(&name);
     let state = match open && row.presence != Presence::Gone {
         true if row.own => t.player_devices_what_here().to_string(),
         true => t.player_devices_what_there().to_string(),
@@ -962,7 +963,13 @@ fn DeviceRow(
                             DevicePlatformIcon { platform: row.platform, size: 20 }
                         }
                         span { class: "min-w-0 flex-1",
-                            span { class: "block truncate {NAME}", title: "{name}", "{name}" }
+                            // The name gives way, never the number behind it.
+                            span { class: "flex {NAME}", title: "{name}",
+                                span { class: "min-w-0 truncate", "{words_of_name}" }
+                                if !number.is_empty() {
+                                    span { class: "shrink-0 whitespace-pre", "{number}" }
+                                }
+                            }
                             span { class: "line-clamp-2 [overflow-wrap:anywhere] {SMALL}", "{state}" }
                         }
                     }

@@ -548,6 +548,18 @@ async fn the_card_has_room_from_the_start_for_everything_about_its_device() {
     }
 }
 
+#[test]
+fn a_long_name_gives_way_before_its_number_in_the_rows() {
+    let name = "Samsung Internet on Android";
+    let devices = vec![device("a", name, None), device("b", name, None), device("here", "Studio tab", None)];
+    let sheet = Sheet::new(Case { devices, ..Case::default() });
+    let rows: Vec<String> = sheet.rows().into_iter().map(|(_, row)| row).collect();
+    let cut = r#"<span class="min-w-0 truncate">Samsung Internet on Android</span>"#;
+    let number = r#"<span class="shrink-0 whitespace-pre"> (2)</span>"#;
+    assert!(rows[0].contains(cut) && !rows[0].contains("whitespace-pre"), "{}", rows[0]);
+    assert!(rows[1].contains(&format!("{cut}{number}")), "{}", rows[1]);
+}
+
 #[tokio::test]
 async fn equal_names_keep_their_number_in_every_sentence() {
     let mut case = Case { sent: Some(("here", true)), elsewhere: Some(kitchen(false, false)), ..Case::default() };

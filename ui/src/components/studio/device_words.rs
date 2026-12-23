@@ -122,13 +122,18 @@ pub fn short_name(name: &str) -> String {
     if name.chars().count() <= LONGEST {
         return name.to_string();
     }
-    let number = name.rfind(" (").map(|at| &name[at..]).filter(|end| {
-        end[2..].strip_suffix(')').is_some_and(|number| number.parse::<u16>().is_ok())
-    });
-    let number = number.unwrap_or_default();
+    let (words, number) = name_and_number(name);
     let room = LONGEST - 1 - number.len();
-    let kept: String = name[..name.len() - number.len()].chars().take(room).collect();
+    let kept: String = words.chars().take(room).collect();
     format!("{}…{number}", kept.trim_end())
+}
+
+/// The number has the space before it, and is empty for a name that has none.
+pub fn name_and_number(name: &str) -> (&str, &str) {
+    let at = name.rfind(" (").filter(|at| {
+        name[at + 2..].strip_suffix(')').is_some_and(|number| number.parse::<u16>().is_ok())
+    });
+    name.split_at(at.unwrap_or(name.len()))
 }
 
 /// The names of the other devices this app met, by their id. Of equal names all but the first have
