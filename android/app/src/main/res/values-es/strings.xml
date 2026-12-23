@@ -1197,6 +1197,7 @@
         <item quantity="one">La canción ya se está descargando</item>
         <item quantity="other">%1$d canciones ya se están descargando</item>
     </plurals>
+    <string name="search_back_to_search">Volver a búsqueda</string>
     <string name="search_bar_aria">Buscar música</string>
     <string name="search_best_match">Mejor coincidencia</string>
     <string name="search_catalog_connect">Conecta tu servidor en Ajustes para buscar en el catálogo.</string>

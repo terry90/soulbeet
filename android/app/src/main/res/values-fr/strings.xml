@@ -1197,6 +1197,7 @@
         <item quantity="one">Le titre est déjà en cours de téléchargement</item>
         <item quantity="other">%1$d titres sont déjà en cours de téléchargement</item>
     </plurals>
+    <string name="search_back_to_search">Retour à la recherche</string>
     <string name="search_bar_aria">Rechercher de la musique</string>
     <string name="search_best_match">Meilleur résultat</string>
     <string name="search_catalog_connect">Connectez votre serveur dans les paramètres pour chercher dans le catalogue.</string>

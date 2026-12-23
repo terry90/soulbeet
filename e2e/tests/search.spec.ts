@@ -390,6 +390,21 @@ test('a link with words fills the field, and Back leads to what was found', asyn
   );
 });
 
+test('Direct search and the way back from it have names of their own', async ({ context, page }) => {
+  await freshSession(context, page, 'search-direct-names');
+  await openSoulseekSearch(page);
+  const direct = page.getByRole('button', { name: 'Direct search', exact: true });
+  const back = page.getByRole('button', { name: 'Back to search', exact: true });
+  await expect(direct).toHaveCount(1);
+  await expect(back).toHaveCount(0);
+  await direct.click();
+  await expect(page.getByRole('heading', { name: 'Direct search', exact: true })).toBeVisible();
+  await expect(direct).toHaveCount(0);
+  await back.click();
+  await expect(direct).toBeVisible();
+  await expect(page.getByRole('tab', { name: 'All', exact: true })).toBeVisible();
+});
+
 test('the shortcut for Search opens it with the field ready for the next letters', async ({
   context,
   page,

@@ -1203,6 +1203,7 @@
   "search.direct_empty_title": "Aktive Quellen ohne Katalogeintrag durchsuchen",
   "search.direct_empty_body": "Gib oben Künstler, Album, Titel oder Dateinamen ein, wähle Ordner / Alben oder Dateien / Titel und klicke auf Quellen suchen.",
   "search.back_to_results": "Zurück zu den Ergebnissen",
+  "search.back_to_search": "Zurück zur Suche",
   "search.back_to_name": "Zurück zu {name}",
   "search.loading_discography": "Lade Diskografie von {artist}...",
   "search.top_tracks": "Top-Titel",

@@ -1203,6 +1203,7 @@
   "search.direct_empty_title": "Buscar en fuentes activas sin entrada de catálogo",
   "search.direct_empty_body": "Escribe un artista, álbum, canción o archivo arriba, elige Carpetas / Álbumes o Archivos / Canciones y pulsa Buscar fuentes.",
   "search.back_to_results": "Volver a resultados",
+  "search.back_to_search": "Volver a búsqueda",
   "search.back_to_name": "Volver a {name}",
   "search.loading_discography": "Cargando discografía de {artist}...",
   "search.top_tracks": "Canciones destacadas",

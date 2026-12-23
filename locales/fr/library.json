@@ -1203,6 +1203,7 @@
   "search.direct_empty_title": "Rechercher dans les sources sans passer par le catalogue",
   "search.direct_empty_body": "Saisissez un artiste, album, titre ou fichier ci-dessus, choisissez Dossiers / Albums ou Fichiers / Titres puis lancez la recherche.",
   "search.back_to_results": "Retour aux résultats",
+  "search.back_to_search": "Retour à la recherche",
   "search.back_to_name": "Retour à {name}",
   "search.loading_discography": "Chargement de la discographie de {artist}...",
   "search.top_tracks": "Titres populaires",

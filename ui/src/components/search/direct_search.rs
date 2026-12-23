@@ -159,7 +159,7 @@ pub fn DirectSearchPage(
                 button {
                     r#type: "button",
                     class: "-ml-[14px] -mr-[10px] w-[44px] h-[44px] shrink-0 rounded-full inline-flex items-center justify-center text-beet-text-primary cursor-pointer {FOCUS_RING}",
-                    aria_label: t.modal_back(),
+                    aria_label: t.search_back_to_search(),
                     onclick: move |_| {
                         on_back.call(());
                         focus::on_id_if_lost(CATALOG_HEADING_ID);
