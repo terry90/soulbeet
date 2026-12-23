@@ -170,6 +170,18 @@ class DownloadOptionsReturnTest {
         rest()
     }
 
+    private fun scrollBy(pixels: Float) {
+        val list = nodes().first { SemanticsActions.ScrollToIndex in it.config }
+        list.config[SemanticsActions.ScrollBy].action!!.invoke(0f, pixels)
+        rest()
+    }
+
+    /** How far the list is scrolled, as a lazy list tells it. */
+    private fun place(): Int {
+        val list = nodes().first { SemanticsActions.ScrollToIndex in it.config }
+        return list.config[SemanticsProperties.VerticalScrollAxisRange].value().toInt()
+    }
+
     /** The app starts its window anew in the other direction, and the pages live on outside of it. */
     private fun ActivityController<ComponentActivity>.turnPhone(qualifiers: String, text: Float) {
         RuntimeEnvironment.setQualifiers(qualifiers)
@@ -210,13 +222,18 @@ class DownloadOptionsReturnTest {
             pick.asked.clear()
             val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
             activity.showSheet()
+            // Below one short source there is nothing to scroll to.
+            val isLong = view.cards.size > 1
             if (view.cards.isNotEmpty()) scrollTo(view.cards.size)
+            if (isLong) scrollBy(INTO_THE_SOURCE)
+            val place = place()
             for (way in listOf(ON_ITS_SIDE, UPRIGHT)) {
                 activity.turnPhone(way, text)
                 val name = "$step at $text, $way"
                 assertTrue(name, ShadowDialog.getLatestDialog().isShowing)
                 assertTrue("$name: ${page()}", button in page())
                 assertEquals(name, emptyList<String>(), pick.asked)
+                if (isLong) assertEquals(name, place / LIST_ITEM, place() / LIST_ITEM)
             }
             activity.pause().stop().destroy()
         }
@@ -259,6 +276,12 @@ class DownloadOptionsReturnTest {
 
     private companion object {
         const val FRAME_MS = 16L
+
+        /** What a lazy list says of its place for each item before it. */
+        const val LIST_ITEM = 500
+
+        /** More than the head is high, less than a source. */
+        const val INTO_THE_SOURCE = 400f
         const val UPRIGHT = "en-w390dp-h844dp-port-xhdpi"
         const val ON_ITS_SIDE = "en-w844dp-h390dp-land-xhdpi"
 

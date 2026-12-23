@@ -5,6 +5,7 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -59,6 +60,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -118,6 +120,7 @@ import org.soulbeet.core.FfiPickMissing
 import org.soulbeet.core.FfiPickSort
 import org.soulbeet.core.FfiPickView
 import org.soulbeet.core.SourcePickHandleInterface
+import kotlinx.coroutines.launch
 import kotlin.math.ceil
 
 /** From the page to the edges of the sheet. */
@@ -215,13 +218,19 @@ private fun Page(
         }
     }
 
+    // The first focus is given by the window, as after the phone is turned, so it moves nothing.
+    var hasFocus by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     val hasBar = isOther || !view.nothingFound
     val onBack = if (isOther) leaveOther else onDismiss
     PageLayout(
-        Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
+        Modifier
+            .onFocusChanged { now -> scope.launch { hasFocus = now.hasFocus } }
+            .focusGroup()
+            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
         above = if (isLow) 16.dp else 56.dp,
         list = list,
-        head = { Head(view, pick, title, onBack, onFocus = list::showHead) },
+        head = { Head(view, pick, title, onBack, onFocus = { if (hasFocus) list.showHead() }) },
         words = { if (hasBar) BarWords(view, held, result) },
         buttons = {
             if (hasBar) {
@@ -241,9 +250,13 @@ private fun Page(
                 item(key = "reason") { Note(manualReason(of.reason!!), Modifier.padding(top = 4.dp)) }
             }
             item(key = "sources") {
+                // Below a head that scrolls no source may be in sight, so the keyboard enters the list here.
+                val entry = if (list.headRoom.intValue == 0) Modifier else {
+                    Modifier.focusable().semantics(mergeDescendants = true) {}
+                }
                 when (val missing = view.otherSource) {
-                    null -> SourcesLine(view, unavailableOpen, onToggle = { unavailableOpen = !unavailableOpen })
-                    else -> ForSongs(missing)
+                    null -> SourcesLine(view, unavailableOpen, entry, onToggle = { unavailableOpen = !unavailableOpen })
+                    else -> ForSongs(missing, entry)
                 }
             }
             if (hasUnavailable) {
@@ -568,9 +581,9 @@ private val Line = Modifier
 
 /** The songs another source is looked for. */
 @Composable
-private fun ForSongs(missing: FfiPickMissing) {
+private fun ForSongs(missing: FfiPickMissing, modifier: Modifier) {
     val colors = LocalSoulbeetColors.current
-    Box(Line, contentAlignment = Alignment.CenterStart) {
+    Box(modifier.then(Line), contentAlignment = Alignment.CenterStart) {
         Text(
             text = forSongs(missing, SpanStyle(colors.textPrimary, fontWeight = FontWeight.SemiBold)),
             style = pickText(14, 20f),
@@ -597,11 +610,17 @@ private fun Searching(modifier: Modifier = Modifier) {
  * do not move when the search ends.
  */
 @Composable
-private fun SourcesLine(view: FfiPickView, isOpen: Boolean, onToggle: () -> Unit) {
+private fun SourcesLine(
+    view: FfiPickView,
+    isOpen: Boolean,
+    /** For a line that nothing can be opened with. */
+    modifier: Modifier,
+    onToggle: () -> Unit,
+) {
     val colors = LocalSoulbeetColors.current
     val style = pickText(13, 20f)
     val canOpen = view.unavailable.isNotEmpty() && !view.searching
-    val toggle = if (!canOpen) Modifier else {
+    val toggle = if (!canOpen) modifier else {
         Modifier
             .clip(SoulbeetShapes.sm)
             .clickable(role = Role.Button, onClick = onToggle)

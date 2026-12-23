@@ -37,6 +37,7 @@ import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.KeyInjectionScope
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -67,6 +68,7 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 import org.soulbeet.app.FakeSourcePick
 import org.soulbeet.app.PickNotice
+import org.soulbeet.app.R
 import org.soulbeet.app.SourcePickFor
 import org.soulbeet.app.SourcePickUi
 import org.soulbeet.app.allQueued
@@ -670,25 +672,39 @@ class DownloadOptionsSheetTest {
         assertEquals(listOf("close"), pick.asked)
     }
 
-    /** Backwards from the last song, in a window that is too low for a head that stands still. */
+    /** Backwards from the last song and on again, in a window that is too low for a head that stands still. */
     @OptIn(ExperimentalTestApi::class)
-    private fun assertTheKeyboardReachesTheHead(text: Float) {
+    private fun assertTheKeyboardReachesTheHead(text: Float, view: FfiPickView = oneNotShared) {
         RuntimeEnvironment.setFontScale(text)
         InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
-        show(oneNotShared)
-        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Lighthouse Arithmetic"))
-        compose.onNodeWithText("Lighthouse Arithmetic").requestFocus()
-        compose.onNodeWithContentDescription("Back").assertIsNotDisplayed()
-        val path = mutableListOf<String>()
-        repeat(12) {
-            if ("Back" in path) return@repeat
-            compose.onNode(isFocused()).performKeyInput { withKeyDown(Key.ShiftLeft) { pressKey(Key.Tab) } }
+        val head = listOf(R.string.search_filters, R.string.search_download_options, R.string.modal_back)
+            .map(RuntimeEnvironment.getApplication()::getString)
+        fun next(press: KeyInjectionScope.() -> Unit): String {
+            compose.onNode(isFocused()).performKeyInput(press)
             val config = compose.onNode(isFocused()).assertIsDisplayed().fetchSemanticsNode().config
-            path += config.getOrNull(SemanticsProperties.ContentDescription)?.firstOrNull()
+            return config.getOrNull(SemanticsProperties.ContentDescription)?.firstOrNull()
                 ?: config[SemanticsProperties.Text].first().text
         }
-        assertEquals("$path", listOf("Filters", "Download options", "Back"), path.takeLast(3))
+        show(view)
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Lighthouse Arithmetic"))
+        compose.onNodeWithText("Lighthouse Arithmetic").requestFocus()
+        compose.onNodeWithContentDescription(head.last()).assertIsNotDisplayed()
+        val path = mutableListOf<String>()
+        repeat(12) {
+            if (head.last() !in path) path += next { withKeyDown(Key.ShiftLeft) { pressKey(Key.Tab) } }
+        }
+        assertEquals("$path", head, path.takeLast(3))
+        val way = mutableListOf<String>()
+        repeat(12) {
+            if ("Lighthouse Arithmetic" !in way) way += next { pressKey(Key.Tab) }
+        }
+        assertEquals("$way", "Lighthouse Arithmetic", way.last())
     }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun theKeyboardGetsBackToTheSongsWhereOnlyTheHeadAndTheBarFit() =
+        assertTheKeyboardReachesTheHead(text = 2f, twoProblems)
 
     @Test
     @Config(sdk = [34], qualifiers = "en-w640dp-h360dp-land-xhdpi")
