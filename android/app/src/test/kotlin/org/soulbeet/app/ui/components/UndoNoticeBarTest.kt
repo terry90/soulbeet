@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -43,6 +44,8 @@ import org.soulbeet.app.data.UndoHost
 import org.soulbeet.app.data.UndoMessage
 import org.soulbeet.app.data.UndoNotice
 import org.soulbeet.app.theme.SoulbeetTheme
+import org.soulbeet.app.ui.focusSheet
+import org.soulbeet.app.ui.saveScreen
 import org.soulbeet.app.ui.screens.ContainerDetailSheet
 
 @RunWith(RobolectricTestRunner::class)
@@ -191,20 +194,49 @@ class UndoNoticeBarTest {
         assertEquals(listOf("sheet"), pressed)
     }
 
-    @Test
-    fun aSongDroppedFromAnAlbumCanBeTakenBackThere() {
-        val state = AppUiState(selectedContainer = album, undoNotice = notice("Song 1"))
-        compose.setContent {
-            SoulbeetTheme {
+    private fun showSheet(detail: () -> ContainerDetailUi, notice: () -> UndoNotice?) = compose.setContent {
+        SoulbeetTheme {
+            key(detail().id) {
                 ContainerDetailSheet(
-                    detail = album, state = state, artAuthority = "test.art", onDismiss = {}, onPlayAll = {},
+                    detail = detail(), state = AppUiState(selectedContainer = detail(), undoNotice = notice()),
+                    artAuthority = "test.art", onDismiss = {}, onPlayAll = {},
                     onPlayIndex = {}, onTogglePin = {}, onStarTrack = {}, onAddToPlaylist = {}, onShareTrack = {},
                     onShareAlbum = {}, onRemoveFromPlaylist = {}, onRemoveFromLibrary = {},
                     onRenamePlaylist = { _, _ -> }, onDeletePlaylist = { false }, onUndo = { pressed += it },
                 )
             }
         }
+    }
+
+    @Test
+    fun aSongDroppedFromAnAlbumCanBeTakenBackThere() {
+        val dropped = notice("Song 1")
+        showSheet({ album }, { dropped })
         compose.onNodeWithText("Undo").assertIsDisplayed().performClick()
         assertEquals(listOf("drop:Song 1"), pressed)
+    }
+
+    @Test
+    fun aShortSheetStaysWhereItIsWhenANoticeComes() {
+        var detail by mutableStateOf(album)
+        showSheet({ detail }, { shown })
+        val moved = mutableListOf<String>()
+        for (kind in ContainerKind.entries) {
+            compose.runOnIdle {
+                shown = null
+                detail = album.copy(id = kind.name, kind = kind)
+            }
+            compose.focusSheet()
+            val before = compose.onNodeWithText("Song 1").getUnclippedBoundsInRoot().top
+            compose.runOnIdle {
+                val deleting = UndoMessage.Text(R.string.undo_deleting, "Song 3")
+                shown = UndoNotice("removal:9", deleting, SystemClock.elapsedRealtime() + 4_000)
+            }
+            compose.onNodeWithText("Undo").assertIsDisplayed()
+            val after = compose.onNodeWithText("Song 1").getUnclippedBoundsInRoot().top
+            if (before != after) moved += "$kind from $before to $after"
+            if (kind == ContainerKind.ALBUM) compose.saveScreen("album-short-notice")
+        }
+        assertEquals(emptyList<String>(), moved)
     }
 }

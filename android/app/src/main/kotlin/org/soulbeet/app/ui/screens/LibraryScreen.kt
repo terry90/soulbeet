@@ -1240,7 +1240,7 @@ internal fun ContainerDetailSheet(
         scrimColor = colors.scrim,
     ) {
         FloatingNotice(notice, onDismissNotice)
-        val undoRoom = rememberUndoRoom(least = 24.dp)
+        val undoRoom = rememberUndoRoom(least = 88.dp)
         SheetList(rowSpacing = 6.dp, contentKey = detail.kind to detail.id, end = undoRoom.height) {
             sheetSection(spacing = 16.dp) {
                 Row(
