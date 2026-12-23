@@ -984,6 +984,45 @@ async fn a_deletion_that_failed_is_checked_again_and_can_be_left_while_it_runs()
 }
 
 #[tokio::test]
+async fn an_album_that_is_only_hidden_is_never_called_deleted() {
+    let mut library = album_library();
+    let track = |id: &str| json!({
+        "song_id": id, "title": id, "can_delete": false, "is_pending_discovery": false,
+        "protected_by_other_listener": true
+    });
+    let path = "/api/curation/album-guard-preview/lp";
+    library.replies.insert(path, (200, json!({
+        "album_id": "lp", "album_name": "LP", "artist": "Band", "total_tracks": 2, "deletable_tracks": 0,
+        "pending_discovery_tracks": 0, "protected_tracks": 2, "hard_blocked_tracks": 0,
+        "tracks": [track("one"), track("two")]
+    })));
+    library.replies.insert("/api/curation/drop-album", (504, json!(null)));
+    let mut app = App::with_page(library, || {
+        let deletion = use_desktop_studio().collections.album_deletions.read().open().cloned();
+        rsx! {
+            if let Some(deletion) = deletion {
+                ui::AlbumDeleteGuardModal { deletion, on_confirm: |()| {}, on_cancel: |()| {} }
+            }
+        }
+    })
+    .await;
+    let t = app.t();
+    app.server.held.send_replace(Some("/api/curation/drop-album"));
+    delete_album(&mut app).await;
+    app.server.held.send_replace(Some(path));
+    app.until("the first look", |app| app.server.was_asked(path) == 2).await;
+    app.rest().await;
+    assert!(app.deletion().is_some_and(|asked| asked.step == DeletionStep::Looking));
+    let html = app.html();
+    assert!(html.contains(&t.guard_album_protected_body(2)), "{html}");
+    assert!(html.contains(t.modal_applying()), "{html}");
+    assert!(!html.contains(t.guard_album_still_checking()), "{html}");
+    app.server.held.send_replace(None);
+    let words = t.library_album_still_there_toast("LP");
+    app.until(&words, |app| app.html().contains(&words)).await;
+}
+
+#[tokio::test]
 async fn a_deletion_says_how_it_went_without_the_words_of_the_server() {
     let answer = |deleted: &[&str], protected: &[&str]| {
         (200, json!({

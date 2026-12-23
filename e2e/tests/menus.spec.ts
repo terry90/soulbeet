@@ -887,6 +887,33 @@ test('what a deletion did is told without the words of the server', async ({ con
   await expect(notice).toHaveText('Not hidden. Something went wrong. Try again. (Song 4)');
 });
 
+test('an album that is only hidden is never called deleted', async ({ context, page }) => {
+  const dots = await openAlbum(context, page);
+  const [album] = removals;
+  const dialog = page.getByRole('dialog');
+  let [checks, answer] = [0, () => {}];
+  await page.route(album.check, async (route) => {
+    checks += 1;
+    if (checks > 1) await new Promise<void>((resolve) => { answer = resolve; });
+    return route.fulfill({ json: album.answers[2][1] });
+  });
+  await page.route(`**${album.drop}`, (route) => route.fulfill({ status: 504, body: '' }));
+  await dots.click();
+  await page.getByRole('menuitem', { name: album.entry }).click();
+  const [title, found] = [dialog.getByRole('heading'), dialog.getByRole('status').first()];
+  const hide = dialog.getByRole('button', { name: 'Hide from my mixes' });
+  await expect(hide).toBeVisible();
+  const [question, says] = [await title.textContent(), await found.innerText()];
+  await hide.click();
+  await expect.poll(() => checks).toBe(2);
+  await expect(dialog.getByRole('button', { name: 'Applying...' })).toBeVisible();
+  await expect(title).toHaveText(question!);
+  expect(await found.innerText()).toBe(says);
+  answer();
+  await expect(page.locator('#soulbeet-notice')).toHaveText('Still in the library. You can try again: Night Garden');
+  await expect(hide).toBeVisible();
+});
+
 test('after the last look the album is still there, and the server is not called away', async ({ context, page }) => {
   await page.clock.install();
   const dots = await openAlbum(context, page);

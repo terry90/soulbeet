@@ -535,10 +535,11 @@ pub fn AlbumDeleteGuardModal(
     on_cancel: EventHandler<()>,
 ) -> Element {
     let t = use_i18n();
-    let looking = deletion.step == DeletionStep::Looking;
     let busy = deletion.runs();
-    let AlbumDeletion { album_name, artist, preview, .. } = deletion;
+    let AlbumDeletion { album_name, artist, preview, step, .. } = deletion;
     let mode = preview.as_ref().map(classify_album_guard_mode);
+    // Hiding deletes nothing, so nobody has to know that the app still looks.
+    let looking = step == DeletionStep::Looking && mode != Some(AlbumGuardModalMode::ProtectAll);
 
     let album_label = if artist.trim().is_empty() {
         album_name
@@ -1020,6 +1021,34 @@ mod tests {
         albums.start().unwrap();
         albums.answer("al1", None);
         assert_eq!(albums, AlbumDeletions::default());
+    }
+
+    #[test]
+    fn an_album_that_is_only_hidden_is_never_called_deleted() {
+        let shared = AlbumDeleteGuardPreview {
+            album_id: "al1".into(),
+            album_name: "Night Garden".into(),
+            artist: "Hollow Pines".into(),
+            total_tracks: 24,
+            deletable_tracks: 0,
+            pending_discovery_tracks: 0,
+            protected_tracks: 24,
+            hard_blocked_tracks: 0,
+            deletable_bytes: 0,
+            other_listeners: vec![],
+            own_playlists: vec![],
+            block_reasons: vec![],
+            tracks: vec![],
+        };
+        // Every dialog has a number of its own.
+        let render = |step| {
+            let html = render_deletion(Some(shared.clone()), step);
+            let parts = html.split("modal-").map(|part| part.trim_start_matches(|c: char| c.is_ascii_digit()));
+            parts.collect::<String>()
+        };
+        let sent = render(DeletionStep::Deleting);
+        assert!(sent.contains("Applying..."), "{sent}");
+        assert_eq!(render(DeletionStep::Looking), sent);
     }
 
     #[test]

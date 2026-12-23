@@ -6827,7 +6827,8 @@ class MainViewModel @JvmOverloads constructor(
                 if (failure is ServerAnswerException && failure.refused) {
                     found = preview
                 } else if (failure != null) {
-                    showRunning(looking = true)
+                    // Hiding deletes nothing, so nobody has to know that the app still looks.
+                    showRunning(looking = !protectOnly)
                     val songs = coreClientProvider()?.let { songsOfAlbum(it, albumId) }.orEmpty()
                     for (pause in deletionLooks(failure.serverIsAway() && !protectOnly)) {
                         delay(pause)

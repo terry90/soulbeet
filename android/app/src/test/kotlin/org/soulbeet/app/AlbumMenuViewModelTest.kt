@@ -334,6 +334,24 @@ class AlbumMenuViewModelTest {
     }
 
     @Test
+    fun anAlbumThatIsOnlyHiddenIsNeverCalledDeleted() = runTest(main) {
+        val vm = viewModel()
+        vm.coreClientProvider = { Library(setOf("al-1")) }
+        vm.dropAlbumAction = { _, _, _, _ -> Result.failure(ServerAnswerException(504)) }
+        answers[check("al-1")] = checked("al-1", "Night Garden")
+        val shared = found.copy(deletableTracks = 0, protectedTracks = 4)
+        vm.askToDelete(shared)
+        val shown = mutableListOf<AlbumDeletionUi?>()
+        val watching = backgroundScope.launch(Dispatchers.Unconfined) { vm.uiState.collect { shown += it.albumDeletion } }
+        vm.confirmAlbumDeletion(shared)
+        val after = vm.uiState.first { it.notice != null && it.albumDeletion?.busy == false }
+        watching.cancel()
+        assertTrue(shown.any { it?.busy == true })
+        assertTrue("$shown", shown.none { it?.looking == true })
+        assertEquals("Still in the library. You can try again: Night Garden", after.notice!!.message)
+    }
+
+    @Test
     fun aDeletionThatIsLeftGoesOnAndAnswersOnlyItsOwnSheet() = runTest(main) {
         val vm = viewModel()
         vm.coreClientProvider = { Library(setOf("al-1", "al-2")) }
