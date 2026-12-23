@@ -9,8 +9,8 @@ use shared::library_import::{
     LibraryImportBatch, LibraryImportItem, LibraryImportItemStatus as ItemStatus,
     LibraryImportMode, LibraryImportOrigin,
 };
-use shared::matching::{ImportWay, MatchDraft};
-use shared::transfers::{TransferAction, TransferRefusal};
+use shared::matching::{ImportWay, MatchDraft, MatchKey};
+use shared::transfers::{TransferAction, TransferOffer, TransferRefusal};
 
 use super::*;
 
@@ -441,35 +441,80 @@ fn found(titles: &[&str]) -> MatchChoices {
     }
 }
 
-#[tokio::test]
-async fn an_open_picker_shows_the_matches_of_the_next_look_and_keeps_the_one_picked() {
+/// The matches of a song are open, and Birch is picked. Also what could be clicked before that.
+fn picked() -> (VirtualDom, Vec<ElementId>, MatchKey) {
     let mut card = with_failed(0, 1);
     let first = card.open.as_mut().unwrap().song.as_mut().unwrap();
     first.choices = found(&["Alder", "Birch"]);
-    first.offer.main = Some(TransferAction::ChooseMatch);
+    first.offer = TransferOffer {
+        main: Some(TransferAction::ChooseMatch),
+        menu: vec![TransferAction::MatchAgain, TransferAction::RemoveFromList],
+    };
     let shows = || view(vec![card.clone()]);
     let count = crate::listeners(&mut page(shows()), "click").len();
     let opened = (0..count).find_map(|nth| {
         let mut dom = page(shows());
-        let target = crate::listeners(&mut dom, "click")[nth];
-        crate::click(&mut dom, target);
-        dioxus_ssr::render(&dom).contains("Birch").then_some(dom)
+        let targets = crate::listeners(&mut dom, "click");
+        crate::click(&mut dom, targets[nth]);
+        (dioxus_ssr::render(&dom).contains("Birch")).then_some((dom, targets))
     });
-    let mut dom = opened.expect("a picker");
+    let (mut dom, targets) = opened.expect("a picker");
     let key = found(&["Birch"]).candidates[0].key();
     dom.in_scope(ScopeId::ROOT, || {
         crate::edit_match_draft("song-1", |draft| draft.picked = Some(key.clone()));
     });
-    let looks_again = |dom: &mut VirtualDom, titles: &[&str]| {
-        change(dom, |view| {
-            let open = view.cards[0].open.as_mut().unwrap();
-            open.song.as_mut().unwrap().choices = found(titles);
-        });
-        let picked = dom.in_scope(ScopeId::ROOT, || {
-            crate::edit_match_draft("song-1", |draft| draft.picked.clone())
-        });
-        (dioxus_ssr::render(dom), picked)
+    (dom, targets, key)
+}
+
+/// Another look found these. Gives the page, and what is picked then.
+fn looks_again(dom: &mut VirtualDom, titles: &[&str]) -> (String, Option<MatchKey>) {
+    change(dom, |view| {
+        let song = view.cards[0].open.as_mut().unwrap().song.as_mut().unwrap();
+        song.choices = found(titles);
+        song.sent = None;
+    });
+    let picked = dom.in_scope(ScopeId::ROOT, || {
+        crate::edit_match_draft("song-1", |draft| draft.picked.clone())
+    });
+    (dioxus_ssr::render(dom), picked)
+}
+
+#[tokio::test]
+async fn try_matching_again_leaves_an_open_picker_and_the_pick_in_it() {
+    let again = "Try matching again";
+    let menu = || {
+        (0..picked().1.len())
+            .find_map(|nth| {
+                let (mut dom, targets, _) = picked();
+                let items = crate::click_and_find(&mut dom, targets[nth], "click");
+                let html = dioxus_ssr::render(&dom);
+                (html.contains("role=\"menu\"") && html.contains(again)).then_some((dom, items))
+            })
+            .expect("a menu")
     };
+    let mut dom = (0..menu().1.len())
+        .find_map(|nth| {
+            let (mut dom, items) = menu();
+            asked();
+            crate::click(&mut dom, items[nth]);
+            (asked().iter().any(|asked| asked.contains("Auto"))).then_some(dom)
+        })
+        .expect("it asks for another look");
+    // It is on its way.
+    change(&mut dom, |view| {
+        let song = view.cards[0].open.as_mut().unwrap().song.as_mut().unwrap();
+        song.sent = Some(Sent::Import);
+    });
+    assert!(dioxus_ssr::render(&dom).contains("Birch"));
+    let key = found(&["Birch"]).candidates[0].key();
+    let (html, picked) = looks_again(&mut dom, &["Cedar", "Birch"]);
+    assert!(html.contains("Cedar") && html.contains("Birch"), "{html}");
+    assert_eq!(picked, Some(key));
+}
+
+#[tokio::test]
+async fn an_open_picker_shows_the_matches_of_the_next_look_and_keeps_the_one_picked() {
+    let (mut dom, _, key) = picked();
     let (html, picked) = looks_again(&mut dom, &["Cedar", "Birch"]);
     assert!(html.contains("Cedar") && !html.contains("Alder"), "{html}");
     assert_eq!(picked, Some(key));
