@@ -148,7 +148,7 @@ fun QrScannerSheet(
     fun submitCode() {
         when {
             pairingState.isRedeeming -> Unit
-            manualCode.isBlank() -> codeFocus.requestFocus()
+            manualCode.isBlank() -> codeFocus.requestFocusIfPresent()
             else -> onSubmitManualCode(serverUrl, manualCode)
         }
     }

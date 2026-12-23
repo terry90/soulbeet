@@ -1,5 +1,6 @@
 package org.soulbeet.app.ui.screens
 
+import org.soulbeet.app.ui.components.requestFocusIfPresent
 import android.Manifest
 import android.app.Activity
 import android.app.NotificationManager
@@ -1193,7 +1194,7 @@ internal fun NotificationSettings(
     val focus = remember { FocusRequester() }
     LaunchedEffect(restoreFocus) {
         if (restoreFocus) {
-            focus.requestFocus()
+            focus.requestFocusIfPresent()
             onFocusRestored()
         }
     }
@@ -1520,7 +1521,7 @@ private fun DownloadLocation(
     val focus = remember { FocusRequester() }
     LaunchedEffect(restoreFocus) {
         if (restoreFocus) {
-            focus.requestFocus()
+            focus.requestFocusIfPresent()
             onFocusRestored()
         }
     }

@@ -1,5 +1,6 @@
 package org.soulbeet.app.tv
 
+import org.soulbeet.app.ui.components.requestFocusIfPresent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
@@ -89,7 +90,7 @@ internal fun TvDevice(deviceName: String, onDisconnect: (() -> Unit)?) {
             },
             dismissButton = {
                 TvAction(stringResource(R.string.android_common_cancel), { confirming = false }, Modifier.focusRequester(cancel))
-                LaunchedEffect(Unit) { cancel.requestFocus() }
+                LaunchedEffect(Unit) { cancel.requestFocusIfPresent() }
             },
             confirmButton = {
                 Button(

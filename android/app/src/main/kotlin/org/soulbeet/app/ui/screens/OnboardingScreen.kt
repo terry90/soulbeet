@@ -186,7 +186,7 @@ fun OnboardingScreen(
         if (failed == null || failed.attempt == answeredAttempt) return@LaunchedEffect
         answeredAttempt = failed.attempt
         if (!failed.failure.answered) {
-            addressFocus.requestFocus()
+            addressFocus.requestFocusIfPresent()
         } else if (failed.place == SignInPlace.PASSWORD && failed.failure.turnedDown) {
             password = ""
             if (passwordSectionExpanded) passwordFocus.requestFocusIfPresent()
@@ -216,8 +216,8 @@ fun OnboardingScreen(
     fun signIn() {
         when {
             working != null -> Unit
-            username.isBlank() -> usernameFocus.requestFocus()
-            password.isEmpty() -> passwordFocus.requestFocus()
+            username.isBlank() -> usernameFocus.requestFocusIfPresent()
+            password.isEmpty() -> passwordFocus.requestFocusIfPresent()
             else -> onConnectPassword(serverUrl, username, password)
         }
     }
