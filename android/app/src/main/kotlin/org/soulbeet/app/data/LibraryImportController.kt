@@ -8,6 +8,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.R
+import org.soulbeet.app.ui.components.pressHeldMs
 import org.soulbeet.core.FfiImportCard
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiImportControl
@@ -136,7 +137,7 @@ class LibraryImportController(
     }
 
     override fun control(card: FfiImportCard, control: FfiImportControl) =
-        ask(card, card.id, card.status) { it.controlLibraryImport(card.id, control) }
+        ask(card, card.id, card.status) { core, heldMs -> core.controlLibraryImport(card.id, control, heldMs) }
 
     override fun showKind(card: FfiImportCard, kind: FfiOpenKind) {
         coreProvider()?.showImportKind(card.id, kind)
@@ -177,25 +178,26 @@ class LibraryImportController(
 
     override fun import(card: FfiImportCard, song: FfiImportSong, choice: FfiImportChoice) {
         editMatches(song) { it.copy(asked = ImportWay.of(choice)) }
-        ask(card, song.id, song.reason) { it.importLibrarySong(card.id, song.id, choice) }
+        ask(card, song.id, song.reason) { core, heldMs -> core.importLibrarySong(card.id, song.id, choice, heldMs) }
     }
 
     override fun remove(card: FfiImportCard, song: FfiImportSong) {
         editMatches(song) { it.copy(asked = null) }
-        ask(card, song.id, song.reason) { it.removeLibrarySong(card.id, song.id) }
+        ask(card, song.id, song.reason) { core, heldMs -> core.removeLibrarySong(card.id, song.id, heldMs) }
     }
 
     private fun ask(
         card: FfiImportCard,
         id: String,
         about: Enum<*>,
-        request: suspend (CoreClient) -> FfiImportRefusal?,
+        request: suspend (core: CoreClient, heldMs: ULong) -> FfiImportRefusal?,
     ) {
         val core = coreProvider() ?: return
+        val heldMs = pressHeldMs()
         updateState { it.withImports { copy(refusals = refusals - id) } }
         scope.launch {
             val refusal = withContext(ioDispatcher) {
-                runCatching { request(core) }.getOrDefault(FfiImportRefusal.NoAnswer)
+                runCatching { request(core, heldMs) }.getOrDefault(FfiImportRefusal.NoAnswer)
             } ?: return@launch
             val reason = text(importRefusalText(refusal))
             if (readState().showTransfersSheet) {

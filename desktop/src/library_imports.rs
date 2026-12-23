@@ -12,7 +12,7 @@ use shared::import_card::{ImportControl, ImportRefusal, OpenKind};
 use shared::import_list::ImportsView;
 use shared::library_import::{LibraryImportBatch, LibraryImportMode, LibraryScanPreview};
 use ui::{
-    friendly_failure_message, import_refusal_text, use_player, ImportHandlers,
+    friendly_failure_message, import_refusal_text, use_held_ms, use_player, ImportHandlers,
     ImportWindowRequests, Translator,
 };
 
@@ -27,6 +27,7 @@ pub struct DesktopImports {
     // Whoever shows only these is not drawn again with every file.
     open_songs: Memo<usize>,
     unfinished: Memo<usize>,
+    is_running: Memo<bool>,
 }
 
 /// Follows the imports for as long as the window is there.
@@ -68,11 +69,13 @@ pub fn use_library_imports_provider() -> DesktopImports {
         true => view.read().unfinished(),
         false => 0,
     });
+    let is_running = use_memo(move || is_listed() && view.read().is_running());
     use_context_provider(|| DesktopImports {
         client,
         view,
         open_songs,
         unfinished,
+        is_running,
     })
 }
 
@@ -89,6 +92,11 @@ impl DesktopImports {
     /// How many imports are not over.
     pub fn unfinished(self) -> usize {
         (self.unfinished)()
+    }
+
+    /// Whether one brings songs right now.
+    pub fn is_running(self) -> bool {
+        (self.is_running)()
     }
 
     /// Whether the cards are in sight, also for a server that is connected later.
@@ -121,25 +129,28 @@ impl DesktopImports {
     }
 
     pub fn use_handlers(self, t: Translator) -> ImportHandlers {
+        let held_ms = use_held_ms();
         ImportHandlers {
             refresh: use_callback(move |()| self.tell(LibraryImportsClient::refresh)),
             control: use_callback(move |(batch, control): (String, ImportControl)| {
-                self.ask(t, |imports| async move {
-                    imports.control(&batch, control).await
+                let held_ms = held_ms();
+                self.ask(t, move |imports| async move {
+                    imports.control(&batch, control, held_ms).await
                 })
             }),
             import: use_callback(
                 move |(batch, item, choice): (String, String, ImportChoice)| {
-                    self.ask(t, |imports| async move {
-                        imports.import(&batch, &item, choice).await
+                    let held_ms = held_ms();
+                    self.ask(t, move |imports| async move {
+                        imports.import(&batch, &item, choice, held_ms).await
                     })
                 },
             ),
             remove: use_callback(move |(batch, item): (String, String)| {
-                self.ask(
-                    t,
-                    |imports| async move { imports.remove(&batch, &item).await },
-                )
+                let held_ms = held_ms();
+                self.ask(t, move |imports| async move {
+                    imports.remove(&batch, &item, held_ms).await
+                })
             }),
             show_kind: use_callback(move |(batch, kind): (String, OpenKind)| {
                 self.tell(|imports| imports.show_kind(&batch, kind));

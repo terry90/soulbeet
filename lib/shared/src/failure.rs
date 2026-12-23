@@ -58,6 +58,12 @@ pub(crate) fn stage_that_is_known<'de, D: Deserializer<'de>>(
     Ok(told.and_then(|told| Stage::deserialize(told).ok()))
 }
 
+/// Whether a proxy answers with this status for a server that is not there or takes too long. The
+/// server can still be at work.
+pub fn is_from_a_proxy(status: u16) -> bool {
+    matches!(status, 408 | 502..=504 | 520..=524)
+}
+
 impl Failure {
     /// cause, retry_after_seconds and user_action start as None.
     pub fn new(

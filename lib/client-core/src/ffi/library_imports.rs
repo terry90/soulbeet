@@ -502,14 +502,16 @@ impl SoulbeetCoreHandle {
         self.core.library_imports().read_again(&import_id);
     }
 
-    /// Resolves to why the server refused, if it did.
+    /// Resolves to why the server refused, if it did. `held_ms` before now the finger or key of the
+    /// press went down, here and below.
     pub async fn control_library_import(
         &self,
         import_id: String,
         control: FfiImportControl,
+        held_ms: u64,
     ) -> Option<FfiImportRefusal> {
         let imports = self.core.library_imports();
-        let answer = imports.control(&import_id, control.into()).await;
+        let answer = imports.control(&import_id, control.into(), held_ms).await;
         answer.err().map(Into::into)
     }
 
@@ -519,9 +521,10 @@ impl SoulbeetCoreHandle {
         import_id: String,
         song_id: String,
         choice: FfiImportChoice,
+        held_ms: u64,
     ) -> Option<FfiImportRefusal> {
         let imports = self.core.library_imports();
-        let answer = imports.import(&import_id, &song_id, choice.into()).await;
+        let answer = (imports.import(&import_id, &song_id, choice.into(), held_ms)).await;
         answer.err().map(Into::into)
     }
 
@@ -531,11 +534,12 @@ impl SoulbeetCoreHandle {
         &self,
         import_id: String,
         song_id: String,
+        held_ms: u64,
     ) -> Option<FfiImportRefusal> {
         let answer = self
             .core
             .library_imports()
-            .remove(&import_id, &song_id)
+            .remove(&import_id, &song_id, held_ms)
             .await;
         answer.err().map(Into::into)
     }

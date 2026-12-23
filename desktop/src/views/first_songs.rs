@@ -1,8 +1,6 @@
 //! What Home says about the songs of the library: the guide when there are none, and grey bars or
 //! the reason while nobody knows.
 
-use std::cell::RefCell;
-use std::rc::Rc;
 
 use dioxus::prelude::*;
 use ui::{
@@ -130,11 +128,7 @@ pub(super) fn FirstSongsPlace(songs: Songs, navidrome: NavidromeOnboardingState)
     let hold = GuideHold::use_new(link, || false);
     let mut tried = use_signal(|| None::<(Unread, Option<SyncProblem>)>);
     let mut previewing = use_signal(|| None::<String>);
-    let previewed = use_hook(|| Rc::new(RefCell::new(String::new())));
-    let import_service = {
-        let previewed = previewed.clone();
-        use_import_service(move || hold.imported(&previewed.borrow()))
-    };
+    let import_service = use_import_service(move |link| hold.imported(link));
 
     // Nothing in the guide works in Offline Only. It comes back with what was typed in it.
     let guide = hold.stands(songs.has_songs()) && !player.offline_only();
@@ -165,7 +159,7 @@ pub(super) fn FirstSongsPlace(songs: Songs, navidrome: NavidromeOnboardingState)
     let import_requests = imports.use_window(t);
     let mut is_importing = use_signal(|| false);
     let songs_arriving = studio.transfers_snapshot.read().active_count as usize;
-    let folder_arriving = imports.view().read().is_running();
+    let folder_arriving = imports.is_running();
     let arriving = (songs_arriving > 0 || folder_arriving).then_some(Arriving {
         songs: songs_arriving,
         folder: folder_arriving,
@@ -218,10 +212,7 @@ pub(super) fn FirstSongsPlace(songs: Songs, navidrome: NavidromeOnboardingState)
                         _ => GuideFolder::Unknown,
                     },
                     arriving,
-                    on_preview: move |link: String| {
-                        previewed.replace(link.clone());
-                        previewing.set(Some(link));
-                    },
+                    on_preview: move |link: String| previewing.set(Some(link)),
                     on_find: move |()| studio.active_section.set(StudioNavSection::Search),
                     on_activity: move |()| studio.open_activity(tab_of(arriving)),
                     on_settings: move |page| open_website_settings(studio, t, page),

@@ -5,7 +5,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 
-use shared::failure::{Failure, FailureCode};
+use shared::failure::{is_from_a_proxy, Failure, FailureCode};
 use shared::playlist_import::{
     CommitPlaylistImportRequest, CommitPlaylistImportResponse, ImportOutcome,
     PlaylistImportPreview, RetryPlaylistImportRequest,
@@ -56,7 +56,7 @@ impl ImportFailure {
     pub fn of_status(status: u16, details: Option<&Failure>) -> Self {
         match (details, status) {
             (Some(failure), _) => failure.into(),
-            (None, 408 | 502..=504 | 520..=524) => Self::NoAnswer,
+            (None, status) if is_from_a_proxy(status) => Self::NoAnswer,
             (None, _) => Self::Other,
         }
     }
@@ -65,6 +65,8 @@ impl ImportFailure {
 /// How an import ended, told to the app as well as to the review.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImportEnd {
+    /// What was looked up to get these songs, as the listener wrote it.
+    pub asked: String,
     pub playlist_name: String,
     pub answer: Result<CommitPlaylistImportResponse, ImportFailure>,
     /// The review was closed or shows something else, so only the app can still tell the listener.

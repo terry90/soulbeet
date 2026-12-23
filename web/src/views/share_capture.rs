@@ -260,7 +260,7 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
     let mut raw_input = use_signal(move || initial_raw);
     let mut phase = use_signal(|| CapturePhase::Empty);
     let mut resolve_gen = use_signal(|| 0u64);
-    let review = use_playlist_review(use_import_service(|_| {}));
+    let review = use_playlist_review(use_import_service(|_, _| {}));
     let mut platform = use_signal(|| None::<&'static str>);
     let mut library_queued = use_signal(|| false);
     let mut playing_owned = use_signal(|| false);

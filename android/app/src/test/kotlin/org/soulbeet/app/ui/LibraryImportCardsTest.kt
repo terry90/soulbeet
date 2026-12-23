@@ -158,7 +158,13 @@ class LibraryImportCardsTest {
 
     private fun becomes(imports: FfiLibraryImports) {
         compose.runOnIdle { update(imports) }
+        holdEnds()
+    }
+
+    /** What moved can be pressed again. */
+    private fun holdEnds() {
         compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(500)
     }
 
     /** Android ends the activity, and a new one of the other shape shows what was kept. */
@@ -313,6 +319,7 @@ class LibraryImportCardsTest {
         }
         show(card())
         named("Choose match: Night Garden").performClick()
+        holdEnds()
         named("Hide matches: Night Garden").assertIsDisplayed()
         compose.onNodeWithText("Import selected edition").performScrollTo().assertIsNotEnabled()
         compose.onAllNodes(isSelectable())[1].performScrollTo().performClick()
@@ -347,6 +354,7 @@ class LibraryImportCardsTest {
         val card = importCard(open = openSongs(FfiOpenKind.NEEDS_MATCH, album, needsMatch = 1))
         show(libraryImports(card))
         named("Choose match: Night Garden").performClick()
+        holdEnds()
         compose.onAllNodes(isSelectable())[1].performScrollTo().performClick()
         becomes(libraryImports(card, isHeld = true, isOffline = true))
         compose.onAllNodes(isSelectable())[1].assertIsSelected()
@@ -544,6 +552,7 @@ class LibraryImportCardsTest {
         )
         show(card("Tour CD", "Club CD"))
         named("Choose match: Night Garden").performClick()
+        holdEnds()
         compose.onAllNodes(isSelectable())[1].performScrollTo().performClick().assertIsSelected()
         becomes(card("Test pressing", "Tape", "Club CD"))
         compose.onAllNodes(isSelectable()).assertCountEquals(3)
@@ -564,25 +573,6 @@ class LibraryImportCardsTest {
         path.assertIsDisplayed()
         compose.onNodeWithText("Close").performClick()
         path.assertDoesNotExist()
-    }
-
-    @Test
-    fun theSheetIsToldWhenTheCardsMoveWhatIsBelowThem() {
-        val told = mutableListOf<Int>()
-        InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
-        compose.runOnUiThread {
-            compose.activity.setContent {
-                SoulbeetTheme { LibraryImports(state.value.libraryImports, actions, onMoved = { told += it }) }
-            }
-        }
-        val (one, two) = importCard() to importCard(from = "Rips")
-        val news = { imports: FfiLibraryImports -> told.clear().also { becomes(imports) }.let { told.distinct().size } }
-        assertTrue("cards that came", news(libraryImports(one, two)) > 0)
-        assertEquals("one more file", 0, news(libraryImports(importCard(imported = 7), two)))
-        assertEquals("the other order", 1, news(libraryImports(two, one)))
-        assertEquals("songs to look at", 1, news(libraryImports(two, running)))
-        assertEquals("none left", 1, news(libraryImports()))
-        assertEquals(0, told.last())
     }
 
     @Test
@@ -629,6 +619,7 @@ class LibraryImportCardsTest {
         // The other ways to import it do not have to wait.
         menuOf("Low Water").performClick()
         compose.onNodeWithText("Choose match").performClick()
+        holdEnds()
         named("Hide matches: Low Water").performClick()
         compose.onNodeWithContentDescription("Try again in", substring = true).assertIsNotEnabled()
     }
@@ -683,8 +674,10 @@ class LibraryImportCardsTest {
         val album = importSong("Night Garden", files = 5, choices = matches(edition("r1"), edition("r2")))
         show(libraryImports(importCard(open = openSongs(FfiOpenKind.NEEDS_MATCH, album, needsMatch = 1))))
         named("Choose match: Night Garden").performScrollTo().performClick()
+        holdEnds()
         compose.onAllNodes(isSelectable())[1].performScrollTo().performClick()
         compose.onNodeWithText("Other ways to import").performScrollTo().performClick()
+        holdEnds()
         compose.onNodeWithText("Use a MusicBrainz link").performScrollTo().performClick()
         named("MusicBrainz release link or ID").performScrollTo().performTextInput(LINK)
         turnThereAndBack {

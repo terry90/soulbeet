@@ -1,9 +1,7 @@
 //! Studio Home view: Quick-Resume grid, compact Right Now (max 3 active moments),
 //! 1-line Discovery Triage banner, Core Daily Mixes preview row, and Starred Favorites.
 
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 
 use dioxus::prelude::*;
 use shared::download::DownloadProgress;
@@ -995,15 +993,13 @@ fn SessionHome(user_id: String) -> Element {
     let mut playlist_import_initial_url = use_signal(|| None::<String>);
     let mut checklist_dismissed = use_signal(load_checklist_dismissed);
     let guide_hold = GuideHold::use_new(studio.first_songs_link, || load_onboarding_dismissed(&user_id));
-    let previewed = use_hook(|| Rc::new(RefCell::new(String::new())));
     let playlist_started = use_signal(|| None::<String>);
-    let imported_link = previewed.clone();
-    let import_service = use_import_service(move |imported| {
+    let import_service = use_import_service(move |link, imported| {
         let mut started = playlist_started;
         if let Ok(mut started) = started.try_write() {
             *started = imported.batch_id.clone();
         };
-        guide_hold.imported(&imported_link.borrow());
+        guide_hold.imported(link);
     });
 
     let navidrome_status = auth.navidrome_status();
@@ -1208,7 +1204,6 @@ fn SessionHome(user_id: String) -> Element {
     let show_guide = guide_stands && !offline_only;
 
     let open_playlist_import = use_callback(move |link: String| {
-        previewed.replace(link.clone());
         playlist_import_initial_url.set(Some(link));
         playlist_import_open.set(true);
     });

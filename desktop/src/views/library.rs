@@ -114,7 +114,7 @@ pub fn LibraryView() -> Element {
 
     let mut playlist_form = use_signal(|| None::<PlaylistFormMode>);
     let mut importing = use_signal(|| false);
-    let import_service = use_import_service(|| {});
+    let import_service = use_import_service(|_| {});
     let mut delete_confirm = use_signal(|| None::<(String, String)>);
 
     let selected_playlist = studio.selected_playlist_id.read().clone();

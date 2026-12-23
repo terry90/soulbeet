@@ -493,9 +493,9 @@ open class FakeCoreClient : CoreClient {
     override fun showImportKind(importId: String, kind: FfiOpenKind) = Unit
     override fun turnImportSong(importId: String, forward: Boolean) = Unit
     override fun readImportSongsAgain(importId: String) = Unit
-    override suspend fun controlLibraryImport(importId: String, control: FfiImportControl): FfiImportRefusal? = null
-    override suspend fun importLibrarySong(importId: String, songId: String, choice: FfiImportChoice): FfiImportRefusal? = null
-    override suspend fun removeLibrarySong(importId: String, songId: String): FfiImportRefusal? = null
+    override suspend fun controlLibraryImport(importId: String, control: FfiImportControl, heldMs: ULong): FfiImportRefusal? = null
+    override suspend fun importLibrarySong(importId: String, songId: String, choice: FfiImportChoice, heldMs: ULong): FfiImportRefusal? = null
+    override suspend fun removeLibrarySong(importId: String, songId: String, heldMs: ULong): FfiImportRefusal? = null
     override suspend fun retryDeadLetters(): ULong = 0uL
     override suspend fun runAutoCacheRules(
         profile: FfiAudioQualityProfile,

@@ -44,7 +44,7 @@ class LibraryImportControllerTest {
         val answers = ArrayDeque<suspend () -> FfiImportRefusal?>()
         val state = MutableStateFlow(AppUiState(showTransfersSheet = true).withLibraryImports(libraryImports(card), 0))
         private val core = object : CoreClient by ConnectRemoteControlTest.StubCoreClient(emptyMap()) {
-            override suspend fun controlLibraryImport(importId: String, control: FfiImportControl): FfiImportRefusal? {
+            override suspend fun controlLibraryImport(importId: String, control: FfiImportControl, heldMs: ULong): FfiImportRefusal? {
                 asked += "$control $importId"
                 return answers.removeFirst()()
             }
@@ -53,12 +53,13 @@ class LibraryImportControllerTest {
                 importId: String,
                 songId: String,
                 choice: FfiImportChoice,
+                heldMs: ULong,
             ): FfiImportRefusal? {
                 asked += "import $songId of $importId"
                 return answers.removeFirst()()
             }
 
-            override suspend fun removeLibrarySong(importId: String, songId: String): FfiImportRefusal? {
+            override suspend fun removeLibrarySong(importId: String, songId: String, heldMs: ULong): FfiImportRefusal? {
                 asked += "remove $songId of $importId"
                 return answers.removeFirst()()
             }

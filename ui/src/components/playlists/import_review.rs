@@ -242,6 +242,8 @@ pub struct PlaylistReview {
     service: Signal<ImportService>,
     stage: Signal<ReviewStage>,
     pub(super) link: Signal<String>,
+    /// The link as the listener wrote it. The server can name another one.
+    asked: Signal<String>,
     pub(super) preview: Signal<Option<PlaylistImportPreview>>,
     pub(super) name: Signal<String>,
     pub(super) chosen: Signal<HashSet<usize>>,
@@ -274,6 +276,7 @@ pub fn use_playlist_review(service: ImportService) -> PlaylistReview {
     let service = use_signal(|| service);
     let stage = use_signal(|| ReviewStage::Reading);
     let link = use_signal(String::new);
+    let asked = use_signal(String::new);
     let preview = use_signal(|| None);
     let name = use_signal(String::new);
     let chosen = use_signal(HashSet::new);
@@ -293,6 +296,7 @@ pub fn use_playlist_review(service: ImportService) -> PlaylistReview {
         service,
         stage,
         link,
+        asked,
         preview,
         name,
         chosen,
@@ -317,6 +321,7 @@ impl PlaylistReview {
     pub fn read(mut self, link: &str) {
         self.reset();
         self.link.set(link.to_string());
+        self.asked.set(link.to_string());
         self.stage.set(ReviewStage::Reading);
     }
 
@@ -498,13 +503,15 @@ impl PlaylistReview {
         let shown = *self.shown.peek();
         let service = self.service.peek().clone();
         let playlist_name = self.name.peek().trim().to_string();
+        let asked = self.asked.peek().clone();
         let answer = service.commit(request);
         let (tell, told) = oneshot::channel();
         let app = service.clone();
-        let unseen_name = playlist_name.clone();
+        let (unseen_asked, unseen_name) = (asked.clone(), playlist_name.clone());
         spawn_forever(async move {
             if let Err(answer) = tell.send(answer.await) {
                 app.ended(ImportEnd {
+                    asked: unseen_asked,
                     playlist_name: unseen_name,
                     answer,
                     unseen: true,
@@ -515,6 +522,7 @@ impl PlaylistReview {
             let Ok(answer) = told.await else { return };
             let unseen = *self.shown.peek() != shown;
             service.ended(ImportEnd {
+                asked,
                 playlist_name,
                 answer: answer.clone(),
                 unseen,
@@ -771,6 +779,20 @@ mod tests {
         page.answer(Ok(one_refused(true)));
         assert_eq!(page.act(|review| review.stage()), ReviewStage::Choosing);
         assert!(page.server.ends.borrow()[0].unseen);
+    }
+
+    #[test]
+    fn an_import_ends_with_the_link_it_was_sent_for() {
+        let mut page = Page::new(Server::default());
+        page.act(|review| {
+            review.read("https://example.com/night-walk?si=1");
+            review.show(night_walk());
+        });
+        page.act(|review| review.import());
+        page.act(|review| review.read("https://example.com/low-water"));
+        page.answer(Ok(one_refused(true)));
+        let ends = page.server.ends.borrow();
+        assert_eq!(ends[0].asked, "https://example.com/night-walk?si=1");
     }
 
     #[test]

@@ -8,13 +8,14 @@ use dioxus::prelude::*;
 use shared::download::ImportChoice;
 use shared::import_card::{ImportControl, ImportRefusal, OpenKind};
 use shared::import_list::{
-    ImportAnswer, ImportCall, ImportList, ImportRequest, ImportsView, MOST_AT_ONCE,
+    ImportAnswer, ImportCall, ImportList, ImportRequest, ImportsView, Press, MOST_AT_ONCE,
 };
 #[cfg(feature = "web")]
 use shared::library_import::LibraryImportEvent;
 use shared::library_import::{LibraryImportBatch, LibraryImportItemStatus};
 use ui::{
-    friendly_error, import_refusal_text, library_import_refusal, Auth, ImportHandlers, Translator,
+    friendly_error, import_refusal_text, library_import_refusal, use_held_ms, Auth, ImportHandlers,
+    Translator,
 };
 
 type Asked = Pin<Box<dyn Future<Output = Result<(), String>>>>;
@@ -225,21 +226,23 @@ impl LibraryImportList {
     }
 
     pub fn use_handlers(mut self, t: Translator) -> ImportHandlers {
+        let held_ms = use_held_ms();
+        let press = move || Press::new(now_ms(), held_ms());
         ImportHandlers {
             refresh: use_callback(move |()| self.refresh()),
             control: use_callback(move |(batch, control): (String, ImportControl)| {
-                let request = (self.list).with_mut(|list| list.control(&batch, control, now_ms()));
+                let request = (self.list).with_mut(|list| list.control(&batch, control, press()));
                 self.ask(t, request, |refusal| refusal)
             }),
             import: use_callback(
                 move |(batch, item, choice): (String, String, ImportChoice)| {
                     let request = (self.list)
-                        .with_mut(|list| list.import(&batch, &item, choice.clone(), now_ms()));
+                        .with_mut(|list| list.import(&batch, &item, choice.clone(), press()));
                     self.ask(t, request, move |refusal| refusal.of_choice(&choice))
                 },
             ),
             remove: use_callback(move |(batch, item): (String, String)| {
-                let request = (self.list).with_mut(|list| list.remove(&batch, &item, now_ms()));
+                let request = (self.list).with_mut(|list| list.remove(&batch, &item, press()));
                 self.ask(t, request, |refusal| refusal)
             }),
             show_kind: use_callback(move |(batch, kind): (String, OpenKind)| {

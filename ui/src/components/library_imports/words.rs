@@ -1,5 +1,6 @@
 use chrono::{Datelike, NaiveDateTime, TimeZone};
 use dioxus::prelude::ServerFnError;
+use shared::failure::is_from_a_proxy;
 use shared::import_card::{
     last_folder, open_songs, ImportCard, ImportReason, ImportRefusal, OpenKind,
 };
@@ -11,6 +12,7 @@ use shared::transfers::TransferRefusal;
 use soulbeet_i18n::format::{format_number, format_short_month};
 use soulbeet_i18n::{Locale, Translator};
 
+use crate::components::error_display::http_status;
 use crate::refusal_text;
 
 /// Why a song of an import needs its listener.
@@ -39,8 +41,10 @@ pub fn library_import_refusal(error: &ServerFnError) -> ImportRefusal {
             details: Some(details),
             ..
         } => ImportRefusal::of(details),
-        ServerFnError::ServerError { .. } => ImportRefusal::Said(TransferRefusal::Other),
-        _ => ImportRefusal::NoAnswer,
+        error => match http_status(error) {
+            Some(status) if !is_from_a_proxy(status) => ImportRefusal::Said(TransferRefusal::Other),
+            _ => ImportRefusal::NoAnswer,
+        },
     }
 }
 
