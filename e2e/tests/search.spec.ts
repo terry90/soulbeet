@@ -406,7 +406,7 @@ test('a download marks the song and the album with its whole name and no other',
 test('an album whose last message was lost is free after the connection came back', async ({ context, page }) => {
   const transfers = await answerTransfers(page);
   await answerCatalog(page, { albums: [record('Driftwood Codes')] });
-  await page.route('**/api/auto-download', (route) => route.fulfill({ json: 'batch-1' }));
+  await page.route('**/api/download/album', (route) => route.fulfill({ json: { Accepted: { batch_id: 'batch-1' } } }));
   await freshSession(context, page, 'search-lost');
   const asked = countDownloads(page);
   await performSearch(page, 'driftwood', 'ALL');
@@ -465,8 +465,8 @@ test('the focus comes back to what opened a page, one page at a time', async ({ 
   await expect(artist).toBeFocused();
 });
 
-test('a library that answers late moves no row from under the finger', async ({ context, page }) => {
-  await page.setViewportSize({ width: 390, height: 700 });
+/** A music server that finds exactly this, once `held` is over. */
+async function answerLibrary(page: Page, found: object, held?: Promise<void>) {
   await page.route('**/api/client/bootstrap', async (route) => {
     const response = await route.fetch();
     if (!response.ok()) return route.fulfill({ response });
@@ -476,21 +476,27 @@ test('a library that answers late moves no row from under the finger', async ({ 
     };
     return route.fulfill({ response, json: { ...((await response.json()) as object), navidrome } });
   });
+  await page.route('http://navidrome.invalid/rest/**', async (route) => {
+    const isSearch = route.request().url().includes('search3');
+    if (isSearch) await held;
+    await route.fulfill({
+      headers: { 'access-control-allow-origin': '*' },
+      json: { 'subsonic-response': { status: 'ok', version: '1.16.1', ...(isSearch && { searchResult3: found }) } },
+    });
+  });
+}
+
+const ownSong = (at: number) => ({
+  id: `own-${at}`, title: `Tidal Song ${at}`, artist: 'Mira Vale', album: 'Glasshouse', duration: 200,
+});
+
+test('a library that answers late moves no row from under the finger', async ({ context, page }) => {
+  await page.setViewportSize({ width: 390, height: 700 });
   let answer = () => {};
   const held = new Promise<void>((resolve) => {
     answer = resolve;
   });
-  await page.route('http://navidrome.invalid/rest/**', async (route) => {
-    const isSearch = route.request().url().includes('search3');
-    if (isSearch) await held;
-    const own = Array.from({ length: 6 }, (_, at) => ({
-      id: `own-${at}`, title: `Tidal Song ${at}`, artist: 'Mira Vale', album: 'Glasshouse', duration: 200,
-    }));
-    await route.fulfill({
-      headers: { 'access-control-allow-origin': '*' },
-      json: { 'subsonic-response': { status: 'ok', version: '1.16.1', ...(isSearch && { searchResult3: { song: own } }) } },
-    });
-  });
+  await answerLibrary(page, { song: [0, 1, 2, 3, 4, 5].map(ownSong) }, held);
   await answerCatalog(page, { tracks: Array.from({ length: 20 }, (_, at) => song(`Wave ${at}`)) });
   await freshSession(context, page, 'search-late');
   await openSoulseekSearch(page);
@@ -503,6 +509,22 @@ test('a library that answers late moves no row from under the finger', async ({ 
   await expect(page.getByText('Tidal Song 0')).toBeAttached();
   await page.waitForTimeout(300);
   expect(Math.abs((await row.boundingBox())!.y - before!.y)).toBeLessThan(1);
+});
+
+test('the library shows artists, tracks and albums in the order of the catalog', async ({ context, page }) => {
+  await answerLibrary(page, {
+    artist: [{ id: 'a', name: 'Tidal Glass', albumCount: 1 }],
+    album: [{ id: 'l', name: 'Tidal Garden', artist: 'Mira Vale', artistId: 'm', songCount: 9 }],
+    song: [ownSong(0)],
+  });
+  await answerCatalog(page, { tracks: [song('Wave')], albums: [record('Driftwood Codes')] });
+  await freshSession(context, page, 'search-order');
+  await performSearch(page, 'tidal', 'ALL');
+  await expect(page.getByText('Tidal Song 0')).toBeVisible();
+  const headings = page.getByRole('tabpanel').getByRole('heading');
+  await expect(headings.filter({ hasText: /^(Artists|Tracks|Albums)$/ })).toHaveText([
+    'Artists', 'Tracks', 'Albums', 'Tracks', 'Albums',
+  ]);
 });
 
 test('Enter and Space on a row open it or download once, whichever has the focus', async ({ context, page }) => {

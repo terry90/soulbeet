@@ -572,7 +572,8 @@ mod tests {
                 songs,
             }]);
             let shown = with(&mut dom, |asks| asks.listed());
-            (ROWS.take(), LIBRARY.take());
+            ROWS.take();
+            LIBRARY.take();
             shown
         };
         let coming = after_list(own(DownloadState::InProgress, 40.0), 0);

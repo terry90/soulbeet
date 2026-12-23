@@ -283,7 +283,7 @@ export function countDownloads(page: Page): string[] {
   const asked: string[] = [];
   page.on('request', (request) => {
     const { pathname } = new URL(request.url());
-    if (/^\/api\/(auto-download|acquire-and-play|downloads\/queue)$/.test(pathname)) {
+    if (/^\/api\/(auto-download|download\/album|acquire-and-play|downloads\/queue)$/.test(pathname)) {
       asked.push(pathname);
     }
   });
